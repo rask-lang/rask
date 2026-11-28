@@ -107,8 +107,9 @@ One keyword: `match`. The compiler infers binding modes from usage.
 | **PM2: Exhaustiveness** | All variants must be handled; compiler reports specific unhandled variants |
 | **PM3: Pattern guards** | Guarded variant must have unguarded fallback arm or wildcard after |
 | **PM4: Or-patterns** | Multiple patterns share an arm with `\|`; all must bind same names with compatible types |
-| **PM7: No dead arms** | An arm after a catch-all (`_`, or a bare name that binds), or a second unguarded test of the same variant, is a compile error |
+| **PM7: No dead arms** | An arm after a catch-all (`_`, or a bare name that binds), a second unguarded test of the same variant, or an unguarded test of a value an arm above already tested (`3`, then a constant equal to 3), is a compile error |
 | **PM8: Capitals never bind** | A capitalised bare name in a pattern tests a variant or a type. One that names neither is an error, never a binding. A bare variant is looked up in the value's enum, and on a `T or E` or `T?` in the enums the value can hold; when two have it, the pattern names the enum: `IoError.Missing` |
+| **PM9: Constants compare** | A constant in a pattern matches a value equal to it, as a literal in its place would: `MAX_RETRIES => …`, `libpkg.LIMIT => …`, `u8.MAX => …`. A bare one must be capitalised; a lowercase name that names a constant is an error, because it would bind and hide it (E0991). It binds nothing and covers its one value: a bool constant with a known value counts toward exhaustiveness, an integer one doesn't make `_` optional. The constant must be a number, `char`, `bool` or `string`, or a nominal type over one that implements `Equal`; a struct compares in a guard and an enum constant is written as its variant (E0990). A pattern that is just one value is `==`, not `is`: `n is MAX` is an error (E0992) |
 
 **Binding mode summary:**
 
@@ -163,6 +164,22 @@ match msg {                         // IDE ghost: [takes]
 Compiler reports which specific variants are unhandled, with a value it misses for each.
 
 **PM8 closes the hole PM7 guards.** A misspelt variant (`Sqare => …`) used to bind, so it was a catch-all and every arm below it never ran. In a field it was worse: `let Job(mode: Fsat, n) = j else { … }` always matched and the else never ran. A binding starts lowercase, so a capitalised name that names nothing is a typo, and it's reported as one with the closest variant.
+
+**PM9 makes a named literal read like one.** Without it, matching a constant took a guard: `n if n == MAX_RETRIES => …`, which names a binding only to compare it. Capitals never bind (PM8), so a capitalised constant can't be mistaken for a catch-all, and the arm reads the way the program means it. Only literal types qualify because only they have one meaning of "equal": a struct's equality is its own `eq`, and an arm that ran user code to decide would hide a call where nothing looks like one. A nominal type like `type Port = u16 implements Equal` qualifies too, since its equality is the `u16`'s and the compiler supplies it; otherwise the cheapest way to a clean arm would be dropping the nominal type. An enum constant doesn't: `DEFAULT_MODE => …` hides which variant it tests, and the variant already has a name.
+
+The lowercase case is an error rather than a binding because of what the arm looks like. `max_retries => "max"` reads as a comparison and takes every value. Since the rule teaches that constants compare, that's the mistake people will make, and it should stop the build. And `n is MAX` is `n == MAX`: `is` tests a shape, and a pattern with parts can still hold a constant, `a is Try(MAX)`.
+
+```rask
+const MAX_RETRIES = 3
+
+func label(n: i64) -> string {
+    return match n {
+        0 => "first try"
+        MAX_RETRIES => "last try"
+        k => "retry {k}"
+    }
+}
+```
 
 **PM7 is an error, not a warning.** A bare lowercase name binds, so `shape => …` is a catch-all and every arm below it never runs. As a warning, that scrolls past in a build log. An arm that can never run has no legitimate use, so I'd rather it stop the build; the cost is moving a temporary `_ =>` while editing.
 

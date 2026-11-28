@@ -88,12 +88,14 @@ impl Rewrite for Qualifier<'_> {
 
     fn pattern(&mut self, p: &mut Pattern) {
         // `Colour.Red` in a pattern is the enum's name and the variant's; only
-        // the enum is a declaration. A bare `Red` is a variant of whatever the
-        // scrutinee is, and there is nothing here to rename. A fieldless
-        // `Colour.Red` parses as an identifier pattern, dot included.
+        // the enum is a declaration. A fieldless `Colour.Red` parses as an
+        // identifier pattern, dot included. A bare capitalised name binds
+        // nothing: it's a variant of the scrutinee, a type, or a constant
+        // (type.enums/PM9), and the last two are declarations. A lowercase
+        // name binds and is never a reference.
         let name = match &mut p.kind {
             PatternKind::Constructor { name, .. } | PatternKind::Struct { name, .. } => name,
-            PatternKind::Ident(name) if name.contains('.') => name,
+            PatternKind::Ident(name) if !crate::expr::pattern_name_binds(name) => name,
             PatternKind::Wildcard
             | PatternKind::Ident(_)
             | PatternKind::Literal(_)

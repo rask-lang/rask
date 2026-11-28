@@ -273,53 +273,32 @@ fn annotation_const(value: &rask_ast::attr::AttrValue, ty: &MirType) -> Option<M
     }
 }
 
-/// Resolve primitive type associated constants (type.primitives/NT1):
-/// `ZERO`, `ONE`, `MIN`, `MAX` on every numeric type.
-fn primitive_type_constant(type_name: &str, field: &str, target: rask_ast::Target) -> Option<TypedOperand> {
-    if matches!(type_name, "f32" | "f64") {
-        let val = match field {
-            "ZERO" => 0.0,
-            "ONE" => 1.0,
-            "MIN" if type_name == "f32" => f32::MIN as f64,
-            "MIN" => f64::MIN,
-            "MAX" if type_name == "f32" => f32::MAX as f64,
-            "MAX" => f64::MAX,
-            "EPSILON" if type_name == "f32" => f32::EPSILON as f64,
-            "EPSILON" => f64::EPSILON,
-            "INFINITY" => f64::INFINITY,
-            "NAN" => f64::NAN,
-            _ => return None,
-        };
-        let ty = if type_name == "f32" { MirType::F32 } else { MirType::F64 };
-        return Some((MirOperand::Constant(MirConst::Float(val)), ty));
-    }
-
-    // `MIN`/`MAX` per width; `ZERO`/`ONE` are the same everywhere. u64::MAX
-    // rides in an i64 constant as its two's-complement bit pattern — the
-    // width in `ty` is what tells codegen to read it unsigned.
-    let (min, max, ty) = match type_name {
-        "i8" => (i8::MIN as i64, i8::MAX as i64, MirType::I8),
-        "i16" => (i16::MIN as i64, i16::MAX as i64, MirType::I16),
-        "i32" => (i32::MIN as i64, i32::MAX as i64, MirType::I32),
-        "i64" => (i64::MIN, i64::MAX, MirType::I64),
-        "isize" if target.pointer_bits() == 32 => (i32::MIN as i64, i32::MAX as i64, MirType::isize_ty(target)),
-        "isize" => (i64::MIN, i64::MAX, MirType::isize_ty(target)),
-        "u8" => (0, u8::MAX as i64, MirType::U8),
-        "u16" => (0, u16::MAX as i64, MirType::U16),
-        "u32" => (0, u32::MAX as i64, MirType::U32),
-        "u64" => (0, u64::MAX as i64, MirType::U64),
-        "usize" if target.pointer_bits() == 32 => (0, u32::MAX as i64, MirType::usize_ty(target)),
-        "usize" => (0, u64::MAX as i64, MirType::usize_ty(target)),
+/// A numeric type's associated constant (type.primitives/NT1) as a MIR
+/// constant. u64::MAX rides in an i64 constant as its two's-complement bit
+/// pattern; the width in the type is what tells codegen to read it unsigned.
+pub(super) fn primitive_type_constant(type_name: &str, field: &str, target: rask_ast::Target) -> Option<TypedOperand> {
+    use rask_ast::expr::Literal;
+    let ty = match type_name {
+        "i8" => MirType::I8,
+        "i16" => MirType::I16,
+        "i32" => MirType::I32,
+        "i64" => MirType::I64,
+        "isize" => MirType::isize_ty(target),
+        "u8" => MirType::U8,
+        "u16" => MirType::U16,
+        "u32" => MirType::U32,
+        "u64" => MirType::U64,
+        "usize" => MirType::usize_ty(target),
+        "f32" => MirType::F32,
+        "f64" => MirType::F64,
         _ => return None,
     };
-    let val = match field {
-        "MIN" => min,
-        "MAX" => max,
-        "ZERO" => 0,
-        "ONE" => 1,
+    let value = match target.numeric_constant(type_name, field)? {
+        Literal::Float(f) => MirConst::Float(f),
+        Literal::Int(n) => MirConst::Int(n as i64),
         _ => return None,
     };
-    Some((MirOperand::Constant(MirConst::Int(val)), ty))
+    Some((MirOperand::Constant(value), ty))
 }
 
 
@@ -8410,6 +8389,14 @@ impl<'a> MirLowerer<'a> {
         niche: Option<i64>,
         pattern: &rask_ast::expr::Pattern,
     ) -> Result<PatternTest, LoweringError> {
+        // `n is 3`, `n is 1..5`, `n is MAX` on a plain value: no tag, just the
+        // value compared. This used to fall through to the tag test, which
+        // read a tag out of an integer and crashed.
+        if !matches!(val_ty, MirType::Option(_) | MirType::Result { .. }) {
+            if let Some(matches) = self.emit_value_matches(val, pattern)? {
+                return Ok(PatternTest { matches, flat_payload: None });
+            }
+        }
         // A variant nested inside a variant can't be one flat expression: the
         // inner tag means nothing until the outer one has passed, so it's
         // tested with branches and the answer collected in a bool (#1645).
@@ -8445,7 +8432,7 @@ impl<'a> MirLowerer<'a> {
         // variant the value doesn't hold reads payload bytes nobody uses, and
         // the tag test already says no.
         for (field, wanted) in self.tested_variant_fields(val, val_ty, checked, pattern) {
-            if let Some(ok) = self.emit_value_matches(&field, &wanted) {
+            if let Some(ok) = self.emit_value_matches(&field, &wanted)? {
                 matches = self.emit_and(matches, ok);
             }
         }
@@ -8538,12 +8525,13 @@ impl<'a> MirLowerer<'a> {
         out
     }
 
-    /// Whether `value` matches a literal or range pattern, as a bool local.
+    /// Whether `value` matches a literal, range or constant pattern, as a
+    /// bool local. `None` for any other pattern.
     fn emit_value_matches(
         &mut self,
         value: &MirOperand,
         pattern: &rask_ast::expr::Pattern,
-    ) -> Option<crate::LocalId> {
+    ) -> Result<Option<crate::LocalId>, LoweringError> {
         use rask_ast::expr::PatternKind;
         let compare = |this: &mut Self, op: crate::operand::BinOp, right: MirOperand| {
             let out = this.builder.alloc_temp(MirType::Bool);
@@ -8554,15 +8542,19 @@ impl<'a> MirLowerer<'a> {
             out
         };
         match &pattern.kind {
-            PatternKind::Literal(lit) => self.emit_literal_eq(value, lit).ok(),
+            PatternKind::Literal(lit) => Ok(Some(self.emit_literal_eq(value, lit)?)),
+            PatternKind::Ident(name) => match self.pattern_constant(pattern) {
+                Some(string) => Ok(Some(self.emit_constant_eq(value, name, string)?)),
+                None => Ok(None),
+            },
             PatternKind::Range { start, end } => {
-                let (lo, _) = self.lower_expr(start).ok()?;
-                let (hi, _) = self.lower_expr(end).ok()?;
+                let (lo, _) = self.lower_expr(start)?;
+                let (hi, _) = self.lower_expr(end)?;
                 let above = compare(self, crate::operand::BinOp::Ge, lo);
                 let below = compare(self, crate::operand::BinOp::Le, hi);
-                Some(self.emit_and(above, below))
+                Ok(Some(self.emit_and(above, below)))
             }
-            _ => None,
+            _ => Ok(None),
         }
     }
 

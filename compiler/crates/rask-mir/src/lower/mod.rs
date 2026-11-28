@@ -5445,7 +5445,11 @@ impl<'a> MirLowerer<'a> {
     pub(crate) fn pattern_names_variant(&self, pat: &rask_ast::expr::Pattern) -> bool {
         match self.pattern_target(pat) {
             Some(rask_types::PatternTarget::Variant { .. }) => true,
-            Some(rask_types::PatternTarget::Binding | rask_types::PatternTarget::Side { .. }) => false,
+            Some(
+                rask_types::PatternTarget::Binding
+                | rask_types::PatternTarget::Side { .. }
+                | rask_types::PatternTarget::Constant { .. },
+            ) => false,
             None => {
                 crate::fallback::unresolved_pattern("lower/pattern_names_variant");
                 false
@@ -5458,6 +5462,16 @@ impl<'a> MirLowerer<'a> {
     /// complaining about the missing record.
     pub(crate) fn pattern_tests_side(&self, pat: &rask_ast::expr::Pattern) -> bool {
         matches!(self.pattern_target(pat), Some(rask_types::PatternTarget::Side { .. }))
+    }
+
+    /// `Some(string)` when `pat` is a bare name the checker found to be a
+    /// module constant (type.enums/PM9): it tests the value against the
+    /// constant, by content when `string`.
+    pub(crate) fn pattern_constant(&self, pat: &rask_ast::expr::Pattern) -> Option<bool> {
+        match self.pattern_target(pat) {
+            Some(rask_types::PatternTarget::Constant { string }) => Some(*string),
+            _ => None,
+        }
     }
 
     /// Does `pat`, a bare name, bind the value it matches? A recorded variant
@@ -5490,7 +5504,11 @@ impl<'a> MirLowerer<'a> {
                 }
                 variant.as_str()
             }
-            Some(rask_types::PatternTarget::Binding | rask_types::PatternTarget::Side { .. }) => return None,
+            Some(
+                rask_types::PatternTarget::Binding
+                | rask_types::PatternTarget::Side { .. }
+                | rask_types::PatternTarget::Constant { .. },
+            ) => return None,
             None => {
                 crate::fallback::unresolved_pattern("lower/pattern_variant_tag");
                 return None;
@@ -5909,6 +5927,12 @@ impl<'a> MirLowerer<'a> {
         match &pattern.kind {
             PatternKind::Wildcard => Ok(()),
             PatternKind::Ident(_) if self.pattern_binds(pattern) => Ok(()),
+            PatternKind::Ident(_) if self.pattern_constant(pattern).is_some() => {
+                let pass = self.builder.create_block();
+                self.emit_pattern_test(value, pattern, pass, fail)?;
+                self.builder.switch_to_block(pass);
+                Ok(())
+            }
             PatternKind::TypePat { .. } => self.emit_field_type_test(value, ty, checked, pattern, fail),
             PatternKind::Ident(_) if !self.pattern_names_variant(pattern) => {
                 self.emit_field_type_test(value, ty, checked, pattern, fail)

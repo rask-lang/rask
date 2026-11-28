@@ -431,12 +431,21 @@ impl Rewrite for ReferenceQualifier<'_> {
             | PatternKind::Range { .. }
             | PatternKind::TypePat { .. } => return,
         };
-        // `libpkg.Colour.Red` — package, enum, variant.
+        // `libpkg.Colour.Red` is package, enum, variant; `libpkg.MAX` is a
+        // constant (type.enums/PM9) and `libpkg.Cat` a type.
         let parts: Vec<&str> = name.split('.').collect();
-        if parts.len() == 3 {
-            if let Some(q) = self.resolve(parts[0], parts[1]) {
-                *name = format!("{}.{}", q, parts[2]);
+        match parts.as_slice() {
+            [pkg, member, variant] => {
+                if let Some(q) = self.resolve(pkg, member) {
+                    *name = format!("{}.{}", q, variant);
+                }
             }
+            [pkg, member] => {
+                if let Some(q) = self.resolve(pkg, member) {
+                    *name = q.clone();
+                }
+            }
+            _ => {}
         }
     }
 }

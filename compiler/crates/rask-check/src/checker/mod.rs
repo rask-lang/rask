@@ -586,6 +586,11 @@ pub struct TypeChecker {
     /// Literals written as `match` patterns. One of a type built from
     /// literals can't be switched on (L9).
     pub(super) pattern_literals: std::collections::HashSet<NodeId>,
+    /// Module constants whose value is known here: a literal, a nominal
+    /// type's constructor around one, or another such constant. A constant
+    /// pattern with a known value counts as that literal for dead arms and
+    /// bool coverage (type.enums/PM9).
+    pub(super) const_values: HashMap<String, rask_ast::expr::Literal>,
     /// D2: `discard` on a Copy type, checked after literal defaulting.
     /// `let n = 7` is an unsolved integer var while the body is walked, so
     /// asking at the statement missed the commonest spelling of the case.
@@ -828,6 +833,7 @@ impl TypeChecker {
             pending_int_literals: Vec::new(),
             pending_literals: Vec::new(),
             pattern_literals: std::collections::HashSet::new(),
+            const_values: HashMap::new(),
             pending_discards: Vec::new(),
             pending_match_wildcards: Vec::new(),
             pending_comptime_field_names: Vec::new(),

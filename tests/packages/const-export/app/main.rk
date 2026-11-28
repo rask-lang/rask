@@ -1,10 +1,29 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 
 import libpkg
+import libpkg.{GREETING}
+
+func greet(word: string) -> string {
+    return match word {
+        GREETING => "a greeting"
+        _ => "something else"
+    }
+}
+
+func size(n: i64) -> string {
+    return match n {
+        libpkg.LIMIT => "full"
+        _ => "room left"
+    }
+}
 
 func main() {
     println("{libpkg.LIMIT}")
     println("{libpkg.GREETING}")
     println("{libpkg.PICK() + 1}")
+    // Another package's constant as a pattern, imported and qualified.
+    println("{greet("hei")} {greet("ha det")}")
+    println("{size(99)} {size(3)}")
+    println("{libpkg.describe(99)} {libpkg.describe(1)}")
     return
 }

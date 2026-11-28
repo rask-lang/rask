@@ -100,6 +100,16 @@ impl Interpreter {
             PatternKind::Wildcard => Some(HashMap::new()),
 
             PatternKind::Ident(name) => {
+                // A module constant tests the value against the constant's,
+                // the way a literal in its place would (type.enums/PM9).
+                if let Some(PatternTarget::Constant { .. }) = self.pattern_targets.get(&pattern.id) {
+                    // `u8.MAX` is a numeric type's constant, not a binding.
+                    let constant = match name.split_once('.') {
+                        Some((ty, field)) => crate::interp::eval_expr::primitive_type_constant(ty, field, self.types.target())?,
+                        None => self.env.get(name)?,
+                    };
+                    return Self::value_eq(value, &constant).then(HashMap::new);
+                }
                 // A bare name the checker resolved to a variant tests that
                 // variant: `o is Idle` against a `State?` is `State.Idle`.
                 // The value can't say which enum was meant (`none` holds no

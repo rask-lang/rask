@@ -13,3 +13,12 @@ func answer() -> i64 {
 }
 
 public const PICK: func() -> i64 = answer
+
+// A library matching on its own constant: the name is renamed with the
+// package, so the pattern has to be too (type.enums/PM9).
+public func describe(n: i64) -> string {
+    return match n {
+        LIMIT => "at the limit"
+        _ => "under"
+    }
+}

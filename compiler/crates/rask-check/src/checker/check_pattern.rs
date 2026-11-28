@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use rask_ast::expr::{Pattern, PatternKind};
+use rask_ast::expr::{Expr, ExprKind, Pattern, PatternKind};
 use rask_ast::Span;
 
 use super::errors::TypeError;
@@ -376,6 +376,74 @@ impl TypeChecker {
             || branches.iter().filter(|b| self.same_type_head(b, &candidate)).count() == 1
     }
 
+    /// `MAX => …`: the value has the constant's type, and that type is one a
+    /// literal could have, so "equal to it" means what it does for a literal
+    /// (type.enums/PM9). A struct constant would need the type's own `eq`,
+    /// which a guard spells out.
+    fn check_constant_pattern(&mut self, pattern: &Pattern, name: &str, const_ty: Type, scrutinee_ty: &Type, span: Span) {
+        self.ctx.add_constraint(TypeConstraint::Equal(scrutinee_ty.clone(), const_ty.clone(), span));
+        let at = if pattern.span.end > pattern.span.start { pattern.span } else { span };
+        let applied = self.ctx.apply(&const_ty);
+        match self.constant_pattern_kind(&applied) {
+            Some(string) => {
+                self.pattern_targets.insert(pattern.id, rask_types::PatternTarget::Constant { string });
+            }
+            None => {
+                self.errors.push(TypeError::ConstantPatternType { name: name.to_string(), ty: applied, span: at });
+            }
+        }
+    }
+
+    /// Whether a constant of `ty` can stand in a pattern: a number, char, bool
+    /// or string, or a nominal type over one that keeps its `Equal`, whose
+    /// equality is the underlying value's (type-aliases T12). `Some(true)` for
+    /// a string, which compares by content.
+    fn constant_pattern_kind(&self, ty: &Type) -> Option<bool> {
+        match normalize_type(ty, &self.types) {
+            Type::String => Some(true),
+            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize
+            | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::Usize
+            | Type::F32 | Type::F64 | Type::Bool | Type::Char
+            | Type::Var(_) | Type::Error => Some(false),
+            Type::Named(id) => match self.types.get(id) {
+                Some(TypeDef::NominalAlias { underlying, with_interfaces, type_params, .. })
+                    if type_params.is_empty()
+                        && with_interfaces.iter().any(|i| i.bare_name() == Some("Equal")) =>
+                {
+                    let underlying = underlying.clone();
+                    self.constant_pattern_kind(&underlying)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// A module constant's value, when its initializer settles it here: a
+    /// literal, `u8.MAX`, a nominal type's constructor around one of those
+    /// (`Port(80)`), or another constant already known.
+    pub(super) fn constant_initializer_value(&self, init: &Expr) -> Option<rask_ast::expr::Literal> {
+        if let Some(lit) = init.as_literal() {
+            return Some(lit);
+        }
+        match &init.kind {
+            ExprKind::Ident(name) => self.const_values.get(name).cloned(),
+            ExprKind::Field { object, field } => match &object.kind {
+                ExprKind::Ident(ty) => self.types.target().numeric_constant(ty, field),
+                _ => None,
+            },
+            ExprKind::Call { func, args } if args.len() == 1 => {
+                let ExprKind::Ident(callee) = &func.kind else { return None };
+                let id = self.types.get_type_id(callee)?;
+                match self.types.get(id) {
+                    Some(TypeDef::NominalAlias { .. }) => self.constant_initializer_value(&args[0].expr),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// E0223: `name` is capitalised but names no variant of the value's enum
     /// and no type.
     fn report_unknown_pattern_name(&mut self, name: &str, resolved: &Type, span: Span) {
@@ -478,6 +546,14 @@ impl TypeChecker {
                     let fields = vec![Pattern::new(rask_ast::NodeId::DUMMY, PatternKind::Wildcard, Span::new(0, 0)); arity];
                     return self.check_constructor_pattern(pattern.id, &qualified, &fields, scrutinee_ty, span);
                 }
+                // `u8.MAX` is a number and compares like one (type.enums/PM9).
+                if let Some(const_ty) = name
+                    .split_once('.')
+                    .and_then(|(ty, field)| Self::primitive_type_constant(ty, field))
+                {
+                    self.check_constant_pattern(pattern, name, const_ty, scrutinee_ty, span);
+                    return vec![];
+                }
                 // Qualified enum variant (e.g., "Status.Active") — match, don't bind
                 if name.contains('.') {
                     return self.check_constructor_pattern(pattern.id, name, &[], scrutinee_ty, span);
@@ -576,6 +652,18 @@ impl TypeChecker {
                                 span,
                             });
                         }
+                        return vec![];
+                    }
+                }
+                // A module constant compares: `MAX_RETRIES => …` matches a
+                // value equal to it, the way `3 => …` would (type.enums/PM9).
+                // Capitals never bind, so only a capitalised name can be one,
+                // and a lowercase constant name still binds.
+                if !rask_ast::expr::pattern_name_binds(name)
+                    && matches!(self.lookup_binding_kind(name), Some(super::BindingKind::ModuleConst))
+                {
+                    if let Some(const_ty) = self.lookup_local(name) {
+                        self.check_constant_pattern(pattern, name, const_ty, scrutinee_ty, span);
                         return vec![];
                     }
                 }

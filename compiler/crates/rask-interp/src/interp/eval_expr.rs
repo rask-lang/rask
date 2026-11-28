@@ -28,53 +28,36 @@ impl Located {
 }
 
 
-/// type.primitives/NT1 — associated constants on the numeric types.
-/// `MIN`/`MAX` carry the receiver's own width so overflow checks see the right
-/// bounds; `ZERO`/`ONE` are the same value everywhere.
-fn primitive_type_constant(type_name: &str, field: &str, machine: rask_ast::Target) -> Option<Value> {
+/// type.primitives/NT1 — a numeric type's associated constant, carrying the
+/// type's own width so overflow checks see the right bounds. u64::MAX doesn't
+/// fit an i64; it's carried as the same bit pattern and read back unsigned
+/// because the kind says U64.
+pub(crate) fn primitive_type_constant(type_name: &str, field: &str, machine: rask_ast::Target) -> Option<Value> {
     use crate::value::IntKind;
-    if matches!(type_name, "f32" | "f64") {
-        let v = match field {
-            "ZERO" => 0.0,
-            "ONE" => 1.0,
-            "MIN" if type_name == "f32" => f32::MIN as f64,
-            "MIN" => f64::MIN,
-            "MAX" if type_name == "f32" => f32::MAX as f64,
-            "MAX" => f64::MAX,
-            "EPSILON" if type_name == "f32" => f32::EPSILON as f64,
-            "EPSILON" => f64::EPSILON,
-            "INFINITY" => f64::INFINITY,
-            "NAN" => f64::NAN,
-            _ => return None,
-        };
-        let kind = FloatKind::from_name(type_name).unwrap_or(FloatKind::Untyped);
-        return Some(Value::Float(kind.round(v), kind));
+    use rask_ast::expr::Literal;
+    match machine.numeric_constant(type_name, field)? {
+        Literal::Float(f) => {
+            let kind = FloatKind::from_name(type_name).unwrap_or(FloatKind::Untyped);
+            Some(Value::Float(kind.round(f), kind))
+        }
+        Literal::Int(n) => {
+            let kind = match type_name {
+                "i8" => IntKind::I8,
+                "i16" => IntKind::I16,
+                "i32" => IntKind::I32,
+                "i64" => IntKind::I64,
+                "isize" => IntKind::isize_kind(machine),
+                "u8" => IntKind::U8,
+                "u16" => IntKind::U16,
+                "u32" => IntKind::U32,
+                "u64" => IntKind::U64,
+                "usize" => IntKind::usize_kind(machine),
+                _ => return None,
+            };
+            Some(Value::Int(n as i64, kind))
+        }
+        _ => None,
     }
-    let (min, max, kind) = match type_name {
-        "i8" => (i8::MIN as i64, i8::MAX as i64, IntKind::I8),
-        "i16" => (i16::MIN as i64, i16::MAX as i64, IntKind::I16),
-        "i32" => (i32::MIN as i64, i32::MAX as i64, IntKind::I32),
-        "i64" => (i64::MIN, i64::MAX, IntKind::I64),
-        "isize" if machine.pointer_bits() == 32 => (i32::MIN as i64, i32::MAX as i64, IntKind::isize_kind(machine)),
-        "isize" => (i64::MIN, i64::MAX, IntKind::isize_kind(machine)),
-        "u8" => (0, u8::MAX as i64, IntKind::U8),
-        "u16" => (0, u16::MAX as i64, IntKind::U16),
-        "u32" => (0, u32::MAX as i64, IntKind::U32),
-        // u64::MAX doesn't fit an i64; it's carried as the same bit pattern and
-        // read back unsigned because the kind says U64.
-        "u64" => (0, u64::MAX as i64, IntKind::U64),
-        "usize" if machine.pointer_bits() == 32 => (0, u32::MAX as i64, IntKind::usize_kind(machine)),
-        "usize" => (0, u64::MAX as i64, IntKind::usize_kind(machine)),
-        _ => return None,
-    };
-    let n = match field {
-        "MIN" => min,
-        "MAX" => max,
-        "ZERO" => 0,
-        "ONE" => 1,
-        _ => return None,
-    };
-    Some(Value::Int(n, kind))
 }
 
 /// True when a condition contains an `is` pattern whose bindings the rest of

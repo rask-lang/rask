@@ -356,7 +356,11 @@ impl<'a> MirLowerer<'a> {
         }
 
         // Range patterns can't be a switch case — fall back to an if-chain.
-        let has_range = arms.iter().any(|a| contains_range_pattern(&a.pattern));
+        // Nor can a constant: its value is only known once it's loaded.
+        let has_range = arms.iter().any(|a| {
+            contains_range_pattern(&a.pattern)
+                || flatten_pattern_alternatives(&a.pattern).into_iter().any(|p| self.pattern_constant(p).is_some())
+        });
         if has_range {
             let (scrutinee_op, scrutinee_ty) = self.lower_expr(scrutinee)?;
             let (scrutinee_op, scrutinee_ty) = self.peel_heap_value(scrutinee_op, scrutinee_ty);
@@ -1569,12 +1573,13 @@ impl<'a> MirLowerer<'a> {
                 no_match
             };
 
-            // Catch-all patterns jump straight to the body.
-            let is_catch_all = matches!(
-                &arm.pattern.kind,
-                PatternKind::Wildcard
-                    | PatternKind::Ident(_)
-            );
+            // Catch-all patterns jump straight to the body. A constant
+            // tests one value, so it isn't one.
+            let is_catch_all = match &arm.pattern.kind {
+                PatternKind::Wildcard => true,
+                PatternKind::Ident(_) => self.pattern_constant(&arm.pattern).is_none(),
+                _ => false,
+            };
 
             if !is_catch_all {
                 // Build the condition by OR-ing the condition of each alternative.
@@ -1601,7 +1606,7 @@ impl<'a> MirLowerer<'a> {
             self.builder.switch_to_block(arm_body_blocks[i]);
 
             // Bind the scrutinee to a catch-all identifier if present.
-            if let PatternKind::Ident(name) = &arm.pattern.kind {
+            if let (PatternKind::Ident(name), true) = (&arm.pattern.kind, is_catch_all) {
                 // Scalar matches don't involve enums — just bind the value.
                 let bind_local = self.builder.alloc_local(name.clone(), scrutinee_ty.clone());
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
@@ -1705,6 +1710,14 @@ impl<'a> MirLowerer<'a> {
                     },
                 }));
             }
+            PatternKind::Ident(name) if self.pattern_constant(pattern).is_some() => {
+                let string = self.pattern_constant(pattern) == Some(true);
+                let is_equal = self.emit_constant_eq(scrutinee_op, name, string)?;
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: cond_local,
+                    rvalue: MirRValue::Use(MirOperand::Local(is_equal)),
+                }));
+            }
             PatternKind::Wildcard | PatternKind::Ident(_) => {
                 // Unconditional pass — caller should have handled this.
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
@@ -1749,6 +1762,42 @@ impl<'a> MirLowerer<'a> {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                 dst: out,
                 rvalue: MirRValue::BinaryOp { op: crate::BinOp::Eq, left: value.clone(), right: lit_op },
+            }));
+        }
+        Ok(out)
+    }
+
+    /// `value == C` as a bool local, for a module constant `C` in a pattern
+    /// (type.enums/PM9). The checker only lets through types a literal could
+    /// have, so this is the literal comparison with the constant's value in
+    /// the literal's place: by content for a string, by value otherwise.
+    pub(super) fn emit_constant_eq(
+        &mut self,
+        value: &MirOperand,
+        name: &str,
+        string: bool,
+    ) -> Result<crate::LocalId, LoweringError> {
+        // `u8.MAX` is a numeric type's constant; anything else a module's.
+        let constant = match name.split_once('.') {
+            Some((ty, field)) => super::expr::primitive_type_constant(ty, field, self.ctx.target()).map(|(op, _)| op),
+            None => self.materialize_module_const(name)?.map(|(local, _)| MirOperand::Local(local)),
+        };
+        let Some(constant) = constant else {
+            return Err(LoweringError::InvalidConstruct(format!(
+                "pattern `{name}` was checked as a constant, but no constant has that name here"
+            )));
+        };
+        let out = self.builder.alloc_temp(MirType::Bool);
+        if string {
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(out),
+                func: FunctionRef::borrowing("rask_string_eq"),
+                args: vec![value.clone(), constant],
+            }));
+        } else {
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: out,
+                rvalue: MirRValue::BinaryOp { op: crate::BinOp::Eq, left: value.clone(), right: constant },
             }));
         }
         Ok(out)

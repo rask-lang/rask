@@ -110,7 +110,7 @@ impl<'a> MirLowerer<'a> {
                     ok => find(ok).map(|v| path(false, false, None, v)),
                 }
             }
-            rask_types::PatternTarget::Binding => None,
+            rask_types::PatternTarget::Binding | rask_types::PatternTarget::Constant { .. } => None,
         }
     }
 

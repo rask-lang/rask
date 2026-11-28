@@ -1407,6 +1407,21 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// A module constant used as a pattern whose type has no literal form, so
+    /// "equal to it" would need the type's own equality (type.enums/PM9).
+    #[error("constant `{name}` of type `{ty}` can't be a pattern")]
+    ConstantPatternType { name: String, ty: Type, span: Span },
+
+    /// A lowercase name in a pattern that names a module constant. It binds a
+    /// new variable that hides the constant and takes every value, where the
+    /// writer meant to compare (type.enums/PM9).
+    #[error("`{name}` in a pattern binds a new variable that hides the constant")]
+    PatternHidesConstant { name: String, span: Span },
+
+    /// `x is 3` and `x is MAX`: an equality test, which `==` spells.
+    #[error("`{shown} is {value}` is spelled `{shown} == {value}`")]
+    ValueTestWithIs { shown: String, value: String, span: Span },
+
     /// A capitalised bare name in a pattern that names no variant of the
     /// value's enum and no type. A binding starts lowercase, so this is a
     /// misspelled or foreign variant, never a name to bind.
@@ -2093,6 +2108,7 @@ impl TypeError {
             PatternVariantMismatch { scrutinee, .. } => *scrutinee = f(scrutinee),
             TupleArity { tuple, .. } => *tuple = f(tuple),
             RangeNotCountable { ty, .. } => *ty = f(ty),
+            ConstantPatternType { ty, .. } => *ty = f(ty),
             IfWithoutElseValue { found, .. } => *found = f(found),
 
             LinearInContainer { elem, .. } => *elem = f(elem),
@@ -2307,6 +2323,9 @@ impl TypeError {
             | ElseBindingNotResult { .. }
             | TypeTestOnOptional { .. }
             | PatternNameNotVariant { .. }
+            | ConstantPatternType { .. }
+            | PatternHidesConstant { .. }
+            | ValueTestWithIs { .. }
             | NegatedAbsenceTest { .. }
             | TryInEnsure { .. }
             | LegacyWrapperConstructor { .. }

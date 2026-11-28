@@ -2900,7 +2900,16 @@ impl Resolver {
                 .scopes
                 .lookup(name)
                 .and_then(|id| self.symbols.get(id))
-                .is_some_and(|sym| matches!(sym.kind, SymbolKind::EnumVariant { .. }))
+                .is_some_and(|sym| match sym.kind {
+                    SymbolKind::EnumVariant { .. } => true,
+                    // `MAX_RETRIES => …` compares against the constant
+                    // (type.enums/PM9). Capitals never bind, so only a
+                    // capitalised name can mean one.
+                    SymbolKind::Variable { mutable: false } => {
+                        !rask_ast::expr::pattern_name_binds(name)
+                    }
+                    _ => false,
+                })
     }
 
     /// Resolve a condition, defining its `is` and `? as` bindings in the
@@ -2993,6 +3002,12 @@ impl Resolver {
                 // it looks like a type here, and it is never one a pattern
                 // tests for. `EngineStart(time) => …` binds `time`.
                 if self.pattern_name_is_not_a_binding(name) {
+                    // A constant read here is a use like any other.
+                    if let Some(id) = self.scopes.lookup(name) {
+                        if matches!(self.symbols.get(id).map(|s| &s.kind), Some(SymbolKind::Variable { .. })) {
+                            self.resolutions.insert(pattern.id, id);
+                        }
+                    }
                     return;
                 }
                 self.define_pattern_binding(name, mutable);
