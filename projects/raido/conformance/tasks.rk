@@ -5,17 +5,17 @@
 import raido
 
 const TASKS: string = """
-func total(n: int) -> int {{
+func total(n: int) -> int \{
     let s = 0
-    for i in 0..n {{ s += ask() }}
+    for i in 0..n \{ s += ask() \}
     return s
-}}
+\}
 
-func start(n: int) {{
-    for i in 0..n {{ spawn(worker, i) }}
-}}
+func start(n: int) \{
+    for i in 0..n \{ spawn(worker, i) \}
+\}
 
-func worker(i: int) {{ note(i) }}
+func worker(i: int) \{ note(i) \}
 """
 
 // A hook paused in `ask` gets back exactly what the host resumes it with, as
@@ -70,11 +70,11 @@ claim spawned_tasks_arrive_in_order(n: u8) {
 }
 
 const RANDOM: string = """
-func draws(n: int) -> array<int> {{
+func draws(n: int) -> array<int> \{
     let out: array<int> = []
-    for i in 0..8 {{ out.push(random(n)) }}
+    for i in 0..8 \{ out.push(random(n)) \}
     return out
-}}
+\}
 """
 
 // random(n) draws from xoshiro128++ seeded by SplitMix64, reduced without

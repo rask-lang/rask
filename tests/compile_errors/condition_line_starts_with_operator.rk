@@ -9,7 +9,7 @@
 
 func over(total: i64, limit: i64) -> bool {
     if total
-        // ERROR: a line starts with `>`: end the line above with it
+        // ERROR: a line starts with `>`: end the line above with it [E0100]
         > limit {
         return true
     }
@@ -19,7 +19,7 @@ func over(total: i64, limit: i64) -> bool {
 func count(n: i64) -> i64 {
     mut k = n
     while k
-        // ERROR: a line starts with `-`: end the line above with it
+        // ERROR: a line starts with `-`: end the line above with it [E0100]
         - 1 > 0 {
         k -= 1
     }
