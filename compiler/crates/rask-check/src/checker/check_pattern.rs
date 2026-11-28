@@ -381,8 +381,8 @@ impl TypeChecker {
     /// (type.enums/PM9). A struct constant would need the type's own `eq`,
     /// which a guard spells out.
     fn check_constant_pattern(&mut self, pattern: &Pattern, name: &str, const_ty: Type, scrutinee_ty: &Type, span: Span) {
-        self.ctx.add_constraint(TypeConstraint::Equal(scrutinee_ty.clone(), const_ty.clone(), span));
         let at = if pattern.span.end > pattern.span.start { pattern.span } else { span };
+        self.ctx.add_constraint(TypeConstraint::Equal(scrutinee_ty.clone(), const_ty.clone(), at));
         let applied = self.ctx.apply(&const_ty);
         match self.constant_pattern_allowed(&applied) {
             Some(false) => {
