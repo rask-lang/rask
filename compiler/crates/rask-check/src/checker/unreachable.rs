@@ -119,7 +119,7 @@ impl TypeChecker {
             | StmtKind::Mut { init: e, .. }
             | StmtKind::LetTuple { init: e, .. }
             | StmtKind::MutTuple { init: e, .. }
-            | StmtKind::LetStruct { init: e, .. } => self.expr_leaves(e),
+            | StmtKind::LetPattern { init: e, .. } => self.expr_leaves(e),
             _ => None,
         }
     }
