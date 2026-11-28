@@ -39,6 +39,6 @@ func main() {
     let b = Acct(name: "b", ..a)
 
     // FIX: `..` passes over what you can't see
-    let Acct(name: n, ..) = a
+    let Acct(name as n, ..) = a
     println("{p.y} {bal} {name} {b.name} {n} {a.balance()}")
 }

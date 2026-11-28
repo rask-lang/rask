@@ -123,7 +123,7 @@ enum AppError {
 extend AppError {
     func message(self) -> string {
         match self {
-            NotFound(path: p) => format("not found: {}", p),
+            NotFound(path) => format("not found: {}", path),
             Timeout => "timed out",
         }
     }

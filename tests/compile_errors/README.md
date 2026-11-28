@@ -125,7 +125,7 @@ go down.
 | [linear_overwritten.rk](linear_overwritten.rk) | Assigning over a `@resource`, `Heap` or task handle that hasn't been consumed (L1, E0948) |
 | [receiver_and_element_aliasing.rk](receiver_and_element_aliasing.rk) | A `mutate self` receiver also passed as an argument (`b.absorb(b)`), and the same element twice (`both(mutate v[0], mutate v[0])`), E0870 |
 | [borrowed_field_taken.rk](borrowed_field_taken.rk) | Returning a non-Copy field of a `mutate` parameter or `mutate self` (E0872), and a `take self` method on a field of a borrowed parameter (E0835) |
-| [dead_match_arm.rk](dead_match_arm.rk) | An arm after a catch-all (a misspelt variant binds and becomes one), or the same variant tested twice (PM7, E0949) |
+| [dead_match_arm.rk](dead_match_arm.rk) | An arm after a catch-all (a lowercase name that binds), or the same variant tested twice (PM7, E0949) |
 | [generic_body_uses_concrete_type.rk](generic_body_uses_concrete_type.rk) | A generic body that treats `T` as a concrete type: `return 5` from `-> T`, a `U` returned as a `T`, `v.push(5)` into a `Vec<T>`. A number literal becomes a `T` only under `Integer`, `Float` or `Numeric` |
 | [pattern_names_wrong_variant.rk](pattern_names_wrong_variant.rk) | A pattern naming another enum's variant or one that doesn't exist (E0954), a qualified arm counted as a catch-all (E0340), a `bool` match missing `false`, and `c is Blue` that binds and so is always true |
 | [pattern_field_type.rk](pattern_field_type.rk) | A type after the colon in a field pattern. On a field of exactly that type, `Payment.Cash(amount: i32)`, it tests nothing (E0423) and the arm body still sees `amount`. On a union field it is a real test, so using the name it never bound is an error, a type the field can't hold is E0398, and a struct matched by position gets an E0416 whose fix isn't the E0423 form |
@@ -227,6 +227,16 @@ go down.
 | [match_errors.rk](match_errors.rk) | Non-exhaustive match, wildcard on linear resource, guard without diverge, or-pattern binding mismatch |
 | [nonexhaustive_match.rk](nonexhaustive_match.rk) | Non-exhaustive enum match |
 | [guarded_match_not_exhaustive.rk](guarded_match_not_exhaustive.rk) | A guarded arm covers nothing (#1402): a match whose only catch-all, or only arm for a variant, is guarded is non-exhaustive (E0864, E0340). It used to check and stop at runtime |
+| [condition_binding_reach.rk](condition_binding_reach.rk) | A name a condition bound, read where the test may not have held (E0220): under `\|\|`, under `!`, or in a plain expression like `let ok = a? as v` |
+| [else_reads_condition_binding.rk](else_reads_condition_binding.rk) | The else of an `if` reading a name its condition bound (E0221). Used to read as "undefined symbol" |
+| [condition_line_starts_with_operator.rk](condition_line_starts_with_operator.rk) | A condition whose next line starts with `>` or `-` (parse errors). The newline ended the condition, and the error used to be only "Expected '{' to start block"; it now says to end the line above with the operator |
+| [else_as_needs_is_test.rk](else_as_needs_is_test.rk) | `else as e` after a plain condition, which rules out nothing that has a value, and after an `&&` chain, where the else also runs when a later test fails (parse errors) |
+| [optional_second_spellings.rk](optional_second_spellings.rk) | `a is i64`, `a is i64 as n` (E0222) and `!(a is none)` (E0224) on a plain `i64?`, which `a?` and `a? as n` spell |
+| [pattern_capital_names_nothing.rk](pattern_capital_names_nothing.rk) | A capitalised pattern name that is no variant and no type, or a bare variant two branches of a `T or E` both have (E0223, `type.enums/PM8`). It used to bind, so a misspelt arm caught everything after it |
+| [guard_never_runs.rk](guard_never_runs.rk) | A guard whose else can't run: a lowercase name, a whole struct (E0225); and `let Dot = s` with no else, which is the pattern `Dot` (E0987) |
+| [guard_typed_or_tuple.rk](guard_typed_or_tuple.rk) | A guard on a typed name or a tuple, which take every value (parse errors) |
+| [guard_picks_branch.rk](guard_picks_branch.rk) | A guard whose whole pattern is a type test on a result or optional (E0226): `catch` and `??` are the guard there |
+| [resource_bound_mid_chain.rk](resource_bound_mid_chain.rk) | A resource bound before another `&&` test (E0858, `ctrl.flow/CF37`): when the later test fails nothing can close it |
 
 ### Closures
 
