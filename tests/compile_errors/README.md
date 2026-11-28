@@ -325,7 +325,7 @@ go down.
 | [unknown_package.rk](unknown_package.rk) | `import nosuchpkg` (E0207), and only that: every later `nosuchpkg.x` used to add an undefined-symbol error of its own |
 | [range_step_rules.rk](range_step_rules.rk) | `(0..10).step(0)` (E0337). The check looked for the range's type before the checker resolved it, so it never fired |
 | [call_site_markers_and_strategies.rk](call_site_markers_and_strategies.rk) | A `deleting` parameter called with `mutate` (E0330), a `Local` `Shared` where `Readers` is expected (E0381), and `using` an unknown context (E0342) |
-| [optional_operators.rk](optional_operators.rk) | `!x` on a `bool?` (E0830), and `else as e` on an optional, which has no error to bind (E0397) |
+| [optional_operators.rk](optional_operators.rk) | `!x` on a `bool?` (E0830), and `else as e` after an enum variant test, which leaves no error to bind (E0397) |
 | [interface_object_self.rk](interface_object_self.rk) | A `Self`-returning method called through `any Shape` (E0332); the same call on the concrete type is fine |
 | [union_rules.rk](union_rules.rk) | A `union` member that owns memory (E0934), and a union built from two members at once (E0938) |
 | [literal_operand_ambiguous.rk](literal_operand_ambiguous.rk) | `3 * tick` when both `i64` and `i32` multiply a `Tick` (E0895); a suffix picks one |

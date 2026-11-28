@@ -15,7 +15,7 @@ func pick(flag: bool) -> i64? {
 
 func main() {
     let p = pick(true)
-    // ERROR: an optional has no `some` pattern [E0954]
+    // ERROR: an optional has no `some` pattern [E0223]
     if p is some(v) {
         println(v)
     }
@@ -26,7 +26,7 @@ func main() {
     }
     let double = |x: i64| x * 2
     let maybe: (func(i64) -> i64)? = double
-    // ERROR: the same on an optional closure [E0954]
+    // ERROR: the same on an optional closure [E0223]
     if maybe is some(f) {
         println(f(1))
     }

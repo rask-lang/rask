@@ -8,9 +8,9 @@ struct Person {
 
 func main() {
     let p = Person(name: "a", age: 1)
-    let Person(name: name, ..) = p
+    let Person(name, ..) = p
     // ERROR: written while read [E0801]
-    mut Person(name: other, ..) = p
+    mut Person(name as other, ..) = p
     println(name)
     println(other)
 }

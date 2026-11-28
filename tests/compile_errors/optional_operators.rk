@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Compile Error: operators that don't reach through an optional
 //
-// `!x` on a `bool?` has no answer for an absent `x`. `else as e` names the
-// error a failed `if r?` produced, and an optional's absence carries none.
+// `!x` on a `bool?` has no answer for an absent `x`. `else as e` names
+// the other member of a `T or E` an `is` test ruled out, and a variant test
+// on an enum leaves no such member.
 
 func flag(k: i64) -> bool? {
     if k > 0 {
@@ -17,19 +18,17 @@ func negated(k: i64) -> bool {
     return !x
 }
 
-func find(k: i64) -> string? {
-    if k > 0 {
-        return "found"
-    }
-    return none
+enum Shape {
+    Circle(f64)
+    Dot
 }
 
-func bound(k: i64) {
-    // ERROR: `find` returns `string?`, so there's no error for `e` [E0397]
-    if find(k)? as v {
-        println(v)
+func bound(s: Shape) {
+    // ERROR: a variant test leaves no error behind for `e` [E0397]
+    if s is Circle(r) {
+        println("{r}")
     } else as e {
-        println("missing")
+        println("not a circle")
     }
 }
 
