@@ -347,7 +347,7 @@ impl<'a> MirLowerer<'a> {
         scrutinee: &Expr,
         arms: &[rask_ast::expr::MatchArm],
     ) -> Result<TypedOperand, LoweringError> {
-        use rask_ast::expr::{Pattern, PatternKind};
+        use rask_ast::expr::PatternKind;
 
         // Tuple pattern matching
         let has_tuple_patterns = arms.iter().any(|a| matches!(&a.pattern.kind, PatternKind::Tuple(_)));
@@ -1350,7 +1350,7 @@ impl<'a> MirLowerer<'a> {
         scrutinee_ty: MirType,
         arms: &[rask_ast::expr::MatchArm],
     ) -> Result<TypedOperand, LoweringError> {
-        use rask_ast::expr::{Pattern, PatternKind};
+        use rask_ast::expr::PatternKind;
 
         let merge_block = self.builder.create_block();
         let arm_body_blocks: Vec<BlockId> =

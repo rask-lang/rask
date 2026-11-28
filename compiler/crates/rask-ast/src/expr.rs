@@ -681,7 +681,8 @@ impl Pattern {
 
     fn collect_bound_names<'a>(&'a self, out: &mut Vec<&'a str>) {
         match &self.kind {
-            PatternKind::Ident(name) => out.push(name.as_str()),
+            PatternKind::Ident(name) if pattern_name_binds(name) => out.push(name.as_str()),
+            PatternKind::Ident(_) => {}
             PatternKind::Constructor { fields, .. } => {
                 for f in fields {
                     f.collect_bound_names(out);
@@ -705,6 +706,13 @@ impl Pattern {
             PatternKind::Wildcard | PatternKind::Literal(_) | PatternKind::Range { .. } => {}
         }
     }
+}
+
+/// Whether a bare name in a pattern binds. A capitalised name tests a variant
+/// or a type and never binds (type.enums/PM8), and neither does a path,
+/// `Status.Active`.
+pub fn pattern_name_binds(name: &str) -> bool {
+    !name.contains('.') && !name.starts_with(|c: char| c.is_ascii_uppercase())
 }
 
 /// The name of an expression's form, for diagnostics and instrumentation that

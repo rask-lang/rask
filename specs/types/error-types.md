@@ -345,7 +345,7 @@ Match arms dispatch on type and narrow the scrutinee in the arm. Two pattern fam
 
 | Rule | Description |
 |------|-------------|
-| **ER27: Type patterns** | `Type => …` tests which branch the value holds; the scrutinee keeps its type. `Type as name => …` binds that branch's value. On a plain `T?` the test is `x?` and the bind `x? as v`: `x is T` and `x is T as v` are E0222, and so is a `T as v =>` arm, since an arm below `none =>` takes the value by name (`v =>`). A field of type `T?` inside a larger pattern has no `?` to reach for, so a type pattern there stays. A type pattern is never a guard's whole pattern (E0226, `ctrl.flow/CF14`): `catch` and `??` are the guard |
+| **ER27: Type patterns** | `Type => …` tests which branch the value holds; the scrutinee keeps its type. `Type as name => …` binds that branch's value. On a plain `T?` the test is `x?` and the bind `x? as v`: `x is T` and `x is T as v` are E0222. A match arm, or a field of type `T?` inside a larger pattern, has no `?` to reach for, so a type pattern there stays. A type pattern is never a guard's whole pattern (E0226, `ctrl.flow/CF14`): `catch` and `??` are the guard |
 | **ER28: Variant patterns** | Enum variants use normal variant destructure (`IoError.NotFound(p)`, `ParseError.Syntax(line, col)`) — tests and destructures |
 | **ER29: Wildcard** | `_ => …` matches anything not covered |
 | **ER30: Exhaustiveness** | Match on `T or E` must cover T and every variant of E (or use `_`) |

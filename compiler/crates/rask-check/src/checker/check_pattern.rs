@@ -580,7 +580,7 @@ impl TypeChecker {
                     }
                 }
                 // A capitalised name tests a variant or a type and never
-                // binds (type.enums/EN16). Binding it caught everything: a
+                // binds (type.enums/PM8). Binding it caught everything: a
                 // misspelled `Circel` arm swallowed every shape the arms above
                 // missed, and `let Job(mode: Fast, n) = j else { … }` never
                 // took its else.

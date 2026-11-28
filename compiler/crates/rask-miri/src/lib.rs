@@ -489,8 +489,7 @@ mod tests {
     #[test]
     fn test_branch() {
         // func abs(x: i64) -> i64 {
-        //   if x < 0: return -x
-        //   else: return x
+        //   if x < 0 { return -x } else { return x }
         // }
         let func = make_func(
             "abs",

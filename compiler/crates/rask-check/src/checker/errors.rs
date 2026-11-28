@@ -1399,13 +1399,11 @@ pub enum TypeError {
         span: Span,
     },
 
-    /// `a is i64 as n` on a plain optional, which `a? as n` spells; in a
-    /// `match` arm, a name below the `none` arm.
+    /// `a is i64 as n` on a plain optional, which `a? as n` spells.
     #[error("a type test on an optional is spelled with `?`")]
     TypeTestOnOptional {
         shown: String,
         binding: Option<String>,
-        arm: bool,
         span: Span,
     },
 

@@ -8245,7 +8245,7 @@ OpenErr implements Error {
     func message(self) -> string { return "denied" }
 }
 func might_fail(ok: bool) -> i64 or OpenErr {
-    if !ok: return OpenErr.Denied
+    if !ok { return OpenErr.Denied }
     return 7
 }
 

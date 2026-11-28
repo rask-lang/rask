@@ -2008,7 +2008,9 @@ impl<'a> Printer<'a> {
                 }
             }
             ExprKind::IsPattern { expr, pattern } => {
-                self.format_expr(expr);
+                // `(a && b) is true` keeps its parentheses: without them the
+                // test takes `b` alone.
+                self.format_expr_inner(expr, Some(binding::IS + 1));
                 self.emit(" is ");
                 self.format_pattern(pattern);
             }
@@ -2100,7 +2102,7 @@ impl<'a> Printer<'a> {
                 self.emit(" catch ");
                 self.emit(&clause.binder);
                 self.emit(" => ");
-                self.format_expr(&clause.body);
+                self.format_fallback_body(&clause.body, None);
                 if need_parens {
                     self.emit(")");
                 }
@@ -2134,7 +2136,7 @@ impl<'a> Printer<'a> {
                 }
                 self.format_expr_inner(value, Some(binding::COALESCE));
                 self.emit(" ?? ");
-                self.format_expr_inner(default, Some(binding::COALESCE + 1));
+                self.format_fallback_body(default, Some(binding::COALESCE + 1));
                 if need_parens {
                     self.emit(")");
                 }
@@ -2516,6 +2518,14 @@ impl<'a> Printer<'a> {
                 }
             }
         }
+        // An `is` test and `x? as v` bind tighter than `&&` and `||`, and a
+        // chain of them is how a condition binds names (ctrl.flow/CF8):
+        // `if a? as x && x > 0` reads back as written.
+        let test = matches!(operand.kind, ExprKind::IsPattern { .. } | ExprKind::IsPresent { .. });
+        if test && matches!(op, BinOp::And | BinOp::Or) {
+            self.format_expr(operand);
+            return;
+        }
         if Self::binary_operand_needs_parens(&operand.kind) {
             self.emit("(");
             self.format_expr(operand);
@@ -2658,6 +2668,23 @@ impl<'a> Printer<'a> {
         }
     }
 
+    /// The body of a `catch` arm or the right side of `??`. A bare `return`,
+    /// `break` or `continue` there parses as a one-statement block with no
+    /// braces, and prints back without them: `catch _ => return none` came out
+    /// as a three-line block.
+    fn format_fallback_body(&mut self, body: &Expr, parent_prec: Option<u8>) {
+        if let ExprKind::Block(stmts) = &body.kind {
+            if stmts.len() == 1 && !self.source_text(body.span).starts_with('{') {
+                self.format_stmt(&stmts[0]);
+                return;
+            }
+        }
+        match parent_prec {
+            Some(_) => self.format_expr_inner(body, parent_prec),
+            None => self.format_expr(body),
+        }
+    }
+
     /// A one-statement block the source kept on one line stays on one line.
     /// Expanding them all is what made `fmt --check` red across the tree, and
     /// `if c { return 1 }` reads better as written than as three lines (#805).
@@ -2741,7 +2768,8 @@ impl<'a> Printer<'a> {
                     self.emit(fname);
                     match &fpat.kind {
                         PatternKind::Ident(n) if n == fname => {}
-                        PatternKind::Ident(n) => {
+                        // A rename binds; `inner: Inner.Good` tests the field.
+                        PatternKind::Ident(n) if pattern_name_binds(n) => {
                             self.emit(" as ");
                             self.emit(n);
                         }

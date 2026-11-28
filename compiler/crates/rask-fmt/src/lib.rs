@@ -845,6 +845,29 @@ func main() {
         assert!(output.contains(r#"benchmark "q \" b""#), "escapes should survive: {}", output);
     }
 
+    /// A chain of `is` tests and `x? as v` is how a condition binds names
+    /// across `&&`, and it reads back without parentheses.
+    #[test]
+    fn keeps_a_binding_chain_unparenthesized() {
+        let input = "func f(a: i64?, s: Shape) -> bool {\n    if a? as x && x > 0 || s is Circle(r) && r > 2 { return true }\n    return (a? && false) is true\n}\n";
+        assert_eq!(format_source(input), input);
+    }
+
+    /// `inner: Inner.Good` tests the field; only a lowercase name renames it.
+    #[test]
+    fn keeps_a_variant_under_a_named_field() {
+        let input = "func f(s: Shape) {\n    let Shape.Box(inner: Inner.Good, label as l) = s else { return }\n}\n";
+        assert_eq!(format_source(input), input);
+    }
+
+    /// A bare `return`, `break` or `continue` after `catch _ =>` or `??` stays
+    /// on the line it was written on.
+    #[test]
+    fn keeps_a_braceless_fallback_exit() {
+        let input = "func f(s: string, a: i64?) -> i64? {\n    let n = s.parse<i64>() catch _ => return none\n    let m = a ?? return none\n    return n + m\n}\n";
+        assert_eq!(format_source(input), input);
+    }
+
     #[test]
     fn handles_multiline_function() {
         let input = r#"

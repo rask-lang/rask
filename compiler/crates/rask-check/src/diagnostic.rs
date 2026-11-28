@@ -3075,15 +3075,7 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix("remove `try`")
                     .with_why("cleanup runs at scope exit, after the function has already decided what it returns — an error raised there has nowhere to go, so ensure ignores it by default and `else |e|` is how you see it [ctrl.ensure/ER3-ER4]")
             }
-            TypeTestOnOptional { shown, binding, arm: true, span } => {
-                let name = binding.clone().unwrap_or_else(|| "_".to_string());
-                Diagnostic::error(format!("`{shown}` is optional: an arm takes its value by name"))
-                    .with_code("E0222")
-                    .with_primary(*span, "a type test on an optional")
-                    .with_fix(format!("write `{name} => …` below the `none => …` arm"))
-                    .with_why("an optional holds its payload or nothing: after the `none` arm, what's left is the payload, so a name takes it; a type test is for picking one member of a `T or E` [type.optionals/OPT19]")
-            }
-            TypeTestOnOptional { shown, binding, arm: false, span } => {
+            TypeTestOnOptional { shown, binding, span } => {
                 let fix = match binding {
                     Some(n) => format!("{shown}? as {n}"),
                     None => format!("{shown}?"),
