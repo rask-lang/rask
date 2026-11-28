@@ -8397,10 +8397,15 @@ impl<'a> MirLowerer<'a> {
                 return Ok(PatternTest { matches, flat_payload: None });
             }
         }
+        // A tuple has no tag: its parts are the test. This fell through to
+        // the tag test, which read a tag out of the tuple, so `t is (3, 10)`
+        // was never true.
         // A variant nested inside a variant can't be one flat expression: the
         // inner tag means nothing until the outer one has passed, so it's
         // tested with branches and the answer collected in a bool (#1645).
-        if matches!(val_ty, MirType::Enum(_)) && self.has_nested_variant(pattern) {
+        if matches!(pattern.kind, rask_ast::expr::PatternKind::Tuple(_))
+            || (matches!(val_ty, MirType::Enum(_)) && self.has_nested_variant(pattern))
+        {
             let matches = self.collect_branch_test(|this, fail| {
                 this.emit_subpattern_test(val, val_ty, checked, pattern, fail)
             })?;
@@ -8543,10 +8548,10 @@ impl<'a> MirLowerer<'a> {
         };
         match &pattern.kind {
             PatternKind::Literal(lit) => Ok(Some(self.emit_literal_eq(value, lit)?)),
-            PatternKind::Ident(name) => match self.pattern_constant(pattern) {
-                Some(string) => Ok(Some(self.emit_constant_eq(value, name, string)?)),
-                None => Ok(None),
-            },
+            PatternKind::Ident(name) if self.pattern_constant(pattern) => {
+                Ok(Some(self.emit_constant_eq(value, name)?))
+            }
+            PatternKind::Ident(_) => Ok(None),
             PatternKind::Range { start, end } => {
                 let (lo, _) = self.lower_expr(start)?;
                 let (hi, _) = self.lower_expr(end)?;

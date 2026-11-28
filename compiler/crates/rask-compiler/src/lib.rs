@@ -1021,6 +1021,10 @@ fn check_package_scoped(
             .iter()
             .flat_map(|(_, decls)| package_scope::annotation_names(decls))
             .collect();
+        // Every dependency's constants, as qualified: an imported `MAX` in a
+        // pattern compares against it (type.enums/PM9).
+        let constants: std::collections::HashSet<String> =
+            merged.iter().flat_map(|(_, decls)| rask_ast::qualify::constant_names(decls)).collect();
         // Every dependency's types, as qualified: an unqualified import of one
         // of these is a type in the importer's scope (PC4).
         let dependency_types: std::collections::HashSet<String> =
@@ -1034,7 +1038,7 @@ fn check_package_scoped(
         let (imported, shadowed) =
             package_scope::unqualified_imports(&pkg_ctx.all_decls, &root_scope);
         diags.extend(package_scope::type_params_named_like_types(&pkg_ctx.all_decls, &imported_types(&imported)));
-        package_scope::qualify_imported_names(&mut pkg_ctx.all_decls, &imported, &annotations);
+        package_scope::qualify_imported_names(&mut pkg_ctx.all_decls, &imported, &annotations, &constants);
         diags.extend(shadowed.iter().map(shadowed_import_diagnostic));
         diags.extend(
             package_scope::unimported_annotations(&mut pkg_ctx.all_decls, &root_visible, &annotations)
@@ -1047,7 +1051,7 @@ fn check_package_scoped(
             package_scope::qualify_references(decls, &visible, &annotations);
             let (imported, shadowed) = package_scope::unqualified_imports(decls, &scope);
             diags.extend(package_scope::type_params_named_like_types(decls, &imported_types(&imported)));
-            package_scope::qualify_imported_names(decls, &imported, &annotations);
+            package_scope::qualify_imported_names(decls, &imported, &annotations, &constants);
             diags.extend(shadowed.iter().map(shadowed_import_diagnostic));
             diags.extend(
                 package_scope::unimported_annotations(decls, &visible, &annotations)

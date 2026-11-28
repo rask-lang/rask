@@ -359,7 +359,7 @@ impl<'a> MirLowerer<'a> {
         // Nor can a constant: its value is only known once it's loaded.
         let has_range = arms.iter().any(|a| {
             contains_range_pattern(&a.pattern)
-                || flatten_pattern_alternatives(&a.pattern).into_iter().any(|p| self.pattern_constant(p).is_some())
+                || flatten_pattern_alternatives(&a.pattern).into_iter().any(|p| self.pattern_constant(p))
         });
         if has_range {
             let (scrutinee_op, scrutinee_ty) = self.lower_expr(scrutinee)?;
@@ -1577,7 +1577,7 @@ impl<'a> MirLowerer<'a> {
             // tests one value, so it isn't one.
             let is_catch_all = match &arm.pattern.kind {
                 PatternKind::Wildcard => true,
-                PatternKind::Ident(_) => self.pattern_constant(&arm.pattern).is_none(),
+                PatternKind::Ident(_) => !self.pattern_constant(&arm.pattern),
                 _ => false,
             };
 
@@ -1710,9 +1710,8 @@ impl<'a> MirLowerer<'a> {
                     },
                 }));
             }
-            PatternKind::Ident(name) if self.pattern_constant(pattern).is_some() => {
-                let string = self.pattern_constant(pattern) == Some(true);
-                let is_equal = self.emit_constant_eq(scrutinee_op, name, string)?;
+            PatternKind::Ident(name) if self.pattern_constant(pattern) => {
+                let is_equal = self.emit_constant_eq(scrutinee_op, name)?;
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                     dst: cond_local,
                     rvalue: MirRValue::Use(MirOperand::Local(is_equal)),
@@ -1767,7 +1766,7 @@ impl<'a> MirLowerer<'a> {
         Ok(out)
     }
 
-    /// `value == C` as a bool local, for a module constant `C` in a pattern
+    /// `value == C` as a bool local, for a constant `C` in a pattern
     /// (type.enums/PM9). The checker only lets through types a literal could
     /// have, so this is the literal comparison with the constant's value in
     /// the literal's place: by content for a string, by value otherwise.
@@ -1775,20 +1774,20 @@ impl<'a> MirLowerer<'a> {
         &mut self,
         value: &MirOperand,
         name: &str,
-        string: bool,
     ) -> Result<crate::LocalId, LoweringError> {
         // `u8.MAX` is a numeric type's constant; anything else a module's.
         let constant = match name.split_once('.') {
-            Some((ty, field)) => super::expr::primitive_type_constant(ty, field, self.ctx.target()).map(|(op, _)| op),
-            None => self.materialize_module_const(name)?.map(|(local, _)| MirOperand::Local(local)),
+            Some((ty, field)) => super::expr::primitive_type_constant(ty, field, self.ctx.target()),
+            None => self.materialize_module_const(name)?.map(|(local, ty)| (MirOperand::Local(local), ty)),
         };
-        let Some(constant) = constant else {
+        let Some((constant, ty)) = constant else {
             return Err(LoweringError::InvalidConstruct(format!(
                 "pattern `{name}` was checked as a constant, but no constant has that name here"
             )));
         };
         let out = self.builder.alloc_temp(MirType::Bool);
-        if string {
+        // A buffer is a string here: the checker turns `bytes` away.
+        if ty == MirType::Buffer {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(out),
                 func: FunctionRef::borrowing("rask_string_eq"),

@@ -102,7 +102,7 @@ impl Interpreter {
             PatternKind::Ident(name) => {
                 // A module constant tests the value against the constant's,
                 // the way a literal in its place would (type.enums/PM9).
-                if let Some(PatternTarget::Constant { .. }) = self.pattern_targets.get(&pattern.id) {
+                if let Some(PatternTarget::Constant) = self.pattern_targets.get(&pattern.id) {
                     // `u8.MAX` is a numeric type's constant, not a binding.
                     let constant = match name.split_once('.') {
                         Some((ty, field)) => crate::interp::eval_expr::primitive_type_constant(ty, field, self.types.target())?,

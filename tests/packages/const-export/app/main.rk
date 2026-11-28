@@ -3,6 +3,8 @@
 import libpkg
 import libpkg.{GREETING}
 
+const span = 5
+
 func greet(word: string) -> string {
     return match word {
         GREETING => "a greeting"
@@ -25,5 +27,8 @@ func main() {
     println("{greet("hei")} {greet("ha det")}")
     println("{size(99)} {size(3)}")
     println("{libpkg.describe(99)} {libpkg.describe(1)}")
+    let c = libpkg.Circle(r: 1)
+    println("{libpkg.shape_name(libpkg.Shape.Circle(c))} {libpkg.shape_name(libpkg.Shape.Dot)}")
+    println("{libpkg.echo(span + 2)}")
     return
 }

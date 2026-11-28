@@ -384,38 +384,41 @@ impl TypeChecker {
         self.ctx.add_constraint(TypeConstraint::Equal(scrutinee_ty.clone(), const_ty.clone(), span));
         let at = if pattern.span.end > pattern.span.start { pattern.span } else { span };
         let applied = self.ctx.apply(&const_ty);
-        match self.constant_pattern_kind(&applied) {
-            Some(string) => {
-                self.pattern_targets.insert(pattern.id, rask_types::PatternTarget::Constant { string });
-            }
-            None => {
+        match self.constant_pattern_allowed(&applied) {
+            Some(false) => {
                 self.errors.push(TypeError::ConstantPatternType { name: name.to_string(), ty: applied, span: at });
+                return;
             }
+            // An unannotated constant whose type isn't solved yet is judged
+            // once it is.
+            None => self.pending_constant_patterns.push((name.to_string(), const_ty, at)),
+            Some(true) => {}
         }
+        self.pattern_targets.insert(pattern.id, rask_types::PatternTarget::Constant);
     }
 
     /// Whether a constant of `ty` can stand in a pattern: a number, char, bool
     /// or string, or a nominal type over one that keeps its `Equal`, whose
-    /// equality is the underlying value's (type-aliases T12). `Some(true)` for
-    /// a string, which compares by content.
-    fn constant_pattern_kind(&self, ty: &Type) -> Option<bool> {
+    /// equality is the underlying value's (type-aliases T12). `None` while
+    /// the type is still unsolved.
+    pub(super) fn constant_pattern_allowed(&self, ty: &Type) -> Option<bool> {
         match normalize_type(ty, &self.types) {
-            Type::String => Some(true),
-            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize
+            Type::String
+            | Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize
             | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::Usize
-            | Type::F32 | Type::F64 | Type::Bool | Type::Char
-            | Type::Var(_) | Type::Error => Some(false),
+            | Type::F32 | Type::F64 | Type::Bool | Type::Char | Type::Error => Some(true),
+            Type::Var(_) => None,
             Type::Named(id) => match self.types.get(id) {
                 Some(TypeDef::NominalAlias { underlying, with_interfaces, type_params, .. })
                     if type_params.is_empty()
                         && with_interfaces.iter().any(|i| i.bare_name() == Some("Equal")) =>
                 {
                     let underlying = underlying.clone();
-                    self.constant_pattern_kind(&underlying)
+                    self.constant_pattern_allowed(&underlying)
                 }
-                _ => None,
+                _ => Some(false),
             },
-            _ => None,
+            _ => Some(false),
         }
     }
 
@@ -549,7 +552,7 @@ impl TypeChecker {
                 // `u8.MAX` is a number and compares like one (type.enums/PM9).
                 if let Some(const_ty) = name
                     .split_once('.')
-                    .and_then(|(ty, field)| Self::primitive_type_constant(ty, field))
+                    .and_then(|(ty, field)| self.primitive_type_constant(ty, field))
                 {
                     self.check_constant_pattern(pattern, name, const_ty, scrutinee_ty, span);
                     return vec![];

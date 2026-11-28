@@ -419,8 +419,7 @@ pub enum PatternTarget {
     Binding,
     /// A module constant: the arm matches a value equal to it and binds
     /// nothing (type.enums/PM9). The name is the pattern's own spelling.
-    /// `string` says whether the value compares by content.
-    Constant { string: bool },
+    Constant,
     /// A type test on a `T or E`: whether the type it names is the error
     /// side (`true`) or the success side, and, when the error side is a
     /// union, which member it names. `member` indexes the union's members in

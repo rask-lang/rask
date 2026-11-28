@@ -5448,7 +5448,7 @@ impl<'a> MirLowerer<'a> {
             Some(
                 rask_types::PatternTarget::Binding
                 | rask_types::PatternTarget::Side { .. }
-                | rask_types::PatternTarget::Constant { .. },
+                | rask_types::PatternTarget::Constant,
             ) => false,
             None => {
                 crate::fallback::unresolved_pattern("lower/pattern_names_variant");
@@ -5464,14 +5464,10 @@ impl<'a> MirLowerer<'a> {
         matches!(self.pattern_target(pat), Some(rask_types::PatternTarget::Side { .. }))
     }
 
-    /// `Some(string)` when `pat` is a bare name the checker found to be a
-    /// module constant (type.enums/PM9): it tests the value against the
-    /// constant, by content when `string`.
-    pub(crate) fn pattern_constant(&self, pat: &rask_ast::expr::Pattern) -> Option<bool> {
-        match self.pattern_target(pat) {
-            Some(rask_types::PatternTarget::Constant { string }) => Some(*string),
-            _ => None,
-        }
+    /// Is `pat` a bare name the checker found to be a constant
+    /// (type.enums/PM9)? It tests the value against the constant.
+    pub(crate) fn pattern_constant(&self, pat: &rask_ast::expr::Pattern) -> bool {
+        matches!(self.pattern_target(pat), Some(rask_types::PatternTarget::Constant))
     }
 
     /// Does `pat`, a bare name, bind the value it matches? A recorded variant
@@ -5927,7 +5923,7 @@ impl<'a> MirLowerer<'a> {
         match &pattern.kind {
             PatternKind::Wildcard => Ok(()),
             PatternKind::Ident(_) if self.pattern_binds(pattern) => Ok(()),
-            PatternKind::Ident(_) if self.pattern_constant(pattern).is_some() => {
+            PatternKind::Ident(_) if self.pattern_constant(pattern) => {
                 let pass = self.builder.create_block();
                 self.emit_pattern_test(value, pattern, pass, fail)?;
                 self.builder.switch_to_block(pass);
@@ -6320,6 +6316,62 @@ impl<'a> MirLowerer<'a> {
         free
     }
 
+    /// Capture `name` if it's a local of the enclosing frame that the closure
+    /// hasn't bound itself.
+    fn note_free_name(
+        &self,
+        name: &str,
+        id: rask_ast::NodeId,
+        bound: &std::collections::HashSet<String>,
+        seen: &mut std::collections::HashSet<String>,
+        free: &mut Vec<(String, LocalId, MirType, bool)>,
+    ) {
+        if bound.contains(name) || seen.contains(name) {
+            return;
+        }
+        if let Some((local_id, ty)) = self.locals.get(name) {
+            seen.insert(name.to_string());
+            // The checker's answer, for `ClosureCapture::copy`.
+            let copy = self
+                .ctx
+                .lookup_raw_type(id)
+                .is_some_and(|t| self.ctx.type_defs.is_copy(&t));
+            free.push((name.to_string(), *local_id, ty.clone(), copy));
+        }
+    }
+
+    /// A constant in a pattern (type.enums/PM9) reads the constant, so the
+    /// closure captures it the way it captures `n == MAX`.
+    fn walk_pattern_constants(
+        &self,
+        pattern: &rask_ast::expr::Pattern,
+        bound: &std::collections::HashSet<String>,
+        seen: &mut std::collections::HashSet<String>,
+        free: &mut Vec<(String, LocalId, MirType, bool)>,
+    ) {
+        use rask_ast::expr::PatternKind;
+        match &pattern.kind {
+            PatternKind::Ident(name) => {
+                if self.pattern_constant(pattern) && !name.contains('.') {
+                    self.note_free_name(name, pattern.id, bound, seen, free);
+                }
+            }
+            PatternKind::Constructor { fields, .. } => {
+                for p in fields { self.walk_pattern_constants(p, bound, seen, free); }
+            }
+            PatternKind::Struct { fields, .. } => {
+                for (_, p) in fields { self.walk_pattern_constants(p, bound, seen, free); }
+            }
+            PatternKind::Tuple(elems) | PatternKind::Or(elems) => {
+                for p in elems { self.walk_pattern_constants(p, bound, seen, free); }
+            }
+            PatternKind::Wildcard
+            | PatternKind::Literal(_)
+            | PatternKind::Range { .. }
+            | PatternKind::TypePat { .. } => {}
+        }
+    }
+
     /// Recursive walk to find free variable references.
     fn walk_free_vars(
         &self,
@@ -6330,19 +6382,7 @@ impl<'a> MirLowerer<'a> {
     ) {
         use rask_ast::expr::ExprKind;
         match &expr.kind {
-            ExprKind::Ident(name) => {
-                if !bound.contains(name) && !seen.contains(name) {
-                    if let Some((local_id, ty)) = self.locals.get(name) {
-                        seen.insert(name.clone());
-                        // The checker's answer, for `ClosureCapture::copy`.
-                        let copy = self
-                            .ctx
-                            .lookup_raw_type(expr.id)
-                            .is_some_and(|t| self.ctx.type_defs.is_copy(&t));
-                        free.push((name.clone(), *local_id, ty.clone(), copy));
-                    }
-                }
-            }
+            ExprKind::Ident(name) => self.note_free_name(name, expr.id, bound, seen, free),
             ExprKind::Block(stmts) => {
                 self.walk_free_vars_block(stmts, bound, seen, free);
             }
@@ -6375,8 +6415,12 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Match { scrutinee, arms } => {
                 self.walk_free_vars(scrutinee, bound, seen, free);
                 for arm in arms {
+                    self.walk_pattern_constants(&arm.pattern, bound, seen, free);
                     let mut arm_bound = bound.clone();
                     collect_pattern_names(&arm.pattern, &mut arm_bound);
+                    if let Some(g) = &arm.guard {
+                        self.walk_free_vars(g, &arm_bound, seen, free);
+                    }
                     self.walk_free_vars(&arm.body, &arm_bound, seen, free);
                 }
             }
@@ -6435,13 +6479,15 @@ impl<'a> MirLowerer<'a> {
             }
             ExprKind::IfLet { expr: inner, pattern, then_branch, else_branch, else_binding: _ } => {
                 self.walk_free_vars(inner, bound, seen, free);
+                self.walk_pattern_constants(pattern, bound, seen, free);
                 let mut then_bound = bound.clone();
                 collect_pattern_names(pattern, &mut then_bound);
                 self.walk_free_vars(then_branch, &then_bound, seen, free);
                 if let Some(e) = else_branch { self.walk_free_vars(e, bound, seen, free); }
             }
-            ExprKind::IsPattern { expr: inner, .. } => {
+            ExprKind::IsPattern { expr: inner, pattern } => {
                 self.walk_free_vars(inner, bound, seen, free);
+                self.walk_pattern_constants(pattern, bound, seen, free);
             }
             ExprKind::Assert { condition, message } | ExprKind::Check { condition, message } => {
                 self.walk_free_vars(condition, bound, seen, free);
@@ -6537,8 +6583,9 @@ impl<'a> MirLowerer<'a> {
             StmtKind::MutTuple { init, .. } | StmtKind::LetTuple { init, .. } => {
                 self.walk_free_vars(init, bound, seen, free);
             }
-            StmtKind::LetPattern { init, else_branch, .. } => {
+            StmtKind::LetPattern { pattern, init, else_branch, .. } => {
                 self.walk_free_vars(init, bound, seen, free);
+                self.walk_pattern_constants(pattern, bound, seen, free);
                 if let Some(e) = else_branch {
                     self.walk_free_vars(e, bound, seen, free);
                 }
@@ -6555,6 +6602,7 @@ impl<'a> MirLowerer<'a> {
             }
             StmtKind::WhileLet { pattern, expr, body, .. } => {
                 self.walk_free_vars(expr, bound, seen, free);
+                self.walk_pattern_constants(pattern, bound, seen, free);
                 let mut body_bound = bound.clone();
                 collect_pattern_names(pattern, &mut body_bound);
                 self.walk_free_vars_block(body, &body_bound, seen, free);
@@ -6604,7 +6652,11 @@ fn collect_pattern_names(
 ) {
     use rask_ast::expr::PatternKind;
     match &pattern.kind {
-        PatternKind::Ident(name) => { names.insert(name.clone()); }
+        // A capitalised name is a variant or constant and binds nothing.
+        PatternKind::Ident(name) if rask_ast::expr::pattern_name_binds(name) => {
+            names.insert(name.clone());
+        }
+        PatternKind::Ident(_) => {}
         PatternKind::Constructor { fields, .. } => {
             for p in fields { collect_pattern_names(p, names); }
         }

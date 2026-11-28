@@ -5455,7 +5455,7 @@ impl TypeChecker {
 
         // Primitive type constants: u64.MAX, i32.MIN, etc.
         if let Some(name) = object.name() {
-            if let Some(ty) = Self::primitive_type_constant(name, field) {
+            if let Some(ty) = self.primitive_type_constant(name, field) {
                 return ty;
             }
 
@@ -5618,32 +5618,24 @@ impl TypeChecker {
     /// `UnresolvedNamed("i32")` instead meant nothing downstream could see a
     /// number there, so `i32.MAX == 2147483647` failed with "no method `eq`
     /// found for type `i32`".
-    pub(super) fn primitive_type_constant(type_name: &str, field: &str) -> Option<Type> {
-        let float_only = matches!(field, "EPSILON" | "NAN" | "INFINITY");
-        if !float_only && !matches!(field, "MAX" | "MIN" | "ZERO" | "ONE") {
-            return None;
-        }
-        let ty = match type_name {
+    pub(super) fn primitive_type_constant(&self, type_name: &str, field: &str) -> Option<Type> {
+        // Exists exactly when the backends can produce its value.
+        self.types.target().numeric_constant(type_name, field)?;
+        Some(match type_name {
             "u8" => Type::U8,
             "u16" => Type::U16,
             "u32" => Type::U32,
             "u64" => Type::U64,
             "usize" => Type::Usize,
-            "u128" => Type::U128,
             "i8" => Type::I8,
             "i16" => Type::I16,
             "i32" => Type::I32,
             "i64" => Type::I64,
             "isize" => Type::Isize,
-            "i128" => Type::I128,
             "f32" => Type::F32,
             "f64" => Type::F64,
             _ => return None,
-        };
-        if float_only && !matches!(ty, Type::F32 | Type::F64) {
-            return None;
-        }
-        Some(ty)
+        })
     }
 
     /// A symbol's type, with its own type parameters in scope while it parses.
@@ -6321,9 +6313,7 @@ impl TypeChecker {
     fn reject_pattern_hiding_constant(&mut self, pattern: &Pattern) {
         match &pattern.kind {
             PatternKind::Ident(n) => {
-                if rask_ast::expr::pattern_name_binds(n)
-                    && matches!(self.lookup_binding_kind(n), Some(super::BindingKind::ModuleConst))
-                {
+                if rask_ast::expr::pattern_name_binds(n) && self.names_own_constant(n, pattern.span) {
                     self.errors.push(TypeError::PatternHidesConstant { name: n.clone(), span: pattern.span });
                 }
             }
@@ -6343,12 +6333,23 @@ impl TypeChecker {
                 }
             }
             PatternKind::TypePat { binding: Some(n), .. } => {
-                if matches!(self.lookup_binding_kind(n), Some(super::BindingKind::ModuleConst)) {
+                if self.names_own_constant(n, pattern.span) {
                     self.errors.push(TypeError::PatternHidesConstant { name: n.clone(), span: pattern.span });
                 }
             }
             _ => {}
         }
+    }
+
+    /// Does `name`, written at `at`, name a module constant of the package
+    /// that wrote it?
+    ///
+    /// Workaround: a dependency's code still sees the root package's names
+    /// unrenamed, so without the package test a library's `limit => …` was
+    /// E0991 over the program's `const limit` (#2118).
+    fn names_own_constant(&self, name: &str, at: Span) -> bool {
+        matches!(self.lookup_binding_kind(name), Some(super::BindingKind::ModuleConst))
+            && self.const_spans.get(name).is_some_and(|decl| self.package_of(*decl) == self.package_of(at))
     }
 
     /// E0992: `x is 3` and `x is MAX` test one value, which `==` spells.

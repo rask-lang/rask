@@ -140,6 +140,14 @@ test "a constant inside a condition's pattern" {
         assert false
     }
     assert !(Attempt.Try(1) is Attempt.Try(MAX_RETRIES))
+    let t = ("{QUIT}", 3)
+    assert t is (QUIT, MAX_RETRIES)
+    assert !(t is (QUIT, 4))
+    if t is (word, MAX_RETRIES) {
+        assert word == "quit"
+    } else {
+        assert false
+    }
 }
 
 type Port = u16 implements Equal
@@ -194,4 +202,41 @@ test "a numeric type's constant" {
     assert level(255) == "full"
     assert level(0) == "empty"
     assert level(7) == "partial"
+}
+
+// No annotation, and not a literal: the type is settled after the functions
+// that use it are checked, and it still compares by content.
+const PREFIX = "qu"
+const JOINED = "{PREFIX}it"
+
+func joined(s: string) -> bool {
+    return match s {
+        JOINED => true
+        _ => false
+    }
+}
+
+test "an unannotated string constant built by interpolation" {
+    let typed = "{PREFIX}it"
+    assert joined(typed)
+    assert !joined("quilt")
+}
+
+test "a constant in a pattern inside a closure" {
+    let bound = 5
+    let label = |n: i64| -> string {
+        return match n {
+            MAX_RETRIES => "max {MAX_RETRIES}"
+            k if k > bound => "big"
+            _ => "small"
+        }
+    }
+    let quits = |r: Reply| -> bool {
+        return r is Reply(word: QUIT, code: _)
+    }
+    assert label(3) == "max 3"
+    assert label(9) == "big"
+    assert label(1) == "small"
+    assert quits(Reply(word: "quit", code: 1))
+    assert !quits(Reply(word: "go", code: 1))
 }

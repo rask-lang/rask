@@ -338,11 +338,12 @@ pub fn qualify_imported_names(
     decls: &mut [Decl],
     imported: &HashMap<String, String>,
     annotations: &std::collections::HashSet<String>,
+    constants: &std::collections::HashSet<String>,
 ) {
     if imported.is_empty() {
         return;
     }
-    qualify::rewrite_references(decls, imported);
+    qualify::rewrite_references(decls, imported, constants);
     let imported_annotations: HashMap<String, String> = imported
         .iter()
         .filter(|(_, q)| annotations.contains(*q))

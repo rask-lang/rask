@@ -4,3 +4,5 @@ hei
 a greeting something else
 full room left
 at the limit under
+circle dot
+echo 7

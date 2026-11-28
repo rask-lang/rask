@@ -3606,6 +3606,7 @@ impl TypeChecker {
                 if let Some(value) = self.constant_initializer_value(&c.init) {
                     self.const_values.insert(c.name.clone(), value);
                 }
+                self.const_spans.insert(c.name.clone(), decl.span);
 
             }
             DeclKind::Test(t) => {
