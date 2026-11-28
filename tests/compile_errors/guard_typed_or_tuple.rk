@@ -7,9 +7,9 @@
 // stopped at the `else` with "expected a newline".
 
 func pick(ok: bool) -> i64 {
-    // ERROR: the else never runs
+    // ERROR: the else never runs [E0100]
     let n: i64 = 4 else { return 0 }
-    // ERROR: the else never runs
+    // ERROR: the else never runs [E0100]
     let (a, b) = (1, 2) else { return 0 }
     return n + a + b
 }

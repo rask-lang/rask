@@ -9,11 +9,11 @@
 // else runs when either test fails, so nothing says what `e` would hold.
 
 func pick(k: i64) -> i64 {
-    // ERROR: `else as` needs an `is` test
+    // ERROR: `else as` needs an `is` test [E0100]
     if k > 0 { return k } else as e { return 0 }
 }
 
 func positive(r: i64 or string) -> i64 {
-    // ERROR: `else as` needs the condition to be one `is` test
+    // ERROR: `else as` needs the condition to be one `is` test [E0100]
     if r is i64 as v && v > 0 { return v } else as e { return 0 }
 }

@@ -33,7 +33,7 @@ func flag(b: bool) -> i32 {
 
 func main() {
     let c = Color.Green
-    // ERROR: `Blue` isn't a variant, so it would bind and always match [E0954]
+    // ERROR: `Blue` isn't a variant, so it would bind and always match [E0223]
     if c is Blue {
         println("blue")
     }

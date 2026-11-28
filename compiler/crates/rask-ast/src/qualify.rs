@@ -21,7 +21,7 @@ pub fn qualify_in_place(decls: &mut [Decl], map: &HashMap<String, String>) {
         return;
     }
     let constants: HashSet<String> = constant_names(decls).filter_map(|n| map.get(&n).cloned()).collect();
-    rewrite_references(decls, map, &constants);
+    let _ = rewrite_references(decls, map, &constants);
     for decl in decls.iter_mut() {
         rename_declaration(decl, map);
     }
@@ -42,15 +42,25 @@ pub fn qualify_in_place(decls: &mut [Decl], map: &HashMap<String, String>) {
 /// spelling can be a variant of the scrutinee (`Circle` in
 /// `enum Shape { Circle(Circle) }`), and only the checker knows the
 /// scrutinee.
-pub fn rewrite_references(decls: &mut [Decl], map: &HashMap<String, String>, constants: &HashSet<String>) {
+///
+/// Returns the names of `map` that were found and rewritten: the program's
+/// uses of them, by the name it wrote.
+#[must_use]
+pub fn rewrite_references(
+    decls: &mut [Decl],
+    map: &HashMap<String, String>,
+    constants: &HashSet<String>,
+) -> HashSet<String> {
+    let mut used: HashSet<String> = HashSet::new();
     if map.is_empty() {
-        return;
+        return used;
     }
     for decl in decls.iter_mut() {
         let shadowed = names_bound_in(decl);
-        let mut r = Qualifier { map, shadowed: &shadowed, constants };
+        let mut r = Qualifier { map, shadowed: &shadowed, constants, used: &mut used };
         rewrite::rewrite_decl(decl, &mut r);
     }
+    used
 }
 
 /// The names of the module constants in `decls`.
@@ -65,21 +75,38 @@ struct Qualifier<'a> {
     map: &'a HashMap<String, String>,
     shadowed: &'a HashSet<String>,
     constants: &'a HashSet<String>,
+    used: &'a mut HashSet<String>,
 }
 
 impl Qualifier<'_> {
-    /// A name that names a declaration here, and isn't a local.
-    fn lookup(&self, name: &str) -> Option<&String> {
+    /// The new name for one that names a declaration here and isn't a local.
+    fn lookup(&mut self, name: &str) -> Option<String> {
         if self.shadowed.contains(name) {
             return None;
         }
-        self.map.get(name)
+        self.renamed(name)
+    }
+
+    /// The new name for `name`, with no shadow check, noting the use.
+    fn renamed(&mut self, name: &str) -> Option<String> {
+        let q = self.map.get(name)?;
+        self.used.insert(name.to_string());
+        Some(q.clone())
     }
 }
 
 impl Rewrite for Qualifier<'_> {
     fn ty(&mut self, t: &mut crate::ty::TypeExpr) {
         // A type can never name a local, so the shadow set doesn't apply.
+        let mut found: Vec<String> = Vec::new();
+        t.walk_paths(&mut |path| {
+            if let [n] = path {
+                if self.map.contains_key(n) {
+                    found.push(n.clone());
+                }
+            }
+        });
+        self.used.extend(found);
         t.rename(&|name| self.map.get(name).cloned());
     }
 
@@ -87,15 +114,15 @@ impl Rewrite for Qualifier<'_> {
         match &mut e.kind {
             ExprKind::Ident(name) | ExprKind::GenericName { name, .. } => {
                 if let Some(q) = self.lookup(name) {
-                    *name = q.clone();
+                    *name = q;
                 }
             }
             // A type name, so no shadow check.
-            ExprKind::StructLit { name, .. } => rename_path_head(name, |n| self.map.get(n).cloned()),
+            ExprKind::StructLit { name, .. } => rename_path_head(name, |n| self.renamed(n)),
             // `using pool { … }` names a declaration the same way a call does.
             ExprKind::UsingBlock { name, .. } => {
                 if let Some(q) = self.lookup(name) {
-                    *name = q.clone();
+                    *name = q;
                 }
             }
             _ => {}
@@ -113,8 +140,13 @@ impl Rewrite for Qualifier<'_> {
             PatternKind::Constructor { name, .. } | PatternKind::Struct { name, .. } => name,
             PatternKind::Ident(name) if name.contains('.') => name,
             PatternKind::Ident(name) if !crate::expr::pattern_name_binds(name) => {
-                if let Some(q) = self.lookup(name).filter(|q| self.constants.contains(*q)) {
-                    *name = q.clone();
+                // Check before `lookup`, which counts the name as a use.
+                let is_constant = !self.shadowed.contains(name.as_str())
+                    && self.map.get(name.as_str()).is_some_and(|q| self.constants.contains(q));
+                if is_constant {
+                    if let Some(q) = self.lookup(name) {
+                        *name = q;
+                    }
                 }
                 return;
             }
@@ -126,7 +158,7 @@ impl Rewrite for Qualifier<'_> {
             | PatternKind::Range { .. }
             | PatternKind::TypePat { .. } => return,
         };
-        rename_path_head(name, |n| self.map.get(n).cloned());
+        rename_path_head(name, |n| self.renamed(n));
     }
 }
 
@@ -135,7 +167,7 @@ impl Rewrite for Qualifier<'_> {
 /// `Shape`, `Shape.Circle` in a pattern, `Shape.Circle { r: 1 }` as a
 /// literal: the first segment is the declaration and the rest are its
 /// members, which keep their names.
-pub fn rename_path_head(name: &mut String, new_name: impl Fn(&str) -> Option<String>) {
+pub fn rename_path_head(name: &mut String, mut new_name: impl FnMut(&str) -> Option<String>) {
     let (head, tail) = match name.split_once('.') {
         Some((head, tail)) => (head, Some(tail)),
         None => (name.as_str(), None),

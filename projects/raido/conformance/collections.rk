@@ -7,20 +7,20 @@ import raido
 const SORT: string = """
 let calls = 0
 
-func by_key(a: int, b: int) -> bool {{
+func by_key(a: int, b: int) -> bool \{
     calls += 1
     return a % 7 < b % 7
-}}
+\}
 
-func sorted(csv: string) -> string {{
+func sorted(csv: string) -> string \{
     let items: array<int> = []
-    for part in csv.split(",") {{
+    for part in csv.split(",") \{
         items.push(int(part)!)
-    }}
+    \}
     calls = 0
     items.sort(by_key)
-    return "{{items}}|{{calls}}"
-}}
+    return "\{items\}|\{calls\}"
+\}
 """
 
 // The comparator sees the same calls in the same order as the specified merge
@@ -37,27 +37,27 @@ claim sort_is_the_specified_merge_sort(v: Vec<i64>) {
 }
 
 const MAP_ORDER: string = """
-func build(csv: string) -> map<int, int> {{
-    let m: map<int, int> = {{}}
+func build(csv: string) -> map<int, int> \{
+    let m: map<int, int> = \{\}
     let i = 0
-    for part in csv.split(",") {{
+    for part in csv.split(",") \{
         m[int(part)!] = i
         i += 1
-    }}
+    \}
     return m
-}}
+\}
 
-func order(csv: string) -> array<int> {{
+func order(csv: string) -> array<int> \{
     return build(csv).keys()
-}}
+\}
 
-func moved(csv: string) -> array<int> {{
+func moved(csv: string) -> array<int> \{
     let m = build(csv)
     let first = int(csv.split(",")[0])!
     m.remove(first)
     m[first] = -1
     return m.keys()
-}}
+\}
 """
 
 // Keys come back in the order they were first inserted: assigning to an

@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: operators that don't reach through an optional
+//
+// `!x` on a `bool?` has no answer for an absent `x`. `else as e` names
+// the other member of a `T or E` an `is` test ruled out, and a variant test
+// on an enum leaves no such member.
+
+func flag(k: i64) -> bool? {
+    if k > 0 {
+        return true
+    }
+    return none
+}
+
+func negated(k: i64) -> bool {
+    let x = flag(k)
+    // ERROR: negation doesn't reach through the optional [E0830]
+    return !x
+}
+
+enum Shape {
+    Circle(f64)
+    Dot
+}
+
+func bound(s: Shape) {
+    // ERROR: a variant test leaves no error behind for `e` [E0397]
+    if s is Circle(r) {
+        println("{r}")
+    } else as e {
+        println("not a circle")
+    }
+}
+
+func main() {
+}
