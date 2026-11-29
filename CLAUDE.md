@@ -13,7 +13,6 @@ something. Explain like a colleague at a whiteboard, in chat and in commits.
   one edited the other" beats "the aggregate aliases the source cell."
 - Say what a rule requires in words; don't cite its ID as the explanation.
 - A concrete example when you can: this input → got X → now gives Y.
-- Short and clear wins.
 
 ## I work from my phone
 
@@ -24,8 +23,8 @@ sentence plus closing keywords (`Closes #N`; a plain `#N` for related issues).
 
 - **No interim summaries.** Mid-task, speak only to ask a decision or report a
   blocker.
-- **Quiet wakes are silent.** A wake that finds nothing to do ends the turn
-  with no text.
+- **Quiet wakes get one line.** A wake that finds nothing to do says so in one
+  short line. An empty reply draws a re-prompt, a second full turn.
 - **New theme, new context.** When the work moves on (a PR merged, a different
   issue or design question), end your message with `New theme: /compact` so I
   compact before it starts.
@@ -38,13 +37,6 @@ sentence plus closing keywords (`Closes #N`; a plain `#N` for related issues).
   2. **Status**: one line. Branch, PR link, CI on the head, what it waits on.
 
   If state changes after a recap, send a fresh full one.
-- **Three questions are never for me.** Quick or proper fix: proper. Now or
-  follow-up: now (one developer, no reviewers, everything merges to main). "I
-  did the smaller thing; the alternative is bigger": do the bigger one. If the
-  recap would say "I patched it for now", you aren't done.
-- **Working out the proper solution is your job.** Read `specs/` and
-  [specs/RULINGS.md](specs/RULINGS.md), decide, do it. A decision reaches me
-  only when what's left is what I want the language to be and no spec says.
 
 ## Design is mostly settled
 
@@ -53,12 +45,12 @@ it loads with `specs/`. Don't re-derive them or open design debates inside
 implementation tasks. If one genuinely seems wrong, flag it once with a
 concrete reason, then drop it unless I bite.
 
-**Settled is not frozen.** Nobody uses this language yet. Backward
+**Settled is not frozen.** Nobody uses this language yet, so backward
 compatibility is never a reason for anything. When a design is wrong, change it
 everywhere in one go: rename, delete, rewrite the spec, break every call site.
-That rules out hedging to avoid breakage, stubs that wear a real name,
-"keep these two copies in step" comments, deprecation periods, aliases and
-shims. Weigh whether the result is better, not how much it breaks.
+No deprecation periods, aliases, shims, stubs that wear a real name, or "keep
+these two copies in step" comments. Weigh whether the result is better, not how
+much it breaks.
 
 **Don't re-litigate:**
 - Types over 16 bytes need explicit `.clone()` even when all fields are Copy.
@@ -69,25 +61,26 @@ shims. Weigh whether the result is better, not how much it breaks.
 
 ## Keep going
 
-**Don't hand back unless there's a decision only I can make.** Bug crunching
-has none: work the whole list. A judgment call with a defensible answer: pick
-it, say which way you went, carry on. When backends disagree, the interpreter
-is the reference. Stop for: a change that makes the flagship example worse, a
-spec question with no answer in `specs/`, credentials or an outward-facing
-action. A fix that trades one failure for a worse one: revert it and file what
-you learned.
+One developer, no reviewers, everything merges to main. So the proper fix, now,
+even when it's bigger than the task. Working it out is your job: read `specs/`
+and [specs/RULINGS.md](specs/RULINGS.md), decide, do it, and say which way you
+went. Bug crunching: work the whole list.
+
+Stop only for a change that makes the flagship example worse, a spec question
+with no answer in `specs/`, credentials, or an outward-facing action. A fix that
+trades one failure for a worse one: revert it and file what you learned.
+
+- A workaround is labelled as one in the comment and the commit, with the cause
+  filed. When a change removes its reason, remove it in the same edit.
+- A pre-existing failure found during other work gets filed (search issues
+  first, then a minimal repro), not ignored and not bundled in.
 
 ## Who does the work
 
 **The main session does the coding**, one task at a time. Its cache lives an
-hour, so a ten-minute build doesn't empty it, and it learns the codebase once.
-The night of 2026-11-16 ran seven Sonnet workers at once instead: builds slowed
-to ten minutes under the contention, each worker's cache expired while it
-waited, and every return rewrote a 300-600K context. That night cost about $250.
-Why each agent runs on what it does: `.claude/routing.md`.
+hour and survives a ten-minute build; a subagent's doesn't. What each agent
+runs on and the night that settled it: `.claude/routing.md`.
 
-- Keep the session small: read the lines you need (`grep -n`, `sed -n`), pipe
-  build and gate output through `tail` or `grep`, and compact at a theme change.
 - **One background worker at most**, for work that truly runs beside yours
   with a short brief (a release, a docs pass, a second bug in another crate).
   In a worktree, with the goal, branch and what done means. A report below the
@@ -113,8 +106,8 @@ reading it. Most turns used to be events. So:
   PRs (0 of 107 since September had a review), so a failed check is the only
   event worth a turn. Opening a PR subscribes the session by itself: call
   `unsubscribe_pr_activity` right after. After a push, set one `send_later`
-  for when CI should be done (10 minutes). When it fires, read the failed
-  checks only: none, end silently; some, fix them.
+  for when CI should be done (16 minutes; green runs take 14–16). When it
+  fires, read the failed checks only and fix any.
 - **Run an agent in the foreground when you'd only wait for it.** A background
   agent's report arrives as its own wake. Background is for when you have other
   work meanwhile.
@@ -133,35 +126,12 @@ catching wrong code. Don't add one without saying what bug it would have
 caught; when one makes simple tasks slow, say so in the recap. `/retro` at the
 end of a long session proposes edits to this file and prunes stale ones.
 
-## Debugging
-
-- If you can't explain why it's broken, you're not ready to fix it.
-- State the root cause in one sentence before the fix. If the diff doesn't
-  touch what that sentence names, it's a patch: trace deeper. A workaround is
-  labelled as one in the comment and the commit, with the cause filed.
-- A pre-existing failure found during other work gets filed (search issues
-  first, then open one with a minimal repro), not ignored and not bundled in.
-- When a change removes the reason for a workaround, remove the workaround in
-  the same edit.
-
-The binary, CLI, native-vs-interpreter rules and the traps that waste hours
-are in `.claude/rules/toolchain.md`, which loads with any `.rk`, compiler,
-runtime, stdlib or test file.
-
 ## Writing and syntax
 
 Source files (.rs, .rk) start with `// SPDX-License-Identifier: (MIT OR Apache-2.0)`.
-Docs and comments follow `.claude/rules/`. Bash: write test files with `Write`,
-put scratch scripts in `/tmp`, avoid pipes, redirects and `&&` (they break
-permission matching). Don't add yourself as a co-author to commits.
+Don't add yourself as a co-author to commits.
 
-**Rask, not Rust** ([specs/SYNTAX.md](specs/SYNTAX.md)): `let`/`mut` (never
-`let mut`; `const` only at module level), `func`, `extend`, `public`,
-`string`, `Token.Plus`, `try expr`, `T or E`, explicit `return`, newlines as
-terminators.
-
-Pipeline: `.rk → Lexer → Parser → Desugar → Resolve → TypeCheck → Comptime →
-Ownership → MIR → Codegen/Interp`. **Each pass hands its results down as data;
-no pass re-derives them from text.** A type is a `TypeExpr` or `Type`, never a
-string to `split('<')`. [compiler/CLAUDE.md](compiler/CLAUDE.md) has the crate
-map and loads under `compiler/`.
+**Rask, not Rust**: `let`/`mut` (never `let mut`; `const` only at module level),
+`func`, `extend`, `public`, `string`, `Token.Plus`, `try expr`, `T or E`,
+explicit `return`, newlines as terminators. The whole language on one page:
+`rask help agents`.

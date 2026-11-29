@@ -37,7 +37,8 @@ closing keywords (`Closes #N`).
 ### One recap, at the end
 
 - No interim summaries. Mid-task, speak only to ask a decision or report a blocker.
-- A check-in that finds nothing new ends the turn with no text.
+- A check-in that finds nothing new says so in one line. An empty reply draws
+  a re-prompt, a second full turn.
 - When you stop after substantial work, or I say "recap", write one recap for
   someone who saw none of the session. Sections, in order:
   1. **Decisions for me**: the 2–4 most questionable calls, each with the
@@ -62,10 +63,8 @@ closing keywords (`Closes #N`).
 
 ## Debugging discipline
 
-- Understand before changing. State the root cause in one sentence before
-  writing the fix; if the diff doesn't touch the thing that sentence names, it's
-  a patch. Workarounds are allowed only when labelled as such in the code and
-  the commit, with the real cause filed as an issue.
+- Fix the cause, not the symptom. A workaround is labelled as one in the code
+  and the commit, with the real cause filed as an issue.
 - When a reduction won't reproduce, stop writing reductions. Instrument the real
   program and let it tell you which value is wrong.
 - Errors that surface during unrelated work get filed, not ignored.
