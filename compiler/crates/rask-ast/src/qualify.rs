@@ -20,7 +20,8 @@ pub fn qualify_in_place(decls: &mut [Decl], map: &HashMap<String, String>) {
     if map.is_empty() {
         return;
     }
-    let _ = rewrite_references(decls, map);
+    let constants: HashSet<String> = constant_names(decls).filter_map(|n| map.get(&n).cloned()).collect();
+    let _ = rewrite_references(decls, map, &constants);
     for decl in decls.iter_mut() {
         rename_declaration(decl, map);
     }
@@ -36,25 +37,44 @@ pub fn qualify_in_place(decls: &mut [Decl], map: &HashMap<String, String>) {
 /// alone throughout it: erring that way leaves a reference that resolve
 /// reports, where erring the other way silently reads a local as a function.
 ///
+/// `constants` holds the new names that are constants. A bare capitalised
+/// name in a pattern is renamed only when it names one of those: the same
+/// spelling can be a variant of the scrutinee (`Circle` in
+/// `enum Shape { Circle(Circle) }`), and only the checker knows the
+/// scrutinee.
+///
 /// Returns the names of `map` that were found and rewritten: the program's
 /// uses of them, by the name it wrote.
 #[must_use]
-pub fn rewrite_references(decls: &mut [Decl], map: &HashMap<String, String>) -> HashSet<String> {
+pub fn rewrite_references(
+    decls: &mut [Decl],
+    map: &HashMap<String, String>,
+    constants: &HashSet<String>,
+) -> HashSet<String> {
     let mut used: HashSet<String> = HashSet::new();
     if map.is_empty() {
         return used;
     }
     for decl in decls.iter_mut() {
         let shadowed = names_bound_in(decl);
-        let mut r = Qualifier { map, shadowed: &shadowed, used: &mut used };
+        let mut r = Qualifier { map, shadowed: &shadowed, constants, used: &mut used };
         rewrite::rewrite_decl(decl, &mut r);
     }
     used
 }
 
+/// The names of the module constants in `decls`.
+pub fn constant_names(decls: &[Decl]) -> impl Iterator<Item = String> + '_ {
+    decls.iter().filter_map(|d| match &d.kind {
+        DeclKind::Const(c) => Some(c.name.clone()),
+        _ => None,
+    })
+}
+
 struct Qualifier<'a> {
     map: &'a HashMap<String, String>,
     shadowed: &'a HashSet<String>,
+    constants: &'a HashSet<String>,
     used: &'a mut HashSet<String>,
 }
 
@@ -111,12 +131,25 @@ impl Rewrite for Qualifier<'_> {
 
     fn pattern(&mut self, p: &mut Pattern) {
         // `Colour.Red` in a pattern is the enum's name and the variant's; only
-        // the enum is a declaration. A bare `Red` is a variant of whatever the
-        // scrutinee is, and there is nothing here to rename. A fieldless
-        // `Colour.Red` parses as an identifier pattern, dot included.
+        // the enum is a declaration. A fieldless `Colour.Red` parses as an
+        // identifier pattern, dot included. A bare capitalised name binds
+        // nothing: it's a variant of the scrutinee, a type, or a constant
+        // (type.enums/PM9), and is renamed only as a constant. A lowercase
+        // name binds and is never a reference.
         let name = match &mut p.kind {
             PatternKind::Constructor { name, .. } | PatternKind::Struct { name, .. } => name,
             PatternKind::Ident(name) if name.contains('.') => name,
+            PatternKind::Ident(name) if !crate::expr::pattern_name_binds(name) => {
+                // Check before `lookup`, which counts the name as a use.
+                let is_constant = !self.shadowed.contains(name.as_str())
+                    && self.map.get(name.as_str()).is_some_and(|q| self.constants.contains(q));
+                if is_constant {
+                    if let Some(q) = self.lookup(name) {
+                        *name = q;
+                    }
+                }
+                return;
+            }
             PatternKind::Wildcard
             | PatternKind::Ident(_)
             | PatternKind::Literal(_)

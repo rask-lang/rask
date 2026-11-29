@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A module constant in a pattern compares against the constant (#1769).
+//
+// `MAX_RETRIES => …` matches a value equal to `MAX_RETRIES`, the way `3 => …`
+// would, and binds nothing. Before, a capitalised name in a pattern had to be a
+// variant or a type, so the only way to match a constant was a guard:
+// `n if n == MAX_RETRIES => …`.
+
+const MAX_RETRIES = 3
+const LIMIT: i32 = -7
+const QUIT = "quit"
+const NEWLINE = '\n'
+const HALF = 0.5
+const ON = true
+
+func retry_label(n: i64) -> string {
+    return match n {
+        0 => "first try"
+        MAX_RETRIES => "last try"
+        k => "retry {k}"
+    }
+}
+
+func command(s: string) -> string {
+    return match s {
+        QUIT => "bye"
+        "help" => "usage"
+        other => "unknown {other}"
+    }
+}
+
+func kind(c: char) -> string {
+    return match c {
+        NEWLINE | '\r' => "line break"
+        _ => "text"
+    }
+}
+
+func below(n: i32) -> string {
+    return match n {
+        LIMIT => "at the limit"
+        _ => "elsewhere"
+    }
+}
+
+func scale(f: f64) -> string {
+    return match f {
+        HALF => "half"
+        _ => "other"
+    }
+}
+
+func switch_name(b: bool) -> string {
+    return match b {
+        ON => "on"
+        _ => "off"
+    }
+}
+
+enum Attempt {
+    Try(i64)
+    GaveUp
+}
+
+func attempt(a: Attempt) -> string {
+    return match a {
+        Attempt.Try(MAX_RETRIES) => "out of tries"
+        Attempt.Try(n) => "try {n}"
+        Attempt.GaveUp => "gave up"
+    }
+}
+
+struct Reply {
+    word: string
+    code: i64
+}
+
+func reply(r: Reply) -> string {
+    return match r {
+        Reply(word: QUIT, code) => "quit with {code}"
+        Reply(word, code: MAX_RETRIES) => "{word} at max"
+        _ => "plain"
+    }
+}
+
+func pair(p: (i64, string)) -> string {
+    return match p {
+        (MAX_RETRIES, QUIT) => "both"
+        (MAX_RETRIES, _) => "count"
+        (_, QUIT) => "word"
+        _ => "neither"
+    }
+}
+
+test "an integer constant matches its value and nothing else" {
+    assert retry_label(0) == "first try"
+    assert retry_label(3) == "last try"
+    assert retry_label(2) == "retry 2"
+    assert retry_label(4) == "retry 4"
+}
+
+test "a string constant compares by content" {
+    let half = "qu"
+    let typed = "{half}it"
+    assert command(typed) == "bye"
+    assert command("help") == "usage"
+    assert command("go") == "unknown go"
+}
+
+test "char, negative, float and bool constants" {
+    assert kind('\n') == "line break"
+    assert kind('\r') == "line break"
+    assert kind('a') == "text"
+    assert below(-7) == "at the limit"
+    assert below(7) == "elsewhere"
+    assert scale(0.5) == "half"
+    assert scale(0.25) == "other"
+    assert switch_name(true) == "on"
+    assert switch_name(false) == "off"
+}
+
+test "a constant inside a variant, a struct and a tuple" {
+    assert attempt(Attempt.Try(3)) == "out of tries"
+    assert attempt(Attempt.Try(1)) == "try 1"
+    assert attempt(Attempt.GaveUp) == "gave up"
+    assert reply(Reply(word: "quit", code: 9)) == "quit with 9"
+    assert reply(Reply(word: "go", code: 3)) == "go at max"
+    assert reply(Reply(word: "go", code: 1)) == "plain"
+    assert pair((3, "quit")) == "both"
+    assert pair((3, "go")) == "count"
+    assert pair((1, "quit")) == "word"
+    assert pair((1, "go")) == "neither"
+}
+
+test "a constant inside a condition's pattern" {
+    let a = Attempt.Try(3)
+    if a is Attempt.Try(MAX_RETRIES) {
+        assert true
+    } else {
+        assert false
+    }
+    assert !(Attempt.Try(1) is Attempt.Try(MAX_RETRIES))
+    let t = ("{QUIT}", 3)
+    assert t is (QUIT, MAX_RETRIES)
+    assert !(t is (QUIT, 4))
+    if t is (word, MAX_RETRIES) {
+        assert word == "quit"
+    } else {
+        assert false
+    }
+}
+
+type Port = u16 implements Equal
+type Email = string implements Equal
+
+const HTTP: Port = Port(80)
+const ADMIN = Email("root")
+
+func port(p: Port) -> string {
+    return match p {
+        HTTP => "http"
+        _ => "other"
+    }
+}
+
+func mailbox(e: Email) -> string {
+    return match e {
+        ADMIN => "admin"
+        _ => "user"
+    }
+}
+
+// A bool constant with a known value covers it, so no `_` is needed.
+func power(b: bool) -> string {
+    return match b {
+        ON => "on"
+        false => "off"
+    }
+}
+
+func level(b: u8) -> string {
+    return match b {
+        u8.MAX => "full"
+        u8.MIN => "empty"
+        _ => "partial"
+    }
+}
+
+test "a nominal type's constant compares by its underlying value" {
+    assert port(Port(80)) == "http"
+    assert port(Port(81)) == "other"
+    assert mailbox(Email("root")) == "admin"
+    assert mailbox(Email("ann")) == "user"
+}
+
+test "a bool constant covers its value" {
+    assert power(true) == "on"
+    assert power(false) == "off"
+}
+
+test "a numeric type's constant" {
+    assert level(255) == "full"
+    assert level(0) == "empty"
+    assert level(7) == "partial"
+}
+
+// No annotation, and not a literal: the type is settled after the functions
+// that use it are checked, and it still compares by content.
+const PREFIX = "qu"
+const JOINED = "{PREFIX}it"
+
+func joined(s: string) -> bool {
+    return match s {
+        JOINED => true
+        _ => false
+    }
+}
+
+test "an unannotated string constant built by interpolation" {
+    let typed = "{PREFIX}it"
+    assert joined(typed)
+    assert !joined("quilt")
+}
+
+test "a constant in a pattern inside a closure" {
+    let bound = 5
+    let label = |n: i64| -> string {
+        return match n {
+            MAX_RETRIES => "max {MAX_RETRIES}"
+            k if k > bound => "big"
+            _ => "small"
+        }
+    }
+    let quits = |r: Reply| -> bool {
+        return r is Reply(word: QUIT, code: _)
+    }
+    assert label(3) == "max 3"
+    assert label(9) == "big"
+    assert label(1) == "small"
+    assert quits(Reply(word: "quit", code: 1))
+    assert !quits(Reply(word: "go", code: 1))
+}

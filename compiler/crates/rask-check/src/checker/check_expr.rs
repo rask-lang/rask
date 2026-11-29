@@ -1087,6 +1087,8 @@ impl TypeChecker {
                 let bindings = self.check_pattern(pattern, &value_ty, expr.span);
                 self.reject_irrefutable_test(pattern, &bindings, &value_ty, expr.span);
                 self.reject_type_test_on_optional(value, pattern, &value_ty);
+                self.reject_value_test(value, pattern);
+                self.reject_pattern_hiding_constant(pattern);
                 for (name, ty) in bindings {
                     if !name.is_empty() {
                         self.define_local_bound(name, ty, super::BoundFrom::Payload);
@@ -1132,6 +1134,8 @@ impl TypeChecker {
                 let bindings = self.check_pattern(pattern, &value_ty, expr.span);
                 self.reject_irrefutable_test(pattern, &bindings, &value_ty, expr.span);
                 self.reject_type_test_on_optional(value, pattern, &value_ty);
+                self.reject_value_test(value, pattern);
+                self.reject_pattern_hiding_constant(pattern);
                 let names = bindings.iter().map(|(n, _)| n.clone()).filter(|n| !n.is_empty()).collect();
                 self.note_dead_binding(reach, names, pattern.span);
                 for (name, ty) in bindings {
@@ -1167,6 +1171,7 @@ impl TypeChecker {
                         seen.push(name);
                     }
                     self.note_arm_reach(&mut reach, arm, &bindings);
+                    self.reject_pattern_hiding_constant(&arm.pattern);
                     for (name, ty) in bindings {
                         self.define_local_bound(name, ty, super::BoundFrom::Payload);
                     }
@@ -5489,7 +5494,7 @@ impl TypeChecker {
 
         // Primitive type constants: u64.MAX, i32.MIN, etc.
         if let Some(name) = object.name() {
-            if let Some(ty) = Self::primitive_type_constant(name, field) {
+            if let Some(ty) = self.primitive_type_constant(name, field) {
                 return ty;
             }
 
@@ -5652,32 +5657,24 @@ impl TypeChecker {
     /// `UnresolvedNamed("i32")` instead meant nothing downstream could see a
     /// number there, so `i32.MAX == 2147483647` failed with "no method `eq`
     /// found for type `i32`".
-    pub(super) fn primitive_type_constant(type_name: &str, field: &str) -> Option<Type> {
-        let float_only = matches!(field, "EPSILON" | "NAN" | "INFINITY");
-        if !float_only && !matches!(field, "MAX" | "MIN" | "ZERO" | "ONE") {
-            return None;
-        }
-        let ty = match type_name {
+    pub(super) fn primitive_type_constant(&self, type_name: &str, field: &str) -> Option<Type> {
+        // Exists exactly when the backends can produce its value.
+        self.types.target().numeric_constant(type_name, field)?;
+        Some(match type_name {
             "u8" => Type::U8,
             "u16" => Type::U16,
             "u32" => Type::U32,
             "u64" => Type::U64,
             "usize" => Type::Usize,
-            "u128" => Type::U128,
             "i8" => Type::I8,
             "i16" => Type::I16,
             "i32" => Type::I32,
             "i64" => Type::I64,
             "isize" => Type::Isize,
-            "i128" => Type::I128,
             "f32" => Type::F32,
             "f64" => Type::F64,
             _ => return None,
-        };
-        if float_only && !matches!(ty, Type::F32 | Type::F64) {
-            return None;
-        }
-        Some(ty)
+        })
     }
 
     /// A symbol's type, with its own type parameters in scope while it parses.
@@ -6047,7 +6044,7 @@ impl TypeChecker {
         if Self::match_needs_wildcard(&resolved) || matches!(resolved, Type::Var(_)) {
             let mut has_wildcard = false;
             for pattern in patterns {
-                Self::collect_open_pattern(pattern, &mut has_wildcard);
+                self.collect_open_pattern(pattern, &mut has_wildcard);
             }
             if has_wildcard {
                 return None;
@@ -6144,18 +6141,25 @@ impl TypeChecker {
         )
     }
 
+    /// A bare name the pattern check found to be a module constant.
+    fn is_constant_pattern(&self, p: &Pattern) -> bool {
+        matches!(self.pattern_targets.get(&p.id), Some(rask_types::PatternTarget::Constant { .. }))
+    }
+
     /// Does this pattern match anything the arms above it didn't?
     ///
     /// A wildcard does. So does a bare name, which binds rather than tests —
     /// `match n { 1 => …, other => … }` has no gap even though nothing wrote
     /// `_`. A literal, a range and a constructor all test, so none of them
-    /// closes the match on their own.
-    fn collect_open_pattern(pattern: &Pattern, has_wildcard: &mut bool) {
+    /// closes the match on their own, and neither does a constant, which
+    /// tests one value (type.enums/PM9).
+    fn collect_open_pattern(&self, pattern: &Pattern, has_wildcard: &mut bool) {
         match &pattern.kind {
+            PatternKind::Ident(_) if self.is_constant_pattern(pattern) => {}
             PatternKind::Wildcard | PatternKind::Ident(_) => *has_wildcard = true,
             PatternKind::Or(alts) => {
                 for alt in alts {
-                    Self::collect_open_pattern(alt, has_wildcard);
+                    self.collect_open_pattern(alt, has_wildcard);
                 }
             }
             _ => {}
@@ -6279,6 +6283,7 @@ impl TypeChecker {
             PatternKind::Ident(n) if bindings.iter().any(|(b, _)| b == n) => {
                 reach.closed_by = Some(n.clone());
             }
+            _ if self.note_value_arm(reach, &arm.pattern, span) => {}
             PatternKind::Ident(n) => {
                 let tag = n.rsplit('.').next().unwrap_or(n).to_string();
                 if !reach.tags.insert(tag) {
@@ -6287,6 +6292,121 @@ impl TypeChecker {
             }
             _ => {}
         }
+    }
+
+    /// An arm whose every alternative is one value, a literal or a constant
+    /// (type.enums/PM9). It's dead when each of those values was tested by an
+    /// arm above: equal known values, or the same constant by name when its
+    /// value isn't known here. False when the arm isn't that shape.
+    fn note_value_arm(&mut self, reach: &mut ArmReach, pattern: &Pattern, span: Span) -> bool {
+        let alts: Vec<&Pattern> = match &pattern.kind {
+            PatternKind::Or(alts) => alts.iter().collect(),
+            _ => vec![pattern],
+        };
+        let mut keys = Vec::with_capacity(alts.len());
+        for alt in alts {
+            let shown = match &alt.kind {
+                PatternKind::Literal(e) => match e.as_literal() {
+                    Some(lit) => shown_literal(&lit),
+                    None => return false,
+                },
+                PatternKind::Ident(n) if self.is_constant_pattern(alt) => n.clone(),
+                _ => return false,
+            };
+            keys.push((self.pattern_value(alt), shown));
+        }
+        let same = |a: &(Option<rask_ast::expr::Literal>, String), b: &(Option<rask_ast::expr::Literal>, String)| {
+            (a.0.is_some() && a.0 == b.0) || a.1 == b.1
+        };
+        let earlier: Vec<&String> = keys
+            .iter()
+            .filter_map(|k| reach.values.iter().find(|v| same(k, v)).map(|v| &v.1))
+            .collect();
+        if earlier.len() == keys.len() {
+            let shown = earlier.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" | ");
+            self.errors.push(TypeError::UnreachableArm { earlier: shown, span });
+        }
+        reach.values.extend(keys);
+        true
+    }
+
+    /// The one value a literal or constant pattern matches, when it's known
+    /// here.
+    fn pattern_value(&self, p: &Pattern) -> Option<rask_ast::expr::Literal> {
+        match &p.kind {
+            PatternKind::Literal(e) => e.as_literal(),
+            PatternKind::Ident(name) if self.is_constant_pattern(p) => {
+                if let Some(v) = self.const_values.get(name) {
+                    return Some(v.clone());
+                }
+                let (ty, field) = name.split_once('.')?;
+                self.types.target().numeric_constant(ty, field)
+            }
+            _ => None,
+        }
+    }
+
+    /// E0991: a lowercase name in a `match` arm or an `is` pattern that
+    /// names a module constant. It binds and hides the constant, where the
+    /// writer meant to compare (type.enums/PM9).
+    fn reject_pattern_hiding_constant(&mut self, pattern: &Pattern) {
+        match &pattern.kind {
+            PatternKind::Ident(n) => {
+                if rask_ast::expr::pattern_name_binds(n) && self.names_own_constant(n, pattern.span) {
+                    self.errors.push(TypeError::PatternHidesConstant { name: n.clone(), span: pattern.span });
+                }
+            }
+            PatternKind::Constructor { fields, .. } => {
+                for f in fields {
+                    self.reject_pattern_hiding_constant(f);
+                }
+            }
+            PatternKind::Struct { fields, .. } => {
+                for (_, f) in fields {
+                    self.reject_pattern_hiding_constant(f);
+                }
+            }
+            PatternKind::Tuple(ps) | PatternKind::Or(ps) => {
+                for p in ps {
+                    self.reject_pattern_hiding_constant(p);
+                }
+            }
+            PatternKind::TypePat { binding: Some(n), .. } => {
+                if self.names_own_constant(n, pattern.span) {
+                    self.errors.push(TypeError::PatternHidesConstant { name: n.clone(), span: pattern.span });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Does `name`, written at `at`, name a module constant of the package
+    /// that wrote it?
+    ///
+    /// Workaround: a dependency's code still sees the root package's names
+    /// unrenamed, so without the package test a library's `limit => …` was
+    /// E0991 over the program's `const limit` (#2118).
+    fn names_own_constant(&self, name: &str, at: Span) -> bool {
+        matches!(self.lookup_binding_kind(name), Some(super::BindingKind::ModuleConst))
+            && self.const_spans.get(name).is_some_and(|decl| self.package_of(*decl) == self.package_of(at))
+    }
+
+    /// E0992: `x is 3` and `x is MAX` test one value, which `==` spells.
+    /// Inside a larger pattern a literal or constant is fine.
+    fn reject_value_test(&mut self, value: &Expr, pattern: &Pattern) {
+        let shown_value = match &pattern.kind {
+            PatternKind::Literal(e) => match e.as_literal() {
+                Some(lit) => shown_literal(&lit),
+                None => return,
+            },
+            PatternKind::Ident(n) if self.is_constant_pattern(pattern) => n.clone(),
+            _ => return,
+        };
+        let shown = match &value.kind {
+            ExprKind::Ident(n) => n.clone(),
+            _ => "x".to_string(),
+        };
+        self.errors.push(TypeError::ValueTestWithIs { shown, value: shown_value, span: pattern.span });
     }
 
     /// A value no row matches, one entry per column, or `None` when the rows
@@ -6359,8 +6479,9 @@ impl TypeChecker {
                 variants.iter().find_map(|(v, payload)| self.variant_gap(&rows, &first, v, payload, rest))
             }
             Columns::Bool => ["true", "false"].into_iter().find_map(|value| {
-                let tests = |p: &Pattern| matches!(&p.kind, PatternKind::Literal(e)
-                    if matches!(e.kind, ExprKind::Bool(b) if b.to_string() == value));
+                // A bool constant with a known value covers it like the literal.
+                let tests = |p: &Pattern| matches!(self.pattern_value(p),
+                    Some(rask_ast::expr::Literal::Bool(b)) if b.to_string() == value);
                 let mut gap = self.rows_gap(&tails(&|p| wild(p) || tests(p)), rest)?;
                 gap.insert(0, value.to_string());
                 Some(gap)
@@ -6494,7 +6615,7 @@ impl TypeChecker {
     fn is_wild(&self, p: &Pattern, col: &Type) -> bool {
         match &p.kind {
             PatternKind::Wildcard => true,
-            PatternKind::Ident(n) if n.contains('.') => false,
+            PatternKind::Ident(n) if n.contains('.') || self.is_constant_pattern(p) => false,
             PatternKind::Ident(n) => match self.columns_of(col) {
                 Columns::Leaves(leaves) => {
                     self.branch_named(&TypeExpr::named(n.as_str()), &leaves).is_none()
@@ -8598,6 +8719,21 @@ struct ArmReach {
     closed_by: Option<String>,
     /// Variants tested by a bare, unguarded arm.
     tags: std::collections::HashSet<String>,
+    /// Literals and constants tested by an unguarded arm: the value when it's
+    /// known, and the pattern as written.
+    values: Vec<(Option<rask_ast::expr::Literal>, String)>,
+}
+
+/// A literal as it's written in a pattern, for diagnostics.
+fn shown_literal(lit: &rask_ast::expr::Literal) -> String {
+    use rask_ast::expr::Literal;
+    match lit {
+        Literal::Int(n) => n.to_string(),
+        Literal::Float(f) => format!("{f:?}"),
+        Literal::Bool(b) => b.to_string(),
+        Literal::Str(s) => format!("{s:?}"),
+        Literal::Char(c) => format!("{c:?}"),
+    }
 }
 
 /// An unsuffixed literal, kept until its type is known (type.primitives/L9).

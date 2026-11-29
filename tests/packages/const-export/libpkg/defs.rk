@@ -13,3 +13,37 @@ func answer() -> i64 {
 }
 
 public const PICK: func() -> i64 = answer
+
+// A library matching on its own constant: the name is renamed with the
+// package, so the pattern has to be too (type.enums/PM9).
+public func describe(n: i64) -> string {
+    return match n {
+        LIMIT => "at the limit"
+        _ => "under"
+    }
+}
+
+// A bare variant spelled like one of the package's types stays a variant:
+// only a constant's name is renamed in a pattern.
+public struct Circle {
+    public r: i64
+}
+
+public enum Shape {
+    Circle(Circle)
+    Dot
+}
+
+public func shape_name(s: Shape) -> string {
+    return match s {
+        Circle => "circle"
+        Dot => "dot"
+    }
+}
+
+// The program declares `const span`; this is the library's own binding.
+public func echo(n: i64) -> string {
+    return match n {
+        span => "echo {span}"
+    }
+}

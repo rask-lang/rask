@@ -456,6 +456,9 @@ pub struct TypeChecker {
     /// Type tests on a `T or E` whose side is settled once inference is:
     /// (pattern, scrutinee, the type it names).
     pub(super) pending_pattern_sides: Vec<(NodeId, Type, Type)>,
+    /// Constants in patterns whose type wasn't solved when the arm was
+    /// checked: (name, type, span). Judged after solving (type.enums/PM9).
+    pub(super) pending_constant_patterns: Vec<(String, Type, rask_ast::Span)>,
     /// ER31a: `try` sites whose source error type wasn't known yet and whose
     /// target error enum could wrap it. Settled after constraint solving.
     /// (`try` node, source error, target error, span).
@@ -586,6 +589,13 @@ pub struct TypeChecker {
     /// Literals written as `match` patterns. One of a type built from
     /// literals can't be switched on (L9).
     pub(super) pattern_literals: std::collections::HashSet<NodeId>,
+    /// Module constants whose value is known here: a literal, a nominal
+    /// type's constructor around one, or another such constant. A constant
+    /// pattern with a known value counts as that literal for dead arms and
+    /// bool coverage (type.enums/PM9).
+    pub(super) const_values: HashMap<String, rask_ast::expr::Literal>,
+    /// Where each module constant is declared, for the package it belongs to.
+    pub(super) const_spans: HashMap<String, rask_ast::Span>,
     /// D2: `discard` on a Copy type, checked after literal defaulting.
     /// `let n = 7` is an unsolved integer var while the body is walked, so
     /// asking at the statement missed the commonest spelling of the case.
@@ -803,6 +813,7 @@ impl TypeChecker {
             error_wraps: HashMap::new(),
             pattern_targets: HashMap::new(),
             pending_pattern_sides: Vec::new(),
+            pending_constant_patterns: Vec::new(),
             pending_try_errors: Vec::new(),
             fallback_keeps_shape: std::collections::HashSet::new(),
             err_returns: std::collections::HashSet::new(),
@@ -827,6 +838,8 @@ impl TypeChecker {
             pending_int_literals: Vec::new(),
             pending_literals: Vec::new(),
             pattern_literals: std::collections::HashSet::new(),
+            const_values: HashMap::new(),
+            const_spans: HashMap::new(),
             pending_discards: Vec::new(),
             pending_match_wildcards: Vec::new(),
             pending_comptime_field_names: Vec::new(),
@@ -1294,6 +1307,12 @@ impl TypeChecker {
             .map(|(n, t)| (*n, self.ctx.apply(t)))
             .collect();
         let error_wraps = self.error_wraps.clone();
+        for (name, ty, span) in std::mem::take(&mut self.pending_constant_patterns) {
+            let ty = self.ctx.apply(&ty);
+            if self.constant_pattern_allowed(&ty) == Some(false) {
+                self.errors.push(TypeError::ConstantPatternType { name, ty, span });
+            }
+        }
         for (id, scrutinee, named) in std::mem::take(&mut self.pending_pattern_sides) {
             if let Some(target) = self.pattern_side(&scrutinee, &named) {
                 self.pattern_targets.insert(id, target);

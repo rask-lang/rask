@@ -351,11 +351,12 @@ pub fn qualify_imported_names(
     decls: &mut [Decl],
     imported: &HashMap<String, String>,
     annotations: &std::collections::HashSet<String>,
+    constants: &std::collections::HashSet<String>,
 ) -> std::collections::HashSet<String> {
     if imported.is_empty() {
         return Default::default();
     }
-    let mut used = qualify::rewrite_references(decls, imported);
+    let mut used = qualify::rewrite_references(decls, imported, constants);
     let imported_annotations: HashMap<String, String> = imported
         .iter()
         .filter(|(_, q)| annotations.contains(*q))
@@ -449,12 +450,21 @@ impl Rewrite for ReferenceQualifier<'_> {
             | PatternKind::Range { .. }
             | PatternKind::TypePat { .. } => return,
         };
-        // `libpkg.Colour.Red` — package, enum, variant.
+        // `libpkg.Colour.Red` is package, enum, variant; `libpkg.MAX` is a
+        // constant (type.enums/PM9) and `libpkg.Cat` a type.
         let parts: Vec<&str> = name.split('.').collect();
-        if parts.len() == 3 {
-            if let Some(q) = self.resolve(parts[0], parts[1]) {
-                *name = format!("{}.{}", q, parts[2]);
+        match parts.as_slice() {
+            [pkg, member, variant] => {
+                if let Some(q) = self.resolve(pkg, member) {
+                    *name = format!("{}.{}", q, variant);
+                }
             }
+            [pkg, member] => {
+                if let Some(q) = self.resolve(pkg, member) {
+                    *name = q.clone();
+                }
+            }
+            _ => {}
         }
     }
 }

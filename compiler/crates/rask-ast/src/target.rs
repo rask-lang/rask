@@ -76,6 +76,54 @@ impl Target {
         self.c_char_unsigned
     }
 
+    /// type.primitives/NT1: `ZERO`, `ONE`, `MIN` and `MAX` on every numeric
+    /// type, and `EPSILON`, `NAN` and `INFINITY` on the floats. `usize` and
+    /// `isize` take this target's width. One table for the checker, MIR and
+    /// the interpreter, so a constant pattern and the value it's compared
+    /// with can't disagree.
+    pub fn numeric_constant(&self, type_name: &str, field: &str) -> Option<crate::expr::Literal> {
+        use crate::expr::Literal;
+        if matches!(type_name, "f32" | "f64") {
+            let narrow = type_name == "f32";
+            return Some(Literal::Float(match field {
+                "ZERO" => 0.0,
+                "ONE" => 1.0,
+                "MIN" if narrow => f32::MIN as f64,
+                "MIN" => f64::MIN,
+                "MAX" if narrow => f32::MAX as f64,
+                "MAX" => f64::MAX,
+                "EPSILON" if narrow => f32::EPSILON as f64,
+                "EPSILON" => f64::EPSILON,
+                "INFINITY" => f64::INFINITY,
+                "NAN" => f64::NAN,
+                _ => return None,
+            }));
+        }
+        let type_name = match type_name {
+            "usize" => self.usize_spelling(),
+            "isize" => self.isize_spelling(),
+            other => other,
+        };
+        let (min, max): (i128, i128) = match type_name {
+            "i8" => (i8::MIN.into(), i8::MAX.into()),
+            "i16" => (i16::MIN.into(), i16::MAX.into()),
+            "i32" => (i32::MIN.into(), i32::MAX.into()),
+            "i64" => (i64::MIN.into(), i64::MAX.into()),
+            "u8" => (0, u8::MAX.into()),
+            "u16" => (0, u16::MAX.into()),
+            "u32" => (0, u32::MAX.into()),
+            "u64" => (0, u64::MAX.into()),
+            _ => return None,
+        };
+        Some(Literal::Int(match field {
+            "MIN" => min,
+            "MAX" => max,
+            "ZERO" => 0,
+            "ONE" => 1,
+            _ => return None,
+        }))
+    }
+
     /// The fixed-width spelling `usize` stands for.
     pub fn usize_spelling(&self) -> &'static str {
         if self.pointer_bits == 32 { "u32" } else { "u64" }

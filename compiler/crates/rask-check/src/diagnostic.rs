@@ -3083,6 +3083,27 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix(format!("write `{shown}?`"))
                     .with_why("on an optional, `?` is the presence test and `is none` the absence test; each has one spelling [type.optionals/OPT15]")
             }
+            ConstantPatternType { name, ty, span } => {
+                Diagnostic::error(format!("constant `{name}` is a `{ty}`, which can't be a pattern"))
+                    .with_code("E0990")
+                    .with_primary(*span, "only a constant a literal could stand for can be matched against: a number, char, bool or string")
+                    .with_fix(format!("compare in a guard, `v if v == {name} => …`; for an enum, write the variant `{name}` holds"))
+                    .with_why("a constant in a pattern stands in for a literal; a struct compares with its own equality, which a guard spells out, and an enum's variant already has a name [type.enums/PM9]")
+            }
+            PatternHidesConstant { name, span } => {
+                Diagnostic::error(format!("`{name}` is a constant, but here it binds a new variable"))
+                    .with_code("E0991")
+                    .with_primary(*span, "this binds every value, hiding the constant")
+                    .with_fix(format!("to compare against the constant, name it in capitals (`{}`); to bind, pick another name", name.to_uppercase()))
+                    .with_why("a lowercase name in a pattern always binds; only a capitalised constant compares [type.enums/PM9]")
+            }
+            ValueTestWithIs { shown, value, span } => {
+                Diagnostic::error(format!("`{shown} is {value}` is spelled `{shown} == {value}`"))
+                    .with_code("E0992")
+                    .with_primary(*span, "a second spelling of an equality test")
+                    .with_fix(format!("write `{shown} == {value}`"))
+                    .with_why("`is` tests a shape: a variant, a type, a pattern with parts; comparing with one value is `==` [type.enums/PM9]")
+            }
             PatternNameNotVariant { name, enum_name, variants, suggestion, qualified, span } => {
                 let why = "a capitalised name in a pattern tests a variant or a type; a name that binds starts lowercase [type.enums/PM8]";
                 if !qualified.is_empty() {

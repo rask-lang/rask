@@ -1,3 +1,8 @@
 99
 hei
 43
+a greeting something else
+full room left
+at the limit under
+circle dot
+echo 7
