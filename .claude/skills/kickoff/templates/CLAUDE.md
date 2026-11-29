@@ -37,7 +37,8 @@ closing keywords (`Closes #N`).
 ### One recap, at the end
 
 - No interim summaries. Mid-task, speak only to ask a decision or report a blocker.
-- A check-in that finds nothing new ends the turn with no text.
+- A check-in that finds nothing new says so in one line. An empty reply draws
+  a re-prompt, a second full turn.
 - When you stop after substantial work, or I say "recap", write one recap for
   someone who saw none of the session. Sections, in order:
   1. **Decisions for me**: the 2–4 most questionable calls, each with the

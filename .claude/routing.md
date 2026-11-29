@@ -37,6 +37,7 @@ it. That's why `CLAUDE.md` cuts wakes.
 `.claude/settings.json` sets `autoCompactWindow` to 250K, so a session compacts
 at about 200K. It was 800K (compact at ~640K), and the night of 2026-11-16 showed
 what that costs: seven Sonnet workers each grew to 400–620K, every tool call
-re-read all of it, and the account hit its five-hour spend limit twice. A worker
+re-read all of it, builds slowed to ten minutes under the contention, and the
+account hit its five-hour spend limit twice: about $250 for the night. A worker
 that compacts at 200K loses some of its own history; a fresh one with a short
 brief came in at 120K for the same kind of job.
