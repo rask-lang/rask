@@ -42,7 +42,7 @@ it's compiled into the binary too.
 
 | Where | What |
 |---|---|
-| `compiler/` | The compiler, in Rust. [COMPILER.md](compiler/COMPILER.md) walks through it; [compiler/CLAUDE.md](compiler/CLAUDE.md) maps tasks to files |
+| `compiler/` | The compiler, in Rust. [COMPILER.md](compiler/COMPILER.md) walks through it; [compiler/CLAUDE.md](compiler/CLAUDE.md) lists the invariants the code won't tell you |
 | `compiler/runtime/` | The C runtime that compiled programs link with |
 | `stdlib/` | The standard library, written in Rask |
 | `specs/` | What the language is. [CORE_DESIGN.md](specs/CORE_DESIGN.md) first, [RULINGS.md](specs/RULINGS.md) for how questions get decided |

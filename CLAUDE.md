@@ -38,13 +38,6 @@ sentence plus closing keywords (`Closes #N`; a plain `#N` for related issues).
   2. **Status**: one line. Branch, PR link, CI on the head, what it waits on.
 
   If state changes after a recap, send a fresh full one.
-- **Three questions are never for me.** Quick or proper fix: proper. Now or
-  follow-up: now (one developer, no reviewers, everything merges to main). "I
-  did the smaller thing; the alternative is bigger": do the bigger one. If the
-  recap would say "I patched it for now", you aren't done.
-- **Working out the proper solution is your job.** Read `specs/` and
-  [specs/RULINGS.md](specs/RULINGS.md), decide, do it. A decision reaches me
-  only when what's left is what I want the language to be and no spec says.
 
 ## Design is mostly settled
 
@@ -69,13 +62,14 @@ shims. Weigh whether the result is better, not how much it breaks.
 
 ## Keep going
 
-**Don't hand back unless there's a decision only I can make.** Bug crunching
-has none: work the whole list. A judgment call with a defensible answer: pick
-it, say which way you went, carry on. When backends disagree, the interpreter
-is the reference. Stop for: a change that makes the flagship example worse, a
-spec question with no answer in `specs/`, credentials or an outward-facing
-action. A fix that trades one failure for a worse one: revert it and file what
-you learned.
+One developer, no reviewers, everything merges to main. So the proper fix, now,
+even when it's bigger than the task. Working it out is your job: read `specs/`
+and [specs/RULINGS.md](specs/RULINGS.md), decide, do it, and say which way you
+went. Bug crunching: work the whole list.
+
+Stop only for a change that makes the flagship example worse, a spec question
+with no answer in `specs/`, credentials, or an outward-facing action. A fix that
+trades one failure for a worse one: revert it and file what you learned.
 
 ## Who does the work
 
@@ -135,33 +129,19 @@ end of a long session proposes edits to this file and prunes stale ones.
 
 ## Debugging
 
-- If you can't explain why it's broken, you're not ready to fix it.
-- State the root cause in one sentence before the fix. If the diff doesn't
-  touch what that sentence names, it's a patch: trace deeper. A workaround is
-  labelled as one in the comment and the commit, with the cause filed.
+- Fix the cause, not the symptom. A workaround is labelled as one in the
+  comment and the commit, with the cause filed.
 - A pre-existing failure found during other work gets filed (search issues
   first, then open one with a minimal repro), not ignored and not bundled in.
 - When a change removes the reason for a workaround, remove the workaround in
   the same edit.
 
-The binary, CLI, native-vs-interpreter rules and the traps that waste hours
-are in `.claude/rules/toolchain.md`, which loads with any `.rk`, compiler,
-runtime, stdlib or test file.
-
 ## Writing and syntax
 
 Source files (.rs, .rk) start with `// SPDX-License-Identifier: (MIT OR Apache-2.0)`.
-Docs and comments follow `.claude/rules/`. Bash: write test files with `Write`,
-put scratch scripts in `/tmp`, avoid pipes, redirects and `&&` (they break
-permission matching). Don't add yourself as a co-author to commits.
+Don't add yourself as a co-author to commits.
 
 **Rask, not Rust** ([specs/SYNTAX.md](specs/SYNTAX.md)): `let`/`mut` (never
 `let mut`; `const` only at module level), `func`, `extend`, `public`,
 `string`, `Token.Plus`, `try expr`, `T or E`, explicit `return`, newlines as
 terminators.
-
-Pipeline: `.rk → Lexer → Parser → Desugar → Resolve → TypeCheck → Comptime →
-Ownership → MIR → Codegen/Interp`. **Each pass hands its results down as data;
-no pass re-derives them from text.** A type is a `TypeExpr` or `Type`, never a
-string to `split('<')`. [compiler/CLAUDE.md](compiler/CLAUDE.md) has the crate
-map and loads under `compiler/`.

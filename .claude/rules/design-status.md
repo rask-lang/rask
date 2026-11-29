@@ -7,10 +7,6 @@ paths:
 
 # Design status
 
-These decisions are settled. Don't re-derive them, and don't open design debates
-inside implementation tasks. If one genuinely seems wrong, flag it once with a
-concrete reason.
-
 ## Decided
 
 | Area | Decision | Spec |

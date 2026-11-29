@@ -62,10 +62,8 @@ closing keywords (`Closes #N`).
 
 ## Debugging discipline
 
-- Understand before changing. State the root cause in one sentence before
-  writing the fix; if the diff doesn't touch the thing that sentence names, it's
-  a patch. Workarounds are allowed only when labelled as such in the code and
-  the commit, with the real cause filed as an issue.
+- Fix the cause, not the symptom. A workaround is labelled as one in the code
+  and the commit, with the real cause filed as an issue.
 - When a reduction won't reproduce, stop writing reductions. Instrument the real
   program and let it tell you which value is wrong.
 - Errors that surface during unrelated work get filed, not ignored.
