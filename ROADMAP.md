@@ -87,7 +87,8 @@ in git history and its issues; what's worth carrying forward is below.
 
 **The gate is met and nothing is tagged.** `one_owner_sites` reads every
 ratchet at its target: 4 sites, 0 to go, down from 215 a week ago. The latest
-tag is still v0.6.1. By the cadence rule, v0.7 ships today.
+tag is still v0.6.1. By the cadence rule, v0.7 ships today; notes are in
+`release-notes/v0.7.0.md`.
 
 What closed it: #1555 (closed 11-27) deleted codegen's hand-written dispatch
 table. Lowering now names each runtime call by its C symbol with its calling
