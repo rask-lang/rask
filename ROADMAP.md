@@ -30,34 +30,33 @@ closing it means something.
 
 ## Where things stand
 
-Measured 2026-11-23 on `53a80616`. Re-measure these rather than trusting them;
+Measured 2026-11-30 on `dfca0cb4`. Re-measure these rather than trusting them;
 each line names the command.
 
 | Measure | Now | Command |
 |---------|-----|---------|
-| Suite programs agreeing on both backends | 989 green, 9 registered red (4 fail on both backends) | `tests/differential.sh` |
-| Programs that leak | 1, holding 40 allocations (#1609), 0 deferred; 6 not measured (build fails) | `tests/leak_gate.sh` |
-| Matrix cells clean on both backends | 284 of 284, 0 red, 22 pairs skipped | `tests/matrix/run.sh` |
+| Suite programs agreeing on both backends | 1071 green, 9 registered red (4 fail on both backends) | `tests/differential.sh` |
+| Programs that leak | 0, with 0 deferred; 6 not measured (build fails) | `tests/leak_gate.sh` |
+| Matrix cells clean on both backends | 281 of 281, 0 red, 25 pairs skipped | `tests/matrix/run.sh` |
 | Programs memcheck finds an error in | 1 known-bad (#1588), 0 new, 6 not measured | `tests/memcheck_gate.sh` |
-| Concurrency files TSan reports a race in | 0 of 125 | `tests/tsan_gate.sh` |
+| Concurrency files TSan reports a race in | 0 of 141 | `tests/tsan_gate.sh` |
 | Soak programs within their thread budget | 6 of 6 | `tests/soak_gate.sh` |
-| Concurrency files clean under sim | 125 of 125 at 20 seeds locally (CI runs 100), 46 exempt | `tests/sim_gate.sh` |
+| Concurrency files clean under sim | 141 of 141 at 20 seeds locally (CI runs 100), 49 exempt | `tests/sim_gate.sh` |
 | Examples with a pinned golden | 38 of 38 | `tests/examples_gate.sh` |
 | Runtime builds under the other compiler | clean (3 warnings) | `tests/clang_gate.sh` |
 | Stdlib items a spec promises that exist and run on both backends | 873 of 873 | `tests/stdlib_coverage_gate.sh` |
-| v0.7 restated-fact sites | 222, 215 to go | `cargo test --release -p rask-cli --test one_owner_sites` |
-| Open bugs | 197 labelled `bug`, of 281 open issues | issue search |
+| v0.7 restated-fact sites | 4, 0 to go | `cargo test --release -p rask-cli --test one_owner_sites` |
+| Open bugs | 188 labelled `bug`, of 286 open issues | issue search |
 | Open design questions | 18 labelled `design` | issue search |
 
-Prototypes (9 agree), projects (22 ok), formatter round-trips, the HTTP server,
-the agent benchmark (19 green) and `cargo test --release` (1681 passed, 0
+Prototypes (9 agree), projects (25 ok), formatter round-trips, the HTTP server,
+the agent benchmark (19 green) and `cargo test --release` (1737 passed, 0
 failed) were re-run too. All green. The tour, book and spellings gates were not
 re-run this pass.
 
-**Every gate is green and the bug count is still climbing.** 165 open bugs
-became 197: 68 filed since 2026-11-16, 51 closed. The leak and memcheck gates
-only see what the suite runs, so their green says the suite is clean, not that
-memory is. A bug gets counted once it has a suite file.
+**The bug count fell for the first time in three passes.** 197 became 188: 31
+filed since 2026-11-23, 40 closed. The leak ledger is empty: #1609 closed on
+11-24 and `known_leaks.txt` has no entries.
 
 The six "not measured" programs are registered red files that don't build. The
 gates can't see them until they do.
@@ -84,94 +83,56 @@ in git history and its issues; what's worth carrying forward is below.
   with an empty gap registry. It has grown since, from 855 promised items to 873,
   and stays at 100%.
 
-## Next: v0.7 — Each fact has one owner
+## Now: release v0.7 — Each fact has one owner
 
-**Done when `cargo test -p rask-cli --test one_owner_sites` reads every
-ratchet at its target. Today: 222 sites restate a fact, 215 to go. Same as
-2026-11-16.**
+**The gate is met and nothing is tagged.** `one_owner_sites` reads every
+ratchet at its target: 4 sites, 0 to go, down from 215 a week ago. The latest
+tag is still v0.6.1. By the cadence rule, v0.7 ships today.
 
-The rule is that each fact has one owner, the earliest stage that knows it, and
-flows down as data. Most bugs in this compiler are one fact worked out twice and
-drifting. The audit is [#1570](https://github.com/rask-lang/rask/issues/1570).
+What closed it: #1555 (closed 11-27) deleted codegen's hand-written dispatch
+table. Lowering now names each runtime call by its C symbol with its calling
+convention on the call, and codegen declares it from the header. #1568's pass
+entry points went from 13 to the 4 that are meant to stay (`1f256967`: one
+function per pass, the old choice of function is now an argument).
 
-| Restated fact | Today | Target | Issue |
-|---|---|---|---|
-| Hand-written codegen dispatch entries (`internal_entries`) | 209 | 0 | #1555 |
-| Public entry points into the passes | 13 | 7 | #1568 |
-| Name sniffs in MIR and codegen | 0 | 0 | done |
-| Method names the checker answers by hand | 0 | 0 | done |
-| `_Any` wildcards in the checker | 0 | 0 | done |
-| MIR metadata rows keyed by spelling | 0 | 0 | done |
-| Interpreters run without the driver's setup | 0 | 0 | done |
-| Size or alignment computed outside the layout model | 0 | 0 | done |
+Ships open, outside the gate: #1568 itself (the CLI, LSP and others still
+assemble the pipeline by hand, and `rask-mir` and `rask-codegen` still depend
+on `rask-check`), #1564 (closure escape analysis reads callee bodies, waiting
+on whether a function may keep a closure it only borrowed), #1566, #1567,
+#1569, and the umbrella #1570.
 
-**The number didn't move across eleven merges, and that's the finding.** The
-week's work was real one-owner work: lowering reads callee signatures from the
-checker's resolved call (#1988), asks the checker what type a name has instead
-of guessing it from the code (#1994), and every call carries what it does with
-its arguments (#1979). #1565 closed. None of it is counted, because six of the
-eight ratchets were already at zero and the two that aren't measure something
-else. So 209 of the 215 sites left are one issue, #1555, and the rest is six
-entry points.
+## Next: v0.8 — Comptime runs the code the program runs
 
-By the cadence rule below, a number that stops moving means the theme is too
-wide. I don't think that's it here. The theme is fine; the ratchets have run
-out of things to count except the one big table. What's left is narrow: #1555.
+**Proposed, no gate yet.** [#1556](https://github.com/rask-lang/rask/issues/1556):
+compile-time values come from `rask-comptime`, a 3,540-line AST evaluator with
+its own copy of the language and stdlib. The program runs from MIR. When the two
+disagree the result is a silently wrong constant. The plan is to run comptime on
+the MIR interpreter (`rask-miri`, 1,977 lines, used by nothing today) and delete
+the AST evaluator.
 
-**Order.**
+It leads because #1555 was the one thing it waited on, and it removes a whole
+second implementation rather than a class of sites. 50 suite files use
+`comptime` and are the corpus it has to keep green.
 
-1. **#1555.** MIR states what an assignment and a runtime call do; codegen
-   translates. 209 of 215 sites, and it's the last thing #1556 (comptime on the
-   MIR interpreter, the likely v0.8) waits on. The prerequisites it needed are
-   in: calls carry their callee symbol and a `CallShape`, and stdlib facts live
-   on the `.rk` declarations. Method: tally which rows the corpus hits, move
-   each into lowering, delete the row, lower the ratchet.
-2. **#1568**, the six extra pass entry points. Small and separate; a good lane
-   beside #1555.
-3. **#1569** any time.
+The gate needs a number before work starts. My candidate: suite files whose
+comptime values come from the MIR interpreter, out of the 50, with
+`rask-comptime` deleted at 50 of 50.
 
-**Off the critical path.** Work left under the other issues that no ratchet
-counts. It doesn't hold v0.7, by the same rule that keeps bugs outside the theme
-out of it. Each either gets a ratchet or gets done; it doesn't get to stall the
-number.
-
-- #1564: the closure analysis still reads callee bodies
-  (`build_callee_escape_map` in `rask-mir/src/closures.rs`) to decide whether a
-  closure passed to a function can escape through it. Replacing it with the
-  parameter mode waits on a design answer: may a function store a closure it
-  only borrowed? Today it may, because a closure is Copy, so "borrowed" doesn't
-  promise "not kept".
-- #1566, #1567: small leftovers (a `catch` arm picks its side by type; mono
-  re-resolving field syntax).
-- `rask-codegen` and `rask-mir` still depend on `rask-check`. Taking that edge
-  away is what makes the layering hold without a grep test; `crate_layers`
-  gets the edge when it goes.
-
-**How each PR goes.** Tally which fallback answers on the whole corpus, close
-the gap upstream, delete the fallback, lower the ratchet. A PR that adds the new
-field and leaves the old sniff beside it "for now" doesn't merge.
+**Beside it:** #1568's remaining half (one driver crate the tools call; take the
+`rask-check` edge out of MIR and codegen) is a good second lane and doesn't
+block #1556.
 
 ## What came off this list since the last pass
 
-- **v0.7 steps 1–5 are done or done enough not to lead.** #1565 closed
-  (stdlib facts live on declarations; `func_sigs`, `is_io_source` and
-  `elem_strs::CTORS` are gone). Callee identity is by resolved symbol. The
-  crate split has its `crate_layers` test. What's left of them is listed above
-  as off the critical path.
-- **#1561's ratchets are at zero.** Both bugs it was filed for now fail to
-  check: `"s".contains(5)` is a type mismatch and `Duration.from_millis` is
-  "no method". The issue is open on its notes about `Iterator` return types
-  and SIMD, not on checker tables.
-- **Two of three leaks:** #1902 and #1927 have suite files that run leak-clean,
-  and `known_leaks.txt` holds only #1609. That was already true at the last
-  pass; this file still counted three. Both issues are still open.
-- **#1834**, `T or E` match arms routed by name, is closed.
-- **#1601**, an imported `File` closed twice natively, is fixed by resolving
-  calls by symbol. `t_fs_handle_imported_ensure.rk` came off both the
-  divergence and memcheck ledgers.
+- **#1555 is closed** and its 209-row table is gone; the ratchet that counted it
+  was deleted with it. This was the item that led v0.7.
+- **#1568's entry point ratchet hit its target** (13 → 4). The issue stays open
+  on the driver crate and the crate graph, which no ratchet counts.
+- **The last registered leak, #1609, is closed.** A server task answering a
+  request no longer leaks its headers (`817af296`).
 
-Ordering changed: #1555 leads now, where it was step 6. Steps 2–5 were ahead of
-it because each delivered a fact #1555 needed, and they've delivered it.
+Ordering changed: v0.7 moved from "in progress" to "release it", and #1556 moved
+from "likely v0.8" to next, because the one thing it waited on is done.
 
 ## Cadence
 
