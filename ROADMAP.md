@@ -82,58 +82,66 @@ in git history and its issues; what's worth carrying forward is below.
 - **v0.6, the stdlib matches its own spec** (2026-10-22). Coverage gate at 100%
   with an empty gap registry. It has grown since, from 855 promised items to 873,
   and stays at 100%.
+- **v0.7, each fact has one owner** (2026-11-30). `one_owner_sites` at its
+  target: 4 sites, 0 to go, down from 215 a week before. #1555 deleted codegen's
+  hand-written dispatch table. Shipped open, outside the gate: #1568's driver
+  crate and crate graph, #1564, #1566, #1567, #1569 and the umbrella #1570.
+  #1564 and #1566 are now part of v0.8.
 
-## Now: release v0.7 — Each fact has one owner
+## Now: v0.8 — Ownership is decided once, on MIR, and everything runs from MIR
 
-**The gate is met and nothing is tagged.** `one_owner_sites` reads every
-ratchet at its target: 4 sites, 0 to go, down from 215 a week ago. The latest
-tag is still v0.6.1. By the cadence rule, v0.7 ships today; notes are in
-`release-notes/v0.7.0.md`.
+[#2123](https://github.com/rask-lang/rask/issues/2123) has the full case and
+the list of open issues each part should close.
 
-What closed it: #1555 (closed 11-27) deleted codegen's hand-written dispatch
-table. Lowering now names each runtime call by its C symbol with its calling
-convention on the call, and codegen declares it from the header. #1568's pass
-entry points went from 13 to the 4 that are meant to stay (`1f256967`: one
-function per pass, the old choice of function is now an argument).
+**Why this and not more patching.** About 130 of the 185 open bugs come from
+three causes, and patching holds the count level without shrinking it: 198, 225
+and 248 bugs were filed in September, October and November.
 
-Ships open, outside the gate: #1568 itself (the CLI, LSP and others still
-assemble the pipeline by hand, and `rask-mir` and `rask-codegen` still depend
-on `rask-check`), #1564 (closure escape analysis reads callee bodies, waiting
-on whether a function may keep a closure it only borrowed), #1566, #1567,
-#1569, and the umbrella #1570.
+- Who owns a value is decided twice. The checker proves it on the syntax tree
+  and the answer is thrown away. MIR has no moves and no parameter modes, so
+  native guesses the frees again in five passes, one per kind of value. 65
+  issues, 47 of them high.
+- Every feature is built three times: the tree interpreter, the comptime
+  evaluator and native each handle the whole surface syntax. The reference
+  backend can't see a free, so the differential suite is blind to the largest
+  bug class.
+- Things are found by spelling. Left over from v0.7.
 
-## Next: v0.8 — Comptime runs the code the program runs
+**Three parts, in order. Each has its own number, and the release is cut after
+any part whose number stops moving** (see Cadence).
 
-**Proposed, no gate yet.** [#1556](https://github.com/rask-lang/rask/issues/1556):
-compile-time values come from `rask-comptime`, a 3,540-line AST evaluator with
-its own copy of the language and stdlib. The program runs from MIR. When the two
-disagree the result is a silently wrong constant. The plan is to run comptime on
-the MIR interpreter (`rask-miri`, 1,977 lines, used by nothing today) and delete
-the AST evaluator.
+**A. Native frees what the declarations say.** A MIR call carries its callee's
+identity and parameter modes (#1564), and each use of a value says whether it
+moves or copies. One pass places every free: an owned value is dropped where
+its scope ends unless it moved. The per-kind passes (`container_drop.rs`,
+`interface_drop.rs`, the drop half of `closures.rs`, the ownership half of
+`rc_insert.rs`) and the body-reading that feeds them are deleted.
+*Number:* suite programs clean under the leak and memcheck gates with the old
+passes switched off, out of all of them. No script prints it yet; the switch
+and the script are the first task, and they give the baseline.
 
-It leads because #1555 was the one thing it waited on, and it removes a whole
-second implementation rather than a class of sites. 50 suite files use
-`comptime` and are the corpus it has to keep green.
+**B. The ownership check runs on the same MIR.** MIR gets built for every
+function before generics are expanded, which is the hard part: lowering is tied
+to concrete layouts today. The check then reads the same moves the free pass
+reads, so the two can't disagree, and a move in a `catch` arm or a match guard
+is just a move. The syntax-tree walk in `rask-ownership` is deleted.
+*Number:* programs in `tests/suite` and `tests/compile_errors` where the MIR
+check gives the verdict the fixture expects.
 
-The gate needs a number before work starts. My candidate: suite files whose
-comptime values come from the MIR interpreter, out of the 50, with
-`rask-comptime` deleted at 50 of 50.
+**C. Comptime and `rask run` execute MIR.** Folds in #1556. `rask-miri` is a
+2,000-line sketch with no memory model; whether this part runs MIR over real
+memory against the C runtime or runs the native code in-process is decided when
+it starts. Either way there is one runtime, and it tracks allocations, so a
+double free is a named error on the reference path. `rask-interp` and
+`rask-comptime` are deleted.
+*Number:* suite programs whose `rask run` output comes from MIR.
+*Cost, accepted:* no independent second implementation. A lowering bug is wrong
+on both paths and only an assertion catches it.
 
-**Beside it:** #1568's remaining half (one driver crate the tools call; take the
-`rask-check` edge out of MIR and codegen) is a good second lane and doesn't
-block #1556.
+**Beside it:** identity. #1564's other half, #1566, #1856, and packages told
+apart by declaration id instead of by renaming `Cat` to `Cat_libpkg`.
 
-## What came off this list since the last pass
-
-- **#1555 is closed** and its 209-row table is gone; the ratchet that counted it
-  was deleted with it. This was the item that led v0.7.
-- **#1568's entry point ratchet hit its target** (13 → 4). The issue stays open
-  on the driver crate and the crate graph, which no ratchet counts.
-- **The last registered leak, #1609, is closed.** A server task answering a
-  request no longer leaks its headers (`817af296`).
-
-Ordering changed: v0.7 moved from "in progress" to "release it", and #1556 moved
-from "likely v0.8" to next, because the one thing it waited on is done.
+**Not in it:** speed. See the LLVM position below.
 
 ## Cadence
 
@@ -199,7 +207,7 @@ v1.0 needs and you arrive in the dozens; ship weekly and it's the hundreds.
 That's arithmetic, not ambition — 0.50 says nothing bad about a language, and
 0.9 would say nothing good.
 
-Don't plan past the next two versions. v0.9's contents are fiction today.
+Don't plan past the next version. v0.9's contents are fiction today.
 
 ## Not in any version
 
@@ -218,6 +226,12 @@ this project is the two backends disagreeing — 39% of open bugs when
 that produces an answer is a third thing that can disagree. Cranelift already
 reaches ARM and WASM, so "more targets" isn't the argument; generated-code speed
 is, and that's a decision for a benchmark to make.
+
+Until then Rask doesn't claim to be fast. Cranelift's optimizer is light by
+design, so matching Go, Rust or Zig on generated code is out of reach on this
+backend, and no version before an LLVM one has speed as its theme. v0.8 is what
+makes that backend cheap when its turn comes: once MIR states every move and
+every free, a backend only translates.
 
 **The five validation programs stay green.** An HTTP JSON API server, a grep
 clone, a game loop, a text editor with undo, an embedded sensor processor. Each
