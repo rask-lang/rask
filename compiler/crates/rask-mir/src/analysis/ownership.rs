@@ -954,6 +954,8 @@ fn join(
             // `h` on one arm, which the old passes see as nothing of ours,
             // and taking the join over dropped `h.name` on that path.
             let mut none = Vec::new();
+            // What the name views on any path stays viewed by the joined value.
+            let mut views: BTreeSet<Bind> = BTreeSet::new();
             let rpo_at = |b: usize| sh.rpo.iter().position(|x| *x == b);
             let back_edge = |k: usize| matches!((rpo_at(preds[k]), rpo_at(bi)), (Some(p), Some(b)) if p >= b);
             for (k, st) in seen.iter().enumerate() {
@@ -961,15 +963,21 @@ fn join(
                     none.push(k);
                     continue;
                 }
-                let one = (sets[k].len() == 1).then(|| *sets[k].iter().next().unwrap());
                 // A view never holds what it reaches into, so it can't take
                 // it over. `let r = if … { A{…} as any R } else { B{…} as any
                 // R }` joined two boxes that only view their structs into one
                 // value owned by `r`, and released the structs through the
-                // box — the box freed twice and its contents leaked.
-                let Some(v) = one.filter(|b| !matches!(b, Bind::View(_))).and_then(Bind::value) else {
+                // box — the box freed twice and its contents leaked. A box
+                // that views its struct is held as the box plus the view: the
+                // box is taken over and the view kept, so the struct stays
+                // needed while the joined value lives.
+                let (seen_views, held): (Vec<Bind>, Vec<Bind>) =
+                    sets[k].iter().partition(|b| matches!(b, Bind::View(_)));
+                let one = (held.len() == 1).then(|| held[0]);
+                let Some(v) = one.and_then(Bind::value) else {
                     break;
                 };
+                views.extend(seen_views);
                 if !st.owned(v) || absorbed.iter().any(|(p, w)| *p == k && *w == v) {
                     break;
                 }
@@ -995,7 +1003,9 @@ fn join(
                 }
                 absorbed.extend(takes);
                 joined.push(j);
-                out.bind.insert(n, BTreeSet::from([Bind::Own(j)]));
+                let mut held = views;
+                held.insert(Bind::Own(j));
+                out.bind.insert(n, held);
                 continue;
             }
         }

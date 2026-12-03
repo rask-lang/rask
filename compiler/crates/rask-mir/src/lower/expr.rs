@@ -927,7 +927,18 @@ impl<'a> MirLowerer<'a> {
     /// and has no name, so `pile() as any Keeper` owns its `Pile`; a box
     /// that borrowed it would leave nobody to release it once the box is
     /// stored in a field, whose release owns what the box holds.
+    ///
+    /// A block is its last expression: an `if` arm `{ Tag(…) }` coerced to
+    /// `any Label` builds the `Tag` as much as a bare `Tag(…)` does. A box
+    /// that borrowed it joined, at the `if`, with a field's box that owns its
+    /// value, and no one release kind fit the joined name.
     fn builds_its_value(kind: &ExprKind) -> bool {
+        if let ExprKind::Block(stmts) = kind {
+            return match stmts.last().map(|s| &s.kind) {
+                Some(rask_ast::stmt::StmtKind::Expr(e)) => Self::builds_its_value(&e.kind),
+                _ => false,
+            };
+        }
         matches!(
             kind,
             ExprKind::StructLit { .. }

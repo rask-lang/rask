@@ -556,6 +556,13 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                             None => {}
                         }
                     }
+                    // A literal is a value of our own: releasing it is a no-op
+                    // (static strings carry the sentinel count). Counting it as
+                    // made lets a join where one arm writes `""` and the others
+                    // write built strings still own, and free, the result.
+                    MirRValue::Use(MirOperand::Constant(_)) if frame.kind(dst) == Some(Kind::Counted) => {
+                        ev.push(Event::Make(*dst))
+                    }
                     // An address into a slot (`ref_of`).
                     MirRValue::Ref(_) => {}
                     MirRValue::BinaryOp { .. } if ref_of.contains_key(dst) => {}
@@ -844,6 +851,13 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         caller_slots: slots.clone(),
         moved_parts: parts.keys().copied().collect(),
     };
+    let mut def_count: HashMap<LocalId, usize> = HashMap::new();
+    for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+        if let Some(d) = uses::stmt_def(stmt) {
+            *def_count.entry(d).or_default() += 1;
+        }
+    }
+    let multi_def: HashSet<LocalId> = def_count.into_iter().filter(|(_, n)| *n > 1).map(|(d, _)| d).collect();
     for block in &func.blocks {
         let mut reads = Vec::with_capacity(block.statements.len());
         let mut kills = Vec::with_capacity(block.statements.len());
@@ -889,6 +903,43 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             MirTerminatorKind::Return { .. } | MirTerminatorKind::CleanupReturn { .. }
         ) {
             term.extend(slots.iter().map(|s| Event::HandOver(*s)));
+        }
+        // A field read out of a struct and joined with other values (`if c {
+        // h.label } else { Tag(…) }`, or an inlined `return h.label` beside
+        // another `return`) leaves the struct on its way into the join: the
+        // field is emptied there and what the join holds is a value of its
+        // own on this path too, so the join owns and releases it on every
+        // path. Left as a part, the join held something of `h` on one path
+        // and a new value on the other, took neither over, and leaked one of
+        // them. Only on a plain jump: a branch would move the field out on
+        // the path that doesn't reach the join as well.
+        if let MirTerminatorKind::Goto { target } = &block.terminator.kind {
+            let mut into: Vec<LocalId> = Vec::new();
+            if let Some(succ) = func.blocks.iter().find(|b| b.id == *target) {
+                for stmt in &succ.statements {
+                    let MirStmtKind::Phi { args, .. } = &stmt.kind else { continue };
+                    into.extend(
+                        args.iter().filter(|(from, _)| *from == block.id).filter_map(|(_, op)| uses::operand_local(op)),
+                    );
+                }
+            }
+            // A name written on several paths is a join too. It takes the
+            // field when this block's last write to it reads the field.
+            let mut last_write: HashSet<LocalId> = HashSet::new();
+            for stmt in block.statements.iter().rev() {
+                let Some(dst) = uses::stmt_def(stmt).filter(|d| last_write.insert(*d)) else { continue };
+                let reads_part = match &stmt.kind {
+                    MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(src)), .. } => parts.contains_key(src),
+                    MirStmtKind::Assign { rvalue: MirRValue::Field { .. }, .. } => true,
+                    _ => false,
+                };
+                if reads_part && multi_def.contains(&dst) && !into.contains(&dst) {
+                    into.push(dst);
+                }
+            }
+            for p in into.into_iter().filter(|p| parts.contains_key(p)) {
+                term.push(Event::Remake { dst: p, srcs: vec![p] });
+            }
         }
         facts.terminator_events.push(term);
         facts
