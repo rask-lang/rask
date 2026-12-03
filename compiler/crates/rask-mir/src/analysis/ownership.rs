@@ -926,7 +926,18 @@ fn join(
         // when every path brings one that's ours and nothing else needs.
         if entry_live.contains(&n) {
             let mut takes = Vec::new();
+            // Paths that bring nothing of ours: a literal before a loop that
+            // builds the next value each turn (`mut s = ""`, then `s =
+            // "{s}x"`). The join's value is ours only under a flag then, but
+            // it is still a new one each turn. Bound to the value the body
+            // makes instead, last turn's string and this turn's shared one
+            // identity, and making this turn's forgot last turn's unreleased.
+            let mut none = Vec::new();
             for (k, st) in seen.iter().enumerate() {
+                if sets[k] == BTreeSet::from([Bind::Other]) {
+                    none.push(k);
+                    continue;
+                }
                 let one = (sets[k].len() == 1).then(|| *sets[k].iter().next().unwrap());
                 // A view never holds what it reaches into, so it can't take
                 // it over. `let r = if … { A{…} as any R } else { B{…} as any
@@ -945,10 +956,12 @@ fn join(
                 }
                 takes.push((k, v));
             }
-            if takes.len() == seen.len() {
+            if !takes.is_empty() && takes.len() + none.len() == seen.len() {
                 let j = Value { block: bi as u32, at: u32::MAX, name: n };
                 // A value that came in under a flag is taken over under it.
-                let srcs: Vec<(usize, FlagSrc)> = takes.iter().map(|(k, v)| (preds[*k], flag_of(*k, *v))).collect();
+                let mut srcs: Vec<(usize, FlagSrc)> =
+                    takes.iter().map(|(k, v)| (preds[*k], flag_of(*k, *v))).collect();
+                srcs.extend(none.iter().map(|k| (preds[*k], FlagSrc::No)));
                 if srcs.iter().any(|(_, s)| *s != FlagSrc::Yes) {
                     let key = GuardKey { block: bi as u32, value: j };
                     out.guard.insert(j, key);
