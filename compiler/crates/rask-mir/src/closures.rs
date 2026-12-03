@@ -124,15 +124,34 @@ fn captures_holding_heap_closures(fns: &[MirFunction]) -> HashSet<(String, u32)>
                 break;
             }
         }
+        // The address of one: handed to a call, the value may leave through
+        // it. A loop body's `return f` takes the closure out of the frame's
+        // variable through its address (`take_through_address`), and the
+        // closure stayed on the stack of the frame it was handed out of.
+        let addresses: HashMap<LocalId, u32> = func
+            .blocks
+            .iter()
+            .flat_map(|b| b.statements.iter())
+            .filter_map(|stmt| match &stmt.kind {
+                MirStmtKind::Assign { dst, rvalue: crate::MirRValue::Ref(src) } => {
+                    holders.get(src).map(|offset| (*dst, *offset))
+                }
+                _ => None,
+            })
+            .collect();
         let held = |op: &MirOperand| match op {
             MirOperand::Local(l) => holders.get(l).copied(),
+            _ => None,
+        };
+        let held_or_address = |op: &MirOperand| match op {
+            MirOperand::Local(l) => holders.get(l).or_else(|| addresses.get(l)).copied(),
             _ => None,
         };
         for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
             let handed: Vec<u32> = match &stmt.kind {
                 MirStmtKind::Call { args, .. }
                 | MirStmtKind::InterfaceCall { args, .. }
-                | MirStmtKind::ClosureCall { args, .. } => args.iter().filter_map(held).collect(),
+                | MirStmtKind::ClosureCall { args, .. } => args.iter().filter_map(held_or_address).collect(),
                 MirStmtKind::Store { value, .. }
                 | MirStmtKind::ArrayStore { value, .. }
                 | MirStmtKind::InterfaceBox { value, .. } => held(value).into_iter().collect(),

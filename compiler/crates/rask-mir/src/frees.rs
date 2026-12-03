@@ -959,6 +959,56 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         }
     }
     let multi_def: HashSet<LocalId> = def_count.into_iter().filter(|(_, n)| *n > 1).map(|(d, _)| d).collect();
+    // Slots the caller reads again after this frame returns: a `mutate`
+    // parameter's and a held capture's.
+    let callers: HashSet<LocalId> =
+        slots.iter().chain(held_captures.iter()).chain(held_aggregates.iter()).copied().collect();
+    // Values this frame hands on somewhere, with every name copied to or
+    // from them and every value joined into them.
+    let joins: Vec<(LocalId, LocalId)> = func
+        .blocks
+        .iter()
+        .flat_map(|b| b.statements.iter())
+        .filter_map(|st| match &st.kind {
+            MirStmtKind::Phi { dst, args } => Some((*dst, args)),
+            _ => None,
+        })
+        .flat_map(|(dst, args)| args.iter().filter_map(move |(_, op)| uses::operand_local(op).map(|a| (dst, a))))
+        .collect();
+    let handed: HashSet<LocalId> = {
+        let mut h: HashSet<LocalId> = facts
+            .events
+            .iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| match e {
+                Event::HandOver(id) => Some(*id),
+                _ => None,
+            })
+            .chain(func.blocks.iter().filter_map(|b| match &b.terminator.kind {
+                MirTerminatorKind::Return { value: Some(MirOperand::Local(id)) }
+                | MirTerminatorKind::CleanupReturn { value: Some(MirOperand::Local(id)), .. } => Some(*id),
+                _ => None,
+            }))
+            .collect();
+        loop {
+            let before = h.len();
+            for (dst, src) in &copies {
+                if h.contains(dst) || h.contains(src) {
+                    h.insert(*dst);
+                    h.insert(*src);
+                }
+            }
+            for (dst, arg) in &joins {
+                if h.contains(dst) {
+                    h.insert(*arg);
+                }
+            }
+            if h.len() == before {
+                break h;
+            }
+        }
+    };
     for block in &func.blocks {
         let mut reads = Vec::with_capacity(block.statements.len());
         let mut kills = Vec::with_capacity(block.statements.len());
@@ -1044,10 +1094,21 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             // later read (`assert a.inner?.v?` twice) means the join only
             // looked at the field, and taking it would leave the next read
             // an empty slot.
+            //
+            // A slot the caller reads again (a held capture, a `mutate`
+            // parameter) is always read afterwards, so its field leaves only
+            // when the join is handed on. A `for` body's `let x = if c { h.v }
+            // else { [] }` only looked at `h.v`, yet emptied it for the next
+            // turn and for the frame.
             for p in into.into_iter().filter(|p| parts.contains_key(p)) {
                 let part = parts[&p];
                 let (root, offset) = slot_of(&read_from, part.root, part.offset);
-                if !bytes_read_after(func, *target, root, offset, part.size, &copies) {
+                let read_after = if callers.contains(&root) {
+                    !handed.contains(&p)
+                } else {
+                    bytes_read_after(func, *target, root, offset, part.size, &copies)
+                };
+                if !read_after {
                     term.push(Event::Remake { dst: p, srcs: vec![p] });
                 }
             }

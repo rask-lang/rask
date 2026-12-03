@@ -2438,8 +2438,14 @@ impl<'a> MirLowerer<'a> {
                 // the body knows the value left. `let n = eat(g); return n`
                 // freed `g` in `eat` and again in the frame. Taken, the bytes
                 // go to the new owner and the frame's slot is left empty, on
-                // whichever path the body leaves by.
-                if self.addressed_locals.contains(&id) && self.ctx.moving_reads.contains(&expr.id) {
+                // whichever path the body leaves by. Only a value that moves
+                // at this instance: a generic `T` read as `string` is a copy
+                // with a reference of its own, and taking the frame's too
+                // leaked one.
+                if self.addressed_locals.contains(&id)
+                    && self.ctx.moving_reads.contains(&expr.id)
+                    && self.ctx.lookup_raw_type(expr.id).is_some_and(|t| !self.ctx.type_defs.is_copy(&t))
+                {
                     return Ok((MirOperand::Local(self.take_through_address(id, &ty)), ty));
                 }
                 // A `mutate` parameter given away whole: the slot is the
