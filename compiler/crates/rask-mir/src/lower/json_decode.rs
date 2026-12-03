@@ -131,7 +131,9 @@ impl<'a> MirLowerer<'a> {
             ok: Box::new(payload_mir),
             err: Box::new(err_ty.clone()),
         };
-        let result = self.builder.alloc_temp(result_ty.clone());
+        // Fresh, so the ownership passes see the arms below fill one new
+        // value rather than store into a slot that was never one.
+        let result = self.fresh_aggregate(result_ty.clone());
 
         let ok_block = self.builder.create_block();
         let err_block = self.builder.create_block();
@@ -196,7 +198,7 @@ impl<'a> MirLowerer<'a> {
             args: vec![MirOperand::Constant(MirConst::Int(TEXT_MESSAGE))],
         }));
 
-        let err_val = self.builder.alloc_temp(err_ty.clone());
+        let err_val = self.fresh_aggregate(err_ty.clone());
         // Each variant's tag and where its payload fields sit.
         let variants: Vec<(i64, u32, u32, Vec<u32>)> = [
             (ERR_PARSE, "ParseError"),
