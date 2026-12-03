@@ -189,6 +189,7 @@ pub fn lower(input: &BackEnd, entry: &Entry) -> Result<Lowered, Vec<String>> {
             target,
             rack_holders,
             copy_layouts,
+            field_types,
             const_init_thunks,
             vtable_bodies,
             outside_roots,

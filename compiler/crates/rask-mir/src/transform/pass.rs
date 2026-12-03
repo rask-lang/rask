@@ -40,6 +40,9 @@ pub struct PassContext {
     pub rack_holders: HashSet<u32>,
     /// Which struct and enum layouts are Copy (`CopyLayouts`).
     pub copy_layouts: crate::CopyLayouts,
+    /// What each struct and variant field is, so a pass can ask whether a
+    /// value owns anything (`frees::owns`).
+    pub field_types: crate::FieldTypes,
     /// The init thunk of every module-level const that has a slot, by the
     /// function's name. Lowering made them from the const declarations, so
     /// it says which they are; `const_free` reads them.
@@ -181,6 +184,8 @@ impl PassManager {
             pm.add(ContainerDropInsertionPass);
             pm.add(StringRcInsertionPass);
             pm.add(StringRcElisionPass);
+        } else {
+            pm.add(FreesPass);
         }
         // Phase G: advanced analyses.
         pm.add(BoundsCheckElimPass);
@@ -236,6 +241,16 @@ impl MirPass for UnwindRecordPass {
     fn name(&self) -> &str { "unwind_records" }
     fn run(&self, fns: &mut Vec<MirFunction>, ctx: &mut PassContext) {
         crate::transform::unwind::build_unwind_records(fns, ctx.target);
+    }
+}
+
+/// Drop every value the frame owns where its scope ends (`crate::frees`).
+pub struct FreesPass;
+
+impl MirPass for FreesPass {
+    fn name(&self) -> &str { "frees" }
+    fn run(&self, fns: &mut Vec<MirFunction>, ctx: &mut PassContext) {
+        crate::frees::insert_frees(fns, &ctx.field_types, &ctx.copy_layouts, &ctx.vtable_bodies);
     }
 }
 

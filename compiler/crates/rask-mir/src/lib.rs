@@ -42,6 +42,7 @@ pub mod link_holders;
 pub mod lower;
 mod const_free;
 mod container_drop;
+pub mod frees;
 pub mod own_names;
 pub mod parse_runtime;
 mod interface_drop;
