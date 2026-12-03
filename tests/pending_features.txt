@@ -17,6 +17,6 @@
 
 # --- spec-heavy pending features ---
 p09_simd.rk                # type.simd f32x4 etc. vector types — checks, but no SIMD value is ever built below the checker, #1059 (both check)
-p11_gradual_generalization.rk # type.gradual GC1 — an untyped parameter takes the caller's type, one checked copy per set of argument types (#1540). Today the first call site pins it
+p11_gradual_generalization.rk # type.gradual GC1 — an untyped parameter takes the caller's type, one checked copy per set of argument types (#1540). Today the first call site pins it (both check)
 
 # --- declared-but-unbuilt stdlib surface ---
