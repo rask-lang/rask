@@ -5672,8 +5672,9 @@ impl<'a> OwnershipChecker<'a> {
                     // `if rows.get(1)? as m` reads the element where it sits,
                     // as `let m = rows.get(1)!` does.
                     self.declare(name.clone(), self.current_block + 1, false);
-                    self.record_lent_binding(name, inner);
-                    if let Some(view) = self.lent_view(name, inner, self.current_block + 1) {
+                    let lent = self.lent_payload(inner);
+                    self.record_lent(name, lent.clone());
+                    if let Some(view) = self.lent_view_of(name, inner, self.current_block + 1, || lent) {
                         self.field_views.insert(name.clone(), view);
                     }
                     if let Some(ty) = self.node_ty(&inner.id).cloned() {
@@ -6940,8 +6941,11 @@ impl<'a> OwnershipChecker<'a> {
             // The default side is fresh; the lookup side is not, and one path
             // out of two is enough to make the return ambiguous.
             ExprKind::NullCoalesce { value, .. } => self.lent_value_where(value, payload_ok),
-            ExprKind::Try { expr } => self.lent_value_where(expr, payload_ok),
-            ExprKind::Unwrap { expr, .. } => self.lent_value_where(expr, payload_ok),
+            // `rows[0]!` hands on the payload, so the payload is what's judged:
+            // a `Vec<Line?>` element is not Copy, the `Line` in it is.
+            ExprKind::Try { expr: inner } | ExprKind::Unwrap { expr: inner, .. } => {
+                self.lent_unwrapped(inner, self.node_ty(&expr.id)?, payload_ok)
+            }
             ExprKind::Ident(name) => self.lent_locals.get(name).cloned(),
             ExprKind::If { then_branch, else_branch, .. } => self
                 .lent_value_where(then_branch, payload_ok)
@@ -7067,7 +7071,38 @@ impl<'a> OwnershipChecker<'a> {
     /// changing `rows` while `best` is in scope would free it under the
     /// reader (mem.borrowing/S5, E0958). Any payload that isn't Copy: a
     /// string the vector frees is gone as surely as a vector is.
+    /// What `inner` lends, judged by `ty`, the payload a `?`, `!` or
+    /// present-as takes out of it rather than the optional it answers.
+    fn lent_unwrapped(
+        &self,
+        inner: &Expr,
+        ty: &Type,
+        payload_ok: &dyn Fn(&Self, &Type) -> bool,
+    ) -> Option<LentValue> {
+        if !payload_ok(self, ty) {
+            return None;
+        }
+        let lent = self.lent_value_where(inner, &|_, _| true)?;
+        Some(LentValue { payload_ty: self.lent_payload_display(ty), ..lent })
+    }
+
+    /// `lent_value` of the payload `x? as v` binds out of `inner`.
+    fn lent_payload(&self, inner: &Expr) -> Option<LentValue> {
+        let ty = self.node_ty(&inner.id)?;
+        self.lent_unwrapped(inner, ty.as_option().unwrap_or(ty), &Self::element_not_copy)
+    }
+
     fn lent_view(&self, name: &str, init: &Expr, block: u32) -> Option<FieldView> {
+        self.lent_view_of(name, init, block, || self.lent_value(init))
+    }
+
+    fn lent_view_of(
+        &self,
+        name: &str,
+        init: &Expr,
+        block: u32,
+        lent: impl FnOnce() -> Option<LentValue>,
+    ) -> Option<FieldView> {
         if let ExprKind::Ident(src) = &init.kind {
             return self.field_views.get(src).filter(|v| v.lent).cloned().map(|v| FieldView {
                 bound: Some((name.to_string(), init.span)),
@@ -7076,7 +7111,7 @@ impl<'a> OwnershipChecker<'a> {
                 ..v
             });
         }
-        let lent = self.lent_value_where(init, &Self::element_not_copy)?;
+        let lent = lent()?;
         let (root, steps, root_sym) = lent.place?;
         Some(FieldView {
             path: lent.holder,
@@ -7115,7 +7150,12 @@ impl<'a> OwnershipChecker<'a> {
     /// did. A `mut` rebound to something fresh is no longer lent, and a stale
     /// entry would reject a program that is fine.
     fn record_lent_binding(&mut self, name: &str, init: &Expr) {
-        match self.lent_value(init) {
+        let lent = self.lent_value(init);
+        self.record_lent(name, lent);
+    }
+
+    fn record_lent(&mut self, name: &str, lent: Option<LentValue>) {
+        match lent {
             Some(lent) => {
                 self.lent_locals.insert(name.to_string(), lent);
             }
