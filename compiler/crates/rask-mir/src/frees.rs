@@ -296,8 +296,30 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     // Variables a closure reaches by address live in a stack cell
     // (`addr_taken`): the local holds the cell, a load out of it is the value
     // and a store into it a new one. A drop releases what the cell holds.
-    let cells: HashSet<LocalId> =
+    let mut cells: HashSet<LocalId> =
         crate::transform::addr_taken::analyze(func).owned.into_iter().filter(|c| frame.named(c)).collect();
+    // A body's capture it reaches by address, holding a word-sized value that
+    // moves (a closure, a container): the outer variable's cell, which the
+    // body holds for the call the way a `mutate` parameter's slot is held.
+    // A load out of it is the value, a store into it a new one, and what it
+    // holds at a `return` goes back. Left foreign, `let r = g; g = || 4` in a
+    // loop body moved the old closure into `r` and nobody released it.
+    let held_captures: HashSet<LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| b.statements.iter())
+        .filter_map(|st| match &st.kind {
+            MirStmtKind::LoadCapture { dst, access, .. }
+                if matches!(access, crate::CaptureAccess::Borrowed | crate::CaptureAccess::Owned)
+                    && frame.kind(dst) == Some(Kind::Moves)
+                    && !frame.by_address(dst) =>
+            {
+                Some(*dst)
+            }
+            _ => None,
+        })
+        .collect();
+    cells.extend(held_captures.iter().copied());
     let cell_store = |stmt: &MirStmt| match &stmt.kind {
         MirStmtKind::Store { addr, offset: 0, value, .. } if cells.contains(addr) => Some((*addr, value.clone())),
         _ => None,
@@ -709,6 +731,11 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         ev.push(Event::WriteThrough(root));
                     }
                 }
+                // Lowering releases what a held capture had before a store
+                // over it, when the old value wasn't moved out.
+                MirStmtKind::ReleaseSlot { addr, offset: 0, .. } if held_captures.contains(addr) => {
+                    ev.push(Event::HandOver(*addr))
+                }
                 MirStmtKind::ReleaseSlot { addr, .. } => {
                     let root = ref_of.get(addr).copied().unwrap_or(*addr);
                     if frame.tracked(&root) && frame.by_address(&root) {
@@ -770,6 +797,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 // One the body returns is retained at the return.
                 MirStmtKind::LoadCapture { dst, access, .. } if frame.tracked(dst) => match (access, frame.kind(dst)) {
                     (crate::CaptureAccess::Taken, _) => ev.push(Event::Make(*dst)),
+                    _ if held_captures.contains(dst) => ev.push(Event::Make(*dst)),
                     (a, _) if a.is_addressed() => ev.push(Event::Other(*dst)),
                     (_, Some(Kind::Counted)) => copied(*dst, &mut ev, &mut after),
                     _ => ev.push(Event::Other(*dst)),
@@ -812,6 +840,22 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 for slot in written.into_iter().filter(|s| frame.tracked(s)) {
                     ev.push(Event::WriteThrough(slot));
                 }
+                // A call that runs a closure reaching a word-sized cell by
+                // address lends the cell to it, as a `mutate` argument's slot
+                // is lent: the body may move the value out, release it or
+                // store another (`held_captures` on its side), and the cell
+                // is what holds the value afterwards. Without this, a closure
+                // the body moved out was counted still held by the name the
+                // variable was first given, and released under it.
+                let mut lent_cells: Vec<LocalId> = reaches
+                    .iter()
+                    .filter(|(c, _)| uses::stmt_reads(stmt, **c))
+                    .flat_map(|(_, cs)| cs.iter().copied())
+                    .filter(|c| cells.contains(c) && frame.kind(c) == Some(Kind::Moves) && !frame.by_address(c))
+                    .collect();
+                lent_cells.sort_by_key(|l| l.0);
+                lent_cells.dedup();
+                ev.extend(lent_cells.into_iter().map(Event::WriteThrough));
             }
             for s in before {
                 stmts.push(s);
@@ -860,7 +904,9 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         terminator_reads: Vec::new(),
         foreign,
         owned: owned_params,
-        caller_slots: slots.clone(),
+        // A held capture is the outer frame's to release on a panic, as a
+        // `mutate` parameter's slot is the caller's.
+        caller_slots: slots.iter().chain(held_captures.iter()).copied().collect(),
         moved_parts: parts.keys().copied().collect(),
     };
     let mut def_count: HashMap<LocalId, usize> = HashMap::new();
@@ -914,7 +960,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             block.terminator.kind,
             MirTerminatorKind::Return { .. } | MirTerminatorKind::CleanupReturn { .. }
         ) {
-            term.extend(slots.iter().map(|s| Event::HandOver(*s)));
+            term.extend(slots.iter().chain(held_captures.iter()).map(|s| Event::HandOver(*s)));
         }
         // A field read out of a struct and joined with other values (`if c {
         // h.label } else { Tag(…) }`, or an inlined `return h.label` beside
@@ -962,9 +1008,19 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             }
         }
         facts.terminator_events.push(term);
-        facts
-            .terminator_reads
-            .push(names.iter().copied().filter(|n| uses::terminator_reads(&block.terminator, *n)).collect());
+        // A held capture goes back at every `return`, so what it holds is
+        // needed until then.
+        let returns = matches!(
+            block.terminator.kind,
+            MirTerminatorKind::Return { .. } | MirTerminatorKind::CleanupReturn { .. }
+        );
+        facts.terminator_reads.push(
+            names
+                .iter()
+                .copied()
+                .filter(|n| uses::terminator_reads(&block.terminator, *n) || (returns && held_captures.contains(n)))
+                .collect(),
+        );
     }
 
     let plan = ownership::plan(func, &facts, Placement::ScopeEnd);

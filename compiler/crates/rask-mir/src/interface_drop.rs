@@ -197,7 +197,12 @@ fn pointer_roots(body: &MirFunction, offsets: &HashMap<u32, LocalId>) -> HashMap
         .iter()
         .flat_map(|b| b.statements.iter())
         .filter_map(|st| match &st.kind {
-            MirStmtKind::LoadCapture { dst, offset, access: crate::CaptureAccess::Borrowed, .. } => {
+            MirStmtKind::LoadCapture {
+                dst,
+                offset,
+                access: crate::CaptureAccess::Borrowed | crate::CaptureAccess::Out,
+                ..
+            } => {
                 offsets.get(offset).map(|root| (*dst, *root))
             }
             _ => None,

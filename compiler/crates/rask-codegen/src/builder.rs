@@ -1333,7 +1333,7 @@ impl<'a> FunctionBuilder<'a> {
                         "LoadCapture destination variable not found".to_string()
                     ))?;
 
-                if *access == rask_mir::CaptureAccess::Borrowed {
+                if matches!(access, rask_mir::CaptureAccess::Borrowed | rask_mir::CaptureAccess::Out) {
                     // The env slot holds an 8-byte pointer to the original
                     // value. Point the local's variable straight at it (for
                     // aggregates the variable already IS the address), so a

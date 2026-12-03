@@ -406,7 +406,7 @@ pub fn lay_out_captures(
 
 /// How a closure body reaches one of its captures.
 ///
-/// The three answers differ in what the environment slot holds and therefore
+/// The answers differ in what the environment slot holds and therefore
 /// in where a write inside the body lands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureAccess {
@@ -425,12 +425,17 @@ pub enum CaptureAccess {
     /// value out instead threw every write away, and a counter closure answered
     /// 1 forever however many times it was called.
     Owned,
+    /// A pointer to a sequence loop's return-value slot, as for `Borrowed`,
+    /// except the slot is empty until a `return` in the body fills it. A
+    /// `Borrowed` slot always holds the variable's value, so the body holds
+    /// it for the call; this one holds nothing the body could release.
+    Out,
 }
 
 impl CaptureAccess {
     /// True when the body works through an address rather than a loaded value.
     pub fn is_addressed(self) -> bool {
-        matches!(self, CaptureAccess::Borrowed | CaptureAccess::Owned)
+        matches!(self, CaptureAccess::Borrowed | CaptureAccess::Owned | CaptureAccess::Out)
     }
 }
 

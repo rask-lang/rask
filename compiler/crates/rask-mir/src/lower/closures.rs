@@ -829,7 +829,11 @@ impl<'a> MirLowerer<'a> {
                 dst,
                 env_ptr: env_param,
                 offset: captures[i].offset,
-                access: crate::CaptureAccess::Borrowed,
+                access: if Some(*outer_id) == ret_value {
+                    crate::CaptureAccess::Out
+                } else {
+                    crate::CaptureAccess::Borrowed
+                },
             }));
             if *outer_id == ret_flag {
                 inner_flag = Some(dst);

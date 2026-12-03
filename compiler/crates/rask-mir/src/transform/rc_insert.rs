@@ -64,7 +64,7 @@ pub fn insert_rc_ops(
         .filter_map(|st| match &st.kind {
             MirStmtKind::LoadCapture {
                 dst,
-                access: crate::CaptureAccess::Borrowed | crate::CaptureAccess::Owned,
+                access: crate::CaptureAccess::Borrowed | crate::CaptureAccess::Owned | crate::CaptureAccess::Out,
                 ..
             } => Some(*dst),
             _ => None,

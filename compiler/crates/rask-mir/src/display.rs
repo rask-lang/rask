@@ -253,6 +253,7 @@ impl fmt::Display for MirStmt {
                     crate::CaptureAccess::Taken => "taken ",
                     crate::CaptureAccess::Borrowed => "_ref",
                     crate::CaptureAccess::Owned => "_own",
+                    crate::CaptureAccess::Out => "_out",
                 };
                 write!(f, "_{} = load_capture{}(_{}+{})", dst.0, how, env_ptr.0, offset)
             }
