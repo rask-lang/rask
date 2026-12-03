@@ -2918,27 +2918,25 @@ struct Reached {
     through: Option<(String, usize)>,
 }
 
-/// Where a store replaces a closure that a variable owns, so the store
-/// releases it first: a body's environment slot, or a `mutate` parameter.
+/// Where a store from a closure body replaces a closure that a variable owns,
+/// so the store releases it first. A store through a `mutate` parameter is
+/// lowering's to release (`released_on_overwrite`): the checker refuses to
+/// hold a borrowed closure in a variable, so every slot handed over owns one.
 #[derive(Default)]
 struct CellWriters {
     /// (closure body, offset).
     captures: HashSet<(String, u32)>,
-    /// (function, parameter index).
-    params: HashSet<(String, usize)>,
 }
 
-/// The frames that write a closure variable `closure_cell_is_a_variable` says
-/// its frame owns.
+/// The closure bodies that write a closure variable `closure_cell_is_a_variable`
+/// says its frame owns.
 ///
 /// A body that captured the variable has one creator, so that creator's answer
-/// settles it. A `mutate` parameter has as many callers as the function has
-/// calls, and the callee releases what it replaces for all of them, so every
-/// call has to hand it something that owns its closure: such a variable, a
-/// field or collection element (`lends_owned_slot`), or a parameter that was
-/// itself handed one. A function a call can reach without naming it (a
-/// function value, a vtable entry, a closure body) has callers nobody can
-/// list, and never releases.
+/// settles it. One reached through a `mutate` parameter is only as sure as
+/// every caller of that parameter: such a variable, a field or collection
+/// element (`lends_owned_slot`), or a parameter that was itself handed one. A
+/// function a call can reach without naming it (a function value, a vtable
+/// entry, a closure body) has callers nobody can list.
 fn closure_cell_writers(fns: &[MirFunction], targets: &ClosureTargets) -> CellWriters {
     let mut reached: Vec<Reached> = Vec::new();
     for func in fns {
@@ -2979,10 +2977,8 @@ fn closure_cell_writers(fns: &[MirFunction], targets: &ClosureTargets) -> CellWr
             }
         }
     }
-    // Each scalar `mutate` parameter taken as a variable of its own frame:
-    // what the function stores through it has to be a closure it owns,
-    // whoever called it.
-    let mut writers: HashSet<(String, usize)> = HashSet::new();
+    // Bodies reached through a scalar `mutate` parameter taken as a variable
+    // of its own frame.
     for func in fns {
         for (i, p) in func.params.iter().enumerate() {
             if func.param_modes.get(i) != Some(&rask_ast::ty::ParamMode::Mutate) || !matches!(p.ty, MirType::Ptr) {
@@ -2991,7 +2987,6 @@ fn closure_cell_writers(fns: &[MirFunction], targets: &ClosureTargets) -> CellWr
             let through = Some((func.name.clone(), i));
             let mut found = Vec::new();
             if cell_used_as_variable(func, fns, targets, &mut HashSet::from([p.id]), &mut found, &through, 0) {
-                writers.insert((func.name.clone(), i));
                 reached.extend(found);
             }
         }
@@ -3105,7 +3100,6 @@ fn closure_cell_writers(fns: &[MirFunction], targets: &ClosureTargets) -> CellWr
             CellReach::Param { .. } => {}
         }
     }
-    out.params = writers.into_iter().filter(|w| !unsure.contains(w)).collect();
     out
 }
 
@@ -3141,8 +3135,8 @@ fn lends_owned_slot(func: &MirFunction, arg: &MirOperand) -> bool {
     false
 }
 
-/// Release what a closure variable held before a store from another frame
-/// replaces it (`closure_cell_writers`).
+/// Release what a closure variable held before a store from a body that
+/// captured it replaces it (`closure_cell_writers`).
 fn release_before_body_stores(func: &mut MirFunction, writers: &CellWriters) {
     let mut addrs: HashSet<LocalId> = func
         .blocks
@@ -3157,14 +3151,6 @@ fn release_before_body_stores(func: &mut MirFunction, writers: &CellWriters) {
             _ => None,
         })
         .collect();
-    let lent: Vec<LocalId> = func
-        .params
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| writers.params.contains(&(func.name.clone(), *i)))
-        .map(|(_, p)| p.id)
-        .collect();
-    addrs.extend(lent);
     if addrs.is_empty() {
         return;
     }

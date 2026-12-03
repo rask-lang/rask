@@ -1060,7 +1060,12 @@ impl<'a> MirLowerer<'a> {
                             let replaced = if renew {
                                 None
                             } else if assigns_through {
-                                self.released_on_overwrite(target, reuses_old, &dst_ty, false)
+                                // A closure slot is a scalar one: the local is
+                                // the pointer, and the closure's type is the
+                                // one released. The checker refuses to keep a
+                                // borrowed closure in a variable, so whatever
+                                // the caller's slot holds is its own.
+                                self.released_on_overwrite(target, reuses_old, scalar_mutate.as_ref().unwrap_or(&dst_ty), true)
                             } else {
                                 None
                             };
