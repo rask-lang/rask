@@ -18,6 +18,17 @@ func double(x) {
     return x * 2
 }
 
+func clamp(x, lo, hi) {
+    if x < lo { return lo }
+    if x > hi { return hi }
+    return x
+}
+
+func count_digits(s) {
+    if s.len() == 0 { return 0 }
+    return 1 + count_digits(s[1..])
+}
+
 test "type.gradual/GC1 — one function, a copy per argument type" {
     let ints: Vec<i32> = [1, 2, 3]
     let strs: Vec<string> = ["a", "b"]
@@ -33,6 +44,17 @@ test "type.gradual/GC14 — a literal takes the copy's type" {
     assert !is_empty(ints)
     assert double(21) == 42
     assert double(1.5) == 3.0
+}
+
+test "type.gradual/GC22 — open arguments settle with the copy" {
+    let t: f64 = 1.5
+    assert clamp(t, 0, 1) == 1.0
+    let n: u16 = double(4000)
+    assert n == 8000
+}
+
+test "type.gradual/GC16 — recursion may change type and close" {
+    assert count_digits("123") == 3
 }
 
 func main() {}

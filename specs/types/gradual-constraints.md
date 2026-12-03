@@ -21,14 +21,14 @@ Two things bound the damage in the meantime. Copies never cross a package (GC12)
 |------|-------------|
 | **GC1: A parameter takes the caller's type** | A parameter with no written type takes the type of the argument at each call. Each distinct set of argument types gets its own copy of the function, checked as if those types had been written in the signature. Calls with the same types share one copy |
 | **GC2: Return type per copy** | Each copy's return type is the unified type of its return expressions. Incompatible returns are a compile error in that copy. Two copies may return different types: `first(ints)` is an `i32`, `first(strs)` a `string` |
-| **GC14: Literals take the copy's types** | An unsuffixed literal is typed in the copy it sits in. In `func double(x) { return x * 2 }`, the `2` is an `f64` in the `f64` copy and an `i32` in the `i32` copy. With no parameter to follow, a literal takes its usual default (`func get_port() { return 8080 }` is `-> i64`) |
+| **GC14: Literals take the copy's types** | An unsuffixed literal is typed in the copy it sits in, by whatever it meets there. In `func double(x) { return x * 2 }`, the `2` is an `f64` in the `f64` copy and an `i32` in the `i32` copy. In `func fact(n) { if n <= 1 { return 1 } return n * fact(n - 1) }` the returned `1` meets the other return and takes `n`'s type. A literal that meets nothing takes its usual default (`func get_port() { return 8080 }` is `-> i64`) |
 | **GC4: Additive annotations** | A written type applies to every copy. `func scale(xs, k: f64)` makes one copy per type of `xs`, all with `k: f64`. A body that contradicts a written type is an error at the function, not at a caller |
 | **GC5: Public enforcement** | `public` functions must have full type annotations and interface bounds |
-| **GC6: Reads the body and the argument types** | A copy is checked from the function's body and the types its callers pass — the types only, never what the caller does with the result. That is the one way callers reach a body, and it stops at the package (GC12) |
+| **GC6: Reads the body and the call** | A copy is checked from the function's body and the call that made it: the argument types, and for an argument whose type is still open, what the call's surroundings settle it to (GC22). Never the caller's other statements, never whole-program analysis, and never past the package (GC12) |
 | **GC11: Explicit is the steady state** | Inferred signatures are a sketching affordance. `rask lint` flags them in a package that carries publish metadata (`tool.lint/I4`) and `rask publish` reports a count (`struct.build/PB9`). Never a hard error — every copy is fully checked, and a package may legitimately ship with inferred internals |
 | **GC12: Copies stop at the package** | A non-public function is only called from its own package (`struct.modules/CM3`), so every copy of it is made for a caller in that package. A body edit re-checks each copy, and a copy that no longer checks names the caller that made it. No external consumer can be affected, ever |
 | **GC15: Errors name the call that made the copy** | An error inside a copy is reported at the call that made it, with the line in the body as the cause: "`count(ages)` doesn't check: inside `count`, `Map<string, i32>` has no method `first`". If every copy fails at the same line, it's reported once, at that line |
-| **GC16: Recursion keeps its types** | A function reached again while one of its own copies is being made must be reached at that copy's types. `func walk(node) { … walk(child) … }` is fine when `child` has `node`'s type. A call that would make a copy at a new type from inside itself — `f(x)` calling `f([x])` — is an error asking for the parameter's type to be written, since the copies would never end. Mutual recursion follows the same rule around the cycle |
+| **GC16: Recursion must close** | A recursive call may make a copy at another type: `count_digits(s)` at `string` calling `count_digits(s[1..])` makes one copy at `StringSlice`, which calls itself at `StringSlice` and stops. It's an error only when the types keep growing — a copy made inside a recursion whose parameter type contains that parameter's type in a copy above it on the chain (`f(x)` calling `f([x])`: `i64`, `Vec<i64>`, `Vec<Vec<i64>>`, …). The error asks for the parameter's type to be written. Mutual recursion follows the same rule around the cycle |
 | **GC17: An uncalled function is checked where it can be** | With no callers there are no copies. The body's names still resolve, and anything that doesn't depend on an untyped parameter is checked. What depends on one waits for a call. The function is reported as unused, like any other |
 
 | Principle | Rule |
@@ -94,10 +94,13 @@ public func find_best<T: Copy, U: Comparable>(items: Vec<T>, score_fn: |T| -> U)
 
 | Rule | Description |
 |------|-------------|
-| **CP1: Keyed by argument types** | A copy is identified by the function and the types of its untyped parameters, after any `Heap<T>` and literal defaults settle. `count(a)` and `count(b)` with `a`, `b` both `Vec<i32>` are one copy |
-| **CP2: A copy is a concrete function** | Inside a copy every untyped parameter has a concrete type. Method calls, operators, field access and indexing resolve exactly as in a function written with those types. No bounds are involved |
-| **CP3: Order doesn't matter** | Which call is checked first never changes the result. A copy's return type can feed another call's argument, so the compiler keeps making copies until no call needs a new one; GC16 is what makes that end |
-| **CP4: Closures are argument types** | A closure passed to an untyped parameter makes a copy for that closure's type, so `apply(f, x)` with two different closures is two copies |
+| **GC18: Keyed by argument types** | A copy is identified by the function and the settled types of its untyped parameters (GC22). `count(a)` and `count(b)` with `a`, `b` both `Vec<i32>` are one copy |
+| **GC19: A copy is a concrete function** | Inside a copy every untyped parameter has the type the call gave it. Method calls, operators, field access and indexing resolve exactly as in a function written with those types |
+| **GC20: Order doesn't matter** | Which call is checked first never changes the result. A copy's return type can feed another call's argument, so the compiler keeps making copies until no call needs a new one; GC16 is what makes that end |
+| **GC21: A closure is its function type** | A closure argument contributes its function type, `func(i32) -> i32` (`type.functions`). Function types are structural, so two closures with the same parameter and return types share a copy and two with different ones make two |
+| **GC22: The call and the copy settle each other** | An argument whose type is still open at the call — an unsuffixed literal, `Vec.new()`, `[]`, `none`, a closure with unwritten parameter types — is settled together with the copy, as if the body's uses of that parameter were written at the call. `clamp(temp, 0, 1)` with `temp: f64` and a body comparing `x < lo` makes the copy at `(f64, f64, f64)`. `let n: u16 = double(4000)` makes the copy at `u16`, because the result has to be a `u16` and `double` returns `x`'s type. `apply(\|v\| v + 1, 3)` gives `v` the type of the `3`. What nothing settles takes its usual default. Only open types are settled this way: an argument whose type is already known picks the copy, and the result is then checked against what the call expects, as for any function |
+| **GC23: A type parameter makes one copy** | Inside a generic function, passing a `T` to an untyped parameter makes a copy at `T`, checked with `T`'s bounds like the generic itself. `func total<T: Numeric>(xs: Vec<T>) { return sum(xs) }` makes `sum` at `Vec<T>`; the body of `sum` may use what `Numeric` gives `T` and nothing else. Each instantiation of `total` reuses that one copy |
+| **GC24: A conformance method takes the interface's types** | A method inside a `T implements I` block that leaves a parameter or return type out takes the type the interface declares for it. It's one method, not a template: dynamic dispatch through `any I` needs a single signature |
 
 <!-- test: skip -->
 ```rask
@@ -189,7 +192,7 @@ FIX: Change parameter type, or remove the .display() call.
 ```
 
 ```
-ERROR [type.gradual/GC16]: `nest` calls itself at a new type every time
+ERROR [type.gradual/GC16]: `nest` calls itself at a growing type
    |
 2  |  func nest(x) {
 4  |      return nest([x])
@@ -239,9 +242,9 @@ func label(s: str) -> i32 { }
 // ...descriptive type parameters use an explicit list
 func map<Item, Output>(items: Vec<Item>, f: |Item| -> Output) -> Vec<Output> { }
 
-// Gradual: omit the type entirely, let the compiler decide
+// Gradual: omit the type entirely, each call makes a copy
 func identity(x) { return x }
-// Inferred: func identity<T>(x: T) -> T
+// identity(3) checks a copy (i64) -> i64; identity("a") one (string) -> string
 ```
 
 ## Error Union Inference
@@ -321,9 +324,12 @@ Inference rules:
 
 | Case | Rule | Handling |
 |------|------|----------|
-| Recursive functions | GC16 | A recursive call at the copy's own types is fine; at a new type it needs a written type |
+| Recursive functions | GC16 | A recursive call may make copies at other types; an error only when the types keep growing |
 | Mutual recursion | GC16 | Same rule, around the cycle |
-| Closures | CP4 | A closure argument is a type like any other; each distinct closure type is a copy |
+| Closures | GC21, GC22 | A closure argument contributes its function type; closures with the same type share a copy. Unwritten closure parameter types are settled with the copy |
+| Generic function calls an untyped helper | GC23 | One copy at the type parameter, checked with its bounds |
+| Method in a `T implements I` block | GC24 | Untyped parts take the interface's declared types |
+| Open arguments (`[]`, `Vec.new()`, literals) | GC22 | Settled together with the copy; what nothing settles takes its default |
 | `any Interface` | GC1 | An `any Interface` argument makes a copy at `any Interface`. Dynamic dispatch is never introduced by inference |
 | `comptime` parameters | GC5 | Must be explicit — compilation requires them upfront |
 | Empty function body | GC1 | Every copy trivially checks; return type is `()` |
@@ -336,7 +342,7 @@ Inference rules:
 | Public method omitting self mode | GC10 | Compile error — must be explicit |
 | Inferred signature in a package with publish metadata | GC11 | Lint warning (`tool.lint/I4`), reported again by `rask publish` — never blocking |
 | Body edit breaks a copy | GC12, GC15 | The call that made the copy is named; nothing outside the package can be affected |
-| Inferred helper called by another inferred helper | CP3 | The outer copy's types make the inner copy; an error deep in the chain names the outermost call in the package |
+| Inferred helper called by another inferred helper | GC20 | The outer copy's types make the inner copy; an error deep in the chain names the outermost call in the package |
 
 ---
 
@@ -360,7 +366,11 @@ The trigger is publish metadata (`description` + `license`, which `struct.build/
 
 **GC12 (bounded invalidation):** Named as its own rule because "a copy reads one body" (GC6) and "an edit only affects one function" are different claims, and only the first is true. A body edit re-checks every copy, and a copy can fail because of a type its caller passed. The package boundary is a hard ceiling on it: every copy was made for a caller the same author owns.
 
-**GC16 (recursion keeps its types):** Without it, `f(x)` calling `f([x])` makes copies forever. A depth cap would end it at an arbitrary number with an arbitrary error. Requiring a recursive call to land on its own copy is a rule a person can predict, it covers every recursion a sketch normally writes (a tree walk, a countdown, a parser calling itself on the rest of the input), and the fix for the rest is the same as everywhere else: write the type.
+**GC16 (recursion must close):** Without it, `f(x)` calling `f([x])` makes copies forever. A depth cap would end it at an arbitrary number with an arbitrary error. Requiring every recursive call to land on its own copy would be simpler to state, but it rejects ordinary code: a function on a `string` that recurses on `s[1..]` reaches itself at `StringSlice`. "The types keep growing" is the case that never ends, it's what a person sees when they read the error, and the fix is the same as everywhere else: write the type.
+
+**GC22 (settling both ways):** Without it, copies need every argument's type known at the call, and sketch code is full of arguments that aren't: `clamp(t, 0, 1)` on a float, `fill(Vec.new())`, a closure with `|v|`. The alternative was suffixes at call sites (`0.0`, `Vec<i64>.new()`), which is the ceremony the feature exists to remove. Settling stays local: it reads the one call and the one body, the same information a written signature would have carried, and an argument with a known type is never re-typed by the body.
+
+**GC23 (a type parameter is one copy):** A generic function is checked once, against its bounds, so it can't know which concrete type a helper will see. Making the helper's copy at `T` keeps that: the helper gets checked once against the same bounds, and the generic's promise (its body works for every `T` that meets them) still holds.
 
 **PC1–PC3 (single letters only):** The original rule made *any* unknown PascalCase name a type parameter. Two failure modes: a typo'd type name (`Confg`) silently became a generic and surfaced later as a confusing constraint failure at some call site, and adding or importing a type could silently flip an existing signature from generic to concrete — action at a distance from an import. Single letters close both. Typos are multi-letter, so they error early with a suggestion; single letters never consult scope, so a signature means the same thing no matter what's imported. The `swap(a: T, b: T)` idiom — linking two parameters without ceremony — survives, and descriptive names are one `<Item, Output>` away. Gradual constraints already cover the "just let me sketch" case by omitting types entirely.
 
@@ -420,6 +430,8 @@ Quick actions:
 - **"Make public"** — adds `public` and fills in the full explicit signature
 
 Hover on a parameter shows its type in each copy.
+
+**Rename and find-references.** A method call on an untyped parameter can mean a different method in each copy: `items.len()` is `Vec.len` in one and `string.len` in another. Find-references on `Vec.len` lists the call with a note naming the copy. Renaming a method that only some copies reach warns that the call site serves other types too, and offers "Make signature explicit" first. This is the cost of a template, and it ends when the signature is written.
 
 ### See Also
 

@@ -21,7 +21,7 @@ This doc checks each friction point against Rask's specs and sorts them into thr
 | Orphan rule / newtype tax | Rust | Core four interfaces owner-only, everything else open; duplicate conformance is a loud use-site error | issue #312 (open) |
 | Specialization soundness hole | Rust | Doesn't arise — no lifetimes to erase, no overlapping conformances at all | — |
 | Proc macros on token streams | Rust | `comptime` over typed values (`reflect.fields<T>()`), no syn/quote layer | `ctrl.comptime` |
-| `anytype` opacity, errors deep in bodies | Zig | Public bounds explicit (`GF1`), checked at the call site; private bounds inferred from the body | `type.generics/GF1–GF2` |
+| `anytype` opacity, errors deep in bodies | Zig | Public bounds explicit (`GF1`), checked at the call site; untyped private functions checked per copy at the caller's types (`type.gradual/GC1`) | `type.generics/GF1–GF2` |
 | Manual vtables, `@fieldParentPtr` UB | Zig | `any Interface` is a language-level fat pointer | `type.generics/G7` |
 | No operator overloading | Zig | `a + b` expands to `a.add(b)` — a method someone deliberately wrote | `type.generics/G4, OP1` |
 | No closures | Zig | Closures with capture mode visible at the use site: `\|x\|` borrows, `own \|x\|` moves | `mem.closures` |
