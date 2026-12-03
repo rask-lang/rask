@@ -2226,7 +2226,7 @@ fn wrapper_copies(func: &MirFunction) -> HashMap<LocalId, HashSet<LocalId>> {
 fn dead_after(func: &MirFunction, block: &crate::MirBlock, at: usize, local: LocalId) -> bool {
     use crate::analysis::uses::{stmt_def, stmt_reads, terminator_reads};
     let releases = |st: &MirStmt| match &st.kind {
-        MirStmtKind::RcDec { local: l } | MirStmtKind::RcDecContents { local: l } => *l == local,
+        MirStmtKind::RcDec { local: l } | MirStmtKind::Drop { local: l } => *l == local,
         MirStmtKind::UnwindArm { value, .. } => *value == local,
         _ => false,
     };

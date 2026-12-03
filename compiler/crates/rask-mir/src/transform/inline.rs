@@ -912,7 +912,7 @@ fn remap_stmt(
         MirStmtKind::RcDec { local } => MirStmtKind::RcDec {
             local: local_map.get(local).copied().unwrap_or(*local),
         },
-        MirStmtKind::RcDecContents { local } => MirStmtKind::RcDecContents {
+        MirStmtKind::Drop { local } => MirStmtKind::Drop {
             local: local_map.get(local).copied().unwrap_or(*local),
         },
         MirStmtKind::RcIncContents { local, for_hand_off } => MirStmtKind::RcIncContents {

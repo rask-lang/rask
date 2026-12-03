@@ -1861,7 +1861,7 @@ fn insert_aggregate_release(
                 // Released already, by whoever lowered it: `drop(p)` on a
                 // `Heap<T>` releases the payload's contents before giving the
                 // block back.
-                MirStmtKind::RcDecContents { local } => hand_over(&mut ev, *local),
+                MirStmtKind::Drop { local } => hand_over(&mut ev, *local),
                 // A loop body's `return` took it.
                 MirStmtKind::MovedOut { local } => hand_over(&mut ev, *local),
                 // A literal starts here, empty, and its field stores fill it.
@@ -2016,7 +2016,7 @@ fn insert_aggregate_release(
         plan.unwind,
         &guards,
         &mut |_: &mut MirFunction, name: LocalId, _| {
-            vec![MirStmt::dummy(MirStmtKind::RcDecContents { local: name })]
+            vec![MirStmt::dummy(MirStmtKind::Drop { local: name })]
         },
     );
     let mut by_block: HashMap<usize, Vec<(usize, LocalId, Option<usize>)>> = HashMap::new();
@@ -2059,7 +2059,7 @@ fn insert_aggregate_release(
                     .find(|b| b.id == from)
                     .map(|b| b.terminator.span)
                     .unwrap_or(crate::Span::new(0, 0));
-                let release = vec![MirStmt::new(MirStmtKind::RcDecContents { local: name }, span)];
+                let release = vec![MirStmt::new(MirStmtKind::Drop { local: name }, span)];
                 on_edges.push((from, to, guards.wrap(guard, release)));
             }
         }
@@ -2073,7 +2073,7 @@ fn insert_aggregate_release(
                 .get(at.saturating_sub(1))
                 .map(|s| s.span)
                 .unwrap_or(block.terminator.span);
-            let release = vec![MirStmt::new(MirStmtKind::RcDecContents { local: name }, span)];
+            let release = vec![MirStmt::new(MirStmtKind::Drop { local: name }, span)];
             for (k, stmt) in guards.wrap(guard, release).into_iter().enumerate() {
                 block.statements.insert(at + k, stmt);
             }
@@ -3285,7 +3285,7 @@ mod tests {
         insert_rc_ops(&mut f, &HashMap::new(), &HashMap::new(), &HashSet::new(), &|_, _, _, _| false, &HashSet::new(), &crate::CopyLayouts::default(), rask_ast::Target::default());
         let stmts = &f.blocks[0].statements;
         assert!(
-            !stmts.iter().any(|s| matches!(s.kind, MirStmtKind::RcIncContents { .. } | MirStmtKind::RcDecContents { .. })),
+            !stmts.iter().any(|s| matches!(s.kind, MirStmtKind::RcIncContents { .. } | MirStmtKind::Drop { .. })),
             "the pair only views the element: {stmts:?}"
         );
     }
@@ -3530,7 +3530,7 @@ mod tests {
         assert!(
             !building
                 .iter()
-                .any(|s| matches!(&s.kind, MirStmtKind::RcDecContents { local: l } if *l == local(0))),
+                .any(|s| matches!(&s.kind, MirStmtKind::Drop { local: l } if *l == local(0))),
             "nothing may release a Result whose payload isn't written yet: {building:?}",
         );
     }

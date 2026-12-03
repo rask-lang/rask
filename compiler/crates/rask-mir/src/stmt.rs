@@ -226,24 +226,20 @@ pub enum MirStmtKind {
     RcDec {
         local: LocalId,
     },
-    /// Release the strings an aggregate holds, at the point the aggregate dies.
+    /// Release everything the value in `local` owns: a string's reference, a
+    /// container and its elements, a `Heap` block and what is in it, a box and
+    /// its value, a closure; an aggregate releases each of its parts, behind
+    /// its tag where it has one. What each type owns is its layout's to say,
+    /// so codegen walks the type; the pass that places this needs neither.
     ///
-    /// A struct field, an optional's payload, a `T or E`'s payload: the
-    /// aggregate owns a reference to each of them, and without this nothing
-    /// ever gives it back. `RcDec` can't do the job because it takes a value,
-    /// and where the strings sit inside one of these depends on the layout —
-    /// and on a tag, for anything with variants. Codegen walks the type and
-    /// emits the branches; the pass that inserts this doesn't have the layouts
-    /// and doesn't need them.
-    ///
-    /// A no-op for an aggregate holding no strings, which is most of them.
-    RcDecContents {
+    /// A no-op for a value that owns nothing (a `Point`, an `i64?`).
+    Drop {
         local: LocalId,
     },
     /// Take a reference to everything an aggregate holds, for a copy of it
     /// that is about to be handed to a keeper.
     ///
-    /// The counterpart of `RcDecContents`. A copy of a struct read out of
+    /// The counterpart of `Drop`. A copy of a struct read out of
     /// storage somebody else owns — an element of a vector, say — shares that
     /// storage's strings. Handing the copy to `out.push(t)` gives `out` a second
     /// owner of each, and both release them (#1414). `RcInc` can't do it for
@@ -267,7 +263,7 @@ pub enum MirStmtKind {
     /// and frees whatever is in the slot *then*, which is the new value. So the
     /// replacement is where the old value ends, and this is what says so.
     ///
-    /// Neither of the other two fits. `RcDec` takes a value; `RcDecContents`
+    /// Neither of the other two fits. `RcDec` takes a value; `Drop`
     /// takes a whole local and walks all of it. This one names a slot, and the
     /// type is the field's own — carried here because a MIR local's type says
     /// nothing about what sits at a byte offset inside it, and a container

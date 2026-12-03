@@ -382,7 +382,7 @@ fn hands_one_back(func: &MirFunction, fresh: &HashSet<LocalId>) -> Option<bool> 
 /// *(_0+0) = _10           // the box, into Shelf's field
 /// _12 = _11.0             // and out again, to call through
 /// interface_drop(_12)         // the frame frees the block...
-/// rc_dec_contents(_11)    // ...and the struct's release reads it afterwards
+/// drop(_11)              // ...and the struct's release reads it afterwards
 /// ```
 ///
 /// The `Vec` inside the boxed value was freed by nobody and the walk ran over

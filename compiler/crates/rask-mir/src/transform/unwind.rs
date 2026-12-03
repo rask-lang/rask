@@ -312,7 +312,7 @@ fn unwind_glue(func: &MirFunction, target: rask_ast::Target) -> Option<MirFuncti
         // released in place (`ReleaseSlot`) is walked at the slot's address.
         let in_place = release.stmts.iter().any(|s| {
             matches!(&s.kind,
-                MirStmtKind::RcDecContents { local: l } | MirStmtKind::ReleaseSlot { addr: l, .. }
+                MirStmtKind::Drop { local: l } | MirStmtKind::ReleaseSlot { addr: l, .. }
                     if *l == release.placeholder)
         });
         let value = fresh(match ph_ty {
@@ -326,7 +326,7 @@ fn unwind_glue(func: &MirFunction, target: rask_ast::Target) -> Option<MirFuncti
         })];
         for stmt in &release.stmts {
             let mut stmt = match &stmt.kind {
-                MirStmtKind::RcDecContents { local } if *local == release.placeholder => {
+                MirStmtKind::Drop { local } if *local == release.placeholder => {
                     MirStmt::new(
                         MirStmtKind::ReleaseSlot { addr: *local, offset: 0, ty: ph_ty.clone() },
                         stmt.span,

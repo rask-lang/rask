@@ -309,8 +309,8 @@ impl fmt::Display for MirStmt {
             MirStmtKind::RcDec { local } => {
                 write!(f, "rc_dec(_{})", local.0)
             }
-            MirStmtKind::RcDecContents { local } => {
-                write!(f, "rc_dec_contents(_{})", local.0)
+            MirStmtKind::Drop { local } => {
+                write!(f, "drop(_{})", local.0)
             }
             MirStmtKind::RcIncContents { local, .. } => {
                 write!(f, "rc_inc_contents(_{})", local.0)

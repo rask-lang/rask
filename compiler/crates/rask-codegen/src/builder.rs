@@ -1467,10 +1467,11 @@ impl<'a> FunctionBuilder<'a> {
                 builder.ins().call(*free_ref, &[val]);
             }
 
-            MirStmtKind::RcDecContents { local } => {
-                // An aggregate dying gives back the strings it holds, and any
-                // container inside it; its type says which words are
-                // containers.
+            MirStmtKind::Drop { local } => {
+                // The type says what the value owns and where. The walk reads
+                // a value out of a slot, so a word-sized one (a container
+                // handle, a `Heap` block, a closure) goes into one first; an
+                // addressed one already is its slot.
                 let Some(entry) = ctx.locals.iter().find(|l| l.id == *local) else {
                     return Ok(());
                 };
@@ -1478,7 +1479,18 @@ impl<'a> FunctionBuilder<'a> {
                 if !Self::holds_string_mir(&ty, ctx, 0) {
                     return Ok(());
                 }
-                let base = Self::lower_operand(builder, &MirOperand::Local(*local), ctx)?;
+                let value = Self::lower_operand(builder, &MirOperand::Local(*local), ctx)?;
+                let base = if ty.passed_by_address() {
+                    value
+                } else {
+                    let slot = LocalSlot::plain(builder.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot,
+                        8,
+                        3,
+                    )));
+                    slot.store(builder, value, 0);
+                    slot.addr(builder, 0)
+                };
                 Self::release_strings_mir(builder, base, 0, &ty, ctx, 0)?;
             }
 
@@ -1505,7 +1517,7 @@ impl<'a> FunctionBuilder<'a> {
             }
 
             // One slot of an aggregate, about to be written over. The same walk
-            // `RcDecContents` does, told where to start and what it will find
+            // `Drop` does, told where to start and what it will find
             // there instead of reading it off a local's type.
             MirStmtKind::ReleaseSlot { addr, offset, ty } => {
                 if !Self::holds_string_mir(ty, ctx, 0) {
@@ -6441,7 +6453,7 @@ impl<'a> FunctionBuilder<'a> {
         };
         let empty = |release: &rask_mir::UnwindRelease| {
             release.stmts.iter().all(|s| match &s.kind {
-                MirStmtKind::RcDecContents { local } => ctx
+                MirStmtKind::Drop { local } => ctx
                     .locals
                     .iter()
                     .find(|l| l.id == *local)
