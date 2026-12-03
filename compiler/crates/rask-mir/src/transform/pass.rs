@@ -125,7 +125,12 @@ impl PassManager {
     }
 
     /// Build the default optimization pipeline.
-    pub fn default_pipeline() -> Self {
+    ///
+    /// `old_frees: false` leaves out the per-kind passes that guess where each
+    /// kind of value is freed: closures, `any` boxes, containers, strings. It
+    /// exists to measure v0.8's single free pass against them
+    /// (`tests/frees_count.sh`), and goes when they are deleted.
+    pub fn default_pipeline(old_frees: bool) -> Self {
         let mut pm = Self::new();
         // Cross-function passes (sequential) — PC2
         //
@@ -146,8 +151,10 @@ impl PassManager {
         pm.add(DeadFunctionPass);
         // After inlining, deliberately: an inlined chain's environments end up
         // in a frame the pre-inline analysis never saw (#1045).
-        pm.add(ClosureDropInsertionPass);
-        pm.add(InterfaceDropInsertionPass);
+        if old_frees {
+            pm.add(ClosureDropInsertionPass);
+            pm.add(InterfaceDropInsertionPass);
+        }
         // Per-function passes — run after inlining for wider optimization window (IN5)
         pm.add(StringConcatPass);
         pm.add(CloneElisionPass);
@@ -169,10 +176,12 @@ impl PassManager {
         // not a path the value takes.
         pm.add(UnreachableBlockPass);
         // First of the passes that ask whether a callee keeps an argument.
-        pm.add(LoopItemModePass);
-        pm.add(ContainerDropInsertionPass);
-        pm.add(StringRcInsertionPass);
-        pm.add(StringRcElisionPass);
+        if old_frees {
+            pm.add(LoopItemModePass);
+            pm.add(ContainerDropInsertionPass);
+            pm.add(StringRcInsertionPass);
+            pm.add(StringRcElisionPass);
+        }
         // Phase G: advanced analyses.
         pm.add(BoundsCheckElimPass);
         // Last: it reads what the const init thunks build, and the passes

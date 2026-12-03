@@ -117,8 +117,9 @@ its scope ends unless it moved. The per-kind passes (`container_drop.rs`,
 `interface_drop.rs`, the drop half of `closures.rs`, the ownership half of
 `rc_insert.rs`) and the body-reading that feeds them are deleted.
 *Number:* suite programs clean under the leak and memcheck gates with the old
-passes switched off, out of all of them. No script prints it yet; the switch
-and the script are the first task, and they give the baseline.
+passes switched off (`RASK_OLD_FREES=off`), out of all of them:
+`tests/frees_count.sh` prints it. Baseline 2026-12-03: **250 of 1080**. With
+the old passes on it reads 1073; the other seven are ledgered failures.
 
 **B. The ownership check runs on the same MIR.** MIR gets built for every
 function before generics are expanded, which is the hard part: lowering is tied
