@@ -1066,6 +1066,21 @@ fn bytes_read_after(
             break;
         }
     }
+    let stmts = || func.blocks.iter().flat_map(|b| b.statements.iter());
+    let tokens: HashSet<LocalId> = stmts()
+        .filter_map(|st| match &st.kind {
+            MirStmtKind::ResourceRegister { dst, slot: Some(slot), .. } if holders.contains(slot) => Some(*dst),
+            _ => None,
+        })
+        .collect();
+    let consumed_flag: HashSet<LocalId> = stmts()
+        .filter_map(|st| match &st.kind {
+            MirStmtKind::Call { dst: Some(dst), func: f, args } if f.name == crate::RESOURCE_IS_CONSUMED => {
+                args.first().and_then(uses::operand_local).filter(|t| tokens.contains(t)).map(|_| *dst)
+            }
+            _ => None,
+        })
+        .collect();
     let overlaps = |at: u32, n: u32| at < offset + size && offset < at + n;
     // A holder written again holds another value from there on (the next
     // trip round a loop), so the walk carries the holders still current.
@@ -1089,8 +1104,11 @@ fn bytes_read_after(
                 }),
                 _ => None,
             };
-            // Building a fresh value in a holder's slot writes it.
+            // Building a fresh value in a holder's slot writes it. Popping an
+            // `ensure` hook only keeps the value alive for the hook, which
+            // asks whether it was consumed before it reads anything.
             let writes = match &stmt.kind {
+                MirStmtKind::EnsureHookPop { .. } => true,
                 MirStmtKind::ZeroAggregate { local } if live.contains(local) => {
                     live.retain(|h| h != local);
                     continue;
@@ -1113,6 +1131,15 @@ fn bytes_read_after(
         }
         if live.iter().any(|h| uses::terminator_reads(&block.terminator, *h)) {
             return true;
+        }
+        // An `ensure` body starts by asking whether its value was consumed
+        // and runs only if not; the checker rejects one that reads a moved
+        // value, so the walk takes only the consumed edge.
+        if let MirTerminatorKind::Branch { cond: MirOperand::Local(c), then_block, .. } = &block.terminator.kind {
+            if consumed_flag.contains(c) {
+                work.push((*then_block, live.clone()));
+                continue;
+            }
         }
         work.extend(crate::analysis::cfg::successors(&block.terminator).into_iter().map(|s| (s, live.clone())));
     }
