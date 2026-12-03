@@ -772,8 +772,13 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 // just filled with a copy of something (`a.clone()` on a
                 // `[string; 2]` word by word, a Copy struct bound out of a
                 // place) and now holds references of its own. The copy
-                // wasn't the frame's before this, and it leaked.
-                MirStmtKind::RcIncContents { local, for_hand_off: false } if frame.kind(local) == Some(Kind::Moves) => {
+                // wasn't the frame's before this, and it leaked. Not a slot
+                // reached through the environment: that retain is the
+                // reference the outer variable keeps, and a sequence body
+                // that counted it as its own freed what `best = s` stored.
+                MirStmtKind::RcIncContents { local, for_hand_off: false }
+                    if frame.kind(local) == Some(Kind::Moves) && !addressed.contains(local) =>
+                {
                     ev.push(Event::Make(*local))
                 }
                 // Gone already: a `return` out of a loop body took it, or
