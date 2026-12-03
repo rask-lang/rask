@@ -10408,8 +10408,11 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// `rask_vec_from_static` over an array local already filled in.
+    /// Typed as the vector it is: as an `i64` a result nobody bound, like
+    /// `reflect.params<F>().len()`, was never freed.
     fn vec_from_static(&mut self, arr: crate::LocalId, len: usize, elem_ty: MirType) -> TypedOperand {
-        let vec_local = self.builder.alloc_temp(MirType::I64);
+        let vec_ty = MirType::Container(crate::types::ContainerKind::Vec);
+        let vec_local = self.builder.alloc_temp(vec_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(vec_local),
             func: FunctionRef::keeping("rask_vec_from_static", &[0]).handing_back("rask_vec_free"),
@@ -10421,7 +10424,7 @@ impl<'a> MirLowerer<'a> {
             ],
         }));
         self.collected_elem_types.insert(vec_local, elem_ty);
-        (MirOperand::Local(vec_local), MirType::I64)
+        (MirOperand::Local(vec_local), vec_ty)
     }
 
     /// A `Vec<string>` of constants.
