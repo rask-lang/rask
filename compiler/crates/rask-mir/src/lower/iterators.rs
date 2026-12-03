@@ -1320,6 +1320,11 @@ impl<'a> MirLowerer<'a> {
                     // still owns it, so releasing the pair mustn't free it.
                     let tuple_ty = MirType::Tuple(vec![MirType::I64, current_ty.borrowed()]);
                     let tuple_local = self.builder.alloc_temp(tuple_ty.clone());
+                    // A new pair each turn: a string in it holds a reference
+                    // of its own, which a pair a later filter turns away has
+                    // to release. Unmarked, the pair counted as nobody's and
+                    // that reference leaked.
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: tuple_local }));
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
                         addr: tuple_local,
                         offset: 0,
@@ -2524,6 +2529,7 @@ impl<'a> MirLowerer<'a> {
         }
         let word = rask_layout::size_of(&MirType::I64, self.ctx.target());
         let pair = self.builder.alloc_temp(MirType::Tuple(vec![MirType::I64, setup.elem_ty.borrowed()]));
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: pair }));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
             addr: pair,
             offset: 0,
@@ -2760,6 +2766,7 @@ impl<'a> MirLowerer<'a> {
     ) -> (MirOperand, MirType) {
         let tuple_ty = MirType::Tuple(vec![first.1.clone(), second.1.clone()]);
         let result_local = self.builder.alloc_temp(tuple_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result_local }));
         let offsets = rask_layout::tuple_offsets(&[first.1.clone(), second.1.clone()], self.ctx.target());
         for ((op, ty), offset) in [first, second].into_iter().zip(offsets) {
             let elem_size = rask_layout::size_of(&ty, self.ctx.target());
