@@ -1121,10 +1121,11 @@ impl<'a> MirLowerer<'a> {
                             // parameter's is above, and the same release.
                             // `|| { line = Line { … } }` leaked the line it
                             // replaced (#1448), and a `lines()` loop body doing
-                            // `block = Vec.new()` every block.
+                            // `block = Vec.new()` every block. A closure too:
+                            // the checker refuses to keep a borrowed one in a
+                            // variable, so the one replaced is the variable's.
                             let replaced = if self.addressed_locals.contains(&local_id) {
-                                let closures = self.placed_locals.contains_key(&local_id);
-                                self.released_on_overwrite(target, reuses_old, &dst_ty, closures)
+                                self.released_on_overwrite(target, reuses_old, &dst_ty, true)
                             } else {
                                 None
                             };

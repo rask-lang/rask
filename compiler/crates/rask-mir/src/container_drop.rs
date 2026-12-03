@@ -3160,7 +3160,16 @@ fn release_before_body_stores(func: &mut MirFunction, writers: &CellWriters) {
         let mut at = 0;
         while at < block.statements.len() {
             if let MirStmtKind::Store { addr, offset: 0, value: MirOperand::Local(v), .. } = &block.statements[at].kind {
-                if addrs.contains(addr) {
+                // Lowering releases before a store it knows replaces the
+                // variable's closure; this covers the stores it leaves alone
+                // because the old one was moved out, which this pipeline's
+                // loads clone instead of moving.
+                let released = block.statements[..at]
+                    .iter()
+                    .rev()
+                    .take_while(|st| !matches!(&st.kind, MirStmtKind::Store { addr: a, .. } if a == addr))
+                    .any(|st| matches!(&st.kind, MirStmtKind::ReleaseSlot { addr: a, offset: 0, .. } if a == addr));
+                if addrs.contains(addr) && !released {
                     let (addr, ty) = (*addr, tys[v].clone());
                     block.statements.insert(at, MirStmt::dummy(MirStmtKind::ReleaseSlot { addr, offset: 0, ty }));
                     at += 1;
