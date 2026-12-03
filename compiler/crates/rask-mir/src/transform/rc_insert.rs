@@ -2035,7 +2035,7 @@ fn insert_aggregate_release(
         }
         let empty: Vec<MirStmt> = copies
             .into_iter()
-            .flat_map(|addr| zero_stores(addr, offset, size, span))
+            .flat_map(|addr| crate::frees::zero_stores(addr, offset, size))
             .collect();
         for stmt in guards.wrap(*guard, empty) {
             clears.entry(*bi).or_default().push((shifted.at(*bi, *si), stmt));
@@ -2292,28 +2292,6 @@ fn returned_copy_of(func: &MirFunction, part: LocalId, returned: &HashSet<LocalI
         matches!(&st.kind, MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(src)) }
             if *src == part && returned.contains(dst))
     })
-}
-
-/// Stores that zero `size` bytes at `offset` in `addr`, the widest first.
-fn zero_stores(addr: LocalId, offset: u32, size: u32, span: rask_ast::Span) -> Vec<MirStmt> {
-    let mut out = Vec::new();
-    let mut at = 0;
-    for width in [8u32, 4, 2, 1] {
-        while size - at >= width {
-            out.push(MirStmt::new(
-                MirStmtKind::Store {
-                    addr,
-                    offset: offset + at,
-                    value: MirOperand::Constant(crate::operand::MirConst::Int(0)),
-                    store_size: width,
-                    field: None,
-                },
-                span,
-            ));
-            at += width;
-        }
-    }
-    out
 }
 
 /// Whether reading a field of `base` into `dst` gives a part of what `base`

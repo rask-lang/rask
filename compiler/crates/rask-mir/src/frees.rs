@@ -34,7 +34,7 @@ use rask_ast::ty::ParamMode;
 use crate::analysis::ownership::{self, Event, Facts, Placement, Release};
 use crate::analysis::uses;
 use crate::{
-    BlockId, CopyLayouts, FieldTypes, FunctionRef, LocalId, MirFunction, MirOperand, MirRValue, MirStmt,
+    BlockId, CopyLayouts, FieldAccess, FieldTypes, FunctionRef, LocalId, MirFunction, MirOperand, MirRValue, MirStmt,
     MirStmtKind, MirTerminatorKind, MirType,
 };
 
@@ -324,9 +324,12 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         }
     }
 
-    // Field reads that move a container or a block out of a struct, with
-    // where it sat, so a hand-over empties the slot (`Plan::moved_out`).
-    let mut parts: HashMap<LocalId, (LocalId, u32)> = HashMap::new();
+    // Field reads that move a value out of a struct or tuple, with where it
+    // sat, so a hand-over empties the slot (`Plan::moved_out`).
+    let mut parts: HashMap<LocalId, Part> = HashMap::new();
+    // Plain copies of a name, followed after the scan: a part copied before
+    // it is handed on (`_21 = _20; return _21`) is the same field.
+    let mut copies: Vec<(LocalId, LocalId)> = Vec::new();
     // Addresses taken of a tracked name: a call given one may write a new
     // value into the slot.
     // Built before the scan: blocks aren't in flow order, so an address used
@@ -512,24 +515,27 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         Some(Kind::Moves) => {
                             if frame.kind(src) == frame.kind(dst) {
                                 ev.push(Event::Alias { dst: *dst, src: *src });
+                                copies.push((*dst, *src));
                             } else {
                                 ev.push(Event::Other(*dst));
                             }
                         }
                         None => {}
                     },
-                    MirRValue::Field { base: MirOperand::Local(base), byte_offset, .. } => match frame.kind(dst) {
+                    MirRValue::Field { base: MirOperand::Local(base), byte_offset, access, .. } => match frame.kind(dst) {
                         Some(Kind::Counted) => copied(*dst, &mut ev, &mut after),
                         Some(Kind::Moves) if frame.tracked(base) => {
                             ev.push(Event::Part { dst: *dst, base: *base });
-                            let word = matches!(
-                                frame.ty_of.get(dst),
-                                Some(MirType::Container(_) | MirType::Heap(_))
-                            );
-                            if let (true, Some(at), Some(MirType::Struct(_))) =
-                                (word, byte_offset, frame.ty_of.get(base))
+                            if let (Some(at), Some(MirType::Struct(_) | MirType::Tuple(_))) =
+                                (byte_offset, frame.ty_of.get(base))
                             {
-                                parts.insert(*dst, (*base, *at));
+                                let (size, by_address) = match access {
+                                    FieldAccess::Word => (8, false),
+                                    FieldAccess::Sized(n) => (*n, *n > 8),
+                                    FieldAccess::InPlace(n) => (*n, true),
+                                    FieldAccess::InRegister(n) => (*n, false),
+                                };
+                                parts.insert(*dst, Part { root: *base, offset: *at, size, by_address });
                             }
                         }
                         Some(_) => ev.push(Event::Other(*dst)),
@@ -813,6 +819,17 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         all_events.push(events);
     }
 
+    loop {
+        let found: Vec<(LocalId, Part)> = copies
+            .iter()
+            .filter(|(dst, _)| !parts.contains_key(dst))
+            .filter_map(|(dst, src)| parts.get(src).map(|p| (*dst, *p)))
+            .collect();
+        if found.is_empty() {
+            break;
+        }
+        parts.extend(found);
+    }
     let mut names: BTreeSet<LocalId> = frame.kinds.keys().copied().collect();
     names.extend(ref_of.values().copied());
     let mut facts = Facts {
@@ -896,25 +913,19 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     // A field handed on leaves its slot empty, so the struct's drop skips it.
     let mut clears: Vec<(usize, usize, Vec<MirStmt>)> = Vec::new();
     for (bi, si, name, holders, guard) in &plan.moved_out {
-        let Some(&(root, offset)) = parts.get(name) else { continue };
+        let Some(&Part { root, offset, size, by_address }) = parts.get(name) else { continue };
         let mut copies: Vec<LocalId> =
             holders.iter().copied().filter(|h| frame.ty_of.get(h) == frame.ty_of.get(&root)).collect();
         if !copies.contains(&root) {
             copies.push(root);
         }
-        let empty: Vec<MirStmt> = copies
-            .into_iter()
-            .map(|addr| {
-                MirStmt::dummy(MirStmtKind::Store {
-                    addr,
-                    offset,
-                    value: MirOperand::Constant(crate::MirConst::Int(0)),
-                    store_size: 8,
-                    field: None,
-                })
-            })
-            .collect();
-        clears.push((*bi, *si, guards.wrap(*guard, empty)));
+        let empty: Vec<MirStmt> = copies.into_iter().flat_map(|addr| zero_stores(addr, offset, size)).collect();
+        // A part read by address is the field's own bytes: the statement
+        // that hands it on reads them, so they're emptied after it. At a
+        // `return` the value handed back is a copy lowering made already.
+        let len = func.blocks[*bi].statements.len();
+        let at = if by_address && *si < len { si + 1 } else { *si };
+        clears.push((*bi, at, guards.wrap(*guard, empty)));
     }
 
     let mut in_block: Vec<(usize, usize, LocalId, Option<usize>)> = Vec::new();
@@ -936,6 +947,36 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         ownership::merge_edges(ownership::merge_edges(unwind_edges, on_edges), flag_edges),
     );
     guards.finish(func);
+}
+
+/// A value read out of a field of `root`, `size` bytes at `offset`.
+/// `by_address`: the read names the field's own bytes rather than a copy.
+#[derive(Clone, Copy)]
+struct Part {
+    root: LocalId,
+    offset: u32,
+    size: u32,
+    by_address: bool,
+}
+
+/// Stores that zero `size` bytes at `offset` in `addr`, the widest first: an
+/// emptied slot holds the value that frees as nothing.
+pub(crate) fn zero_stores(addr: LocalId, offset: u32, size: u32) -> Vec<MirStmt> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for width in [8u32, 4, 2, 1] {
+        while size - at >= width {
+            out.push(MirStmt::dummy(MirStmtKind::Store {
+                addr,
+                offset: offset + at,
+                value: MirOperand::Constant(crate::MirConst::Int(0)),
+                store_size: width,
+                field: None,
+            }));
+            at += width;
+        }
+    }
+    out
 }
 
 /// What a call's result is to the frame: a value of its own, or a view into
