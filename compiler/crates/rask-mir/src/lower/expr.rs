@@ -901,7 +901,11 @@ impl<'a> MirLowerer<'a> {
         let layout = self.ctx.enum_layouts.get(eid.id as usize)?;
         let v = layout.variants.iter().find(|v| v.name == variant)?;
         let (tag, tag_offset, tag_bytes) = (v.tag as i64, layout.tag_offset, layout.tag_bytes());
-        let result_local = self.builder.alloc_temp(enum_ty.clone());
+        // Fresh, so the ownership passes see a value made here. Bare tag
+        // bytes in an unmarked slot read as somebody else's, and `List.Nil`
+        // stored into a `Heap(…)` made the box, and every cell built round
+        // it, borrowed: the list leaked.
+        let result_local = self.fresh_aggregate(enum_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
             addr: result_local,
             offset: tag_offset,
