@@ -700,8 +700,11 @@ impl<'a> MirLowerer<'a> {
                 // value is in the slot (`MovedOut` below).
                 let mut moved_captures: Vec<crate::LocalId> = Vec::new();
                 // In a `for` body over a sequence, the loop's variables this
-                // return moves leave the frame on its early exit.
-                if let (Some(e), Some(_)) = (opt_expr, &self.seq_moved_names) {
+                // return moves leave the frame on this exit (`raise_seq_exit`).
+                let mut seq_moved = std::collections::BTreeSet::new();
+                let seq_body = self.seq_exits.is_some()
+                    && self.inline_return_target.as_ref().is_some_and(|t| t.2.is_some());
+                if let (Some(e), true) = (opt_expr, seq_body) {
                     let moved: Vec<String> = self
                         .ctx
                         .return_moves
@@ -714,9 +717,7 @@ impl<'a> MirLowerer<'a> {
                         .cloned()
                         .collect();
                     moved_captures = moved.iter().filter_map(|n| self.locals.get(n).map(|(id, _)| *id)).collect();
-                    if let Some(names) = self.seq_moved_names.as_mut() {
-                        names.extend(moved);
-                    }
+                    seq_moved.extend(moved);
                 }
                 let value = if let Some(e) = opt_expr {
                     let (op, op_ty) = self.lower_expr(e)?;
@@ -797,6 +798,9 @@ impl<'a> MirLowerer<'a> {
                     // hands its value on instead.
                     for local in moved_captures {
                         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::MovedOut { local }));
+                    }
+                    if seq_ret.is_some() {
+                        self.raise_seq_exit(seq_moved);
                     }
                     self.inline_return_taken =
                         Some(returned_ty.unwrap_or(MirType::Void));

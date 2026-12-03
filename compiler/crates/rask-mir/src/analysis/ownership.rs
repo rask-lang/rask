@@ -1360,6 +1360,11 @@ pub fn plan(func: &MirFunction, facts: &Facts) -> Plan {
         for bi in 0..func.blocks.len() {
             eprintln!("bb{} entry {:?}", ids[bi].0, entries[bi]);
             eprintln!("    live in {:?} out {:?}", live.at[bi][0], live.out[bi]);
+            for (si, ev) in facts.events[bi].iter().enumerate().filter(|(_, e)| !e.is_empty()) {
+                eprintln!("    {si}: {ev:?}");
+            }
+            eprintln!("    term: {:?}", facts.terminator_events[bi]);
+            eprintln!("    exit own {:?}", exits[bi].as_ref().map(|e| &e.own));
         }
         eprintln!("fill updates {:?}", updates);
         eprintln!("releases {:?}", out);

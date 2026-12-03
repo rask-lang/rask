@@ -537,7 +537,7 @@ impl<'a> MirLowerer<'a> {
             // redirect sent the closure's `return` to a block id of the loop
             // body's function (#2010).
             let saved_inline = self.inline_return_target.take();
-            let saved_moved = self.seq_moved_names.take();
+            let saved_exits = self.seq_exits.take();
 
             // The tag read has to be emitted while the closure's own builder is
             // still installed, so it lands inside the closure body. An explicit
@@ -569,7 +569,7 @@ impl<'a> MirLowerer<'a> {
             self.ensure_flags = saved_ensure_flags;
             self.in_test_body = saved_in_test;
             self.inline_return_target = saved_inline;
-            self.seq_moved_names = saved_moved;
+            self.seq_exits = saved_exits;
             self.restore_names(outer_param_names);
 
             let (body_val, _body_ty) = body_result?;
@@ -851,14 +851,18 @@ impl<'a> MirLowerer<'a> {
         let nonlocal_block = yb.create_block();
 
         let mut body_result: Result<(), LoweringError> = Ok(());
-        // The frame's variables a `return` in the body moved.
-        let mut moved_out: Vec<LocalId> = Vec::new();
+        // Per exit the body takes to the enclosing function: the names it
+        // moved and the frame's locals they are.
+        let mut exit_moves: Vec<(std::collections::BTreeSet<String>, Vec<LocalId>)> = Vec::new();
         {
             let saved_builder = std::mem::replace(&mut self.builder, yb);
             let saved_locals = std::mem::replace(&mut self.locals, yield_locals);
             let saved_captures = std::mem::replace(&mut self.addressed_locals, body_captures);
             let saved_placed = std::mem::take(&mut self.placed_locals);
-            let saved_moved = std::mem::replace(&mut self.seq_moved_names, Some(Default::default()));
+            let saved_exits = std::mem::replace(
+                &mut self.seq_exits,
+                inner_flag.map(|flag| super::SeqExits { flag, moves: Vec::new() }),
+            );
             let saved_loops = std::mem::take(&mut self.loop_stack);
             // The cleanup chain belongs to the enclosing function, and its
             // blocks live in that function's MIR. A `return` inside this body
@@ -921,16 +925,20 @@ impl<'a> MirLowerer<'a> {
             self.locals = saved_locals;
             self.addressed_locals = saved_captures;
             self.placed_locals = saved_placed;
-            let moved = std::mem::replace(&mut self.seq_moved_names, saved_moved).unwrap_or_default();
-            // A `return` in a loop nested in another loop's body leaves that
-            // body too, so what it moved is moved there as well.
-            if let Some(outer) = self.seq_moved_names.as_mut() {
-                outer.extend(moved.iter().cloned());
-            }
-            moved_out = free_vars
-                .iter()
-                .filter(|(name, _, _, _)| moved.contains(name))
-                .map(|(_, outer_id, _, _)| *outer_id)
+            let exits = std::mem::replace(&mut self.seq_exits, saved_exits);
+            // Each exit's moves, as the frame's locals.
+            exit_moves = exits
+                .map(|e| e.moves)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|moved| {
+                    let ids = free_vars
+                        .iter()
+                        .filter(|(name, _, _, _)| moved.contains(name))
+                        .map(|(_, outer_id, _, _)| *outer_id)
+                        .collect();
+                    (moved, ids)
+                })
                 .collect();
         }
         body_result?;
@@ -949,13 +957,8 @@ impl<'a> MirLowerer<'a> {
         yb.terminate(MirTerminator::dummy(MirTerminatorKind::Return {
             value: Some(MirOperand::Constant(crate::operand::MirConst::Int(0))),
         }));
+        // Each way in raised the flag with its exit's number.
         yb.switch_to_block(nonlocal_block);
-        if let Some(flag) = inner_flag {
-            yb.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                dst: flag,
-                rvalue: MirRValue::Use(MirOperand::Constant(crate::operand::MirConst::Int(1))),
-            }));
-        }
         yb.terminate(MirTerminator::dummy(MirTerminatorKind::Return {
             value: Some(MirOperand::Constant(crate::operand::MirConst::Int(0))),
         }));
@@ -993,20 +996,25 @@ impl<'a> MirLowerer<'a> {
         if !body_returns {
             return Ok(());
         }
-        let taken = self.builder.create_block();
+        // One block per exit, marking moved what that exit moved. A `return`
+        // inside another sequence loop's body passes the same names on as
+        // that body's exit.
         let done = self.builder.create_block();
-        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
-            cond: MirOperand::Local(ret_flag),
-            then_block: taken,
-            else_block: done,
+        let taken: Vec<crate::BlockId> = exit_moves.iter().map(|_| self.builder.create_block()).collect();
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Switch {
+            value: MirOperand::Local(ret_flag),
+            cases: taken.iter().enumerate().map(|(k, b)| (k as u64 + 1, *b)).collect(),
+            default: done,
         }));
-        self.builder.switch_to_block(taken);
-        for local in moved_out {
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::MovedOut { local }));
-        }
         // Already in the enclosing body's slot: leave with nothing to write.
         let answer = if enclosing_slot.is_some() { None } else { ret_value.map(MirOperand::Local) };
-        self.terminate_return(answer);
+        for (block, (names, locals)) in taken.into_iter().zip(exit_moves) {
+            self.builder.switch_to_block(block);
+            for local in locals {
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::MovedOut { local }));
+            }
+            self.terminate_return_moving(answer.clone(), names);
+        }
         self.builder.switch_to_block(done);
         Ok(())
     }

@@ -2300,9 +2300,9 @@ pub struct MirLowerer<'a> {
     /// or map, the container too: a link stored into the element is recorded
     /// against it (`emit_link_store`).
     pub(crate) placed_locals: HashMap<LocalId, Option<stmt::ElementHolder>>,
-    /// While a `for` body over a sequence is lowered: the names of the loop's
-    /// variables a `return` in it moved (`MirContext::return_moves`).
-    pub(crate) seq_moved_names: Option<std::collections::HashSet<String>>,
+    /// While a `for` body over a sequence is lowered: its exits to the
+    /// enclosing function, each with the loop's variables it moved.
+    pub(crate) seq_exits: Option<SeqExits>,
     /// Name of the function being lowered (for closure naming)
     parent_name: String,
     /// What the function's attributes say about raw-pointer checks
@@ -3062,6 +3062,16 @@ impl<'a> MirLowerer<'a> {
     /// `Return` there answered the yield instead: `try` in the loop body ended
     /// the loop and the function carried on as if it had succeeded.
     pub(crate) fn terminate_return(&mut self, value: Option<MirOperand>) {
+        self.terminate_return_moving(value, Default::default());
+    }
+
+    /// `terminate_return` for an exit that moved some of a sequence loop's
+    /// variables (`raise_seq_exit`).
+    pub(crate) fn terminate_return_moving(
+        &mut self,
+        value: Option<MirOperand>,
+        moved: std::collections::BTreeSet<String>,
+    ) {
         if let Some((dst, cont, Some(_))) = self.inline_return_target.clone() {
             if let Some(val) = value {
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
@@ -3069,6 +3079,7 @@ impl<'a> MirLowerer<'a> {
                     rvalue: MirRValue::Use(val),
                 }));
             }
+            self.raise_seq_exit(moved);
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: cont }));
             return;
         }
@@ -3082,6 +3093,27 @@ impl<'a> MirLowerer<'a> {
                 cleanup_chain: self.cleanup_chain(),
             }));
         }
+    }
+
+    /// Raise a sequence loop's flag with this exit's number. Exits that move
+    /// the same variables share a number, and the frame marks moved what that
+    /// number's exit moved: marking the union of every exit's moves left the
+    /// variable unreleased on an exit that never took it (`return g` on one
+    /// path, `return [100]` on another, and `g` leaked on the second).
+    pub(crate) fn raise_seq_exit(&mut self, moved: std::collections::BTreeSet<String>) {
+        let Some(exits) = self.seq_exits.as_mut() else { return };
+        let k = match exits.moves.iter().position(|m| *m == moved) {
+            Some(k) => k,
+            None => {
+                exits.moves.push(moved);
+                exits.moves.len() - 1
+            }
+        };
+        let flag = exits.flag;
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: flag,
+            rvalue: MirRValue::Use(MirOperand::Constant(crate::operand::MirConst::Int(k as i64 + 1))),
+        }));
     }
 
     /// A value the fold computed, as a MIR value of the type its bytes were
@@ -4879,7 +4911,7 @@ impl<'a> MirLowerer<'a> {
             c_callback: false,
             addressed_locals: std::collections::HashSet::new(),
             placed_locals: HashMap::new(),
-            seq_moved_names: None,
+            seq_exits: None,
             parent_name: func_name,
             pointer_checks: PointerChecks::of(&fn_decl.attrs),
             local_meta: HashMap::new(),
@@ -8634,4 +8666,12 @@ fn channel_half_release(extract: &'static str) -> &'static str {
     let end = if extract == "rask_channel_get_tx" { "Sender" } else { "Receiver" };
     rask_stdlib::handles::declared_release(end)
         .unwrap_or_else(|| panic!("stdlib/async.rk declares no release for `{end}`"))
+}
+
+/// The exits a `for` body over a sequence takes to the enclosing function.
+/// Exit `k` raises the flag to `k + 1` and moved `moves[k]`.
+pub(crate) struct SeqExits {
+    /// The body's view of the frame's flag.
+    pub(crate) flag: LocalId,
+    pub(crate) moves: Vec<std::collections::BTreeSet<String>>,
 }

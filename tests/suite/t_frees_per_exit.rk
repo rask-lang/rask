@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+// Three places the free placement got an exit wrong, each found by review of
+// the pass that places every free from the declarations.
+//
+// 1. A function handing back its borrowed parameter gave the caller no
+//    reference of its own. `clip(s)` returning `s` answered the caller's own
+//    string, and the caller released it once per call: freed on the second.
+// 2. A match arm moving one payload field out of an enum left the other
+//    fields to nobody when another arm built a fresh value. `Named(label, pts)
+//    => pts` never released `label`.
+// 3. A `for` body over a sequence that returns an outer variable on one path
+//    and something fresh on another marked the variable moved on both, so on
+//    the fresh path nothing released it.
+
+func clip(s: string) -> string {
+    if s.len() > 100 {
+        return "too long"
+    }
+    return s
+}
+
+test "a borrowed parameter handed back gets its own reference" {
+    let n = 1
+    let s = "s-{n}-padding-padding-padding"
+    mut keep: Vec<string> = Vec.new()
+    for j in 0..4 {
+        let t = clip(s)
+        keep.push("u-{j}-padding-padding-padding")
+        assert t == s
+    }
+    assert keep.len() == 4
+}
+
+enum Shape {
+    Named(label: string, pts: Vec<i64>)
+    Plain(pts: Vec<i64>)
+}
+
+func pts_of(take s: Shape) -> Vec<i64> {
+    return match s {
+        Shape.Named(label, pts) => pts,
+        Shape.Plain(pts) => Vec.new(),
+    }
+}
+
+test "a payload field moved out leaves the rest to the arm" {
+    let k = 1
+    assert pts_of(Shape.Named(label: "lab-{k}-padding-padding-padding", pts: [1, 2])).len() == 2
+    assert pts_of(Shape.Plain(pts: [1, 2, 3])).len() == 0
+}
+
+func pick(text: string) -> Vec<i64> {
+    mut g: Vec<i64> = [1]
+    for line in text.lines() {
+        if line == "ret" {
+            return [100]
+        }
+        g = [10, 11]
+        if line == "cur" {
+            return g
+        }
+    }
+    return g
+}
+
+func pick_fn(text: string) -> func() -> i64 {
+    mut g: func() -> i64 = || 0
+    for line in text.lines() {
+        for w in line.split_whitespace() {
+            if w == "stop" {
+                return g
+            }
+            if w == "now" {
+                return || 5
+            }
+            g = || 9
+        }
+    }
+    return g
+}
+
+struct Oops {}
+
+extend Oops {
+    public func message(self) -> string {
+        return "oops"
+    }
+}
+
+func vet(bad: bool) -> void or Oops {
+    if bad {
+        return Oops()
+    }
+}
+
+func pick_try(text: string) -> Vec<string> or Oops {
+    mut g: Vec<string> = ["g-{text.len()}-padding-padding-padding"]
+    for w in text.split_whitespace() {
+        try vet(w == "bad")
+        if w == "cur" {
+            return g
+        }
+    }
+    return ["end"]
+}
+
+test "each exit from a sequence loop releases what it didn't take" {
+    assert pick("a\nret")[0] == 100
+    assert pick("a\ncur")[0] == 10
+    assert pick("a")[0] == 10
+    assert pick("")[0] == 1
+    assert pick_fn("a now")() == 5
+    assert pick_fn("a\nb stop")() == 9
+    assert pick_fn("stop")() == 0
+    assert pick_fn("a")() == 9
+    assert pick_try("a cur")!.len() == 1
+    assert pick_try("a bad cur") is Oops
+    assert pick_try("a")![0] == "end"
+}

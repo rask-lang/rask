@@ -551,7 +551,12 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                             if let Some(at) = byte_offset {
                                 read_from.insert(*dst, (*base, *at));
                             }
-                            if let (Some(at), Some(MirType::Struct(_) | MirType::Tuple(_))) =
+                            // An enum's payload field too: a match arm that
+                            // moves `pts` out of `Named(label, pts)` leaves
+                            // `label` ours, and a fresh value in another arm
+                            // made the join own the whole enum's bytes as one
+                            // value, so `label` was never released.
+                            if let (Some(at), Some(MirType::Struct(_) | MirType::Tuple(_) | MirType::Enum(_))) =
                                 (byte_offset, frame.ty_of.get(base))
                             {
                                 let (size, by_address) = match access {
@@ -865,11 +870,14 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             }
         }
         // A slot the body reaches its capture through isn't the body's to
-        // hand over: the caller gets a reference of its own.
+        // hand over, and neither is a borrowed parameter: the caller gets a
+        // reference of its own. `clip(s: string) -> string` returning `s`
+        // handed back the caller's own reference, and the caller released
+        // its string once per call.
         if let MirTerminatorKind::Return { value: Some(MirOperand::Local(id)) }
         | MirTerminatorKind::CleanupReturn { value: Some(MirOperand::Local(id)), .. } = &block.terminator.kind
         {
-            if addressed.contains(id) && frame.counted(id) {
+            if (addressed.contains(id) || foreign.contains(id)) && frame.counted(id) {
                 stmts.push(retain(*id, block.terminator.span));
                 events.push(Vec::new());
             }
