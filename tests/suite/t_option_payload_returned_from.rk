@@ -7,7 +7,9 @@
 // copied out. For a string the return takes its own reference first, so the
 // optional is still the frame's to release after that. The same holds when
 // the reference was taken earlier, at a `let`, or when the element is a struct
-// or an optional that gets its references the same way.
+// that gets its references the same way. An optional string is 24 bytes and
+// moves, so returning one the vector still holds is refused (E0879) and the
+// copy is written out: `b[0].clone()`.
 
 import sequence.Sequence
 
@@ -112,7 +114,7 @@ func optional_element(n: i64) -> string? {
     best = Vec.new()
     best!.push(long(n))
     if best? as b {
-        return b[0]
+        return b[0].clone()
     }
     return none
 }

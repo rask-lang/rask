@@ -2757,10 +2757,6 @@ impl<'a> OwnershipChecker<'a> {
     /// view rather than a copy. Nothing asks again per instantiation here, so
     /// an unbounded `T` is the move G1a says it is.
     fn element_not_copy(&self, ty: &Type) -> bool {
-        let ty = match ty {
-            Type::Result { ok, err } if **err == Type::None => ok.as_ref(),
-            other => other,
-        };
         self.copy_verdict_params_move(ty) == CopyVerdict::Move
     }
 
@@ -6893,7 +6889,13 @@ impl<'a> OwnershipChecker<'a> {
                         (holder, lender, None)
                     }
                 };
+                // A lookup answers `T?`, and the element it lends is the `T`.
+                // `rows[0]` answers the element itself: stripping a `?` there
+                // judged a `Vec<string?>`'s element by `string`, which is
+                // Copy, and the element went back to the caller still the
+                // vector's.
                 let ty = self.node_ty(&expr.id)?;
+                let ty = ty.as_option().unwrap_or(ty);
                 if !payload_ok(self, ty) {
                     return None;
                 }
@@ -7000,10 +7002,7 @@ impl<'a> OwnershipChecker<'a> {
     /// payload is copied into the `take` (mem.parameters/PM6b), so it has no
     /// second owner.
     fn check_lent_value_taken(&mut self, object: &Expr, method: &str) {
-        let not_copy = |this: &Self, ty: &Type| match ty {
-            Type::Result { ok, err } if **err == Type::None => !this.is_copy(ok),
-            other => !this.is_copy(other),
-        };
+        let not_copy = |this: &Self, ty: &Type| !this.is_copy(ty);
         let Some(lent) = self.lent_value_where(object, &not_copy) else { return };
         self.errors.push(OwnershipError {
             kind: OwnershipErrorKind::LentValueGivenAway {
@@ -7097,7 +7096,7 @@ impl<'a> OwnershipChecker<'a> {
     /// type a reader recognises.
     fn lent_payload_display(&self, ty: &Type) -> String {
         match ty {
-            Type::Result { ok, err } if **err == Type::None => self.lent_payload_display(ok),
+            Type::Result { ok, err } if **err == Type::None => format!("{}?", self.lent_payload_display(ok)),
             Type::Generic { base, args } if !args.is_empty() => {
                 let head = self.program.types.type_name(*base);
                 let inner: Vec<String> = args
