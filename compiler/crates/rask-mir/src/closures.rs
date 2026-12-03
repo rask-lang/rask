@@ -920,7 +920,7 @@ fn retain_loads_handed_on(func: &mut MirFunction, callee_escapes: &HashMap<Strin
 /// clone points where the original points, so it keeps the same limit (CV2).
 ///
 /// Returns the clones, which this frame owns until the environment takes them.
-fn carry_closures_heap_environments_point_at(func: &mut MirFunction) -> HashSet<LocalId> {
+pub(crate) fn carry_closures_heap_environments_point_at(func: &mut MirFunction) -> HashSet<LocalId> {
     let is_closure = |func: &MirFunction, l: LocalId| matches!(func.local_ty(l), Some(crate::MirType::FuncPtr(_)));
     let mut sites: Vec<(usize, usize, usize)> = Vec::new();
     for (bi, block) in func.blocks.iter().enumerate() {

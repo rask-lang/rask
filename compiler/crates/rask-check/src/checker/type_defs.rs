@@ -645,6 +645,9 @@ pub struct TypedProgram {
     /// `any I`, so the error is boxed on the way out. Keyed by the `try`'s
     /// node.
     pub erased_try_errors: HashMap<NodeId, ErasedError>,
+    /// ER18: what a `try { … } catch e =>` handler binds, the error the block
+    /// propagates. Keyed by the `catch` node.
+    pub catch_block_errors: HashMap<NodeId, Type>,
     /// An `if`/`match` arm that gains a `T?` layer because another arm is a
     /// `T?` (`CoercionSite::Branch`): the arm's node → the whole expression's
     /// type. Lowering wraps the arm's value there.

@@ -506,6 +506,7 @@ mod empty {
     empty_of!(vtables, HashMap<(rask_types::Type, String), rask_mono::VTable>);
     empty_of!(symbols, rask_mono::Symbols);
     empty_of!(erased_try_errors, HashMap<NodeId, rask_check::ErasedError>);
+    empty_of!(catch_block_errors, HashMap<NodeId, Type>);
 }
 
 impl<'a> MirContext<'a> {
@@ -564,6 +565,7 @@ impl<'a> MirContext<'a> {
             mutate_self_fns: Some(&typed.mutate_self_fns),
             interface_coercions: &typed.interface_coercions,
             erased_try_errors: &typed.erased_try_errors,
+            catch_block_errors: &typed.catch_block_errors,
             arm_widenings: &typed.arm_widenings,
             c_fn_pointers: &typed.c_fn_pointers,
             c_contexts: &typed.c_contexts,
@@ -787,6 +789,8 @@ pub struct MirContext<'a> {
     pub vtables: &'a HashMap<(rask_types::Type, String), rask_mono::VTable>,
     /// See `TypedProgram::erased_try_errors`.
     pub erased_try_errors: &'a HashMap<NodeId, rask_check::ErasedError>,
+    /// See `TypedProgram::catch_block_errors`.
+    pub catch_block_errors: &'a HashMap<NodeId, Type>,
     /// CALL6: the receiver type dispatch actually selected, per call node.
     ///
     /// Authoritative for method-name qualification. `node_types` holds the type
@@ -1046,6 +1050,15 @@ impl<'a> MirContext<'a> {
         Some((error, erased.interface.clone()))
     }
 
+    /// What a `try { … } catch e =>` handler binds, at this instance.
+    pub fn catch_block_error(&self, catch_id: NodeId) -> Option<Type> {
+        let error = self.catch_block_errors.get(&catch_id)?;
+        match &self.node_types.instance {
+            Some((inst, _)) => inst.ty(error),
+            None => Some(error.clone()),
+        }
+    }
+
     /// The checker's signature for `f`, with the type arguments of the instance
     /// `symbol` names written in. `None` for a function made after checking.
     pub fn instance_sig(&self, f: &rask_ast::decl::FnDecl, symbol: &str) -> Option<rask_types::FnSignature> {
@@ -1132,6 +1145,7 @@ impl<'a> MirContext<'a> {
             interface_take_self: HashMap::new(),
             interface_coercions: &EMPTY_COERCIONS,
             erased_try_errors: empty::erased_try_errors(),
+            catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &EMPTY_ESCAPING,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
@@ -8164,6 +8178,7 @@ mod tests {
             interface_take_self: HashMap::new(),
             interface_coercions: &empty_coercions,
             erased_try_errors: empty::erased_try_errors(),
+            catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &crate::lower::EMPTY_C_FN_POINTERS,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
@@ -8271,6 +8286,7 @@ mod tests {
             interface_take_self: HashMap::new(),
             interface_coercions: &empty_coercions,
             erased_try_errors: empty::erased_try_errors(),
+            catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &crate::lower::EMPTY_C_FN_POINTERS,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
@@ -8385,6 +8401,7 @@ mod tests {
             interface_take_self: HashMap::new(),
             interface_coercions: &empty_coercions,
             erased_try_errors: empty::erased_try_errors(),
+            catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &crate::lower::EMPTY_C_FN_POINTERS,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,

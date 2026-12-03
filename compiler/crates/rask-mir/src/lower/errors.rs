@@ -600,14 +600,16 @@ impl<'a> MirLowerer<'a> {
     /// Cranelift verifier rejected outright (#480).
     pub(super) fn lower_catch_block(
         &mut self,
+        node: rask_ast::NodeId,
         block: &Expr,
         clause: &CatchClause,
     ) -> Result<TypedOperand, LoweringError> {
-        // The handler binds `e` at the enclosing function's error type — that's
-        // what the checker scopes it as.
-        let err_ty = match self.return_ty() {
-            MirType::Result { err, .. } => *err,
-            _ => MirType::I64,
+        // The handler binds `e` at the error the block propagates, which the
+        // checker settled. Reading the function's error type instead typed a
+        // `ParseError` as the caller's `LowError`.
+        let err_ty = match self.ctx.catch_block_error(node) {
+            Some(t) => self.ctx.type_to_mir(&t),
+            None => return Err(LoweringError::no_checked_type("`try { … } catch` handler")),
         };
         let err_val = self.builder.alloc_temp(err_ty.clone());
         let origin_line = self.builder.alloc_temp(MirType::U32);
@@ -677,7 +679,7 @@ impl<'a> MirLowerer<'a> {
         // so the first inner `try` that fails jumps straight to it.
         if let ExprKind::Try { expr: block } = &inner.kind {
             if matches!(block.kind, ExprKind::Block(_)) {
-                return self.lower_catch_block(block, clause);
+                return self.lower_catch_block(node, block, clause);
             }
         }
 

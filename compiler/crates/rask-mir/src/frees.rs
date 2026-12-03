@@ -60,6 +60,12 @@ pub fn insert_frees(
     // A `for` body over a sequence takes its item when it keeps it (SEQ47);
     // which ones do is read off the bodies before anything asks.
     crate::container_drop::settle_loop_item_modes(fns);
+    // A heap environment owns the closures it points at: the ones it would
+    // only borrow are carried in or cloned first, so the plan sees an owned
+    // capture rather than one that outlives its frame.
+    for func in fns.iter_mut() {
+        crate::closures::carry_closures_heap_environments_point_at(func);
+    }
     let modes = fns.iter().map(|f| (f.name.clone(), f.param_modes.clone())).collect();
     let targets = crate::closure_targets::ClosureTargets::build(fns);
     let reach = crate::closure_reach::ClosureReach::build(fns);
@@ -196,6 +202,18 @@ impl Frame<'_> {
             && self.program.modes.get(&fref.name).is_some_and(|m| m.get(i) == Some(&ParamMode::Mutate))
     }
 
+    /// Whether a body the closure call can reach takes argument `i` as
+    /// `mutate`. Closure bodies list their environment first.
+    fn closure_mutates(&self, func: &str, closure: LocalId, i: usize, arg_count: usize) -> bool {
+        let mutates = |b: &str| {
+            self.program.modes.get(b).is_some_and(|m| m.len() == arg_count + 1 && m.get(i + 1) == Some(&ParamMode::Mutate))
+        };
+        match self.program.targets.known(func, closure) {
+            Some(bodies) => bodies.iter().any(|b| mutates(b)),
+            None => self.program.reach.may_hold(func, closure).into_iter().any(mutates),
+        }
+    }
+
     /// Whether an interface call's argument `i` (not counting `self`) goes to
     /// the method: when every body the slot can land in takes it.
     fn interface_gives(&self, object: &LocalId, method: &str, i: usize) -> bool {
@@ -293,7 +311,38 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     let mut parts: HashMap<LocalId, (LocalId, u32)> = HashMap::new();
     // Addresses taken of a tracked name: a call given one may write a new
     // value into the slot.
+    // Built before the scan: blocks aren't in flow order, so an address used
+    // in one block may be taken in a later-numbered one. An offset from such
+    // an address is into the same slot.
     let mut ref_of: HashMap<LocalId, LocalId> = HashMap::new();
+    loop {
+        let before = ref_of.len();
+        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+            // `with v[i] as x` names the element through its address.
+            if let MirStmtKind::BindPlace { dst, addr } = &stmt.kind {
+                if let Some(r) = ref_of.get(addr).copied() {
+                    ref_of.entry(*dst).or_insert(r);
+                }
+                continue;
+            }
+            let MirStmtKind::Assign { dst, rvalue } = &stmt.kind else { continue };
+            let root = match rvalue {
+                MirRValue::Ref(src) if frame.named(src) => *src,
+                MirRValue::BinaryOp { op: crate::BinOp::Add, left: MirOperand::Local(base), .. } => {
+                    match ref_of.get(base) {
+                        Some(r) => *r,
+                        None if frame.named(base) && frame.by_address(base) => *base,
+                        None => continue,
+                    }
+                }
+                _ => continue,
+            };
+            ref_of.entry(*dst).or_insert(root);
+        }
+        if ref_of.len() == before {
+            break;
+        }
+    }
 
     // Names the frame keeps, lent to a box made from them (`owns_value` off),
     // through every copy of that box. A box that leaves for a keeper, or
@@ -302,12 +351,37 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     let mut lent: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
     // Boxes read out of something else (`v[i]`): the reader shares the block,
     // whose count (`rask_box_retain`) lets it leave as a reference of its own.
+    // A borrowed parameter that isn't Copy reaches a taker only through a
+    // generic body or a sequence's yield (`to_vec` pushing what `map` lent
+    // it): the taker gets a copy with references of its own, and the caller
+    // still releases what it lent.
+    let mut lent_params: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
+    for (i, p) in func.params.iter().enumerate() {
+        if frame.kind(&p.id) == Some(Kind::Moves)
+            && foreign.contains(&p.id)
+            && crate::transform::rc_insert::retains_what_it_hands_on(func, i, program.copy)
+        {
+            lent_params.insert(p.id, vec![p.id]);
+        }
+    }
+    spread_through_copies(func, &mut lent_params);
+
     let mut shared_box = HashSet::new();
     // Slots a closure captured by address, through every copy of the
     // closure. Using the closure reads whatever the slot holds then, so the
     // slot is read wherever the closure is: a value written into it later is
     // the one the closure sees, and the one before it is done at the write.
     let mut reaches: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
+    // Captures the body works on through the environment slot's address.
+    let addressed: HashSet<LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| b.statements.iter())
+        .filter_map(|st| match &st.kind {
+            MirStmtKind::LoadCapture { dst, access, .. } if access.is_addressed() => Some(*dst),
+            _ => None,
+        })
+        .collect();
     for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
         match &stmt.kind {
             MirStmtKind::InterfaceBox { dst, value, owns_value: false, .. } => {
@@ -365,7 +439,9 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 let Some(id) = uses::operand_local(op) else { return };
                 match frame.kind(&id) {
                     Some(Kind::Counted) => before.push(retain(id, span)),
-                    Some(Kind::Moves) if shared_box.contains(&id) => before.push(retain(id, span)),
+                    Some(Kind::Moves) if shared_box.contains(&id) || lent_params.contains_key(&id) => {
+                        before.push(retain(id, span))
+                    }
                     Some(Kind::Moves) => ev.push(Event::HandOver(id)),
                     _ => {}
                 }
@@ -376,7 +452,11 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             let lowering_retains = |dst: LocalId| {
                 old[si + 1..]
                     .iter()
-                    .take_while(|s| uses::stmt_def(s) != Some(dst))
+                    // A later remake of the slot brings its own retain.
+                    .take_while(|s| {
+                        uses::stmt_def(s) != Some(dst)
+                            && !matches!(s.kind, MirStmtKind::ZeroAggregate { local } if local == dst)
+                    })
                     .any(|s| matches!(s.kind, MirStmtKind::RcIncContents { local, for_hand_off: false } if local == dst))
             };
             let mut copied = |dst: LocalId, ev: &mut Vec<Event>, after: &mut Vec<MirStmt>| {
@@ -431,19 +511,9 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                             None => {}
                         }
                     }
-                    MirRValue::Ref(src) => {
-                        if frame.named(src) {
-                            ref_of.insert(*dst, *src);
-                        }
-                    }
-                    // An address into a slot: `base + offset` on a value held
-                    // by address is where one of its fields sits.
-                    MirRValue::BinaryOp { op: crate::BinOp::Add, left: MirOperand::Local(base), .. }
-                        if frame.named(base)
-                            && frame.ty_of.get(base).is_some_and(|t| t.passed_by_address()) =>
-                    {
-                        ref_of.insert(*dst, *base);
-                    }
+                    // An address into a slot (`ref_of`).
+                    MirRValue::Ref(_) => {}
+                    MirRValue::BinaryOp { .. } if ref_of.contains_key(dst) => {}
                     _ => {
                         if frame.named(dst) {
                             ev.push(Event::Other(*dst));
@@ -481,6 +551,12 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                             args.len(),
                         ) {
                             give(arg, &mut ev, &mut before);
+                        } else if frame.closure_mutates(&name, *closure, i, args.len()) {
+                            // The body may write a new value through the
+                            // argument's address.
+                            if let Some(id) = uses::operand_local(arg).filter(|a| frame.tracked(a)) {
+                                ev.push(Event::WriteThrough(id));
+                            }
                         }
                     }
                     if let Some(d) = dst.filter(|d| frame.named(d)) {
@@ -593,8 +669,10 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                     ev.push(Event::Make(*dst));
                     ev.extend(views);
                 }
+                // A hook holds what it reads by reference: the slot stays
+                // the frame's, and the hook reads whatever it holds then.
                 MirStmtKind::EnsureHookRegister { captures, .. } => {
-                    for cap in captures {
+                    for cap in captures.iter().filter(|c| !c.by_ref) {
                         give(&MirOperand::Local(cap.local_id), &mut ev, &mut before);
                     }
                 }
@@ -602,10 +680,13 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 // kept for the next call: a counted one takes a reference of
                 // its own. A task block's runs once, so the block owns it. A
                 // borrowed or owned capture names the slot itself, whose
-                // value belongs to the frame or the environment.
+                // value belongs to the frame or the environment: retaining
+                // and dropping it there freed what a write through it stored.
+                // One the body returns is retained at the return.
                 MirStmtKind::LoadCapture { dst, access, .. } if frame.tracked(dst) => match (access, frame.kind(dst)) {
                     (crate::CaptureAccess::Taken, _) => ev.push(Event::Make(*dst)),
-                    (crate::CaptureAccess::Value, Some(Kind::Counted)) => copied(*dst, &mut ev, &mut after),
+                    (a, _) if a.is_addressed() => ev.push(Event::Other(*dst)),
+                    (_, Some(Kind::Counted)) => copied(*dst, &mut ev, &mut after),
                     _ => ev.push(Event::Other(*dst)),
                 },
                 MirStmtKind::ZeroAggregate { local } if frame.tracked(local) => ev.push(Event::Make(*local)),
@@ -642,6 +723,16 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             events.push(ev);
             for s in after {
                 stmts.push(s);
+                events.push(Vec::new());
+            }
+        }
+        // A slot the body reaches its capture through isn't the body's to
+        // hand over: the caller gets a reference of its own.
+        if let MirTerminatorKind::Return { value: Some(MirOperand::Local(id)) }
+        | MirTerminatorKind::CleanupReturn { value: Some(MirOperand::Local(id)), .. } = &block.terminator.kind
+        {
+            if addressed.contains(id) && frame.counted(id) {
+                stmts.push(retain(*id, block.terminator.span));
                 events.push(Vec::new());
             }
         }
@@ -790,8 +881,11 @@ fn call_result(
         .returns_a_view()
         .then(|| fref.viewed_argument().and_then(|i| args.get(i)).and_then(uses::operand_local))
         .flatten();
+    // A sync box's payload that lives in its own storage is bound by its
+    // address: the name is the box's slot, not a copy of it.
+    let in_place = matches!(fref.abi.ret, crate::call_abi::RetAdapt::BoxPayloadPtr) && frame.by_address(&dst);
     match (kind, viewed) {
-        (Kind::Counted, Some(_)) => copied(dst, ev, after),
+        (Kind::Counted, Some(_)) if !in_place => copied(dst, ev, after),
         (_, Some(base)) if frame.named(&base) => ev.push(Event::View { dst, base }),
         (_, Some(_)) => ev.push(Event::Other(dst)),
         (_, None) if fref.returns_a_view() => ev.push(Event::Other(dst)),

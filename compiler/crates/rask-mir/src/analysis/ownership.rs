@@ -514,7 +514,8 @@ enum Exit {
     All,
     /// Those held under none of these names.
     Except(BTreeSet<LocalId>),
-    /// Those held under one of `read`, and those made in one of `made_in`.
+    /// Those held under one of `read`, and those made in one of `made_in`
+    /// that no later body reads.
     /// And a value the body took in that nothing after it reads, whatever it
     /// holds it under by now: a body that writes a new value over the one it
     /// read leaves the old one held by no name that was live into the chain.
@@ -1681,7 +1682,12 @@ fn on_edges(
                         let written_over = entries[bi]
                             .as_ref()
                             .is_some_and(|e| e.needed(v, &live.at[bi][first]));
-                        remade || written_over || !entries[bi].as_ref().is_some_and(|e| e.owned(v))
+                        // Dead here, and past the join no name certainly
+                        // holds it: the slot it sits in holds another turn's
+                        // value on the other way in, so no later release
+                        // could name it.
+                        let unnamed = entries[bi].as_ref().is_some_and(|e| e.holders(v).is_empty());
+                        remade || written_over || unnamed || !entries[bi].as_ref().is_some_and(|e| e.owned(v))
                     }
                 };
                 if !site {
@@ -1716,7 +1722,11 @@ fn before_returns(
                 Exit::Except(read) => !st.needed(*v, read),
                 Exit::BodyEnd { read, made_in, heads } => {
                     st.needed(*v, read)
-                        || made_in.contains(&(v.block as usize))
+                        // Made here, unless a later body reads it: one that
+                        // writes a new value over a slot the next body reads
+                        // hands that body the new value.
+                        || (made_in.contains(&(v.block as usize))
+                            && !heads.iter().any(|(_, later)| later.iter().any(|l| st.needed(*v, &live.at[*l][0]))))
                         || heads.iter().any(|(h, later)| {
                             entries[*h].as_ref().is_some_and(|eh| {
                                 eh.owned(*v)
