@@ -1254,11 +1254,9 @@ void           rask_json_custom_reject(const RaskStr *msg);
 // value as JSON text. Encoding only.
 void           rask_json_shape_free(RaskJsonShape *s);
 
-// `owned` describes what a value of the destination type owns; a decode that
-// fails partway releases what it had built with it.
-int64_t rask_json_decode_into(void *dst, RaskJsonShape *shape, const RaskStr *input,
-                              const int32_t *owned, int64_t n_owned, int64_t align);
-void    rask_json_decode_zero(void *dst, int64_t size);
+// A decode that fails partway leaves what it read in `dst`, which the caller
+// zeroed first and frees.
+int64_t rask_json_decode_into(void *dst, RaskJsonShape *shape, const RaskStr *input);
 int64_t rask_json_error_kind(void);
 void    rask_json_error_message(RaskStr *out, int64_t part);
 

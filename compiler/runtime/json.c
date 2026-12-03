@@ -1103,9 +1103,10 @@ static int json_decode_into_slot(void *dst, RaskJsonShape *shape,
     return 0;
 }
 
-int64_t rask_json_decode_into(void *dst, RaskJsonShape *shape, const RaskStr *input,
-                              const int32_t *owned, int64_t n_owned, int64_t align) {
-    (void)align;
+// A decode that fails partway leaves the fields it read before the bad one in
+// `dst`: the caller owns the destination, zeroed before the call, and frees it
+// whole, so what was never reached frees as nothing.
+int64_t rask_json_decode_into(void *dst, RaskJsonShape *shape, const RaskStr *input) {
     json_err_kind = RASK_JSON_OK;
     json_err_msg[0] = '\0';
     json_err_path[0] = '\0';
@@ -1113,24 +1114,13 @@ int64_t rask_json_decode_into(void *dst, RaskJsonShape *shape, const RaskStr *in
     RaskJsonVal *tree = rask_json_tree_parse(input);
     if (!tree) return json_err_kind ? json_err_kind : RASK_JSON_ERR_PARSE;
 
-    // A failed decode hands back only the Err, so the destination is scratch,
-    // but it may hold the containers and strings of the fields read before
-    // the one that failed. It was zeroed first, so what was never reached
-    // releases as nothing.
     int ok = json_decode_into_slot(dst, shape, tree, "");
     rask_json_tree_free(tree);
     if (ok) {
         json_err_kind = RASK_JSON_OK;
         return RASK_JSON_OK;
     }
-    rask_owned_release_all(dst, owned, n_owned);
     return json_err_kind ? json_err_kind : RASK_JSON_ERR_TYPE;
-}
-
-// Zero a decode destination before the shape calls run, so an early Err leaves
-// no stale words behind for a later read to trip over.
-void rask_json_decode_zero(void *dst, int64_t size) {
-    if (dst && size > 0) memset(dst, 0, (size_t)size);
 }
 
 // ─── Pretty printing ──────────────────────────────────────────────

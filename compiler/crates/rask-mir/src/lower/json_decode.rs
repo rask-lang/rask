@@ -84,27 +84,7 @@ impl<'a> MirLowerer<'a> {
             )));
         };
 
-        // The destination. Aggregates already live in their own storage, so the
-        // call receives the address directly; a scalar gets a 16-byte scratch
-        // buffer to be written into and read back out of.
-        let scalar_dst = !target_mir.passed_by_address();
-        let dst = if scalar_dst {
-            self.builder.alloc_temp(MirType::Array {
-                elem: Box::new(MirType::U8),
-                len: 16,
-            })
-        } else {
-            self.builder.alloc_temp(target_mir.clone())
-        };
-        let dst_size = if scalar_dst { 16 } else { rask_layout::size_of(&target_mir, self.ctx.target()) as i64 };
-        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-            dst: None,
-            func: FunctionRef::reading("rask_json_decode_zero"),
-            args: vec![
-                MirOperand::Local(dst),
-                MirOperand::Constant(MirConst::Int(dst_size)),
-            ],
-        }));
+        let dst = self.decode_destination(&target_mir);
 
         let status = self.builder.alloc_temp(MirType::I64);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
@@ -114,7 +94,6 @@ impl<'a> MirLowerer<'a> {
                 MirOperand::Local(dst),
                 MirOperand::Local(shape),
                 input,
-                crate::elem_strs::elem(target_mir.clone()),
             ],
         }));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
@@ -149,22 +128,7 @@ impl<'a> MirLowerer<'a> {
 
         self.builder.switch_to_block(ok_block);
         self.store_wrapper_tag(result, &result_ty, rask_mono::runtime_abi::RASK_TAG_PRESENT);
-        let payload = if scalar_dst {
-            // Read the scalar the runtime wrote back out of the scratch buffer.
-            let v = self.builder.alloc_temp(target_mir.clone());
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                dst: v,
-                rvalue: MirRValue::Field {
-                    base: MirOperand::Local(dst),
-                    field_index: 0,
-                    byte_offset: Some(0),
-                    access: FieldAccess::for_field(&target_mir, rask_layout::size_of(&target_mir, self.ctx.target())),
-                },
-            }));
-            v
-        } else {
-            dst
-        };
+        let payload = self.decoded_value(dst, &target_mir);
         self.store_wrapper_payload(result, &result_ty, MirOperand::Local(payload), &target_mir);
         self.builder
             .terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
@@ -808,6 +772,37 @@ impl<'a> MirLowerer<'a> {
         Ok((MirOperand::Local(value), target_mir))
     }
 
+    /// Where the runtime decodes a `target` into: a fresh, zeroed slot, so a
+    /// decode that fails partway leaves nothing stale for its cleanup to trip
+    /// over. Aggregates already live in their own storage; a scalar goes in a
+    /// one-element array of its own type. Typed, so the ownership passes see
+    /// the value the runtime made as the frame's, not bytes of a buffer.
+    fn decode_destination(&mut self, target: &MirType) -> crate::LocalId {
+        if target.passed_by_address() {
+            self.fresh_aggregate(target.clone())
+        } else {
+            self.fresh_aggregate(MirType::Array { elem: Box::new(target.clone()), len: 1 })
+        }
+    }
+
+    /// The value decoded into `dst`: the slot itself, or a scalar read out of it.
+    fn decoded_value(&mut self, dst: crate::LocalId, target: &MirType) -> crate::LocalId {
+        if target.passed_by_address() {
+            return dst;
+        }
+        let v = self.builder.alloc_temp(target.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: v,
+            rvalue: MirRValue::Field {
+                base: MirOperand::Local(dst),
+                field_index: 0,
+                byte_offset: Some(0),
+                access: FieldAccess::for_field(target, rask_layout::size_of(target, self.ctx.target())),
+            },
+        }));
+        v
+    }
+
     /// A `T` built from the claim's choices, through the shape a decode of
     /// `T` would read: what `claims.input<T>` and a generator's
     /// `Choices.make<T>()` both are.
@@ -821,15 +816,8 @@ impl<'a> MirLowerer<'a> {
                 type_label(target)
             )));
         };
-        let scalar_dst = !target_mir.passed_by_address();
-        let dst = if scalar_dst {
-            self.builder.alloc_temp(MirType::Array { elem: Box::new(MirType::U8), len: 16 })
-        } else {
-            self.builder.alloc_temp(target_mir.clone())
-        };
-        let dst_size = if scalar_dst { 16 } else { rask_layout::size_of(&target_mir, self.ctx.target()) as i64 };
+        let dst = self.decode_destination(&target_mir);
         for (func, args) in [
-            ("rask_json_decode_zero", vec![MirOperand::Local(dst), MirOperand::Constant(MirConst::Int(dst_size))]),
             ("claims_fill", vec![MirOperand::Local(dst), MirOperand::Local(shape)]),
             ("rask_json_shape_free", vec![MirOperand::Local(shape)]),
         ] {
@@ -839,21 +827,7 @@ impl<'a> MirLowerer<'a> {
                 args,
             }));
         }
-        let value = if scalar_dst {
-            let v = self.builder.alloc_temp(target_mir.clone());
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                dst: v,
-                rvalue: MirRValue::Field {
-                    base: MirOperand::Local(dst),
-                    field_index: 0,
-                    byte_offset: Some(0),
-                    access: FieldAccess::for_field(&target_mir, rask_layout::size_of(&target_mir, self.ctx.target())),
-                },
-            }));
-            v
-        } else {
-            dst
-        };
+        let value = self.decoded_value(dst, &target_mir);
         Ok((value, target_mir))
     }
 
