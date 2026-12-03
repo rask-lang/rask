@@ -853,7 +853,7 @@ impl<'a> MirLowerer<'a> {
         let mut body_result: Result<(), LoweringError> = Ok(());
         // Per exit the body takes to the enclosing function: the names it
         // moved and the frame's locals they are.
-        let mut exit_moves: Vec<(std::collections::BTreeSet<String>, Vec<LocalId>)> = Vec::new();
+        let exit_moves: Vec<(std::collections::BTreeSet<String>, Vec<LocalId>)>;
         {
             let saved_builder = std::mem::replace(&mut self.builder, yb);
             let saved_locals = std::mem::replace(&mut self.locals, yield_locals);
