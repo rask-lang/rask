@@ -362,6 +362,18 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         }
     }
 
+    // `&s` itself, not an address inside it: a call writing through one
+    // writes the whole value.
+    let whole_ref: HashMap<LocalId, LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| b.statements.iter())
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(src) } if frame.named(src) => Some((*dst, *src)),
+            _ => None,
+        })
+        .collect();
+
     // Names the frame keeps, lent to a box made from them (`owns_value` off),
     // through every copy of that box. A box that leaves for a keeper, or
     // whose `take self` method runs, takes the value with it: the keeper's
@@ -556,6 +568,19 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                             // callee may move out of the slot and refill it.
                             if let Some(id) = uses::operand_local(arg).filter(|a| frame.tracked(a)) {
                                 ev.push(Event::WriteThrough(id));
+                            }
+                            // A counted one by `&s`: the callee releases what
+                            // the slot held and stores a string with a
+                            // reference of its own, which is the frame's now.
+                            // `grow(mutate s)` on a `mut s = ""` left `s`
+                            // holding the literal's untracked binding, and
+                            // the grown string leaked.
+                            if let Some(root) = uses::operand_local(arg)
+                                .and_then(|a| whole_ref.get(&a).copied())
+                                .filter(|r| frame.counted(r) && !foreign.contains(r))
+                            {
+                                ev.push(Event::WriteThrough(root));
+                                ev.push(Event::Make(root));
                             }
                         }
                     }
