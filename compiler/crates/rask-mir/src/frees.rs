@@ -638,13 +638,14 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                     // `let half = p.left` whose variable lives in a slot is a
                     // store and then lowering's retain of the slot: that
                     // retain is the slot's reference, so the stored copy
-                    // isn't given a second one.
+                    // isn't given a second one. Whatever its width: a
+                    // `string?` (24 bytes) written into a captured variable
+                    // was given and retained both, and the string leaked.
                     let slot_retained = matches!(
                         old.get(si + 1).map(|s| &s.kind),
                         Some(MirStmtKind::RcIncContents { local, for_hand_off: false }) if *local == root
                     );
-                    let counted = uses::operand_local(value).is_some_and(|v| frame.counted(&v));
-                    if !(slot_retained && counted) {
+                    if !slot_retained {
                         give(value, &mut ev, &mut before);
                     }
                     if frame.tracked(&root) && frame.by_address(&root) {
