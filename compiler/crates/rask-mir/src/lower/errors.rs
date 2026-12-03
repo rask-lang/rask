@@ -231,7 +231,7 @@ impl<'a> MirLowerer<'a> {
         // the same value `else |e| ApiError.Store(e)` would have produced by hand.
         let (err_val, err_store_size) = match wrap {
             Some(w) => {
-                let wrapped = self.builder.alloc_temp(w.enum_ty.clone());
+                let wrapped = self.fresh_aggregate(w.enum_ty.clone());
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
                     addr: wrapped,
                     offset: w.tag_offset,
@@ -364,7 +364,7 @@ impl<'a> MirLowerer<'a> {
             ty @ MirType::Result { .. } => ty,
             _ => result_ty.clone(),
         };
-        let ret_result = self.builder.alloc_temp(ret_result_ty.clone());
+        let ret_result = self.fresh_aggregate(ret_result_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
             addr: ret_result,
             offset: crate::types::TAG_OFFSET,
