@@ -71,6 +71,40 @@ pub fn insert_frees(
         }
         insert_for_function(func, &program);
     }
+    leave_task_captures_to_the_body(fns);
+}
+
+/// A task block owns what it captured (conc.async/S6): the body frees each
+/// capture it loads (`LoadCapture` with `Taken` makes it the body's), so the
+/// environment's drop glue must not free it again. A capture the body never
+/// loads stays the environment's.
+fn leave_task_captures_to_the_body(fns: &mut [MirFunction]) {
+    let taken: HashMap<String, HashSet<u32>> = fns
+        .iter()
+        .map(|f| {
+            let offsets: HashSet<u32> = f
+                .blocks
+                .iter()
+                .flat_map(|b| b.statements.iter())
+                .filter_map(|st| match &st.kind {
+                    MirStmtKind::LoadCapture { offset, access: crate::CaptureAccess::Taken, .. } => Some(*offset),
+                    _ => None,
+                })
+                .collect();
+            (f.name.clone(), offsets)
+        })
+        .filter(|(_, o)| !o.is_empty())
+        .collect();
+    if taken.is_empty() {
+        return;
+    }
+    for stmt in fns.iter_mut().flat_map(|f| f.blocks.iter_mut()).flat_map(|b| b.statements.iter_mut()) {
+        let MirStmtKind::ClosureCreate { func_name, captures, .. } = &mut stmt.kind else { continue };
+        let Some(offsets) = taken.get(func_name.as_str()) else { continue };
+        for c in captures.iter_mut().filter(|c| offsets.contains(&c.offset)) {
+            c.owns = None;
+        }
+    }
 }
 
 /// Does a value of this type own anything a drop would release?
@@ -109,9 +143,6 @@ enum Kind {
     Moves,
     /// Each name holds references of its own.
     Counted,
-    /// A closure or a box: not released yet, but what it reaches into stays
-    /// needed while it is.
-    Holder,
 }
 
 struct Frame<'a> {
@@ -132,6 +163,9 @@ impl Frame<'_> {
     }
     fn named(&self, l: &LocalId) -> bool {
         self.kinds.contains_key(l)
+    }
+    fn by_address(&self, l: &LocalId) -> bool {
+        self.ty_of.get(l).is_some_and(|t| t.passed_by_address())
     }
 
     /// The modes of a call's arguments, receiver first, where the
@@ -174,6 +208,37 @@ impl Frame<'_> {
     }
 }
 
+/// Carry what each name maps to into every name copied from it (`dst = src`,
+/// a phi), until nothing grows.
+fn spread_through_copies(func: &MirFunction, map: &mut HashMap<LocalId, Vec<LocalId>>) {
+    loop {
+        let mut grew = false;
+        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+            let (dst, srcs): (LocalId, Vec<LocalId>) = match &stmt.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(src)) } => (*dst, vec![*src]),
+                MirStmtKind::Phi { dst, args } => {
+                    (*dst, args.iter().filter_map(|(_, op)| uses::operand_local(op)).collect())
+                }
+                _ => continue,
+            };
+            let from: Vec<LocalId> = srcs.iter().filter_map(|s| map.get(s)).flatten().copied().collect();
+            if from.is_empty() {
+                continue;
+            }
+            let into = map.entry(dst).or_default();
+            for v in from {
+                if !into.contains(&v) {
+                    into.push(v);
+                    grew = true;
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+}
+
 fn retain(local: LocalId, span: crate::Span) -> MirStmt {
     MirStmt::new(MirStmtKind::RcIncContents { local, for_hand_off: false }, span)
 }
@@ -184,13 +249,11 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         func.locals.iter().chain(func.params.iter()).map(|l| (l.id, l.ty.clone())).collect();
     let mut kinds: HashMap<LocalId, Kind> = HashMap::new();
     for (id, ty) in &ty_of {
-        if matches!(ty, MirType::FuncPtr(_) | MirType::InterfaceObject { .. }) {
-            kinds.insert(*id, Kind::Holder);
-        } else if owns(ty, program.fields) {
+        if owns(ty, program.fields) {
             kinds.insert(*id, if program.copy.is_copy(ty) { Kind::Counted } else { Kind::Moves });
         }
     }
-    if !kinds.values().any(|k| *k != Kind::Holder) {
+    if kinds.is_empty() {
         return;
     }
     let frame = Frame { kinds, ty_of, program };
@@ -232,6 +295,58 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     // value into the slot.
     let mut ref_of: HashMap<LocalId, LocalId> = HashMap::new();
 
+    // Names the frame keeps, lent to a box made from them (`owns_value` off),
+    // through every copy of that box. A box that leaves for a keeper, or
+    // whose `take self` method runs, takes the value with it: the keeper's
+    // release and the method release it through the box.
+    let mut lent: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
+    // Boxes read out of something else (`v[i]`): the reader shares the block,
+    // whose count (`rask_box_retain`) lets it leave as a reference of its own.
+    let mut shared_box = HashSet::new();
+    // Slots a closure captured by address, through every copy of the
+    // closure. Using the closure reads whatever the slot holds then, so the
+    // slot is read wherever the closure is: a value written into it later is
+    // the one the closure sees, and the one before it is done at the write.
+    let mut reaches: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
+    for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+        match &stmt.kind {
+            MirStmtKind::InterfaceBox { dst, value, owns_value: false, .. } => {
+                if let Some(v) = uses::operand_local(value).filter(|v| frame.tracked(v)) {
+                    lent.entry(*dst).or_default().push(v);
+                }
+            }
+            MirStmtKind::ClosureCreate { dst, captures, .. } => {
+                let slots: Vec<LocalId> =
+                    captures.iter().filter(|c| c.by_ref && frame.tracked(&c.local_id)).map(|c| c.local_id).collect();
+                if !slots.is_empty() {
+                    reaches.insert(*dst, slots);
+                }
+            }
+            MirStmtKind::Call { dst: Some(d), func: fref, .. }
+                if fref.returns_a_view()
+                    && matches!(frame.ty_of.get(d), Some(MirType::InterfaceObject { .. })) =>
+            {
+                shared_box.insert(*d);
+            }
+            _ => {}
+        }
+    }
+    loop {
+        let mut grew = false;
+        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+            if let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(src)) } = &stmt.kind {
+                if shared_box.contains(src) && shared_box.insert(*dst) {
+                    grew = true;
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    spread_through_copies(func, &mut lent);
+    spread_through_copies(func, &mut reaches);
+
     // Rebuild each block with the retains a counted value needs, and the
     // events of each statement alongside.
     let mut all_events: Vec<Vec<Vec<Event>>> = Vec::new();
@@ -250,9 +365,11 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 let Some(id) = uses::operand_local(op) else { return };
                 match frame.kind(&id) {
                     Some(Kind::Counted) => before.push(retain(id, span)),
+                    Some(Kind::Moves) if shared_box.contains(&id) => before.push(retain(id, span)),
                     Some(Kind::Moves) => ev.push(Event::HandOver(id)),
                     _ => {}
                 }
+                ev.extend(lent.get(&id).into_iter().flatten().map(|v| Event::HandOver(*v)));
             };
             // A counted name bound to a value someone else holds: it takes a
             // reference of its own, unless lowering already gave it one.
@@ -273,7 +390,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 MirStmtKind::Assign { dst, rvalue } => match rvalue {
                     MirRValue::Use(MirOperand::Local(src)) => match frame.kind(dst) {
                         Some(Kind::Counted) => copied(*dst, &mut ev, &mut after),
-                        Some(Kind::Moves) | Some(Kind::Holder) => {
+                        Some(Kind::Moves) => {
                             if frame.kind(src) == frame.kind(dst) {
                                 ev.push(Event::Alias { dst: *dst, src: *src });
                             } else {
@@ -370,7 +487,21 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         ev.push(Event::Make(d));
                     }
                 }
-                MirStmtKind::InterfaceCall { dst, interface_object, method_name, args, .. } => {
+                MirStmtKind::InterfaceCall { dst, interface_object, method_name, args, takes_receiver, .. } => {
+                    // A `take self` method released the value; the block is
+                    // left, and nothing names it after the call.
+                    if *takes_receiver && frame.tracked(interface_object) {
+                        // This name's reference is the one the call ends.
+                        ev.push(Event::HandOver(*interface_object));
+                        ev.extend(lent.get(interface_object).into_iter().flatten().map(|v| Event::HandOver(*v)));
+                        after.push(MirStmt::new(
+                            MirStmtKind::InterfaceDrop {
+                                interface_object: *interface_object,
+                                release: crate::BoxRelease::Taken,
+                            },
+                            span,
+                        ));
+                    }
                     for (i, arg) in args.iter().enumerate() {
                         if frame.interface_gives(interface_object, method_name, i) {
                             give(arg, &mut ev, &mut before);
@@ -395,40 +526,88 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         }
                     }
                 }
-                MirStmtKind::Store { value, .. } | MirStmtKind::ArrayStore { value, .. } => {
-                    give(value, &mut ev, &mut before);
+                // A write into an aggregate's slot changes those bytes only:
+                // a copy made by `x = y` is a slot of its own (`lower_assign`),
+                // so after `h2 = h; h2.label = …` it is `h2` that holds the
+                // value, and `h` the replaced box.
+                MirStmtKind::Store { addr: slot, value, .. } | MirStmtKind::ArrayStore { base: slot, value, .. } => {
+                    let root = ref_of.get(slot).copied().unwrap_or(*slot);
+                    // `let half = p.left` whose variable lives in a slot is a
+                    // store and then lowering's retain of the slot: that
+                    // retain is the slot's reference, so the stored copy
+                    // isn't given a second one.
+                    let slot_retained = matches!(
+                        old.get(si + 1).map(|s| &s.kind),
+                        Some(MirStmtKind::RcIncContents { local, for_hand_off: false }) if *local == root
+                    );
+                    let counted = uses::operand_local(value).is_some_and(|v| frame.counted(&v));
+                    if !(slot_retained && counted) {
+                        give(value, &mut ev, &mut before);
+                    }
+                    if frame.tracked(&root) && frame.by_address(&root) {
+                        ev.push(Event::WriteThrough(root));
+                    }
+                }
+                MirStmtKind::ReleaseSlot { addr, .. } => {
+                    let root = ref_of.get(addr).copied().unwrap_or(*addr);
+                    if frame.tracked(&root) && frame.by_address(&root) {
+                        ev.push(Event::WriteThrough(root));
+                    }
                 }
                 MirStmtKind::InterfaceBox { dst, value, owns_value, .. } => {
                     match uses::operand_local(value).filter(|v| frame.tracked(v)) {
-                        Some(v) if !owns_value => ev.push(Event::View { dst: *dst, base: v }),
+                        Some(v) if !owns_value => {
+                            ev.push(Event::Make(*dst));
+                            ev.push(Event::ViewAlso { dst: *dst, base: v });
+                        }
                         _ => {
                             give(value, &mut ev, &mut before);
-                            ev.push(Event::Other(*dst));
+                            ev.push(Event::Make(*dst));
                         }
                     }
                 }
+                // The closure is ours, stack or heap: releasing it releases
+                // what it took (`rask_closure_free`). What it reaches by
+                // address stays needed while it lives.
                 MirStmtKind::ClosureCreate { dst, captures, .. } => {
-                    let mut viewed = false;
+                    let mut views = Vec::new();
                     for cap in captures {
                         if !frame.tracked(&cap.local_id) {
                             continue;
                         }
-                        if cap.owns.is_some() && !cap.lent && !cap.by_ref {
+                        // The environment releases what `owns` names. A lent
+                        // capture it owns is a Copy one (or a string): the
+                        // slot holds references of its own, so it's given a
+                        // retain and the frame keeps its own.
+                        if cap.by_ref {
+                            // Read through the slot wherever the closure is
+                            // used (`reaches`).
+                            continue;
+                        }
+                        if cap.owns.is_some() && (!cap.lent || frame.counted(&cap.local_id)) {
                             give(&MirOperand::Local(cap.local_id), &mut ev, &mut before);
                         } else {
-                            ev.push(Event::View { dst: *dst, base: cap.local_id });
-                            viewed = true;
+                            views.push(Event::ViewAlso { dst: *dst, base: cap.local_id });
                         }
                     }
-                    if !viewed {
-                        ev.push(Event::Other(*dst));
-                    }
+                    ev.push(Event::Make(*dst));
+                    ev.extend(views);
                 }
                 MirStmtKind::EnsureHookRegister { captures, .. } => {
                     for cap in captures {
                         give(&MirOperand::Local(cap.local_id), &mut ev, &mut before);
                     }
                 }
+                // A capture read out of the environment is the environment's,
+                // kept for the next call: a counted one takes a reference of
+                // its own. A task block's runs once, so the block owns it. A
+                // borrowed or owned capture names the slot itself, whose
+                // value belongs to the frame or the environment.
+                MirStmtKind::LoadCapture { dst, access, .. } if frame.tracked(dst) => match (access, frame.kind(dst)) {
+                    (crate::CaptureAccess::Taken, _) => ev.push(Event::Make(*dst)),
+                    (crate::CaptureAccess::Value, Some(Kind::Counted)) => copied(*dst, &mut ev, &mut after),
+                    _ => ev.push(Event::Other(*dst)),
+                },
                 MirStmtKind::ZeroAggregate { local } if frame.tracked(local) => ev.push(Event::Make(*local)),
                 // Gone already: a `return` out of a loop body took it, or
                 // something lowering emitted released it.
@@ -499,7 +678,18 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 kills.push(vec![cell]);
                 continue;
             }
-            reads.push(names.iter().copied().filter(|n| uses::stmt_reads(stmt, *n)).collect());
+            let mut read: Vec<LocalId> = names.iter().copied().filter(|n| uses::stmt_reads(stmt, *n)).collect();
+            for c in reaches.keys().filter(|c| uses::stmt_reads(stmt, **c)) {
+                read.extend(reaches[c].iter().filter(|s| !read.contains(s)).copied().collect::<Vec<_>>());
+            }
+            reads.push(read);
+            // Zeroing a slot starts a new value in it, so whatever it held is
+            // dead there. Without the kill a slot remade each loop turn read
+            // as live around the loop, and each turn's value leaked.
+            if let MirStmtKind::ZeroAggregate { local } = &stmt.kind {
+                kills.push(Some(*local).filter(|l| names.contains(l)).into_iter().collect());
+                continue;
+            }
             kills.push(uses::stmt_def(stmt).filter(|d| names.contains(d)).into_iter().collect());
         }
         facts.reads.push(reads);
@@ -511,6 +701,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             if frame.tracked(id) {
                 term.push(Event::HandOver(*id));
             }
+            term.extend(lent.get(id).into_iter().flatten().map(|v| Event::HandOver(*v)));
         }
         if matches!(
             block.terminator.kind,
@@ -525,7 +716,13 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     }
 
     let plan = ownership::plan(func, &facts, Placement::ScopeEnd);
-    let drop_of = |local: LocalId| vec![MirStmt::dummy(MirStmtKind::Drop { local })];
+    // A box lent its value frees its block alone; the value is the frame's.
+    let drop_of = |local: LocalId| {
+        vec![MirStmt::dummy(match lent.contains_key(&local) {
+            true => MirStmtKind::InterfaceDrop { interface_object: local, release: crate::BoxRelease::Borrows },
+            false => MirStmtKind::Drop { local },
+        })]
+    };
     let guards = ownership::Guards::new(func, &plan);
     let (shifted, unwind_edges) =
         ownership::place_unwind(func, plan.unwind, &guards, &mut |_: &mut MirFunction, name: LocalId, _| {

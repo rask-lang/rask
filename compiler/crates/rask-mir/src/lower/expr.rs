@@ -919,11 +919,19 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// Is the expression a value written right here, which nothing else names?
-    /// A box made from one is its only owner.
+    /// A box made from one is its only owner. A call's result is the caller's
+    /// and has no name, so `pile() as any Keeper` owns its `Pile`; a box
+    /// that borrowed it would leave nobody to release it once the box is
+    /// stored in a field, whose release owns what the box holds.
     fn builds_its_value(kind: &ExprKind) -> bool {
         matches!(
             kind,
             ExprKind::StructLit { .. }
+                | ExprKind::Call { .. }
+                | ExprKind::MethodCall { .. }
+                | ExprKind::StringInterp(_)
+                | ExprKind::Array(_)
+                | ExprKind::Tuple(_)
                 | ExprKind::Int(..)
                 | ExprKind::Float(..)
                 | ExprKind::String(_)

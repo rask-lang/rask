@@ -303,11 +303,17 @@ impl State {
         self.bind.get(&name).is_some_and(|s| s.iter().any(|b| b.value() == Some(v)))
     }
 
-    /// Names that certainly hold `v` itself.
+    /// Names that certainly hold `v` itself. What else a holder views
+    /// (`ViewAlso`) doesn't change what it holds: a box lent a struct holds
+    /// the box, and its drop is the box's. A view of `v` itself does: on that
+    /// path the name's bytes are stale (`written_through`).
     fn holders(&self, v: Value) -> Vec<LocalId> {
         self.bind
             .iter()
-            .filter(|(_, s)| s.len() == 1 && s.contains(&Bind::Own(v)))
+            .filter(|(_, s)| {
+                let mut held = s.iter().filter(|b| !matches!(b, Bind::View(w) if *w != v));
+                held.next() == Some(&Bind::Own(v)) && held.next().is_none()
+            })
             .map(|(n, _)| *n)
             .collect()
     }
@@ -1520,7 +1526,12 @@ fn before_overwrite(
             let before = st.clone();
             apply(&mut st, &facts.moved_parts, &facts.events[bi][si], bi, si, &live.at[bi][si + 1], &mut HashSet::new());
             killed_at(&mut st, kills, bi, si);
-            let MirStmtKind::Store { addr: slot, .. } = &func.blocks[bi].statements[si].kind else { continue };
+            // A store over the whole slot, or zeroing it for a new value.
+            let (MirStmtKind::Store { addr: slot, .. } | MirStmtKind::ZeroAggregate { local: slot }) =
+                &func.blocks[bi].statements[si].kind
+            else {
+                continue;
+            };
             if !facts.kills[bi][si].contains(slot) || facts.reads[bi][si].contains(slot) {
                 continue;
             }
