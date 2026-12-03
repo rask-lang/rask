@@ -755,6 +755,14 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                     _ => ev.push(Event::Other(*dst)),
                 },
                 MirStmtKind::ZeroAggregate { local } if frame.tracked(local) => ev.push(Event::Make(*local)),
+                // Lowering's retain of a whole move-only slot: the slot was
+                // just filled with a copy of something (`a.clone()` on a
+                // `[string; 2]` word by word, a Copy struct bound out of a
+                // place) and now holds references of its own. The copy
+                // wasn't the frame's before this, and it leaked.
+                MirStmtKind::RcIncContents { local, for_hand_off: false } if frame.kind(local) == Some(Kind::Moves) => {
+                    ev.push(Event::Make(*local))
+                }
                 // Gone already: a `return` out of a loop body took it, or
                 // something lowering emitted released it.
                 MirStmtKind::MovedOut { local } | MirStmtKind::Drop { local } if frame.tracked(local) => {
