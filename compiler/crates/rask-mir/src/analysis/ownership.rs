@@ -949,9 +949,15 @@ fn join(
             // it is still a new one each turn. Bound to the value the body
             // makes instead, last turn's string and this turn's shared one
             // identity, and making this turn's forgot last turn's unreleased.
+            // Only at a loop head, the value coming round the back edge: an
+            // `if c { h.label } else { Tag(…) }` joins a field moved out of
+            // `h` on one arm, which the old passes see as nothing of ours,
+            // and taking the join over dropped `h.name` on that path.
             let mut none = Vec::new();
+            let rpo_at = |b: usize| sh.rpo.iter().position(|x| *x == b);
+            let back_edge = |k: usize| matches!((rpo_at(preds[k]), rpo_at(bi)), (Some(p), Some(b)) if p >= b);
             for (k, st) in seen.iter().enumerate() {
-                if sets[k] == BTreeSet::from([Bind::Other]) {
+                if sets[k] == BTreeSet::from([Bind::Other]) && !back_edge(k) {
                     none.push(k);
                     continue;
                 }
@@ -973,7 +979,10 @@ fn join(
                 }
                 takes.push((k, v));
             }
-            if !takes.is_empty() && takes.len() + none.len() == seen.len() {
+            if !takes.is_empty()
+                && takes.len() + none.len() == seen.len()
+                && (none.is_empty() || takes.iter().all(|(k, _)| back_edge(*k)))
+            {
                 let j = Value { block: bi as u32, at: u32::MAX, name: n };
                 // A value that came in under a flag is taken over under it.
                 let mut srcs: Vec<(usize, FlagSrc)> =
