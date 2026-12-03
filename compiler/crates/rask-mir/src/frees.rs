@@ -898,6 +898,15 @@ fn call_result(
         (_, Some(base)) if frame.named(&base) => ev.push(Event::View { dst, base }),
         (_, Some(_)) => ev.push(Event::Other(dst)),
         (_, None) if fref.returns_a_view() => ev.push(Event::Other(dst)),
-        _ => ev.push(Event::Make(dst)),
+        _ => {
+            ev.push(Event::Make(dst));
+            // A value of its own that reads through its arguments (a map's
+            // entries): they stay needed while it lives.
+            if fref.points_into_args {
+                for base in args.iter().filter_map(uses::operand_local).filter(|a| frame.tracked(a)) {
+                    ev.push(Event::ViewAlso { dst, base });
+                }
+            }
+        }
     }
 }

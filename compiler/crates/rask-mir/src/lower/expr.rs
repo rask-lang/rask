@@ -10385,6 +10385,7 @@ impl<'a> MirLowerer<'a> {
             elem: Box::new(elem_ty.clone()),
             len: rows.len() as u32,
         });
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: arr }));
         for (i, row) in rows.iter().enumerate() {
             let base = i as u32 * elem_size;
             for (name, value) in row {

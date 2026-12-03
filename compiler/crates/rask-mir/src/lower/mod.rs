@@ -3797,7 +3797,7 @@ impl<'a> MirLowerer<'a> {
     /// released at its last read, the `.lists` that fed this call, and walking
     /// the entries read freed vectors.
     pub(crate) fn emit_map_entries(&mut self, map: MirOperand, key: &MirType, val: &MirType) -> LocalId {
-        let entries = self.builder.alloc_temp(MirType::Ptr);
+        let entries = self.builder.alloc_temp(MirType::Container(crate::types::ContainerKind::Vec));
         let args = self.map_entries_args(map, key, val);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(entries),

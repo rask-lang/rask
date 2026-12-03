@@ -2881,7 +2881,7 @@ impl<'a> MirLowerer<'a> {
             map_local = Some(map_tmp);
             let pair = self.map_entry_pair_types(iter_expr);
             let entries_vec = self.emit_map_entries(MirOperand::Local(map_tmp), &pair[0], &pair[1]);
-            (MirOperand::Local(entries_vec), MirType::I64)
+            (MirOperand::Local(entries_vec), MirType::Container(crate::types::ContainerKind::Vec))
         } else {
             (iter_op, iter_ty)
         };
