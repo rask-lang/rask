@@ -3043,7 +3043,7 @@ impl<'a> MirLowerer<'a> {
     /// `rask_field_take`, which copies the bytes like any read but hands them over:
     /// the frame owns what came back and frees it, where a plain read would
     /// be a view of a slot that is about to hold something else.
-    fn lower_field_move_out(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
+    pub(super) fn lower_field_move_out(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
         let ExprKind::Field { object, field } = &expr.kind else {
             unreachable!("lower_field_move_out is only called on a field read");
         };

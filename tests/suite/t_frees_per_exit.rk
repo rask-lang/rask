@@ -12,6 +12,10 @@
 // 3. A `for` body over a sequence that returns an outer variable on one path
 //    and something fresh on another marked the variable moved on both, so on
 //    the fresh path nothing released it.
+// 4. The same body returning a field of an outer struct (`return h.v`) left
+//    the field in `h` too, and the frame freed it with `h`.
+// 5. `let q = try mk(); return q.b` emptied `b` in a copy of the result, and
+//    the result itself was freed with `b` still in it.
 
 func clip(s: string) -> string {
     if s.len() > 100 {
@@ -117,4 +121,63 @@ test "each exit from a sequence loop releases what it didn't take" {
     assert pick_try("a cur")!.len() == 1
     assert pick_try("a bad cur") is Oops
     assert pick_try("a")![0] == "end"
+}
+
+struct Holder {
+    v: Vec<i64>
+    f: func() -> i64
+}
+
+func make(n: i64) -> func() -> i64 {
+    let s = "{n}-padding-padding-padding-padding"
+    return || s.len().to<i64>()!
+}
+
+func field_out(text: string) -> Vec<i64> {
+    let h = Holder(v: [1, 2, 3], f: make(7))
+    for line in text.lines() {
+        if line == "w" {
+            return h.v
+        }
+    }
+    return [9]
+}
+
+func closure_field_out(text: string) -> func() -> i64 {
+    let h = Holder(v: [1], f: make(7))
+    for line in text.lines() {
+        if line == "w" {
+            return h.f
+        }
+    }
+    return make(1000)
+}
+
+test "a field of an outer struct returned from a sequence loop" {
+    assert field_out("a\nw")[2] == 3
+    assert field_out("a")[0] == 9
+    assert closure_field_out("w")() == 33
+    assert closure_field_out("a")() == 36
+}
+
+struct Two {
+    a: Vec<i64>
+    b: Vec<i64>
+}
+
+func mk(k: i64) -> Two or Oops {
+    if k > 5 {
+        return Oops()
+    }
+    return Two(a: [1, 2, 3], b: [4, 5])
+}
+
+func second(k: i64) -> Vec<i64> or Oops {
+    let q = try mk(k)
+    return q.b
+}
+
+test "a field returned from a value `try` unwrapped" {
+    assert second(1)!.len() == 2
+    assert second(9) is Oops
 }

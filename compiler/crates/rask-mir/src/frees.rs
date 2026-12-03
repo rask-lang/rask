@@ -538,6 +538,12 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                             if frame.kind(src) == frame.kind(dst) {
                                 ev.push(Event::Alias { dst: *dst, src: *src });
                                 copies.push((*dst, *src));
+                                // A field read out of the copy sits in the
+                                // source's bytes. Emptied in the copy only,
+                                // `let q = try mk(); return q.b` left `b` in
+                                // the result `q` came from, and that was
+                                // freed with `b` still in it.
+                                read_from.insert(*dst, (*src, 0));
                             } else {
                                 ev.push(Event::Other(*dst));
                             }

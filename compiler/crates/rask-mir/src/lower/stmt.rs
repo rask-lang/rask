@@ -117,6 +117,23 @@ impl<'a> MirLowerer<'a> {
         (op, place_ty.clone())
     }
 
+    /// Whether a `return` in a sequence loop's body hands back a field of one
+    /// of the frame's variables (`return h.v`). The body reaches `h` by
+    /// address, so a plain read left `v` in `h` as well, and the frame freed
+    /// it with `h` while the caller used it. Taken instead, the field is left
+    /// empty and `h` releases the rest.
+    pub(crate) fn field_of_capture_moved(&self, e: &Expr) -> bool {
+        if !matches!(e.kind, ExprKind::Field { .. }) {
+            return false;
+        }
+        let (root, _) = Self::peel_field_path(e);
+        let ExprKind::Ident(name) = &root.kind else { return false };
+        let captured = self.locals.get(name).is_some_and(|(id, _)| self.addressed_locals.contains(id));
+        captured
+            && self.lower_place_chain(e).is_some()
+            && self.ctx.lookup_raw_type(e.id).is_some_and(|t| !self.ctx.type_defs.is_copy(&t))
+    }
+
     /// Project a nested place (`base.f.g`, tuples included) to a base local plus
     /// a byte offset, so an assignment stores straight into the base's storage
     /// rather than materializing an intermediate field as a value copy — the
@@ -720,7 +737,11 @@ impl<'a> MirLowerer<'a> {
                     seq_moved.extend(moved);
                 }
                 let value = if let Some(e) = opt_expr {
-                    let (op, op_ty) = self.lower_expr(e)?;
+                    let (op, op_ty) = if seq_body && self.field_of_capture_moved(e) {
+                        self.lower_field_move_out(e)?
+                    } else {
+                        self.lower_expr(e)?
+                    };
                     // `return c` hands the value itself to the caller, so the
                     // ensure is cancelled before the cleanup chain runs —
                     // without it the cleanup ran as part of returning and the
