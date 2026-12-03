@@ -10,10 +10,9 @@
 # emits the call: `FunctionRef::like`, `borrowing`, `releasing`, `reading`.
 # A stdlib method's is read from its declaration in stdlib/*.rk.
 #
-# A call lowering emits without a shape gets guessed at, and the passes don't
-# guess alike: string_rc_insert assumes it keeps every argument, container_drop
-# that it keeps none. `json_decode_zero(dst, n)` writes into `dst`; guessed as
-# keeping it, `dst`'s not-yet-written contents were retained and valgrind
+# A call lowering emits without a shape gets guessed at, and a guess is wrong
+# one way or the other. `json_decode_zero(dst, n)` writes into `dst`; guessed
+# as keeping it, `dst`'s not-yet-written contents were retained and valgrind
 # caught the read. Every reported name gets a shape where it is emitted.
 #
 # Why a gate and not a unit test: the set of names isn't statically

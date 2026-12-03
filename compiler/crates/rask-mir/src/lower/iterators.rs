@@ -1448,7 +1448,7 @@ impl<'a> MirLowerer<'a> {
     /// push moves them in (SEQ47). A chain of only `filter`/`take`/`skip`
     /// pushes items it was lent — Copy ones, the checker sees to that — and
     /// the push is a hand-over of a view, which takes a reference of its own
-    /// the way any view given to a keeper does (`rc_insert`). Before that, a
+    /// the way any view given to a keeper does (`frees`). Before that, a
     /// lent chain built a vector that owned nothing, so describing its
     /// elements released what the source still held (#1419). Over a vector
     /// made for the chain each item is moved out of it (`chain_owns_items`).
@@ -2083,7 +2083,7 @@ impl<'a> MirLowerer<'a> {
 
         // The seed is the element where it sits, so it goes into the
         // accumulator on a way of its own: stored into the option there, it
-        // is a view handed to a keeper, and `rc_insert` gives the accumulator
+        // is a view handed to a keeper, and the free pass gives the accumulator
         // its own copy. Joined with the closure's answer on the way into
         // `store_block`, it was half view and half owned, so nobody copied it
         // and replacing the accumulator freed the source's first element.

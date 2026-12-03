@@ -1414,7 +1414,7 @@ impl<'a> FunctionBuilder<'a> {
             // the value — frees the block and nothing inside it: the value's
             // strings and containers are the frame's, and the box holds the
             // same buffer and the same handle (mem.shared-rack-heap, #1144).
-            // `rc_insert` puts the frame's own release after this statement.
+            // The free pass puts the frame's own release after this statement.
             // Hence the null hook.
             //
             // A box the value was *moved* into owns its contents (`Owns`), and

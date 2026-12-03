@@ -21,17 +21,13 @@
 //!   the frame's to drop. Pairs that cancel are for an elision pass to find.
 //!
 //! Where a fact is missing, the value is handed over: a leak is a counted
-//! failure, a double free a crash. Still missing in this slice: closures and
-//! `any` boxes themselves (they leak), and `mutate` parameters, which stay the
-//! caller's.
-//!
-//! Runs only with `RASK_OLD_FREES=off`, until the per-kind passes are gone.
+//! failure, a double free a crash.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rask_ast::ty::ParamMode;
 
-use crate::analysis::ownership::{self, Event, Facts, Placement, Release};
+use crate::analysis::ownership::{self, Event, Facts, Release};
 use crate::analysis::uses;
 use crate::{
     BlockId, CopyLayouts, FieldAccess, FieldTypes, FunctionRef, LocalId, MirFunction, MirOperand, MirRValue, MirStmt,
@@ -63,7 +59,7 @@ pub fn insert_frees(
 ) {
     // A `for` body over a sequence takes its item when it keeps it (SEQ47);
     // which ones do is read off the bodies before anything asks.
-    crate::container_drop::settle_loop_item_modes(fns);
+    crate::callee_keeps::settle_loop_item_modes(fns);
     // A heap environment owns the closures it points at: the ones it would
     // only borrow are carried in or cloned first, so the plan sees an owned
     // capture rather than one that outlives its frame.
@@ -73,7 +69,7 @@ pub fn insert_frees(
     let modes = fns.iter().map(|f| (f.name.clone(), f.param_modes.clone())).collect();
     let targets = crate::closure_targets::ClosureTargets::build(fns);
     let reach = crate::closure_reach::ClosureReach::build(fns);
-    let kept = crate::container_drop::params_a_callee_keeps(fns);
+    let kept = crate::callee_keeps::params_a_callee_keeps(fns);
     let mut writes = crate::transform::inline::params_written_through(fns);
     for f in fns.iter() {
         if f.blocks.is_empty() {
@@ -418,7 +414,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     for (i, p) in func.params.iter().enumerate() {
         if frame.kind(&p.id) == Some(Kind::Moves)
             && foreign.contains(&p.id)
-            && crate::transform::rc_insert::retains_what_it_hands_on(func, i, program.copy)
+            && crate::callee_keeps::retains_what_it_hands_on(func, i, program.copy)
         {
             lent_params.insert(p.id, vec![p.id]);
         }
@@ -635,7 +631,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         // The bodies' modes, not the value's type: a `for`
                         // body is called through a lending `func(T) -> bool`
                         // and still takes an item the chain owns (SEQ47).
-                        if crate::container_drop::closure_call_keeps_argument(
+                        if crate::callee_keeps::closure_call_keeps_argument(
                             &program.targets,
                             &program.reach,
                             &program.kept,
@@ -1023,7 +1019,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         );
     }
 
-    let plan = ownership::plan(func, &facts, Placement::ScopeEnd);
+    let plan = ownership::plan(func, &facts);
     // A box lent its value frees its block alone; the value is the frame's.
     let drop_of = |local: LocalId| {
         vec![MirStmt::dummy(match lent.contains_key(&local) {

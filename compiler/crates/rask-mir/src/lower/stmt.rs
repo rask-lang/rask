@@ -1007,7 +1007,7 @@ impl<'a> MirLowerer<'a> {
                             //
                             // A plain scalar goes through this branch too, with
                             // a cell for a destination, and a cell's contents
-                            // are `container_drop`'s to place.
+                            // are the release pass's to place.
                             //
                             // An in-place local's old value may have been
                             // handed on first (`v.push(t)` then `t = …`), and
@@ -1023,8 +1023,8 @@ impl<'a> MirLowerer<'a> {
                             // the take, so releasing the rest is safe too.
                             //
                             // A `mutate` aggregate that isn't Copy is the same:
-                            // the frame holds the caller's slot for the call
-                            // (`rc_insert::held_mutate_params`), so whether the
+                            // the frame holds the caller's slot for the call,
+                            // so whether the
                             // old value is still there to release — it may have
                             // moved out on some paths — is the release pass's
                             // to say (#1903).
@@ -1399,8 +1399,7 @@ impl<'a> MirLowerer<'a> {
                                 // Through a field (`s.v[1] = t`) the store lands
                                 // in a copy of `s`, which is the value from then
                                 // on; the release pass reads the write as one
-                                // into the aggregate the array sits in
-                                // (`rc_insert`, `inline_roots`), so the frame
+                                // into the aggregate the array sits in, so the frame
                                 // releases that copy and not the stale original.
                                 let elem_ty = (**elem).clone();
                                 if let Some(old) = self.replaced_slot_type(target, reuses_old, &elem_ty) {
@@ -2259,12 +2258,12 @@ impl<'a> MirLowerer<'a> {
     /// was just bound to a copy of borrowed storage.
     ///
     /// Copy-ness is the checker's answer, so the decision is made here and
-    /// handed down as the retain itself: `rc_insert` reads a `RcIncContents`
+    /// handed down as the retain itself: the free pass reads a `RcIncContents`
     /// it finds already in place as "this name owns what it holds" and
     /// releases it where the name dies. A non-Copy aggregate is moved, not
     /// copied, or can't be bound at all (mem.borrowing/E4). A Copy one holds
     /// no container, so the retain is strings only, never a deep clone. A bare
-    /// string copy takes its reference in `rc_insert`, like any string local.
+    /// string copy takes its reference in the free pass, like any string local.
     pub(crate) fn retain_bound_copy(&mut self, local: crate::LocalId, ty: &rask_types::Type) {
         if !self.ctx.type_defs.is_copy(ty) {
             return;

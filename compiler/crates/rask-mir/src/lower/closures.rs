@@ -400,7 +400,7 @@ impl<'a> MirLowerer<'a> {
         // What the environment owns: everything carried in by value (CM2), and
         // a task's copies (conc.async/S6). A lent parameter stays the caller's,
         // except a copy: a string, or a Copy struct holding strings, whose slot
-        // holds references taken at the create (`rc_insert`) rather than the
+        // holds references taken at the create (`frees`) rather than the
         // caller's own. `keeper(l: Line) -> || l` leaked its string otherwise.
         for (cap, (_, _, ty, _)) in captures.iter_mut().zip(free_vars.iter()) {
             if cap.by_ref {
@@ -805,7 +805,7 @@ impl<'a> MirLowerer<'a> {
         // owns, and a copy of one it was lent (SEQ47). Which bodies do is read
         // off this body once the whole program is lowered, since a call in it
         // may keep the item only through another body
-        // (`container_drop::settle_loop_item_modes`).
+        // (`callee_keeps::settle_loop_item_modes`).
         let counted_aggregate = matches!(
             elem_ty,
             MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Option(_)

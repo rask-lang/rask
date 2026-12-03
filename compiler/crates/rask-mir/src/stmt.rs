@@ -355,7 +355,7 @@ pub struct ClosureCapture {
     /// The checker says the captured value's type is Copy. Capturing one by
     /// value copies it and the frame keeps its own (`mem.closures/CM2`), so a
     /// heap environment's copy needs references of its own to the strings in
-    /// it, the way a captured string does (`rc_insert`).
+    /// it, the way a captured string does.
     pub copy: bool,
     /// The captured value is a lent parameter of the frame that built the
     /// closure: the caller's, held across the call (mem.closures/CM3). A
@@ -414,8 +414,7 @@ pub enum CaptureAccess {
     Value,
     /// A task block's capture (`spawn { … }`). The slot holds the value, as
     /// for `Value`, and the block owns it: it runs once, so it may give the
-    /// value away, and the environment's drop glue frees only what it didn't
-    /// (`container_drop::task_captures_given_away`).
+    /// value away, and the environment's drop glue frees only what it didn't.
     Taken,
     /// The slot holds a pointer into the frame that built the closure, so a
     /// write through it is a write to that frame's variable (mem.closures/MC1).

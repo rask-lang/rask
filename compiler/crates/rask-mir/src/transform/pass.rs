@@ -128,12 +128,7 @@ impl PassManager {
     }
 
     /// Build the default optimization pipeline.
-    ///
-    /// `old_frees: false` leaves out the per-kind passes that guess where each
-    /// kind of value is freed: closures, `any` boxes, containers, strings. It
-    /// exists to measure v0.8's single free pass against them
-    /// (`tests/frees_count.sh`), and goes when they are deleted.
-    pub fn default_pipeline(old_frees: bool) -> Self {
+    pub fn default_pipeline() -> Self {
         let mut pm = Self::new();
         // Cross-function passes (sequential) — PC2
         //
@@ -152,12 +147,6 @@ impl PassManager {
         // calls any more still answers it, and its specialized closures share
         // bodies with the live ones (`dead_fns`).
         pm.add(DeadFunctionPass);
-        // After inlining, deliberately: an inlined chain's environments end up
-        // in a frame the pre-inline analysis never saw (#1045).
-        if old_frees {
-            pm.add(ClosureDropInsertionPass);
-            pm.add(InterfaceDropInsertionPass);
-        }
         // Per-function passes — run after inlining for wider optimization window (IN5)
         pm.add(StringConcatPass);
         pm.add(CloneElisionPass);
@@ -178,15 +167,7 @@ impl PassManager {
         // and one in a block nothing reaches — the code after a `panic` — is
         // not a path the value takes.
         pm.add(UnreachableBlockPass);
-        // First of the passes that ask whether a callee keeps an argument.
-        if old_frees {
-            pm.add(LoopItemModePass);
-            pm.add(ContainerDropInsertionPass);
-            pm.add(StringRcInsertionPass);
-            pm.add(StringRcElisionPass);
-        } else {
-            pm.add(FreesPass);
-        }
+        pm.add(FreesPass);
         // Phase G: advanced analyses.
         pm.add(BoundsCheckElimPass);
         // Last: it reads what the const init thunks build, and the passes
@@ -197,8 +178,8 @@ impl PassManager {
         // elision is settled: it arms the strings off the finished `rc_dec`s
         // and builds the glue from all the arms (ctrl.panic/U6).
         pm.add(UnwindRecordPass);
-        // Again at the end: `container_drop` adds the closure environment glue,
-        // whose calls no earlier sweep has seen.
+        // Again at the end, over the calls the free pass and the unwind glue
+        // added.
         pm.add(UnmappedSpellingReportPass);
         pm
     }
@@ -254,46 +235,9 @@ impl MirPass for FreesPass {
     }
 }
 
-/// Settle whether each `for` body over a sequence keeps its item.
-pub struct LoopItemModePass;
 
-impl MirPass for LoopItemModePass {
-    fn name(&self) -> &str { "loop_item_modes" }
-    fn run(&self, fns: &mut Vec<MirFunction>, _ctx: &mut PassContext) {
-        crate::container_drop::settle_loop_item_modes(fns);
-    }
-}
 
-/// Free a container this function built and never handed on (#1027).
-pub struct ContainerDropInsertionPass;
 
-impl MirPass for ContainerDropInsertionPass {
-    fn name(&self) -> &str { "container_drop_insertion" }
-    fn run(&self, fns: &mut Vec<MirFunction>, _ctx: &mut PassContext) {
-        crate::insert_container_drops(fns);
-    }
-}
-
-/// Free the heap closures each frame is left holding — after inlining, because
-/// that is what decides which frame holds them (#1045).
-pub struct ClosureDropInsertionPass;
-
-impl MirPass for ClosureDropInsertionPass {
-    fn name(&self) -> &str { "closure_drop_insertion" }
-    fn run(&self, fns: &mut Vec<MirFunction>, ctx: &mut PassContext) {
-        crate::insert_all_closure_drops(fns, &ctx.vtable_bodies);
-    }
-}
-
-/// Insert `InterfaceDrop` for interface objects that don't escape their function (#366).
-pub struct InterfaceDropInsertionPass;
-
-impl MirPass for InterfaceDropInsertionPass {
-    fn name(&self) -> &str { "interface_drop_insertion" }
-    fn run(&self, fns: &mut Vec<MirFunction>, ctx: &mut PassContext) {
-        crate::insert_interface_drops(fns, &ctx.vtable_bodies);
-    }
-}
 
 /// Cross-function inliner — splices small/once-called function bodies into callers (IN1-IN5).
 pub struct InliningPass;
@@ -357,36 +301,6 @@ impl MirPass for UnreachableBlockPass {
     }
 }
 
-/// Insert explicit RcInc/RcDec for string-typed locals (RC1, RC2).
-pub struct StringRcInsertionPass;
-
-impl MirPass for StringRcInsertionPass {
-    fn name(&self) -> &str { "string_rc_insert" }
-    // Whole-program rather than per-function: releasing a struct that arrived
-    // by value needs to know whether the callee kept it, and that answer is
-    // the callee's parameter modes (`container_drop::params_a_callee_keeps`).
-    fn run(&self, fns: &mut Vec<MirFunction>, ctx: &mut PassContext) {
-        let targets = crate::closure_targets::ClosureTargets::build(fns);
-        let reach = crate::closure_reach::ClosureReach::build(fns);
-        let kept = crate::container_drop::params_a_callee_keeps(fns);
-        let closure_keeps = |func: &str, closure, i, n| {
-            crate::container_drop::closure_call_keeps_argument(&targets, &reach, &kept, func, closure, i, n)
-        };
-        let writes = crate::transform::inline::params_written_through(fns);
-        for func in fns.iter_mut() {
-            crate::transform::rc_insert::insert_rc_ops(
-                func,
-                &kept,
-                &writes,
-                &ctx.own_functions,
-                &closure_keeps,
-                &ctx.rack_holders,
-                &ctx.copy_layouts,
-                ctx.target,
-            );
-        }
-    }
-}
 
 /// One adapter body per closure that reaches it, so a mixed target set stops
 /// costing the call site next door its drops (#1146).
@@ -404,13 +318,4 @@ impl MirPass for ClosureSpecializationPass {
     }
 }
 
-/// Elide unnecessary RcInc/RcDec via escape analysis and literal propagation (RE1-RE6).
-pub struct StringRcElisionPass;
-
-impl MirPass for StringRcElisionPass {
-    fn name(&self) -> &str { "string_rc_elide" }
-    fn run_function(&self, func: &mut MirFunction, ctx: &mut PassContext) {
-        crate::transform::rc_elide::elide_rc_ops(func, &ctx.own_functions);
-    }
-}
 

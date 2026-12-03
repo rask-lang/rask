@@ -10,10 +10,10 @@
 //! releases each slot still armed. Codegen pushes the record on entry, after
 //! nothing, so the frame's own `ensure`s run first and still see what it owns.
 //!
-//! Strings aren't on the ownership plan. Each string local holds a reference
-//! of its own from where it is written to its `rc_dec`, and `rc_elide` has the
-//! last word on which of those survive, so they are read off the finished
-//! MIR: a string is the frame's wherever one of its `rc_dec`s is still ahead.
+//! A string released by an `rc_dec` isn't on the ownership plan. It holds a
+//! reference of its own from where it is written to that `rc_dec`, so it is
+//! read off the finished MIR: the frame's wherever an `rc_dec` of it is still
+//! ahead.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 

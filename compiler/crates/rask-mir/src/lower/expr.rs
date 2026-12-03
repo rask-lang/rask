@@ -10764,7 +10764,7 @@ impl<'a> MirLowerer<'a> {
         let result = self.builder.alloc_temp(kept_ty.clone());
         // Copied as raw words wherever the element is word-sized, which is
         // every element that can hold anything: a word local isn't a string
-        // to `rc_insert`, so the retain below is the only one taken. Copied
+        // to the free pass, so the retain below is the only one taken. Copied
         // through string-typed locals, each element was retained twice.
         if elem_size % 8 == 0 {
             for word in 0..(*len * elem_size / 8) {
