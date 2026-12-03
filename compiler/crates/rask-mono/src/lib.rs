@@ -1171,7 +1171,6 @@ mod tests {
             lent_captures: std::collections::HashMap::new(),
             field_reuses: std::collections::HashSet::new(),
             quiet_loops: std::collections::HashSet::new(),
-            moving_reads: std::collections::HashSet::new(),
             ensure_cancels: std::collections::HashMap::new(),
             ensure_subjects: std::collections::HashMap::new(),
             task_bound_closures: std::collections::HashSet::new(),
