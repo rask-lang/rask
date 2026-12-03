@@ -876,6 +876,34 @@ fn hand_over(st: &mut State, moved: &BTreeSet<LocalId>, n: LocalId) {
 
 fn make(st: &mut State, n: LocalId, bi: usize, si: usize) {
     let v = Value { block: bi as u32, at: si as u32, name: n };
+    // A loop runs this statement again while the last run's value is still
+    // held: `rest = *next` takes the next cell out of the one `rest` holds,
+    // which dies only once the take has read it. Both runs would be one value
+    // here, and the old one was never released. The old one moves to a value
+    // of its own, named for a name still holding it, and is released when
+    // that name dies.
+    if st.owned(v) {
+        let holder = st.bind.iter().find(|(k, b)| **k != n && b.contains(&Bind::Own(v))).map(|(k, _)| *k);
+        if let Some(holder) = holder {
+            let old = Value { block: bi as u32, at: si as u32, name: holder };
+            for binds in st.bind.values_mut() {
+                let moved: BTreeSet<Bind> = binds
+                    .iter()
+                    .map(|b| match *b {
+                        Bind::Own(x) if x == v => Bind::Own(old),
+                        Bind::Part(x) if x == v => Bind::Part(old),
+                        Bind::View(x) if x == v => Bind::View(old),
+                        b => b,
+                    })
+                    .collect();
+                *binds = moved;
+            }
+            st.own.insert(old, true);
+            if let Some(g) = st.guard.remove(&v) {
+                st.guard.insert(old, g);
+            }
+        }
+    }
     st.bind.insert(n, BTreeSet::from([Bind::Own(v)]));
     st.own.insert(v, true);
     st.guard.remove(&v);

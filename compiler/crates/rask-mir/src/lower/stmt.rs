@@ -834,7 +834,7 @@ impl<'a> MirLowerer<'a> {
                 if same_place(target, value) {
                     return Ok(());
                 }
-                let (val_op, val_ty) = self.lower_expr(value)?;
+                let (val_op, val_ty) = self.lower_moved_value(value)?;
                 // Before any widening into `T?`: a link stored into a slot is
                 // registered as the link, not as the optional around it.
                 let unwrapped_val = val_op.clone();
@@ -2290,7 +2290,7 @@ impl<'a> MirLowerer<'a> {
     /// checker's type for the statement is that type.
     fn lower_binding(&mut self, name: &str, annotated: Option<rask_ast::NodeId>, init: &Expr) -> Result<(), LoweringError> {
         let is_closure = matches!(&init.kind, ExprKind::Closure { .. });
-        let (init_op, inferred_ty) = self.lower_expr(init)?;
+        let (init_op, inferred_ty) = self.lower_moved_value(init)?;
         // A container of links that arrives whole — `let w = h.v.clone()`, a
         // `filter` result — carries edges nothing recorded, the same gap an
         // assignment closes: every stored link is an edge, a local container's

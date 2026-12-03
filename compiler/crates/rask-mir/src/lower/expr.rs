@@ -3078,6 +3078,43 @@ impl<'a> MirLowerer<'a> {
         Ok((MirOperand::Local(dst), fty))
     }
 
+    /// A value going into a binding: `let x = e`, `x = e`.
+    ///
+    /// `rest = *next` on a `Heap` of something that owns parts moves the
+    /// payload out of the block. Read as a place, `*next` is the block's
+    /// address, and `rest` became a name for the block: nothing freed it once
+    /// the walk moved on, one leaked block per list cell. The payload's bytes
+    /// are taken out instead and the block left zeroed, so the block goes
+    /// with whoever holds `next` and releases as an empty block.
+    pub(super) fn lower_moved_value(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
+        let ExprKind::Unary { op: UnaryOp::Deref, operand } = &expr.kind else {
+            return self.lower_expr(expr);
+        };
+        let moves = self
+            .ctx
+            .lookup_raw_type(expr.id)
+            .is_some_and(|t| !self.ctx.type_defs.is_copy(&t));
+        if !moves {
+            return self.lower_expr(expr);
+        }
+        let (block, block_ty) = self.lower_expr(operand)?;
+        let MirType::Heap(payload) = block_ty else {
+            return self.lower_expr(expr);
+        };
+        let payload = *payload;
+        if !payload.passed_by_address() {
+            return self.lower_expr(expr);
+        }
+        let size = rask_layout::size_of(&payload, self.ctx.target());
+        let dst = self.builder.alloc_temp(payload.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(dst),
+            func: crate::runtime_ops::field_take(),
+            args: vec![block, MirOperand::Constant(MirConst::Int(size as i64))],
+        }));
+        Ok((MirOperand::Local(dst), payload))
+    }
+
     fn lower_field(&mut self, expr: &Expr, object: &Expr, field: &str) -> Result<TypedOperand, LoweringError> {
             // Primitive type constants: i64.MAX, i32.MIN, etc.
             if let Some(name) = object.name() {
