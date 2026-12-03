@@ -10634,16 +10634,20 @@ impl<'a> OwnershipChecker<'a> {
         if self.is_take_all(self.chain_source(iter)) {
             return None;
         }
+        // Whether the loop lends is the source's type's business, never
+        // whether it has a name to print: `for m in try f()` lent like
+        // `for m in f()` but read as owning, and the item given away was
+        // freed with the temporary.
         let place = Self::place_text(iter).or_else(|| Self::call_text(iter));
         let ty = self.node_ty(&iter.id)?;
         let name = match ty {
             Type::Generic { base, .. } => self.program.types.type_name(*base),
             Type::UnresolvedGeneric { name, .. } => name.clone(),
-            Type::Array { .. } => return place.map(|p| (p, false)),
+            Type::Array { .. } => return Some((place.unwrap_or_else(|| "the array".to_string()), false)),
             _ => return None,
         };
         match name.as_str() {
-            "Vec" | "Map" => place.map(|p| (p, false)),
+            "Vec" | "Map" => Some((place.unwrap_or_else(|| "the collection".to_string()), false)),
             // A yield lends its item for one call, whether the sequence walks
             // a collection or made the item itself (type.sequence/SEQ34).
             "Sequence" | "SequenceMut" => Some((place.unwrap_or_else(|| "the sequence".to_string()), true)),
@@ -10667,9 +10671,11 @@ impl<'a> OwnershipChecker<'a> {
         }
     }
 
-    /// `sites()` or `items.clone()`, for a message.
+    /// `sites()`, `try f()` or `items.clone()`, for a message.
     fn call_text(expr: &Expr) -> Option<String> {
         match &expr.kind {
+            ExprKind::Try { expr } => Some(format!("try {}", Self::place_text(expr).or_else(|| Self::call_text(expr))?)),
+            ExprKind::Unwrap { expr, .. } => Some(format!("{}!", Self::place_text(expr).or_else(|| Self::call_text(expr))?)),
             ExprKind::Call { func, .. } => Some(format!("{}()", Self::place_text(func)?)),
             ExprKind::MethodCall { object, method, .. } => {
                 let recv = Self::place_text(object).or_else(|| Self::call_text(object))?;

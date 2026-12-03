@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: giving away the item of a `for` over `try f()` or `f()!`
+//
+// Spec: ctrl.loops (LP6, LP7)
+//
+// A loop lends each element unless its source is `take_all()`. Over
+// `try f()` the checker found no name to print for the source and read the
+// loop as owning, so `out.push(m)` compiled; natively the temporary was then
+// freed with `m` still inside it, and `out` read freed memory.
+
+struct Oops {
+    code: i64
+}
+
+extend Oops {
+    public func message(self) -> string {
+        return "oops"
+    }
+}
+
+struct Msg {
+    data: Vec<u8>
+}
+
+func make() -> Vec<Msg> or Oops {
+    return [Msg(data: [1]), Msg(data: [2])]
+}
+
+func through_try(mutate out: Vec<Msg>) -> void or Oops {
+    for m in try make() {
+        // ERROR: the loop only lends `m` [E0902]
+        out.push(m)
+    }
+    return
+}
+
+func through_unwrap(mutate out: Vec<Msg>) {
+    for m in make()! {
+        // ERROR: the loop only lends `m` [E0902]
+        out.push(m)
+    }
+}
+
+func main() {
+    mut out: Vec<Msg> = []
+    through_try(mutate out)!
+    through_unwrap(mutate out)
+}
