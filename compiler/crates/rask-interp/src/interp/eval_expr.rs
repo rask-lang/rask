@@ -1406,6 +1406,14 @@ impl Interpreter {
                     self.failed_call_span = outer;
                     return result.map_err(|e| RuntimeDiagnostic::new(e, inner.unwrap_or(expr.span)));
                 }
+                // `Sh.Opt([1], 3)`: each payload takes the optional layers
+                // its declared type has beyond the argument's own.
+                let arg_vals = match &func_val {
+                    Value::EnumConstructor { enum_name, variant_index, .. } => {
+                        self.wrap_variant_payload(enum_name, *variant_index, arg_vals, &places.depths, expr.id)
+                    }
+                    _ => arg_vals,
+                };
                 if let Value::Function { name, .. } = &func_val {
                     if let Some(decl) = self.functions.get(name) {
                         let callee = decl.name.clone();
@@ -2170,6 +2178,7 @@ impl Interpreter {
                             let decl_fields: Vec<String> =
                                 variant.fields.iter().map(|f| f.name.clone()).collect();
                             let mut payload = Vec::with_capacity(decl_fields.len());
+                            let mut depths = Vec::with_capacity(decl_fields.len());
                             for field_name in &decl_fields {
                                 let Some(f) = fields.iter().find(|f| f.name == *field_name) else {
                                     return Err(RuntimeDiagnostic::new(
@@ -2180,7 +2189,9 @@ impl Interpreter {
                                     ));
                                 };
                                 payload.push(self.eval_owned(&f.value)?);
+                                depths.push(self.static_option_depth(&f.value));
                             }
+                            let payload = self.wrap_variant_payload(enum_name, idx as u32, payload, &depths, expr.id);
                             return Ok(Value::enum_with_index(
                                 enum_name.to_string(),
                                 variant_name.to_string(),

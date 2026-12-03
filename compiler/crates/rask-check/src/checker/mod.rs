@@ -1415,7 +1415,6 @@ impl TypeChecker {
             moved_captures: HashMap::new(),
             field_reuses: std::collections::HashSet::new(),
             quiet_loops: std::collections::HashSet::new(),
-            return_moves: std::collections::HashMap::new(),
             ensure_cancels: std::collections::HashMap::new(),
             ensure_subjects: std::collections::HashMap::new(),
             // The ownership pass works these out; the driver writes them back.

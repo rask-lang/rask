@@ -316,6 +316,27 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         })
         .collect();
     cells.extend(held_captures.iter().copied());
+    // The same for a struct or other by-address value: the frame's variable,
+    // held for the call and gone back at every `return`. Not a cell, since a
+    // store at offset 0 is its first field. Held, a field the body hands on
+    // is a part of it and its slot is emptied (`Plan::moved_out`): `let x =
+    // h.v; return x` in a `for` body over a sequence returned `h.v` while
+    // the frame went on to free it with `h`.
+    let held_aggregates: HashSet<LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| b.statements.iter())
+        .filter_map(|st| match &st.kind {
+            MirStmtKind::LoadCapture { dst, access, .. }
+                if matches!(access, crate::CaptureAccess::Borrowed | crate::CaptureAccess::Owned)
+                    && frame.kind(dst) == Some(Kind::Moves)
+                    && frame.by_address(dst) =>
+            {
+                Some(*dst)
+            }
+            _ => None,
+        })
+        .collect();
     let cell_store = |stmt: &MirStmt| match &stmt.kind {
         MirStmtKind::Store { addr, offset: 0, value, .. } if cells.contains(addr) => Some((*addr, value.clone())),
         _ => None,
@@ -561,8 +582,20 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                             // moves `pts` out of `Named(label, pts)` leaves
                             // `label` ours, and a fresh value in another arm
                             // made the join own the whole enum's bytes as one
-                            // value, so `label` was never released.
-                            if let (Some(at), Some(MirType::Struct(_) | MirType::Tuple(_) | MirType::Enum(_))) =
+                            // value, so `label` was never released. So is an
+                            // optional's or a result's: `return h.o ?? []`
+                            // handed on all of `h` with the payload, and `h`'s
+                            // other fields leaked.
+                            if let (
+                                Some(at),
+                                Some(
+                                    MirType::Struct(_)
+                                    | MirType::Tuple(_)
+                                    | MirType::Enum(_)
+                                    | MirType::Option(_)
+                                    | MirType::Result { .. },
+                                ),
+                            ) =
                                 (byte_offset, frame.ty_of.get(base))
                             {
                                 let (size, by_address) = match access {
@@ -804,7 +837,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 // One the body returns is retained at the return.
                 MirStmtKind::LoadCapture { dst, access, .. } if frame.tracked(dst) => match (access, frame.kind(dst)) {
                     (crate::CaptureAccess::Taken, _) => ev.push(Event::Make(*dst)),
-                    _ if held_captures.contains(dst) => ev.push(Event::Make(*dst)),
+                    _ if held_captures.contains(dst) || held_aggregates.contains(dst) => ev.push(Event::Make(*dst)),
                     (a, _) if a.is_addressed() => ev.push(Event::Other(*dst)),
                     (_, Some(Kind::Counted)) => copied(*dst, &mut ev, &mut after),
                     _ => ev.push(Event::Other(*dst)),
@@ -916,7 +949,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         owned: owned_params,
         // A held capture is the outer frame's to release on a panic, as a
         // `mutate` parameter's slot is the caller's.
-        caller_slots: slots.iter().chain(held_captures.iter()).copied().collect(),
+        caller_slots: slots.iter().chain(held_captures.iter()).chain(held_aggregates.iter()).copied().collect(),
         moved_parts: parts.keys().copied().collect(),
     };
     let mut def_count: HashMap<LocalId, usize> = HashMap::new();
@@ -970,7 +1003,9 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             block.terminator.kind,
             MirTerminatorKind::Return { .. } | MirTerminatorKind::CleanupReturn { .. }
         ) {
-            term.extend(slots.iter().chain(held_captures.iter()).map(|s| Event::HandOver(*s)));
+            term.extend(
+                slots.iter().chain(held_captures.iter()).chain(held_aggregates.iter()).map(|s| Event::HandOver(*s)),
+            );
         }
         // A field read out of a struct and joined with other values (`if c {
         // h.label } else { Tag(…) }`, or an inlined `return h.label` beside
@@ -1028,7 +1063,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             names
                 .iter()
                 .copied()
-                .filter(|n| uses::terminator_reads(&block.terminator, *n) || (returns && held_captures.contains(n)))
+                .filter(|n| uses::terminator_reads(&block.terminator, *n) || (returns && (held_captures.contains(n) || held_aggregates.contains(n))))
                 .collect(),
         );
     }

@@ -16,6 +16,11 @@
 //    the field in `h` too, and the frame freed it with `h`.
 // 5. `let q = try mk(); return q.b` emptied `b` in a copy of the result, and
 //    the result itself was freed with `b` still in it.
+// 6. Inside a sequence loop's body, a frame variable handed on by anything
+//    but a bare `return g` (`let k = g; return k`, `eat(g)`, a closure
+//    capturing it, a match on it, a field through `if`, `??` or a block)
+//    was copied out of the frame and freed twice, or marked moved on an exit
+//    that never took it and leaked.
 
 func clip(s: string) -> string {
     if s.len() > 100 {
@@ -180,4 +185,124 @@ func second(k: i64) -> Vec<i64> or Oops {
 test "a field returned from a value `try` unwrapped" {
     assert second(1)!.len() == 2
     assert second(9) is Oops
+}
+
+func eat(take v: Vec<i64>) -> i64 {
+    return v.len().to<i64>()!
+}
+
+func rebound(text: string) -> Vec<i64> {
+    let g: Vec<i64> = [1, 2, 3]
+    for line in text.lines() {
+        if line == "c" {
+            let k = g
+            return k
+        }
+    }
+    return [0]
+}
+
+func eaten(text: string) -> i64 {
+    let g: Vec<i64> = [1, 2, 3]
+    for line in text.lines() {
+        if line == "c" {
+            let n = eat(g)
+            return n
+        }
+    }
+    return 0
+}
+
+func eaten_then_break(text: string) -> i64 {
+    let g: Vec<i64> = [1, 2, 3]
+    mut n = 0
+    for line in text.lines() {
+        if line == "c" {
+            n = eat(g)
+            break
+        }
+    }
+    return n
+}
+
+struct Named {
+    v: Vec<i64>
+    o: Vec<i64>?
+    s: string
+}
+
+func captured(text: string) -> func() -> i64 {
+    let h = Named(v: [1, 2, 3], o: [5, 5], s: "s-{text.len()}-padding-padding-padding")
+    for line in text.lines() {
+        if line == "c" {
+            let k = || h.s.len().to<i64>()!
+            return k
+        }
+    }
+    return || 0
+}
+
+func via_if(text: string) -> Vec<i64> {
+    let h = Named(v: [1, 2, 3], o: [5, 5], s: "s-{text.len()}-padding-padding-padding")
+    for w in text.split_whitespace() {
+        return if w == "w" { h.v } else { Vec.from([0]) }
+    }
+    return []
+}
+
+func via_opt(text: string) -> Vec<i64> {
+    let h = Named(v: [1, 2, 3], o: [5, 5], s: "s-{text.len()}-padding-padding-padding")
+    for w in text.split_whitespace() {
+        if w == "w" {
+            return h.o ?? Vec.from([0])
+        }
+    }
+    return []
+}
+
+func via_block(text: string) -> Vec<i64> {
+    let h = Named(v: [1, 2, 3], o: [5, 5], s: "s-{text.len()}-padding-padding-padding")
+    for w in text.split_whitespace() {
+        if w == "w" {
+            let x = h.v
+            return x
+        }
+    }
+    return []
+}
+
+enum Ev {
+    A(v: Vec<i64>, s: string)
+    B(n: i64)
+}
+
+func matched(text: string) -> string {
+    let e = Ev.A(v: [5, 6], s: "e-{text.len()}-padding-padding-padding")
+    for w in text.split_whitespace() {
+        if w == "e" {
+            return match e {
+                Ev.A(v, s) => s,
+                Ev.B(n) => "",
+            }
+        }
+    }
+    return "end"
+}
+
+test "a frame variable handed on from a sequence loop's body" {
+    assert rebound("a\nc").len() == 3
+    assert rebound("a").len() == 1
+    assert eaten("c") == 3
+    assert eaten("x") == 0
+    assert eaten_then_break("c") == 3
+    assert eaten_then_break("x") == 0
+    assert captured("c")() == 27
+    assert captured("x")() == 0
+    assert via_if("w").len() == 3
+    assert via_if("q").len() == 1
+    assert via_opt("w").len() == 2
+    assert via_opt("q").len() == 0
+    assert via_block("w").len() == 3
+    assert matched("e").len() == 27
+    assert matched("x") == "end"
 }

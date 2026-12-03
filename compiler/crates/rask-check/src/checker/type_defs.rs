@@ -722,9 +722,6 @@ pub struct TypedProgram {
     /// expression: lowering walks those without recording the list with its
     /// rack (mem.racks/RK16). Written back by the ownership pass.
     pub quiet_loops: std::collections::HashSet<NodeId>,
-    /// The bindings each `return` moves, keyed by the returned expression
-    /// (`rask_ownership::ReturnMoves`). Written back by the ownership pass.
-    pub return_moves: std::collections::HashMap<NodeId, Vec<String>>,
     /// Consuming expression → the `ensure` statements it cancels
     /// (`rask_ownership::EnsureCancels`, ctrl.ensure/C1). Written back by the
     /// ownership pass.

@@ -129,8 +129,8 @@ pub struct NodeRecords {
     pub field_reuses: HashSet<NodeId>,
     /// Loops over links that no delete can reach (ownership).
     pub quiet_loops: HashSet<NodeId>,
-    /// The bindings each `return` moves (ownership).
-    pub return_moves: HashMap<NodeId, Vec<String>>,
+    /// See `TypedProgram::moving_reads`.
+    pub moving_reads: HashSet<NodeId>,
     pub ensure_cancels: HashMap<NodeId, Vec<NodeId>>,
     pub ensure_subjects: HashMap<NodeId, String>,
     /// Closure literals that may not reach another task (#1356).
@@ -151,7 +151,7 @@ impl NodeRecords {
             lent_captures: typed.lent_captures.clone(),
             field_reuses: typed.field_reuses.clone(),
             quiet_loops: typed.quiet_loops.clone(),
-            return_moves: typed.return_moves.clone(),
+            moving_reads: typed.moving_reads.clone(),
             ensure_cancels: typed.ensure_cancels.clone(),
             ensure_subjects: typed.ensure_subjects.clone(),
             task_bound_closures: typed.task_bound_closures.clone(),
@@ -1171,7 +1171,7 @@ mod tests {
             lent_captures: std::collections::HashMap::new(),
             field_reuses: std::collections::HashSet::new(),
             quiet_loops: std::collections::HashSet::new(),
-            return_moves: std::collections::HashMap::new(),
+            moving_reads: std::collections::HashSet::new(),
             ensure_cancels: std::collections::HashMap::new(),
             ensure_subjects: std::collections::HashMap::new(),
             task_bound_closures: std::collections::HashSet::new(),

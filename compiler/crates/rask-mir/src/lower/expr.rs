@@ -2432,6 +2432,16 @@ impl<'a> MirLowerer<'a> {
                 }
             }
             if let Some((id, ty)) = self.locals.get(name).cloned() {
+                // A variable the body reaches by address, given away: a `for`
+                // body over a sequence moving one of the loop's variables. The
+                // frame still frees its own slot on every way out, and only
+                // the body knows the value left. `let n = eat(g); return n`
+                // freed `g` in `eat` and again in the frame. Taken, the bytes
+                // go to the new owner and the frame's slot is left empty, on
+                // whichever path the body leaves by.
+                if self.addressed_locals.contains(&id) && self.ctx.moving_reads.contains(&expr.id) {
+                    return Ok((MirOperand::Local(self.take_through_address(id, &ty)), ty));
+                }
                 // A `mutate` parameter given away whole: the slot is the
                 // caller's, and it is the caller's unwinding that releases
                 // what is in it. Read in place, the new owner and the slot
@@ -2491,6 +2501,24 @@ impl<'a> MirLowerer<'a> {
                 Err(LoweringError::UnresolvedVariable(name.to_string()))
             }
         }
+
+    /// Take the value out of a variable the body reaches by address: the
+    /// bytes go to a new local and the variable's own slot is left empty, so
+    /// the frame that owns it releases nothing there.
+    pub(super) fn take_through_address(&mut self, id: crate::LocalId, ty: &MirType) -> crate::LocalId {
+        let addr = self.builder.alloc_temp(MirType::Ptr);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: addr, rvalue: MirRValue::Ref(id) }));
+        let dst = self.builder.alloc_temp(ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(dst),
+            func: crate::runtime_ops::field_take(),
+            args: vec![
+                MirOperand::Local(addr),
+                MirOperand::Constant(MirConst::Int(rask_layout::size_of(ty, self.ctx.target()) as i64)),
+            ],
+        }));
+        dst
+    }
 
     fn lower_unary(&mut self, op: UnaryOp, operand: &Expr) -> Result<TypedOperand, LoweringError> {
             // `&a.b` / `&v[i]`: the field's or element's own address, not a
@@ -3043,7 +3071,7 @@ impl<'a> MirLowerer<'a> {
     /// `rask_field_take`, which copies the bytes like any read but hands them over:
     /// the frame owns what came back and frees it, where a plain read would
     /// be a view of a slot that is about to hold something else.
-    pub(super) fn lower_field_move_out(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
+    fn lower_field_move_out(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
         let ExprKind::Field { object, field } = &expr.kind else {
             unreachable!("lower_field_move_out is only called on a field read");
         };
@@ -4042,6 +4070,18 @@ impl<'a> MirLowerer<'a> {
         let (offset, field_size) = match fields.get(i) {
             Some(f) => (payload_offset + f.offset, f.size),
             None => (payload_offset + (i as u32 * 8), 8),
+        };
+        // A `T?` or `T or E` payload given a plain `T` is wrapped, as a
+        // struct field's is. Stored bare, `Sh.Opt(o: [1, 2], w: 3)` put the
+        // vector's pointer where the option's tag belongs: the match read `o`
+        // as absent, and dropping the enum freed the tag word as a vector.
+        let val = match fields.get(i) {
+            Some(f) => {
+                let field_ty = self.ctx.niche_option_mir_type(&f.ty).unwrap_or_else(|| self.ctx.type_to_mir(&f.ty));
+                let niche = self.ctx.niche_option_sentinel(&f.ty);
+                self.wrap_sum_field_value(Some(&field_ty), niche, &val_ty, val)
+            }
+            None => val,
         };
         // A payload declared `Owned<T>` is a pointer slot, and the value
         // arriving is a `T` — OW5 lets a `T` stand where `Owned<T>` is asked

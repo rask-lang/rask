@@ -554,7 +554,7 @@ impl<'a> MirContext<'a> {
             lent_captures: &records.lent_captures,
             field_reuses: &records.field_reuses,
             quiet_loops: &records.quiet_loops,
-            return_moves: &records.return_moves,
+            moving_reads: &records.moving_reads,
             ensure_cancels: &records.ensure_cancels,
             ensure_subjects: &records.ensure_subjects,
             task_bound_closures: NodeSet::of(&records.task_bound_closures),
@@ -759,10 +759,10 @@ pub struct MirContext<'a> {
     /// `for` loops over links that no delete can reach, by source expression
     /// (ownership): walked without recording the list or keeping a cursor.
     pub quiet_loops: &'a std::collections::HashSet<NodeId>,
-    /// The bindings each `return` moves, keyed by the returned expression
-    /// (ownership). A `for` body over a sequence returns from inside a
-    /// closure, and the frame learns from this what left on that exit.
-    pub return_moves: &'a std::collections::HashMap<NodeId, Vec<String>>,
+    /// Names read whole and handed to a new owner, by the `Ident` expression
+    /// (ownership). Inside a sequence loop's body such a read takes the
+    /// value out of the frame's slot.
+    pub moving_reads: &'a std::collections::HashSet<NodeId>,
     /// Consuming expression → the `ensure` statements it cancels
     /// (ownership, ctrl.ensure/C1).
     pub ensure_cancels: &'a std::collections::HashMap<NodeId, Vec<NodeId>>,
@@ -1107,8 +1107,6 @@ impl<'a> MirContext<'a> {
             std::sync::LazyLock::new(HashMap::new);
         static EMPTY_COALESCE_SHAPE: std::sync::LazyLock<std::collections::HashSet<NodeId>> =
             std::sync::LazyLock::new(std::collections::HashSet::new);
-        static EMPTY_RETURN_MOVES: std::sync::LazyLock<std::collections::HashMap<NodeId, Vec<String>>> =
-            std::sync::LazyLock::new(std::collections::HashMap::new);
         static EMPTY_ENSURE_CANCELS: std::sync::LazyLock<std::collections::HashMap<NodeId, Vec<NodeId>>> =
             std::sync::LazyLock::new(std::collections::HashMap::new);
         static EMPTY_ENSURE_SUBJECTS: std::sync::LazyLock<std::collections::HashMap<NodeId, String>> =
@@ -1157,7 +1155,7 @@ impl<'a> MirContext<'a> {
             lent_captures: &EMPTY_LENT,
             field_reuses: &EMPTY_ESCAPING,
             quiet_loops: &EMPTY_ESCAPING,
-            return_moves: &EMPTY_RETURN_MOVES,
+            moving_reads: &EMPTY_ESCAPING,
             ensure_cancels: &EMPTY_ENSURE_CANCELS,
             ensure_subjects: &EMPTY_ENSURE_SUBJECTS,
             task_bound_closures: NodeSet::of(&EMPTY_ESCAPING),
@@ -3062,16 +3060,6 @@ impl<'a> MirLowerer<'a> {
     /// `Return` there answered the yield instead: `try` in the loop body ended
     /// the loop and the function carried on as if it had succeeded.
     pub(crate) fn terminate_return(&mut self, value: Option<MirOperand>) {
-        self.terminate_return_moving(value, Default::default());
-    }
-
-    /// `terminate_return` for an exit that moved some of a sequence loop's
-    /// variables (`raise_seq_exit`).
-    pub(crate) fn terminate_return_moving(
-        &mut self,
-        value: Option<MirOperand>,
-        moved: std::collections::BTreeSet<String>,
-    ) {
         if let Some((dst, cont, Some(_))) = self.inline_return_target.clone() {
             if let Some(val) = value {
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
@@ -3079,7 +3067,7 @@ impl<'a> MirLowerer<'a> {
                     rvalue: MirRValue::Use(val),
                 }));
             }
-            self.raise_seq_exit(moved);
+            self.raise_seq_exit();
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: cont }));
             return;
         }
@@ -3095,24 +3083,18 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
-    /// Raise a sequence loop's flag with this exit's number. Exits that move
-    /// the same variables share a number, and the frame marks moved what that
-    /// number's exit moved: marking the union of every exit's moves left the
-    /// variable unreleased on an exit that never took it (`return g` on one
-    /// path, `return [100]` on another, and `g` leaked on the second).
-    pub(crate) fn raise_seq_exit(&mut self, moved: std::collections::BTreeSet<String>) {
-        let Some(exits) = self.seq_exits.as_mut() else { return };
-        let k = match exits.moves.iter().position(|m| *m == moved) {
-            Some(k) => k,
-            None => {
-                exits.moves.push(moved);
-                exits.moves.len() - 1
-            }
-        };
+    /// Raise a sequence loop's flag: the body asked to leave the enclosing
+    /// function. A moved variable needs no per-exit record here: a `return`
+    /// that hands a frame variable on takes it through the capture
+    /// (`take_through_address`), which zeroes the frame's slot, so the frame's
+    /// usual frees find nothing left on that exit and the whole value on any
+    /// other.
+    pub(crate) fn raise_seq_exit(&mut self) {
+        let Some(exits) = self.seq_exits.as_ref() else { return };
         let flag = exits.flag;
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: flag,
-            rvalue: MirRValue::Use(MirOperand::Constant(crate::operand::MirConst::Int(k as i64 + 1))),
+            rvalue: MirRValue::Use(MirOperand::Constant(crate::operand::MirConst::Int(1))),
         }));
     }
 
@@ -8202,7 +8184,6 @@ mod tests {
         let empty_fallback_shape = std::collections::HashSet::new();
         let empty_escaping = std::collections::HashSet::new();
         let empty_lent = std::collections::HashMap::new();
-        let empty_return_moves = std::collections::HashMap::new();
         let empty_ensure_cancels = std::collections::HashMap::new();
         let empty_ensure_subjects = std::collections::HashMap::new();
         let empty_try_placement = HashMap::new();
@@ -8240,7 +8221,7 @@ mod tests {
             lent_captures: &empty_lent,
             field_reuses: &empty_escaping,
             quiet_loops: &empty_escaping,
-            return_moves: &empty_return_moves,
+            moving_reads: &empty_escaping,
             ensure_cancels: &empty_ensure_cancels,
             ensure_subjects: &empty_ensure_subjects,
             task_bound_closures: NodeSet::of(&empty_escaping),
@@ -8310,7 +8291,6 @@ mod tests {
         let empty_fallback_shape = std::collections::HashSet::new();
         let empty_escaping = std::collections::HashSet::new();
         let empty_lent = std::collections::HashMap::new();
-        let empty_return_moves = std::collections::HashMap::new();
         let empty_ensure_cancels = std::collections::HashMap::new();
         let empty_ensure_subjects = std::collections::HashMap::new();
         let empty_try_placement = HashMap::new();
@@ -8348,7 +8328,7 @@ mod tests {
             lent_captures: &empty_lent,
             field_reuses: &empty_escaping,
             quiet_loops: &empty_escaping,
-            return_moves: &empty_return_moves,
+            moving_reads: &empty_escaping,
             ensure_cancels: &empty_ensure_cancels,
             ensure_subjects: &empty_ensure_subjects,
             task_bound_closures: NodeSet::of(&empty_escaping),
@@ -8425,7 +8405,6 @@ mod tests {
         let empty_fallback_shape = std::collections::HashSet::new();
         let empty_escaping = std::collections::HashSet::new();
         let empty_lent = std::collections::HashMap::new();
-        let empty_return_moves = std::collections::HashMap::new();
         let empty_ensure_cancels = std::collections::HashMap::new();
         let empty_ensure_subjects = std::collections::HashMap::new();
         let empty_try_placement = HashMap::new();
@@ -8463,7 +8442,7 @@ mod tests {
             lent_captures: &empty_lent,
             field_reuses: &empty_escaping,
             quiet_loops: &empty_escaping,
-            return_moves: &empty_return_moves,
+            moving_reads: &empty_escaping,
             ensure_cancels: &empty_ensure_cancels,
             ensure_subjects: &empty_ensure_subjects,
             task_bound_closures: NodeSet::of(&empty_escaping),
@@ -8668,10 +8647,8 @@ fn channel_half_release(extract: &'static str) -> &'static str {
         .unwrap_or_else(|| panic!("stdlib/async.rk declares no release for `{end}`"))
 }
 
-/// The exits a `for` body over a sequence takes to the enclosing function.
-/// Exit `k` raises the flag to `k + 1` and moved `moves[k]`.
+/// How a `for` body over a sequence leaves the enclosing function.
 pub(crate) struct SeqExits {
-    /// The body's view of the frame's flag.
+    /// The body's view of the frame's flag, raised to 1 by a `return`.
     pub(crate) flag: LocalId,
-    pub(crate) moves: Vec<std::collections::BTreeSet<String>>,
 }

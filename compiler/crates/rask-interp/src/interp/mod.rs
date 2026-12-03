@@ -1029,6 +1029,35 @@ impl Interpreter {
         self.fill_type_params(ty, frame)
     }
 
+    /// A variant's payload values, each wrapped into the optional layers its
+    /// declared type has beyond the value's own (`depths`, the checker's count
+    /// for each argument, or the value's when unknown). Stored bare,
+    /// `Sh.Opt(o: [1, 2], w: 3)` gave a `Vec<i64>?` payload a plain vector,
+    /// and `o?` in a match arm refused it as not an optional.
+    pub(crate) fn wrap_variant_payload(
+        &self,
+        enum_name: &str,
+        variant_index: u32,
+        values: Vec<Value>,
+        depths: &[Option<usize>],
+        at: rask_ast::NodeId,
+    ) -> Vec<Value> {
+        let Some(decl) = self.enums.get(enum_name) else { return values };
+        let Some(variant) = decl.variants.get(variant_index as usize) else { return values };
+        let frame = self.literal_type_args(at, &decl.type_params);
+        values
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| match variant.fields.get(i) {
+                Some(f) => {
+                    let ty = self.fill_type_params(&f.ty, frame.as_ref());
+                    exec_stmt::auto_wrap_for_annotation(v, &ty, depths.get(i).copied().flatten())
+                }
+                None => v,
+            })
+            .collect()
+    }
+
     /// What a generic struct literal's type binds each of the struct's
     /// parameters to, read from the checker's type for the literal.
     pub(crate) fn literal_type_args(

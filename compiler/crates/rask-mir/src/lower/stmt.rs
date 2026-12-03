@@ -117,23 +117,6 @@ impl<'a> MirLowerer<'a> {
         (op, place_ty.clone())
     }
 
-    /// Whether a `return` in a sequence loop's body hands back a field of one
-    /// of the frame's variables (`return h.v`). The body reaches `h` by
-    /// address, so a plain read left `v` in `h` as well, and the frame freed
-    /// it with `h` while the caller used it. Taken instead, the field is left
-    /// empty and `h` releases the rest.
-    pub(crate) fn field_of_capture_moved(&self, e: &Expr) -> bool {
-        if !matches!(e.kind, ExprKind::Field { .. }) {
-            return false;
-        }
-        let (root, _) = Self::peel_field_path(e);
-        let ExprKind::Ident(name) = &root.kind else { return false };
-        let captured = self.locals.get(name).is_some_and(|(id, _)| self.addressed_locals.contains(id));
-        captured
-            && self.lower_place_chain(e).is_some()
-            && self.ctx.lookup_raw_type(e.id).is_some_and(|t| !self.ctx.type_defs.is_copy(&t))
-    }
-
     /// Project a nested place (`base.f.g`, tuples included) to a base local plus
     /// a byte offset, so an assignment stores straight into the base's storage
     /// rather than materializing an intermediate field as a value copy — the
@@ -713,35 +696,8 @@ impl<'a> MirLowerer<'a> {
 
             StmtKind::Return(opt_expr) => {
                 let mut returned_ty = None;
-                // The body's captures this return moves, marked once the
-                // value is in the slot (`MovedOut` below).
-                let mut moved_captures: Vec<crate::LocalId> = Vec::new();
-                // In a `for` body over a sequence, the loop's variables this
-                // return moves leave the frame on this exit (`raise_seq_exit`).
-                let mut seq_moved = std::collections::BTreeSet::new();
-                let seq_body = self.seq_exits.is_some()
-                    && self.inline_return_target.as_ref().is_some_and(|t| t.2.is_some());
-                if let (Some(e), true) = (opt_expr, seq_body) {
-                    let moved: Vec<String> = self
-                        .ctx
-                        .return_moves
-                        .get(&e.id)
-                        .into_iter()
-                        .flatten()
-                        .filter(|name| {
-                            self.locals.get(*name).is_some_and(|(id, _)| self.addressed_locals.contains(id))
-                        })
-                        .cloned()
-                        .collect();
-                    moved_captures = moved.iter().filter_map(|n| self.locals.get(n).map(|(id, _)| *id)).collect();
-                    seq_moved.extend(moved);
-                }
                 let value = if let Some(e) = opt_expr {
-                    let (op, op_ty) = if seq_body && self.field_of_capture_moved(e) {
-                        self.lower_field_move_out(e)?
-                    } else {
-                        self.lower_expr(e)?
-                    };
+                    let (op, op_ty) = self.lower_expr(e)?;
                     // `return c` hands the value itself to the caller, so the
                     // ensure is cancelled before the cleanup chain runs —
                     // without it the cleanup ran as part of returning and the
@@ -811,17 +767,8 @@ impl<'a> MirLowerer<'a> {
                             rvalue: MirRValue::Use(val),
                         }));
                     }
-                    // The body reaches the frame's variable through a borrowed
-                    // capture, which reads as a view: the slot would get a copy
-                    // with references of its own while the frame, told the
-                    // variable moved, released nothing, and the original's
-                    // strings and vectors leaked. Marked here, the capture
-                    // hands its value on instead.
-                    for local in moved_captures {
-                        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::MovedOut { local }));
-                    }
                     if seq_ret.is_some() {
-                        self.raise_seq_exit(seq_moved);
+                        self.raise_seq_exit();
                     }
                     self.inline_return_taken =
                         Some(returned_ty.unwrap_or(MirType::Void));
