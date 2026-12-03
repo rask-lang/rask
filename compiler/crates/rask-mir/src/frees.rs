@@ -646,6 +646,18 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         Some(MirStmtKind::RcIncContents { local, for_hand_off: false }) if *local == root
                     );
                     if !slot_retained {
+                        // An element read where it sits, stored into an
+                        // option this frame built: the option is a view of
+                        // the element, and releasing it freed what the
+                        // array frees again.
+                        if let Some(v) = uses::operand_local(value).filter(|v| {
+                            frame.tracked(&root)
+                                && frame.kind(v) == Some(Kind::Moves)
+                                && !shared_box.contains(v)
+                                && !lent_params.contains_key(v)
+                        }) {
+                            ev.push(Event::StoredViews { dst: root, base: v });
+                        }
                         give(value, &mut ev, &mut before);
                     }
                     if frame.tracked(&root) && frame.by_address(&root) {

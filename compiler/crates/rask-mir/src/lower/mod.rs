@@ -3822,6 +3822,12 @@ impl<'a> MirLowerer<'a> {
 
     /// Fill `slot`, a local holding a `T?`, with a present `value`. A niche
     /// option is its payload, so the value is the whole of it.
+    ///
+    /// A wrapper option is written tag and payload apart, so it starts with a
+    /// `ZeroAggregate`, as a struct literal does: that is where a new value
+    /// begins, and what the release pass reads as one. Without it, the
+    /// accumulator `reduce` refills each turn was never a value of the frame's,
+    /// and every partial result it replaced leaked.
     pub(crate) fn fill_present(&mut self, slot: LocalId, value: MirOperand) {
         let ty = self.builder.local_type(slot).expect("an option slot has a type");
         let MirType::Option(inner) = &ty else {
@@ -3835,6 +3841,7 @@ impl<'a> MirLowerer<'a> {
             return;
         }
         let inner = (**inner).clone();
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: slot }));
         self.store_wrapper_tag(slot, &ty, rask_mono::runtime_abi::RASK_TAG_PRESENT);
         self.store_wrapper_payload(slot, &ty, value, &inner);
     }
@@ -3843,6 +3850,7 @@ impl<'a> MirLowerer<'a> {
     pub(crate) fn fill_absent(&mut self, slot: LocalId) {
         let ty = self.builder.local_type(slot).expect("an option slot has a type");
         if rask_layout::wrapper_of(&ty, self.ctx.target()).is_some() {
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: slot }));
             self.store_wrapper_tag(slot, &ty, rask_mono::runtime_abi::RASK_TAG_ABSENT);
             return;
         }

@@ -98,6 +98,11 @@ pub enum Event {
     /// `dst` also reaches into whatever `base` holds, on top of what it
     /// reached already: a scratch slot filled field by field.
     ViewAlso { dst: LocalId, base: LocalId },
+    /// `base` was stored into `dst`'s slot. When nothing `base` holds is
+    /// ours, nothing `dst` holds is from here on: an option built around an
+    /// element read where it sits is the element, not a value of its own.
+    /// What `base` owned it hands over, which is the store's own event.
+    StoredViews { dst: LocalId, base: LocalId },
     /// `dst` holds a new value, ours exactly when what every one of `srcs`
     /// held was ours here, and each is handed over either way. A call that
     /// gives back one of the containers it took, or one it built in their
@@ -132,7 +137,8 @@ impl Event {
             | Event::Remake { dst, .. }
             | Event::Part { dst, .. }
             | Event::View { dst, .. }
-            | Event::ViewAlso { dst, .. } => *dst,
+            | Event::ViewAlso { dst, .. }
+            | Event::StoredViews { dst, .. } => *dst,
         }
     }
 }
@@ -740,6 +746,17 @@ fn apply(
                     .collect();
                 let cur = st.bind.entry(*dst).or_default();
                 cur.extend(seen);
+            }
+            Event::StoredViews { dst, base } => {
+                let held = st.binds(*base);
+                if !held.is_empty() && held.iter().all(|b| matches!(b, Bind::View(_) | Bind::Other)) {
+                    for b in st.binds(*dst) {
+                        if let Bind::Own(v) = b {
+                            st.own.insert(v, false);
+                        }
+                    }
+                    st.bind.insert(*dst, held);
+                }
             }
             Event::Remake { dst, srcs } => {
                 let ours = !srcs.is_empty()
