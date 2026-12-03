@@ -15,7 +15,7 @@ Interface conformance is declared — `Type implements Interface` says the type 
 | **G1: Declared conformance** | A type satisfies an interface through a declared `Type implements Interface` block, checked against the interface's signatures. `duck interface` opts an interface into shape-matching (no declaration needed) within its own package — see DT1–DT4. The four core interfaces (Equal, Hashable, Comparable, Cloneable) are auto-derived for eligible types — compiler-provided conformance, overridable per EQ2/HA2/CO2 and subject to OC1. `Debug` (all types), `Encode`/`Decode` (markers), and `Error` (enums, `type.errors/ER6`) are also auto-derived. `Decode` is withheld from a type with a `private` field and no default for it, since a decoder never fills a private field (`std.encoding/E13a`). A type that protects an invariant writes `T implements Decode { func decode(wire: W) -> Self or E { … } }`, which every decoder then calls wherever the type appears (`std.encoding/E12b`) and which builds the whole value. `Encode` is withheld from a type with its own `decode`, for the matching reason: the fields a derived one writes aren't what `decode` reads (`std.encoding/E12e`). `T implements Encode { func encode(self) -> W { … } }` writes it as `W` wherever the type appears (`std.encoding/E12d`), and `@no_encode` says it isn't written. An empty `T implements Encode { }` on such a type is an error, since it writes the fields. Of those, the four plus `Encode`/`Decode` may be overridden only by the package that declares the type (XC1) |
 | **G1a: `Copy` bound** | `T: Copy` holds where a value of `T` copies (`mem.value/VS1`): a primitive, `string`, or a struct, tuple or enum of Copy parts within 16 bytes. Nothing to implement, so no conformance block. In the body a `T` copies, so a borrowed `value: T` can be stored or handed to a `take` parameter without `take` on the parameter. Without the bound a `T` is assumed to move |
 | **G2: Checked at use site** | The compiler verifies interface matching when you call a generic function, not when you define it |
-| **G3: Body-local inference** | Non-public functions can have bounds inferred from body; see [Gradual Constraints](gradual-constraints.md) |
+| **G3: Untyped private parameters** | A non-public function may omit parameter types; it is checked once per set of argument types it's called with. See [Gradual Constraints](gradual-constraints.md) |
 | **G4: Operator expansion** | `a + b` becomes `a.add(b)` before interface checking |
 | **G5: Verified clone** | Compiler ensures clone produces deep copy; an owning pointer lives in a `@resource`, which has none (`mem.unsafe/UT4`) |
 | **G6: Code specialization** | Each `<T>` usage generates specialized code (monomorphization) — fast calls, but increases binary size |
@@ -122,7 +122,7 @@ The publish-time warning (DT2) is in [build.md](../structure/build.md#publishing
 | Rule | Description |
 |------|-------------|
 | **GF1: Public bounds explicit** | Public generic functions must declare interface constraints explicitly |
-| **GF2: Private bounds inferred** | Non-public functions may omit constraints; compiler infers from body |
+| **GF2: Private bounds may be omitted** | A non-public function whose parameters have no type needs no bounds: each copy is checked at concrete types (`type.gradual/GC1`) |
 | **GF3: Caller constraints** | Calling a constrained function requires same or stronger constraints (explicit or inferred) |
 | **GF4: Disjointness travels with the signature** | A signature writing `T or E` with a type parameter on either side carries an implicit "these must stay distinct" obligation, checked at the call site once `T` is known. Not spelled as a bound — the `or` already says it. See [error-types.md](error-types.md) ER3a |
 | **GF5: Methods too** | A method declares type parameters the same way a function does, and they're independent of the receiver's. `Holder<T>` can have `func other<U>(self, u: U) -> U` — `T` is fixed by the receiver, `U` is chosen per call |
@@ -133,9 +133,9 @@ The publish-time warning (DT2) is in [build.md](../structure/build.md#publishing
 // Public: bounds MUST be explicit
 public func process<T: Hashable>(items: Vec<T>) { ... }
 
-// Private: bounds inferred from body
+// Private: no type, no bound. Checked once per type it's called with
 func helper(item) { item.hash() }
-// Compiler infers: func helper<T: Hashable>(item: T)
+// helper("a") checks a copy at string; helper(7) one at i64
 
 // GF7: a function the bound requires, called on the parameter
 interface Zero {
@@ -625,7 +625,7 @@ func increment<T: Numeric>(val: T) -> T {
 | `f<T>() -> T?` called with `T = U?` | — | Legal — optionals nest, layers stay distinct (`type.optionals/OPT28`) |
 | Associated types | `type.associated-types/AT1`–`AT10` | Promoted. Read off a unique conformance; equality constraints (`where T.Out == U`) stay out (AT7) |
 | More than 2 type params | — | Not in MVP; interfaces limited to 1-2 parameters |
-| Omitted bounds (private) | GF2 | Inferred from body; see [Gradual Constraints](gradual-constraints.md) |
+| Omitted bounds (private) | GF2 | Checked per copy; see [Gradual Constraints](gradual-constraints.md) |
 | Container method access | GF1 | Methods on containers (like `Vec<T>.len()`) don't require constraints on T |
 
 ---
@@ -744,5 +744,5 @@ Six of these decide what happens to a type's data: `Equal`, `Hashable`, `Compara
 - [Interfaces](interfaces.md) — Interface definitions and `any Interface` polymorphism (`type.interfaces`)
 - [Structs](structs.md) — Struct definitions and methods (`type.structs`)
 - [Enums](enums.md) — Enum types (`type.enums`)
-- [Gradual Constraints](gradual-constraints.md) — Bound inference for private generics
+- [Gradual Constraints](gradual-constraints.md) — Untyped private parameters, checked per copy
 - [Resource Types](../memory/resource-types.md) — Must-consume types (`mem.resource-types`)

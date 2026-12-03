@@ -1,69 +1,38 @@
-// The spec used to give two answers here and they disagreed, which is why this
-// was a decision rather than a fix. It is decided: GC13. A direct method call
-// that names no interface pins the parameter, because a shape requirement is what
-// GC3(b) states and nothing yet solves one. That is a limit of what's built,
-// not a claim about what the shape means — the structural bound is where this
-// is going, and `duck interface` is the spelling it will use.
-//
-// So this file stays pending, and now it is pending on the *direction* rather
-// than on an argument. What it needs is the requirement collected in the
-// checker instead of in desugar: the pass that would write the bound runs
-// before typecheck and can't know `len` returns `usize`, and an interface method
-// needs its return type. A bare `<T>` doesn't help either — bodies are checked
-// once, not per instantiation, so `func count<T>(items: T) -> usize` is E0313.
-//
-// The other answer, a method→type table mapping `.len()` to `Vec<T>`, is the
-// one GC13 rules out: `Vec`, `Map`, `string` and `Set` all have a `.len()`, so
-// every row is a guess, and guessing wrong makes `count(a_map)` an error in a
-// program that reads fine. The operator half could be written down because an
-// operator names its interface; `.len()` names nothing.
-
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// Reading a nominal type out of method use — #904's remaining half. Unbuilt.
+// type.gradual GC1: an untyped parameter takes whatever its caller passes, and
+// the function is checked once per set of argument types (#1540).
 //
-// The operator half is done and lives in `t_week_gradual_generics.rk`:
-// `func double(x) { x * 2 }` comes out as `<T: Numeric>(x: T) -> T` and takes
-// an int and a float from the same program, which is the first row of
-// `gradual-constraints.md`'s table.
-//
-// This is the fourth row, and it needs something different:
-//
-//   func count(items) { return items.len() }
-//   count(ints)                          // fixes items at Vec<i32>
-//   count(strs)                          // error: expected i32, found string
-//
-// The spec gives two answers here and they disagree, which is why this is a
-// decision rather than a fix — #1141 lays out the three ways out.
-//
-// The example table says `<T>(items: Vec<T>) -> usize`: the parameter isn't the
-// generic, its *element* is. GC3 says the opposite — direct method use produces
-// a *structural* requirement, not a nominal one.
-//
-// Neither is implementable as written. Nominal needs a method→type table
-// somebody has to defend: `.len()` names no interface, and `Vec`, `Map`, `string`
-// and `Set` all have one. The operator half could be written down as a
-// signature because an operator names its interface; `.len()` names nothing.
-// Structural needs the bound to be sayable — `duck interface` is the right
-// mechanism, but the pass that would write it runs before typecheck and can't
-// know `len` returns `usize`, and an interface method needs its return type. A bare
-// `<T>` doesn't help: bodies are checked once, not per instantiation, so
-// `func count<T>(items: T) -> usize { items.len() }` is E0313 today.
-//
-// Until it is decided, a method call on an inferred parameter keeps IN2's
-// answer: one concrete type for the whole program, whichever call site arrives
-// first.
+// Until that's built, the first call site fixes the parameter's type for the
+// whole program, so `count(strs)` after `count(ints)` is "expected i32, found
+// string". This file flips green when copies land.
 
 func count(items) {
     return items.len()
 }
 
-// GC3/IN1: `.len()` says nothing about the element, so the element generalizes
-// and both calls are fine.
-test "type.gradual-constraints — a method that doesn't constrain T stays generic" {
+func is_empty(items) {
+    return items.len() == 0
+}
+
+func double(x) {
+    return x * 2
+}
+
+test "type.gradual/GC1 — one function, a copy per argument type" {
     let ints: Vec<i32> = [1, 2, 3]
-    assert count(ints) == 3
     let strs: Vec<string> = ["a", "b"]
+    assert count(ints) == 3
     assert count(strs) == 2
+    assert count("hello") == 5
+}
+
+test "type.gradual/GC14 — a literal takes the copy's type" {
+    let strs: Vec<string> = []
+    let ints: Vec<i32> = [1]
+    assert is_empty(strs)
+    assert !is_empty(ints)
+    assert double(21) == 42
+    assert double(1.5) == 3.0
 }
 
 func main() {}

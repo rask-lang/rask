@@ -135,11 +135,11 @@ public func add(a: i32, b: i32) -> i32 {
     return a + b
 }
 
-// Private: types optional (compiler infers from body)
+// Private: types optional. Each set of argument types gets its own checked copy
 func add(a, b) {
     return a + b
 }
-// Compiler infers: func add<T: Numeric>(a: T, b: T) -> T
+// add(1, 2) checks a copy (i64, i64) -> i64; add(1.5, 2.0) one at (f64, f64) -> f64
 ```
 
 See [Gradual Constraints](types/gradual-constraints.md) for full rules on omitted types, bounds, and return types.
