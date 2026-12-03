@@ -49,6 +49,10 @@ struct Program<'a> {
     targets: crate::closure_targets::ClosureTargets,
     reach: crate::closure_reach::ClosureReach,
     kept: HashMap<String, Vec<bool>>,
+    /// The `mutate` parameters each body with code can write through: store
+    /// to, or forward to a callee that does. One it only reads or indexes
+    /// leaves the caller's copies of the value current.
+    writes: HashMap<String, std::collections::HashSet<usize>>,
 }
 
 pub fn insert_frees(
@@ -70,7 +74,13 @@ pub fn insert_frees(
     let targets = crate::closure_targets::ClosureTargets::build(fns);
     let reach = crate::closure_reach::ClosureReach::build(fns);
     let kept = crate::container_drop::params_a_callee_keeps(fns);
-    let program = Program { fields, copy, modes, vtables, targets, reach, kept };
+    let mut writes = crate::transform::inline::params_written_through(fns);
+    for f in fns.iter() {
+        if f.blocks.is_empty() {
+            writes.remove(&f.name);
+        }
+    }
+    let program = Program { fields, copy, modes, vtables, targets, reach, kept, writes };
     for func in fns.iter_mut() {
         if func.blocks.is_empty() {
             continue;
@@ -197,9 +207,17 @@ impl Frame<'_> {
     }
 
     /// Whether a program function's argument `i` is `mutate`.
+    /// Whether the call may write a new value into argument `i`'s slot. A
+    /// `mutate` parameter the body never writes through leaves every copy
+    /// of the caller's value current: `scatter(mutate w)` inlined copies
+    /// `w` into the body's own name and hands that to a callee that only
+    /// stores into `w.pos[i]`. Read as a rewrite, the copy became the one
+    /// name `w` was released under, and it died in the loop body: `w` was
+    /// never released.
     fn mutates(&self, fref: &FunctionRef, i: usize) -> bool {
         fref.shape.is_none()
             && self.program.modes.get(&fref.name).is_some_and(|m| m.get(i) == Some(&ParamMode::Mutate))
+            && self.program.writes.get(&fref.name).is_none_or(|s| s.contains(&i))
     }
 
     /// Whether a body the closure call can reach takes argument `i` as
