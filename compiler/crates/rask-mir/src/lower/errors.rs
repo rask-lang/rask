@@ -349,7 +349,7 @@ impl<'a> MirLowerer<'a> {
                 self.terminate_return(Some(MirOperand::Constant(MirConst::Int(sentinel))));
                 return self.finish_try_ok_path(inner, &result, &result_ty, niche.is_some(), ok_block, merge_block);
             }
-            let ret_none = self.builder.alloc_temp(none_ty.clone());
+            let ret_none = self.fresh_aggregate(none_ty.clone());
             self.store_wrapper_tag(ret_none, &none_ty, rask_mono::runtime_abi::RASK_TAG_ABSENT);
             self.terminate_return(Some(MirOperand::Local(ret_none)));
             return self.finish_try_ok_path(inner, &result, &result_ty, niche.is_some(), ok_block, merge_block);
@@ -504,7 +504,7 @@ impl<'a> MirLowerer<'a> {
         let Some(member) = members.get(index).cloned() else {
             return (err_val, err_store_size);
         };
-        let slot = self.builder.alloc_temp(union_ty.clone());
+        let slot = self.fresh_aggregate(union_ty.clone());
         self.store_wrapper_tag(slot, &union_ty, index as i64);
         self.store_wrapper_payload(slot, &union_ty, MirOperand::Local(err_val), &member);
         (slot, rask_layout::size_of(&union_ty, self.ctx.target()))

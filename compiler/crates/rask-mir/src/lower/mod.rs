@@ -2768,7 +2768,7 @@ impl<'a> MirLowerer<'a> {
         } else {
             val
         };
-        let slot = self.builder.alloc_temp(result_ty.clone());
+        let slot = self.fresh_aggregate(result_ty.clone());
         self.store_wrapper_tag(slot, result_ty, rask_mono::runtime_abi::RASK_TAG_ABSENT);
         self.store_wrapper_payload(slot, result_ty, payload, &err_ty);
         Some(MirOperand::Local(slot))
@@ -3044,7 +3044,7 @@ impl<'a> MirLowerer<'a> {
         if !matches!(&ret_ty, MirType::Result { ok, .. } if matches!(ok.as_ref(), MirType::Void)) {
             return None;
         }
-        let slot = self.builder.alloc_temp(ret_ty.clone());
+        let slot = self.fresh_aggregate(ret_ty.clone());
         // The tag and a zeroed origin, so the caller's copy of the whole slot
         // carries no stale bytes.
         self.store_wrapper_tag(slot, &ret_ty, rask_mono::runtime_abi::RASK_TAG_PRESENT);
@@ -3591,7 +3591,7 @@ impl<'a> MirLowerer<'a> {
             // `dst_layers[depth]` is the layer being added; everything from
             // there inwards is the type of the slot it builds.
             let layer_ty = Self::peel_layers(dst_ty, depth);
-            let slot = self.builder.alloc_temp(layer_ty.clone());
+            let slot = self.fresh_aggregate(layer_ty.clone());
             // Some for an Option, Ok for a Result; a success carries no origin.
             self.store_wrapper_tag(slot, &layer_ty, rask_mono::runtime_abi::RASK_TAG_PRESENT);
             self.store_wrapper_payload(slot, &layer_ty, cur_op, &cur_ty);
@@ -3704,6 +3704,16 @@ impl<'a> MirLowerer<'a> {
     /// Write a `T?`'s, a `T or E`'s or a union's tag (a union's member index),
     /// one byte at the front. A `T or E`'s origin is zeroed with it: a success,
     /// and an error made here rather than propagated, come from nowhere.
+    /// A temporary a value is built into, field by field. The value starts
+    /// here: the release pass takes the slot for a value of its own, so what
+    /// the stores put in it (an error's box, a payload's strings) is released
+    /// with it rather than left to whoever reads it.
+    pub(crate) fn fresh_aggregate(&mut self, ty: MirType) -> LocalId {
+        let slot = self.builder.alloc_temp(ty);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: slot }));
+        slot
+    }
+
     pub(crate) fn store_wrapper_tag(&mut self, slot: LocalId, wrapper_ty: &MirType, tag: i64) {
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
             addr: slot,
@@ -5599,7 +5609,7 @@ impl<'a> MirLowerer<'a> {
         let index = self.union_member_index(union_ty, src_ty)?;
         let member = members.get(index)?.clone();
 
-        let slot = self.builder.alloc_temp(union_ty.clone());
+        let slot = self.fresh_aggregate(union_ty.clone());
         self.store_wrapper_tag(slot, union_ty, index as i64);
         self.store_wrapper_payload(slot, union_ty, val.clone(), &member);
         Some(MirOperand::Local(slot))

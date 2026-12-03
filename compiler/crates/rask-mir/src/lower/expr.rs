@@ -587,7 +587,7 @@ impl<'a> MirLowerer<'a> {
             //
             return Ok((MirOperand::Constant(MirConst::Int(sentinel)), option_ty.clone()));
         }
-        let result_local = self.builder.alloc_temp(option_ty.clone());
+        let result_local = self.fresh_aggregate(option_ty.clone());
         self.store_wrapper_tag(result_local, &option_ty, rask_mono::runtime_abi::RASK_TAG_ABSENT);
         Ok((MirOperand::Local(result_local), option_ty))
     }
@@ -2921,7 +2921,7 @@ impl<'a> MirLowerer<'a> {
                             _ => false,
                         })
                         .unwrap_or(fallback_ty);
-                    let result_local = self.builder.alloc_temp(result_ty.clone());
+                    let result_local = self.fresh_aggregate(result_ty.clone());
                     self.store_wrapper_tag(result_local, &result_ty, tag);
                     if let Some(payload) = arg_operands.into_iter().next() {
                         // The slot is sized by the wrapper's own arm, not by
