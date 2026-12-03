@@ -27,7 +27,7 @@
 //!
 //! Runs only with `RASK_OLD_FREES=off`, until the per-kind passes are gone.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rask_ast::ty::ParamMode;
 
@@ -45,6 +45,10 @@ struct Program<'a> {
     /// Each function's declared parameter modes, by name.
     modes: HashMap<String, Vec<ParamMode>>,
     vtables: &'a crate::vtable_layout::VtableBodies,
+    /// Which bodies a call through a function value may reach.
+    targets: crate::closure_targets::ClosureTargets,
+    reach: crate::closure_reach::ClosureReach,
+    kept: HashMap<String, Vec<bool>>,
 }
 
 pub fn insert_frees(
@@ -53,8 +57,14 @@ pub fn insert_frees(
     copy: &CopyLayouts,
     vtables: &crate::vtable_layout::VtableBodies,
 ) {
+    // A `for` body over a sequence takes its item when it keeps it (SEQ47);
+    // which ones do is read off the bodies before anything asks.
+    crate::container_drop::settle_loop_item_modes(fns);
     let modes = fns.iter().map(|f| (f.name.clone(), f.param_modes.clone())).collect();
-    let program = Program { fields, copy, modes, vtables };
+    let targets = crate::closure_targets::ClosureTargets::build(fns);
+    let reach = crate::closure_reach::ClosureReach::build(fns);
+    let kept = crate::container_drop::params_a_callee_keeps(fns);
+    let program = Program { fields, copy, modes, vtables, targets, reach, kept };
     for func in fns.iter_mut() {
         if func.blocks.is_empty() {
             continue;
@@ -146,6 +156,12 @@ impl Frame<'_> {
         }
     }
 
+    /// Whether a program function's argument `i` is `mutate`.
+    fn mutates(&self, fref: &FunctionRef, i: usize) -> bool {
+        fref.shape.is_none()
+            && self.program.modes.get(&fref.name).is_some_and(|m| m.get(i) == Some(&ParamMode::Mutate))
+    }
+
     /// Whether an interface call's argument `i` (not counting `self`) goes to
     /// the method: when every body the slot can land in takes it.
     fn interface_gives(&self, object: &LocalId, method: &str, i: usize) -> bool {
@@ -163,6 +179,7 @@ fn retain(local: LocalId, span: crate::Span) -> MirStmt {
 }
 
 fn insert_for_function(func: &mut MirFunction, program: &Program) {
+    let name = func.name.clone();
     let ty_of: HashMap<LocalId, MirType> =
         func.locals.iter().chain(func.params.iter()).map(|l| (l.id, l.ty.clone())).collect();
     let mut kinds: HashMap<LocalId, Kind> = HashMap::new();
@@ -177,18 +194,34 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         return;
     }
     let frame = Frame { kinds, ty_of, program };
+    // Variables a closure reaches by address live in a stack cell
+    // (`addr_taken`): the local holds the cell, a load out of it is the value
+    // and a store into it a new one. A drop releases what the cell holds.
+    let cells: HashSet<LocalId> =
+        crate::transform::addr_taken::analyze(func).owned.into_iter().filter(|c| frame.named(c)).collect();
+    let cell_store = |stmt: &MirStmt| match &stmt.kind {
+        MirStmtKind::Store { addr, offset: 0, value, .. } if cells.contains(addr) => Some((*addr, value.clone())),
+        _ => None,
+    };
 
-    // Parameters: a `take` one is the frame's; anything else the caller's.
+    // Parameters: a `take` one is the frame's; a plain one the caller's. A
+    // move-only `mutate` one is the caller's slot, held by the frame for the
+    // call: it may move the value out and put another in (`b = eat(b)`), and
+    // whatever is there at a `return` goes back to the caller.
     let mut owned_params = Vec::new();
     let mut foreign = Vec::new();
+    let mut slots = Vec::new();
     for (i, p) in func.params.iter().enumerate() {
         if !frame.tracked(&p.id) {
             continue;
         }
-        if !func.is_extern_c && func.param_modes.get(i) == Some(&ParamMode::Take) {
-            owned_params.push(p.id);
-        } else {
-            foreign.push(p.id);
+        match func.param_modes.get(i) {
+            Some(ParamMode::Take) if !func.is_extern_c => owned_params.push(p.id),
+            Some(ParamMode::Mutate) if frame.kind(&p.id) == Some(Kind::Moves) => {
+                owned_params.push(p.id);
+                slots.push(p.id);
+            }
+            _ => foreign.push(p.id),
         }
     }
 
@@ -266,6 +299,14 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         Some(_) => ev.push(Event::Other(*dst)),
                         None => {}
                     },
+                    MirRValue::Deref(MirOperand::Local(cell)) if cells.contains(cell) => match frame.kind(dst) {
+                        Some(Kind::Counted) => copied(*dst, &mut ev, &mut after),
+                        Some(k) if Some(k) == frame.kind(cell) => {
+                            ev.push(Event::Alias { dst: *dst, src: *cell })
+                        }
+                        Some(_) => ev.push(Event::Other(*dst)),
+                        None => {}
+                    },
                     MirRValue::Deref(_) | MirRValue::ArrayIndex { .. } | MirRValue::Field { .. } => {
                         match frame.kind(dst) {
                             Some(Kind::Counted) => copied(*dst, &mut ev, &mut after),
@@ -278,6 +319,14 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                             ref_of.insert(*dst, *src);
                         }
                     }
+                    // An address into a slot: `base + offset` on a value held
+                    // by address is where one of its fields sits.
+                    MirRValue::BinaryOp { op: crate::BinOp::Add, left: MirOperand::Local(base), .. }
+                        if frame.named(base)
+                            && frame.ty_of.get(base).is_some_and(|t| t.passed_by_address()) =>
+                    {
+                        ref_of.insert(*dst, *base);
+                    }
                     _ => {
                         if frame.named(dst) {
                             ev.push(Event::Other(*dst));
@@ -288,15 +337,32 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                     for (i, arg) in args.iter().enumerate() {
                         if frame.gives(fref, i) {
                             give(arg, &mut ev, &mut before);
+                        } else if frame.mutates(fref, i) {
+                            // An aggregate is passed by its address: the
+                            // callee may move out of the slot and refill it.
+                            if let Some(id) = uses::operand_local(arg).filter(|a| frame.tracked(a)) {
+                                ev.push(Event::WriteThrough(id));
+                            }
                         }
                     }
                     if let Some(d) = dst {
                         call_result(&frame, *d, fref, args, &mut ev, &mut copied, &mut after);
                     }
                 }
-                MirStmtKind::ClosureCall { dst, args, modes, .. } => {
+                MirStmtKind::ClosureCall { dst, closure, args, .. } => {
                     for (i, arg) in args.iter().enumerate() {
-                        if modes.is_empty() || modes.get(i) == Some(&ParamMode::Take) {
+                        // The bodies' modes, not the value's type: a `for`
+                        // body is called through a lending `func(T) -> bool`
+                        // and still takes an item the chain owns (SEQ47).
+                        if crate::container_drop::closure_call_keeps_argument(
+                            &program.targets,
+                            &program.reach,
+                            &program.kept,
+                            &name,
+                            *closure,
+                            i,
+                            args.len(),
+                        ) {
                             give(arg, &mut ev, &mut before);
                         }
                     }
@@ -312,6 +378,21 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                     }
                     if let Some(d) = dst.filter(|d| frame.named(d)) {
                         ev.push(Event::Make(d));
+                    }
+                }
+                _ if cell_store(stmt).is_some() => {
+                    let (cell, value) = cell_store(stmt).unwrap();
+                    let src = uses::operand_local(&value).filter(|v| frame.kind(v) == frame.kind(&cell));
+                    match (frame.kind(&cell), src) {
+                        (Some(Kind::Counted), _) => {
+                            give(&value, &mut ev, &mut before);
+                            ev.push(Event::Make(cell));
+                        }
+                        (_, Some(v)) => ev.push(Event::Alias { dst: cell, src: v }),
+                        _ => {
+                            give(&value, &mut ev, &mut before);
+                            ev.push(Event::Other(cell));
+                        }
                     }
                 }
                 MirStmtKind::Store { value, .. } | MirStmtKind::ArrayStore { value, .. } => {
@@ -400,7 +481,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         terminator_reads: Vec::new(),
         foreign,
         owned: owned_params,
-        caller_slots: Vec::new(),
+        caller_slots: slots.clone(),
         moved_parts: parts.keys().copied().collect(),
     };
     for block in &func.blocks {
@@ -410,6 +491,12 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             if matches!(stmt.kind, MirStmtKind::Phi { .. }) {
                 reads.push(Vec::new());
                 kills.push(Vec::new());
+                continue;
+            }
+            if let Some((cell, value)) = cell_store(stmt) {
+                // A whole write of the cell: what it held is dead before it.
+                reads.push(uses::operand_local(&value).filter(|v| names.contains(v)).into_iter().collect());
+                kills.push(vec![cell]);
                 continue;
             }
             reads.push(names.iter().copied().filter(|n| uses::stmt_reads(stmt, *n)).collect());
@@ -424,6 +511,12 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             if frame.tracked(id) {
                 term.push(Event::HandOver(*id));
             }
+        }
+        if matches!(
+            block.terminator.kind,
+            MirTerminatorKind::Return { .. } | MirTerminatorKind::CleanupReturn { .. }
+        ) {
+            term.extend(slots.iter().map(|s| Event::HandOver(*s)));
         }
         facts.terminator_events.push(term);
         facts

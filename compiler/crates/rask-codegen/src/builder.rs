@@ -1471,7 +1471,9 @@ impl<'a> FunctionBuilder<'a> {
                 // The type says what the value owns and where. The walk reads
                 // a value out of a slot, so a word-sized one (a container
                 // handle, a `Heap` block, a closure) goes into one first; an
-                // addressed one already is its slot.
+                // addressed one already is its slot, and so is a variable a
+                // closure reaches by address (`addr_taken`), whose local
+                // holds its cell.
                 let Some(entry) = ctx.locals.iter().find(|l| l.id == *local) else {
                     return Ok(());
                 };
@@ -1480,7 +1482,7 @@ impl<'a> FunctionBuilder<'a> {
                     return Ok(());
                 }
                 let value = Self::lower_operand(builder, &MirOperand::Local(*local), ctx)?;
-                let base = if ty.passed_by_address() {
+                let base = if ty.passed_by_address() || ctx.addr_taken.contains(*local) {
                     value
                 } else {
                     let slot = LocalSlot::plain(builder.create_sized_stack_slot(StackSlotData::new(
