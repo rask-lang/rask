@@ -118,7 +118,8 @@ its scope ends unless it moved. The per-kind passes (`container_drop.rs`,
 `rc_insert.rs`) and the body-reading that feeds them are deleted.
 *Number:* suite programs clean under the leak and memcheck gates with the old
 passes switched off (`RASK_OLD_FREES=off`), out of all of them:
-`tests/frees_count.sh` prints it. Baseline 2026-12-03: **250 of 1080**. With
+`tests/frees_count.sh` prints it. Baseline 2026-12-03: **250 of 1080**; now
+**870**. With
 the old passes on it reads 1073; the other seven are ledgered failures.
 
 **B. The ownership check runs on the same MIR.** MIR gets built for every
