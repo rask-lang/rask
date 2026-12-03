@@ -327,6 +327,10 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     // Field reads that move a value out of a struct or tuple, with where it
     // sat, so a hand-over empties the slot (`Plan::moved_out`).
     let mut parts: HashMap<LocalId, Part> = HashMap::new();
+    // Every by-value field read with its base and offset, payloads of an
+    // optional or enum included: a part read out of such a copy sits in the
+    // base's slot, and that's where emptying it has to land.
+    let mut read_from: HashMap<LocalId, (LocalId, u32)> = HashMap::new();
     // Plain copies of a name, followed after the scan: a part copied before
     // it is handed on (`_21 = _20; return _21`) is the same field.
     let mut copies: Vec<(LocalId, LocalId)> = Vec::new();
@@ -526,6 +530,9 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         Some(Kind::Counted) => copied(*dst, &mut ev, &mut after),
                         Some(Kind::Moves) if frame.tracked(base) => {
                             ev.push(Event::Part { dst: *dst, base: *base });
+                            if let Some(at) = byte_offset {
+                                read_from.insert(*dst, (*base, *at));
+                            }
                             if let (Some(at), Some(MirType::Struct(_) | MirType::Tuple(_))) =
                                 (byte_offset, frame.ty_of.get(base))
                             {
@@ -942,8 +949,16 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                     into.push(dst);
                 }
             }
+            // Only when nothing reads those bytes of the struct afterwards: a
+            // later read (`assert a.inner?.v?` twice) means the join only
+            // looked at the field, and taking it would leave the next read
+            // an empty slot.
             for p in into.into_iter().filter(|p| parts.contains_key(p)) {
-                term.push(Event::Remake { dst: p, srcs: vec![p] });
+                let part = parts[&p];
+                let (root, offset) = slot_of(&read_from, part.root, part.offset);
+                if !bytes_read_after(func, *target, root, offset, part.size, &copies) {
+                    term.push(Event::Remake { dst: p, srcs: vec![p] });
+                }
             }
         }
         facts.terminator_events.push(term);
@@ -970,6 +985,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     let mut clears: Vec<(usize, usize, Vec<MirStmt>)> = Vec::new();
     for (bi, si, name, holders, guard) in &plan.moved_out {
         let Some(&Part { root, offset, size, by_address }) = parts.get(name) else { continue };
+        let (root, offset) = slot_of(&read_from, root, offset);
         let mut copies: Vec<LocalId> =
             holders.iter().copied().filter(|h| frame.ty_of.get(h) == frame.ty_of.get(&root)).collect();
         if !copies.contains(&root) {
@@ -1013,6 +1029,94 @@ struct Part {
     offset: u32,
     size: u32,
     by_address: bool,
+}
+
+/// Where `offset` in `root` really sits. A field of a field reads the outer
+/// field into a copy first, so the slot is in the value that copy came from
+/// (`_18 = _16.0; _19 = _18.0` puts `_19` in `_16`, offsets added).
+fn slot_of(read_from: &HashMap<LocalId, (LocalId, u32)>, mut root: LocalId, mut offset: u32) -> (LocalId, u32) {
+    while let Some(&(base, at)) = read_from.get(&root) {
+        offset += at;
+        root = base;
+    }
+    (root, offset)
+}
+
+/// Whether code reachable from `from` reads `size` bytes at `offset` in
+/// `root` or in a copy of it. A field read elsewhere in the struct doesn't
+/// count; anything else that reads the whole value does.
+fn bytes_read_after(
+    func: &MirFunction,
+    from: BlockId,
+    root: LocalId,
+    offset: u32,
+    size: u32,
+    copies: &[(LocalId, LocalId)],
+) -> bool {
+    let mut holders: HashSet<LocalId> = HashSet::from([root]);
+    loop {
+        let before = holders.len();
+        for (dst, src) in copies {
+            if holders.contains(dst) || holders.contains(src) {
+                holders.insert(*dst);
+                holders.insert(*src);
+            }
+        }
+        if holders.len() == before {
+            break;
+        }
+    }
+    let overlaps = |at: u32, n: u32| at < offset + size && offset < at + n;
+    // A holder written again holds another value from there on (the next
+    // trip round a loop), so the walk carries the holders still current.
+    let mut seen: HashSet<(BlockId, Vec<LocalId>)> = HashSet::new();
+    let mut start: Vec<LocalId> = holders.into_iter().collect();
+    start.sort_by_key(|l| l.0);
+    let mut work = vec![(from, start)];
+    while let Some((id, mut live)) = work.pop() {
+        if live.is_empty() || !seen.insert((id, live.clone())) {
+            continue;
+        }
+        let Some(block) = func.blocks.iter().find(|b| b.id == id) else { continue };
+        for stmt in &block.statements {
+            let field_read = match &stmt.kind {
+                MirStmtKind::Assign {
+                    rvalue: MirRValue::Field { base: MirOperand::Local(base), byte_offset: Some(at), access, .. },
+                    ..
+                } if live.contains(base) => Some(match access {
+                    FieldAccess::Word => (*at, 8),
+                    FieldAccess::Sized(n) | FieldAccess::InPlace(n) | FieldAccess::InRegister(n) => (*at, *n),
+                }),
+                _ => None,
+            };
+            // Building a fresh value in a holder's slot writes it.
+            let writes = match &stmt.kind {
+                MirStmtKind::ZeroAggregate { local } if live.contains(local) => {
+                    live.retain(|h| h != local);
+                    continue;
+                }
+                MirStmtKind::Store { addr, value, .. } => {
+                    live.contains(addr) && uses::operand_local(value).is_none_or(|v| !live.contains(&v))
+                }
+                _ => false,
+            };
+            match field_read {
+                _ if writes => {}
+                Some((at, n)) if overlaps(at, n) => return true,
+                Some(_) => {}
+                None if live.iter().any(|h| uses::stmt_reads(stmt, *h)) => return true,
+                None => {}
+            }
+            if let Some(d) = uses::stmt_def(stmt) {
+                live.retain(|h| *h != d);
+            }
+        }
+        if live.iter().any(|h| uses::terminator_reads(&block.terminator, *h)) {
+            return true;
+        }
+        work.extend(crate::analysis::cfg::successors(&block.terminator).into_iter().map(|s| (s, live.clone())));
+    }
+    false
 }
 
 /// Stores that zero `size` bytes at `offset` in `addr`, the widest first: an
