@@ -5633,8 +5633,10 @@ impl<'a> MirLowerer<'a> {
             return None;
         };
         // An array and a Vec lay their elements out alike, each at its own
-        // size, so the buffer is handed over as it is.
-        let vec_local = self.builder.alloc_temp(MirType::I64);
+        // size, so the buffer is handed over as it is. Typed as a handle its
+        // free releases, so dropping it gives back only the copy.
+        let view_ty = MirType::Container(crate::types::ContainerKind::Handle("rask_vec_free_view"));
+        let vec_local = self.builder.alloc_temp(view_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(vec_local),
             func: FunctionRef::reading("rask_vec_view").handing_back("rask_vec_free_view"),
@@ -5645,7 +5647,7 @@ impl<'a> MirLowerer<'a> {
                 crate::elem_strs::elem((**elem).clone()),
             ],
         }));
-        Some((MirOperand::Local(vec_local), MirType::I64))
+        Some((MirOperand::Local(vec_local), view_ty))
     }
 
     /// Calls where the receiver is a type or module name, not a value:

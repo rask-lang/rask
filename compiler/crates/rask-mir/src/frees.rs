@@ -467,6 +467,15 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             };
             match &stmt.kind {
                 MirStmtKind::Phi { .. } => {}
+                // Lowering copied the value out with references of its own
+                // (a copy out of borrowed storage): the copy owns them.
+                MirStmtKind::Assign { dst, rvalue }
+                    if !matches!(rvalue, MirRValue::Ref(_))
+                        && frame.kind(dst) == Some(Kind::Moves)
+                        && lowering_retains(*dst) =>
+                {
+                    ev.push(Event::Make(*dst))
+                }
                 MirStmtKind::Assign { dst, rvalue } => match rvalue {
                     MirRValue::Use(MirOperand::Local(src)) => match frame.kind(dst) {
                         Some(Kind::Counted) => copied(*dst, &mut ev, &mut after),
