@@ -45,6 +45,15 @@ func read_only_field(scene: Scene) {
     }
 }
 
+// A method on the struct that holds the rack, with a plain `self`.
+extend Scene {
+    func read_only_self(self) {
+        for e in self.nodes.nodes() {
+            e.health = 4        // ERROR: `self` is only readable [E0378]
+        }
+    }
+}
+
 // No rack in scope at all: the link arrived alone.
 func no_store_at_all(e: Link<Entity>) {
     e.health = 2                // ERROR: nothing granted this write [E0378]

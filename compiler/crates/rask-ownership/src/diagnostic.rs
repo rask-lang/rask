@@ -1038,10 +1038,14 @@ impl ToDiagnostic for crate::OwnershipError {
                         self.span,
                         format!("writes a node in `{}` through `{}`", s, link),
                     )
-                    .with_fix(format!(
-                        "make the rack writable: `mut {}` if it's a local, `mutate {}: Rack<…>` if it's a parameter",
-                        s, s
-                    )),
+                    .with_fix(if s == "self" {
+                        "make the method writing: `mutate self` in its signature".to_string()
+                    } else {
+                        format!(
+                            "make the rack writable: `mut {}` if it's a local, `mutate {}` in the signature if it's a parameter",
+                            s, s
+                        )
+                    }),
                     None => Diagnostic::error(format!(
                         "cannot write this node — `{}` is a view",
                         link

@@ -6531,6 +6531,12 @@ impl<'a> OwnershipChecker<'a> {
 
     /// Is this name a parameter whose type carries a `Rack`?
     fn name_holds_rack(&self, name: &str) -> bool {
+        // `self` has no written type; its type is the owner's.
+        if name == "self" {
+            if let Some(ty) = &self.self_ty {
+                return self.rack_elem_of(ty).is_some();
+            }
+        }
         self.param_types
             .get(name)
             .and_then(Option::as_ref)
