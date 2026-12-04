@@ -1,0 +1,639 @@
+[[visible]]
+input = """
+hire ann -
+hire bob ann
+hire cy ann
+hire di bob
+hire ed di
+hire flo cy
+show
+move di cy
+show
+chain ed
+team cy
+"""
+output = """
+ann
+  bob
+    di
+      ed
+  cy
+    flo
+ann
+  bob
+  cy
+    flo
+    di
+      ed
+ed > di > cy > ann
+3"""
+
+[[visible]]
+input = """
+hire ann -
+hire bob ann
+hire cy ann
+hire di bob
+hire ed di
+hire flo cy
+move bob -
+move cy bob
+show
+chain flo
+move ann flo
+"""
+output = """
+ann
+bob
+  di
+    ed
+  cy
+    flo
+flo > cy > bob"""
+
+[[visible]]
+input = """
+hire a -
+hire b a
+hire c b
+chain c
+chain a
+move a c
+move b b
+show
+"""
+output = """
+c > b > a
+a
+error: cycle
+error: cycle
+a
+  b
+    c"""
+
+[[hidden]]
+input = """
+show
+chain x
+move x y
+team x
+"""
+output = """
+(empty)
+error: unknown x
+error: unknown x
+error: unknown x"""
+
+[[hidden]]
+input = """
+hire ann -
+hire bob ann
+hire cy ann
+hire di bob
+hire ed di
+hire flo cy
+move ed ann
+move ed ann
+show
+team ann
+team di
+"""
+output = """
+ann
+  bob
+    di
+  cy
+    flo
+  ed
+5
+0"""
+
+[[hidden]]
+input = """
+hire ann -
+hire bob ann
+hire cy ann
+hire di bob
+hire ed di
+hire flo cy
+move zed ann
+move ed zed
+move zed zed
+chain zed
+"""
+output = """
+error: unknown zed
+error: unknown boss zed
+error: unknown zed
+error: unknown zed"""
+
+[[hidden]]
+input = """
+hire ann -
+hire bob ann
+hire cy ann
+hire di bob
+hire ed di
+hire flo cy
+move ann ed
+move ann di
+move ann ann
+show
+"""
+output = """
+error: cycle
+error: cycle
+error: cycle
+ann
+  bob
+    di
+      ed
+  cy
+    flo"""
+
+[[hidden]]
+input = """
+hire ann -
+hire bob ann
+hire cy ann
+hire di bob
+hire ed di
+hire flo cy
+move flo -
+move bob -
+move ed -
+show
+chain ed
+chain flo
+team bob
+"""
+output = """
+ann
+  cy
+flo
+bob
+  di
+ed
+ed
+flo
+1"""
+
+[[hidden]]
+input = """
+hire ann -
+hire bob ann
+hire cy ann
+hire di bob
+hire ed di
+hire flo cy
+hire ann cy
+hire gus zed
+move cy bob
+hire gus cy
+show
+chain gus
+team ann
+"""
+output = """
+error: duplicate ann
+error: unknown boss zed
+ann
+  bob
+    di
+      ed
+    cy
+      flo
+      gus
+gus > cy > bob > ann
+6"""
+
+[[hidden]]
+input = """
+hire ann -
+hire bob ann
+hire cy ann
+hire di bob
+hire ed di
+hire flo cy
+move bob cy
+move di ann
+move cy di
+show
+chain flo
+chain ed
+"""
+output = """
+ann
+  di
+    ed
+    cy
+      flo
+      bob
+flo > cy > di > ann
+ed > di > ann"""
+
+[[hidden]]
+input = """
+hire r -
+hire s -
+move r s
+show
+move s r
+move r -
+show
+chain r
+team s
+"""
+output = """
+s
+  r
+error: cycle
+s
+r
+r
+0"""
+
+[[hidden]]
+input = """
+hire ann -
+team ann
+hire bob ann
+move bob ann
+move bob ann
+move bob ann
+move ann ann
+hire cy ann
+show
+hire di bob
+chain bob
+chain di
+move cy bob
+chain cy
+show
+move ann cy
+hire ed di
+move bob ed
+show
+move ed ann
+move di bob
+hire flo cy
+hire gus ann
+chain ed
+team cy
+move ann cy
+chain ed
+move di bob
+move ann ed
+show
+move di gus
+move di flo
+move flo -
+chain gus
+show
+show
+move bob ed
+hire hal di
+team di
+show
+show
+"""
+output = """
+0
+error: cycle
+ann
+  bob
+  cy
+bob > ann
+di > bob > ann
+cy > bob > ann
+ann
+  bob
+    di
+    cy
+error: cycle
+error: cycle
+ann
+  bob
+    di
+      ed
+    cy
+ed > ann
+1
+error: cycle
+ed > ann
+error: cycle
+ann
+  bob
+    cy
+      flo
+    di
+  ed
+  gus
+gus > ann
+ann
+  bob
+    cy
+  ed
+  gus
+flo
+  di
+ann
+  bob
+    cy
+  ed
+  gus
+flo
+  di
+1
+ann
+  ed
+    bob
+      cy
+  gus
+flo
+  di
+    hal
+ann
+  ed
+    bob
+      cy
+  gus
+flo
+  di
+    hal"""
+
+[[hidden]]
+input = """
+show
+show
+hire ann -
+hire bob ann
+hire cy ann
+move ann cy
+hire di cy
+show
+move di ann
+team cy
+move cy di
+team bob
+move bob bob
+hire ed -
+move ed bob
+show
+move di cy
+chain cy
+hire flo di
+hire gus flo
+chain flo
+move di di
+move gus flo
+team di
+hire hal ed
+chain hal
+move flo cy
+team ed
+chain hal
+hire ivy gus
+hire jo ivy
+hire kim bob
+chain flo
+chain di
+show
+hire lee ann
+move di bob
+chain cy
+team di
+team ann
+move lee ann
+move cy ann
+move bob -
+chain ann
+move cy cy
+chain ivy
+move gus di
+move ann -
+show
+move lee -
+show
+"""
+output = """
+(empty)
+(empty)
+error: cycle
+ann
+  bob
+  cy
+    di
+0
+0
+error: cycle
+ann
+  bob
+    ed
+  di
+    cy
+error: cycle
+cy > di > ann
+flo > di > ann
+error: cycle
+3
+hal > ed > bob > ann
+1
+hal > ed > bob > ann
+flo > cy > di > ann
+di > ann
+ann
+  bob
+    ed
+      hal
+    kim
+  di
+    cy
+      flo
+        gus
+          ivy
+            jo
+cy > di > bob > ann
+5
+11
+ann
+error: cycle
+ivy > gus > flo > cy > ann
+bob
+  ed
+    hal
+  kim
+  di
+    gus
+      ivy
+        jo
+ann
+  lee
+  cy
+    flo
+bob
+  ed
+    hal
+  kim
+  di
+    gus
+      ivy
+        jo
+ann
+  cy
+    flo
+lee"""
+
+[[hidden]]
+input = """
+hire ann -
+move ann ann
+move ann ann
+hire bob ann
+move bob ann
+hire cy bob
+chain cy
+chain ann
+chain cy
+hire di bob
+move di di
+hire ed di
+show
+hire flo ann
+hire gus flo
+move flo di
+move di ed
+move ed cy
+move ann ed
+move bob cy
+show
+show
+move flo flo
+team ed
+hire hal -
+move hal -
+team gus
+team ann
+hire ivy bob
+hire jo ann
+hire kim ivy
+team ed
+move ann bob
+hire lee di
+show
+move ed ann
+show
+move flo gus
+move ivy jo
+move bob ivy
+move kim di
+show
+move ed ivy
+move gus flo
+move jo cy
+move kim flo
+move flo ed
+chain ann
+move kim -
+move kim jo
+move cy flo
+chain jo
+move gus -
+team jo
+move cy di
+move ed cy
+move kim bob
+move flo di
+move cy -
+chain di
+show
+"""
+output = """
+error: cycle
+error: cycle
+cy > bob > ann
+ann
+cy > bob > ann
+error: cycle
+ann
+  bob
+    cy
+    di
+      ed
+error: cycle
+error: cycle
+error: cycle
+ann
+  bob
+    cy
+      ed
+    di
+      flo
+        gus
+ann
+  bob
+    cy
+      ed
+    di
+      flo
+        gus
+error: cycle
+0
+0
+6
+0
+error: cycle
+ann
+  bob
+    cy
+      ed
+    di
+      flo
+        gus
+      lee
+    ivy
+      kim
+  jo
+hal
+ann
+  bob
+    cy
+    di
+      flo
+        gus
+      lee
+    ivy
+      kim
+  jo
+  ed
+hal
+error: cycle
+ann
+  jo
+    ivy
+      bob
+        cy
+        di
+          flo
+            gus
+          lee
+          kim
+  ed
+hal
+error: cycle
+ann
+jo > ann
+8
+di > bob > ivy > jo > ann
+ann
+  jo
+    ivy
+      bob
+        di
+          lee
+          flo
+        kim
+hal
+gus
+cy
+  ed"""

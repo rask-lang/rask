@@ -34,13 +34,14 @@ def _ml(s):
     # A line ending in whitespace would be invisible in review; escape a trailing space at EOL.
     return '"""\n' + body + '"""'
 
-def write(task_id, title, horizon, concepts, prompt, visible, hidden, issues=()):
+def write(task_id, title, horizon, concepts, prompt, visible, hidden, issues=(), run_limit=None):
     d = os.path.join(ROOT, task_id)
     os.makedirs(d, exist_ok=True)
     meta = [f'title = "{title}"', f'horizon = "{horizon}"',
             "concepts = [" + ", ".join(f'"{c}"' for c in concepts) + "]",
             "issues = [" + ", ".join(f'"{i}"' for i in issues) + "]", "",
-            "prompt = " + _ml(prompt.strip() + "\n"), ""]
+            ] + ([f"run_limit = {run_limit}"] if run_limit else []) + [
+            "", "prompt = " + _ml(prompt.strip() + "\n"), ""]
     open(os.path.join(d, "task.toml"), "w").write("\n".join(meta))
     rows = []
     for kind, cases in (("visible", visible), ("hidden", hidden)):

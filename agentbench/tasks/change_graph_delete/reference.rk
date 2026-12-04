@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A directed graph driven by command lines. Nodes live in a rack and an edge is
+// a link to its target. Deleting a node from the rack removes every link to it
+// from the edge lists that held one, so nothing else has to be cleaned up.
+import memory.Rack
+import memory.Link
+
+struct Node {
+    name: string
+    out: Vec<Link<Node>>
+}
+
+struct Graph {
+    nodes: Rack<Node>
+    by_name: Map<string, Link<Node>>
+}
+
+extend Graph {
+    func new() -> Graph {
+        return Graph(nodes: Rack<Node>.new(), by_name: Map.new())
+    }
+
+    func edge_count(self) -> usize {
+        mut total = 0
+        for n in self.nodes.nodes() { total += n.out.len() }
+        return total
+    }
+
+    func out_names(self, name: string) -> Vec<string> {
+        return self.by_name[name].out.map(|t| t.name).to_vec()
+    }
+
+    func in_names(self, name: string) -> Vec<string> {
+        mut from: Vec<string> = Vec.new()
+        for n in self.nodes.nodes() {
+            if n.out.map(|t| t.name).to_vec().contains(name) { from.push(n.name) }
+        }
+        from.sort()
+        return from
+    }
+
+    // Fewest hops from `from` to `to`, trying edges in the order they were added.
+    func path(self, from: string, to: string) -> Vec<string>? {
+        mut prev: Map<string, string> = Map.new()
+        mut seen: Set<string> = Set.new()
+        mut queue: Vec<string> = Vec.new()
+        queue.push(from)
+        seen.insert(from)
+        mut head = 0
+        while head < queue.len() {
+            let at = queue[head]
+            head += 1
+            if at == to {
+                mut names: Vec<string> = Vec.new()
+                names.push(at)
+                mut step = at
+                while prev.get(step)? as before {
+                    names.push(before)
+                    step = before
+                }
+                names.reverse()
+                return names
+            }
+            for next in self.out_names(at) {
+                if seen.insert(next) {
+                    prev[next] = at
+                    queue.push(next)
+                }
+            }
+        }
+        return none
+    }
+}
+
+// Free functions rather than methods: `mutate self` can't write a node through
+// a rack field today, while `mutate g: Graph` can.
+func add_node(mutate g: Graph, name: string) -> string? {
+    if g.by_name.contains(name) { return "error: duplicate {name}" }
+    let node = g.nodes.insert(Node(name: name, out: Vec.new()))
+    g.by_name[name] = node
+    return none
+}
+
+func add_edge(mutate g: Graph, from: string, to: string) -> string? {
+    let a = g.by_name.get(from) ?? return "error: unknown {from}"
+    let b = g.by_name.get(to) ?? return "error: unknown {to}"
+    if !a.out.map(|t| t.name).to_vec().contains(to) {
+        a.out.push(b)
+    }
+    return none
+}
+
+func delete_node(deleting g: Graph, name: string) -> string? {
+    let node = g.by_name.get(name) ?? return "error: unknown {name}"
+    g.nodes.delete(node)
+    g.by_name.remove(name)
+    return none
+}
+
+func solve(input: string) -> string {
+    mut g = Graph.new()
+    mut out: Vec<string> = Vec.new()
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        mut err: string? = none
+        if w[0] == "node" {
+            err = add_node(mutate g, w[1])
+        } else if w[0] == "edge" {
+            err = add_edge(mutate g, w[1], w[2])
+        } else if w[0] == "delete" {
+            err = delete_node(deleting g, w[1])
+        } else if w[0] == "out" {
+            if g.by_name.contains(w[1]) {
+                let names = g.out_names(w[1])
+                out.push(if names.is_empty() { "(none)" } else { names.join(" ") })
+            } else {
+                err = "error: unknown {w[1]}"
+            }
+        } else if w[0] == "in" {
+            if g.by_name.contains(w[1]) {
+                let names = g.in_names(w[1])
+                out.push(if names.is_empty() { "(none)" } else { names.join(" ") })
+            } else {
+                err = "error: unknown {w[1]}"
+            }
+        } else if w[0] == "count" {
+            out.push("{g.by_name.len()} nodes {g.edge_count()} edges")
+        } else if w[0] == "path" {
+            if !g.by_name.contains(w[1]) {
+                err = "error: unknown {w[1]}"
+            } else if !g.by_name.contains(w[2]) {
+                err = "error: unknown {w[2]}"
+            } else if g.path(w[1], w[2])? as names {
+                out.push(names.join(" > "))
+            } else {
+                out.push("no path")
+            }
+        }
+        if err? as message { out.push(message) }
+    }
+    return out.join("\n")
+}

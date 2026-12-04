@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Runs a batch of jobs, one line each, and prints one result line per job.
+// Eight worker threads each take every eighth job, so the waits overlap. Each
+// result travels back over a channel tagged with its position, and goes into
+// its own slot, so the output is in input order whichever job finishes first.
+import time
+import time.Duration
+import thread.Thread
+import async.Handles
+import async.Sender
+
+struct Job {
+    name: string
+    size: i64
+}
+
+struct Done {
+    index: usize
+    text: string
+}
+
+const WORKERS: usize = 8
+
+// Stands in for a remote call: every job takes about 100ms.
+func slow(job: Job) -> string {
+    time.sleep(Duration.millis(100))!
+    return "{job.name} {job.size * job.size % 1000}"
+}
+
+func parse(input: string) -> Vec<Job> {
+    mut jobs: Vec<Job> = Vec.new()
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        jobs.push(Job(name: w[0], size: w[1].parse<i64>()!))
+    }
+    return jobs
+}
+
+// Worker `w` handles jobs w, w + WORKERS, w + 2 * WORKERS, ...
+func work(jobs: Vec<Job>, w: usize, tx: Sender<Done>) {
+    mut i = w
+    while i < jobs.len() {
+        tx.send(Done(index: i, text: slow(jobs[i])))!
+        i += WORKERS
+    }
+}
+
+func solve(input: string) -> string {
+    let jobs = parse(input)
+    let (tx, rx) = Channel<Done>.buffered(jobs.len() + 1)
+    mut workers = Handles<void>.new()
+    ensure workers.detach()
+    for w in 0..WORKERS {
+        let mine = jobs.clone()
+        let results = tx.clone()
+        workers.add(Thread.spawn { work(mine, w, results) })
+    }
+    mut slots: Vec<string> = Vec.new()
+    for _ in 0..jobs.len() { slots.push("") }
+    for _ in 0..jobs.len() {
+        let done = rx.receive()!
+        slots[done.index] = done.text
+    }
+    let _ = workers.join_all()
+    return slots.join("\n")
+}

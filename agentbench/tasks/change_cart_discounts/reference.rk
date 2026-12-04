@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A shopping cart driven by command lines. Lines stay in the order the items
+// were first added; prices are in cents. A deal lives on its line, so it goes
+// when the line does; the coupon belongs to the cart.
+struct Line {
+    item: string
+    qty: i64
+    price: i64
+    deal: i64
+}
+
+struct Cart {
+    lines: Vec<Line>
+    coupon: i64
+}
+
+extend Cart {
+    func new() -> Cart {
+        return Cart(lines: Vec.new(), coupon: 0)
+    }
+
+    func find(self, item: string) -> usize? {
+        for i in 0..self.lines.len() {
+            if self.lines[i].item == item { return i }
+        }
+        return none
+    }
+
+    func add(mutate self, item: string, n: i64, price: i64) -> string? {
+        if self.find(item)? as i {
+            let have = self.lines[i].price
+            if have != price { return "error: {item} is priced {have}" }
+            self.lines[i].qty += n
+        } else {
+            self.lines.push(Line(item: item, qty: n, price: price, deal: 0))
+        }
+        return none
+    }
+
+    func remove(mutate self, item: string, n: i64) -> string? {
+        let i = self.find(item) ?? return "error: unknown {item}"
+        let have = self.lines[i].qty
+        if have < n { return "error: only {have} {item} in cart" }
+        self.lines[i].qty -= n
+        if self.lines[i].qty == 0 { self.lines.remove(i) }
+        return none
+    }
+
+    func set_deal(mutate self, item: string, k: i64) -> string? {
+        if k < 2 { return "error: bad deal {k}" }
+        let i = self.find(item) ?? return "error: unknown {item}"
+        self.lines[i].deal = k
+        return none
+    }
+
+    func set_coupon(mutate self, pct: i64) -> string? {
+        if pct < 0 || pct > 99 { return "error: bad percent {pct}" }
+        self.coupon = pct
+        return none
+    }
+
+    func total(self) -> i64 {
+        mut sum = 0
+        for i in 0..self.lines.len() {
+            let l = self.lines[i]
+            mut paid = l.qty
+            if l.deal > 0 { paid -= l.qty / l.deal }
+            sum += paid * l.price
+        }
+        return sum * (100 - self.coupon) / 100
+    }
+
+    func total_text(self) -> string {
+        if self.coupon > 0 { return "total {self.total()} ({self.coupon}% off)" }
+        return "total {self.total()}"
+    }
+}
+
+func solve(input: string) -> string {
+    mut cart = Cart.new()
+    mut out: Vec<string> = Vec.new()
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        mut err: string? = none
+        if w[0] == "add" {
+            err = cart.add(w[1], w[2].parse<i64>()!, w[3].parse<i64>()!)
+        } else if w[0] == "remove" {
+            err = cart.remove(w[1], w[2].parse<i64>()!)
+        } else if w[0] == "deal" {
+            err = cart.set_deal(w[1], w[2].parse<i64>()!)
+        } else if w[0] == "coupon" {
+            err = cart.set_coupon(w[1].parse<i64>()!)
+        } else if w[0] == "total" {
+            out.push(cart.total_text())
+        } else if w[0] == "show" {
+            if cart.lines.is_empty() {
+                out.push("(empty)")
+            } else {
+                for i in 0..cart.lines.len() {
+                    let l = cart.lines[i]
+                    if l.deal > 0 {
+                        out.push("{l.item} x{l.qty} @{l.price} (every {l.deal}th free)")
+                    } else {
+                        out.push("{l.item} x{l.qty} @{l.price}")
+                    }
+                }
+                out.push(cart.total_text())
+            }
+        }
+        if err? as message { out.push(message) }
+    }
+    return out.join("\n")
+}

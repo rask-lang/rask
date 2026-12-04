@@ -1,0 +1,31 @@
+title = "Delete nodes from a graph"
+horizon = "week"
+concepts = ["sharing", "graphs", "edit"]
+issues = []
+
+
+prompt = """
+The program below is a directed graph driven by command lines. `node <name>`
+adds a node, `edge <from> <to>` adds an edge (adding an edge that already exists
+changes nothing, and an edge from a node to itself is fine), `out <name>` prints
+the names its edges lead to in the order the edges were added, or `(none)`,
+`count` prints `<N> nodes <M> edges`, and `path <from> <to>` prints the route
+with the fewest hops as names joined by ` > ` (`no path` when there is none).
+When two routes are equally short, the one found by trying each node's edges in
+the order they were added wins. Mistakes print an error line and change nothing:
+`error: duplicate <name>` and `error: unknown <name>` (for `edge` and `path` the
+first name is checked before the second).
+
+Add two commands.
+
+`delete <name>` removes a node and every edge that leads to it or from it. The
+remaining edges keep their order. The name can be added again later, as a new
+node that has no edges, and nothing the old node had comes back with it. An
+unknown name prints `error: unknown <name>`.
+
+`in <name>` prints the names of the nodes that have an edge to `name`, in name
+order separated by single spaces, or `(none)`. An unknown name prints
+`error: unknown <name>`.
+
+Everything else behaves as before.
+"""

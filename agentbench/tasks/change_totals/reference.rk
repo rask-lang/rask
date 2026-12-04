@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Prices a batch of orders, one per line as `<customer> <item> <quantity>`, and
+// prints what each customer owes. Eight worker threads each take every eighth
+// order, so the price lookups overlap. The running totals sit behind a lock the
+// workers share, taken only for the update, never across a lookup. Addition
+// doesn't care which order orders land in, so the output is the same every run.
+import time
+import time.Duration
+import thread.Thread
+import async.Handles
+import sync.{Shared, Mutex}
+
+struct Order {
+    customer: string
+    item: string
+    quantity: i64
+}
+
+struct Totals {
+    owed: Map<string, i64>
+    unknown: i64
+}
+
+const WORKERS: usize = 8
+
+// Stands in for a price lookup over the network: every call takes about 100ms.
+// Returns the unit price, or -1 for an item the catalogue doesn't know.
+func slow(item: string) -> i64 {
+    time.sleep(Duration.millis(100))!
+    if item.starts_with("x") { return -1 }
+    return item.len().wrap<i64>() * 7 % 50 + 3
+}
+
+func parse(input: string) -> Vec<Order> {
+    mut orders: Vec<Order> = Vec.new()
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        orders.push(Order(customer: w[0], item: w[1], quantity: w[2].parse<i64>()!))
+    }
+    return orders
+}
+
+// Worker `w` prices orders w, w + WORKERS, w + 2 * WORKERS, ...
+func work(orders: Vec<Order>, w: usize, totals: Shared<Totals, Mutex>) {
+    mut i = w
+    while i < orders.len() {
+        let order = orders[i]
+        let price = slow(order.item)
+        with totals.write() as t {
+            if !t.owed.contains(order.customer) { t.owed[order.customer] = 0 }
+            if price < 0 {
+                t.unknown += 1
+            } else {
+                t.owed[order.customer] += price * order.quantity
+            }
+        }
+        i += WORKERS
+    }
+}
+
+func solve(input: string) -> string {
+    let orders = parse(input)
+    let totals = Shared.mutex(Totals(owed: Map.new(), unknown: 0))
+    mut workers = Handles<void>.new()
+    ensure workers.detach()
+    for w in 0..WORKERS {
+        let mine = orders.clone()
+        let shared = totals.clone()
+        workers.add(Thread.spawn { work(mine, w, shared) })
+    }
+    let _ = workers.join_all()
+    mut out: Vec<string> = Vec.new()
+    with totals.read() as t {
+        mut names = t.owed.keys().to_vec()
+        names.sort()
+        for name in names {
+            out.push("{name} {t.owed[name]}")
+        }
+        out.push("unknown {t.unknown}")
+    }
+    return out.join("\n")
+}

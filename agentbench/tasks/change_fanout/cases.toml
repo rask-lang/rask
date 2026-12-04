@@ -1,0 +1,520 @@
+[[visible]]
+input = """
+fetch0 74556
+load1 33382
+load2 64887
+scan3 61848
+scan4 27469
+load5 63894
+load6 51043
+scan7 79568
+"""
+output = """
+fetch0 136
+load1 924
+load2 769
+scan3 104
+scan4 961
+load5 236
+load6 849
+scan7 624"""
+
+[[visible]]
+input = """
+load0 11954
+load1 47274
+fetch2 96415
+sync3 32925
+fetch4 79484
+load5 76129
+fetch6 56398
+scan7 94716
+sync8 71276
+scan9 65756
+sync10 4658
+load11 47662
+scan12 41691
+scan13 55473
+fetch14 73417
+fetch15 30899
+"""
+output = """
+load0 116
+load1 76
+fetch2 225
+sync3 625
+fetch4 256
+load5 641
+fetch6 404
+scan7 656
+sync8 176
+scan9 536
+sync10 964
+load11 244
+scan12 481
+scan13 729
+fetch14 889
+fetch15 201"""
+
+[[visible]]
+input = """
+fetch0 77628
+fetch1 48440
+scan2 81964
+load3 79327
+load4 61453
+sync5 72142
+fetch6 25082
+scan7 70856
+scan8 52003
+fetch9 30348
+fetch10 68524
+scan11 97107
+load12 87953
+load13 20842
+load14 39437
+load15 35264
+"""
+output = """
+fetch0 384
+fetch1 600
+scan2 296
+load3 929
+load4 209
+sync5 164
+fetch6 724
+scan7 736
+scan8 9
+fetch9 104
+fetch10 576
+scan11 449
+load12 209
+load13 964
+load14 969
+load15 696"""
+
+[[visible]]
+input = """
+fetch0 39703
+load1 94481
+scan2 62717
+fetch3 11759
+load4 2547
+scan5 71961
+sync6 7663
+fetch7 68151
+sync8 36215
+fetch9 13867
+sync10 28051
+load11 83926
+sync12 35568
+fetch13 21553
+sync14 37913
+sync15 11316
+sync16 87991
+scan17 66266
+fetch18 23253
+fetch19 62024
+sync20 11660
+sync21 895
+sync22 74971
+sync23 66583
+"""
+output = """
+fetch0 209
+load1 361
+scan2 89
+fetch3 81
+load4 209
+scan5 521
+sync6 569
+fetch7 801
+sync8 225
+fetch9 689
+sync10 601
+load11 476
+sync12 624
+fetch13 809
+sync14 569
+sync15 856
+sync16 81
+scan17 756
+fetch18 9
+fetch19 576
+sync20 600
+sync21 25
+sync22 841
+sync23 889"""
+
+[[hidden]]
+input = """
+"""
+output = """
+"""
+
+[[hidden]]
+input = """
+sync0 97177
+"""
+output = """
+sync0 329"""
+
+[[hidden]]
+input = """
+load0 63524
+sync1 4776
+load2 19031
+"""
+output = """
+load0 576
+sync1 176
+load2 961"""
+
+[[hidden]]
+input = """
+sync0 19722
+scan1 85269
+load2 9444
+load3 47881
+load4 66460
+fetch5 4864
+load6 56788
+scan7 9106
+fetch8 11839
+"""
+output = """
+sync0 284
+scan1 361
+load2 136
+load3 161
+load4 600
+fetch5 496
+load6 944
+scan7 236
+fetch8 921"""
+
+[[hidden]]
+input = """
+fetch0 48500
+scan1 16508
+fetch2 92331
+load3 11115
+fetch4 32382
+fetch5 52471
+load6 60129
+scan7 59342
+"""
+output = """
+fetch0 0
+scan1 64
+fetch2 561
+load3 225
+fetch4 924
+fetch5 841
+load6 641
+scan7 964"""
+
+[[hidden]]
+input = """
+scan0 80325
+fetch1 24348
+load2 44295
+load3 43731
+load4 95395
+scan5 94985
+fetch6 31146
+
+fetch7 66307
+load8 90185
+load9 38115
+fetch10 95069
+load11 34911
+scan12 36805
+load13 26096
+load14 53845
+
+scan15 64399
+
+"""
+output = """
+scan0 625
+fetch1 104
+load2 25
+load3 361
+load4 25
+scan5 225
+fetch6 316
+fetch7 249
+load8 225
+load9 225
+fetch10 761
+load11 921
+scan12 25
+load13 216
+load14 25
+scan15 201"""
+
+[[hidden]]
+input = """
+load0 56165
+scan1 75721
+load2 26963
+scan3 64345
+sync4 85601
+fetch5 4459
+scan6 42911
+load7 32717
+sync8 5790
+scan9 18128
+sync10 49967
+scan11 37124
+sync12 59827
+fetch13 89847
+sync14 86699
+sync15 17379
+scan16 31326
+scan17 80339
+scan18 5751
+load19 30837
+fetch20 25502
+sync21 70249
+sync22 31431
+sync23 87334
+"""
+output = """
+load0 225
+scan1 841
+load2 369
+scan3 25
+sync4 201
+fetch5 681
+scan6 921
+load7 89
+sync8 100
+scan9 384
+sync10 89
+scan11 376
+sync12 929
+fetch13 409
+sync14 601
+sync15 641
+scan16 276
+scan17 921
+scan18 1
+load19 569
+fetch20 4
+sync21 1
+sync22 761
+sync23 556"""
+
+[[hidden]]
+input = """
+scan0 73320
+scan1 59172
+fetch2 24153
+scan3 82509
+fetch4 12286
+fetch5 11834
+load6 77995
+scan7 85660
+fetch8 81624
+
+load9 7755
+
+fetch10 78543
+
+scan11 42717
+fetch12 67992
+sync13 65456
+
+load14 59893
+scan15 72205
+load16 92724
+fetch17 67174
+load18 73762
+scan19 14079
+scan20 8709
+load21 27934
+load22 61552
+scan23 54972
+
+"""
+output = """
+scan0 400
+scan1 584
+fetch2 409
+scan3 81
+fetch4 796
+fetch5 556
+load6 25
+scan7 600
+fetch8 376
+load9 25
+fetch10 849
+scan11 89
+fetch12 64
+sync13 936
+load14 449
+scan15 25
+load16 176
+fetch17 276
+load18 644
+scan19 241
+scan20 681
+load21 356
+load22 704
+scan23 784"""
+
+[[hidden]]
+input = """
+scan0 35207
+sync1 18640
+scan2 1373
+sync3 63197
+sync4 84282
+scan5 90467
+fetch6 73113
+load7 86630
+fetch8 57628
+sync9 21218
+sync10 27508
+load11 75475
+fetch12 9729
+sync13 89267
+scan14 11399
+load15 7917
+fetch16 11874
+scan17 58112
+load18 86570
+scan19 17653
+sync20 81404
+fetch21 91285
+load22 72714
+fetch23 66435
+load24 52446
+scan25 87525
+scan26 62440
+scan27 70879
+load28 83931
+load29 25098
+sync30 46656
+sync31 90404
+"""
+output = """
+scan0 849
+sync1 600
+scan2 129
+sync3 809
+sync4 524
+scan5 89
+fetch6 769
+load7 900
+fetch8 384
+sync9 524
+sync10 64
+load11 625
+fetch12 441
+sync13 289
+scan14 201
+load15 889
+fetch16 876
+scan17 544
+load18 900
+scan19 409
+sync20 216
+fetch21 225
+load22 796
+fetch23 225
+load24 916
+scan25 625
+scan26 600
+scan27 641
+load28 761
+load29 604
+sync30 336
+sync31 216"""
+
+[[hidden]]
+input = """
+sync0 38060
+fetch1 85410
+fetch2 87268
+fetch3 29462
+fetch4 17017
+load5 69590
+fetch6 97558
+sync7 3878
+scan8 16503
+load9 36104
+fetch10 11084
+sync11 59072
+scan12 18235
+sync13 46577
+fetch14 63753
+scan15 87863
+sync16 56287
+sync17 85835
+load18 45298
+sync19 90510
+scan20 72593
+fetch21 57671
+scan22 70201
+fetch23 38394
+fetch24 23465
+sync25 33152
+sync26 60172
+sync27 79313
+sync28 51822
+fetch29 75605
+scan30 72043
+fetch31 74052
+fetch32 25439
+sync33 17133
+load34 56360
+scan35 51027
+load36 94175
+scan37 5613
+fetch38 18528
+scan39 91455
+"""
+output = """
+sync0 600
+fetch1 100
+fetch2 824
+fetch3 444
+fetch4 289
+load5 100
+fetch6 364
+sync7 884
+scan8 9
+load9 816
+fetch10 56
+sync11 184
+scan12 225
+sync13 929
+fetch14 9
+scan15 769
+sync16 369
+sync17 225
+load18 804
+sync19 100
+scan20 649
+fetch21 241
+scan22 401
+fetch23 236
+fetch24 225
+sync25 104
+sync26 584
+sync27 969
+sync28 684
+fetch29 25
+scan30 849
+fetch31 704
+fetch32 721
+sync33 689
+load34 600
+scan35 729
+load36 625
+scan37 769
+fetch38 784
+scan39 25"""

@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Prices a batch of orders, one per line as `<customer> <item> <quantity>`, and
+// prints what each customer owes.
+import time
+import time.Duration
+
+struct Order {
+    customer: string
+    item: string
+    quantity: i64
+}
+
+// Stands in for a price lookup over the network: every call takes about 100ms.
+// Returns the unit price, or -1 for an item the catalogue doesn't know.
+func slow(item: string) -> i64 {
+    time.sleep(Duration.millis(100))!
+    if item.starts_with("x") { return -1 }
+    return item.len().wrap<i64>() * 7 % 50 + 3
+}
+
+func parse(input: string) -> Vec<Order> {
+    mut orders: Vec<Order> = Vec.new()
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        orders.push(Order(customer: w[0], item: w[1], quantity: w[2].parse<i64>()!))
+    }
+    return orders
+}
+
+func solve(input: string) -> string {
+    let orders = parse(input)
+    mut totals: Map<string, i64> = Map.new()
+    mut unknown = 0
+    for order in orders {
+        let price = slow(order.item)
+        if !totals.contains(order.customer) { totals[order.customer] = 0 }
+        if price < 0 {
+            unknown += 1
+        } else {
+            totals[order.customer] += price * order.quantity
+        }
+    }
+    mut names = totals.keys().to_vec()
+    names.sort()
+    mut out: Vec<string> = Vec.new()
+    for name in names {
+        out.push("{name} {totals[name]}")
+    }
+    out.push("unknown {unknown}")
+    return out.join("\n")
+}

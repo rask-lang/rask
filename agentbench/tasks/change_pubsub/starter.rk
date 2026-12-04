@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A message broker driven by command lines. Each topic keeps its own list of
+// subscribers, and each subscriber on it has an inbox for that topic.
+struct Subscriber {
+    name: string
+    inbox: Vec<string>
+}
+
+struct Broker {
+    topics: Map<string, Vec<Subscriber>>
+}
+
+extend Broker {
+    func new() -> Broker {
+        return Broker(topics: Map.new())
+    }
+
+    func position(self, topic: string, name: string) -> usize? {
+        if !self.topics.contains(topic) { return none }
+        let subs = self.topics[topic]
+        for i in 0..subs.len() {
+            if subs[i].name == name { return i }
+        }
+        return none
+    }
+
+    func subscribe(mutate self, topic: string, name: string) -> string? {
+        if self.position(topic, name)? {
+            return "error: {name} already subscribed to {topic}"
+        }
+        if !self.topics.contains(topic) { self.topics[topic] = Vec.new() }
+        self.topics[topic].push(Subscriber(name: name, inbox: Vec.new()))
+        return none
+    }
+
+    func publish(mutate self, topic: string, text: string) -> usize {
+        if !self.topics.contains(topic) { return 0 }
+        let count = self.topics[topic].len()
+        for i in 0..count {
+            self.topics[topic][i].inbox.push(text)
+        }
+        return count
+    }
+
+    func read(mutate self, topic: string, name: string) -> string? {
+        let at = self.position(topic, name) ?? return none
+        let items = self.topics[topic][at].inbox.clone()
+        self.topics[topic][at].inbox.clear()
+        return if items.is_empty() { "(none)" } else { items.join(" ") }
+    }
+
+    func subscribers(self, topic: string) -> Vec<string> {
+        if !self.topics.contains(topic) { return Vec.new() }
+        return self.topics[topic].map(|s| s.name).to_vec()
+    }
+}
+
+func solve(input: string) -> string {
+    mut broker = Broker.new()
+    mut out: Vec<string> = Vec.new()
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        mut err: string? = none
+        if w[0] == "subscribe" {
+            err = broker.subscribe(w[1], w[2])
+        } else if w[0] == "publish" {
+            out.push("delivered {broker.publish(w[1], w[2])}")
+        } else if w[0] == "read" {
+            if broker.read(w[1], w[2])? as items {
+                out.push(items)
+            } else {
+                err = "error: {w[2]} is not subscribed to {w[1]}"
+            }
+        } else if w[0] == "subscribers" {
+            let names = broker.subscribers(w[1])
+            out.push(if names.is_empty() { "(none)" } else { names.join(" ") })
+        }
+        if err? as message { out.push(message) }
+    }
+    return out.join("\n")
+}

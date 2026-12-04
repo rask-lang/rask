@@ -1,0 +1,560 @@
+[[visible]]
+input = """
+set a 1
+set b 2
+cap 2
+set c 3
+get b
+set d 4
+order
+keys
+"""
+output = """
+evict a
+2
+evict c
+b d
+b d"""
+
+[[visible]]
+input = """
+cap 3
+set a 1
+set b 2
+set c 3
+get a
+set d 4
+set e 5
+order
+size
+"""
+output = """
+1
+evict b
+evict c
+a d e
+3"""
+
+[[visible]]
+input = """
+set x 1
+set y 2
+set z 3
+cap 1
+order
+get x
+get z
+"""
+output = """
+evict x
+evict y
+z
+none
+3"""
+
+[[hidden]]
+input = """
+order
+keys
+size
+get a
+del a
+"""
+output = """
+(empty)
+(empty)
+0
+none
+absent"""
+
+[[hidden]]
+input = """
+cap 2
+set a 1
+set b 2
+set a 9
+set c 3
+order
+get a
+get b
+"""
+output = """
+evict b
+a c
+9
+none"""
+
+[[hidden]]
+input = """
+cap 2
+set a 1
+set b 2
+del a
+set c 3
+set d 4
+order
+size
+"""
+output = """
+deleted
+evict b
+c d
+2"""
+
+[[hidden]]
+input = """
+cap 1
+set a 1
+set b 2
+set c 3
+get a
+get c
+order
+"""
+output = """
+evict a
+evict b
+none
+3
+c"""
+
+[[hidden]]
+input = """
+set a 1
+set b 2
+set c 3
+set d 4
+get a
+cap 3
+order
+cap 10
+set e 5
+order
+size
+"""
+output = """
+1
+evict b
+c d a
+c d a e
+4"""
+
+[[hidden]]
+input = """
+cap 3
+set a 1
+set b 2
+set c 3
+get zz
+size
+keys
+order
+set d 4
+order
+"""
+output = """
+none
+3
+a b c
+a b c
+evict a
+b c d"""
+
+[[hidden]]
+input = """
+cap 2
+set a 1
+set b 2
+set a 1
+set b 2
+set a 5
+order
+keys
+"""
+output = """
+b a
+a b"""
+
+[[hidden]]
+input = """
+get b
+set a v63
+get d
+del d
+get a
+set d v97
+get a
+get c
+get b
+order
+set a v83
+set e v48
+size
+get a
+keys
+set e v29
+del b
+keys
+del d
+keys
+cap 3
+set a v92
+set c v42
+keys
+get d
+set b v75
+del d
+set e v4
+set d v51
+get d
+get c
+set c v84
+set e v20
+del e
+get c
+get a
+get c
+get e
+get d
+get b
+del a
+keys
+set e v65
+keys
+set e v34
+get e
+set a v94
+del e
+del e
+set b v7
+order
+get e
+set e v45
+set d v68
+get e
+set e v76
+del a
+get b
+order
+del e
+"""
+output = """
+none
+none
+absent
+v63
+v63
+none
+none
+d a
+3
+v83
+a d e
+absent
+a d e
+deleted
+a e
+a c e
+none
+evict e
+absent
+evict a
+evict c
+v51
+none
+evict b
+deleted
+v84
+none
+v84
+none
+v51
+none
+absent
+c d
+c d e
+v34
+evict c
+deleted
+absent
+d a b
+none
+evict d
+evict a
+v45
+absent
+v7
+d e b
+deleted"""
+
+[[hidden]]
+input = """
+set a v46
+get c
+set e v27
+get a
+size
+del g
+get f
+get h
+order
+get f
+cap 4
+order
+order
+get c
+set d v22
+set f v65
+size
+size
+del h
+del f
+set f v57
+keys
+get g
+get h
+get d
+get h
+get f
+order
+set h v92
+get h
+keys
+order
+del e
+set h v90
+set g v26
+get h
+del b
+get f
+size
+set b v83
+cap 2
+set a v29
+del b
+order
+del d
+set a v91
+set a v46
+set c v3
+set b v8
+set a v2
+set f v20
+get c
+set a v5
+set d v4
+set a v78
+set b v62
+set a v70
+order
+order
+get c
+cap 6
+set d v87
+del f
+set a v16
+get g
+set f v43
+set e v53
+get a
+get c
+set e v20
+set c v81
+get d
+size
+get d
+set b v75
+get d
+set f v54
+get e
+set a v49
+set g v65
+"""
+output = """
+none
+v46
+2
+absent
+none
+none
+e a
+none
+e a
+e a
+none
+4
+4
+absent
+deleted
+a d e f
+none
+none
+v22
+none
+v57
+e a d f
+evict e
+v92
+a d f h
+a d f h
+absent
+evict a
+v90
+absent
+v57
+4
+evict d
+evict g
+evict h
+evict f
+deleted
+a
+absent
+evict a
+evict c
+evict b
+none
+evict f
+evict d
+b a
+b a
+none
+absent
+none
+v16
+none
+v87
+6
+v87
+v87
+v20
+evict c"""
+
+[[hidden]]
+input = """
+get a
+set a v77
+get b
+get a
+set b v29
+cap 2
+size
+get b
+get c
+order
+get a
+set c v1
+del c
+del a
+set c v99
+del a
+get b
+keys
+get b
+set b v73
+size
+order
+set a v63
+set a v86
+del b
+set b v49
+set c v74
+get b
+get b
+order
+get c
+get a
+size
+get c
+get c
+del c
+set c v15
+get a
+size
+set a v8
+order
+set a v98
+order
+get a
+set a v75
+get b
+get b
+set a v9
+get a
+keys
+set b v33
+get a
+set b v17
+set b v66
+get b
+get c
+get a
+set c v81
+get c
+set b v33
+set c v43
+del a
+set c v48
+get c
+set a v80
+get b
+order
+get c
+get c
+set c v86
+"""
+output = """
+none
+none
+v77
+2
+v29
+none
+a b
+v77
+evict b
+deleted
+deleted
+absent
+none
+c
+none
+2
+c b
+evict c
+deleted
+evict a
+v49
+v49
+c b
+v74
+none
+2
+v74
+v74
+deleted
+none
+2
+evict b
+c a
+c a
+v98
+none
+none
+v9
+a c
+evict c
+v9
+v66
+none
+v9
+evict b
+v81
+evict a
+absent
+v48
+evict b
+none
+c a
+v48
+v48"""

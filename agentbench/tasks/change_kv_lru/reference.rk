@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A key-value store driven by command lines: set, get, del, size, keys.
+// `order` lists keys least recently used first; the capacity is optional.
+struct Store {
+    values: Map<string, string>
+    order: Vec<string>
+    capacity: usize?
+}
+
+extend Store {
+    func new() -> Store {
+        return Store(values: Map.new(), order: Vec.new(), capacity: none)
+    }
+
+    func touch(mutate self, key: string) {
+        for i in 0..self.order.len() {
+            if self.order[i] == key {
+                self.order.remove(i)
+                break
+            }
+        }
+        self.order.push(key)
+    }
+
+    // Evicts the least recently used keys until the store fits, returning them.
+    func shrink(mutate self) -> Vec<string> {
+        mut evicted: Vec<string> = Vec.new()
+        if self.capacity? as cap {
+            while self.values.len() > cap {
+                let old = self.order.remove(0)
+                self.values.remove(old)
+                evicted.push(old)
+            }
+        }
+        return evicted
+    }
+
+    func set(mutate self, key: string, value: string) -> Vec<string> {
+        self.values[key] = value
+        self.touch(key)
+        return self.shrink()
+    }
+
+    func get(mutate self, key: string) -> string? {
+        let value = self.values.get(key)
+        if value? {
+            self.touch(key)
+        }
+        return value
+    }
+
+    func del(mutate self, key: string) -> bool {
+        if !self.values.contains(key) { return false }
+        self.values.remove(key)
+        for i in 0..self.order.len() {
+            if self.order[i] == key {
+                self.order.remove(i)
+                break
+            }
+        }
+        return true
+    }
+
+    func size(self) -> usize {
+        return self.values.len()
+    }
+
+    func keys(self) -> Vec<string> {
+        mut keys = self.values.keys().to_vec()
+        keys.sort()
+        return keys
+    }
+}
+
+func solve(input: string) -> string {
+    mut store = Store.new()
+    mut out: Vec<string> = Vec.new()
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        if w[0] == "set" {
+            for key in store.set(w[1], w[2]) {
+                out.push("evict {key}")
+            }
+        } else if w[0] == "get" {
+            out.push(store.get(w[1]) ?? "none")
+        } else if w[0] == "del" {
+            out.push(if store.del(w[1]) { "deleted" } else { "absent" })
+        } else if w[0] == "size" {
+            out.push("{store.size()}")
+        } else if w[0] == "keys" {
+            let keys = store.keys()
+            out.push(if keys.is_empty() { "(empty)" } else { keys.join(" ") })
+        } else if w[0] == "cap" {
+            store.capacity = w[1].parse<usize>()!
+            for key in store.shrink() {
+                out.push("evict {key}")
+            }
+        } else if w[0] == "order" {
+            out.push(if store.order.is_empty() { "(empty)" } else { store.order.join(" ") })
+        }
+    }
+    return out.join("\n")
+}

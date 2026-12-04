@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A bank driven by command lines. Every member has an account of their own.
+struct Member {
+    balance: i64
+}
+
+struct Bank {
+    members: Map<string, Member>
+}
+
+extend Bank {
+    func new() -> Bank {
+        return Bank(members: Map.new())
+    }
+
+    func join(mutate self, name: string) -> string? {
+        if self.members.contains(name) { return "error: duplicate {name}" }
+        self.members[name] = Member(balance: 0)
+        return none
+    }
+
+    func deposit(mutate self, name: string, amount: i64) -> string? {
+        if !self.members.contains(name) { return "error: unknown {name}" }
+        self.members[name].balance += amount
+        return none
+    }
+
+    func withdraw(mutate self, name: string, amount: i64) -> string? {
+        if !self.members.contains(name) { return "error: unknown {name}" }
+        if self.members[name].balance < amount { return "error: insufficient funds" }
+        self.members[name].balance -= amount
+        return none
+    }
+
+    func transfer(mutate self, from: string, to: string, amount: i64) -> string? {
+        if !self.members.contains(from) { return "error: unknown {from}" }
+        if !self.members.contains(to) { return "error: unknown {to}" }
+        if self.members[from].balance < amount { return "error: insufficient funds" }
+        self.members[from].balance -= amount
+        self.members[to].balance += amount
+        return none
+    }
+
+    func names(self) -> Vec<string> {
+        mut names = self.members.keys().to_vec()
+        names.sort()
+        return names
+    }
+}
+
+func solve(input: string) -> string {
+    mut bank = Bank.new()
+    mut out: Vec<string> = Vec.new()
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        mut err: string? = none
+        if w[0] == "join" {
+            err = bank.join(w[1])
+        } else if w[0] == "deposit" {
+            err = bank.deposit(w[1], w[2].parse<i64>()!)
+        } else if w[0] == "withdraw" {
+            err = bank.withdraw(w[1], w[2].parse<i64>()!)
+        } else if w[0] == "transfer" {
+            err = bank.transfer(w[1], w[2], w[3].parse<i64>()!)
+        } else if w[0] == "balance" {
+            if bank.members.contains(w[1]) {
+                out.push("{w[1]}: {bank.members[w[1]].balance}")
+            } else {
+                err = "error: unknown {w[1]}"
+            }
+        } else if w[0] == "report" {
+            mut total: i64 = 0
+            for name in bank.names() {
+                let balance = bank.members[name].balance
+                out.push("{name} {balance}")
+                total += balance
+            }
+            out.push("total {total}")
+        }
+        if err? as message { out.push(message) }
+    }
+    return out.join("\n")
+}

@@ -1,0 +1,26 @@
+title = "Add undo and redo to a text buffer"
+horizon = "week"
+concepts = ["state", "edit", "history"]
+issues = []
+
+
+prompt = """
+The program below is a text buffer driven by command lines, one per line:
+`insert <pos> <text>` puts the text (everything after the position, spaces
+included) at index `pos`, `delete <pos> <n>` removes `n` characters from `pos`,
+`show` prints the buffer between bars, and `len` prints its length. An edit that
+doesn't fit prints an error and changes nothing.
+
+Add two commands, `undo` and `redo`.
+
+`undo` reverses the most recent edit that succeeded and hasn't been undone
+yet, so repeated `undo` walks back through the history. `redo` applies again
+the edit most recently undone. A successful `insert` or `delete` after an `undo`
+throws away whatever could still be redone. An edit that failed with an error
+isn't part of the history and doesn't throw anything away. `show` and `len`
+aren't edits either.
+
+With nothing to undo, `undo` prints `nothing to undo`; with nothing to redo,
+`redo` prints `nothing to redo`. A successful `undo` or `redo` prints nothing.
+Everything else behaves as before.
+"""

@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A warehouse driven by command lines. Stock is a count of units per item.
+struct Warehouse {
+    units: Map<string, i64>
+}
+
+extend Warehouse {
+    func new() -> Warehouse {
+        return Warehouse(units: Map.new())
+    }
+
+    func stock(mutate self, item: string, n: i64) {
+        if self.units.contains(item) {
+            self.units[item] += n
+        } else {
+            self.units[item] = n
+        }
+    }
+
+    func take(mutate self, item: string, n: i64) -> string? {
+        if !self.units.contains(item) { return "error: unknown {item}" }
+        let have = self.units[item]
+        if have < n { return "error: only {have} {item} on hand" }
+        self.units[item] -= n
+        return none
+    }
+
+    func names(self) -> Vec<string> {
+        mut names = self.units.keys().to_vec()
+        names.sort()
+        return names
+    }
+}
+
+func solve(input: string) -> string {
+    mut house = Warehouse.new()
+    mut out: Vec<string> = Vec.new()
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        mut err: string? = none
+        if w[0] == "stock" {
+            house.stock(w[1], w[2].parse<i64>()!)
+        } else if w[0] == "take" {
+            err = house.take(w[1], w[2].parse<i64>()!)
+        } else if w[0] == "count" {
+            if house.units.contains(w[1]) {
+                out.push("{house.units[w[1]]}")
+            } else {
+                err = "error: unknown {w[1]}"
+            }
+        } else if w[0] == "report" {
+            if house.units.is_empty() { out.push("(empty)") }
+            for item in house.names() {
+                out.push("{item} {house.units[item]}")
+            }
+        }
+        if err? as message { out.push(message) }
+    }
+    return out.join("\n")
+}

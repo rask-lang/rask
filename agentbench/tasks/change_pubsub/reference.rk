@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A message broker driven by command lines. A subscriber is one inbox in a rack,
+// found by name, and every topic they join holds a link to that same inbox. A
+// publish writes through each topic's links, so a subscriber on several topics
+// gets everything in one place.
+import memory.Rack
+import memory.Link
+
+struct Inbox {
+    name: string
+    items: Vec<string>
+}
+
+struct Broker {
+    inboxes: Rack<Inbox>
+    by_name: Map<string, Link<Inbox>>
+    topics: Map<string, Vec<Link<Inbox>>>
+}
+
+extend Broker {
+    func new() -> Broker {
+        return Broker(inboxes: Rack<Inbox>.new(), by_name: Map.new(), topics: Map.new())
+    }
+
+    func subscribers(self, topic: string) -> Vec<string> {
+        if !self.topics.contains(topic) { return Vec.new() }
+        return self.topics[topic].map(|inbox| inbox.name).to_vec()
+    }
+}
+
+// Free functions rather than methods: `mutate self` can't write a node through
+// a rack field today, while `mutate broker: Broker` can.
+func subscribe(mutate broker: Broker, topic: string, name: string) -> string? {
+    if broker.subscribers(topic).contains(name) {
+        return "error: {name} already subscribed to {topic}"
+    }
+    if !broker.by_name.contains(name) {
+        let inbox = broker.inboxes.insert(Inbox(name: name, items: Vec.new()))
+        broker.by_name[name] = inbox
+    }
+    if !broker.topics.contains(topic) { broker.topics[topic] = Vec.new() }
+    let inbox = broker.by_name[name]
+    broker.topics[topic].push(inbox)
+    return none
+}
+
+func unsubscribe(mutate broker: Broker, topic: string, name: string) -> string? {
+    let subs = broker.subscribers(topic)
+    for i in 0..subs.len() {
+        if subs[i] == name {
+            broker.topics[topic].remove(i)
+            return none
+        }
+    }
+    return "error: {name} is not subscribed to {topic}"
+}
+
+func publish(mutate broker: Broker, topic: string, text: string) -> usize {
+    if !broker.topics.contains(topic) { return 0 }
+    let count = broker.topics[topic].len()
+    for inbox in broker.topics[topic] {
+        inbox.items.push("{topic}:{text}")
+    }
+    return count
+}
+
+func read(mutate broker: Broker, name: string) -> string? {
+    let inbox = broker.by_name.get(name) ?? return none
+    let items = inbox.items.clone()
+    inbox.items.clear()
+    return if items.is_empty() { "(none)" } else { items.join(" ") }
+}
+
+func solve(input: string) -> string {
+    mut broker = Broker.new()
+    mut out: Vec<string> = Vec.new()
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        mut err: string? = none
+        if w[0] == "subscribe" {
+            err = subscribe(mutate broker, w[1], w[2])
+        } else if w[0] == "unsubscribe" {
+            err = unsubscribe(mutate broker, w[1], w[2])
+        } else if w[0] == "publish" {
+            out.push("delivered {publish(mutate broker, w[1], w[2])}")
+        } else if w[0] == "read" {
+            if read(mutate broker, w[1])? as items {
+                out.push(items)
+            } else {
+                err = "error: unknown {w[1]}"
+            }
+        } else if w[0] == "subscribers" {
+            let names = broker.subscribers(w[1])
+            out.push(if names.is_empty() { "(none)" } else { names.join(" ") })
+        }
+        if err? as message { out.push(message) }
+    }
+    return out.join("\n")
+}

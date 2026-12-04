@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An org chart driven by command lines: hire, show, team.
+// Every person owns their reports, so the chart is a tree of nested values.
+struct Person {
+    name: string
+    reports: Vec<Person>
+}
+
+func exists(people: Vec<Person>, name: string) -> bool {
+    for p in people {
+        if p.name == name || exists(p.reports, name) { return true }
+    }
+    return false
+}
+
+// Adds `name` under `boss` somewhere in `people`; false if boss isn't there.
+func add_under(mutate people: Vec<Person>, boss: string, name: string) -> bool {
+    for mutate p in people {
+        if p.name == boss {
+            p.reports.push(Person(name: name, reports: Vec.new()))
+            return true
+        }
+        if add_under(mutate p.reports, boss, name) { return true }
+    }
+    return false
+}
+
+// Everyone below this list, at any depth, plus the list itself.
+func headcount(people: Vec<Person>) -> usize {
+    mut total = people.len()
+    for p in people {
+        total += headcount(p.reports)
+    }
+    return total
+}
+
+func team_size(people: Vec<Person>, name: string) -> usize? {
+    for p in people {
+        if p.name == name { return headcount(p.reports) }
+        if team_size(p.reports, name)? as n { return n }
+    }
+    return none
+}
+
+func render(people: Vec<Person>, depth: usize, mutate out: Vec<string>) {
+    let indent = " ".repeat(depth * 2)
+    for p in people {
+        out.push("{indent}{p.name}")
+        render(p.reports, depth + 1, mutate out)
+    }
+}
+
+func solve(input: string) -> string {
+    mut tops: Vec<Person> = Vec.new()
+    mut out: Vec<string> = Vec.new()
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        if w[0] == "hire" {
+            let name = w[1]
+            let boss = w[2]
+            if exists(tops, name) {
+                out.push("error: duplicate {name}")
+            } else if boss == "-" {
+                tops.push(Person(name: name, reports: Vec.new()))
+            } else if !add_under(mutate tops, boss, name) {
+                out.push("error: unknown boss {boss}")
+            }
+        } else if w[0] == "show" {
+            if tops.is_empty() {
+                out.push("(empty)")
+            } else {
+                render(tops, 0, mutate out)
+            }
+        } else if w[0] == "team" {
+            if team_size(tops, w[1])? as n {
+                out.push("{n}")
+            } else {
+                out.push("error: unknown {w[1]}")
+            }
+        }
+    }
+    return out.join("\n")
+}

@@ -1,0 +1,25 @@
+title = "Price orders on eight threads"
+horizon = "week"
+concepts = ["concurrency", "sharing", "edit"]
+issues = []
+
+run_limit = 7
+
+prompt = """
+The program below prices a batch of orders, one per line as `<customer> <item>
+<quantity>`, and prints what each customer owes: one `<customer> <total>` line
+per customer in name order, then `unknown <n>`, the number of orders whose item
+the catalogue doesn't know. Each order's price comes from `slow`, which waits
+100ms and answers the unit price, or -1 for an unknown item; unknown orders add
+nothing to a total, but the customer still gets a line. It does the lookups one
+after another, so a batch of 64 takes over six seconds.
+
+`slow` stands in for a lookup over the network. Leave it as it is and keep
+calling it exactly once per order.
+
+Change `solve` to do the lookups on 8 worker threads so the waits overlap, with
+the totals kept in one place that all the workers add to. The output must not
+change, and must be the same every run, whichever lookup finishes first.
+
+Everything else behaves as before.
+"""
