@@ -843,6 +843,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             into: match other {
                                 Owner::Closure => rask_ownership::Sink::Closure,
                                 Owner::Payload(_) => rask_ownership::Sink::Payload { variant: "Some".to_string() },
+                                Owner::WithValue(binding) => rask_ownership::Sink::WithValue { binding },
                                 _ => rask_ownership::Sink::Element,
                             },
                             call: view.path,
@@ -891,6 +892,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         },
                         Owner::TakeArg(callee) => Sink::TakeArg { callee },
                         Owner::Closure => Sink::Closure,
+                        Owner::WithValue(binding) => Sink::WithValue { binding },
                     };
                     (
                         K::FieldViewStored { into, path: view.path, root: view.root, field_ty: view.ty, bound: view.bound },

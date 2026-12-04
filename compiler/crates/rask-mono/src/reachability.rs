@@ -760,6 +760,7 @@ impl<'a> Monomorphizer<'a> {
             let mangled = mangle_name(&item.name, &item.type_args, self.typed.map(|t| &t.types));
             self.results.push(MonoFunction {
                 name: mangled,
+                declared: item.name.clone(),
                 type_args: item.type_args,
                 projections,
                 calls: std::mem::take(&mut self.records),

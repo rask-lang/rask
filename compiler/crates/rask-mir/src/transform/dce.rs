@@ -127,6 +127,8 @@ mod tests {
             linear_locals: Default::default(),
             empty_values: Default::default(),
             views: Default::default(),
+            with_values: Default::default(),
+            lends_from: None,
             params: vec![],
             locals: vec![make_local(0)],
             blocks: vec![
@@ -169,6 +171,8 @@ mod tests {
             linear_locals: Default::default(),
             empty_values: Default::default(),
             views: Default::default(),
+            with_values: Default::default(),
+            lends_from: None,
             params: vec![],
             locals: vec![make_local(0), make_local(1)],
             blocks: vec![
@@ -214,6 +218,8 @@ mod tests {
             linear_locals: Default::default(),
             empty_values: Default::default(),
             views: Default::default(),
+            with_values: Default::default(),
+            lends_from: None,
             params: vec![],
             locals: vec![make_local(0), make_local(1)],
             blocks: vec![

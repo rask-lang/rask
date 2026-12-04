@@ -307,6 +307,8 @@ mod tests {
             linear_locals: Default::default(),
             empty_values: Default::default(),
             views: Default::default(),
+            with_values: Default::default(),
+            lends_from: None,
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],

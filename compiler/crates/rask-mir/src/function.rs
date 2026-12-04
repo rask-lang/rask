@@ -32,6 +32,15 @@ pub enum ViewKind {
     Element { holder: String, lender: String },
 }
 
+/// `let found = with rows[0] as r { r.tags.get(0) }`: the local the block's
+/// value lands in, the bindings it outlives, and the value as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithValue {
+    pub value: LocalId,
+    pub bindings: Vec<String>,
+    pub at: rask_ast::Span,
+}
+
 /// MIR function
 #[derive(Debug, Clone)]
 pub struct MirFunction {
@@ -56,6 +65,11 @@ pub struct MirFunction {
     /// struct still holds (mem.borrowing/S1). The temporary the read lands
     /// in, and a `let` bound straight to one.
     pub views: std::collections::BTreeMap<LocalId, View>,
+    /// The values `with` blocks end in, which outlive the block's bindings.
+    pub with_values: Vec<WithValue>,
+    /// The parameter a stdlib method's declaration says its result points
+    /// into (`Vec.max_by_key` hands back an element of `self`).
+    pub lends_from: Option<usize>,
     pub params: Vec<MirLocal>,
     pub ret_ty: MirType,
     pub locals: Vec<MirLocal>,

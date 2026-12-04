@@ -12,6 +12,9 @@ pub struct BlockBuilder {
     next_block_id: u32,
     /// Current source span — stamped onto statements/terminators with dummy spans.
     current_span: Span,
+    /// Answers built from an element where its collection keeps it, with no
+    /// viewing call to say so: a pick over a fixed array or an `enumerate`.
+    lent_answers: std::collections::HashSet<LocalId>,
 }
 
 impl BlockBuilder {
@@ -29,6 +32,8 @@ impl BlockBuilder {
             linear_locals: Default::default(),
             empty_values: Default::default(),
             views: Default::default(),
+            with_values: Default::default(),
+            lends_from: None,
             params: Vec::new(),
             ret_ty,
             locals: Vec::new(),
@@ -51,6 +56,7 @@ impl BlockBuilder {
             next_local_id: 0,
             next_block_id: 1,
             current_span: Span::new(0, 0),
+            lent_answers: Default::default(),
         }
     }
 
@@ -151,9 +157,28 @@ impl BlockBuilder {
         self.function.views.insert(local, view);
     }
 
-    /// Was `local` just made by a call that hands back a view into one of
-    /// its arguments? The call is in the current block.
-    pub fn defined_by_viewing_call(&self, local: LocalId) -> bool {
+    /// The function's declaration says its result points into parameter `i`.
+    pub fn note_lends_from(&mut self, i: usize) {
+        self.function.lends_from = Some(i);
+    }
+
+    /// A `with` block's value, which outlives its bindings.
+    pub fn note_with_value(&mut self, value: crate::WithValue) {
+        self.function.with_values.push(value);
+    }
+
+    /// `local` holds an element where its collection keeps it.
+    pub fn note_lent_answer(&mut self, local: LocalId) {
+        self.lent_answers.insert(local);
+    }
+
+    /// Does `local` read what one of the call's arguments still holds: made
+    /// by a call that hands back a view, in the current block, or an answer
+    /// noted as lent?
+    pub fn reads_in_place(&self, local: LocalId) -> bool {
+        if self.lent_answers.contains(&local) {
+            return true;
+        }
         let block = &self.function.blocks[self.current_block.0 as usize];
         block.statements.iter().rev().find_map(|s| match &s.kind {
             crate::MirStmtKind::Call { dst: Some(d), func, .. } if *d == local => Some(func.returns_a_view()),

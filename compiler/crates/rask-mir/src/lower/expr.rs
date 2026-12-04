@@ -3242,7 +3242,7 @@ impl<'a> MirLowerer<'a> {
             ExprKind::MethodCall { object, method, .. } => (object, Some(method)),
             _ => return,
         };
-        if !self.builder.defined_by_viewing_call(*t) {
+        if !self.builder.reads_in_place(*t) {
             return;
         }
         let Some(ty) = self.ctx.lookup_raw_type(expr.id) else { return };
@@ -3253,6 +3253,15 @@ impl<'a> MirLowerer<'a> {
         if self.ctx.type_defs.is_copy(elem) || self.ctx.type_defs.is_linear_value(elem) || self.ctx.is_link_type(elem) {
             return;
         }
+        // `rows.skip(1).min_by_key(…)`: adapters that hand on what they were
+        // given leave the pick an element of the collection they walk;
+        // `enumerate` pairs it with its index.
+        let object = match self.try_parse_iter_chain(object) {
+            Some(chain) if call.is_some() && !chain.adapters.iter().any(|a| matches!(a, super::IterAdapter::Map { .. })) => {
+                chain.source
+            }
+            _ => object,
+        };
         let (base, fields) = Self::peel_field_path(object);
         let Some(root) = base.name().filter(|n| self.locals.contains_key(*n)) else { return };
         let holder = std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".");
@@ -5243,7 +5252,17 @@ impl<'a> MirLowerer<'a> {
                 }
             }
             self.emit_with_alias_check(&placed);
-            self.lower_block(body)
+            let value = self.lower_block(body)?;
+            if let (MirOperand::Local(l), Some(rask_ast::stmt::StmtKind::Expr(tail))) =
+                (&value.0, body.last().map(|s| &s.kind))
+            {
+                self.builder.note_with_value(crate::WithValue {
+                    value: *l,
+                    bindings: bindings.iter().map(|b| b.name.clone()).collect(),
+                    at: tail.span,
+                });
+            }
+            Ok(value)
         }
 
     /// Two bindings of one `with` that name the same element would be two

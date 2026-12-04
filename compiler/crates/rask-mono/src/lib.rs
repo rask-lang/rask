@@ -172,6 +172,9 @@ pub struct InstanceCalls {
 /// Monomorphized function instance
 pub struct MonoFunction {
     pub name: String,
+    /// The declaration's own symbol, before type arguments: `Vec_max_by_key`
+    /// for `Vec_max_by_key$Row_usize`.
+    pub declared: String,
     /// The type parameters this copy fixes, each named by the parameter it binds.
     pub type_args: Vec<TypeBinding>,
     /// What each `T.Out` the function writes is on this instance, keyed

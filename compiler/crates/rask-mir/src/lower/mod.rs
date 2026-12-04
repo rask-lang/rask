@@ -4933,6 +4933,12 @@ impl<'a> MirLowerer<'a> {
             expr_views: HashMap::new(),
             ptr_blocks: HashMap::new(),
         };
+        // A stdlib method that hands back a view says so in its declaration;
+        // an instance carries the declaration's fact under its own symbol.
+        let declared = qualified_name.and_then(|q| ctx.instance_bindings.get(q)).map_or(fn_decl.name.as_str(), |m| m.declared.as_str());
+        if let Some(i) = rask_stdlib::mir_metadata::lookup(declared).and_then(|m| m.viewed_argument()) {
+            lowerer.builder.note_lends_from(i);
+        }
 
         // Which names this body reassigns (see `reassigned_names`). Scanned once
         // here rather than tracked as lowering goes, because the question is

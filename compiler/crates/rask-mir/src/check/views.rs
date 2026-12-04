@@ -118,6 +118,8 @@ pub enum Owner {
     TakeArg(String),
     /// A closure that keeps its own copy.
     Closure,
+    /// The value of a `with` block, which outlives this binding of it.
+    WithValue(String),
 }
 
 struct Frame<'a> {
@@ -196,7 +198,14 @@ impl<'a> Frame<'a> {
                         let Some(MirOperand::Local(c)) = f.shape.and_then(|s| s.viewed_argument()).and_then(|i| args.get(i))
                         else { continue };
                         let p = frame.place(*c);
-                        (*d, Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } })
+                        // A container kept inside an element belongs to the
+                        // outer container: which element it sits in isn't known.
+                        let from = frame.containers.get(&p.root).copied().unwrap_or(Region {
+                            root: p.root,
+                            off: p.off,
+                            len: if p.dynamic { u32::MAX } else { p.len },
+                        });
+                        (*d, from)
                     }
                     MirStmtKind::Assign {
                         dst,
@@ -554,6 +563,14 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
             found.push(Finding::ViewMutable { view: view.clone() });
         }
     }
+    // `with rows[0] as r { r.tags.get(0) }`: the block's value would go on
+    // reading what `r` holds after `r` ends.
+    for w in &func.with_values {
+        let Some(v) = frame.view_in(w.value).filter(|v| frame.is_element(*v)) else { continue };
+        if let Some(b) = w.bindings.iter().find(|b| **b == func.views[&v].root) {
+            found.push(Finding::ViewStored { view: view(v), into: Owner::WithValue(b.clone()), at: w.at });
+        }
+    }
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         for (v, into) in frame.stored(stmt, modes, program) {
             if !refilled_by_its_statement(v) {
@@ -561,9 +578,15 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
             }
         }
     }
+    // A stdlib method declared to hand back a view of an argument
+    // (`Vec.max_by_key` forwarding to its sequence) lends what it returns.
+    let lends_from = func.lends_from.and_then(|i| func.params.get(i)).map(|p| p.id);
     for b in &func.blocks {
         let MirTerminatorKind::Return { value: Some(op) } = &b.terminator.kind else { continue };
         let Some(v) = frame.view_op(op) else { continue };
+        if lends_from.is_some_and(|p| frame.region(v).is_some_and(|r| r.root == p)) {
+            continue;
+        }
         // A container's element is its own, whoever owns the container.
         if frame.is_element(v) {
             found.push(Finding::LentReturned { view: view(v), at: b.terminator.span });
