@@ -291,6 +291,15 @@ class Rask(Language):
             native, nstdout = _run_program([str(work / "candidate")], work, timeout, env, "native")
             icases = grade(istdout, interp, cases)
             ncases = grade(nstdout, native, cases)
+            if interp.exit_code == 124 and native.exit_code != 124:
+                # The interpreter ran out of time; that's its speed, not a
+                # disagreement. Native is what ships, and Go and Rust are
+                # judged on their compiled programs, so judge this one on
+                # native, provided every case the interpreter did finish agrees.
+                reached = [c.got for c in icases if c.got is not None]
+                if reached == [c.got for c in ncases[:len(reached)]]:
+                    return Verdict(_outcome_from_run(native, ncases), cases=ncases, build=build,
+                                   runs=[interp, native], error_codes=codes)
             same_answers = [c.got for c in icases] == [c.got for c in ncases]
             same_ending = (interp.exit_code == 0) == (native.exit_code == 0)
             if not (same_answers and same_ending):
