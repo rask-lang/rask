@@ -52,6 +52,7 @@ extend Rack<T> {
     /// Remove every node.
     @native("rask_rack_clear")
     @shrinks
+    @empties
     public func clear(mutate self) -> void {}
 
     /// An independent copy of the whole graph, with every edge inside it

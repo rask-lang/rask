@@ -240,6 +240,7 @@ impl FnDecl {
             shrinks: has("shrinks"),
             reorders: has("reorders"),
             drops_elements: has("drops_elements"),
+            empties: has("empties"),
             copies_elements: has("copies_elements"),
             moves_out: has("moves_out"),
             places_node: has("places_node"),
@@ -282,6 +283,9 @@ pub struct DeclaredEffects {
     /// Refused on a container whose elements must be consumed
     /// (mem.resources/RC5).
     pub drops_elements: bool,
+    /// Leaves the receiver empty (`clear`, not `remove_where`): whatever it
+    /// held before, it holds none of afterwards.
+    pub empties: bool,
     /// Hands out a copy of an element (`get`, `first`, `clone`). Refused on
     /// a container whose elements must be consumed: a copy would be a second
     /// owner (RC5).
@@ -325,6 +329,7 @@ impl DeclaredEffects {
         shrinks: false,
         reorders: false,
         drops_elements: false,
+        empties: false,
         copies_elements: false,
         moves_out: false,
         places_node: false,

@@ -537,10 +537,6 @@ impl CallShape {
         }
     }
 
-    /// Is the declared answer a `Result` or an optional that mentions one of
-    /// the type's own parameters? Its layout is whatever the call site's type
-    /// made of them, so lowering reads the checker's type for the call rather
-    /// than the declaration's.
     /// A copy of the receiver: borrows it and hands back a value of its own
     /// that points wherever the receiver did.
     pub const fn copying() -> Self {
@@ -551,6 +547,15 @@ impl CallShape {
         self.copies_receiver
     }
 
+    /// Does the call leave its receiver with no elements (`clear`)?
+    pub fn empties(&self) -> bool {
+        self.effects.empties
+    }
+
+    /// Is the declared answer a `Result` or an optional that mentions one of
+    /// the type's own parameters? Its layout is whatever the call site's type
+    /// made of them, so lowering reads the checker's type for the call rather
+    /// than the declaration's.
     pub fn generic_result(&self) -> bool {
         self.generic_result
     }

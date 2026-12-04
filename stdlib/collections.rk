@@ -123,6 +123,7 @@ extend Vec<T> {
     @native("rask_vec_clear")
     @shrinks
     @drops_elements
+    @empties
     public func clear(mutate self) {}
 
     /// Insert a value at the given index, shifting later elements right.
@@ -723,6 +724,7 @@ extend Map<K, V> {
     @native("rask_map_clear")
     @shrinks
     @drops_elements
+    @empties
     public func clear(mutate self) {}
 
     /// Get value for key (borrows).
@@ -1037,6 +1039,7 @@ extend Set<T> {
 
     /// Remove all values.
     @shrinks
+    @empties
     public func clear(mutate self) -> void {
         self.entries.clear()
     }
@@ -1172,6 +1175,7 @@ extend OrderedMap<K, V> {
 
     /// Remove all entries.
     @shrinks
+    @empties
     public func clear(mutate self) -> void {
         self.slots.clear()
         self.index.clear()

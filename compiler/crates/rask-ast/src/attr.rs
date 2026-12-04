@@ -103,6 +103,9 @@ pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer)] = &[
     // different element afterwards (mem.borrowing/W2)
     ("reorders", ArgForm::Exprs, Writer::Stdlib),
     ("drops_elements", ArgForm::Exprs, Writer::Stdlib),
+    // Leaves its receiver with no elements (`clear`): nothing it held
+    // before is in it afterwards
+    ("empties", ArgForm::Exprs, Writer::Stdlib),
     ("copies_elements", ArgForm::Exprs, Writer::Stdlib),
     // A sequence terminal that keeps the items it's handed (`to_vec`,
     // `reduce`), or the one it answers with (`find`, `max_by_key`). Callers
