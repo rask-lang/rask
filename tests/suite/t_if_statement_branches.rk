@@ -8,6 +8,10 @@
 // `} else if c { m.remove(k) }` said an `if` without `else` has no value, and a
 // chain whose last branch returned `usize?` made every other branch "expected
 // `usize`, found `void`".
+//
+// Native code then gathered the thrown-away values into one slot typed by the
+// first branch, so a `string?` from `names.pop()` was assigned into the
+// `usize?` from `views.remove(k)` and the build stopped on a compiler bug.
 
 func apply(mutate views: Map<string, usize>, cmd: string, name: string) {
     if cmd == "open" {
@@ -55,4 +59,33 @@ test "a value if still needs agreeing branches" {
     let n = 3
     let s = if n > 2 { "big" } else { "small" }
     assert s == "big"
+}
+
+struct Pair { a: string, b: string }
+
+func mk(n: i64) -> Pair { return Pair(a: "a{n} long enough to live on the heap", b: "b{n}") }
+
+func heap(n: i64) -> string { return "s{n} long enough to live on the heap" }
+
+func mixed(mutate m: Map<string, usize>, mutate names: Vec<string>, k: string, c: i64) {
+    if c == 0 { m.remove(k) } else if c == 1 { mk(c) } else if c == 2 { heap(c) } else { names.pop() }
+    match c {
+        0 => m.remove(k),
+        1 => mk(c),
+        2 => heap(c),
+        _ => names.pop(),
+    }
+    if m.get(k)? as v { heap(1) } else { mk(3) }
+}
+
+test "statement branches may return different types" {
+    mut m: Map<string, usize> = Map.new()
+    mut names: Vec<string> = Vec.new()
+    for i in 0..10 { names.push(heap(i)) }
+    for c in 0..4 {
+        m.insert("k", 1)
+        mixed(mutate m, mutate names, "k", c)
+    }
+    assert m.len() == 1
+    assert names.len() == 8
 }

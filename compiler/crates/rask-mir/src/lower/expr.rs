@@ -1658,7 +1658,10 @@ impl<'a> MirLowerer<'a> {
                 cond,
                 then_branch,
                 else_branch,
-            } => self.lower_if(cond, then_branch, else_branch.as_deref()),
+            } => {
+                let is_stmt = matches!(self.checked_type_of(expr), Some(rask_types::Type::Unit));
+                self.lower_if(cond, then_branch, else_branch.as_deref(), is_stmt)
+            }
 
             // Match expression (spec L2)
             ExprKind::Match { scrutinee, arms } => self.lower_match(scrutinee, arms),
@@ -4180,7 +4183,7 @@ impl<'a> MirLowerer<'a> {
                     kind: ExprKind::IsPattern { expr: Box::new(expr.clone()), pattern: pattern.clone() },
                     span: expr.span,
                 };
-                return self.lower_if(&cond, then_branch, else_branch);
+                return self.lower_if(&cond, then_branch, else_branch, false);
             }
             let (val, val_ty) = self.lower_expr(expr)?;
 
@@ -10941,11 +10944,16 @@ impl<'a> MirLowerer<'a> {
         Ok(None)
     }
 
+    /// `is_stmt`: the checker typed the `if` as unit, so each branch's value
+    /// is thrown away and the branches needn't agree (`views.remove(k)` in one,
+    /// `names.pop()` in another). Gathering them into one result anyway
+    /// assigned a `string?` into a `usize?` slot.
     fn lower_if(
         &mut self,
         cond: &Expr,
         then_branch: &Expr,
         else_branch: Option<&Expr>,
+        is_stmt: bool,
     ) -> Result<TypedOperand, LoweringError> {
         // The condition's bindings reach the then-branch and no further.
         let saved_locals = self.locals.clone();
@@ -10957,13 +10965,15 @@ impl<'a> MirLowerer<'a> {
         // Then branch
         self.builder.switch_to_block(then_block);
         let (then_val, then_ty) = self.lower_expr(then_branch)?;
-        let result_local = self.builder.alloc_temp(then_ty.clone());
+        let result_local = (!is_stmt).then(|| self.builder.alloc_temp(then_ty.clone()));
         // Only add merge-goto if the branch didn't already terminate (e.g. return)
         if self.builder.current_block_unterminated() {
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                dst: result_local,
-                rvalue: MirRValue::Use(then_val),
-            }));
+            if let Some(dst) = result_local {
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst,
+                    rvalue: MirRValue::Use(then_val),
+                }));
+            }
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                 target: merge_block,
             }));
@@ -10975,10 +10985,12 @@ impl<'a> MirLowerer<'a> {
         if let Some(else_expr) = else_branch {
             let (else_val, _) = self.lower_expr(else_expr)?;
             if self.builder.current_block_unterminated() {
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                    dst: result_local,
-                    rvalue: MirRValue::Use(else_val),
-                }));
+                if let Some(dst) = result_local {
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                        dst,
+                        rvalue: MirRValue::Use(else_val),
+                    }));
+                }
             }
         }
         if self.builder.current_block_unterminated() {
@@ -10989,7 +11001,10 @@ impl<'a> MirLowerer<'a> {
 
         self.builder.switch_to_block(merge_block);
 
-        Ok((MirOperand::Local(result_local), then_ty))
+        match result_local {
+            Some(local) => Ok((MirOperand::Local(local), then_ty)),
+            None => Ok((MirOperand::Constant(MirConst::Int(0)), MirType::Void)),
+        }
     }
 
     /// A condition used as a value: its jumps, landing on a bool. The
