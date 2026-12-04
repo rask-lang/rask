@@ -124,6 +124,7 @@ mod tests {
             name: "test".to_string(),
             moving_locals: Default::default(),
             declared_params: Default::default(),
+            linear_locals: Default::default(),
             params: vec![],
             locals: vec![make_local(0)],
             blocks: vec![
@@ -163,6 +164,7 @@ mod tests {
             name: "test".to_string(),
             moving_locals: Default::default(),
             declared_params: Default::default(),
+            linear_locals: Default::default(),
             params: vec![],
             locals: vec![make_local(0), make_local(1)],
             blocks: vec![
@@ -205,6 +207,7 @@ mod tests {
             name: "test".to_string(),
             moving_locals: Default::default(),
             declared_params: Default::default(),
+            linear_locals: Default::default(),
             params: vec![],
             locals: vec![make_local(0), make_local(1)],
             blocks: vec![

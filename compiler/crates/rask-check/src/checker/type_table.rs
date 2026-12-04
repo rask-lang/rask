@@ -1960,6 +1960,34 @@ impl TypeTable {
         false
     }
 
+    /// `ty` is a `@resource` struct itself, not something holding one. Its own
+    /// `take self` methods are what consume it, so their bodies owe nothing.
+    /// By id rather than by `Named`: a stdlib call's `File` can arrive as
+    /// `UnresolvedNamed("File")`.
+    pub fn is_directly_resource(&self, ty: &Type) -> bool {
+        let id = match ty {
+            Type::Named(id) | Type::Generic { base: id, .. } => Some(*id),
+            Type::UnresolvedNamed(name) => self.get_type_id(name.trim()),
+            _ => None,
+        };
+        id.is_some_and(|id| self.is_resource_type_by_id(id))
+    }
+
+    /// A `take self` method on `ty` is what consumes it, so its body owes
+    /// nothing for `self`: a `@resource`'s own methods, and those of the
+    /// compiler-provided owners whose linearity comes from what they hold
+    /// (`Vec.consume` drains with `pop`, and an empty vector owes nothing).
+    pub fn take_self_consumes(&self, ty: &Type) -> bool {
+        if self.is_directly_resource(ty) || ty.heap_payload().is_some() {
+            return true;
+        }
+        match ty {
+            Type::Generic { base, .. } => Self::is_obligation_container(&self.type_name(*base)),
+            Type::UnresolvedGeneric { name, .. } => Self::is_obligation_container(name),
+            _ => false,
+        }
+    }
+
     /// ER42/L1: TypeId is transitively linear (carries a `@resource` directly
     /// or through any nested field/variant). Computed by
     /// `propagate_resource_linearity` and queried during ownership checking.

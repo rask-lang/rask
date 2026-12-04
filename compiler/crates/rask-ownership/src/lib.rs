@@ -11005,13 +11005,7 @@ impl<'a> OwnershipChecker<'a> {
 
     /// The type carries `@resource` itself, as opposed to merely containing one.
     fn is_directly_resource(&self, ty: &Type) -> bool {
-        // By id, not by matching `Named`: the checker hands some types down by
-        // name, and a stdlib call's `File` arrives as `UnresolvedNamed("File")`.
-        let Some(id) = self.named_type_id(ty) else { return false };
-        matches!(
-            self.program.types.get(id),
-            Some(rask_types::TypeDef::Struct { is_resource: true, .. })
-        )
+        self.program.types.is_directly_resource(ty)
     }
 
     fn type_is_resource(&self, ty: &Type) -> bool {

@@ -26,6 +26,7 @@ impl BlockBuilder {
             name,
             moving_locals: Default::default(),
             declared_params: Default::default(),
+            linear_locals: Default::default(),
             params: Vec::new(),
             ret_ty,
             locals: Vec::new(),
@@ -134,8 +135,13 @@ impl BlockBuilder {
     }
 
     /// `local` is a parameter the program wrote, declared at `at`.
-    pub fn declare_param(&mut self, local: LocalId, at: rask_ast::Span, of_closure: bool) {
-        self.function.declared_params.push(crate::function::DeclaredParam { local, at, of_closure });
+    /// `local` holds a value that has to be consumed exactly once.
+    pub fn note_linear(&mut self, local: LocalId) {
+        self.function.linear_locals.insert(local);
+    }
+
+    pub fn declare_param(&mut self, local: LocalId, at: rask_ast::Span, of_closure: bool, linear: bool) {
+        self.function.declared_params.push(crate::function::DeclaredParam { local, at, of_closure, linear });
     }
 
     /// Is this local one of the function's parameters?

@@ -489,7 +489,7 @@ impl<'a> MirLowerer<'a> {
             let (scalar_mutate, _) = super::mutate_param_passing(mode, &param.name, &param_ty);
             let local_ty = if scalar_mutate.is_some() { MirType::Ptr } else { param_ty.clone() };
             let param_id = closure_builder.add_param(param.name.clone(), local_ty.clone(), mode);
-            closure_builder.declare_param(param_id, param.name_span, true);
+            closure_builder.declare_param(param_id, param.name_span, true, false);
             closure_locals.insert(param.name.clone(), (param_id, local_ty));
             if param.is_mutate {
                 self.meta_mut(&param.name).assigns_through = true;

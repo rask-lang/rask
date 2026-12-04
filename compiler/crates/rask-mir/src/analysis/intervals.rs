@@ -864,6 +864,7 @@ mod tests {
             name: "test".into(),
             moving_locals: Default::default(),
             declared_params: Default::default(),
+            linear_locals: Default::default(),
             params: vec![
                 MirLocal { id: local(0), name: Some("vec".into()), ty: MirType::Ptr, is_param: true },
             ],
@@ -919,6 +920,7 @@ mod tests {
             name: "loop_test".into(),
             moving_locals: Default::default(),
             declared_params: Default::default(),
+            linear_locals: Default::default(),
             params: vec![
                 MirLocal { id: local(0), name: Some("vec".into()), ty: MirType::Ptr, is_param: true },
             ],
@@ -1031,6 +1033,7 @@ mod tests {
             name: "range_loop".into(),
             moving_locals: Default::default(),
             declared_params: Default::default(),
+            linear_locals: Default::default(),
             params: vec![
                 MirLocal { id: local(0), name: Some("vec".into()), ty: MirType::Ptr, is_param: true },
             ],
@@ -1101,6 +1104,7 @@ mod tests {
             name: "pure".into(),
             moving_locals: Default::default(),
             declared_params: Default::default(),
+            linear_locals: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![int_local(0, "x")],
@@ -1133,6 +1137,7 @@ mod tests {
                 name: "t".into(),
                 moving_locals: Default::default(),
                 declared_params: Default::default(),
+                linear_locals: Default::default(),
                 params: vec![],
                 ret_ty: MirType::Void,
                 locals: vec![int_local(0, "x")],

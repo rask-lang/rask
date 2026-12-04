@@ -18,6 +18,10 @@ pub struct MirFunction {
     /// wrapper's forwarded argument) isn't listed; the ownership check
     /// judges only these.
     pub declared_params: Vec<DeclaredParam>,
+    /// The variables whose value has to be consumed exactly once (a
+    /// resource, a `Heap`, a container of them), from the checker's type.
+    /// The ownership check reports one still held where the function ends.
+    pub linear_locals: std::collections::BTreeSet<LocalId>,
     pub params: Vec<MirLocal>,
     pub ret_ty: MirType,
     pub locals: Vec<MirLocal>,
@@ -104,4 +108,8 @@ pub struct DeclaredParam {
     pub at: rask_ast::Span,
     /// A closure's parameter, written between the pipes.
     pub of_closure: bool,
+    /// Its value has to be consumed exactly once. Behind `mutate` that
+    /// makes it a loan: nothing could be put back that the caller could
+    /// consume, so it can't be handed on.
+    pub linear: bool,
 }

@@ -783,6 +783,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::MutateLeftEmpty { name, consumed_at, declared_at, maybe } => {
                     (K::MutateParamLeftEmpty { name, consumed_at, declared_at, maybe }, consumed_at)
                 }
+                Finding::NotConsumed { name, at, .. } => (K::ResourceNotConsumed { name, consume: Vec::new() }, at),
             };
             rask_diagnostics::ToDiagnostic::to_diagnostic(&rask_ownership::OwnershipError { kind, span })
         })

@@ -2304,6 +2304,7 @@ impl<'a> MirLowerer<'a> {
             .clone()
             .or_else(|| self.ctx.lookup_raw_type(init.id).map(std::borrow::Cow::into_owned))
             .filter(|t| !crate::fallback::type_is_open(t));
+        let linear = binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t));
         if let Some(ty) = binding_checked {
             self.meta_mut(name).checked_type = Some(ty);
         }
@@ -2311,6 +2312,9 @@ impl<'a> MirLowerer<'a> {
             if let MirOperand::Local(src) = init_op {
                 if matches!(self.builder.local_type(src), Some(MirType::Heap(_))) {
                     self.builder.name_local(src, name.to_string());
+                    if linear {
+                        self.builder.note_linear(src);
+                    }
                     self.locals.insert(name.to_string(), (src, var_ty));
                     return Ok(());
                 }
@@ -2359,6 +2363,9 @@ impl<'a> MirLowerer<'a> {
             return Ok(());
         }
         let local_id = self.builder.alloc_local(name.to_string(), var_ty.clone());
+        if linear {
+            self.builder.note_linear(local_id);
+        }
         self.locals.insert(name.to_string(), (local_id, var_ty.clone()));
         // A pointer binding keeps its block (PT7) while every value it holds
         // came from that block: never reassigned, or only stepped along from

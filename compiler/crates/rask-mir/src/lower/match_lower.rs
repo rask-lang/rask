@@ -318,10 +318,10 @@ impl<'a> MirLowerer<'a> {
                 result_ty = arm_ty;
             }
             if self.builder.current_block_unterminated() {
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                self.builder.push_stmt(MirStmt::new(MirStmtKind::Assign {
                     dst: result_local,
                     rvalue: MirRValue::Use(body_val),
-                }));
+                }, arm.body.span));
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
                 }));
@@ -716,10 +716,10 @@ impl<'a> MirLowerer<'a> {
             }
 
             if self.builder.current_block_unterminated() {
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                self.builder.push_stmt(MirStmt::new(MirStmtKind::Assign {
                     dst: result_local,
                     rvalue: MirRValue::Use(body_val),
-                }));
+                }, arm.body.span));
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
                 }));
@@ -1102,10 +1102,10 @@ impl<'a> MirLowerer<'a> {
                 result_ty = arm_ty;
             }
             if self.builder.current_block_unterminated() {
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                self.builder.push_stmt(MirStmt::new(MirStmtKind::Assign {
                     dst: result_local,
                     rvalue: MirRValue::Use(body_val),
-                }));
+                }, arm.body.span));
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
             }
             if next_arm != no_match {
@@ -1319,10 +1319,10 @@ impl<'a> MirLowerer<'a> {
             if i == 0 { result_ty = arm_ty; }
 
             if self.builder.current_block_unterminated() {
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                self.builder.push_stmt(MirStmt::new(MirStmtKind::Assign {
                     dst: result_local,
                     rvalue: MirRValue::Use(body_val),
-                }));
+                }, arm.body.span));
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
             }
         }
@@ -1434,10 +1434,10 @@ impl<'a> MirLowerer<'a> {
             }
 
             if self.builder.current_block_unterminated() {
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                self.builder.push_stmt(MirStmt::new(MirStmtKind::Assign {
                     dst: result_local,
                     rvalue: MirRValue::Use(body_val),
-                }));
+                }, arm.body.span));
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
                 }));
@@ -1631,10 +1631,10 @@ impl<'a> MirLowerer<'a> {
             if i == 0 { result_ty = arm_ty; }
 
             if self.builder.current_block_unterminated() {
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                self.builder.push_stmt(MirStmt::new(MirStmtKind::Assign {
                     dst: result_local,
                     rvalue: MirRValue::Use(body_val),
-                }));
+                }, arm.body.span));
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
                 }));

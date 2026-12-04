@@ -180,6 +180,7 @@ mod tests {
             name: "test".to_string(),
             moving_locals: Default::default(),
             declared_params: Default::default(),
+            linear_locals: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals,
