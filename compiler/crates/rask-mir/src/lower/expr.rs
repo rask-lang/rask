@@ -2683,11 +2683,18 @@ impl<'a> MirLowerer<'a> {
             let named_function = func.name().filter(|name| {
                 self.locals.contains_key(*name) || !self.name_holds_a_value(name)
             });
+            // A builtin is a name with no Rask body behind it. `skip`, `drop`
+            // and `expect_fail` aren't reserved, so a program's own function
+            // can take the name, and then it's that function that runs.
+            let mut builtin = false;
             let func_name = match named_function {
                 Some(name) => {
                     // What the checker resolved, at this instance; the written
                     // name only for what has no body in Rask (a builtin).
-                    self.ctx.call_symbol(expr.id).unwrap_or_else(|| name.to_string())
+                    self.ctx.call_symbol(expr.id).unwrap_or_else(|| {
+                        builtin = true;
+                        name.to_string()
+                    })
                 }
                 _ => {
                     let callee_ty = self.ctx.lookup_raw_type(func.id).ok_or_else(|| LoweringError::no_checked_type("callee"))?;
@@ -2737,7 +2744,7 @@ impl<'a> MirLowerer<'a> {
                 return Ok((MirOperand::Local(result_local), ret_ty));
             }
 
-            if func_name == "transmute" {
+            if builtin && func_name == "transmute" {
                 let (Some(value), Some(from)) = (arg_operands.into_iter().next(), arg_mir_types.into_iter().next()) else {
                     return Err(LoweringError::InvalidConstruct("`transmute` takes one value".to_string()));
                 };
@@ -2757,7 +2764,7 @@ impl<'a> MirLowerer<'a> {
             // stack address aborts the process, and refusing here would reject
             // shapes linearity should be judging instead.
             // todo()/unreachable() — desugar to panic() with descriptive message
-            if func_name == "todo" || func_name == "unreachable" {
+            if builtin && (func_name == "todo" || func_name == "unreachable") {
                 let prefix = if func_name == "todo" {
                     "not yet implemented"
                 } else {
@@ -2783,7 +2790,7 @@ impl<'a> MirLowerer<'a> {
 
 
             // skip("reason") — set skip flag then unwind via rask_test_skip
-            if func_name == "skip" {
+            if builtin && func_name == "skip" {
                 let msg_op = arg_operands.first().cloned()
                     .unwrap_or_else(|| MirOperand::Constant(MirConst::String("skipped".to_string())));
                 let result_local = self.builder.alloc_temp(MirType::I64);
@@ -2799,7 +2806,7 @@ impl<'a> MirLowerer<'a> {
             }
 
             // expect_fail() — mark test as expecting failure (returns, not noreturn)
-            if func_name == "expect_fail" {
+            if builtin && func_name == "expect_fail" {
                 let result_local = self.builder.alloc_temp(MirType::I64);
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(result_local),
@@ -2823,7 +2830,7 @@ impl<'a> MirLowerer<'a> {
             // aggregate spread across it, and a container handle sitting at
             // its start. A closure is neither and is released by the frame
             // that built it — a second release there is a double free.
-            if func_name == "drop" {
+            if builtin && func_name == "drop" {
                 let arg_expr = args.first().map(|a| &a.expr);
                 let heap_payload = arg_mir_types.first().and_then(|t| match t {
                     MirType::Heap(payload) => Some(payload.as_ref().clone()),

@@ -3140,10 +3140,19 @@ impl TypeChecker {
                 return target;
             }
 
+            // `skip`, `drop` and `expect_fail` aren't reserved, so a program's
+            // own function can take the name; then the call is to that function.
+            let builtin = callee.map_or(true, |sym| {
+                matches!(
+                    self.resolved.symbols.get(sym).map(|s| &s.kind),
+                    Some(rask_resolve::SymbolKind::BuiltinFunction { .. })
+                )
+            });
+
             // mem.owned/OW3: `drop(p)` consumes one `Owned` and frees its value.
             // It takes whatever `own` produced — `Owned<T>` erases to `T` here
             // (OW5), so there is no type to check against; the arity is.
-            if name == "drop" && args.len() != 1 {
+            if builtin && name == "drop" && args.len() != 1 {
                 self.errors.push(TypeError::ArityMismatch {
                     expected: 1,
                     found: args.len(),
@@ -3151,7 +3160,7 @@ impl TypeChecker {
                 });
             }
 
-            if self.is_builtin_function(name) {
+            if builtin && self.is_builtin_function(name) {
                 // CALL6 holds for a builtin too: the call reaches the symbol the
                 // resolver bound, and leaving it unrecorded made `println` look
                 // uncalled to anything reading targets (#1600).
