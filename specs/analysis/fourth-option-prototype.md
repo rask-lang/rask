@@ -907,8 +907,8 @@ what compiles rather than what was sketched.
 // picks its own nodes to delete: says so
 func delete_subtree(deleting scene: Scene, take n: Link<SceneNode>) {
     let kids = n.children.clone()
+    scene.nodes.delete(n)       // first: the calls below revoke `n`
     for c in kids { delete_subtree(deleting scene, c) }
-    scene.nodes.delete(n)
 }
 
 // deletes exactly what it was handed: says nothing

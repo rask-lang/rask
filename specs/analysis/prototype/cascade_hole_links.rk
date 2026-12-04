@@ -37,10 +37,10 @@ struct Scene {
 // be holding links to them.
 func cascade(deleting scene: Scene, take n: Link<Node>) {
     let kids = n.kids.clone()
+    scene.nodes.delete(n)
     for c in kids {
         cascade(deleting scene, c)
     }
-    scene.nodes.delete(n)
 }
 
 func main() {

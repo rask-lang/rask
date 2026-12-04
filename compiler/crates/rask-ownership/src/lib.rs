@@ -199,6 +199,13 @@ struct SideAccess {
     span: Span,
 }
 
+/// Where a view link came from: the parameter that was lent for reading.
+#[derive(Clone)]
+struct ViewOrigin {
+    param: String,
+    of_closure: bool,
+}
+
 /// Where a name was declared: the block, and whether it is a parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Declared {
@@ -462,7 +469,10 @@ pub struct OwnershipChecker<'a> {
     /// `let p = o` and `let o = o`, which copy the view under another
     /// declaration (PM10). Keyed by declaration, not name, so a new `o` that
     /// isn't a copy is not a view.
-    view_decls: HashMap<u32, bool>,
+    view_decls: HashMap<u32, ViewOrigin>,
+    /// Writes through a link declaration that wasn't a view when they were
+    /// checked: (decl id, name, span). See `view_write`.
+    link_writes: Vec<(u32, String, Span)>,
     /// SL1: Bindings that hold scope-limited closures.
     /// Maps binding name → (borrow_block, binding_block).
     /// borrow_block: the block where the captured borrow lives.
@@ -900,6 +910,7 @@ impl<'a> OwnershipChecker<'a> {
             binding_decl_blocks: HashMap::new(),
             last_decl: 0,
             view_decls: HashMap::new(),
+            link_writes: Vec::new(),
             scope_limited_closures: HashMap::new(),
             module_consts: std::collections::HashSet::new(),
             closure_scope_limits: HashMap::new(),
@@ -2112,6 +2123,7 @@ impl<'a> OwnershipChecker<'a> {
     /// until something iterated the map to decide which names to invalidate, at
     /// which point a `first` from one test body got marked dead in another.
     fn reset_body_state(&mut self) {
+        self.link_writes.clear();
         self.type_params_in_scope.clear();
         self.bindings.clear();
         self.binding_types.clear();
@@ -2262,7 +2274,7 @@ impl<'a> OwnershipChecker<'a> {
             // Block 0: a parameter outlives the whole body.
             self.declare(param.name.clone(), 0, true);
             if is_written_link(&param.ty) && !param.is_take && !param.is_mutate && !param.is_deleting {
-                self.mark_view(&param.name, false);
+                self.mark_view(&param.name, ViewOrigin { param: param.name.clone(), of_closure: false });
             }
             if param.is_mutate {
                 // "Resource types must be consumed exactly once. Only `take`
@@ -3585,8 +3597,8 @@ impl<'a> OwnershipChecker<'a> {
                 self.borrowed_captures.remove(name);
                 let copied_view = self.view_of(init);
                 self.declare(name.clone(), self.current_block, false);
-                if let Some(of_closure) = copied_view {
-                    self.mark_view(name, of_closure);
+                if let Some(origin) = copied_view {
+                    self.mark_view(name, origin);
                 }
                 self.record_lent_binding(name, init);
                 self.record_field_view(name, init);
@@ -3676,8 +3688,8 @@ impl<'a> OwnershipChecker<'a> {
                 self.borrowed_captures.remove(name);
                 let copied_view = self.view_of(init);
                 self.declare(name.clone(), self.current_block, false);
-                if let Some(of_closure) = copied_view {
-                    self.mark_view(name, of_closure);
+                if let Some(origin) = copied_view {
+                    self.mark_view(name, origin);
                 }
                 self.record_lent_binding(name, init);
                 self.record_field_view(name, init);
@@ -3848,6 +3860,11 @@ impl<'a> OwnershipChecker<'a> {
                 // Only a `mut` name can be assigned, so `keep = rows[0]` is
                 // `mut keep = rows[0]` with the declaration further up.
                 if let ExprKind::Ident(name) = &target.kind {
+                    // `p = o` with `o` a view: `p` may hold a view from here,
+                    // and in a loop before here too.
+                    if let Some(origin) = self.view_of(value) {
+                        self.mark_view(name, origin);
+                    }
                     if !matches!(value.kind, ExprKind::Field { .. }) {
                         self.check_element_binding(name, value, true);
                     }
@@ -4438,6 +4455,7 @@ impl<'a> OwnershipChecker<'a> {
             ExprKind::Call { func, args } => {
                 self.check_expr(func);
                 self.check_views_at_writing_call(expr);
+                self.check_view_lent_for_writing(expr);
                 self.check_taken_call(expr);
                 // #296/PM3: a `take` parameter consumes its argument with no
                 // call-site marker. Look up the callee's take-parameter positions.
@@ -4550,6 +4568,7 @@ impl<'a> OwnershipChecker<'a> {
                 self.check_taken_call(expr);
                 self.check_expr(object);
                 self.check_views_at_writing_call(expr);
+                self.check_view_lent_for_writing(expr);
                 self.check_terminal_keeps_owned_items(expr, object, method);
                 if method == "zip" && args.len() == 1 {
                     self.check_zip_items_copy(expr);
@@ -5222,7 +5241,7 @@ impl<'a> OwnershipChecker<'a> {
                     self.bindings.insert(p.name.clone(), BindingState::Owned);
                     self.declare(p.name.clone(), self.current_block + 1, true);
                     if !p.is_mutate && !p.is_take {
-                        self.mark_view(&p.name, true);
+                        self.mark_view(&p.name, ViewOrigin { param: p.name.clone(), of_closure: true });
                     }
                     self.closure_params.insert(p.name.clone());
                     self.borrowed_params.remove(&p.name);
@@ -6129,6 +6148,9 @@ impl<'a> OwnershipChecker<'a> {
         {
             return;
         }
+        if self.view_write(&root, span) {
+            return;
+        }
         match self.link_root_of_expr(target) {
             // The rack has a name here, so the answer is about that name.
             Some(rack) => {
@@ -6138,6 +6160,7 @@ impl<'a> OwnershipChecker<'a> {
                             link: root,
                             rack: Some(rack),
                             of_closure: false,
+                            lent_as: None,
                         },
                         span,
                     });
@@ -6151,20 +6174,83 @@ impl<'a> OwnershipChecker<'a> {
             // the one writable rack it could have come from, since an edge only
             // connects co-owned nodes; with none, nothing granted the write.
             None => {
-                // Asked of the declaration, not the name: `if m.get(k)? as o`
-                // inside `f(o: Link<T>)` is a new `o`, and `let o = o` is the
-                // same view again.
-                let view = self.decl_id(&root).and_then(|d| self.view_decls.get(&d).copied());
-                if view.is_some() || self.writable_racks.is_empty() {
+                if self.writable_racks.is_empty() {
                     self.errors.push(OwnershipError {
                         kind: OwnershipErrorKind::NodeWriteNeedsWritableRack {
                             link: root,
                             rack: None,
-                            of_closure: view == Some(true),
+                            of_closure: false,
+                            lent_as: None,
                         },
                         span,
                     });
                 }
+            }
+        }
+    }
+
+    /// Writing through link `root` here, by assignment or by lending it as
+    /// `mutate`: report it if `root` holds a view, and say whether it did.
+    ///
+    /// Asked of the declaration, not the name: `if m.get(k)? as o` inside
+    /// `f(o: Link<T>)` is a new `o`, and `let o = o` is the same view again.
+    /// A write that passes is kept until the body ends, because a later
+    /// `p = o` makes every write through `p` a write through the view, the
+    /// ones above it included (a loop runs them after the assignment).
+    fn view_write(&mut self, root: &str, span: Span) -> bool {
+        let Some(decl) = self.decl_id(root) else { return false };
+        match self.view_decls.get(&decl).cloned() {
+            Some(origin) => {
+                self.report_view_write(root.to_string(), origin, span);
+                true
+            }
+            None => {
+                self.link_writes.push((decl, root.to_string(), span));
+                false
+            }
+        }
+    }
+
+    fn report_view_write(&mut self, link: String, origin: ViewOrigin, span: Span) {
+        let lent_as = (origin.param != link).then_some(origin.param);
+        self.errors.push(OwnershipError {
+            kind: OwnershipErrorKind::NodeWriteNeedsWritableRack {
+                link,
+                rack: None,
+                of_closure: origin.of_closure,
+                lent_as,
+            },
+            span,
+        });
+    }
+
+    /// A call that lends a view link for writing: `f(mutate p)`, or a
+    /// `mutate self` method called on it. Same rule as `p.x = …` (PM10).
+    fn check_view_lent_for_writing(&mut self, call: &Expr) {
+        let mut lent: Vec<&Expr> = Vec::new();
+        match &call.kind {
+            ExprKind::Call { args, .. } => lent.extend(
+                args.iter()
+                    .filter(|a| matches!(a.mode, rask_ast::expr::ArgMode::Mutate | rask_ast::expr::ArgMode::Deleting))
+                    .map(|a| &a.expr),
+            ),
+            ExprKind::MethodCall { object, method, args, .. } => {
+                if self.is_mutate_self_method(object, method) {
+                    lent.push(object);
+                }
+                lent.extend(
+                    args.iter()
+                        .filter(|a| matches!(a.mode, rask_ast::expr::ArgMode::Mutate | rask_ast::expr::ArgMode::Deleting))
+                        .map(|a| &a.expr),
+                );
+            }
+            _ => {}
+        }
+        for e in lent {
+            let Some(root) = Self::extract_root_and_fields(e).0 else { continue };
+            let is_link = self.binding_types.get(&root).is_some_and(|ty| self.is_link_type(ty));
+            if is_link {
+                self.view_write(&root, e.span);
             }
         }
     }
@@ -10671,16 +10757,23 @@ impl<'a> OwnershipChecker<'a> {
     }
 
     /// Record that the current declaration of `name` holds a view link.
-    fn mark_view(&mut self, name: &str, of_closure: bool) {
-        if let Some(id) = self.decl_id(name) {
-            self.view_decls.insert(id, of_closure);
+    fn mark_view(&mut self, name: &str, origin: ViewOrigin) {
+        let Some(id) = self.decl_id(name) else { return };
+        if self.view_decls.insert(id, origin.clone()).is_some() {
+            return;
+        }
+        let (now_view, rest): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.link_writes).into_iter().partition(|(d, _, _)| *d == id);
+        self.link_writes = rest;
+        for (_, link, span) in now_view {
+            self.report_view_write(link, origin.clone(), span);
         }
     }
 
-    /// `Some(of_closure)` when `init` is a bare name holding a view link.
-    fn view_of(&self, init: &Expr) -> Option<bool> {
+    /// Where the view came from, when `init` is a bare name holding one.
+    fn view_of(&self, init: &Expr) -> Option<ViewOrigin> {
         let ExprKind::Ident(src) = &init.kind else { return None };
-        self.view_decls.get(&self.decl_id(src)?).copied()
+        self.view_decls.get(&self.decl_id(src)?).cloned()
     }
 
     /// The declaration `name` refers to here.

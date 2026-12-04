@@ -2876,7 +2876,7 @@ fn error_node_write_needs_a_writable_rack() {
     // Named rack, rack in a field, and no rack at all.
     assert_eq!(
         out.matches("error[E0378]").count(),
-        12,
+        14,
         "every way of writing a node without permission: {}",
         out
     );
@@ -2892,6 +2892,12 @@ fn error_node_write_needs_a_writable_rack() {
     assert!(
         out.contains("`e` is a view") && out.contains("was lent for reading"),
         "a link that arrived alone is a view: {}",
+        out
+    );
+    // A copy's fix names the parameter it copied, the declaration to change.
+    assert!(
+        out.contains("`p` is a copy of `other`") && out.contains("mutate other: Link<…>"),
+        "a copied view points back at its parameter: {}",
         out
     );
     assert!(

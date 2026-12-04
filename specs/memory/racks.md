@@ -61,10 +61,10 @@ deleting while walking one is ordinary code:
 ```rask
 func delete_subtree(deleting scene: Scene, take n: Link<SceneNode>) {
     let kids = n.children.clone()
+    scene.nodes.delete(n)                    // first: the calls below revoke `n`
     for c in kids {
-        delete_subtree(deleting scene, c)    // removes c from kids, and from n.children
+        delete_subtree(deleting scene, c)    // removes c from kids
     }
-    scene.nodes.delete(n)
 }
 ```
 

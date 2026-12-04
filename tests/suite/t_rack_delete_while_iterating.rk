@@ -43,10 +43,10 @@ func child_count(t: Tree) -> usize {
 
 func delete_subtree(deleting t: Tree, take n: Link<Node>) {
     let kids = n.children.clone()
+    t.nodes.delete(n)
     for c in kids {
         delete_subtree(deleting t, c)
     }
-    t.nodes.delete(n)
 }
 
 // Deletes the matching children while walking the root's own child list, and
