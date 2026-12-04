@@ -1,0 +1,36 @@
+title = "Discounts on a shopping cart"
+horizon = "week"
+concepts = ["edit", "state", "structs"]
+issues = []
+
+
+prompt = """
+The program below keeps a shopping cart, driven by command lines. `add <item>
+<n> <price>` puts `n` units of an item in the cart at a price in cents; adding
+an item that is already there with the same price raises its count, and with a
+different price prints `error: <item> is priced <p>` (`p` being the price in
+the cart) and changes nothing. `remove <item> <n>` takes `n` units out
+(`error: unknown <item>`, or `error: only <q> <item> in cart`); a line whose
+count reaches zero leaves the cart. `total` prints `total <cents>`, and `show`
+prints one `<item> x<n> @<price>` line per item in the order the items were
+first added, then the total line, or `(empty)` for an empty cart.
+
+Add two kinds of discount.
+
+`deal <item> <k>` makes every `k`th unit of that item free: a line of `n` units
+is charged for `n - n / k` units (integer division). It checks `error: bad deal
+<k>` for a `k` below 2 first, then `error: unknown <item>` for an item not in
+the cart. A new deal on the item replaces the old one. The deal belongs to the
+item's line in the cart: if the line leaves the cart, so does its deal, and
+adding the item again later starts without one. Lines with a deal show it after
+the price, as `<item> x<n> @<price> (every <k>th free)`.
+
+`coupon <pct>` takes `pct` percent off the whole cart, after the deals; the
+total is `sum * (100 - pct) / 100` with integer division, rounded down once on
+the whole sum, not per line. `pct` must be 0 to 99, otherwise `error: bad
+percent <pct>`; 0 removes the coupon, and a new coupon replaces the old one. The
+coupon stays when the cart empties. While a coupon is active, the total line
+ends with ` (<pct>% off)`, in both `total` and `show`.
+
+Everything else behaves as before.
+"""

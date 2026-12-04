@@ -1,0 +1,30 @@
+title = "Reparent people in an org chart"
+horizon = "week"
+concepts = ["state", "trees", "edit"]
+issues = []
+
+
+prompt = """
+The program below is an org chart driven by command lines. `hire <name> <boss>`
+adds a person under a boss (a boss of `-` means top level), `show` prints the
+chart with every person on their own line, indented by two spaces per level of
+depth and reports in the order they were hired, and `team <name>` prints how many
+people are below someone at any depth. Mistakes print an error line and change
+nothing.
+
+Add two commands.
+
+`move <name> <boss>` takes a person, with everyone below them, out from under
+their current boss and puts them last among the reports of the new boss (or last
+among the top level when the boss is `-`). Moving someone under the boss they
+already have still puts them last. Moving someone under themselves or under one
+of their own reports would cut the chart in two: print `error: cycle` and
+change nothing. An unknown name prints `error: unknown <name>`, an unknown new
+boss `error: unknown boss <boss>`, checked in that order, before the cycle test.
+
+`chain <name>` prints the path from a person up to the top, names joined by
+` > `, like `ed > di > bob > ann`. A top-level person prints just their name,
+and an unknown name prints `error: unknown <name>`.
+
+Everything else behaves as before.
+"""

@@ -1,0 +1,34 @@
+title = "Reserve stock before it ships"
+horizon = "week"
+concepts = ["edit", "state", "maps"]
+issues = []
+
+
+prompt = """
+The program below tracks stock in a warehouse, driven by command lines.
+`stock <item> <n>` adds `n` units of an item, `take <item> <n>` removes them
+(`error: only <h> <item> on hand` when fewer than `n` are there, `error:
+unknown <item>` for an item that was never stocked), `count <item>` prints how
+many units there are, and `report` prints one `<item> <units>` line per item in
+name order, or `(empty)`. A command that prints an error line changes nothing.
+
+Add reservations, which set units aside for an order that has not shipped yet.
+
+`reserve <id> <item> <n>` sets aside `n` units under the reservation name `id`.
+It checks, in this order, `error: duplicate reservation <id>`, `error: unknown
+<item>`, and `error: only <a> <item> available`. A reservation name can be used
+again once its reservation has ended.
+
+`release <id>` ends a reservation and puts its units back on offer, and
+`collect <id>` ends it by shipping them: the units leave the warehouse. An
+unknown reservation name prints `error: unknown reservation <id>` for both.
+
+Reserved units are still in the warehouse but are no longer available. The
+available units of an item are the units there are, minus the units reserved.
+`take` can only take available units, so its error becomes `error: only <a>
+<item> available`, and `count` prints the available units. `report` still
+prints the units in the warehouse, and adds ` (<r> reserved)` after the number
+for an item that has `r` units reserved, when `r` is more than zero.
+
+Everything else behaves as before.
+"""

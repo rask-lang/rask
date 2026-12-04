@@ -1,0 +1,36 @@
+title = "One inbox for every topic"
+horizon = "week"
+concepts = ["sharing", "state", "edit"]
+issues = []
+
+
+prompt = """
+The program below is a message broker driven by command lines. `subscribe
+<topic> <name>` adds a subscriber to a topic (topics come into being when
+someone subscribes), `publish <topic> <text>` hands the text to every current
+subscriber of the topic, in subscription order, and prints `delivered <n>` with
+the number of subscribers it reached (`delivered 0` for a topic nobody has
+joined), `read <topic> <name>` prints what that subscriber has waiting on the
+topic, oldest first and separated by single spaces, then empties it (or prints
+`(none)` when nothing waits), and `subscribers <topic>` prints the names on a
+topic in subscription order, or `(none)`. Subscribing twice to the same topic
+prints `error: <name> already subscribed to <topic>`, and reading as someone who
+is not on the topic prints `error: <name> is not subscribed to <topic>`.
+
+Change it so that a name is one subscriber with one inbox, however many topics
+they join.
+
+`read <name>` replaces `read <topic> <name>`. It prints everything waiting for
+that subscriber from all their topics, oldest first, each item written as
+`<topic>:<text>` and separated by single spaces, then empties the inbox (or
+prints `(none)` when nothing waits). A name that has never subscribed to
+anything prints `error: unknown <name>`.
+
+Add `unsubscribe <topic> <name>`, which removes the name from the topic.
+Messages already in their inbox stay there, and later publishes to the topic no
+longer reach them. If they were not on the topic, print `error: <name> is not
+subscribed to <topic>`. Subscribing again afterwards puts the name at the end of
+the topic's list, and the inbox is the same one as before.
+
+Everything else behaves as before.
+"""

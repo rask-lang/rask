@@ -1,0 +1,570 @@
+[[visible]]
+input = """
+join ann
+join bob
+join cy
+deposit ann 100
+deposit bob 40
+deposit cy 7
+share ann bob
+balance ann
+balance bob
+holders bob
+report
+"""
+output = """
+ann: 140
+bob: 140
+ann bob
+ann 140
+bob 140
+cy 7
+total 147"""
+
+[[visible]]
+input = """
+join ann
+join bob
+join cy
+deposit ann 100
+deposit bob 40
+deposit cy 7
+share ann bob
+share cy bob
+withdraw cy 20
+report
+holders ann
+"""
+output = """
+ann 127
+bob 127
+cy 127
+total 127
+ann bob cy"""
+
+[[visible]]
+input = """
+join x
+join y
+share x y
+deposit y 5
+balance x
+transfer x y 3
+report
+"""
+output = """
+x: 5
+x 5
+y 5
+total 5"""
+
+[[hidden]]
+input = """
+report
+holders z
+share a b
+balance a
+"""
+output = """
+total 0
+error: unknown z
+error: unknown a
+error: unknown a"""
+
+[[hidden]]
+input = """
+join ann
+join bob
+join cy
+deposit ann 100
+deposit bob 40
+deposit cy 7
+share ann ann
+holders ann
+report
+"""
+output = """
+ann
+ann 100
+bob 40
+cy 7
+total 147"""
+
+[[hidden]]
+input = """
+join ann
+join bob
+join cy
+deposit ann 100
+deposit bob 40
+deposit cy 7
+share ann bob
+share bob ann
+share ann bob
+report
+balance bob
+"""
+output = """
+ann 140
+bob 140
+cy 7
+total 147
+bob: 140"""
+
+[[hidden]]
+input = """
+join ann
+join bob
+join cy
+deposit ann 100
+deposit bob 40
+deposit cy 7
+share zed ann
+share ann zed
+share zed zed
+holders zed
+report
+"""
+output = """
+error: unknown zed
+error: unknown zed
+error: unknown zed
+error: unknown zed
+ann 100
+bob 40
+cy 7
+total 147"""
+
+[[hidden]]
+input = """
+join ann
+join bob
+join cy
+deposit ann 100
+deposit bob 40
+deposit cy 7
+share ann bob
+transfer ann bob 50
+report
+transfer bob cy 140
+report
+"""
+output = """
+ann 140
+bob 140
+cy 7
+total 147
+ann 0
+bob 0
+cy 147
+total 147"""
+
+[[hidden]]
+input = """
+join ann
+join bob
+join cy
+deposit ann 100
+deposit bob 40
+deposit cy 7
+share ann bob
+withdraw bob 141
+withdraw bob 140
+balance ann
+withdraw ann 1
+"""
+output = """
+error: insufficient funds
+ann: 0
+error: insufficient funds"""
+
+[[hidden]]
+input = """
+join ann
+join bob
+join cy
+deposit ann 100
+deposit bob 40
+deposit cy 7
+share ann cy
+share bob cy
+holders bob
+deposit bob 3
+report
+"""
+output = """
+ann bob cy
+ann 150
+bob 150
+cy 150
+total 150"""
+
+[[hidden]]
+input = """
+join ann
+join bob
+join cy
+deposit ann 100
+deposit bob 40
+deposit cy 7
+share ann bob
+join ann
+join dan
+share dan bob
+holders dan
+report
+"""
+output = """
+error: duplicate ann
+ann bob dan
+ann 140
+bob 140
+cy 7
+dan 140
+total 147"""
+
+[[hidden]]
+input = """
+join ann
+join bob
+join cy
+deposit ann 100
+deposit bob 40
+deposit cy 7
+share cy ann
+share bob ann
+holders cy
+holders bob
+report
+deposit ann 1
+balance bob
+"""
+output = """
+ann bob cy
+ann bob cy
+ann 147
+bob 147
+cy 147
+total 147
+bob: 148"""
+
+[[hidden]]
+input = """
+join p
+join q
+join r
+join s
+share p q
+share r s
+report
+share q s
+holders p
+report
+"""
+output = """
+p 0
+q 0
+r 0
+s 0
+total 0
+p q r s
+p 0
+q 0
+r 0
+s 0
+total 0"""
+
+[[hidden]]
+input = """
+join amy
+holders amy
+deposit amy 98
+deposit amy 27
+join ben
+join cat
+holders ben
+transfer amy cat 29
+deposit amy 76
+report
+balance amy
+join dan
+transfer amy dan 44
+join eve
+deposit amy 68
+join fay
+deposit dan 71
+join gus
+join hal
+deposit hal 38
+balance gus
+holders ben
+deposit eve 16
+share gus dan
+deposit hal 65
+deposit amy 62
+deposit gus 54
+transfer fay fay 6
+deposit ben 21
+withdraw gus 48
+withdraw amy 61
+deposit gus 83
+deposit dan 2
+share dan gus
+withdraw fay 59
+balance amy
+deposit cat 67
+share dan gus
+report
+withdraw fay 73
+report
+"""
+output = """
+amy
+ben
+amy 172
+ben 0
+cat 29
+total 201
+amy: 172
+gus: 0
+ben
+error: insufficient funds
+error: insufficient funds
+amy: 197
+amy 197
+ben 21
+cat 96
+dan 206
+eve 16
+fay 0
+gus 206
+hal 103
+total 639
+error: insufficient funds
+amy 197
+ben 21
+cat 96
+dan 206
+eve 16
+fay 0
+gus 206
+hal 103
+total 639"""
+
+[[hidden]]
+input = """
+report
+report
+join amy
+join ben
+holders ben
+deposit amy 78
+join cat
+share ben cat
+deposit cat 66
+report
+withdraw ben 65
+deposit amy 4
+deposit ben 49
+deposit cat 22
+transfer amy amy 2
+join dan
+join eve
+withdraw cat 66
+share ben dan
+share eve cat
+share cat cat
+report
+report
+join fay
+share fay fay
+withdraw eve 32
+withdraw dan 65
+withdraw cat 59
+balance dan
+deposit fay 72
+share dan fay
+join gus
+deposit fay 22
+balance eve
+deposit dan 40
+deposit gus 91
+holders eve
+withdraw fay 79
+transfer cat fay 14
+withdraw cat 10
+share cat fay
+join hal
+holders ben
+deposit amy 35
+transfer ben cat 55
+deposit dan 8
+deposit amy 8
+deposit cat 32
+share ben ben
+report
+report
+"""
+output = """
+total 0
+total 0
+ben
+amy 78
+ben 66
+cat 66
+total 144
+amy 82
+ben 6
+cat 6
+dan 6
+eve 6
+total 88
+amy 82
+ben 6
+cat 6
+dan 6
+eve 6
+total 88
+error: insufficient funds
+error: insufficient funds
+error: insufficient funds
+dan: 6
+eve: 100
+ben cat dan eve fay
+ben cat dan eve fay
+error: insufficient funds
+amy 125
+ben 91
+cat 91
+dan 91
+eve 91
+fay 91
+gus 91
+hal 0
+total 307
+amy 125
+ben 91
+cat 91
+dan 91
+eve 91
+fay 91
+gus 91
+hal 0
+total 307"""
+
+[[hidden]]
+input = """
+join amy
+withdraw amy 78
+withdraw amy 78
+join ben
+holders ben
+transfer amy ben 35
+holders ben
+deposit amy 30
+transfer ben amy 43
+share amy amy
+deposit amy 35
+withdraw ben 55
+deposit ben 18
+balance amy
+join cat
+withdraw ben 56
+share ben ben
+withdraw ben 74
+deposit cat 53
+transfer ben cat 59
+balance ben
+report
+share amy cat
+balance cat
+balance cat
+join dan
+transfer cat cat 8
+join eve
+holders dan
+join fay
+holders dan
+balance amy
+deposit dan 16
+join gus
+transfer amy dan 46
+transfer eve cat 33
+join hal
+deposit amy 10
+deposit amy 26
+report
+deposit eve 20
+share fay fay
+deposit cat 49
+deposit gus 83
+balance ben
+transfer eve gus 41
+share dan eve
+deposit eve 67
+deposit fay 2
+share fay amy
+deposit cat 8
+transfer fay hal 23
+share fay eve
+share amy amy
+report
+deposit fay 33
+transfer eve fay 12
+deposit fay 98
+deposit eve 39
+share ben amy
+report
+"""
+output = """
+error: insufficient funds
+error: insufficient funds
+ben
+error: insufficient funds
+ben
+error: insufficient funds
+error: insufficient funds
+amy: 65
+error: insufficient funds
+error: insufficient funds
+error: insufficient funds
+ben: 18
+amy 65
+ben 18
+cat 53
+total 136
+cat: 118
+cat: 118
+dan
+dan
+amy: 118
+error: insufficient funds
+amy 108
+ben 18
+cat 108
+dan 62
+eve 0
+fay 0
+gus 0
+hal 0
+total 188
+ben: 18
+error: insufficient funds
+amy 293
+ben 18
+cat 293
+dan 293
+eve 293
+fay 293
+gus 83
+hal 23
+total 417
+amy 481
+ben 481
+cat 481
+dan 481
+eve 481
+fay 481
+gus 83
+hal 23
+total 587"""

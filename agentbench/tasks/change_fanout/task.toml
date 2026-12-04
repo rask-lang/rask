@@ -1,0 +1,22 @@
+title = "Run a batch of jobs on eight threads"
+horizon = "week"
+concepts = ["concurrency", "edit"]
+issues = []
+
+run_limit = 7
+
+prompt = """
+The program below reads a batch of jobs, one per line as `<name> <size>`, runs
+each through `slow`, and prints the results one per line in the order the jobs
+came in. It does the jobs one after another, and `slow` waits 100ms, so a batch
+of 64 takes over six seconds.
+
+`slow` stands in for a remote call. Leave it as it is and keep calling it
+exactly once per job.
+
+Change `solve` to run the jobs on 8 worker threads so the waits overlap. The
+output must not change: the same lines in the same order, whichever job
+finishes first, and the same output every run.
+
+Everything else behaves as before.
+"""
