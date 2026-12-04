@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 
 
 # Model errors the loop should wait out rather than score. A rate-limited
-# attempt is not a model that failed to write Rask, and counting it as one
+# attempt is not a model that failed to write the code, and counting it as one
 # quietly poisons solve rate and convergence both.
 RETRYABLE = {"rate_limit", "overloaded", "transport", "timeout"}
 
@@ -141,9 +141,10 @@ class MockModel(Model):
     paid = False
     billing = "free"
 
-    def __init__(self, spec: str, reference: str = ""):
+    def __init__(self, spec: str, reference: str = "", fence: str = "rask"):
         self.spec = spec
         self.reference = reference
+        self.fence = fence
         self.calls = 0
         self.name = f"mock:{spec}"
         self.solve_at = 1
@@ -155,7 +156,7 @@ class MockModel(Model):
     def complete(self, system: str, messages: list[dict]) -> Reply:
         self.calls += 1
         body = self.reference if self.calls >= self.solve_at else _GARBAGE
-        return Reply(text=f"```rask\n{body.strip()}\n```", input_tokens=0, output_tokens=0)
+        return Reply(text=f"```{self.fence}\n{body.strip()}\n```", input_tokens=0, output_tokens=0)
 
 
 # --- claude CLI -------------------------------------------------------------
@@ -165,10 +166,11 @@ class MockModel(Model):
 # and tool definitions. All of it is an unmeasured variable in a benchmark whose
 # whole point is "the model gets the card and nothing else" — and on a
 # subscription it's ~24k tokens of quota per call spent on context the model
-# must not use.
+# must not use. The Go and Rust arms of a run get the same isolation, so the
+# only context difference between languages is the Rask card.
 ISOLATION = [
     "--safe-mode",             # no CLAUDE.md, skills, hooks, plugins, MCP, settings
-    "--tools", "",             # no tool use: write Rask from the card or don't
+    "--tools", "",             # no tool use: the model writes from the prompt alone
     "--strict-mcp-config",
     "--setting-sources", "",
     "--no-session-persistence",
@@ -366,11 +368,12 @@ class ApiModel(Model):
                      meta={"stop_reason": payload.get("stop_reason")})
 
 
-def build(spec: str, reference: str = "", *, effort: str | None = None) -> Model:
-    """Turn a `--model` string into an adapter."""
+def build(spec: str, reference: str = "", *, fence: str = "rask",
+          effort: str | None = None) -> Model:
+    """Turn a `--model` string into an adapter. `reference` and `fence` feed the mocks."""
     kind, _, rest = spec.partition(":")
     if kind == "mock":
-        return MockModel(rest or "reference", reference)
+        return MockModel(rest or "reference", reference, fence)
     if kind == "cli":
         return CliModel(rest or "claude-sonnet-5", effort=effort)
     if kind == "api":

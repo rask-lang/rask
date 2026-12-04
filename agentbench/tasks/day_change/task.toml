@@ -1,0 +1,15 @@
+title = "Fewest coins"
+horizon = "day"
+concepts = ["dynamic programming", "arrays"]
+issues = []
+
+prompt = """
+The first line of the input lists coin denominations, positive integers
+separated by spaces. Every following non-blank line is an amount, a
+non-negative integer up to 10000. For each amount output the smallest number of
+coins that add up to it exactly, using any number of each denomination, or
+`impossible` if no combination does. An amount of 0 takes 0 coins.
+
+The denominations are not necessarily ones where taking the biggest coin first
+works: with coins `1 3 4`, the amount 6 takes 2 coins (3 + 3), not 3.
+"""

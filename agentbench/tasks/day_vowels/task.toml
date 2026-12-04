@@ -1,0 +1,14 @@
+title = "Count vowels and consonants"
+horizon = "day"
+concepts = ["strings", "chars"]
+issues = []
+
+prompt = """
+For every line of the input, including blank ones, output one line with two
+numbers separated by a space: how many vowels the line has, and how many
+consonants.
+
+Vowels are a, e, i, o, u in either case. Consonants are the other ASCII letters.
+Nothing else counts as either — not digits, not spaces, not `y`-as-a-vowel, not
+accented letters.
+"""

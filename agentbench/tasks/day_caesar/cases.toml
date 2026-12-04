@@ -1,0 +1,71 @@
+[[visible]]
+input = """
+3
+Hello, World!"""
+output = """
+Khoor, Zruog!"""
+
+[[visible]]
+input = """
+-1
+abc xyz"""
+output = """
+zab wxy"""
+
+[[visible]]
+input = """
+26
+Same"""
+output = """
+Same"""
+
+[[hidden]]
+input = """
+13
+Why did the chicken cross the road?
+To get to the other side."""
+output = """
+Jul qvq gur puvpxra pebff gur ebnq?
+Gb trg gb gur bgure fvqr."""
+
+[[hidden]]
+input = """
+0
+"""
+output = """
+"""
+
+[[hidden]]
+input = """
+-27
+Bcd"""
+output = """
+Abc"""
+
+[[hidden]]
+input = """
+52
+zZ"""
+output = """
+zZ"""
+
+[[hidden]]
+input = """
+1
+zebra ZEBRA 123 ñ é"""
+output = """
+afcsb AFCSB 123 ñ é"""
+
+[[hidden]]
+input = """
+100
+The quick brown fox"""
+output = """
+Pda mqeyg xnksj bkt"""
+
+[[hidden]]
+input = """
+-100
+Jumps over the lazy dog."""
+output = """
+Nyqtw sziv xli pedc hsk."""

@@ -1,0 +1,170 @@
+[[visible]]
+input = """
+95
+85
+72
+61
+40"""
+output = """
+A
+B
+C
+D
+F
+A=1 B=1 C=1 D=1 F=1"""
+
+[[visible]]
+input = """
+100
+90
+89"""
+output = """
+A
+A
+B
+A=2 B=1"""
+
+[[visible]]
+input = """
+101"""
+output = """
+invalid
+"""
+
+[[hidden]]
+input = """
+0
+59
+60"""
+output = """
+F
+F
+D
+D=1 F=2"""
+
+[[hidden]]
+input = """
+-1
+50"""
+output = """
+invalid
+F
+F=1"""
+
+[[hidden]]
+input = """
+70
+70
+70
+79"""
+output = """
+C
+C
+C
+C
+C=4"""
+
+[[hidden]]
+input = """
+"""
+output = """
+"""
+
+[[hidden]]
+input = """
+88
+
+ 92 
+100
+0"""
+output = """
+B
+A
+A
+F
+A=2 B=1 F=1"""
+
+[[hidden]]
+input = """
+36
+14
+45
+78
+1
+4
+100
+63
+7
+41
+69
+2
+59
+22
+-1
+6
+50
+48
+3
+25
+6
+65
+49
+2
+100
+67
+10
+23
+75
+75
+69
+2
+68
+69
+45
+1
+23
+0
+66
+104"""
+output = """
+F
+F
+F
+C
+F
+F
+A
+D
+F
+F
+D
+F
+F
+F
+invalid
+F
+F
+F
+F
+F
+F
+D
+F
+F
+A
+D
+F
+F
+C
+C
+D
+F
+D
+D
+F
+F
+F
+F
+D
+invalid
+A=2 C=3 D=8 F=25"""

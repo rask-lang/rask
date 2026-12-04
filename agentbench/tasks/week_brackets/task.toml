@@ -1,0 +1,19 @@
+title = "Check brackets"
+horizon = "week"
+concepts = ["stacks", "strings"]
+issues = []
+
+prompt = """
+For each line of the input, check that its brackets `()`, `[]` and `{}` are
+balanced and properly nested. Every other character is ignored. Output one line
+per input line:
+
+- `ok`
+- `unexpected <char> at <column>` — the first closing bracket that has no
+  matching opener, or closes the wrong kind
+- `unclosed <char> at <column>` — no unexpected closer, but an opener was never
+  closed; report the innermost one, the one opened last
+
+Columns count characters from 1. Every line counts, including blank ones (a
+blank line is `ok`). The input is ASCII.
+"""

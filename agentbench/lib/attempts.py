@@ -1,11 +1,16 @@
 # SPDX-License-Identifier: (MIT OR Apache-2.0)
-"""The attempt loop: one task, up to N tries, compiler output as the feedback.
+"""The attempt loop: one task in one language, up to N tries.
 
-This is the measurement NORTH_STAR asks for — "have models write Rask against
-the compiler, measure convergence, and read the failure transcripts". The loop
-is deliberately thin: prompt, compile on both backends, hand the diagnostics
-back verbatim, repeat. Nothing summarizes or rewrites the compiler's words,
-because how well those words teach is one of the things being measured.
+Each attempt is built and run against the visible cases. The toolchain's own
+words go back verbatim on a build failure, and a wrong answer goes back as
+input / expected / got — the same feedback a developer gets from a compiler and
+a handful of unit tests. When the visible cases pass the model is done, and its
+answer runs once against the hidden cases. Nothing from the hidden run ever
+reaches the model: a hidden failure is a bug that survived review.
+
+Rask gets the language card as its system prompt and nothing else. Go and Rust
+get the same preamble without a reference, because the model already knows
+them; that asymmetry is the point of the comparison.
 """
 
 from __future__ import annotations
@@ -15,45 +20,98 @@ import time
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
-from . import rask, tasks
+from . import langs, tasks
+from .langs import Language, Verdict
 from .models import Model, Reply
 
 ROOT = Path(__file__).resolve().parents[2]
 LANGUAGE_CARD = ROOT / "LANGUAGE_CARD.md"
 
-SYSTEM_PREAMBLE = """\
-You are writing Rask, a compiled systems language. Rask is not Rust, Go, or \
-TypeScript, and habits from those languages produce code that does not compile \
-here. The complete language reference follows; treat it as normative.
+PREAMBLE = {
+    "rask": (
+        "You are writing Rask, a compiled systems language. Rask is not Rust, Go, or "
+        "TypeScript, and habits from those languages produce code that does not compile "
+        "here. The complete language reference follows; treat it as normative."
+    ),
+    "go": "You are writing Go 1.24, standard library only.",
+    "rust": "You are writing Rust (edition 2021), standard library only, no crates.",
+}
 
-Answer with Rask source and nothing else — one ```rask fenced block, no prose \
-before or after it, no explanation. Do not restate the task. Do not write \
-`func main`. Do not write `test` blocks; the grader supplies its own.
-"""
+ANSWER_RULES = (
+    "Answer with {display} source and nothing else — one ```{fence} fenced block, no "
+    "prose before or after it, no explanation. Do not restate the task. Do not write "
+    "`main` or tests; the grader supplies its own `main`, which calls `solve`."
+)
+
+GO_FILE_RULE = " Write a complete file: `package main`, its imports, then the code."
 
 FIRST_TURN = """\
 {prompt}
 
-Your solution must define exactly these, with these names and signatures:
+Write it as this function. It gets the whole input as one string and returns \
+the whole output as one string:
 
-```rask
-{contract}
+```{fence}
+{signature}
 ```
 
-Hidden tests will call them. Reply with one ```rask block containing the whole \
-solution.
+Trailing whitespace at the ends of lines and at the end of the output is ignored.
+
+{examples}
+
+Hidden tests check more cases than these. Reply with one ```{fence} block \
+containing the whole solution.
 """
 
-RETRY_TURN = """\
-That did not work. The compiler said:
+RETRY_BUILD = """\
+That did not build. The compiler said:
 
 ```
 {feedback}
 ```
 
-Fix it and reply with the complete corrected solution as one ```rask block. \
+Fix it and reply with the complete corrected solution as one ```{fence} block. \
 Send the whole program again, not a patch.
 """
+
+RETRY_CASES = """\
+That built, but {summary}
+
+{details}
+
+Fix it and reply with the complete corrected solution as one ```{fence} block. \
+Send the whole program again, not a patch.
+"""
+
+RETRY_DIVERGENCE = """\
+The interpreter and the native build disagree about this program. That is a \
+compiler bug, not your mistake, but the program still needs to work on both.
+
+{details}
+
+Reply with the complete solution as one ```{fence} block.
+"""
+
+
+def system_prompt(lang: Language) -> str:
+    rules = ANSWER_RULES.format(display=lang.display, fence=lang.fence)
+    if lang.name == "go":
+        rules += GO_FILE_RULE
+    head = f"{PREAMBLE[lang.name]}\n\n{rules}\n"
+    if lang.name != "rask":
+        return head
+    card = LANGUAGE_CARD.read_text(encoding="utf-8")
+    return (f"{head}\n----- BEGIN RASK LANGUAGE REFERENCE -----\n{card}\n"
+            "----- END RASK LANGUAGE REFERENCE -----\n")
+
+
+def first_turn(task: tasks.Task, lang: Language) -> str:
+    examples = []
+    for i, case in enumerate(task.visible, 1):
+        examples.append(f"Example {i} input:\n```\n{case.input}\n```\n"
+                        f"Example {i} output:\n```\n{case.output}\n```")
+    return FIRST_TURN.format(prompt=task.prompt, fence=lang.fence,
+                             signature=lang.signature, examples="\n\n".join(examples))
 
 
 @dataclass
@@ -61,11 +119,10 @@ class Attempt:
     index: int
     reply: str
     code: str
-    source: str
     outcome: str
     error_codes: list[str]
-    interp_output: str
-    native_output: str
+    failed_cases: list[int]
+    log: str                   # build and run output, for the transcript
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float = 0.0
@@ -75,24 +132,52 @@ class Attempt:
 @dataclass
 class TaskResult:
     task_id: str
+    lang: str
     title: str
     horizon: str
     concepts: list[str]
-    solved: bool
-    attempts_used: int
+    passed_visible: bool = False
+    # The final answer against the hidden cases. None when the visible cases
+    # never passed — a task that failed in plain sight has no hidden verdict.
+    hidden_outcome: str | None = None
+    hidden_failed: list[int] = field(default_factory=list)
+    hidden_log: str = ""
+    attempts_used: int = 0
     attempts: list[Attempt] = field(default_factory=list)
     seconds: float = 0.0
     # Set when the run never got an answer out of the model — quota gone, the
     # transport broke, the login is bad. Not a task the model failed, so it
     # drops out of the scored set instead of counting as a miss.
     aborted: str | None = None
-    # Every provider error the loop waited out, so a transcript shows the
-    # stalls that a clean solve rate would otherwise hide.
     stalls: list[dict] = field(default_factory=list)
+
+    @property
+    def solved(self) -> bool:
+        return self.passed_visible and self.hidden_outcome == langs.OK
+
+    @property
+    def bug_survived(self) -> bool:
+        """Passed every check the model could see, failed one it couldn't.
+
+        A hidden divergence is the compiler's, not a bug in the model's code."""
+        return (self.passed_visible and self.hidden_outcome is not None
+                and self.hidden_outcome not in (langs.OK, langs.DIVERGENCE))
+
+    @property
+    def compile_failures(self) -> int:
+        return sum(1 for a in self.attempts if a.outcome == langs.COMPILE_ERROR)
 
     @property
     def cost_usd(self) -> float:
         return sum(a.cost_usd for a in self.attempts)
+
+    @property
+    def input_tokens(self) -> int:
+        return sum(a.input_tokens for a in self.attempts)
+
+    @property
+    def output_tokens(self) -> int:
+        return sum(a.output_tokens for a in self.attempts)
 
     @property
     def waited_seconds(self) -> float:
@@ -100,28 +185,92 @@ class TaskResult:
 
     @property
     def saw_divergence(self) -> bool:
-        return any(a.outcome == rask.DIVERGENCE for a in self.attempts)
+        return (any(a.outcome == langs.DIVERGENCE for a in self.attempts)
+                or self.hidden_outcome == langs.DIVERGENCE)
 
     def to_json(self) -> dict:
         out = asdict(self)
-        out["cost_usd"] = self.cost_usd
+        out["solved"] = self.solved
+        out["bug_survived"] = self.bug_survived
         out["saw_divergence"] = self.saw_divergence
         return out
 
 
-def system_prompt() -> str:
-    card = LANGUAGE_CARD.read_text(encoding="utf-8")
-    return f"{SYSTEM_PREAMBLE}\n\n----- BEGIN RASK LANGUAGE REFERENCE -----\n{card}\n----- END RASK LANGUAGE REFERENCE -----\n"
+# --- feedback ---------------------------------------------------------------
 
+def _clip(text: str, lines: int) -> str:
+    """Keep the head and the tail, drop the middle.
+
+    Which end matters depends on the failure: a check dump puts the first,
+    usually causal, error at the top; a crash puts the panic at the bottom.
+    """
+    rows = text.strip().splitlines()
+    if len(rows) <= lines:
+        return "\n".join(rows)
+    head = (lines * 2) // 3
+    tail = lines - head
+    return "\n".join(rows[:head] + [f"… ({len(rows) - lines} lines omitted)"] + rows[-tail:])
+
+
+def _shorten(text: str, limit: int = 1500) -> str:
+    return text if len(text) <= limit else text[:limit] + f"\n… ({len(text) - limit} more characters)"
+
+
+def _strip_markers(text: str) -> str:
+    return "\n".join(l for l in text.splitlines() if not langs._MARKER_LINE.match(l))
+
+
+def feedback(verdict: Verdict, cases: list[langs.Case], fence: str, lines: int) -> str:
+    """What the model sees after a failed attempt."""
+    if verdict.outcome == langs.COMPILE_ERROR:
+        source = verdict.build if verdict.build and verdict.build.exit_code != 0 else verdict.runs[0]
+        return RETRY_BUILD.format(feedback=_clip(source.output, lines), fence=fence)
+
+    details = []
+    for c in verdict.cases:
+        if c.passed:
+            continue
+        case = cases[c.index]
+        got = "(nothing — the program stopped before answering)" if c.got is None \
+            else f"```\n{_shorten(c.got.rstrip())}\n```"
+        details.append(f"Example {c.index + 1} input:\n```\n{_shorten(case.input)}\n```\n"
+                       f"Expected:\n```\n{_shorten(case.output)}\n```\nGot:\n{got}")
+    if verdict.outcome == langs.DIVERGENCE:
+        runs = "\n".join(f"--- {r.label} (exit {r.exit_code}) ---\n{_clip(_strip_markers(r.output), lines // 2)}"
+                         for r in ([verdict.build] if verdict.build else []) + verdict.runs)
+        return RETRY_DIVERGENCE.format(details=runs, fence=fence)
+
+    failed = len(verdict.failed_cases)
+    if verdict.outcome == langs.CRASH:
+        summary = "the program crashed:"
+        run = verdict.runs[0]
+        details.insert(0, f"```\n{_clip(_strip_markers(run.output), lines)}\n```")
+    elif verdict.outcome == langs.TIMEOUT:
+        summary = "the program ran out of time:"
+    else:
+        summary = f"{failed} of {len(cases)} examples gave the wrong answer:"
+    return RETRY_CASES.format(summary=summary, details="\n\n".join(details), fence=fence)
+
+
+def _log(verdict: Verdict) -> str:
+    parts = []
+    if verdict.build:
+        parts.append(f"--- {verdict.build.label} (exit {verdict.build.exit_code}) ---\n"
+                     f"{verdict.build.output.strip()}")
+    for run in verdict.runs:
+        parts.append(f"--- {run.label} (exit {run.exit_code}) ---\n"
+                     f"{_strip_markers(run.output).strip()[-4000:]}")
+    return "\n".join(parts)
+
+
+# --- quota ------------------------------------------------------------------
 
 class QuotaLatch:
     """Shared "the plan window is gone" flag.
 
-    Without it, a subscription run that hits its usage limit on task 3 makes
-    every remaining task discover the same wall on its own, one full backoff
-    ladder each. The first task to give up trips the latch and the rest abort
-    immediately, so the partial run is scored and reported in seconds instead
-    of an hour.
+    Without it, a subscription run that hits its usage limit makes every
+    remaining task discover the same wall on its own, one full backoff ladder
+    each. The first to give up trips the latch and the rest abort at once.
     """
 
     def __init__(self):
@@ -140,17 +289,10 @@ class QuotaLatch:
         return self._event.is_set()
 
     def wait(self, seconds: float) -> None:
-        """Sleep, but wake early if another task decides the window is closed."""
         self._event.wait(seconds)
 
 
 def _backoff(kind: str, retry: int, reply: Reply, base: float, cap: float) -> float:
-    """How long to wait before retrying, in seconds.
-
-    A rate limit that names its reset time gets waited out to that second; a
-    subscription window can be hours away, so `cap` decides when to stop
-    waiting and abort the task instead of holding the process hostage.
-    """
     if reply.retry_after:
         return max(5.0, min(cap, reply.retry_after - time.time() + 5.0))
     if kind == "rate_limit":
@@ -158,17 +300,15 @@ def _backoff(kind: str, retry: int, reply: Reply, base: float, cap: float) -> fl
     return min(cap, base * (1.5 ** retry))
 
 
-def run_task(task: tasks.Task, model: Model, *, max_attempts: int = 3,
-             rask_bin: Path | None = None, timeout: float = 90.0,
-             feedback_lines: int = 60, on_attempt=None,
+# --- the loop ---------------------------------------------------------------
+
+def run_task(task: tasks.Task, lang: Language, model: Model, *, max_attempts: int = 3,
+             timeout: float = 60.0, feedback_lines: int = 60, on_attempt=None,
              model_retries: int = 4, retry_base: float = 15.0,
              max_wait: float = 600.0, quota: QuotaLatch | None = None) -> TaskResult:
-    system = system_prompt()
-    conversation: list[dict] = [
-        {"role": "user", "content": FIRST_TURN.format(prompt=task.prompt, contract=task.contract)}
-    ]
-    result = TaskResult(task.id, task.title, task.horizon, list(task.concepts),
-                        solved=False, attempts_used=0)
+    system = system_prompt(lang)
+    conversation: list[dict] = [{"role": "user", "content": first_turn(task, lang)}]
+    result = TaskResult(task.id, lang.name, task.title, task.horizon, list(task.concepts))
     started = time.monotonic()
 
     if quota and quota.tripped:
@@ -182,38 +322,38 @@ def run_task(task: tasks.Task, model: Model, *, max_attempts: int = 3,
             max_wait=max_wait, quota=quota)
 
         if reply.error:
-            # A provider that never answered is not a model that got Rask
-            # wrong. Record it, mark the task unscored, and stop.
+            # A provider that never answered is not a model that got the
+            # language wrong. Record it, mark the task unscored, and stop.
             result.attempts.append(Attempt(
-                index=index, reply="", code="", source="", outcome="model_error",
-                error_codes=[], interp_output="", native_output="",
-                model_error=reply.error))
+                index=index, reply="", code="", outcome="model_error", error_codes=[],
+                failed_cases=[], log="", model_error=reply.error))
             result.aborted = f"{reply.error_kind or 'error'}: {reply.error}"
             break
 
-        code = tasks.extract_code(reply.text)
-        source = task.assemble(code)
-        verdict = rask.evaluate(source, rask=rask_bin, timeout=timeout)
-
+        code = tasks.extract_code(reply.text, lang.fence_aliases)
+        verdict = lang.evaluate(code, task.visible, timeout)
         attempt = Attempt(
-            index=index, reply=reply.text, code=code, source=source,
-            outcome=verdict.outcome, error_codes=verdict.error_codes,
-            interp_output=verdict.interp.output, native_output=verdict.native.output,
-            input_tokens=reply.input_tokens, output_tokens=reply.output_tokens,
-            cost_usd=reply.cost_usd)
+            index=index, reply=reply.text, code=code, outcome=verdict.outcome,
+            error_codes=verdict.error_codes, failed_cases=verdict.failed_cases,
+            log=_log(verdict), input_tokens=reply.input_tokens,
+            output_tokens=reply.output_tokens, cost_usd=reply.cost_usd)
         result.attempts.append(attempt)
         result.attempts_used = index
         if on_attempt:
-            on_attempt(task, attempt)
+            on_attempt(task, lang, attempt)
 
         if verdict.ok:
-            result.solved = True
+            result.passed_visible = True
+            hidden = lang.evaluate(code, task.hidden, timeout)
+            result.hidden_outcome = hidden.outcome
+            result.hidden_failed = hidden.failed_cases
+            result.hidden_log = _log(hidden)
             break
 
         conversation = conversation + [
             {"role": "assistant", "content": reply.text},
-            {"role": "user", "content": RETRY_TURN.format(
-                feedback=verdict.feedback(feedback_lines))},
+            {"role": "user", "content": feedback(verdict, task.visible, lang.fence,
+                                                 feedback_lines)},
         ]
 
     result.seconds = time.monotonic() - started
@@ -227,23 +367,19 @@ def _complete_with_retries(model: Model, system: str, conversation: list[dict],
     """One attempt's completion, waiting out rate limits and blips.
 
     A retry here does not consume an attempt: the model never saw the prompt,
-    so counting it would inflate convergence and invent thrash that didn't
-    happen. The waits are recorded on the result instead.
+    so counting it would inflate the attempt count for nothing.
     """
     for retry in range(model_retries + 1):
         reply = model.complete(system, conversation)
         if not reply.error or not reply.retryable or retry == model_retries:
             return reply
         wait = _backoff(reply.error_kind, retry, reply, retry_base, max_wait)
-        result.stalls.append({
-            "attempt": index, "kind": reply.error_kind,
-            "error": reply.error[:400], "waited": round(wait, 1),
-        })
+        result.stalls.append({"attempt": index, "kind": reply.error_kind,
+                              "error": reply.error[:400], "waited": round(wait, 1)})
         if reply.error_kind == "rate_limit" and reply.retry_after and quota:
             gap = reply.retry_after - time.time()
             if gap > max_wait:
-                mins = gap / 60.0
-                quota.trip(f"plan usage limit — window reopens in {mins:.0f} min")
+                quota.trip(f"plan usage limit — window reopens in {gap / 60:.0f} min")
                 return reply
         if quota:
             quota.wait(wait)
@@ -254,11 +390,11 @@ def _complete_with_retries(model: Model, system: str, conversation: list[dict],
     return reply
 
 
-def check_reference(task: tasks.Task, rask_bin: Path | None = None,
-                    timeout: float = 90.0) -> rask.Verdict:
-    """Does the hand-written solution still build and pass on both backends?
+def check_reference(task: tasks.Task, lang: Language, timeout: float = 60.0) -> Verdict:
+    """Does the hand-written solution build and pass every case, visible and hidden?
 
-    A red answer here means the task is unfair to a model — no wording of the
-    prompt could have produced a green run — so `selftest` quarantines it.
+    A red Rask answer means the task is unfair to a model — no wording of the
+    prompt could have produced a green run. A red Go or Rust answer means the
+    task or its cases are wrong.
     """
-    return rask.evaluate(task.assemble(task.reference), rask=rask_bin, timeout=timeout)
+    return lang.evaluate(task.references[lang.name], task.all_cases, timeout)

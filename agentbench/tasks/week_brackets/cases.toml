@@ -1,0 +1,127 @@
+[[visible]]
+input = """
+(a[b]{c})
+(]
+((x)"""
+output = """
+ok
+unexpected ] at 2
+unclosed ( at 1"""
+
+[[visible]]
+input = """
+"""
+output = """
+ok"""
+
+[[visible]]
+input = """
+{[()()]}
+)"""
+output = """
+ok
+unexpected ) at 1"""
+
+[[hidden]]
+input = """
+([)]"""
+output = """
+unexpected ) at 3"""
+
+[[hidden]]
+input = """
+(((("""
+output = """
+unclosed ( at 4"""
+
+[[hidden]]
+input = """
+a(b)c]d"""
+output = """
+unexpected ] at 6"""
+
+[[hidden]]
+input = """
+[{}]("""
+output = """
+unclosed ( at 5"""
+
+[[hidden]]
+input = """
+}{"""
+output = """
+unexpected } at 1"""
+
+[[hidden]]
+input = """
+no brackets at all
+
+()"""
+output = """
+ok
+ok
+ok"""
+
+[[hidden]]
+input = """
+}
+)bba[}
+]({(b}{}b[b]]{(]}}b([]]
+(){}{a[
+ba)[]{)]{[]
+{{})]{[]{[)b)b)((
+{{a)[{]][{([[(ba(b([
+}}b
+({[[)a]b{]{b]b{(](b[}[(bab
+{())[][({a(}{b)[a{][bb(}
+b}]([b[[b((]a[
+a{b
+)(]{{)]ab)]}{}
+]([a(}[ba]aa(]a}][[b]a]b{bbb[b
+aa)({}{
+([{a]{)}([}[])(}ab)a
+{({a]b(][[(
+{aab[{}
+ba[]{ba[a}]){}}][((b({)]
+})}]{)a)ab(ba}{b{]
+a]b[}]
+)}a[b{{(a)})a{(ab
+{b}{)((}}}{{[ba}}(])(aa){)bb
+a([{{b}b([]{]
+]](a(]b)}
+})(}]a[][
+}b{}a{
+b]]}}[[))){)
+bb([ab(}{aa{{}}[}][a[{[[]a{]
+[(b[{{a{aa[([)(]{})a}"""
+output = """
+unexpected } at 1
+unexpected ) at 1
+unexpected ] at 1
+unclosed [ at 7
+unexpected ) at 3
+unexpected ) at 4
+unexpected ) at 4
+unexpected } at 1
+unexpected ) at 5
+unexpected ) at 4
+unexpected } at 2
+unclosed { at 2
+unexpected ) at 1
+unexpected ] at 1
+unexpected ) at 3
+unexpected ] at 5
+unexpected ] at 5
+unclosed [ at 5
+unexpected } at 10
+unexpected } at 1
+unexpected ] at 2
+unexpected ) at 1
+unexpected ) at 5
+unexpected ] at 13
+unexpected ] at 1
+unexpected } at 1
+unexpected } at 1
+unexpected ] at 2
+unexpected } at 8
+unexpected ) at 14"""

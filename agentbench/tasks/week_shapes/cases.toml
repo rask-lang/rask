@@ -1,0 +1,125 @@
+[[visible]]
+input = """
+circle 1
+rectangle 3 4
+triangle 3 4"""
+output = """
+circle 3.14
+rectangle 12.00
+triangle 6.00
+total 21.14
+largest rectangle"""
+
+[[visible]]
+input = """
+"""
+output = """
+total 0.00
+largest none"""
+
+[[visible]]
+input = """
+rectangle 2 2
+rectangle 4 1"""
+output = """
+rectangle 4.00
+rectangle 4.00
+total 8.00
+largest rectangle"""
+
+[[hidden]]
+input = """
+circle 0"""
+output = """
+circle 0.00
+total 0.00
+largest circle"""
+
+[[hidden]]
+input = """
+triangle 10 10
+rectangle 5 10
+circle 2.5"""
+output = """
+triangle 50.00
+rectangle 50.00
+circle 19.63
+total 119.63
+largest triangle"""
+
+[[hidden]]
+input = """
+circle 0.5
+circle 0.5"""
+output = """
+circle 0.79
+circle 0.79
+total 1.57
+largest circle"""
+
+[[hidden]]
+input = """
+circle 0.75
+triangle 8 3
+triangle 7 3
+circle 1.25
+rectangle 3.5 7
+rectangle 2.0 2
+triangle 5 7
+circle 4.0
+circle 2.0
+rectangle 12.0 1
+rectangle 4.0 1
+circle 3.0
+circle 3.75
+circle 4.0
+triangle 8 2
+rectangle 5.5 3
+rectangle 6.0 1
+circle 0.75
+triangle 7 7
+triangle 2 2
+triangle 6 7
+circle 4.75
+triangle 1 5
+rectangle 8.0 1
+rectangle 11.0 8"""
+output = """
+circle 1.77
+triangle 12.00
+triangle 10.50
+circle 4.91
+rectangle 24.50
+rectangle 4.00
+triangle 17.50
+circle 50.27
+circle 12.57
+rectangle 12.00
+rectangle 4.00
+circle 28.27
+circle 44.18
+circle 50.27
+triangle 8.00
+rectangle 16.50
+rectangle 6.00
+circle 1.77
+triangle 24.50
+triangle 2.00
+triangle 21.00
+circle 70.88
+triangle 2.50
+rectangle 8.00
+rectangle 88.00
+total 525.88
+largest rectangle"""
+
+[[hidden]]
+input = """
+
+
+triangle 1 1
+"""
+output = """
+triangle 0.50
+total 0.50
+largest triangle"""

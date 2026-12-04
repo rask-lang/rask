@@ -1,0 +1,236 @@
+[[visible]]
+input = """
+open ann
+deposit ann 100
+withdraw ann 30
+balance ann"""
+output = """
+ann 70"""
+
+[[visible]]
+input = """
+open a
+open a
+withdraw a 1
+balance b"""
+output = """
+error: a already exists
+error: insufficient funds in a
+error: no account b"""
+
+[[visible]]
+input = """
+open x
+open y
+deposit x 50
+transfer x y 20
+report"""
+output = """
+x 30
+y 20"""
+
+[[hidden]]
+input = """
+deposit nobody 5
+transfer a b 1"""
+output = """
+error: no account nobody
+error: no account a"""
+
+[[hidden]]
+input = """
+open a
+deposit a 0
+deposit a -5
+withdraw a 0
+balance a"""
+output = """
+error: amount must be positive
+error: amount must be positive
+error: amount must be positive
+a 0"""
+
+[[hidden]]
+input = """
+open a
+open b
+transfer a c 5
+transfer c a 5
+transfer a b 0
+transfer a b 1
+report"""
+output = """
+error: no account c
+error: no account c
+error: amount must be positive
+error: insufficient funds in a
+a 0
+b 0"""
+
+[[hidden]]
+input = """
+open a
+deposit a 10
+transfer a a 10
+transfer a a 11
+balance a"""
+output = """
+error: insufficient funds in a
+a 10"""
+
+[[hidden]]
+input = """
+open zed
+open Amy
+open bob
+report"""
+output = """
+Amy 0
+bob 0
+zed 0"""
+
+[[hidden]]
+input = """
+report"""
+output = """
+"""
+
+[[hidden]]
+input = """
+open a
+open b
+open c
+balance d
+transfer a b 27
+deposit a 7
+withdraw a 1
+withdraw b 47
+withdraw b 41
+withdraw a 55
+deposit c 6
+balance a
+deposit d 29
+withdraw c 23
+withdraw a 2
+deposit b 6
+balance d
+withdraw a 39
+withdraw b 24
+withdraw a 21
+withdraw b 18
+withdraw c 24
+deposit a 46
+deposit b 12
+deposit d 27
+deposit a 34
+transfer a b 16
+deposit d 28
+balance a
+transfer b c 19
+deposit d 36
+transfer a b 24
+balance d
+withdraw a 3
+transfer b a 13
+transfer a c 26
+balance b
+transfer c c 22
+deposit b 35
+deposit a -5
+transfer a c 10
+deposit d 25
+balance c
+balance b
+balance a
+withdraw c 30
+withdraw b 32
+balance c
+balance b
+balance d
+withdraw c 24
+withdraw b 57
+deposit c -4
+withdraw b 48
+transfer a c 14
+balance d
+balance a
+deposit a 24
+withdraw a 16
+balance a
+balance a
+withdraw b 59
+balance b
+transfer b c 35
+balance b
+deposit a 8
+withdraw b 58
+deposit d 5
+transfer a a 8
+transfer a b 29
+withdraw a 27
+transfer b a 19
+deposit d -1
+deposit b 1
+balance a
+transfer c a 18
+withdraw b 36
+transfer b b 36
+withdraw b 6
+deposit b 6
+balance c
+transfer a c 24
+deposit d 34
+report"""
+output = """
+error: no account d
+error: insufficient funds in a
+error: insufficient funds in b
+error: insufficient funds in b
+error: insufficient funds in a
+a 6
+error: no account d
+error: insufficient funds in c
+error: no account d
+error: insufficient funds in a
+error: insufficient funds in b
+error: insufficient funds in a
+error: insufficient funds in b
+error: insufficient funds in c
+error: no account d
+error: no account d
+a 68
+error: no account d
+error: no account d
+b 26
+error: amount must be positive
+error: no account d
+c 61
+b 61
+a 18
+c 31
+b 29
+error: no account d
+error: insufficient funds in b
+error: amount must be positive
+error: insufficient funds in b
+error: no account d
+a 4
+a 12
+a 12
+error: insufficient funds in b
+b 29
+error: insufficient funds in b
+b 29
+error: insufficient funds in b
+error: no account d
+error: insufficient funds in a
+error: insufficient funds in a
+error: no account d
+a 39
+error: insufficient funds in b
+error: insufficient funds in b
+c 3
+error: no account d
+a 33
+b 11
+c 27"""

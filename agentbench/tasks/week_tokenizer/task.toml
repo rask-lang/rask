@@ -1,0 +1,20 @@
+title = "Tokenize expressions"
+horizon = "week"
+concepts = ["enums", "strings", "lexing"]
+issues = []
+
+prompt = """
+Each line of the input is an expression. Split it into tokens and output them on
+one line, separated by single spaces, as:
+
+- `NUM(<text>)` — digits, optionally followed by `.` and at least one more digit
+  (`3`, `3.25`). `3.` is the number `3` followed by an unexpected `.`.
+- `IDENT(<text>)` — an ASCII letter or `_`, then any ASCII letters, digits or `_`
+- `OP(<text>)` — one of `==` `!=` `<=` `>=` `**`, or one of `+ - * / % < > = !`.
+  Always take the two-character operator when it matches.
+- `LPAREN` and `RPAREN` for `(` and `)`
+
+Spaces and tabs separate tokens and are otherwise ignored. At the first other
+character, output `error: unexpected '<char>' at <column>` for that line instead
+(columns count from 1). An empty line outputs an empty line. The input is ASCII.
+"""

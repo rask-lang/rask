@@ -1,0 +1,34 @@
+title = "An integer calculator"
+horizon = "month"
+concepts = ["recursive descent", "errors", "parsing"]
+issues = []
+
+prompt = """
+Each line of the input is an integer arithmetic expression. Evaluate it and
+output one line per input line.
+
+Grammar, loosest-binding first:
+
+```
+expr   = term (('+' | '-') term)*
+term   = unary (('*' | '/' | '%') unary)*
+unary  = '-' unary | atom
+atom   = digits | '(' expr ')'
+```
+
+Operators of the same level associate to the left. `/` divides truncating
+toward zero, and `%` gives the remainder with the sign of the left operand
+(`-7 / 2` is -3, `-7 % 2` is -1). Spaces may appear between any tokens and are
+ignored. The input is ASCII, and every intermediate value fits in a signed
+64-bit integer.
+
+Errors, reporting the first one reached reading left to right:
+
+- `error: empty` — the line is empty or only spaces
+- `error: division by zero at <column>` — the column of the `/` or `%`
+- `error: unexpected '<char>' at <column>` — a character that can't continue
+  the expression there
+- `error: unexpected end` — the line ended where more was needed
+
+Columns count characters from 1.
+"""

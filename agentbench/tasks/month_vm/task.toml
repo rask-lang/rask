@@ -1,0 +1,30 @@
+title = "A register machine"
+horizon = "month"
+concepts = ["interpreters", "maps", "enums"]
+issues = []
+
+prompt = """
+The input is a program, one instruction per line, for a machine with named
+integer registers. Every register starts at 0. A *value* is either an integer
+literal (optional `-`, then digits) or a register name (letters only).
+
+- `set r v` — r = v
+- `add r v`, `sub r v`, `mul r v` — r = r + v, r − v, r × v
+- `div r v` — r = r ÷ v, truncating toward zero
+- `jnz v off` — if v is not 0, jump by off lines (a value; `-2` jumps two lines
+  back, `1` is the next line); otherwise go on to the next line
+- `print v` — output v on its own line
+
+Blank lines and lines whose first token starts with `;` do nothing but still
+occupy a line (jumps count them). The program stops when execution moves
+outside the program.
+
+Errors stop the program after whatever it already printed:
+
+- `error: division by zero at line <n>`
+- `error: unknown instruction at line <n>`
+- `error: step limit` — the 100001st executed line, counting blank and comment
+  lines
+
+Lines count from 1. Values stay within a signed 64-bit integer.
+"""

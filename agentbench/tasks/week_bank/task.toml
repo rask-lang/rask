@@ -1,0 +1,30 @@
+title = "A bank ledger"
+horizon = "week"
+concepts = ["maps", "errors", "enums"]
+issues = []
+
+prompt = """
+The input is a list of commands, one per line, against a set of accounts that
+starts empty. Names are single words; amounts are integers. Blank lines are
+skipped.
+
+- `open <name>` — create an account with balance 0
+- `deposit <name> <amount>`
+- `withdraw <name> <amount>`
+- `transfer <from> <to> <amount>`
+- `balance <name>` — output `<name> <balance>`
+- `report` — output `<name> <balance>` for every account, one per line, sorted
+  by name (byte order)
+
+A command that can't be carried out changes nothing and outputs one error line.
+Check in this order and report the first that applies:
+
+1. `error: <name> already exists` — `open` of an existing account
+2. `error: no account <name>` — for `transfer`, check the source first
+3. `error: amount must be positive` — zero or negative amount
+4. `error: insufficient funds in <name>` — a withdrawal or transfer larger than
+   the balance
+
+A transfer from an account to itself follows the same rules and leaves the
+balance unchanged.
+"""

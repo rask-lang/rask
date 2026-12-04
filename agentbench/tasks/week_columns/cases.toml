@@ -1,0 +1,117 @@
+[[visible]]
+input = """
+1
+28
+AB"""
+output = """
+A
+AB
+28"""
+
+[[visible]]
+input = """
+702
+ZZ
+703"""
+output = """
+ZZ
+702
+AAA"""
+
+[[visible]]
+input = """
+0"""
+output = """
+error"""
+
+[[hidden]]
+input = """
+26
+Z
+27
+AA"""
+output = """
+Z
+26
+AA
+27"""
+
+[[hidden]]
+input = """
+16384
+XFD"""
+output = """
+XFD
+16384"""
+
+[[hidden]]
+input = """
+abc
+A1"""
+output = """
+error
+error"""
+
+[[hidden]]
+input = """
+18278
+ZZZ
+18279"""
+output = """
+ZZZ
+18278
+AAAA"""
+
+[[hidden]]
+input = """
+530916816
+322794065
+933561522
+407961889
+72079175
+553342850
+417350140
+926578216
+747805273
+214805303"""
+output = """
+ARQTWWN
+AADIOZI
+BZNWRDJ
+AHHSGWW
+FARYYY
+ATNVVMH
+AICGKVL
+BYYPIUR
+BJXJXUG
+RBAMHK"""
+
+[[hidden]]
+input = """
+IEMUL
+EOKTLT
+CCEPAH
+ARJNTX
+DQIPMT
+AKJQRR
+GZBNRE
+GUTTPJ
+EUPYDW
+HEAVVU"""
+output = """
+4210010
+66468708
+37113786
+20292712
+55463454
+17095850
+95096097
+93131594
+69301619
+97368929"""
+
+[[hidden]]
+input = """
+FXSHRXW"""
+output = """
+2147483647"""

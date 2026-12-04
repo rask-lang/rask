@@ -1,0 +1,24 @@
+title = "Line diff"
+horizon = "month"
+concepts = ["dynamic programming", "strings"]
+issues = []
+
+prompt = """
+The input is an old text, a line holding exactly `---`, then a new text. Each
+text is its lines; a text with nothing in it has no lines (so `---` alone as the
+first line means the old text is empty, and as the last line that the new text
+is empty).
+
+Output a diff that keeps a longest common subsequence of lines: each line of the
+output is `  <line>` (two spaces) for a kept line, `- <line>` for a line only in
+the old text, `+ <line>` for a line only in the new text.
+
+Make it deterministic this way. Let L(i, j) be the length of the longest common
+subsequence of old lines i.. and new lines j.. (counting from 0). Walk from
+i = 0, j = 0: if both lines exist and are equal, keep it and advance both;
+otherwise, if an old line remains and either no new line remains or
+L(i+1, j) ≥ L(i, j+1), output it as removed and advance i; otherwise output the
+new line as added and advance j.
+
+The texts in the tests have up to 300 lines each.
+"""

@@ -1,0 +1,95 @@
+[[visible]]
+input = """
+3 4 +
+5 1 2 + *
+5 3 -"""
+output = """
+7
+15
+2"""
+
+[[visible]]
+input = """
++
+1 2"""
+output = """
+error: not enough operands
+error: leftover operands"""
+
+[[visible]]
+input = """
+2 x *"""
+output = """
+error: bad token: x"""
+
+[[hidden]]
+input = """
+"""
+output = """
+error: empty expression"""
+
+[[hidden]]
+input = """
+   """
+output = """
+error: empty expression"""
+
+[[hidden]]
+input = """
+-3 -4 *
+-3 4 -"""
+output = """
+12
+-7"""
+
+[[hidden]]
+input = """
+1 +
+1 2 3 + + +"""
+output = """
+error: not enough operands
+error: not enough operands"""
+
+[[hidden]]
+input = """
+1 2 3
+1 2 / 3"""
+output = """
+error: leftover operands
+error: bad token: /"""
+
+[[hidden]]
+input = """
+10 2 - 3 -
+2 3 4 * +"""
+output = """
+5
+14"""
+
+[[hidden]]
+input = """
+1000000 1000000 *
+0 0 -"""
+output = """
+1000000000000
+0"""
+
+[[hidden]]
+input = """
+7
+-0"""
+output = """
+7
+0"""
+
+[[hidden]]
+input = """
+1 2 + x"""
+output = """
+error: bad token: x"""
+
+[[hidden]]
+input = """
+4 --5 +"""
+output = """
+error: bad token: --5"""

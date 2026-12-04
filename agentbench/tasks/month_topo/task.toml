@@ -1,0 +1,18 @@
+title = "Build order"
+horizon = "month"
+concepts = ["graphs", "sorting", "priority queues"]
+issues = []
+
+prompt = """
+Each non-blank line of the input is either a single task name, or a dependency
+`<a> -> <b>` meaning a must come before b. Names have no whitespace. Repeating a
+dependency changes nothing.
+
+Output every task, one per line, in an order where each task comes after
+everything it depends on. When several tasks are free to go next, take the
+smallest name in byte order.
+
+If no such order exists, output instead one line: `cycle: ` followed by, in byte
+order and separated by spaces, every task that could not be placed — those
+caught in a cycle and those that depend on one, directly or not.
+"""

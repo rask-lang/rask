@@ -1,0 +1,133 @@
+[[visible]]
+input = """
+# server
+name = web
+port=8080
+
+port = 9090
+debug
+  # indented comment
+retries = -3
+ratio = 1.5
+empty =
+---
+text name
+number port
+number host"""
+output = """
+web
+9090
+missing key: host"""
+
+[[visible]]
+input = """
+a=1
+---
+number a
+text a"""
+output = """
+1
+1"""
+
+[[visible]]
+input = """
+x = hello world
+---
+number x"""
+output = """
+not a number for x: hello world"""
+
+[[hidden]]
+input = """
+# server
+name = web
+port=8080
+
+port = 9090
+debug
+  # indented comment
+retries = -3
+ratio = 1.5
+empty =
+---
+number retries
+number ratio
+text empty
+number empty
+text debug"""
+output = """
+-3
+not a number for ratio: 1.5
+
+not a number for empty: 
+missing key: debug"""
+
+[[hidden]]
+input = """
+k=v=w
+---
+text k"""
+output = """
+v=w"""
+
+[[hidden]]
+input = """
+#a=1
+---
+text a
+text #a"""
+output = """
+missing key: a
+missing key: #a"""
+
+[[hidden]]
+input = """
+n = 007
+m = -0
+z = +5
+q = 1 2
+---
+number n
+number m
+number z
+number q"""
+output = """
+7
+0
+not a number for z: +5
+not a number for q: 1 2"""
+
+[[hidden]]
+input = """
+  spaced key  =  spaced value  
+---
+text spaced key"""
+output = """
+spaced value"""
+
+[[hidden]]
+input = """
+---
+text anything"""
+output = """
+missing key: anything"""
+
+[[hidden]]
+input = """
+a=1
+a=2
+a=
+---
+text a
+number a"""
+output = """
+
+not a number for a: """
+
+[[hidden]]
+input = """
+neg=-
+---
+number neg"""
+output = """
+not a number for neg: -"""

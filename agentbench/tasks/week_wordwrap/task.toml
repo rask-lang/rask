@@ -1,0 +1,14 @@
+title = "Word wrap"
+horizon = "week"
+concepts = ["strings", "greedy"]
+issues = []
+
+prompt = """
+The first line of the input is a positive integer width. The rest of the input
+is text. Split the text into words on any whitespace (newlines included), then
+lay the words out greedily: put as many words on a line as fit, separated by
+single spaces, with each line at most width characters. A word longer than the
+width goes on a line of its own, unbroken.
+
+Output the lines. Text with no words produces no output. The text is ASCII.
+"""

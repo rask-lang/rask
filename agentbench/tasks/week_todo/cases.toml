@@ -1,0 +1,472 @@
+[[visible]]
+input = """
+add buy milk
+add call mom
+done 1
+list"""
+output = """
+added 1
+added 2
+1 [x] buy milk
+2 [ ] call mom"""
+
+[[visible]]
+input = """
+list
+remove 3"""
+output = """
+(nothing)
+error: no item 3"""
+
+[[visible]]
+input = """
+add a
+remove 1
+add b
+list open
+list done"""
+output = """
+added 1
+added 2
+2 [ ] b
+(nothing)"""
+
+[[hidden]]
+input = """
+add x
+done 1
+done 1
+list done
+list open"""
+output = """
+added 1
+1 [x] x
+(nothing)"""
+
+[[hidden]]
+input = """
+remove abc
+done -1"""
+output = """
+error: no item abc
+error: no item -1"""
+
+[[hidden]]
+input = """
+add   spaced  text 
+list"""
+output = """
+added 1
+1 [ ]   spaced  text """
+
+[[hidden]]
+input = """
+add a
+add b
+add c
+remove 2
+done 3
+list
+remove 2"""
+output = """
+added 1
+added 2
+added 3
+1 [ ] a
+3 [x] c
+error: no item 2"""
+
+[[hidden]]
+input = """
+list
+done 29
+add task 31
+list open
+add task 50
+done 24
+remove 9
+list done
+remove 14
+list open
+remove 11
+add task 50
+list
+done 15
+remove 5
+add task 46
+list done
+list open
+done 6
+remove 18
+list done
+list done
+list
+add task 73
+remove 9
+list done
+list open
+add task 91
+list open
+list open
+list open
+list open
+list
+list open
+remove 4
+add task 84
+add task 21
+add task 77
+done 16
+list open
+list open
+list open
+add task 47
+remove 15
+remove 9
+list done
+remove 19
+list done
+remove 10
+list
+add task 69
+remove 8
+list open
+list open
+done 11
+list open
+add task 11
+list open
+list done
+list open
+list open
+list done
+list
+done 1
+list done
+done 25
+done 13
+list done
+add task 97
+remove 7
+list
+list open
+add task 8
+done 18
+done 4
+done 4
+add task 88
+remove 30
+list open
+list open
+list
+add task 23
+done 20
+list open
+done 2
+remove 5
+list open
+done 15
+list open
+list done
+list open
+list done
+remove 28
+add task 55
+list
+list
+add task 8
+add task 58
+done 11
+list done"""
+output = """
+(nothing)
+error: no item 29
+added 1
+1 [ ] task 31
+added 2
+error: no item 24
+error: no item 9
+(nothing)
+error: no item 14
+1 [ ] task 31
+2 [ ] task 50
+error: no item 11
+added 3
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+error: no item 15
+error: no item 5
+added 4
+(nothing)
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+4 [ ] task 46
+error: no item 6
+error: no item 18
+(nothing)
+(nothing)
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+4 [ ] task 46
+added 5
+error: no item 9
+(nothing)
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+4 [ ] task 46
+5 [ ] task 73
+added 6
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+4 [ ] task 46
+5 [ ] task 73
+6 [ ] task 91
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+4 [ ] task 46
+5 [ ] task 73
+6 [ ] task 91
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+4 [ ] task 46
+5 [ ] task 73
+6 [ ] task 91
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+4 [ ] task 46
+5 [ ] task 73
+6 [ ] task 91
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+4 [ ] task 46
+5 [ ] task 73
+6 [ ] task 91
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+4 [ ] task 46
+5 [ ] task 73
+6 [ ] task 91
+added 7
+added 8
+added 9
+error: no item 16
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+5 [ ] task 73
+6 [ ] task 91
+7 [ ] task 84
+8 [ ] task 21
+9 [ ] task 77
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+5 [ ] task 73
+6 [ ] task 91
+7 [ ] task 84
+8 [ ] task 21
+9 [ ] task 77
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+5 [ ] task 73
+6 [ ] task 91
+7 [ ] task 84
+8 [ ] task 21
+9 [ ] task 77
+added 10
+error: no item 15
+(nothing)
+error: no item 19
+(nothing)
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+5 [ ] task 73
+6 [ ] task 91
+7 [ ] task 84
+8 [ ] task 21
+added 11
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+5 [ ] task 73
+6 [ ] task 91
+7 [ ] task 84
+11 [ ] task 69
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+5 [ ] task 73
+6 [ ] task 91
+7 [ ] task 84
+11 [ ] task 69
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+5 [ ] task 73
+6 [ ] task 91
+7 [ ] task 84
+added 12
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+5 [ ] task 73
+6 [ ] task 91
+7 [ ] task 84
+12 [ ] task 11
+11 [x] task 69
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+5 [ ] task 73
+6 [ ] task 91
+7 [ ] task 84
+12 [ ] task 11
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+5 [ ] task 73
+6 [ ] task 91
+7 [ ] task 84
+12 [ ] task 11
+11 [x] task 69
+1 [ ] task 31
+2 [ ] task 50
+3 [ ] task 50
+5 [ ] task 73
+6 [ ] task 91
+7 [ ] task 84
+11 [x] task 69
+12 [ ] task 11
+1 [x] task 31
+11 [x] task 69
+error: no item 25
+error: no item 13
+1 [x] task 31
+11 [x] task 69
+added 13
+1 [x] task 31
+2 [ ] task 50
+3 [ ] task 50
+5 [ ] task 73
+6 [ ] task 91
+11 [x] task 69
+12 [ ] task 11
+13 [ ] task 97
+2 [ ] task 50
+3 [ ] task 50
+5 [ ] task 73
+6 [ ] task 91
+12 [ ] task 11
+13 [ ] task 97
+added 14
+error: no item 18
+error: no item 4
+error: no item 4
+added 15
+error: no item 30
+2 [ ] task 50
+3 [ ] task 50
+5 [ ] task 73
+6 [ ] task 91
+12 [ ] task 11
+13 [ ] task 97
+14 [ ] task 8
+15 [ ] task 88
+2 [ ] task 50
+3 [ ] task 50
+5 [ ] task 73
+6 [ ] task 91
+12 [ ] task 11
+13 [ ] task 97
+14 [ ] task 8
+15 [ ] task 88
+1 [x] task 31
+2 [ ] task 50
+3 [ ] task 50
+5 [ ] task 73
+6 [ ] task 91
+11 [x] task 69
+12 [ ] task 11
+13 [ ] task 97
+14 [ ] task 8
+15 [ ] task 88
+added 16
+error: no item 20
+2 [ ] task 50
+3 [ ] task 50
+5 [ ] task 73
+6 [ ] task 91
+12 [ ] task 11
+13 [ ] task 97
+14 [ ] task 8
+15 [ ] task 88
+16 [ ] task 23
+3 [ ] task 50
+6 [ ] task 91
+12 [ ] task 11
+13 [ ] task 97
+14 [ ] task 8
+15 [ ] task 88
+16 [ ] task 23
+3 [ ] task 50
+6 [ ] task 91
+12 [ ] task 11
+13 [ ] task 97
+14 [ ] task 8
+16 [ ] task 23
+1 [x] task 31
+2 [x] task 50
+11 [x] task 69
+15 [x] task 88
+3 [ ] task 50
+6 [ ] task 91
+12 [ ] task 11
+13 [ ] task 97
+14 [ ] task 8
+16 [ ] task 23
+1 [x] task 31
+2 [x] task 50
+11 [x] task 69
+15 [x] task 88
+error: no item 28
+added 17
+1 [x] task 31
+2 [x] task 50
+3 [ ] task 50
+6 [ ] task 91
+11 [x] task 69
+12 [ ] task 11
+13 [ ] task 97
+14 [ ] task 8
+15 [x] task 88
+16 [ ] task 23
+17 [ ] task 55
+1 [x] task 31
+2 [x] task 50
+3 [ ] task 50
+6 [ ] task 91
+11 [x] task 69
+12 [ ] task 11
+13 [ ] task 97
+14 [ ] task 8
+15 [x] task 88
+16 [ ] task 23
+17 [ ] task 55
+added 18
+added 19
+1 [x] task 31
+2 [x] task 50
+11 [x] task 69
+15 [x] task 88"""

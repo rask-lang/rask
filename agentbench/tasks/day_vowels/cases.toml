@@ -1,0 +1,79 @@
+[[visible]]
+input = """
+Hello World"""
+output = """
+3 7"""
+
+[[visible]]
+input = """
+AEIOU xyz
+
+123"""
+output = """
+5 3
+0 0
+0 0"""
+
+[[visible]]
+input = """
+rhythm"""
+output = """
+0 6"""
+
+[[hidden]]
+input = """
+"""
+output = """
+0 0"""
+
+[[hidden]]
+input = """
+a"""
+output = """
+1 0"""
+
+[[hidden]]
+input = """
+The Quick Brown Fox Jumps Over The Lazy Dog"""
+output = """
+11 24"""
+
+[[hidden]]
+input = """
+café naïve"""
+output = """
+3 4"""
+
+[[hidden]]
+input = """
+  
+	
+b"""
+output = """
+0 0
+0 0
+0 1"""
+
+[[hidden]]
+input = """
+dbdHdFdHo!o2aH!uF1ub2ub!G1 1dH
+!cG1uFb1 GHG b cccaco!H1uco2oH
+u!FcIIcaa1 ubI !cG2d22daedeId1
+oFeIG2ca! F!Huo2!IG2!!IcIcIIa2
+H1coa11cccHo bIaFuIIIH11b!Iadd
+ea1bIHIa1!!bHFoIoId eHII1HId I
+!!!e!I!d2HcGbGHFbudGbdue1b!1c 
+uuFce!cHd bG!Hcu2dc GIGFGdFFb 
+FaFIHH aGFIoeIbb!1d!bbeea!1ce1
+c2G2!u2eGcI!IoH Fbea1 cG!beaub"""
+output = """
+6 15
+6 15
+11 10
+12 8
+11 12
+14 9
+5 15
+5 19
+11 12
+10 11"""

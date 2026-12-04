@@ -1,0 +1,13 @@
+title = "Count grid paths"
+horizon = "week"
+concepts = ["dynamic programming", "2d arrays"]
+issues = []
+
+prompt = """
+The input is a rectangular grid, one row per line, of `.` (open) and `#`
+(blocked). Count the paths from the top-left cell to the bottom-right cell that
+move only right or down and never enter a blocked cell. Output the count modulo
+1000000007.
+
+If either corner is blocked the answer is 0. A 1×1 open grid has one path.
+"""

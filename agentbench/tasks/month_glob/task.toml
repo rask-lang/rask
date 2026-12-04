@@ -1,0 +1,22 @@
+title = "Glob matching"
+horizon = "month"
+concepts = ["recursion", "dynamic programming", "strings"]
+issues = []
+
+prompt = """
+Each non-empty line of the input is a pattern, one space, and a text (the text
+is everything after the first space and may be empty or contain spaces). Output
+`match` if the pattern matches the whole text, else `no match`.
+
+- `*` matches any run of characters, including none
+- `?` matches any one character
+- `[...]` matches one character from a class: single characters and ranges
+  `a-z` (inclusive, by byte value). `[!...]` matches one character *not* in the
+  class. A `]` right after `[` or `[!` is a literal member, and a `-` first or
+  last in the class is literal. A `[` with no closing `]` is a literal `[`.
+- any other character matches itself
+
+There is no escaping. The input is ASCII. Patterns in the tests are up to 40
+characters with up to 10 `*`, and texts up to 200 characters; backtracking that
+is exponential in the number of `*` will be too slow.
+"""

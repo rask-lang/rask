@@ -1,0 +1,76 @@
+[[visible]]
+input = """
+123
+-120
+121"""
+output = """
+6 321 no
+3 -21 no
+4 121 yes"""
+
+[[visible]]
+input = """
+0"""
+output = """
+0 0 yes"""
+
+[[visible]]
+input = """
+7
+10
+-7"""
+output = """
+7 7 yes
+1 1 no
+7 -7 no"""
+
+[[hidden]]
+input = """
+1001
+-1001"""
+output = """
+2 1001 yes
+2 -1001 no"""
+
+[[hidden]]
+input = """
+9876543210"""
+output = """
+45 123456789 no"""
+
+[[hidden]]
+input = """
+100
+
+5"""
+output = """
+1 1 no
+5 5 yes"""
+
+[[hidden]]
+input = """
+-5
+-9"""
+output = """
+5 -5 no
+9 -9 no"""
+
+[[hidden]]
+input = """
+12321
+1232"""
+output = """
+9 12321 yes
+8 2321 no"""
+
+[[hidden]]
+input = """
+1000000000000000000"""
+output = """
+1 1 no"""
+
+[[hidden]]
+input = """
+-111111111111111111"""
+output = """
+18 -111111111111111111 no"""

@@ -1,0 +1,136 @@
+[[visible]]
+input = """
+set n 10
+set acc 1
+; loop
+mul acc n
+sub n 1
+jnz n -2
+print acc"""
+output = """
+3628800"""
+
+[[visible]]
+input = """
+set a 0
+set b 1
+set i 20
+print a
+set t a
+add t b
+set a b
+set b t
+sub i 1
+jnz i -6"""
+output = """
+0
+1
+1
+2
+3
+5
+8
+13
+21
+34
+55
+89
+144
+233
+377
+610
+987
+1597
+2584
+4181"""
+
+[[visible]]
+input = """
+set x 7
+div x 0
+print x"""
+output = """
+error: division by zero at line 2"""
+
+[[hidden]]
+input = """
+"""
+output = """
+"""
+
+[[hidden]]
+input = """
+print 5
+print x
+set x -3
+print x
+div x 2
+print x"""
+output = """
+5
+0
+-3
+-1"""
+
+[[hidden]]
+input = """
+jnz 1 0"""
+output = """
+error: step limit"""
+
+[[hidden]]
+input = """
+foo 1 2"""
+output = """
+error: unknown instruction at line 1"""
+
+[[hidden]]
+input = """
+jnz 1 5
+print 1"""
+output = """
+"""
+
+[[hidden]]
+input = """
+jnz 1 -1"""
+output = """
+"""
+
+[[hidden]]
+input = """
+set a 1
+
+; c
+print a
+jnz a 2
+print 99
+print 100"""
+output = """
+1
+100"""
+
+[[hidden]]
+input = """
+set s 0
+set i 1000
+add s i
+sub i 1
+jnz i -2
+print s"""
+output = """
+500500"""
+
+[[hidden]]
+input = """
+set x 100
+set y -7
+div x y
+print x
+set z 2
+jnz z z
+print 1
+print 2"""
+output = """
+-14
+2"""

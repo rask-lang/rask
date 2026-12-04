@@ -1,0 +1,19 @@
+title = "An LRU cache"
+horizon = "week"
+concepts = ["maps", "data structures"]
+issues = []
+
+prompt = """
+The first line of the input is the cache capacity, a positive integer. Each
+following line is a command against a least-recently-used cache of string keys
+and string values (single words). Blank lines are skipped.
+
+- `put <key> <value>` — store the value. If the key is new and the cache is
+  now over capacity, remove the least recently used key and output
+  `evict <key>`. No output otherwise.
+- `get <key>` — output the value, or `miss`
+- `keys` — output the keys from most to least recently used, separated by
+  spaces, or `(empty)`
+
+Both `put` and a successful `get` make the key the most recently used.
+"""
