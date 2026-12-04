@@ -62,7 +62,7 @@ extend Battle {
         return best
     }
 
-    func act(mutate self, u: Link<Unit>) {
+    func act(mutate self, mutate u: Link<Unit>) {
         if u.hp <= 0 { return }
         mut keep = false
         if u.target? as t { keep = t.hp > 0 }
@@ -80,7 +80,7 @@ extend Battle {
 
     func round(deleting self) {
         for u in self.units.nodes() {
-            self.act(u)
+            self.act(mutate u)
         }
         // Deleting a unit clears every target that pointed at it.
         for u in self.units.nodes() {

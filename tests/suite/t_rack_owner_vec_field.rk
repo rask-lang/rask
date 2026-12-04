@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A struct holding a rack can keep links to its nodes in its other fields.
+// Pushing a link into `self.hurt` hands it to `Vec.push`, which has no rack to
+// delete from, so the method needs `mutate self`, not `deleting self`.
+//
+// The delete check asked whether the receiver's *root* holds a rack. `self`
+// does, so `self.hurt.push(u)` was taken for handing the rack over and
+// demanded `deleting self`.
+import memory.Rack
+import memory.Link
+
+struct Unit {
+    name: string
+    hp: i64
+}
+
+struct Battle {
+    units: Rack<Unit>
+    hurt: Vec<Link<Unit>>
+    by_name: Map<string, Link<Unit>>
+}
+
+extend Battle {
+    func add(mutate self, name: string, hp: i64) {
+        let u = self.units.insert(Unit(name: name, hp: hp))
+        self.by_name.insert(name, u)
+    }
+
+    func note_hurt(mutate self) {
+        for u in self.units.nodes() {
+            if u.hp < 10 { self.hurt.push(u) }
+        }
+    }
+}
+
+test "links go into a Vec field of the rack's owner" {
+    mut b = Battle(units: Rack.new(), hurt: Vec.new(), by_name: Map.new())
+    b.add("a", 4)
+    b.add("b", 12)
+    b.add("c", 9)
+    b.note_hurt()
+    assert b.hurt.len() == 2
+    assert b.hurt[0].name == "a"
+    assert b.by_name.len() == 3
+}

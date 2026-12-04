@@ -54,6 +54,19 @@ extend Scene {
     }
 }
 
+// A plain link parameter is a view even beside a writable rack. The rack
+// beside it doesn't say the caller lent this node for writing.
+extend Scene {
+    func poke(mutate self, other: Link<Entity>) {
+        other.health = 99       // ERROR: `other` is a view [E0378]
+    }
+
+    func through_closure(mutate self) {
+        let f = |e: Link<Entity>| { e.health = 42 }  // ERROR: `e` is a view [E0378]
+        for e in self.nodes.nodes() { f(e) }
+    }
+}
+
 // No rack in scope at all: the link arrived alone.
 func no_store_at_all(e: Link<Entity>) {
     e.health = 2                // ERROR: nothing granted this write [E0378]

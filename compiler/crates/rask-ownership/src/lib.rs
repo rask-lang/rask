@@ -4538,8 +4538,8 @@ impl<'a> OwnershipChecker<'a> {
                 let method_takes: Option<Vec<ParamMode>> = self.method_param_modes(expr.id, object, method);
                 let mut rack_args = self.rack_arg_roots(args);
                 // For a method call the receiver is an argument too.
-                if let Some(root) = Self::extract_root_and_fields(object).0 {
-                    if self.name_holds_rack(&root) && !rack_args.contains(&root) {
+                if let Some(root) = self.rack_root_of_arg(object) {
+                    if !rack_args.contains(&root) {
                         rack_args.push(root);
                     }
                 }
@@ -6117,12 +6117,17 @@ impl<'a> OwnershipChecker<'a> {
                     });
                 }
             }
-            // The link arrived as a parameter, so its rack isn't named here. One
-            // writable rack parameter is unambiguous — that's the one it must
-            // belong to, since an edge can only connect co-owned nodes. None means
-            // nothing granted this write.
+            // The rack isn't named here. A plain link parameter, a closure's
+            // included, is a view whatever else is in scope (PM10): a writable
+            // rack beside it doesn't make it a writer, or `poke(mutate self,
+            // o: Link<Unit>)` could write `o`'s node with nobody having lent it
+            // for writing. A link this body derived some other way belongs to
+            // the one writable rack it could have come from, since an edge only
+            // connects co-owned nodes; with none, nothing granted the write.
             None => {
-                if self.writable_racks.is_empty() {
+                let view_param = (self.link_params.contains(&root) || self.closure_params.contains(&root))
+                    && !self.take_link_params.contains(&root);
+                if view_param || self.writable_racks.is_empty() {
                     self.errors.push(OwnershipError {
                         kind: OwnershipErrorKind::NodeWriteNeedsWritableRack {
                             link: root,
@@ -6520,13 +6525,29 @@ impl<'a> OwnershipChecker<'a> {
     fn rack_arg_roots(&self, args: &[rask_ast::expr::CallArg]) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for arg in args {
-            if let Some(root) = Self::extract_root_and_fields(&arg.expr).0 {
-                if self.name_holds_rack(&root) && !out.contains(&root) {
+            if let Some(root) = self.rack_root_of_arg(&arg.expr) {
+                if !out.contains(&root) {
                     out.push(root);
                 }
             }
         }
         out
+    }
+
+    /// The rack-holding parameter an argument hands over, if it hands one.
+    /// Asked of the argument's own type, not just its root: `self.hurt` in a
+    /// method of a struct holding a rack is a `Vec` field, and a callee given
+    /// that has no rack to delete from. Asking the root made
+    /// `self.hurt.push(u)` demand `deleting self`.
+    fn rack_root_of_arg(&self, arg: &Expr) -> Option<String> {
+        let root = Self::extract_root_and_fields(arg).0?;
+        if !self.name_holds_rack(&root) {
+            return None;
+        }
+        match self.node_ty(&arg.id) {
+            Some(ty) if self.rack_elem_of(ty).is_none() => None,
+            _ => Some(root),
+        }
     }
 
     /// Is this name a parameter whose type carries a `Rack`?
