@@ -3190,6 +3190,7 @@ impl<'a> MirLowerer<'a> {
                 view.ty = ty_text;
                 view.at = expr.span;
                 view.bound = None;
+                view.mutable = false;
                 self.builder.note_view(*t, view);
                 self.expr_views.insert(expr.id, *t);
             }

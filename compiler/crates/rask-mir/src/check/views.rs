@@ -58,8 +58,9 @@ struct Place {
 }
 
 /// What each function writes over in what its parameters point at, by name:
-/// the parameter's position, then the bytes.
-pub type Replaces = HashMap<String, BTreeSet<(usize, u32, u32)>>;
+/// the parameter's position, the bytes, and whether what's written is the
+/// elements of the container held there rather than the bytes themselves.
+pub type Replaces = HashMap<String, BTreeSet<(usize, u32, u32, bool)>>;
 
 /// What the view check knows of the functions a body calls.
 pub struct Program {
@@ -185,8 +186,9 @@ impl<'a> Frame<'a> {
                 }
             }
         }
-        // An element view reads from the container its call was handed; one
-        // unwrapped or copied reads from the same one.
+        // A pointer an element access returned points into the container
+        // its call was handed; one unwrapped, copied or into a field of it
+        // points into the same one.
         for _ in 0..2 {
             for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
                 let (dst, from) = match &stmt.kind {
@@ -199,15 +201,14 @@ impl<'a> Frame<'a> {
                     MirStmtKind::Assign {
                         dst,
                         rvalue: MirRValue::Use(MirOperand::Local(u)) | MirRValue::Field { base: MirOperand::Local(u), .. },
-                    } => match frame.containers.get(u) {
+                    }
+                    | MirStmtKind::BindPlace { dst, addr: u } => match frame.containers.get(u) {
                         Some(r) => (*dst, *r),
                         None => continue,
                     },
                     _ => continue,
                 };
-                if matches!(func.views.get(&dst).map(|v| &v.kind), Some(ViewKind::Element { .. })) {
-                    frame.containers.entry(dst).or_insert(from);
-                }
+                frame.containers.entry(dst).or_insert(from);
             }
         }
         frame
@@ -285,10 +286,7 @@ impl<'a> Frame<'a> {
     fn writes(&self, stmt: &MirStmt, replaces: &Replaces) -> Vec<Region> {
         let mut out = Vec::new();
         let through_call = |name: &str, args: &[MirOperand], first: usize, out: &mut Vec<Region>| {
-            for &(i, off, len) in replaces.get(name).into_iter().flatten() {
-                let Some(MirOperand::Local(a)) = i.checked_sub(first).and_then(|j| args.get(j)) else { continue };
-                out.push(self.written(*a, off, len));
-            }
+            self.through_call(replaces, false, name, args, first, out)
         };
         match &stmt.kind {
             MirStmtKind::ReleaseSlot { addr, offset, ty } => {
@@ -360,14 +358,47 @@ impl<'a> Frame<'a> {
 
     /// The container a call takes elements away from: what `remove`,
     /// `clear` or `Map.insert` is called on.
-    fn emptied(&self, stmt: &MirStmt) -> Option<Region> {
-        let MirStmtKind::Call { func, args, .. } = &stmt.kind else { return None };
-        if !func.shape.is_some_and(|s| s.takes_elements()) {
-            return None;
+    /// The regions `replaces` says a call to `name` writes over, or writes
+    /// the elements of when `elements`.
+    fn through_call(&self, replaces: &Replaces, elements: bool, name: &str, args: &[MirOperand], first: usize, out: &mut Vec<Region>) {
+        for &(i, off, len, e) in replaces.get(name).into_iter().flatten() {
+            if e != elements {
+                continue;
+            }
+            let Some(MirOperand::Local(a)) = i.checked_sub(first).and_then(|j| args.get(j)) else { continue };
+            out.push(self.written(*a, off, len));
         }
-        let MirOperand::Local(c) = args.first()? else { return None };
-        let p = self.place(*c);
-        Some(Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } })
+    }
+
+    /// The containers whose elements one statement frees or writes over:
+    /// a call that declares it takes elements (`remove`, `clear`), a store
+    /// over an element's owned part (`v[i].names = …`, which may be the
+    /// element a view reads), or a call whose body does either.
+    fn element_writes(&self, stmt: &MirStmt, replaces: &Replaces) -> Vec<Region> {
+        let mut out = Vec::new();
+        let region = |p: Place| Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } };
+        match &stmt.kind {
+            MirStmtKind::Call { func, args, .. } => {
+                if func.shape.is_some_and(|s| s.takes_elements()) {
+                    if let Some(MirOperand::Local(c)) = args.first() {
+                        out.push(region(self.place(*c)));
+                    }
+                }
+                self.through_call(replaces, true, &func.name, args, 0, &mut out);
+            }
+            MirStmtKind::ClosureCall { closure, args, .. } => {
+                if let Some(f) = self.closure_fn.get(closure) {
+                    self.through_call(replaces, true, f, args, 1, &mut out);
+                }
+            }
+            MirStmtKind::ReleaseSlot { addr, .. } => {
+                if let Some(c) = self.containers.get(addr).or_else(|| self.containers.get(&self.place(*addr).root)) {
+                    out.push(*c);
+                }
+            }
+            _ => {}
+        }
+        out
     }
 
     fn name_of(&self, l: LocalId) -> Option<String> {
@@ -469,9 +500,11 @@ fn replaces_of(fns: &[MirFunction], target: Target) -> Replaces {
         for frame in &frames {
             let mut mine = BTreeSet::new();
             for stmt in frame.func.blocks.iter().flat_map(|b| &b.statements) {
-                for r in frame.writes(stmt, &out) {
+                let bytes = frame.writes(stmt, &out).into_iter().map(|r| (r, false));
+                let elements = frame.element_writes(stmt, &out).into_iter().map(|r| (r, true));
+                for (r, e) in bytes.chain(elements) {
                     if let Some(i) = frame.func.params.iter().position(|p| p.id == r.root) {
-                        mine.insert((i, r.off, r.len));
+                        mine.insert((i, r.off, r.len, e));
                     }
                 }
             }
@@ -618,7 +651,7 @@ fn run_block(
                 }
             }
         }
-        if let Some(c) = frame.emptied(stmt) {
+        for c in frame.element_writes(stmt, replaces) {
             for &v in frame.func.views.keys().filter(|v| frame.is_element(**v)) {
                 if frame.region(v).is_some_and(|r| r.overlaps(c)) {
                     state.insert(v, stmt.span);
