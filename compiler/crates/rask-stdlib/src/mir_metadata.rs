@@ -114,6 +114,8 @@ pub enum IntWidth {
 pub struct StdlibMethodMeta {
     /// Qualified name as MIR sees it: "Vec_push", "fs_open".
     pub qualified_name: std::string::String,
+    /// The name as a program writes it: `push`, `open`.
+    pub written: std::string::String,
     /// Return type category. Down to one live question — does the stub's
     /// return type name one of the type's parameters? — now that MIR resolves
     /// the type string itself. See `ret_ty`.
@@ -127,13 +129,9 @@ pub struct StdlibMethodMeta {
     /// Which declared parameters are `take`, positionally. The receiver is not
     /// among them; see `keeps_argument` for the index shift.
     pub takes: Vec<bool>,
-    /// Declared `@moves_out`: the result is an element taken out of the
-    /// receiver, now the caller's.
-    pub moves_out: bool,
-    /// `@places_node`: the last argument is a node bound for a rack.
-    pub places_node: bool,
-    /// `@eager_callback`: the closure argument is run to completion and not kept.
-    pub eager_callback: bool,
+    /// What the declaration says the call does (`@moves_out`, `@shrinks`,
+    /// `@drops_elements`, `@places_node`, `@eager_callback`, …).
+    pub effects: rask_ast::decl::DeclaredEffects,
     /// The type whose `extend` block declares this method; `None` for a free
     /// function.
     pub owner: Option<std::string::String>,
@@ -218,14 +216,13 @@ fn build_cache() -> MetadataCache {
             let ret_cat = ret_category(&method.ret_ty, &method.type_params);
             method_metas.push(StdlibMethodMeta {
                 qualified_name: qualified,
+                written: method.name.clone(),
                 ret_category: ret_cat,
                 ret_ty: method.ret_ty.clone(),
                 takes_self: method.takes_self,
                 take_self: method.take_self,
                 takes: method.param_modes.iter().map(|m| m.is_take).collect(),
-                moves_out: method.effects.moves_out,
-                places_node: method.effects.places_node,
-                eager_callback: method.effects.eager_callback,
+                effects: method.effects,
                 owner: Some(type_name.to_string()),
                 type_params: method.type_params.clone(),
                 extended_type_params: method.extended_type_params,
@@ -242,14 +239,13 @@ fn build_cache() -> MetadataCache {
         let ret_cat = ret_category(&func.ret_ty, &func.type_params);
         method_metas.push(StdlibMethodMeta {
             qualified_name: func.name.clone(),
+            written: func.name.clone(),
             ret_category: ret_cat,
             ret_ty: func.ret_ty.clone(),
             takes_self: false,
             take_self: false,
             takes: func.param_modes.iter().map(|m| m.is_take).collect(),
-            moves_out: func.effects.moves_out,
-            places_node: func.effects.places_node,
-            eager_callback: func.effects.eager_callback,
+            effects: func.effects,
             owner: None,
             type_params: func.type_params.clone(),
             extended_type_params: 0,
@@ -373,8 +369,7 @@ pub struct CallShape {
     given: u64,
     /// The argument whose storage the result points into, receiver first.
     views: Option<u8>,
-    moves_out: bool,
-    eager_callback: bool,
+    effects: rask_ast::decl::DeclaredEffects,
     fresh_release: Option<&'static str>,
     fresh_wrapped: Option<&'static str>,
     generic_result: bool,
@@ -389,8 +384,7 @@ impl CallShape {
             receiver: Receiver::Borrowed,
             given: 0,
             views: None,
-            moves_out: false,
-            eager_callback: false,
+            effects: rask_ast::decl::DeclaredEffects::NONE,
             fresh_release: None,
             fresh_wrapped: None,
             generic_result: false,
@@ -440,7 +434,7 @@ impl CallShape {
         // runtime building one for this call (`Vec.new()`, `os.args()`,
         // `m.take_all()`); a body says for itself what it hands back, and a
         // result pointing into an argument is never fresh.
-        let made_here = m.bodiless && !m.moves_out && views.is_none();
+        let made_here = m.bodiless && !m.effects.moves_out && views.is_none();
         let fresh_release = match container_free(&m.ret_ty) {
             Some(free) => made_here.then_some(free),
             None => m.ret_ty.last_segment().and_then(crate::handles::declared_release),
@@ -460,8 +454,7 @@ impl CallShape {
             receiver,
             given,
             views,
-            moves_out: m.moves_out,
-            eager_callback: m.eager_callback,
+            effects: m.effects,
             fresh_release,
             fresh_wrapped,
             generic_result,
@@ -476,7 +469,9 @@ impl CallShape {
 
     /// This operation, but running its closure argument to completion.
     pub const fn eager_callback(self) -> Self {
-        Self { eager_callback: true, ..self }
+        let mut effects = self.effects;
+        effects.eager_callback = true;
+        Self { effects, ..self }
     }
 
     pub fn receiver(&self) -> Receiver {
@@ -504,12 +499,19 @@ impl CallShape {
     /// Is the result an element taken out of the receiver, now the caller's
     /// (`pop`, `remove`)?
     pub fn moves_out(&self) -> bool {
-        self.moves_out
+        self.effects.moves_out
     }
 
     /// Does the call use up its closure argument before it returns?
     pub fn is_eager_callback(&self) -> bool {
-        self.eager_callback
+        self.effects.eager_callback
+    }
+
+    /// Does the call take elements away from its receiver: remove them, drop
+    /// them, or hand one out (`remove`, `clear`, `Map.insert` over a present
+    /// key)? A view of an element doesn't survive it.
+    pub fn takes_elements(&self) -> bool {
+        self.effects.shrinks || self.effects.drops_elements || self.effects.moves_out
     }
 
     /// Is the declared answer a `Result` or an optional that mentions one of
@@ -605,7 +607,7 @@ impl StdlibMethodMeta {
     /// (`Handle.join(take self) -> T or JoinError`, #1223). `@moves_out` says
     /// a `mutate self` method hands its element over instead.
     pub fn viewed_argument(&self) -> Option<usize> {
-        if self.moves_out {
+        if self.effects.moves_out {
             return None;
         }
         let holes = self.ret_category.holes();

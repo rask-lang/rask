@@ -301,6 +301,7 @@ impl<'a> MirLowerer<'a> {
                     dst: bind_local,
                     rvalue: MirRValue::Use(scrutinee_op.clone()),
                 }));
+                self.carry_view(bind_local, name, &scrutinee_op, arm.pattern.span);
                 self.locals.insert(name.clone(), (bind_local, scrutinee_ty.clone()));
                 self.retain_pattern_copies(&arm.pattern, scrutinee, &scrutinee_ty);
             }
@@ -937,6 +938,7 @@ impl<'a> MirLowerer<'a> {
                     dst: bind_local,
                     rvalue: MirRValue::Use(scrutinee_op.clone()),
                 }));
+                self.carry_view(bind_local, name, &scrutinee_op, pat.span);
                 self.locals.insert(name.clone(), (bind_local, scrutinee_ty.clone()));
             }
         }
@@ -1083,6 +1085,7 @@ impl<'a> MirLowerer<'a> {
                     dst: bind_local,
                     rvalue: MirRValue::Use(scrutinee_op.clone()),
                 }));
+                self.carry_view(bind_local, name, &scrutinee_op, arm.pattern.span);
                 self.locals.insert(name.clone(), (bind_local, MirType::Buffer));
             }
 
@@ -1411,6 +1414,7 @@ impl<'a> MirLowerer<'a> {
                     dst: bind_local,
                     rvalue: MirRValue::Use(scrutinee_op.clone()),
                 }));
+                self.carry_view(bind_local, name, &scrutinee_op, arm.pattern.span);
                 self.locals
                     .insert(name.clone(), (bind_local, scrutinee_ty.clone()));
             }
@@ -1613,6 +1617,7 @@ impl<'a> MirLowerer<'a> {
                     dst: bind_local,
                     rvalue: MirRValue::Use(scrutinee_op.clone()),
                 }));
+                self.carry_view(bind_local, name, &scrutinee_op, arm.pattern.span);
                 self.locals.insert(name.clone(), (bind_local, scrutinee_ty.clone()));
             }
 

@@ -147,12 +147,22 @@ impl BlockBuilder {
     }
 
     /// `local` holds a field read that isn't Copy.
-    pub fn note_view(&mut self, local: LocalId, view: crate::FieldView) {
+    pub fn note_view(&mut self, local: LocalId, view: crate::View) {
         self.function.views.insert(local, view);
     }
 
+    /// Was `local` just made by a call that hands back a view into one of
+    /// its arguments? The call is in the current block.
+    pub fn defined_by_viewing_call(&self, local: LocalId) -> bool {
+        let block = &self.function.blocks[self.current_block.0 as usize];
+        block.statements.iter().rev().find_map(|s| match &s.kind {
+            crate::MirStmtKind::Call { dst: Some(d), func, .. } if *d == local => Some(func.returns_a_view()),
+            _ => None,
+        }) == Some(true)
+    }
+
     /// The view `local` holds, if it holds one.
-    pub fn view(&self, local: LocalId) -> Option<&crate::FieldView> {
+    pub fn view(&self, local: LocalId) -> Option<&crate::View> {
         self.function.views.get(&local)
     }
 

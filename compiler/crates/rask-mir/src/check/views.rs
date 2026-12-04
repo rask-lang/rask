@@ -24,7 +24,7 @@ use crate::analysis::{cfg, uses};
 use crate::MirType;
 use crate::operand::BinOp;
 use crate::{
-    BlockId, FieldAccess, FieldView, LocalId, MirConst, MirFunction, MirOperand, MirRValue, MirStmt, MirStmtKind,
+    BlockId, FieldAccess, LocalId, ViewKind, MirConst, MirFunction, MirOperand, MirRValue, MirStmt, MirStmtKind,
     MirTerminatorKind,
 };
 
@@ -130,6 +130,8 @@ struct Frame<'a> {
     /// Where a `return` in a sequence loop's body puts the enclosing
     /// function's answer: a write there is a return, not a second owner.
     answer_slots: HashSet<LocalId>,
+    /// An element view, mapped to the bytes of the container it reads from.
+    containers: HashMap<LocalId, Region>,
 }
 
 impl<'a> Frame<'a> {
@@ -142,7 +144,7 @@ impl<'a> Frame<'a> {
         }
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), answer_slots: HashSet::new() };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new() };
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
             if let MirStmtKind::LoadCapture { dst, access: crate::CaptureAccess::Out, .. } = &stmt.kind {
                 frame.answer_slots.insert(*dst);
@@ -158,9 +160,12 @@ impl<'a> Frame<'a> {
                         if let Some(p) = frame.place_of_rvalue(rvalue, named(*dst) && !func.views.contains_key(dst)) {
                             frame.places.insert(*dst, p);
                         }
+                        // A name given a view once, by a block or `if` that
+                        // yields it (`let x = with … { t.kids.get(0) }`),
+                        // views the same element.
                         if let MirRValue::Use(MirOperand::Local(s)) = rvalue {
-                            if !named(*dst) {
-                                if let Some(v) = frame.view_in(*s) {
+                            if let Some(v) = frame.view_in(*s) {
+                                if !named(*dst) || matches!(func.views[&v].kind, ViewKind::Element { .. }) {
                                     frame.copy_of.insert(*dst, v);
                                 }
                             }
@@ -180,7 +185,36 @@ impl<'a> Frame<'a> {
                 }
             }
         }
+        // An element view reads from the container its call was handed; one
+        // unwrapped or copied reads from the same one.
+        for _ in 0..2 {
+            for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+                let (dst, from) = match &stmt.kind {
+                    MirStmtKind::Call { dst: Some(d), func: f, args } => {
+                        let Some(MirOperand::Local(c)) = f.shape.and_then(|s| s.viewed_argument()).and_then(|i| args.get(i))
+                        else { continue };
+                        let p = frame.place(*c);
+                        (*d, Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } })
+                    }
+                    MirStmtKind::Assign {
+                        dst,
+                        rvalue: MirRValue::Use(MirOperand::Local(u)) | MirRValue::Field { base: MirOperand::Local(u), .. },
+                    } => match frame.containers.get(u) {
+                        Some(r) => (*dst, *r),
+                        None => continue,
+                    },
+                    _ => continue,
+                };
+                if matches!(func.views.get(&dst).map(|v| &v.kind), Some(ViewKind::Element { .. })) {
+                    frame.containers.entry(dst).or_insert(from);
+                }
+            }
+        }
         frame
+    }
+
+    fn is_element(&self, v: LocalId) -> bool {
+        matches!(self.func.views[&v].kind, ViewKind::Element { .. })
     }
 
     /// Where `l` points, or which bytes of a variable it holds.
@@ -229,6 +263,9 @@ impl<'a> Frame<'a> {
     }
 
     fn region(&self, l: LocalId) -> Option<Region> {
+        if let Some(r) = self.containers.get(&l) {
+            return Some(*r);
+        }
         let p = self.places.get(&l)?;
         Some(Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } })
     }
@@ -321,6 +358,18 @@ impl<'a> Frame<'a> {
         })
     }
 
+    /// The container a call takes elements away from: what `remove`,
+    /// `clear` or `Map.insert` is called on.
+    fn emptied(&self, stmt: &MirStmt) -> Option<Region> {
+        let MirStmtKind::Call { func, args, .. } = &stmt.kind else { return None };
+        if !func.shape.is_some_and(|s| s.takes_elements()) {
+            return None;
+        }
+        let MirOperand::Local(c) = args.first()? else { return None };
+        let p = self.place(*c);
+        Some(Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } })
+    }
+
     fn name_of(&self, l: LocalId) -> Option<String> {
         self.func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone())
     }
@@ -331,11 +380,14 @@ impl<'a> Frame<'a> {
         match &stmt.kind {
             MirStmtKind::Call { func, args, .. } => {
                 for (i, a) in args.iter().enumerate() {
-                    if i == 0 && program.consumes_receiver(func) {
+                    // A field view taken whole is the receiver's own move; an
+                    // element the container still holds can't be given away.
+                    if i == 0 && program.consumes_receiver(func) && !self.view_op(a).is_some_and(|v| self.is_element(v)) {
                         continue;
                     }
                     if let Some(v) = self.view_op(a).filter(|_| keeps_arg(modes, func, i)) {
-                        out.push((v, Owner::TakeArg(func.name.clone())));
+                        let written = rask_stdlib::mir_metadata::lookup(&func.name).map_or(&func.name, |m| &m.written);
+                        out.push((v, Owner::TakeArg(written.clone())));
                     }
                 }
             }
@@ -374,7 +426,7 @@ impl<'a> Frame<'a> {
             }
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } => {
                 if let (Some(v), Some(name)) = (self.view_op(op), self.name_of(*dst)) {
-                    if !self.func.views.contains_key(dst) && !self.answer_slots.contains(dst) {
+                    if !self.func.views.contains_key(dst) && !self.answer_slots.contains(dst) && !self.copy_of.contains_key(dst) {
                         out.push((v, Owner::Variable(name)));
                     }
                 }
@@ -464,6 +516,11 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
                 && frame.refills(s, replaces).iter().any(|w| w.overlaps(r))
         })
     };
+    for (v, view) in &func.views {
+        if view.mutable && frame.is_element(*v) {
+            found.push(Finding::ViewMutable { view: view.clone() });
+        }
+    }
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         for (v, into) in frame.stored(stmt, modes, program) {
             if !refilled_by_its_statement(v) {
@@ -474,6 +531,11 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     for b in &func.blocks {
         let MirTerminatorKind::Return { value: Some(op) } = &b.terminator.kind else { continue };
         let Some(v) = frame.view_op(op) else { continue };
+        // A container's element is its own, whoever owns the container.
+        if frame.is_element(v) {
+            found.push(Finding::LentReturned { view: view(v), at: b.terminator.span });
+            continue;
+        }
         if let Some((d, mode @ (ParamMode::Borrow | ParamMode::Mutate))) = frame.param_of(v) {
             found.push(Finding::ViewReturned {
                 view: view(v),
@@ -552,6 +614,13 @@ fn run_block(
         for w in frame.writes(stmt, replaces) {
             for &v in frame.func.views.keys() {
                 if frame.region(v).is_some_and(|r| r.overlaps(w)) {
+                    state.insert(v, stmt.span);
+                }
+            }
+        }
+        if let Some(c) = frame.emptied(stmt) {
+            for &v in frame.func.views.keys().filter(|v| frame.is_element(**v)) {
+                if frame.region(v).is_some_and(|r| r.overlaps(c)) {
                     state.insert(v, stmt.span);
                 }
             }

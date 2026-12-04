@@ -673,6 +673,7 @@ impl<'a> MirLowerer<'a> {
                 self.comptime_strings.remove(name);
                 let r = self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init);
                 self.mark_consumed_by(init);
+                self.bind_view(name, init, stmt.span, true);
                 r
             }
 
@@ -691,14 +692,7 @@ impl<'a> MirLowerer<'a> {
                 }
                 let r = self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init);
                 self.mark_consumed_by(init);
-                // `let tmp = src.items`: the same view under a name of its own.
-                if let Some((_, t)) = self.last_view.take().filter(|(id, _)| *id == init.id) {
-                    let bound = self.locals.get(name).map(|(l, _)| *l);
-                    if let (Some(l), Some(mut view)) = (bound, self.builder.view(t).cloned()) {
-                        view.bound = Some((name.clone(), stmt.span));
-                        self.builder.note_view(l, view);
-                    }
-                }
+                self.bind_view(name, init, stmt.span, false);
                 r
             }
 
@@ -2267,6 +2261,27 @@ impl<'a> MirLowerer<'a> {
     /// Lower a let/const binding: evaluate init, assign to a new local.
     /// `annotated` is the statement, when it writes the binding's type: the
     /// checker's type for the statement is that type.
+    /// `let tmp = src.items`: the same view under a name of its own.
+    fn bind_view(&mut self, name: &str, init: &Expr, at: rask_ast::Span, mutable: bool) {
+        let Some(t) = self.viewing_local(init) else { return };
+        let bound = self.locals.get(name).map(|(l, _)| *l);
+        if let (Some(l), Some(mut view)) = (bound, self.builder.view(t).cloned()) {
+            view.bound = Some((name.to_string(), at));
+            view.mutable = mutable;
+            self.builder.note_view(l, view);
+        }
+    }
+
+    /// A name bound to a viewed value as a whole (`y => …` over
+    /// `rows.find(…)`) views what that value views.
+    pub(super) fn carry_view(&mut self, bound: crate::LocalId, name: &str, from: &MirOperand, at: rask_ast::Span) {
+        let MirOperand::Local(src) = from else { return };
+        if let Some(mut view) = self.builder.view(*src).cloned() {
+            view.bound = Some((name.to_string(), at));
+            self.builder.note_view(bound, view);
+        }
+    }
+
     fn lower_binding(&mut self, name: &str, annotated: Option<rask_ast::NodeId>, init: &Expr) -> Result<(), LoweringError> {
         let is_closure = matches!(&init.kind, ExprKind::Closure { .. });
         let (init_op, inferred_ty) = self.lower_moved_value(init)?;

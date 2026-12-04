@@ -1245,6 +1245,9 @@ impl<'a> MirLowerer<'a> {
             release,
         });
         if offset == 0 {
+            // The element itself crosses the call: a `take self` method on it
+            // would take what the container still holds (mem.borrowing/S3).
+            self.note_element_view(root, &MirOperand::Local(ptr));
             return Some((MirOperand::Local(ptr), place_ty));
         }
         let at = self.builder.alloc_temp(MirType::Ptr);
@@ -1522,6 +1525,7 @@ impl<'a> MirLowerer<'a> {
         self.builder.set_span(parent_span);
         let (op, ty) = lowered?;
         self.mark_consumed_by(expr);
+        self.note_element_view(expr, &op);
         // `panic(…)`, `std.exit(…)`: control never comes back. Code after it
         // (a `catch` arm's value flowing to the merge) goes in a block nothing
         // reaches, so no pass reads it as a path that runs. Without this,
@@ -3176,14 +3180,102 @@ impl<'a> MirLowerer<'a> {
             return;
         }
         let (base, fields) = Self::peel_field_path(expr);
+        let ty_text = self.ctx.type_defs.resolve_type_names(&ty).to_string();
+        // A field of an element (`s.boxes[0].names`) is part of what the
+        // container lends: an element view of its own.
+        let element = self.viewing_local(base).and_then(|v| self.builder.view(v)).filter(|v| matches!(v.kind, crate::ViewKind::Element { .. })).cloned();
+        if let Some(mut view) = element {
+            {
+                view.path = std::iter::once(view.path.as_str()).chain(fields).collect::<Vec<_>>().join(".");
+                view.ty = ty_text;
+                view.at = expr.span;
+                view.bound = None;
+                self.builder.note_view(*t, view);
+                self.expr_views.insert(expr.id, *t);
+            }
+            return;
+        }
         // `IoError.Eof` names a variant, not a variable's field.
         let Some(root) = base.name().filter(|n| self.locals.contains_key(*n)) else { return };
         let path = std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".");
-        self.builder.note_view(
-            *t,
-            crate::FieldView { path, root: root.to_string(), ty: ty.to_string(), at: expr.span, bound: None },
-        );
-        self.last_view = Some((expr.id, *t));
+        let view = crate::View {
+            path,
+            root: root.to_string(),
+            ty: ty_text,
+            at: expr.span,
+            bound: None,
+            mutable: false,
+            kind: crate::ViewKind::Field,
+        };
+        self.builder.note_view(*t, view);
+        self.expr_views.insert(expr.id, *t);
+    }
+
+    /// `rows[i]`, `rows.get(i)`: a lookup whose call hands back what the
+    /// container still holds. `rows.get(i)!` and `m.get(k) ?? d` are that
+    /// view unwrapped, or one side of a choice.
+    /// The local holding what `expr` views: the temp it lowered to, or the
+    /// variable it names.
+    pub(super) fn viewing_local(&self, expr: &Expr) -> Option<crate::LocalId> {
+        if let Some(t) = self.expr_views.get(&expr.id) {
+            return Some(*t);
+        }
+        let ExprKind::Ident(name) = &expr.kind else { return None };
+        self.locals.get(name).map(|(l, _)| *l).filter(|l| self.builder.view(*l).is_some())
+    }
+
+    fn note_element_view(&mut self, expr: &Expr, op: &MirOperand) {
+        let MirOperand::Local(t) = op else { return };
+        if !self.builder.is_temp(*t) {
+            return;
+        }
+        let (object, call) = match &expr.kind {
+            ExprKind::Unwrap { expr: inner, .. } | ExprKind::NullCoalesce { value: inner, .. } => {
+                if let Some(view) = self.viewing_local(inner).and_then(|v| self.builder.view(v)).cloned() {
+                    self.builder.note_view(*t, view);
+                    self.expr_views.insert(expr.id, *t);
+                }
+                return;
+            }
+            ExprKind::Index { object, .. } => (object, None),
+            ExprKind::MethodCall { object, method, .. } => (object, Some(method)),
+            _ => return,
+        };
+        if !self.builder.defined_by_viewing_call(*t) {
+            return;
+        }
+        let Some(ty) = self.ctx.lookup_raw_type(expr.id) else { return };
+        // An index reads the element itself, so `names[0]` on a `Vec<string?>`
+        // is a `string?`, which moves. A lending method wraps the element in a
+        // fresh `T?`, and only the element inside is lent.
+        let elem = if call.is_some() { ty.as_option().unwrap_or(&ty) } else { &ty };
+        if self.ctx.type_defs.is_copy(elem) || self.ctx.type_defs.is_linear_value(elem) || self.ctx.is_link_type(elem) {
+            return;
+        }
+        let (base, fields) = Self::peel_field_path(object);
+        let Some(root) = base.name().filter(|n| self.locals.contains_key(*n)) else { return };
+        let holder = std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".");
+        let path = match call {
+            Some(m) => format!("{holder}.{m}(…)"),
+            None => format!("{holder}[…]"),
+        };
+        let defs = &self.ctx.type_defs;
+        let lender = match self.ctx.lookup_raw_type(object.id).as_deref() {
+            Some(Type::Named(id) | Type::Generic { base: id, .. }) => defs.written_name(&defs.type_name(*id)).to_string(),
+            Some(other) => defs.resolve_type_names(other).to_string(),
+            None => String::new(),
+        };
+        let view = crate::View {
+            path,
+            root: root.to_string(),
+            ty: defs.resolve_type_names(elem).to_string(),
+            at: expr.span,
+            bound: None,
+            mutable: false,
+            kind: crate::ViewKind::Element { holder, lender },
+        };
+        self.builder.note_view(*t, view);
+        self.expr_views.insert(expr.id, *t);
     }
 
     fn lower_field(&mut self, expr: &Expr, object: &Expr, field: &str) -> Result<TypedOperand, LoweringError> {
@@ -8759,6 +8851,16 @@ impl<'a> MirLowerer<'a> {
     ) {
         let checked = self.ctx.lookup_raw_type(scrutinee.id);
         self.bind_tested_pattern_typed(test, pattern, checked.as_deref(), val.clone(), payload_ty, is_niche, val_ty);
+        // `rows.find(…)? as m`: the payload is what the scrutinee views.
+        if let PatternKind::Constructor { fields, .. } = &pattern.kind {
+            if let ([p], Some(from)) = (fields.as_slice(), self.expr_views.get(&scrutinee.id).copied()) {
+                if let PatternKind::Ident(name) = &p.kind {
+                    if let Some((bound, _)) = self.locals.get(name).cloned() {
+                        self.carry_view(bound, name, &MirOperand::Local(from), p.span);
+                    }
+                }
+            }
+        }
         let retained_ty = match &test.flat_payload {
             Some((_, leaf)) => MirType::Option(Box::new(leaf.clone())),
             None => val_ty.clone(),
@@ -11151,6 +11253,9 @@ impl<'a> MirLowerer<'a> {
         self.builder.switch_to_block(bind_block);
         let payload_ty = self.presence_payload_type(inner, &scrutinee_ty);
         self.bind_presence_payload(name, inner, &val, &payload_ty, is_niche);
+        if let Some((bound, _)) = self.locals.get(name).cloned() {
+            self.carry_view(bound, name, &val, inner.span);
+        }
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: on_true }));
         Ok(())
     }

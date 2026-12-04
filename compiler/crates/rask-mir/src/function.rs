@@ -4,19 +4,32 @@
 
 use crate::{MirStmt, MirTerminator, MirType};
 
-/// A field read that isn't Copy, as the program wrote it.
+/// A value read in place that isn't Copy: storage something else still
+/// holds, as the program wrote the read.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct FieldView {
-    /// `src.items`.
+pub struct View {
+    /// `src.items`, `rows[…]`, `m.get(…)`.
     pub path: String,
-    /// `src`.
+    /// `src`, `rows`: the variable that holds it.
     pub root: String,
-    /// The field's type, for messages.
+    /// The value's type, for messages.
     pub ty: String,
     /// The read.
     pub at: rask_ast::Span,
     /// `let tmp = src.items`: the name and where it was bound.
     pub bound: Option<(String, rask_ast::Span)>,
+    /// Bound with `mut`.
+    pub mutable: bool,
+    pub kind: ViewKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ViewKind {
+    /// A struct's field (mem.borrowing/S1).
+    Field,
+    /// An element a container lends (`rows[i]`, `m.get(k)`, mem.borrowing/S3).
+    /// `holder` is the container as written, `lender` its type, for messages.
+    Element { holder: String, lender: String },
 }
 
 /// MIR function
@@ -42,7 +55,7 @@ pub struct MirFunction {
     /// Locals holding a field read that isn't Copy: a view of storage the
     /// struct still holds (mem.borrowing/S1). The temporary the read lands
     /// in, and a `let` bound straight to one.
-    pub views: std::collections::BTreeMap<LocalId, FieldView>,
+    pub views: std::collections::BTreeMap<LocalId, View>,
     pub params: Vec<MirLocal>,
     pub ret_ty: MirType,
     pub locals: Vec<MirLocal>,

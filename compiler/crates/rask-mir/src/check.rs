@@ -59,11 +59,15 @@ pub enum Finding {
     Overwritten { name: String, at: Span },
     /// A field written over, or emptied, at `at` while a view of it is
     /// still read afterwards.
-    ViewReplaced { view: crate::FieldView, at: Span },
+    ViewReplaced { view: crate::View, at: Span },
     /// A field view handed to something that keeps it.
-    ViewStored { view: crate::FieldView, into: views::Owner, at: Span },
+    ViewStored { view: crate::View, into: views::Owner, at: Span },
     /// A view into a parameter the caller still owns, returned.
-    ViewReturned { view: crate::FieldView, at: Span, declared_at: Span, is_mutate: bool, of_closure: bool },
+    /// An element a container lends, handed to the caller.
+    LentReturned { view: crate::View, at: Span },
+    /// An element a container lends, bound with `mut`.
+    ViewMutable { view: crate::View },
+    ViewReturned { view: crate::View, at: Span, declared_at: Span, is_mutate: bool, of_closure: bool },
 }
 
 /// Whether a call to `func` keeps argument `i`.
@@ -719,7 +723,9 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         | Finding::Overwritten { at, .. }
         | Finding::ViewReplaced { at, .. }
         | Finding::ViewStored { at, .. }
-        | Finding::ViewReturned { at, .. } => (at.start, 0),
+        | Finding::ViewReturned { at, .. }
+        | Finding::LentReturned { at, .. } => (at.start, 0),
+        Finding::ViewMutable { view } => (view.bound.as_ref().map_or(view.at, |b| b.1).start, 0),
     });
     found
 }

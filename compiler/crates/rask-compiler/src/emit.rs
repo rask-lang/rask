@@ -758,6 +758,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
         .filter(|f| seen.insert(f.clone()))
         .map(|f| {
             use rask_mir::check::Finding;
+            use rask_mir::ViewKind;
             use rask_ownership::OwnershipErrorKind as K;
             let (kind, span) = match f {
                 Finding::UseAfterMove(u) => {
@@ -796,11 +797,64 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     K::ViewOutlivedReplace {
                         name: view.bound.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| view.path.clone()),
                         viewed_at: view.bound.as_ref().map(|(_, s)| *s).unwrap_or(view.at),
-                        path: view.path,
-                        element: false,
+                        element: matches!(view.kind, ViewKind::Element { .. }),
+                        path: match view.kind {
+                            ViewKind::Element { holder, .. } => holder,
+                            ViewKind::Field => view.path,
+                        },
                     },
                     at,
                 ),
+                Finding::ViewMutable { view } => {
+                    let (binding, at) = view.bound.clone().unwrap_or((view.path.clone(), view.at));
+                    (K::MutableElementView { binding, elem_ty: view.ty, call: view.path }, at)
+                }
+                Finding::LentReturned { view, at } => {
+                    let ViewKind::Element { holder, lender } = view.kind else { unreachable!("a field view is no lent value") };
+                    (
+                        K::LentValueEscapes {
+                            into: rask_ownership::Sink::Return,
+                            call: view.path,
+                            holder,
+                            lender,
+                            payload_ty: view.ty,
+                            clone_form: None,
+                            lent_at: view.at,
+                        },
+                        at,
+                    )
+                }
+                Finding::ViewStored { view, into, at } if matches!(view.kind, ViewKind::Element { .. }) => {
+                    use rask_mir::check::views::Owner;
+                    let ViewKind::Element { holder, lender } = view.kind else { unreachable!() };
+                    let kind = match into {
+                        Owner::TakeArg(method) => K::LentValueGivenAway {
+                            call: view.path,
+                            holder,
+                            lender,
+                            payload_ty: view.ty,
+                            method,
+                            clone_form: None,
+                        },
+                        Owner::Variable(binding) => {
+                            K::MutableElementView { binding, elem_ty: view.ty, call: view.path }
+                        }
+                        other => K::LentValueEscapes {
+                            into: match other {
+                                Owner::Closure => rask_ownership::Sink::Closure,
+                                Owner::Payload(_) => rask_ownership::Sink::Payload { variant: "Some".to_string() },
+                                _ => rask_ownership::Sink::Element,
+                            },
+                            call: view.path,
+                            holder,
+                            lender,
+                            payload_ty: view.ty,
+                            clone_form: None,
+                            lent_at: view.at,
+                        },
+                    };
+                    (kind, at)
+                }
                 Finding::ViewStored { view, into, at } => {
                     use rask_mir::check::views::{Owner, Wrapper};
                     use rask_ownership::Sink;

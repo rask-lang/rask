@@ -319,6 +319,25 @@ pub struct DeclaredEffects {
 }
 
 impl DeclaredEffects {
+    /// Says nothing: what an operation lowering makes up starts from.
+    pub const NONE: Self = Self {
+        grows: false,
+        shrinks: false,
+        reorders: false,
+        drops_elements: false,
+        copies_elements: false,
+        moves_out: false,
+        places_node: false,
+        eager_callback: false,
+        blocks: false,
+        prints: false,
+        ambient: false,
+        acquires: false,
+        releases: false,
+    };
+}
+
+impl DeclaredEffects {
     /// Changes the number of elements in the receiver, or where they live.
     pub fn changes_size(self) -> bool {
         self.grows || self.shrinks

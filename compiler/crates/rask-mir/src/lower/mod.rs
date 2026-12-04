@@ -2415,7 +2415,8 @@ pub struct MirLowerer<'a> {
     comptime_strings: HashMap<String, String>,
     /// The last field read noted as a view: its expression and local. A
     /// `let` bound straight to that expression is the view under a name.
-    last_view: Option<(rask_ast::NodeId, LocalId)>,
+    /// The expressions whose value is a view, and the local holding it.
+    expr_views: HashMap<rask_ast::NodeId, LocalId>,
     /// Raw pointers whose block lowering saw made, by the local holding them.
     /// See `PtrBlock`.
     ptr_blocks: HashMap<LocalId, PtrBlock>,
@@ -4929,7 +4930,7 @@ impl<'a> MirLowerer<'a> {
             in_test_body: fn_decl.attrs.iter().any(|a| a.is("test_body")),
             pending_try_step: None,
             comptime_strings: HashMap::new(),
-            last_view: None,
+            expr_views: HashMap::new(),
             ptr_blocks: HashMap::new(),
         };
 
