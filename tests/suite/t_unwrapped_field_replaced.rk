@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A value unwrapped out of a `T or E` (with `!`, `try` or `catch`) used to
+// share its bytes with the result it came from. Replacing one of its heap
+// fields freed the old field, then releasing the result freed it again, and
+// the new field leaked (#1753).
+
+struct Bad {
+    why: string
+}
+
+extend Bad {
+    func message(self) -> string {
+        return self.why
+    }
+}
+
+struct Inner {
+    items: Vec<i64>
+    tag: string
+}
+
+struct Log {
+    n: i64
+    seen: Map<string, bool>
+    inner: Inner
+}
+
+func make(n: i64) -> Log or Bad {
+    if n < 0 {
+        return Bad(why: "negative")
+    }
+    return Log(n: n, seen: Map.new(), inner: Inner(items: [n], tag: "t{n}"))
+}
+
+extend Log {
+    func reset(mutate self) {
+        self.seen = Map.new()
+    }
+}
+
+func with_try(n: i64) -> i64 or Bad {
+    mut l = try make(n)
+    l.inner.items = [1, 2, 3]
+    return l.inner.items.len().to<i64>()!
+}
+
+test "replacing a field of a value taken out with !" {
+    mut l = make(1)!
+    l.seen.insert("a", true)
+    l.seen = Map.new()
+    l.seen.insert("b", true)
+    assert l.seen.len() == 1
+}
+
+test "replacing it through a mutate method" {
+    mut l = make(2) catch e => panic(e.message())
+    l.seen.insert("k{l.n}", true)
+    l.reset()
+    l.seen.insert("j{l.n}", true)
+    assert l.seen.len() == 1
+}
+
+test "replacing a nested field after try" {
+    assert (with_try(3) catch _ => 0) == 3
+}
+
+test "replacing on one branch only" {
+    for i in 0..4 {
+        mut l = make(i)!
+        if i % 2 == 0 {
+            l.inner.tag = "even"
+            l.inner.items = []
+        }
+        assert l.inner.items.len() == (if i % 2 == 0 { 0 } else { 1 })
+    }
+}
+
+test "replacing in a loop" {
+    mut l = make(5)!
+    for i in 0..3 {
+        l.inner.items = [i, i]
+    }
+    assert l.inner.items[0] == 2
+}

@@ -649,6 +649,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                             // An aggregate is passed by its address: the
                             // callee may move out of the slot and refill it.
                             if let Some(id) = uses::operand_local(arg).filter(|a| frame.tracked(a)) {
+                                ev.push(Event::Rewrite(id));
                                 ev.push(Event::WriteThrough(id));
                             }
                             // A counted one by `&s`: the callee releases what
@@ -689,6 +690,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                             // The body may write a new value through the
                             // argument's address.
                             if let Some(id) = uses::operand_local(arg).filter(|a| frame.tracked(a)) {
+                                ev.push(Event::Rewrite(id));
                                 ev.push(Event::WriteThrough(id));
                             }
                         }
@@ -778,6 +780,9 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 }
                 MirStmtKind::ReleaseSlot { addr, .. } => {
                     let root = ref_of.get(addr).copied().unwrap_or(*addr);
+                    if frame.tracked(&root) {
+                        ev.push(Event::Rewrite(root));
+                    }
                     if frame.tracked(&root) && frame.by_address(&root) {
                         ev.push(Event::WriteThrough(root));
                     }
@@ -935,6 +940,16 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             break;
         }
         parts.extend(found);
+    }
+    // A rewrite splits a part from its struct only where the part has bytes
+    // of its own: a copy, or a field loaded out. A field read by address is
+    // the struct's own bytes, so writing through it writes the struct.
+    let copy_dsts: HashSet<LocalId> = copies.iter().map(|(dst, _)| *dst).collect();
+    for ev in all_events.iter_mut().flatten() {
+        ev.retain(|e| match e {
+            Event::Rewrite(n) => parts.get(n).is_some_and(|p| copy_dsts.contains(n) || !p.by_address),
+            _ => true,
+        });
     }
     let mut names: BTreeSet<LocalId> = frame.kinds.keys().copied().collect();
     names.extend(ref_of.values().copied());

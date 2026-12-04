@@ -122,6 +122,11 @@ pub enum Event {
     /// The slot is where the value is from here on; other names that copied it
     /// hold stale bytes.
     WriteThrough(LocalId),
+    /// A field of the value in the slot is released and replaced in place.
+    /// When the name holds a part read out of a struct the frame owns, the
+    /// part stops sharing that struct's bytes here: it takes its field out
+    /// of the struct, as a hand-over would, and holds a value of its own.
+    Rewrite(LocalId),
 }
 
 impl Event {
@@ -132,7 +137,8 @@ impl Event {
             | Event::Other(n)
             | Event::HandOver(n)
             | Event::Fill(n)
-            | Event::WriteThrough(n) => *n,
+            | Event::WriteThrough(n)
+            | Event::Rewrite(n) => *n,
             Event::Alias { dst, .. }
             | Event::Remake { dst, .. }
             | Event::Part { dst, .. }
@@ -808,6 +814,12 @@ fn apply(
                 }
             }
             Event::WriteThrough(n) => written_through(st, *n),
+            Event::Rewrite(n) => {
+                if field_taken_from(st, moved, *n).is_some() {
+                    hand_over(st, moved, *n);
+                    make(st, *n, bi, si);
+                }
+            }
         }
     }
 }
@@ -1393,7 +1405,7 @@ fn fields_moved_out(
     let mut note = |st: &State, events: &[Event], bi: usize, si: usize, out: &mut Vec<MovedOut>| {
         for ev in events {
             let names: Vec<LocalId> = match ev {
-                Event::HandOver(n) => vec![*n],
+                Event::HandOver(n) | Event::Rewrite(n) => vec![*n],
                 Event::Remake { srcs, .. } => srcs.clone(),
                 _ => continue,
             };
