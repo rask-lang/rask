@@ -515,6 +515,7 @@ extend StringBuilder {
 // (type.reads-as), so every read-only string method works on a slice and
 // reads its range.
 
+/// A piece of a string that reads the string's own bytes, not a copy of them.
 @temporary(keep: [view, to_string])
 @reads_as(text)
 public struct StringSlice {
@@ -526,7 +527,8 @@ public struct StringSlice {
 }
 
 extend StringSlice {
-    /// The slice as a view that shares its source's buffer (V1). No copy.
+    /// No copy, and the whole source string stays alive as long as the view does.
+    /// The view shares the source's buffer (V1).
     public func view(self) -> StringView {
         return StringView(text: self.text)
     }
@@ -536,7 +538,7 @@ extend StringSlice {
         return Span(self.start, self.end)
     }
 
-    /// The slice's text in a string of its own. Copies.
+    /// Copies the slice's bytes into a string of its own, independent of the source.
     public func to_string(self) -> string {
         return self.text.unshare()
     }

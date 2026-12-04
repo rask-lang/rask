@@ -3101,9 +3101,9 @@ impl TypeTable {
                 _ => t.clone(),
             };
             if let Type::Named(id) = resolved(found) {
-                if let Some(TypeDef::Struct { methods, .. }) = self.get(id) {
+                if let Some(TypeDef::Struct { methods, doc, .. }) = self.get(id) {
                     let want = resolved(expected);
-                    *convert = methods
+                    convert.methods = methods
                         .iter()
                         .filter(|m| {
                             m.is_public
@@ -3112,8 +3112,11 @@ impl TypeTable {
                                 && matches!(m.self_param, SelfParam::Value)
                                 && resolved(&m.ret) == want
                         })
-                        .map(|m| m.name.clone())
+                        .map(|m| (m.name.clone(), rask_types::doc_summary(m.doc.as_deref())))
                         .collect();
+                    if !convert.methods.is_empty() {
+                        convert.what = rask_types::doc_summary(doc.as_deref());
+                    }
                 }
             }
         }

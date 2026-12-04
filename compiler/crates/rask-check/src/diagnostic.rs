@@ -110,13 +110,13 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(
                         *span,
                         format!("expected `{}`, found `{}`", expected, found),
-                    )
-                    .with_why("Rask is statically typed — every expression must match its expected type");
+                    );
+                let typed = "Rask is statically typed — every expression must match its expected type";
 
                 // Two types that print alike: the program declares a type with
                 // a stdlib type's name, and the value is the stdlib's (#1333).
                 if expected.to_string() == found.to_string() {
-                    return diag.with_fix(format!(
+                    return diag.with_why(typed).with_fix(format!(
                         "two types are called `{}` here, the program's own and the standard \
                          library's; rename the program's so they stop sharing a name",
                         found
@@ -125,16 +125,37 @@ impl ToDiagnostic for crate::TypeError {
 
                 // The found type has its own way to become the expected one:
                 // a slice where a `string` goes offers `.to_string()`. Which
-                // methods those are is read off the type's declaration.
+                // methods those are is read off the type's declaration, and so
+                // is what the error says about them: the type's doc line is
+                // what a value of it is, each method's is what calling it
+                // costs. "Statically typed" told nobody why a slice isn't a
+                // string or why the fix copies.
                 if !convert.is_empty() {
-                    let calls: Vec<String> = convert.iter().map(|m| format!("`x.{}()`", m)).collect();
+                    let calls: Vec<String> = convert
+                        .methods
+                        .iter()
+                        .map(|(m, cost)| match cost {
+                            Some(cost) => format!("`x.{}()` ({})", m, as_clause(cost)),
+                            None => format!("`x.{}()`", m),
+                        })
+                        .collect();
+                    let why = match &convert.what {
+                        Some(what) => format!(
+                            "`{}`: {}. That isn't a `{}`, and becoming one is a call you write, \
+                             so what it costs shows where it's paid",
+                            found, as_clause(what), expected
+                        ),
+                        None => typed.to_string(),
+                    };
                     return diag
+                        .with_why(why)
                         .with_fix(format!("convert it: {}", calls.join(" or ")))
                         .with_help(format!(
                             "`{}` doesn't become a `{}` on its own: a conversion is a call you can see",
                             found, expected
                         ));
                 }
+                let diag = diag.with_why(typed);
 
                 // An optional is `Result { ok: T, err: None }` underneath, so the
                 // Result branch below catches it too unless it's split off
@@ -1466,7 +1487,7 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix("let s = \"\"".to_string())
                     .with_why("one spelling per operation [std.api/SD5] — `\"\"` is already the empty string, and `string.new()` only ever existed to open a sequence of pushes that `string` doesn't support [std.strings/S7]")
             }
-            TemporaryKept { ty, holder, keep, span } => {
+            TemporaryKept { ty, holder, what, keep, span } => {
                 use crate::KeptBy;
                 let (title, label) = match holder {
                     KeptBy::Binding(name) => (
@@ -1482,21 +1503,33 @@ impl ToDiagnostic for crate::TypeError {
                         format!("`{}` holds its elements past this line", container),
                     ),
                 };
+                // What the type is comes first, in the declaration's own
+                // words. "Declared `@temporary`" alone explained the refusal
+                // by naming the rule that refuses.
+                let is = match what {
+                    Some(what) => format!("`{}`: {}. It", ty, as_clause(what)),
+                    None => format!("`{}` is declared `@temporary`: a value", ty),
+                };
                 let mut d = Diagnostic::error(title)
                     .with_code("E0303")
                     .with_primary(*span, label)
                     .with_why(&format!(
-                        "`{}` is declared `@temporary`: a value lives for the expression that \
-                         makes it, so nothing may keep one — a binding, a field, or a container's \
-                         element [type.temporary/TM2]",
-                        ty
+                        "{} lives for the expression that makes it, so nothing may keep one — \
+                         a binding, a field, or a container's element [type.temporary/TM2]",
+                        is
                     ));
                 if !keep.is_empty() {
+                    // One way per line once any of them says what it costs:
+                    // the costs are what the reader chooses between.
+                    let costed = keep.iter().any(|(_, _, cost)| cost.is_some());
                     let ways: Vec<String> = keep
                         .iter()
-                        .map(|(m, out)| format!("`.{}()` keeps it as a `{}`", m, out))
+                        .map(|(m, out, cost)| match cost {
+                            Some(cost) => format!("`.{}()` keeps it as a `{}` ({})", m, out, as_clause(cost)),
+                            None => format!("`.{}()` keeps it as a `{}`", m, out),
+                        })
                         .collect();
-                    d = d.with_fix(ways.join("; "));
+                    d = d.with_fix(ways.join(if costed { "\n" } else { "; " }));
                 }
                 d
             }
@@ -3736,5 +3769,17 @@ impl ToDiagnostic for crate::TypeError {
                     )
             }
         }
+    }
+}
+
+/// A doc line as a clause inside a sentence: its first letter lowered, unless
+/// the word is a name or an acronym (`UTF-8 text…`, `` `Vec` of…``).
+fn as_clause(doc: &str) -> String {
+    let mut chars = doc.chars();
+    match (chars.next(), chars.next()) {
+        (Some(first), Some(second)) if first.is_uppercase() && !second.is_uppercase() => {
+            format!("{}{}{}", first.to_lowercase(), second, chars.as_str())
+        }
+        _ => doc.to_string(),
     }
 }

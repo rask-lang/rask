@@ -77,6 +77,7 @@ extend Vec<u8> {
 // sharing the buffer, `.to_bytes()` copies it out. It reads as its `data`
 // (type.reads-as), so every read-only bytes method works on a slice.
 
+/// A piece of a byte buffer that reads the buffer's own bytes, not a copy of them.
 @temporary(keep: [view, to_bytes])
 @reads_as(data)
 public struct BytesSlice {
@@ -88,12 +89,12 @@ public struct BytesSlice {
 }
 
 extend BytesSlice {
-    /// The slice as a view sharing its source's buffer. No copy.
+    /// No copy, and the whole source buffer stays alive as long as the view does.
     public func view(self) -> BytesView {
         return BytesView(data: self.data)
     }
 
-    /// The slice's bytes in a buffer of their own. Copies.
+    /// Copies the slice's bytes into a buffer of their own, independent of the source.
     public func to_bytes(self) -> bytes {
         return self.data.unshare()
     }
