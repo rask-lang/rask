@@ -38,6 +38,20 @@ extend Log {
     }
 }
 
+extend Inner {
+    func clear(mutate self) {
+        self.items = [0]
+    }
+}
+
+func swap_items(mutate v: Vec<i64>) {
+    v = [7, 8]
+}
+
+func refill(mutate inner: Inner) {
+    inner.items = [9]
+}
+
 func with_try(n: i64) -> i64 or Bad {
     mut l = try make(n)
     l.inner.items = [1, 2, 3]
@@ -81,4 +95,24 @@ test "replacing in a loop" {
         l.inner.items = [i, i]
     }
     assert l.inner.items[0] == 2
+}
+
+// The field goes to a function as `mutate`: the callee frees the old value
+// and stores a new one in the same slot.
+test "a field passed as mutate" {
+    mut l = make(1)!
+    swap_items(mutate l.inner.items)
+    assert l.inner.items[1] == 8
+}
+
+test "a mutate method called on a field" {
+    mut l = make(2)!
+    l.inner.clear()
+    assert l.inner.items[0] == 0
+}
+
+test "a nested struct passed as mutate" {
+    mut l = make(3)!
+    refill(mutate l.inner)
+    assert l.inner.items[0] == 9
 }
