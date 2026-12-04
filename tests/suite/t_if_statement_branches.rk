@@ -89,3 +89,47 @@ test "statement branches may return different types" {
     assert m.len() == 1
     assert names.len() == 8
 }
+
+// The same through every way a `match` or `if … is` is lowered: by value,
+// by string, by or-pattern, by struct fields.
+struct Pt { x: i64, y: i64 }
+
+enum Sh { A(i64), B(i64), C }
+
+func by_value(c: i64) {
+    match c {
+        1 => heap(1),
+        _ => mk(2),
+    }
+}
+
+func by_string(s: string) {
+    match s {
+        "a" => heap(1),
+        _ => mk(2),
+    }
+}
+
+func by_or_pattern(s: Sh) {
+    match s {
+        A(x) | B(x) => heap(x),
+        C => mk(0),
+    }
+    if s is A(x) | B(x) { heap(x) } else { mk(0) }
+}
+
+func by_fields(p: Pt) {
+    if p is Pt(x: 0, y) { heap(y) } else { mk(1) }
+}
+
+test "statement match arms may return different types" {
+    by_value(1)
+    by_value(2)
+    by_string("a")
+    by_string("b")
+    by_or_pattern(Sh.A(1))
+    by_or_pattern(Sh.C)
+    by_fields(Pt(x: 0, y: 2))
+    by_fields(Pt(x: 1, y: 2))
+    assert true
+}

@@ -1659,12 +1659,15 @@ impl<'a> MirLowerer<'a> {
                 then_branch,
                 else_branch,
             } => {
-                let is_stmt = matches!(self.checked_type_of(expr), Some(rask_types::Type::Unit));
+                let is_stmt = self.discards_value(expr);
                 self.lower_if(cond, then_branch, else_branch.as_deref(), is_stmt)
             }
 
             // Match expression (spec L2)
-            ExprKind::Match { scrutinee, arms } => self.lower_match(scrutinee, arms),
+            ExprKind::Match { scrutinee, arms } => {
+                let is_stmt = self.discards_value(expr);
+                self.lower_match(scrutinee, arms, is_stmt)
+            }
 
             // Block expression
             ExprKind::Block(stmts) => self.lower_block(stmts),
@@ -1725,8 +1728,9 @@ impl<'a> MirLowerer<'a> {
             }
 
             // If-let (if expr is Pattern { then } else { else })
-            ExprKind::IfLet { expr, pattern, then_branch, else_branch, else_binding } => {
-                self.lower_if_let(expr, pattern, then_branch, else_branch.as_deref(), else_binding.as_deref())
+            ExprKind::IfLet { expr: tested, pattern, then_branch, else_branch, else_binding } => {
+                let is_stmt = self.discards_value(expr);
+                self.lower_if_let(tested, pattern, then_branch, else_branch.as_deref(), else_binding.as_deref(), is_stmt)
             }
 
             // Pattern test (expr is Pattern) — evaluates to bool
@@ -4173,7 +4177,7 @@ impl<'a> MirLowerer<'a> {
         Ok(())
     }
 
-    fn lower_if_let(&mut self, expr: &Expr, pattern: &Pattern, then_branch: &Expr, else_branch: Option<&Expr>, else_binding: Option<&str>) -> Result<TypedOperand, LoweringError> {
+    fn lower_if_let(&mut self, expr: &Expr, pattern: &Pattern, then_branch: &Expr, else_branch: Option<&Expr>, else_binding: Option<&str>, is_stmt: bool) -> Result<TypedOperand, LoweringError> {
             // `if s is Circle(r) | Square(r)`: the condition lowering tests each
             // alternative and merges what they bind, so this is a plain `if` on
             // that condition. The checker gives an or-pattern no `else as`.
@@ -4183,7 +4187,7 @@ impl<'a> MirLowerer<'a> {
                     kind: ExprKind::IsPattern { expr: Box::new(expr.clone()), pattern: pattern.clone() },
                     span: expr.span,
                 };
-                return self.lower_if(&cond, then_branch, else_branch, false);
+                return self.lower_if(&cond, then_branch, else_branch, is_stmt);
             }
             let (val, val_ty) = self.lower_expr(expr)?;
 
@@ -4200,7 +4204,7 @@ impl<'a> MirLowerer<'a> {
                     rask_ast::expr::MatchArm { pattern: pattern.clone(), guard: None, body: Box::new(then_branch.clone()) },
                     rask_ast::expr::MatchArm { pattern: Pattern::new(rask_ast::NodeId::DUMMY, PatternKind::Wildcard, rask_ast::Span::new(0, 0)), guard: None, body: Box::new(otherwise) },
                 ];
-                return self.lower_struct_match(expr, val, val_ty, &arms);
+                return self.lower_struct_match(expr, val, val_ty, &arms, is_stmt);
             }
             let niche = self.option_niche(expr, &val_ty);
             let is_niche = niche.is_some();
@@ -10942,6 +10946,12 @@ impl<'a> MirLowerer<'a> {
             }
         }
         Ok(None)
+    }
+
+    /// The checker typed this `if` or `match` as unit: its value is thrown
+    /// away, so its branches needn't agree and nothing gathers them.
+    pub(super) fn discards_value(&self, expr: &Expr) -> bool {
+        matches!(self.checked_type_of(expr), Some(rask_types::Type::Unit))
     }
 
     /// `is_stmt`: the checker typed the `if` as unit, so each branch's value
