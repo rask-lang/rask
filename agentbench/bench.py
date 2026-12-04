@@ -108,6 +108,27 @@ def cmd_selftest(args) -> int:
                 print(f"BROKEN:     {key} [{verdict.outcome}]")
                 print("  " + _verdict_summary(verdict, task).replace("\n", "\n  "))
 
+    # A change task's starter must build and must not already pass: the first
+    # hands the model a broken file, the second a task with nothing to do.
+    starter_jobs = [(task, lang) for task, lang in jobs if lang.name in task.starters]
+
+    def check_start(job):
+        task, lang = job
+        return task, lang, attempts.check_starter(task, lang, timeout=args.timeout)
+
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        for task, lang, verdict in pool.map(check_start, starter_jobs):
+            key = f"{task.id}.{lang.name} starter"
+            if lang.name == "rask" and task.id in quarantine:
+                continue
+            if verdict.outcome == "compile_error" or verdict.outcome == "divergence":
+                broken.append(key)
+                print(f"BROKEN:     {key} [{verdict.outcome}] — the starter must build")
+                print("  " + _verdict_summary(verdict, task).replace("\n", "\n  "))
+            elif verdict.ok:
+                broken.append(key)
+                print(f"BROKEN:     {key} — the starter already passes; nothing to change")
+
     print("\n" + "─" * 50)
     print(f"selftest: {green} green, {expected_red} quarantined, {len(broken)} broken, "
           f"{len(unexpected_green)} unexpected-pass, {len(missing)} missing")

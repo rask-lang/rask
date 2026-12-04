@@ -65,6 +65,32 @@ Hidden tests check more cases than these. Reply with one ```{fence} block \
 containing the whole solution.
 """
 
+CHANGE_TURN = """\
+{prompt}
+
+This program works today. It is the whole file:
+
+```{fence}
+{starter}
+```
+
+Change it as described. `solve` keeps its signature and still gets the whole \
+input as one string and returns the whole output as one string:
+
+```{fence}
+{signature}
+```
+
+A `\\n` ends a line of input: an empty input has no lines, and a `\\n` at the \
+very end doesn't start another one. Trailing whitespace at the ends of lines \
+and at the end of the output is ignored.
+
+{examples}
+
+Hidden tests check more cases than these. Reply with one ```{fence} block \
+containing the whole changed file.
+"""
+
 RETRY_BUILD = """\
 That did not build. The compiler said:
 
@@ -112,6 +138,10 @@ def first_turn(task: tasks.Task, lang: Language) -> str:
     for i, case in enumerate(task.visible, 1):
         examples.append(f"Example {i} input:\n```\n{case.input}\n```\n"
                         f"Example {i} output:\n```\n{case.output}\n```")
+    if lang.name in task.starters:
+        return CHANGE_TURN.format(prompt=task.prompt, fence=lang.fence,
+                                  starter=task.starters[lang.name].rstrip(),
+                                  signature=lang.signature, examples="\n\n".join(examples))
     return FIRST_TURN.format(prompt=task.prompt, fence=lang.fence,
                              signature=lang.signature, examples="\n\n".join(examples))
 
@@ -333,7 +363,7 @@ def run_task(task: tasks.Task, lang: Language, model: Model, *, max_attempts: in
             break
 
         code = tasks.extract_code(reply.text, lang.fence_aliases)
-        verdict = lang.evaluate(code, task.visible, timeout)
+        verdict = lang.evaluate(code, task.visible, timeout, task.run_limit)
         attempt = Attempt(
             index=index, reply=reply.text, code=code, outcome=verdict.outcome,
             error_codes=verdict.error_codes, failed_cases=verdict.failed_cases,
@@ -346,7 +376,7 @@ def run_task(task: tasks.Task, lang: Language, model: Model, *, max_attempts: in
 
         if verdict.ok:
             result.passed_visible = True
-            hidden = lang.evaluate(code, task.hidden, timeout)
+            hidden = lang.evaluate(code, task.hidden, timeout, task.run_limit)
             result.hidden_outcome = hidden.outcome
             result.hidden_failed = hidden.failed_cases
             result.hidden_log = _log(hidden)
@@ -399,4 +429,13 @@ def check_reference(task: tasks.Task, lang: Language, timeout: float = 60.0) -> 
     prompt could have produced a green run. A red Go or Rust answer means the
     task or its cases are wrong.
     """
-    return lang.evaluate(task.references[lang.name], task.all_cases, timeout)
+    return lang.evaluate(task.references[lang.name], task.all_cases, timeout, task.run_limit)
+
+
+def check_starter(task: tasks.Task, lang: Language, timeout: float = 60.0) -> Verdict:
+    """Run the program a change task starts from against every case.
+
+    It has to build, or the model is handed a broken file, and it has to fail
+    at least one case, or the change was never needed.
+    """
+    return lang.evaluate(task.starters[lang.name], task.all_cases, timeout, task.run_limit)

@@ -8,6 +8,11 @@ A task is a directory:
     reference.rk    hand-written solutions, one per language
     reference.go
     reference.rs
+    starter.rk      optional: a working program the task asks to change, one
+    starter.go      per language. The model gets it in the prompt and replies
+    starter.rs      with the whole changed file.
+
+task.toml may set `run_limit`, the seconds the compiled program gets.
 
 Every language gets the same prompt and the same cases, and writes the same
 function: `solve` takes the whole input as a string and returns the whole
@@ -50,6 +55,11 @@ class Task:
     visible: list[Case]
     hidden: list[Case]
     references: dict[str, str] = field(default_factory=dict)
+    starters: dict[str, str] = field(default_factory=dict)
+    # Seconds the compiled program may run, when the task needs it tighter
+    # than the build timeout: a task that asks for work done in parallel
+    # fails a program that does it one job at a time.
+    run_limit: float | None = None
     path: Path | None = None
 
     @property
@@ -91,11 +101,14 @@ def load_task(directory: Path) -> Task:
     hidden = _cases(cases.get("hidden", []), f"{directory.name}/hidden")
     if not visible or not hidden:
         raise ValueError(f"{directory.name}: needs at least one visible and one hidden case")
-    references = {}
+    references, starters = {}, {}
     for lang, ext in (("rask", "rk"), ("go", "go"), ("rust", "rs")):
         path = directory / f"reference.{ext}"
         if path.is_file():
             references[lang] = path.read_text(encoding="utf-8")
+        path = directory / f"starter.{ext}"
+        if path.is_file():
+            starters[lang] = path.read_text(encoding="utf-8")
     return Task(
         id=directory.name,
         title=meta["title"],
@@ -106,6 +119,8 @@ def load_task(directory: Path) -> Task:
         visible=visible,
         hidden=hidden,
         references=references,
+        starters=starters,
+        run_limit=meta.get("run_limit"),
         path=directory,
     )
 

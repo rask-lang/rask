@@ -110,7 +110,8 @@ class Language:
     def harness(self, cases: list[Case]) -> str:
         raise NotImplementedError
 
-    def evaluate(self, solution: str, cases: list[Case], timeout: float) -> Verdict:
+    def evaluate(self, solution: str, cases: list[Case], timeout: float,
+                 run_limit: float | None = None) -> Verdict:
         raise NotImplementedError
 
 
@@ -267,7 +268,8 @@ class Rask(Language):
         env.setdefault("RASK_RUNTIME_DIR", str(ROOT / "compiler" / "runtime"))
         return env
 
-    def evaluate(self, solution: str, cases: list[Case], timeout: float) -> Verdict:
+    def evaluate(self, solution: str, cases: list[Case], timeout: float,
+                 run_limit: float | None = None) -> Verdict:
         with tempfile.TemporaryDirectory(prefix="agentbench-rask-") as tmp:
             work = Path(tmp)
             prog = work / "candidate.rk"
@@ -288,7 +290,7 @@ class Rask(Language):
                 # One backend accepts the program and the other rejects it.
                 return Verdict(DIVERGENCE, build=build, runs=[interp], error_codes=codes)
 
-            native, nstdout = _run_program([str(work / "candidate")], work, timeout, env, "native")
+            native, nstdout = _run_program([str(work / "candidate")], work, run_limit or timeout, env, "native")
             icases = grade(istdout, interp, cases)
             ncases = grade(nstdout, native, cases)
             if interp.exit_code == 124 and native.exit_code != 124:
@@ -365,7 +367,8 @@ class Go(Language):
         env.setdefault("GOCACHE", str(Path(tempfile.gettempdir()) / "agentbench-gocache"))
         return env
 
-    def evaluate(self, solution: str, cases: list[Case], timeout: float) -> Verdict:
+    def evaluate(self, solution: str, cases: list[Case], timeout: float,
+                 run_limit: float | None = None) -> Verdict:
         with tempfile.TemporaryDirectory(prefix="agentbench-go-") as tmp:
             work = Path(tmp)
             # The model writes a whole file; the harness's `main` lives in a
@@ -379,7 +382,7 @@ class Go(Language):
             build = _run(["go", "build", "-o", "candidate", "."], work, timeout, env, "go build")
             if build.exit_code != 0:
                 return Verdict(COMPILE_ERROR, build=build)
-            run, stdout = _run_program([str(work / "candidate")], work, timeout, env, "run")
+            run, stdout = _run_program([str(work / "candidate")], work, run_limit or timeout, env, "run")
             results = grade(stdout, run, cases)
             return Verdict(_outcome_from_run(run, results), cases=results, build=build, runs=[run])
 
@@ -424,7 +427,8 @@ class Rust(Language):
             body.append(f'    println!("{{}}", solve({rust_literal(case.input)}));')
         return "fn main() {\n" + "\n".join(body) + "\n}\n"
 
-    def evaluate(self, solution: str, cases: list[Case], timeout: float) -> Verdict:
+    def evaluate(self, solution: str, cases: list[Case], timeout: float,
+                 run_limit: float | None = None) -> Verdict:
         with tempfile.TemporaryDirectory(prefix="agentbench-rust-") as tmp:
             work = Path(tmp)
             prog = work / "main.rs"
@@ -434,7 +438,7 @@ class Rust(Language):
             codes = sorted(set(_CODE.findall(build.output)))
             if build.exit_code != 0:
                 return Verdict(COMPILE_ERROR, build=build, error_codes=codes)
-            run, stdout = _run_program([str(work / "candidate")], work, timeout, None, "run")
+            run, stdout = _run_program([str(work / "candidate")], work, run_limit or timeout, None, "run")
             results = grade(stdout, run, cases)
             return Verdict(_outcome_from_run(run, results), cases=results, build=build, runs=[run])
 

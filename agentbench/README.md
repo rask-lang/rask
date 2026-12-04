@@ -114,6 +114,15 @@ A directory under `tasks/`:
 | `task.toml` | title, horizon (day/week/month), concepts, the prompt |
 | `cases.toml` | `[[visible]]` and `[[hidden]]` input/output pairs |
 | `reference.rk`, `.go`, `.rs` | hand-written solutions, one per language |
+| `starter.rk`, `.go`, `.rs` | optional: a working program to change, one per language |
+
+A task with a starter is a change task. The prompt shows the program as it is
+today and asks for a change; the model replies with the whole changed file.
+`selftest` checks that each starter builds and fails at least one case, so the
+model is never handed a broken file or a change that was already made.
+`run_limit` in `task.toml` caps how long the compiled program may run, which is
+how a task that asks for work done in parallel fails a program that does it one
+job at a time.
 
 The prompt shows the visible cases. Each attempt runs them, and a failure (a
 compile error, a crash, a wrong output) goes back to the model as the next
