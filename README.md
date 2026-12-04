@@ -64,7 +64,7 @@ rask run hello.rk
 
 Then:
 
-- [The tour](https://rask-lang.dev/book/learn/): 32 short steps, each a file you run and finish.
+- [The tour](https://rask-lang.dev/book/learn/): short steps, each a file you run and finish.
 - [Playground](https://rask-lang.dev/app/): no install.
 - [examples/](examples/): whole programs, run by CI.
 - [LANGUAGE_CARD.md](LANGUAGE_CARD.md): the whole language on one page.
@@ -72,8 +72,8 @@ Then:
 
 ## Status
 
-v0.7.0. A solo project, and nothing is stable yet. The compiler (Cranelift) and the interpreter both run real programs, including an HTTP JSON server. Not memory-safe yet: natively compiled code still frees memory wrongly in known cases.
+A solo project, and nothing is stable yet. The compiler (Cranelift) and the interpreter both run real programs, including an HTTP JSON server. Not memory-safe yet: natively compiled code still frees memory wrongly in known cases.
 
-[Issues](https://github.com/rask-lang/rask/issues) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Blog](https://rask-lang.dev/blog/)
+[Releases](https://github.com/rask-lang/rask/releases) · [Issues](https://github.com/rask-lang/rask/issues) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Blog](https://rask-lang.dev/blog/)
 
 MIT or Apache 2.0, your choice.

@@ -53,6 +53,13 @@ Version and status against `git tag` and the releases; what the language has
 against `specs/`; a claim that Rask *differs* names what the other language
 actually does. If the sentence is equally true of Go, it isn't about Rask.
 
+**Leave out numbers that go stale.** A version, an issue count, a step count or
+a benchmark figure is wrong within weeks and nobody notices: the README said
+v0.6.0 with v0.7.0 released, and "99 open issues" with 295 open. Link to where
+the number lives (the releases, the issue tracker) and say the thing in words.
+Design constants stay: the 16-byte copy threshold is a decision, not a
+measurement.
+
 **Verify the path, not only the artifact.** The front page's code came out
 unstyled while the deployed file was byte-perfect: the URL was stale. Ask how
 the thing reaches a reader, and check that.
