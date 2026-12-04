@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// An `if` or `match` used as a statement throws its value away, and so do its
+// branches. A branch may end in a call that returns something, and an `else if`
+// may leave out its `else`.
+//
+// The `else if` was checked as the value of the outer `else`, so
+// `} else if c { m.remove(k) }` said an `if` without `else` has no value, and a
+// chain whose last branch returned `usize?` made every other branch "expected
+// `usize`, found `void`".
+
+func apply(mutate views: Map<string, usize>, cmd: string, name: string) {
+    if cmd == "open" {
+        views[name] = 0
+    } else if cmd == "close" {
+        views.remove(name)
+    }
+}
+
+func apply_nested(mutate views: Map<string, usize>, cmd: string, name: string) {
+    if cmd != "" {
+        if cmd == "bump" {
+            views[name] = 5
+        } else {
+            views.remove(name)
+        }
+    }
+}
+
+func apply_match(mutate views: Map<string, usize>, cmd: string, name: string) {
+    match cmd {
+        "open" => { views[name] = 1 }
+        "close" => { views.remove(name) }
+        _ => {}
+    }
+}
+
+test "statement if branches need not agree" {
+    mut views: Map<string, usize> = Map.new()
+    apply(mutate views, "open", "a")
+    apply(mutate views, "open", "b")
+    apply(mutate views, "close", "a")
+    assert views.len() == 1
+    apply_nested(mutate views, "bump", "b")
+    assert views["b"] == 5
+    apply_nested(mutate views, "drop", "b")
+    assert views.len() == 0
+    apply_match(mutate views, "open", "c")
+    apply_match(mutate views, "close", "c")
+    apply_match(mutate views, "open", "d")
+    assert views.len() == 1
+}
+
+test "a value if still needs agreeing branches" {
+    let n = 3
+    let s = if n > 2 { "big" } else { "small" }
+    assert s == "big"
+}

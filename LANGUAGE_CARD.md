@@ -370,7 +370,7 @@ func main() -> void or Error {
 }
 ```
 
-- `spawn {}` → green task (needs `using Multitasking`); `ThreadPool.spawn` → CPU work (needs `using ThreadPool`; combine: `using Multitasking, ThreadPool`); `Thread.spawn` → raw OS thread.
+- `spawn {}` → green task (needs `using Multitasking`); `ThreadPool.spawn` → CPU work (needs `using ThreadPool`; combine: `using Multitasking, ThreadPool`); `Thread.spawn {}` → OS thread.
 - A spawned closure carries what it captured: the task outlives the block that made it, so captures move in rather than borrow, and the outer name is gone. Nothing to write — the compiler works it out. Two tasks that both need the same `Shared` each get a `.clone()` of it.
 - Every spawn form returns `Handle<T>`. `h.join()` → `T or JoinError` (`JoinError.Panicked(msg)` is the only failure); `h.cancel()` raises the flag the body polls with `cancelled()` and returns what the body returned; `Handles<T>` holds a run-time count (`add`, `join_all`, `detach`); dropping a handle unconsumed is a compile error.
 - Channels transfer ownership: `mut (tx, rx) = Channel<Msg>.buffered(100)`; `try tx.send(m)`, `rx.receive()` (not `recv`), non-blocking `try_send`/`try_receive`.
