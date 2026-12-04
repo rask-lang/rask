@@ -1532,7 +1532,16 @@ impl ToDiagnostic for crate::OwnershipError {
                     .with_why("`discard` explicitly drops a value and invalidates its binding — using it afterwards is an error")
             }
 
-            ScopeLimitedClosureEscapes { name, points_at: Some(local) } => {
+            ScopeLimitedClosureEscapes { name, points_at: Some(local), returned: true } => {
+                let shown = if name == "<closure>" { "the returned value".to_string() } else { format!("`{name}`") };
+                Diagnostic::error(format!("{shown} points at `{local}`, which dies when this function returns"))
+                    .with_code("E0862")
+                    .with_primary(self.span, format!("this hands back a closure that still reads `{local}`"))
+                    .with_fix(format!("take `{local}` as a parameter so it outlives the call, or return a value that holds its own data"))
+                    .with_why("a closure or sequence over a borrowed value lives only as long as that value (SL4), and the limit goes wherever the closure goes, inside a tuple or a struct too (SL5)")
+            }
+
+            ScopeLimitedClosureEscapes { name, points_at: Some(local), returned: false } => {
                 let shown = if name == "<closure>" { "this closure".to_string() } else { format!("the closure in `{name}`") };
                 Diagnostic::error(format!("{shown} outlives `{local}`, which it points at"))
                     .with_code("E0862")
@@ -1541,7 +1550,7 @@ impl ToDiagnostic for crate::OwnershipError {
                     .with_why("a closure that stays in its frame reads its captures where they live rather than copying them, so it can't outlive any of them (MC3). A Copy value is no exception")
             }
 
-            ScopeLimitedClosureEscapes { name, points_at: None } => {
+            ScopeLimitedClosureEscapes { name, points_at: None, .. } => {
                 Diagnostic::error(format!(
                     "closure `{}` captures scoped borrow and cannot escape",
                     name

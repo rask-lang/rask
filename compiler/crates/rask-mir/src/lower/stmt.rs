@@ -1790,6 +1790,7 @@ impl<'a> MirLowerer<'a> {
     fn lower_body_scoped(&mut self, body: &[Stmt]) -> Result<(), LoweringError> {
         let saved = self.comptime_strings.clone();
         let saved_locals = self.locals.clone();
+        self.builder.open_scope();
         let mut result = Ok(());
         for stmt in body {
             result = self.lower_stmt(stmt);
@@ -1798,6 +1799,7 @@ impl<'a> MirLowerer<'a> {
             }
         }
         self.comptime_strings = saved;
+        self.builder.close_scope();
         self.locals = saved_locals;
         result
     }
@@ -2767,6 +2769,7 @@ impl<'a> MirLowerer<'a> {
         // bindings (`while next()? as v && v > 0`) reach the body and end with
         // the loop.
         let saved_locals = self.locals.clone();
+        self.builder.open_scope();
         self.builder.switch_to_block(check_block);
         self.lower_cond_to(cond, body_block, exit_block)?;
 
@@ -2785,6 +2788,7 @@ impl<'a> MirLowerer<'a> {
 
         self.loop_stack.pop();
         self.ensure_stack.truncate(ensure_depth);
+        self.builder.close_scope();
         self.locals = saved_locals;
         self.builder.switch_to_block(exit_block);
         Ok(())
@@ -2804,7 +2808,9 @@ impl<'a> MirLowerer<'a> {
         body: &[Stmt],
     ) -> Result<(), LoweringError> {
         let saved_locals = self.locals.clone();
+        self.builder.open_scope();
         let result = self.lower_for_unscoped(label, binding, mutate, iter_expr, body);
+        self.builder.close_scope();
         self.locals = saved_locals;
         result
     }
@@ -3833,6 +3839,7 @@ impl<'a> MirLowerer<'a> {
         else_handler: &Option<(String, Vec<Stmt>)>,
     ) -> Result<(), LoweringError> {
         let saved_locals = self.locals.clone();
+        self.builder.open_scope();
         let saved_strings = self.comptime_strings.clone();
         let depth = self.ensure_stack.len();
         let mut result = Ok(());
@@ -3851,6 +3858,7 @@ impl<'a> MirLowerer<'a> {
             self.emit_scope_cleanup(depth);
         }
         self.ensure_stack.truncate(depth);
+        self.builder.close_scope();
         self.locals = saved_locals;
         self.comptime_strings = saved_strings;
         result

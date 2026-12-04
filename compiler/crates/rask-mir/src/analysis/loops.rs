@@ -102,6 +102,8 @@ mod tests {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            scopes: Default::default(),
+            local_scopes: Default::default(),
             lends_from: None,
             params: vec![],
             ret_ty: MirType::Void,

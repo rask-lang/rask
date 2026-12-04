@@ -18,6 +18,8 @@ pub struct BlockBuilder {
     /// The holds whose bodies are being lowered: every statement pushed
     /// meanwhile is part of each.
     open_holds: Vec<usize>,
+    /// The block scopes being lowered, innermost last.
+    scope_stack: Vec<u32>,
 }
 
 impl BlockBuilder {
@@ -37,6 +39,8 @@ impl BlockBuilder {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            scopes: Default::default(),
+            local_scopes: Default::default(),
             lends_from: None,
             params: Vec::new(),
             ret_ty,
@@ -62,6 +66,7 @@ impl BlockBuilder {
             current_span: Span::new(0, 0),
             lent_answers: Default::default(),
             open_holds: Vec::new(),
+            scope_stack: Vec::new(),
         }
     }
 
@@ -119,7 +124,30 @@ impl BlockBuilder {
             ty,
             is_param: false,
         });
+        self.note_scope(id);
         id
+    }
+
+    fn note_scope(&mut self, id: LocalId) {
+        if let Some(&s) = self.scope_stack.last() {
+            self.function.local_scopes.insert(id, s);
+        }
+    }
+
+    /// A block scope starts: variables declared until `close_scope` end
+    /// with it.
+    pub fn open_scope(&mut self) {
+        if self.function.scopes.is_empty() {
+            self.function.scopes.push(0);
+        }
+        let parent = self.scope_stack.last().copied().unwrap_or(0);
+        let id = self.function.scopes.len() as u32;
+        self.function.scopes.push(parent);
+        self.scope_stack.push(id);
+    }
+
+    pub fn close_scope(&mut self) {
+        self.scope_stack.pop();
     }
 
     /// Give an existing local a name. Used when a binding takes over a temp
@@ -128,6 +156,7 @@ impl BlockBuilder {
         if let Some(local) = self.function.locals.iter_mut().find(|l| l.id == id) {
             local.name = Some(name);
         }
+        self.note_scope(id);
     }
 
     /// A parameter, with how it is passed. Every parameter has a mode: what

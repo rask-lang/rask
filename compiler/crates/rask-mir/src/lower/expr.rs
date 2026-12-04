@@ -6543,7 +6543,7 @@ impl<'a> MirLowerer<'a> {
             let cloned = self.builder.alloc_temp(obj_ty.clone());
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(cloned),
-                func: FunctionRef::borrowing("rask_closure_clone"),
+                func: FunctionRef::copying("rask_closure_clone"),
                 args: vec![obj_op.clone()],
             }));
             return Ok((MirOperand::Local(cloned), obj_ty));
@@ -11115,6 +11115,7 @@ impl<'a> MirLowerer<'a> {
     ) -> Result<TypedOperand, LoweringError> {
         // The condition's bindings reach the then-branch and no further.
         let saved_locals = self.locals.clone();
+        self.builder.open_scope();
         let then_block = self.builder.create_block();
         let else_block = self.builder.create_block();
         let merge_block = self.builder.create_block();
@@ -11136,6 +11137,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         // Else branch
+        self.builder.close_scope();
         self.locals = saved_locals;
         self.builder.switch_to_block(else_block);
         if let Some(else_expr) = else_branch {
@@ -11166,10 +11168,12 @@ impl<'a> MirLowerer<'a> {
         jumps: impl FnOnce(&mut Self, crate::BlockId, crate::BlockId) -> Result<(), LoweringError>,
     ) -> Result<TypedOperand, LoweringError> {
         let saved_locals = self.locals.clone();
+        self.builder.open_scope();
         let yes = self.builder.create_block();
         let no = self.builder.create_block();
         let merge_block = self.builder.create_block();
         jumps(self, yes, no)?;
+        self.builder.close_scope();
         self.locals = saved_locals;
 
         let result_local = self.builder.alloc_temp(MirType::Bool);
@@ -11249,10 +11253,12 @@ impl<'a> MirLowerer<'a> {
         // No binding crosses `||`: the right side runs where the left failed,
         // and the branch can't tell which side held.
         let saved_locals = self.locals.clone();
+        self.builder.open_scope();
         self.lower_cond_to(left, on_true, rhs_block)?;
         self.locals = saved_locals.clone();
         self.builder.switch_to_block(rhs_block);
         self.lower_cond_to(right, on_true, on_false)?;
+        self.builder.close_scope();
         self.locals = saved_locals;
         Ok(())
     }
@@ -11384,6 +11390,7 @@ impl<'a> MirLowerer<'a> {
         // block ended, so a later `b.(w)` read the inner name — the interpreter
         // said `spent`, native said `limit`, and nothing complained.
         let saved_locals = self.locals.clone();
+        self.builder.open_scope();
         let saved_comptime_strings = self.comptime_strings.clone();
         // ctrl.ensure/EN1: an `ensure` runs when its *enclosing block* exits,
         // not when the function does. Loop bodies did this already (they lower
@@ -11413,6 +11420,7 @@ impl<'a> MirLowerer<'a> {
             self.emit_scope_cleanup(ensure_depth);
         }
         self.ensure_stack.truncate(ensure_depth);
+        self.builder.close_scope();
         self.locals = saved_locals;
         self.comptime_strings = saved_comptime_strings;
         Ok((last_val, last_ty))

@@ -73,6 +73,11 @@ pub enum Finding {
     /// when its body does it.
     /// The element a `with` or `for mutate` binds where it sits, handed to
     /// something that keeps it: the collection still owns it.
+    /// A value limited to `limit`'s life outlives it: returned, or stored
+    /// `into` a variable that lives longer. The value is a closure or
+    /// sequence pointing at it, or a link (`link`) into it as a rack;
+    /// `carried`: the value holds links rather than being one.
+    OutlivesLimit { value: Option<String>, limit: String, into: Option<String>, link: bool, carried: bool, at: Span },
     HeldGivenAway { item: String, collection: String, form: crate::HoldForm, held_at: Span, at: Span },
     HeldChanged {
         collection: String,
@@ -740,7 +745,8 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         | Finding::ViewReturned { at, .. }
         | Finding::LentReturned { at, .. }
         | Finding::HeldChanged { at, .. }
-        | Finding::HeldGivenAway { at, .. } => (at.start, 0),
+        | Finding::HeldGivenAway { at, .. }
+        | Finding::OutlivesLimit { at, .. } => (at.start, 0),
         Finding::ViewMutable { view } => (view.bound.as_ref().map_or(view.at, |b| b.1).start, 0),
     });
     found

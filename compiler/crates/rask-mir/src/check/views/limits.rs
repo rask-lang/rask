@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+//! Values limited to a variable's life (mem.closures/SL4, SL5; mem.racks).
+//!
+//! A closure that points at what it captured, a sequence over a borrowed
+//! source and a link into a rack each stay valid only while some variable
+//! lives. The limit rides the value through calls, aggregates, field reads
+//! and copies; a `return` that carries it past a variable this frame frees
+//! dangles.
+//!
+//! Where a limit comes from:
+//! - a closure kept on the stack points at each variable it captured;
+//! - a call that answers a closure, a sequence or a link is limited to each
+//!   variable it borrowed, and to whatever limits its arguments had;
+//! - a value handed to a receiver that keeps it (`v.push(n)`) limits the
+//!   receiver.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rask_ast::ty::ParamMode;
+
+use super::Frame;
+use crate::check::{keeps_arg, Finding, Modes};
+use crate::{LocalId, MirOperand, MirRValue, MirStmtKind, MirTerminatorKind, MirType};
+
+/// A variable a value may not outlive, and whether the value is a link.
+type Limits = BTreeMap<LocalId, BTreeSet<(LocalId, bool)>>;
+
+/// Can a value of this type point into a frame: a closure, a sequence (a
+/// closure too) or a link, bare or inside a tuple, optional or result.
+fn can_hold(ty: &MirType) -> Option<bool> {
+    match ty {
+        MirType::FuncPtr(_) => Some(false),
+        MirType::Link(_) => Some(true),
+        MirType::Option(t) | MirType::Heap(t) => can_hold(t),
+        MirType::Array { elem, .. } => can_hold(elem),
+        MirType::Result { ok, err } => can_hold(ok).or_else(|| can_hold(err)),
+        MirType::Tuple(ts) | MirType::Union(ts) => ts.iter().find_map(can_hold),
+        _ => None,
+    }
+}
+
+/// Can a value of this type hold one that points into a frame, somewhere
+/// inside it. A number or a string never does.
+fn may_hold(ty: Option<&MirType>) -> bool {
+    ty.is_none_or(|ty| {
+        can_hold(ty).is_some()
+            || matches!(
+                ty,
+                MirType::Struct(_)
+                    | MirType::Enum(_)
+                    | MirType::Container(_)
+                    | MirType::Ptr
+                    | MirType::InterfaceObject { .. }
+                    | MirType::Tuple(_)
+                    | MirType::Option(_)
+                    | MirType::Result { .. }
+                    | MirType::Array { .. }
+                    | MirType::Union(_)
+                    | MirType::Heap(_)
+            )
+    })
+}
+
+pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
+    let func = frame.func;
+    let ty_of = |l: LocalId| func.locals.iter().chain(&func.params).find(|x| x.id == l).map(|x| &x.ty);
+    let named = |l: LocalId| func.locals.iter().chain(&func.params).any(|x| x.id == l && x.name.is_some());
+    // The variable a local reads or points into, when it has a name.
+    let root = |l: LocalId| {
+        let r = frame.region(l).map(|r| r.root).unwrap_or_else(|| frame.place(l).root);
+        named(r).then_some(r)
+    };
+    let captured: BTreeSet<LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::LoadCapture { dst, .. } => Some(*dst),
+            _ => None,
+        })
+        .collect();
+    // Freed when this frame returns: its own variables and its `take`
+    // parameters. A lent parameter is the caller's, and a capture the
+    // enclosing frame's.
+    let dies = |l: LocalId| {
+        if captured.contains(&l) {
+            return false;
+        }
+        match func.params.iter().position(|p| p.id == l) {
+            Some(i) => func.param_modes.get(i) == Some(&ParamMode::Take),
+            None => named(l),
+        }
+    };
+
+    let mut limits: Limits = BTreeMap::new();
+    let mut changed = true;
+    let add = |limits: &mut Limits, to: LocalId, more: BTreeSet<(LocalId, bool)>, changed: &mut bool| {
+        let e = limits.entry(to).or_default();
+        let before = e.len();
+        e.extend(more);
+        *changed |= e.len() != before;
+    };
+    let of = |limits: &Limits, l: LocalId| -> BTreeSet<(LocalId, bool)> {
+        let mut s = limits.get(&l).cloned().unwrap_or_default();
+        if !may_hold(ty_of(l)) {
+            return BTreeSet::new();
+        }
+        if let Some(r) = root(l).filter(|r| *r != l) {
+            s.extend(limits.get(&r).cloned().unwrap_or_default());
+        }
+        s
+    };
+    let op_of = |limits: &Limits, op: &MirOperand| match op {
+        MirOperand::Local(l) => of(limits, *l),
+        _ => BTreeSet::new(),
+    };
+    while changed {
+        changed = false;
+        for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            match &stmt.kind {
+                MirStmtKind::Assign { dst, rvalue } if may_hold(ty_of(*dst)) => {
+                    let from = match rvalue {
+                        MirRValue::Use(op) => op_of(&limits, op),
+                        MirRValue::Ref(s) => of(&limits, *s),
+                        // A part that can't hold a closure carries nothing.
+                        MirRValue::Field { base, .. } if ty_of(*dst).and_then(can_hold).is_some() => op_of(&limits, base),
+                        _ => continue,
+                    };
+                    add(&mut limits, *dst, from, &mut changed);
+                }
+                MirStmtKind::BindPlace { dst, addr } => {
+                    let from = of(&limits, *addr);
+                    add(&mut limits, *dst, from, &mut changed);
+                }
+                MirStmtKind::Store { addr, value, .. } => {
+                    let from = op_of(&limits, value);
+                    let to = frame.place(*addr).root;
+                    add(&mut limits, to, from, &mut changed);
+                }
+                MirStmtKind::ClosureCreate { dst, captures, heap, .. } => {
+                    let mut from = BTreeSet::new();
+                    for c in captures {
+                        from.extend(of(&limits, c.local_id));
+                        // A closure on the stack points at what it captured;
+                        // one on the heap carries it, except a lent
+                        // parameter, which it points at.
+                        if !*heap || c.lent {
+                            // It points at the variable it names, whatever
+                            // that variable was read from.
+                            let at = if named(c.local_id) { Some(c.local_id) } else { root(c.local_id) };
+                            if let Some(r) = at {
+                                from.insert((r, false));
+                            }
+                        }
+                    }
+                    add(&mut limits, *dst, from, &mut changed);
+                }
+                // `f.clone()` points wherever `f` did, and not at `f`.
+                MirStmtKind::Call { dst: Some(d), func: callee, args } if callee.copies_receiver() => {
+                    let from = args.first().map(|a| op_of(&limits, a)).unwrap_or_default();
+                    add(&mut limits, *d, from, &mut changed);
+                }
+                MirStmtKind::Call { dst, func: callee, args } => {
+                    let link = dst.and_then(ty_of).and_then(can_hold);
+                    let mut from = BTreeSet::new();
+                    for (j, a) in args.iter().enumerate() {
+                        let MirOperand::Local(a) = a else { continue };
+                        from.extend(of(&limits, *a));
+                        if let (Some(link), false) = (link, keeps_arg(modes, callee, j)) {
+                            if let Some(r) = root(*a) {
+                                from.insert((r, link));
+                            }
+                        }
+                    }
+                    match (dst, link) {
+                        (Some(d), Some(_)) => add(&mut limits, *d, from, &mut changed),
+                        // `v.push(n)`: the receiver keeps what it was handed.
+                        _ => {
+                            let kept: BTreeSet<_> = args
+                                .iter()
+                                .enumerate()
+                                .filter(|(j, _)| *j > 0 && keeps_arg(modes, callee, *j))
+                                .flat_map(|(_, a)| op_of(&limits, a))
+                                .collect();
+                            if let (Some(MirOperand::Local(recv)), false) = (args.first(), kept.is_empty()) {
+                                if !keeps_arg(modes, callee, 0) {
+                                    let to = root(*recv).unwrap_or(*recv);
+                                    add(&mut limits, to, kept, &mut changed);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut found = Vec::new();
+    let mut seen = BTreeSet::new();
+    // `g = || k` with `k` declared in a block `g` outlives: `g` would go on
+    // pointing at `k` after the block ends. A variable the enclosing frame
+    // lent this body (a sequence loop's body runs as its own function)
+    // outlives everything declared here.
+    let scope_of = |l: LocalId| func.local_scopes.get(&l).copied().unwrap_or(0);
+    let inside = |inner: u32, outer: u32| {
+        let mut s = inner;
+        while s != outer {
+            match func.scopes.get(s as usize) {
+                Some(&p) if p != s => s = p,
+                _ => return false,
+            }
+        }
+        inner != outer
+    };
+    for b in &func.blocks {
+        for stmt in &b.statements {
+            let (target, value) = match &stmt.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } => (*dst, *v),
+                MirStmtKind::Store { addr, value: MirOperand::Local(v), .. } => (frame.place(*addr).root, *v),
+                _ => continue,
+            };
+            let outer = captured.contains(&target);
+            if !named(target) && !outer {
+                continue;
+            }
+            for (limit, link) in of(&limits, value) {
+                let ends_first = if outer { dies(limit) } else { inside(scope_of(limit), scope_of(target)) };
+                if !ends_first || !seen.insert((stmt.span.start, limit)) {
+                    continue;
+                }
+                found.push(Finding::OutlivesLimit {
+                    value: root(value).filter(|r| *r != limit).and_then(|r| frame.name_of(r)),
+                    limit: frame.name_of(limit).unwrap_or_default(),
+                    into: frame.name_of(target),
+                    link,
+                    carried: link && ty_of(value).and_then(can_hold) != Some(true),
+                    at: stmt.span,
+                });
+            }
+        }
+    }
+    for b in &func.blocks {
+        let MirTerminatorKind::Return { value: Some(MirOperand::Local(v)) } = &b.terminator.kind else { continue };
+        for (limit, link) in of(&limits, *v) {
+            if !dies(limit) || !seen.insert((b.terminator.span.start, limit)) {
+                continue;
+            }
+            let value = root(*v).filter(|r| *r != limit).and_then(|r| frame.name_of(r));
+            let carried = link && ty_of(*v).and_then(can_hold) != Some(true);
+            found.push(Finding::OutlivesLimit {
+                value,
+                limit: frame.name_of(limit).unwrap_or_default(),
+                into: None,
+                link,
+                carried,
+                at: b.terminator.span,
+            });
+        }
+    }
+    found
+}

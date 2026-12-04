@@ -825,6 +825,26 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (kind, at)
                 }
+                Finding::OutlivesLimit { value, limit, into, link, carried, at } => {
+                    let kind = if link {
+                        K::LinkOutlivesRack {
+                            link: value.unwrap_or_else(|| limit.clone()),
+                            rack: limit,
+                            via: match into {
+                                Some(target) => rask_ownership::LinkEscape::Assignment { target },
+                                None => rask_ownership::LinkEscape::Return,
+                            },
+                            carried,
+                        }
+                    } else {
+                        K::ScopeLimitedClosureEscapes {
+                            name: into.clone().or(value).unwrap_or_else(|| "<closure>".to_string()),
+                            points_at: Some(limit),
+                            returned: into.is_none(),
+                        }
+                    };
+                    (kind, at)
+                }
                 Finding::HeldChanged { collection, form, held_at, operation, via, at } => {
                     let operation = operation.to_string();
                     let kind = match form {

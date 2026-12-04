@@ -186,6 +186,8 @@ fn build(owned: &[(String, Release, MirType)]) -> MirFunction {
         views: Default::default(),
         with_values: Default::default(),
         holds: Default::default(),
+            scopes: Default::default(),
+            local_scopes: Default::default(),
         lends_from: None,
         params: Vec::new(),
         ret_ty: MirType::Void,

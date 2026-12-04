@@ -2508,6 +2508,7 @@ impl<'a> OwnershipChecker<'a> {
                     kind: OwnershipErrorKind::ScopeLimitedClosureEscapes {
                         name: name.clone(),
                         points_at: at.map(|(t, _)| t),
+                        returned: false,
                     },
                 });
             }
@@ -2848,7 +2849,7 @@ impl<'a> OwnershipChecker<'a> {
         // Reported here, so the block exit doesn't report it again.
         self.scope_limited_closures.remove(&name);
         self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::ScopeLimitedClosureEscapes { name, points_at },
+            kind: OwnershipErrorKind::ScopeLimitedClosureEscapes { name, points_at, returned: false },
             span: expr.span,
         });
         true
@@ -10410,6 +10411,7 @@ impl<'a> OwnershipChecker<'a> {
                             .map(|(t, _)| t)
                             .or_else(|| self.closure_points_at.get(&arg.id))
                             .cloned(),
+                        returned: false,
                     },
                     span: arg.span,
                 });

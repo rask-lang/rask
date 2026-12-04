@@ -19,6 +19,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use rask_ast::ty::ParamMode;
 use rask_ast::{Span, Target};
 
+mod limits;
+
 use super::{keeps_arg, Finding, Modes};
 use crate::analysis::{cfg, uses};
 use crate::MirType;
@@ -655,6 +657,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     }
     let frame = Frame::new(func, target);
     let mut found = held_changes(&frame, replaces, modes);
+    found.extend(limits::check(&frame, modes));
     if func.views.is_empty() {
         return found;
     }

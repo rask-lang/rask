@@ -754,6 +754,8 @@ pub enum OwnershipErrorKind {
     ScopeLimitedClosureEscapes {
         name: String,
         points_at: Option<String>,
+        /// It escapes by a `return`, past every variable of the frame.
+        returned: bool,
     },
 
     /// A spawned task writes a capture nothing reads back. The task works on a

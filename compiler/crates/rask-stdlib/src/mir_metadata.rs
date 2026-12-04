@@ -373,6 +373,9 @@ pub struct CallShape {
     fresh_release: Option<&'static str>,
     fresh_wrapped: Option<&'static str>,
     generic_result: bool,
+    /// The result is a copy of the receiver (`f.clone()`): it points at
+    /// whatever the receiver points at, never into the receiver itself.
+    copies_receiver: bool,
 }
 
 impl CallShape {
@@ -388,6 +391,7 @@ impl CallShape {
             fresh_release: None,
             fresh_wrapped: None,
             generic_result: false,
+            copies_receiver: false,
         }
     }
 
@@ -458,6 +462,7 @@ impl CallShape {
             fresh_release,
             fresh_wrapped,
             generic_result,
+            copies_receiver: false,
         }
     }
 
@@ -536,6 +541,16 @@ impl CallShape {
     /// the type's own parameters? Its layout is whatever the call site's type
     /// made of them, so lowering reads the checker's type for the call rather
     /// than the declaration's.
+    /// A copy of the receiver: borrows it and hands back a value of its own
+    /// that points wherever the receiver did.
+    pub const fn copying() -> Self {
+        Self { copies_receiver: true, ..Self::borrows_receiver() }
+    }
+
+    pub fn copies_receiver(&self) -> bool {
+        self.copies_receiver
+    }
+
     pub fn generic_result(&self) -> bool {
         self.generic_result
     }

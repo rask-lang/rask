@@ -339,6 +339,17 @@ impl FunctionRef {
         Self::shaped(name, CallShape::borrows_receiver())
     }
 
+    /// A copy of the receiver that points wherever the receiver did
+    /// (a closure's clone shares its limits, mem.closures/CV2).
+    pub fn copying(name: impl Into<String>) -> Self {
+        Self::shaped(name, CallShape::copying())
+    }
+
+    /// Does the call hand back a copy of its receiver?
+    pub fn copies_receiver(&self) -> bool {
+        self.shape.is_some_and(|s| s.copies_receiver())
+    }
+
     /// A free or a release: the call is the receiver's last use.
     pub fn releasing(name: impl Into<String>) -> Self {
         Self::shaped(name, CallShape::consumes_receiver())

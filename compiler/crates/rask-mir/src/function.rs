@@ -102,6 +102,11 @@ pub struct MirFunction {
     pub with_values: Vec<WithValue>,
     /// The `with` blocks and loops holding a place in a collection.
     pub holds: Vec<Hold>,
+    /// Block scopes: each one's enclosing scope. Scope 0 is the body.
+    pub scopes: Vec<u32>,
+    /// The scope each named variable was declared in. A variable ends with
+    /// its scope; one missing here lives as long as the body.
+    pub local_scopes: std::collections::BTreeMap<LocalId, u32>,
     /// The parameter a stdlib method's declaration says its result points
     /// into (`Vec.max_by_key` hands back an element of `self`).
     pub lends_from: Option<usize>,

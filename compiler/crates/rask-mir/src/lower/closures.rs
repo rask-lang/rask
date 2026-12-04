@@ -641,7 +641,7 @@ impl<'a> MirLowerer<'a> {
             let copy = self.builder.alloc_temp(ty.clone());
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(copy),
-                func: crate::FunctionRef::borrowing("rask_closure_clone"),
+                func: crate::FunctionRef::copying("rask_closure_clone"),
                 args: vec![MirOperand::Local(cap.local_id)],
             }));
             cap.local_id = copy;
