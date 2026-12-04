@@ -135,11 +135,11 @@ public func add(a: i32, b: i32) -> i32 {
     return a + b
 }
 
-// Private: types optional (compiler infers from body)
+// Private: types optional. Each set of argument types gets its own checked copy
 func add(a, b) {
     return a + b
 }
-// Compiler infers: func add<T: Numeric>(a: T, b: T) -> T
+// add(1, 2) checks a copy (i64, i64) -> i64; add(1.5, 2.0) one at (f64, f64) -> f64
 ```
 
 See [Gradual Constraints](types/gradual-constraints.md) for full rules on omitted types, bounds, and return types.
@@ -323,21 +323,21 @@ Rule: `or E` attaches to an explicit return type. `func foo() or Error` is a par
 **`return` without a value:** Valid only when the function's return type is `void`. Otherwise write `return expr`.
 
 **Private functions — types optional (gradual constraints):**
-Private functions can leave types out and let the compiler infer them from the body. That's for code you're still sketching — written-out signatures are where a finished module lands, and `rask lint` says so in a package that looks publishable. Public functions must declare types.
+Private functions can leave types out; each call checks a copy at the types it passes. That's for code you're still sketching — written-out signatures are where a finished module lands, and `rask lint` says so in a package that looks publishable. Public functions must declare types.
 
 ```rask
 func double(x) {
-    return x * 2          // Inferred: func double<T: Numeric>(x: T) -> T
+    return x * 2          // double(21) checks a copy at i64, double(1.5) one at f64
 }
 func greet(name) {
-    println("Hi, {name}")  // Inferred: func greet(name: string) (returns void)
+    println("Hi, {name}")  // a copy per type passed as `name`, each returning void
 }
 
 // Partial annotation — mix explicit and inferred
 func process(data: Vec<Record>, handler) -> void or Error {
     try handler(data)
 }
-// handler type inferred from usage
+// handler takes the type of the closure each caller passes
 
 // Public: MUST have full types
 public func serve(port: i32) -> void or Error { ... }
@@ -624,7 +624,7 @@ func identity(x) {
     return x                // Inferred generic: func identity<T>(x: T) -> T
 }
 func sum(items) {
-    return items.sum()      // Inferred: func sum<T: Numeric>(items: Vec<T>) -> T
+    return items.sum()      // a copy per Vec type passed in
 }
 
 // Mix: explicit type + inferred bounds

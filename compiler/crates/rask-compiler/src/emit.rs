@@ -76,6 +76,22 @@ pub struct Lowered {
 
 /// Lower to MIR and run the pass pipeline.
 pub fn lower(input: &BackEnd, entry: &Entry) -> Result<Lowered, Vec<String>> {
+    lower_then(input, entry, |ctx, functions| run_passes(input, entry, ctx, functions))
+}
+
+/// MIR as lowering made it, before any pass: each function's own locals and
+/// statements, nothing inlined or freed yet. The ownership check reads this.
+pub fn lower_unoptimized(input: &BackEnd, entry: &Entry) -> Result<Vec<MirFunction>, Vec<String>> {
+    lower_then(input, entry, |_, functions| Ok(functions))
+}
+
+/// Lower every function, then hand the result and the context it was
+/// lowered in to `then`.
+fn lower_then<R>(
+    input: &BackEnd,
+    entry: &Entry,
+    then: impl FnOnce(&rask_mir::lower::MirContext, Vec<MirFunction>) -> Result<R, Vec<String>>,
+) -> Result<R, Vec<String>> {
     let all_mono_decls = mono_decls(input.mono, input.decls);
     let type_names = input.typed.types.type_name_map();
     let interface_methods = rask_check::interface_vtable_methods(&input.typed.types);
@@ -139,7 +155,15 @@ pub fn lower(input: &BackEnd, entry: &Entry) -> Result<Lowered, Vec<String>> {
     if !errors.is_empty() {
         return Err(errors);
     }
+    then(&ctx, functions)
+}
 
+fn run_passes(
+    input: &BackEnd,
+    entry: &Entry,
+    ctx: &rask_mir::lower::MirContext,
+    mut functions: Vec<MirFunction>,
+) -> Result<Lowered, Vec<String>> {
     // A `@bits` field shares its storage unit; its stores become
     // read-modify-write before anything reasons about them.
     rask_mir::bitfields::expand_stores(&mut functions, &input.mono.struct_layouts);
@@ -714,4 +738,29 @@ fn collect_vtables(functions: &[MirFunction], mono: &MonoProgram) -> Vec<rask_co
         }
     }
     vtables
+}
+
+/// What the ownership check on MIR finds (v0.8 part B, #2123). A generic
+/// body lowered at several instances reports each mistake once.
+pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> {
+    let functions = lower_unoptimized(input, &Entry::Main)?;
+    let modes = rask_mir::check::modes_of(&functions);
+    let mut seen = HashSet::new();
+    Ok(functions
+        .iter()
+        .flat_map(|f| rask_mir::check::use_after_move(f, &modes))
+        .filter(|u| seen.insert((u.used, u.moved)))
+        .map(|u| {
+            // Why the type moves (heap memory, size, `@unique`) is worked out
+            // from checker types by the tree checker today; it comes here
+            // when that walk is deleted.
+            let reason = rask_ownership::MoveReason::Unknown;
+            let kind = if u.maybe {
+                rask_ownership::OwnershipErrorKind::UseAfterMaybeMove { name: u.name, moved_at: u.moved, reason }
+            } else {
+                rask_ownership::OwnershipErrorKind::UseAfterMove { name: u.name, moved_at: u.moved, reason }
+            };
+            rask_diagnostics::ToDiagnostic::to_diagnostic(&rask_ownership::OwnershipError { kind, span: u.used })
+        })
+        .collect())
 }

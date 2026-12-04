@@ -626,9 +626,26 @@ impl<'a> Monomorphizer<'a> {
     pub fn add_all_plain_fn_roots(&mut self) {
         for decl in self.decls {
             let DeclKind::Fn(f) = &decl.kind else { continue };
-            if !f.body.is_empty() && f.type_params.is_empty() {
+            // Generic counts a parameter written without `<T>` (`value: T`).
+            if !f.body.is_empty() && rask_ast::type_params::signature_type_param_names(f).is_empty() {
                 self.enqueue_root(f.name.clone());
             }
+        }
+        // Methods too, from type declarations and `extend` blocks alike. One
+        // on a generic owner (`extend Box<T>`) is generic itself.
+        let mut methods: Vec<String> = self
+            .method_table
+            .iter()
+            .filter(|(name, _)| !self.symbols.owners.contains_key(*name))
+            .filter(|(_, d)| {
+                matches!(&d.kind, DeclKind::Fn(f) if !f.body.is_empty()
+                    && rask_ast::type_params::signature_type_param_names(f).is_empty())
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        methods.sort();
+        for name in methods {
+            self.enqueue_root(name);
         }
     }
 

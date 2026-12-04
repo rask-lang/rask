@@ -365,6 +365,7 @@ fn unwind_glue(func: &MirFunction, target: rask_ast::Target) -> Option<MirFuncti
     let params = vec![record_local];
     Some(MirFunction {
         name: format!("{}{}", func.name, UNWIND_SUFFIX),
+        moving_locals: Default::default(),
         params,
         ret_ty: MirType::Void,
         locals,

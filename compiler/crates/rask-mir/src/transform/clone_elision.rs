@@ -187,6 +187,7 @@ mod tests {
     fn make_fn(blocks: Vec<MirBlock>) -> MirFunction {
         MirFunction {
             name: "test".to_string(),
+            moving_locals: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![

@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `rask ownership` checks these on MIR (v0.8 part B): `one` and `three` read
+// a variable after handing its value on, `two` after handing it on along
+// one branch, `four` after an `if` branch made it the `if`'s value. The
+// `fine` functions hand on only after the last read, refill what they gave
+// away, copy a string, or give away what an `ensure` would consume.
+struct Big { a: i64, b: i64, c: i64 }
+
+@resource
+struct Conn { id: i64 }
+
+extend Conn {
+    func close(take self) -> i64 { return self.id }
+}
+
+func eat(take v: Vec<i64>) -> usize { return v.len() }
+
+func one() {
+    let v = Vec.from([1, 2])
+    let v2 = v
+    println("{v.len()}")
+    println("{v2.len()}")
+}
+
+func two(c: bool) {
+    let v = Vec.from([1, 2])
+    if c {
+        let n = eat(v)
+        println("{n}")
+    }
+    println("{v.len()}")
+}
+
+func three() {
+    let b = Big(a: 1, b: 2, c: 3)
+    let b2 = b
+    println("{b.a} {b2.a}")
+}
+
+func fine() {
+    let v = Vec.from([1, 2])
+    println("{v.len()}")
+    let n = eat(v)
+    println("{n}")
+    let s = "hi"
+    let t = s
+    println("{s} {t}")
+}
+
+func four(c: bool) -> usize {
+    let v = Vec.from([1, 2])
+    let r = if c { v } else { Vec.new() }
+    return r.len() + v.len()
+}
+
+func fine_refill() -> usize {
+    mut v = Vec.from([1])
+    for _i in 0..3 {
+        mut outer: Vec<Vec<i64>> = Vec.new()
+        let n = eat(v)
+        outer.push(Vec.from([1]))
+        println("{n}")
+        v = Vec.from([2])
+    }
+    return v.len()
+}
+
+func fine_ensure() -> i64 {
+    let c = Conn(id: 1)
+    ensure c.close()
+    return c.close()
+}
+
+func fine_break() -> Conn {
+    let out = loop {
+        let c = Conn(id: 2)
+        ensure c.close()
+        break c
+    }
+    return out
+}
+
+// Arguments go left to right: the second `v` is read after the first took it.
+func both(take a: Vec<i64>, take b: Vec<i64>) -> usize { return a.len() + b.len() }
+func five() -> usize {
+    let v = Vec.from([1])
+    return both(v, v)
+}
+
+// `??` hands on whichever side it produces (OPT26), so `fb` may be gone.
+// The tree checker misses this one; only the check on MIR reports it.
+func six() -> usize {
+    let o: Vec<i64>? = Vec.from([1])
+    let fb = Vec.from([2])
+    let x = o ?? fb
+    return x.len() + fb.len()
+}
+
+// A method nothing calls is still checked.
+extend Big {
+    func twice(self, take v: Vec<i64>) -> usize {
+        let w = v
+        return v.len() + w.len()
+    }
+}
+
+func main() {
+    fine()
+    println("{fine_refill()} {fine_ensure()} {fine_break().close()}")
+}

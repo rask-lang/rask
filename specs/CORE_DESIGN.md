@@ -88,16 +88,16 @@ Every check the compiler runs looks at one function body at a time. No whole-pro
 
 **What this means:**
 - Public function signatures fully describe their interface (explicit types required)
-- Private function signatures may omit types; the compiler infers them from the function body only — never from callers
+- Private function signatures may omit types; the function is then checked once per set of argument types its callers in the package pass — it reads their types, never their bodies
 - Changing a public function's implementation cannot break external callers
-- Changing a private function's body may change its inferred signature, breaking internal callers (compiler reports this clearly with smart diagnostics showing what changed, which line caused it, and which callers break)
-- Incremental compilation is *bounded propagation*, not whole-program: a private body change invalidates direct callers whose inferred signatures shift, and transitively only as long as each hop's signature keeps shifting. Most changes stop at the first caller; none walk the whole graph.
+- Changing a private function's body may break an internal caller whose types no longer fit it (the diagnostic names the call and the line in the body)
+- Incremental compilation is *bounded propagation*, not whole-program: a private body change re-checks that function's copies, one per set of argument types it's called with, and the callers whose results changed type.
 - The propagation stops at the package. Non-public items aren't visible externally, so no inferred signature can ever reach a consumer of the package (`type.gradual/GC12`).
 - Compilation speed scales linearly with code size
 
-**Clarification:** Body-local inference for private functions IS local analysis. The compiler examines one function body at a time, solving constraints within that scope. It does not trace through call graphs or analyze callers. See [Gradual Constraints](types/gradual-constraints.md).
+**Clarification:** An untyped private function is the one place a caller reaches into a body: its argument types do, and nothing else of it. Each copy is still one body checked at a time, at concrete types, and the copies never leave the package. See [Gradual Constraints](types/gradual-constraints.md).
 
-**Inference is a sketching tool, not a pillar.** Deriving a private signature from its body means a body edit can move the signature and break callers — real action at a distance, bounded to the package but real. That's a good trade while you're exploring and a bad one in code you're maintaining, so the destination is written-out signatures, private ones included; `rask lint` nudges packages that look publishable (`type.gradual/GC11`). `duck interface` is the same story with the same enforcement line: a hard error where it could break someone else (`public duck interface`, `type.generics/DT1`), a warning where it can only affect you.
+**Inference is a sketching tool, not a pillar.** Checking a private function at its callers' types means a body edit can break a caller — real action at a distance, bounded to the package but real. That's a good trade while you're exploring and a bad one in code you're maintaining, so the destination is written-out signatures, private ones included; `rask lint` nudges packages that look publishable (`type.gradual/GC11`). `duck interface` is the same story with the same enforcement line: a hard error where it could break someone else (`public duck interface`, `type.generics/DT1`), a warning where it can only affect you.
 
 **Why this matters:** Rust's borrow checker does global analysis. Change one function and the ripple effects are unpredictable. I want compilation to scale linearly—doubling your codebase should double compile time, not quadruple it. Local checking plus bounded invalidation makes this possible. The bound matters: "one function = one check" is true, but "one function = one invalidation" is not — we don't claim it. What we do claim is the ceiling: the package.
 

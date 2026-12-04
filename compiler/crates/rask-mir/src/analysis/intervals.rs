@@ -862,6 +862,7 @@ mod tests {
         // _0: vec (param), _1: len, _2: result, _3: idx
         let func = MirFunction {
             name: "test".into(),
+            moving_locals: Default::default(),
             params: vec![
                 MirLocal { id: local(0), name: Some("vec".into()), ty: MirType::Ptr, is_param: true },
             ],
@@ -915,6 +916,7 @@ mod tests {
 
         let func = MirFunction {
             name: "loop_test".into(),
+            moving_locals: Default::default(),
             params: vec![
                 MirLocal { id: local(0), name: Some("vec".into()), ty: MirType::Ptr, is_param: true },
             ],
@@ -1025,6 +1027,7 @@ mod tests {
         });
         MirFunction {
             name: "range_loop".into(),
+            moving_locals: Default::default(),
             params: vec![
                 MirLocal { id: local(0), name: Some("vec".into()), ty: MirType::Ptr, is_param: true },
             ],
@@ -1093,6 +1096,7 @@ mod tests {
     fn no_analysis_without_indexing() {
         let func = MirFunction {
             name: "pure".into(),
+            moving_locals: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![int_local(0, "x")],
@@ -1123,6 +1127,7 @@ mod tests {
         let (analysis, _) = IntervalAnalysis::from_function(&{
             let func = MirFunction {
                 name: "t".into(),
+                moving_locals: Default::default(),
                 params: vec![],
                 ret_ty: MirType::Void,
                 locals: vec![int_local(0, "x")],

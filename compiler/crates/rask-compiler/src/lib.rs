@@ -63,12 +63,33 @@ pub struct CompilerConfig {
     /// The root package is a claims package, so it may declare claims
     /// (type.claims/CL2). Nothing else may.
     pub claims: bool,
+    /// Which checker gives the ownership verdict.
+    pub ownership: OwnershipCheck,
+}
+
+/// Which checker gives the ownership verdict while the check moves onto MIR
+/// (v0.8 part B, #2123).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OwnershipCheck {
+    /// The syntax-tree walk in `rask-ownership`.
+    #[default]
+    Tree,
+    /// The check on MIR. The tree walk still runs, because lowering reads
+    /// what it works out, but its errors aren't reported, and every
+    /// non-generic function is lowered whether or not anything calls it.
+    Mir,
 }
 
 impl CompilerConfig {
     /// A config for `cfg` with no opt-in warnings turned on.
     pub fn new(cfg: CfgConfig) -> Self {
-        Self { cfg, warn: Vec::new(), claims: false }
+        Self { cfg, warn: Vec::new(), claims: false, ownership: OwnershipCheck::Tree }
+    }
+
+    /// The ownership verdict comes from the MIR check.
+    pub fn with_mir_ownership(mut self) -> Self {
+        self.ownership = OwnershipCheck::Mir;
+        self
     }
 
     /// For compiling a package's claims (type.claims).
@@ -717,8 +738,8 @@ fn check_loaded_scoped(
     // --- Ownership (non-blocking — accumulate and continue) ---
     let ownership_result =
         rask_ownership::check_ownership(&typed, &parse_result.decls, &stdlib_decls);
-    for e in &ownership_result.errors {
-        diags.push(e.to_diagnostic());
+    if config.ownership == OwnershipCheck::Tree {
+        diags.extend(ownership_result.errors.iter().map(|e| e.to_diagnostic()));
     }
     if diags[round_start..].iter().any(|d| matches!(d.severity, Severity::Error)) {
         break (typed, ownership_result);
@@ -1314,8 +1335,8 @@ fn check_package_scoped(
         // --- Ownership (non-blocking) ---
         let ownership_result =
             rask_ownership::check_ownership(&typed, &pkg_ctx.all_decls, &stdlib_decls);
-        for e in &ownership_result.errors {
-            diags.push(e.to_diagnostic());
+        if config.ownership == OwnershipCheck::Tree {
+            diags.extend(ownership_result.errors.iter().map(|e| e.to_diagnostic()));
         }
         if diags[round_start..].iter().any(|d| matches!(d.severity, Severity::Error)) {
             break (typed, ownership_result);
@@ -1559,7 +1580,10 @@ fn finalize_compile_inner(
     transform(&mut check.decls, &check.typed);
 
     // --- Monomorphize ---
-    let mono = rask_mono::monomorphize(&check.typed, &check.decls, package_modules.clone(), rask_mono::Roots::Main);
+    let mono = rask_mono::monomorphize(&check.typed, &check.decls, package_modules.clone(), match config.ownership {
+        OwnershipCheck::Tree => rask_mono::Roots::Main,
+        OwnershipCheck::Mir => rask_mono::Roots::Every,
+    });
     let mono = match mono {
         Ok(m) => m,
         Err(e) => {

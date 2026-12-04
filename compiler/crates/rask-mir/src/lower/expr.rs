@@ -2432,6 +2432,9 @@ impl<'a> MirLowerer<'a> {
                 }
             }
             if let Some((id, ty)) = self.locals.get(name).cloned() {
+                if self.ctx.lookup_raw_type(expr.id).is_some_and(|t| !self.ctx.type_defs.is_copy(&t)) {
+                    self.builder.note_moving(id);
+                }
                 // A variable the body reaches by address, given away: a `for`
                 // body over a sequence moving one of the loop's variables. The
                 // frame still frees its own slot on every way out, and only

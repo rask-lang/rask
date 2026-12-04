@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //! Generalizing an inferred parameter whose only constraint is an operator.
 //!
-//! `type.gradual/IN3` — "constraints from interface methods, operators, or calls
-//! needing bounds produce generic" — with `func double(x) { x * 2 }` as the
-//! spec's own worked example, inferred as `<T: Numeric>(x: T) -> T`.
+//! Workaround: `type.gradual/GC1` now says an untyped parameter takes each
+//! caller's type, checked as one copy per set of argument types (#1540). Until
+//! copies are built, this keeps `func double(x) { x * 2 }` working at two types
+//! by writing `<T: Numeric>(x: T) -> T`. Delete it when copies land.
 //!
 //! What existed was IN2 and nothing else. An omitted parameter type became one
 //! type variable shared by the whole program, so whatever pinned it first won:

@@ -179,6 +179,7 @@ fn build(owned: &[(String, Release, MirType)]) -> MirFunction {
 
     MirFunction {
         name: CONST_FREE_FN.to_string(),
+        moving_locals: Default::default(),
         params: Vec::new(),
         ret_ty: MirType::Void,
         locals,

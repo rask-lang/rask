@@ -696,9 +696,10 @@ pub fn print_typecheck_help() {
 pub fn print_ownership_help() {
     println!("{}", output::section_header("Ownership"));
     println!();
-    println!("Check ownership and borrowing rules for Rask source files.");
+    println!("Check ownership on MIR, the check that replaces the syntax-tree one in");
+    println!("v0.8. It covers reads after a move so far; `rask check` still runs the");
+    println!("old one. Every non-generic function is checked, called or not.");
     println!("Accepts a single file or a directory.");
-    println!("Fifth phase of compilation - validates memory safety.");
     println!();
     println!("{}: {} {} {}", "Usage".yellow(),
         output::command("rask"),
@@ -774,6 +775,8 @@ pub fn print_mir_help() {
     println!();
     println!("{}", output::section_header("Options:"));
     println!("  {}  Output MIR as structured JSON", output::arg("--json"));
+    println!("  {}  Each function as lowering made it, before any pass:", output::arg("--before-passes"));
+    println!("                   what `rask ownership` checks");
 }
 
 pub fn print_init_help() {

@@ -151,7 +151,8 @@ fn desugar_inner_from(
 
     // Before anything rewrites an operator: this reads the body's operators as
     // written, and turns an inferred parameter that is only ever an operand
-    // into a real type parameter with the operator's bound (type.gradual/IN3).
+    // into a real type parameter with the operator's bound. Workaround until
+    // type.gradual/GC1's per-type copies land (#1540), which replace it.
     generalize::generalize_inferred_params(decls);
 
     let mut desugarer = Desugarer::new(id_base);
