@@ -331,9 +331,6 @@ pub struct OwnershipChecker<'a> {
     /// being walked. They follow the function rules; only the fix is spelled
     /// differently, `|take p: T|` (mem.closures/CP4).
     closure_params: HashSet<String>,
-    /// Parameters of the closures enclosing this one. Captured, an outer
-    /// closure's link parameter is still a view here.
-    enclosing_closure_params: HashSet<String>,
     /// `mutate` parameters: name → declaration span. Consuming one is allowed —
     /// that's what exclusive access is for — but the value has to be back before
     /// the function returns (#815).
@@ -460,6 +457,12 @@ pub struct OwnershipChecker<'a> {
     binding_decl_blocks: HashMap<String, Declared>,
     /// The last `Declared::id` handed out.
     last_decl: u32,
+    /// Declarations that hold a view link, by decl id, and whether the view
+    /// is a closure's parameter. A plain `o: Link<T>` parameter is one; so is
+    /// `let p = o` and `let o = o`, which copy the view under another
+    /// declaration (PM10). Keyed by declaration, not name, so a new `o` that
+    /// isn't a copy is not a view.
+    view_decls: HashMap<u32, bool>,
     /// SL1: Bindings that hold scope-limited closures.
     /// Maps binding name → (borrow_block, binding_block).
     /// borrow_block: the block where the captured borrow lives.
@@ -857,7 +860,6 @@ impl<'a> OwnershipChecker<'a> {
             refills: HashMap::new(),
             borrowed_captures: HashMap::new(),
             closure_params: HashSet::new(),
-            enclosing_closure_params: HashSet::new(),
             mutate_params: HashMap::new(),
             ensure_registered: HashSet::new(),
             ensure_spans: HashMap::new(),
@@ -897,6 +899,7 @@ impl<'a> OwnershipChecker<'a> {
             borrow_bindings: HashMap::new(),
             binding_decl_blocks: HashMap::new(),
             last_decl: 0,
+            view_decls: HashMap::new(),
             scope_limited_closures: HashMap::new(),
             module_consts: std::collections::HashSet::new(),
             closure_scope_limits: HashMap::new(),
@@ -2243,7 +2246,11 @@ impl<'a> OwnershipChecker<'a> {
             if param.name == "self" {
                 continue;
             }
-            if let Some(ty) = param.ty.as_ref().and_then(|t| self.type_from_name(t)) {
+            let ty = self
+                .checked_param_type(&param.name)
+                .cloned()
+                .or_else(|| param.ty.as_ref().and_then(|t| self.type_from_name(t)));
+            if let Some(ty) = ty {
                 self.binding_types.insert(param.name.clone(), ty);
             }
         }
@@ -2254,6 +2261,9 @@ impl<'a> OwnershipChecker<'a> {
         for param in &fn_decl.params {
             // Block 0: a parameter outlives the whole body.
             self.declare(param.name.clone(), 0, true);
+            if is_written_link(&param.ty) && !param.is_take && !param.is_mutate && !param.is_deleting {
+                self.mark_view(&param.name, false);
+            }
             if param.is_mutate {
                 // "Resource types must be consumed exactly once. Only `take`
                 // parameters can consume them" (mem.parameters). A resource behind
@@ -3573,7 +3583,11 @@ impl<'a> OwnershipChecker<'a> {
                 self.handle_assignment(init, stmt.span, true);
                 self.bindings.insert(name.clone(), BindingState::Owned);
                 self.borrowed_captures.remove(name);
+                let copied_view = self.view_of(init);
                 self.declare(name.clone(), self.current_block, false);
+                if let Some(of_closure) = copied_view {
+                    self.mark_view(name, of_closure);
+                }
                 self.record_lent_binding(name, init);
                 self.record_field_view(name, init);
                 if let Some(t) = self.node_ty(&init.id).cloned() {
@@ -3660,7 +3674,11 @@ impl<'a> OwnershipChecker<'a> {
                 self.handle_assignment(init, stmt.span, false);
                 self.bindings.insert(name.clone(), BindingState::Owned);
                 self.borrowed_captures.remove(name);
+                let copied_view = self.view_of(init);
                 self.declare(name.clone(), self.current_block, false);
+                if let Some(of_closure) = copied_view {
+                    self.mark_view(name, of_closure);
+                }
                 self.record_lent_binding(name, init);
                 self.record_field_view(name, init);
                 // What the name holds is its declared type, not the initializer's
@@ -5190,8 +5208,6 @@ impl<'a> OwnershipChecker<'a> {
                 // Only this closure's own: an enclosing closure's parameter
                 // reached from here is a capture, which the capture rules cover.
                 let saved_closure_params = std::mem::take(&mut self.closure_params);
-                let saved_enclosing = self.enclosing_closure_params.clone();
-                self.enclosing_closure_params.extend(saved_closure_params.iter().cloned());
                 let saved_parts = self.parts.clone();
                 // The closure's parameters shadow outer names only inside it.
                 // Left behind, `|v|`'s `Vec` type answered for a later
@@ -5205,6 +5221,9 @@ impl<'a> OwnershipChecker<'a> {
                     self.lent_locals.remove(&p.name);
                     self.bindings.insert(p.name.clone(), BindingState::Owned);
                     self.declare(p.name.clone(), self.current_block + 1, true);
+                    if !p.is_mutate && !p.is_take {
+                        self.mark_view(&p.name, true);
+                    }
                     self.closure_params.insert(p.name.clone());
                     self.borrowed_params.remove(&p.name);
                     self.mutate_params.remove(&p.name);
@@ -5382,7 +5401,6 @@ impl<'a> OwnershipChecker<'a> {
                 self.borrowed_params = saved_borrowed_params;
                 self.mutate_params = saved_mutate_params;
                 self.closure_params = saved_closure_params;
-                self.enclosing_closure_params = saved_enclosing;
                 self.parts = saved_parts;
                 self.binding_types = saved_binding_types;
                 self.leave_scope(saved_decls);
@@ -6133,20 +6151,16 @@ impl<'a> OwnershipChecker<'a> {
             // the one writable rack it could have come from, since an edge only
             // connects co-owned nodes; with none, nothing granted the write.
             None => {
-                // The name must still mean the parameter: `if m.get(k)? as o`
-                // inside `f(o: Link<T>)` is a new `o`.
-                let is_param = self.binding_decl_blocks.get(&root).is_some_and(|d| d.param);
-                let in_closure = self.closure_params.contains(&root)
-                    || self.enclosing_closure_params.contains(&root);
-                let view_param = is_param
-                    && (in_closure || self.link_params.contains(&root))
-                    && !self.take_link_params.contains(&root);
-                if view_param || self.writable_racks.is_empty() {
+                // Asked of the declaration, not the name: `if m.get(k)? as o`
+                // inside `f(o: Link<T>)` is a new `o`, and `let o = o` is the
+                // same view again.
+                let view = self.decl_id(&root).and_then(|d| self.view_decls.get(&d).copied());
+                if view.is_some() || self.writable_racks.is_empty() {
                     self.errors.push(OwnershipError {
                         kind: OwnershipErrorKind::NodeWriteNeedsWritableRack {
                             link: root,
                             rack: None,
-                            of_closure: is_param && in_closure,
+                            of_closure: view == Some(true),
                         },
                         span,
                     });
@@ -6612,11 +6626,25 @@ impl<'a> OwnershipChecker<'a> {
                 return self.type_holds_rack(ty, &mut Vec::new());
             }
         }
+        if let Some(ty) = self.checked_param_type(name) {
+            return self.type_holds_rack(ty, &mut Vec::new());
+        }
         let Some(Some(written)) = self.param_types.get(name) else { return false };
         match self.type_from_name(written) {
             Some(ty) => self.type_holds_rack(&ty, &mut Vec::new()),
             None => self.type_string_holds_rack(written),
         }
+    }
+
+    /// The checker's type for a parameter of the function being checked.
+    /// `type_from_name` drops a written type's arguments, so a
+    /// `mutate rs: Vec<Rack<Node>>` read as holding no rack.
+    fn checked_param_type(&self, name: &str) -> Option<&Type> {
+        if !self.param_types.contains_key(name) {
+            return None;
+        }
+        let sig = self.program.fn_sigs.get(&self.current_fn?)?;
+        sig.params.iter().find(|(n, _)| n == name).map(|(_, t)| t)
     }
 
     /// Does a declared type name hold a `Rack` — directly or in a field?
@@ -10640,6 +10668,19 @@ impl<'a> OwnershipChecker<'a> {
     fn declare(&mut self, name: String, block: u32, param: bool) {
         self.last_decl += 1;
         self.binding_decl_blocks.insert(name, Declared { block, param, id: self.last_decl });
+    }
+
+    /// Record that the current declaration of `name` holds a view link.
+    fn mark_view(&mut self, name: &str, of_closure: bool) {
+        if let Some(id) = self.decl_id(name) {
+            self.view_decls.insert(id, of_closure);
+        }
+    }
+
+    /// `Some(of_closure)` when `init` is a bare name holding a view link.
+    fn view_of(&self, init: &Expr) -> Option<bool> {
+        let ExprKind::Ident(src) = &init.kind else { return None };
+        self.view_decls.get(&self.decl_id(src)?).copied()
     }
 
     /// The declaration `name` refers to here.

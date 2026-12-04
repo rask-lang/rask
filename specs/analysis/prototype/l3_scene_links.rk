@@ -45,10 +45,10 @@ func reparent(mutate scene: Scene, mutate n: Link<SceneNode>, mutate new_parent:
 // and clear `scene.selected` if it pointed here.
 func delete_subtree(deleting scene: Scene, take n: Link<SceneNode>) {
     let kids = n.children.clone()
+    scene.nodes.delete(n)
     for c in kids {
         delete_subtree(deleting scene, c)
     }
-    scene.nodes.delete(n)
 }
 
 func print_tree(n: Link<SceneNode>, indent: string) {

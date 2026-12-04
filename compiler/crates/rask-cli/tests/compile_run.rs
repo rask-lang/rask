@@ -2602,7 +2602,7 @@ fn error_rack_delete_undeclared() {
     // `deleting` parameter (#1664) — plus the two-rack blame case below.
     assert_eq!(
         out.matches("error[E0329]").count(),
-        7,
+        9,
         "each unnamed delete is reported once: {}",
         out
     );
@@ -2876,7 +2876,7 @@ fn error_node_write_needs_a_writable_rack() {
     // Named rack, rack in a field, and no rack at all.
     assert_eq!(
         out.matches("error[E0378]").count(),
-        9,
+        12,
         "every way of writing a node without permission: {}",
         out
     );

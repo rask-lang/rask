@@ -75,6 +75,25 @@ extend Scene {
         for e in self.nodes.nodes() { f(e) }
     }
 
+    // Copying a view under any name is still the same view.
+    func copied_same_name(mutate self, other: Link<Entity>) {
+        let other = other
+        other.health = 8            // ERROR: `other` is a view [E0378]
+    }
+
+    func copied_new_name(mutate self, other: Link<Entity>) {
+        mut p = other
+        p.health = 9                // ERROR: `p` is a view [E0378]
+    }
+
+    func copied_in_closure(mutate self) {
+        let f = |e: Link<Entity>| {
+            let e = e
+            e.health = 10           // ERROR: `e` is a view [E0378]
+        }
+        for e in self.nodes.nodes() { f(e) }
+    }
+
     // A binding that reuses the parameter's name is a new link: this `other`
     // comes from the writable rack, so writing it is fine.
     func shadowed(mutate self, other: Link<Entity>) {

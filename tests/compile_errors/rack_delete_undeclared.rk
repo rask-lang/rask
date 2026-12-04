@@ -100,6 +100,21 @@ func via_wrap(mutate h: Hoard) {
     }
 }
 
+// The parameter's own type holds the rack, behind a type argument.
+func vec_param(mutate rs: Vec<Rack<Node>>) {
+    for n in rs[0].nodes() {
+        drop_in_vec(mutate rs, n)        // ERROR: E0329 — declare `deleting rs`
+        return
+    }
+}
+
+func wrap_param(mutate w: Wrap<Rack<Node>>) {
+    for n in w.inner.nodes() {
+        drop_in_wrap(mutate w, n)        // ERROR: E0329 — declare `deleting w`
+        return
+    }
+}
+
 func main() {
     mut g = Graph(nodes: Rack.new())
     let a = g.nodes.insert(Node(id: 1, peer: none))
