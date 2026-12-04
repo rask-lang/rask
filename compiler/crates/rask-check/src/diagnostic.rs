@@ -3418,6 +3418,25 @@ impl ToDiagnostic for crate::TypeError {
                 }
             }
 
+            HandleLiteral { ty, written_args, has_new, span } => {
+                let full = if written_args.is_empty() {
+                    ty.clone()
+                } else {
+                    format!("{}<{}>", ty, written_args.join(", "))
+                };
+                let fix = if *has_new {
+                    format!("make one with `{full}.new()`")
+                } else {
+                    format!("make one with one of `{ty}`'s functions")
+                };
+                Diagnostic::error(format!("`{full}` can't be built from a literal"))
+                    .with_code("E0418")
+                    .with_primary(*span, format!("`{ty}` has no fields to fill in"))
+                    .with_fix(fix)
+                    .with_why(format!(
+                        "`{ty}` is a handle to storage the runtime makes, so there's nothing for a literal to build"
+                    ))
+            }
             LegacyWrapperConstructor { name, span } => {
                 let (what, fix) = match name.as_str() {
                     "Some" => (

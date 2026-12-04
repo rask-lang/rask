@@ -1266,6 +1266,25 @@ impl TypeChecker {
                     .split_once('.')
                     .and_then(|(module, member)| self.types.module_type_id(module, member));
                 if let Some(ty) = module_type.map(Type::Named).or_else(|| self.types.lookup(base_name)) {
+                    // A runtime handle (`Vec`, `Map`, `File`) has no fields:
+                    // its storage is the runtime's, so a literal builds
+                    // nothing either backend can use (#2112).
+                    if let Type::Named(type_id) = &ty {
+                        if let Some(def) = self.types.get(*type_id) {
+                            if def.runtime_handle().is_some() && !rask_stdlib::is_stdlib_span(expr.span) {
+                                let has_new = matches!(def, TypeDef::Struct { methods, .. }
+                                    if methods.iter().any(|m| m.name == "new" && m.self_param == rask_types::SelfParam::None));
+                                self.errors.push(TypeError::HandleLiteral {
+                                    ty: base_name.to_string(),
+                                    written_args: type_args.iter().map(|t| t.to_string()).collect(),
+                                    has_new,
+                                    span: expr.span,
+                                });
+                                for f in fields { self.infer_expr(&f.value); }
+                                return Type::Error;
+                            }
+                        }
+                    }
                     // UN1: a union is built from its one live member.
                     if let Type::Named(type_id) = &ty {
                         if let Some(TypeDef::Union { fields: members, .. }) = self.types.get(*type_id) {
