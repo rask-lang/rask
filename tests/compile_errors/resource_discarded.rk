@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `discard` ends a value without consuming it, so a `@resource` can't be
+// discarded: it has to be consumed (mem.resource-types, D3).
+
+@resource
+struct FileHandle { fd: i32 }
+
+func test_discard_resource() {
+    let f = FileHandle(fd: 3)
+    discard f            // ERROR: @resource must be consumed, not discarded [E0389]
+}
+
+func main() {}

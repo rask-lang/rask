@@ -782,7 +782,19 @@ fn run_block(frame: &Frame, bi: usize, state: &mut State, report: &mut impl FnMu
             MirStmtKind::Store { addr, .. } => frame.returns_payload(*addr),
             _ => false,
         };
-        for v in frame.moves(&stmt.kind) {
+        let moved = frame.moves(&stmt.kind);
+        for (i, &v) in moved.iter().enumerate() {
+            // Handed on twice by one statement, `both(v, v)`: the second
+            // gets a value the first already took.
+            if moved[..i].contains(&v) && frame.declared(v).is_none_or(|(_, m)| m == ParamMode::Take) {
+                report(Finding::UseAfterMove(UseAfterMove {
+                    name: frame.name_of(v),
+                    used: stmt.span,
+                    moved: stmt.span,
+                    maybe: false,
+                }));
+                continue;
+            }
             if into_return {
                 frame.give_back(v, stmt.span, state, report);
             } else {

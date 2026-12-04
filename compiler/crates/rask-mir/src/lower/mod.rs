@@ -5097,6 +5097,11 @@ impl<'a> MirLowerer<'a> {
         // Void functions get `return`, non-void get Unreachable (caller
         // must ensure all paths return explicitly).
         if lowerer.builder.current_block_unterminated() {
+            // An empty body ends where the function does; a report about
+            // what it owes on the way out points there, not at the file's start.
+            if lowerer.builder.current_span().end == 0 {
+                lowerer.builder.set_span(fn_decl.span);
+            }
             let implicit_ok = matches!(ret_ty, MirType::Void)
                 || matches!(&ret_ty, MirType::Result { ok, .. } if matches!(ok.as_ref(), MirType::Void));
             if implicit_ok {
