@@ -21,6 +21,7 @@ use rask_ast::{Span, Target};
 
 use super::{keeps_arg, Finding, Modes};
 use crate::analysis::{cfg, uses};
+use crate::MirType;
 use crate::operand::BinOp;
 use crate::{
     BlockId, FieldAccess, FieldView, LocalId, MirConst, MirFunction, MirOperand, MirRValue, MirStmt, MirStmtKind,
@@ -89,6 +90,17 @@ impl Program {
     }
 }
 
+/// Which variant a payload belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Wrapper {
+    Some,
+    Ok,
+    Err,
+    /// A user enum's variant: its layout and the tag stored with it, when
+    /// the tag is a constant.
+    Variant { layout: u32, tag: Option<u64> },
+}
+
 /// What a view was handed to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Owner {
@@ -99,8 +111,8 @@ pub enum Owner {
     Field { variable: Option<String>, layout: u32, field: u32 },
     /// A tuple or array element, or a slot lowering can't name.
     Element,
-    /// `Some(…)`.
-    Payload,
+    /// A variant's payload.
+    Payload(Wrapper),
     /// A `take` parameter.
     TakeArg(String),
     /// A closure that keeps its own copy.
@@ -115,6 +127,9 @@ struct Frame<'a> {
     copy_of: HashMap<LocalId, LocalId>,
     /// A closure value, mapped to the function its calls run.
     closure_fn: HashMap<LocalId, &'a str>,
+    /// Where a `return` in a sequence loop's body puts the enclosing
+    /// function's answer: a write there is a return, not a second owner.
+    answer_slots: HashSet<LocalId>,
 }
 
 impl<'a> Frame<'a> {
@@ -127,7 +142,12 @@ impl<'a> Frame<'a> {
         }
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new() };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), answer_slots: HashSet::new() };
+        for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            if let MirStmtKind::LoadCapture { dst, access: crate::CaptureAccess::Out, .. } = &stmt.kind {
+                frame.answer_slots.insert(*dst);
+            }
+        }
         // Statements come in program order within a block, and a temporary
         // is defined before it's used, so one sweep in block order settles
         // nearly everything; a second picks up blocks laid out out of order.
@@ -273,6 +293,34 @@ impl<'a> Frame<'a> {
         out
     }
 
+    /// The variant a fresh enum slot is being built as.
+    fn payload_of(&self, root: LocalId) -> Option<Wrapper> {
+        let ty = &self.func.locals.iter().find(|x| x.id == root)?.ty;
+        Some(match ty {
+            MirType::Option(_) => Wrapper::Some,
+            // The tag's first byte: 0 is Ok.
+            MirType::Result { .. } => match self.tag_stored(root) {
+                Some(0) | None => Wrapper::Ok,
+                Some(_) => Wrapper::Err,
+            },
+            MirType::Enum(e) => Wrapper::Variant { layout: e.id, tag: self.tag_stored(root) },
+            _ => return None,
+        })
+    }
+
+    /// The constant stored at offset 0 of `root`, which is where an enum's
+    /// tag goes.
+    fn tag_stored(&self, root: LocalId) -> Option<u64> {
+        self.func.blocks.iter().flat_map(|b| &b.statements).find_map(|s| match &s.kind {
+            MirStmtKind::Store { addr, offset: 0, value: MirOperand::Constant(MirConst::Int(n)), .. }
+                if *addr == root =>
+            {
+                Some(*n as u64)
+            }
+            _ => None,
+        })
+    }
+
     fn name_of(&self, l: LocalId) -> Option<String> {
         self.func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone())
     }
@@ -301,33 +349,39 @@ impl<'a> Frame<'a> {
             }
             MirStmtKind::Store { addr, offset, value, store_size, field } => {
                 let Some(v) = self.view_op(value) else { return out };
+                // Into the slot of an answer, or a wrapper that carries the
+                // view on (`Some(q.b)` made for a `T?` return).
+                let root = self.place(*addr).root;
+                if self.answer_slots.contains(&root) || self.func.views.contains_key(&root) {
+                    return out;
+                }
                 // Built out of the place it replaces: what was read moves
                 // into the new value.
                 if self.region(v).is_some_and(|r| r.overlaps(self.written(*addr, *offset, *store_size))) {
                     return out;
                 }
-                let variable = self.name_of(self.place(*addr).root);
+                let variable = self.name_of(root);
                 out.push((
                     v,
                     match field {
                         Some(f) => Owner::Field { variable, layout: f.layout, field: f.field },
                         None => match variable {
                             Some(name) => Owner::Variable(name),
-                            None => Owner::Element,
+                            None => self.payload_of(root).map_or(Owner::Element, Owner::Payload),
                         },
                     },
                 ));
             }
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } => {
                 if let (Some(v), Some(name)) = (self.view_op(op), self.name_of(*dst)) {
-                    if !self.func.views.contains_key(dst) {
+                    if !self.func.views.contains_key(dst) && !self.answer_slots.contains(dst) {
                         out.push((v, Owner::Variable(name)));
                     }
                 }
             }
             MirStmtKind::Assign { rvalue: MirRValue::WrapSome(op), .. } => {
                 if let Some(v) = self.view_op(op) {
-                    out.push((v, Owner::Payload));
+                    out.push((v, Owner::Payload(Wrapper::Some)));
                 }
             }
             MirStmtKind::ClosureCreate { captures, .. } => {

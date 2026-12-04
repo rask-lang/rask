@@ -802,7 +802,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     at,
                 ),
                 Finding::ViewStored { view, into, at } => {
-                    use rask_mir::check::views::Owner;
+                    use rask_mir::check::views::{Owner, Wrapper};
                     use rask_ownership::Sink;
                     let field_name = |layout: u32, field: u32| {
                         let l = layouts.get(layout as usize);
@@ -820,7 +820,21 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             Sink::StructField { ty, field }
                         }
                         Owner::Element => Sink::Element,
-                        Owner::Payload => Sink::Payload { variant: "Some".to_string() },
+                        Owner::Payload(w) => Sink::Payload {
+                            variant: match w {
+                                Wrapper::Some => "Some".to_string(),
+                                Wrapper::Ok => "Ok".to_string(),
+                                Wrapper::Err => "Err".to_string(),
+                                Wrapper::Variant { layout, tag } => {
+                                    let e = input.mono.enum_layouts.get(layout as usize);
+                                    let name = e.map(|e| e.name.clone()).unwrap_or_default();
+                                    match e.zip(tag).and_then(|(e, t)| e.variants.iter().find(|v| v.tag == t)) {
+                                        Some(v) => format!("{name}.{}", v.name),
+                                        None => name,
+                                    }
+                                }
+                            },
+                        },
                         Owner::TakeArg(callee) => Sink::TakeArg { callee },
                         Owner::Closure => Sink::Closure,
                     };

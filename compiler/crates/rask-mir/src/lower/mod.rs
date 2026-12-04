@@ -3600,6 +3600,13 @@ impl<'a> MirLowerer<'a> {
             }
         }
 
+        // A field read wrapped on its way somewhere is still that view: the
+        // wrapper goes where the read would have, and is judged the same
+        // (`return q.b` from a `T or E` function returns it).
+        let carried = match &val {
+            MirOperand::Local(l) => self.builder.view(*l).cloned(),
+            _ => None,
+        };
         // Build inwards-out: the innermost added layer takes the value, each
         // layer above it takes the slot built beneath.
         let mut cur_op = val;
@@ -3614,6 +3621,9 @@ impl<'a> MirLowerer<'a> {
             self.store_wrapper_payload(slot, &layer_ty, cur_op, &cur_ty);
             cur_op = MirOperand::Local(slot);
             cur_ty = layer_ty;
+        }
+        if let (Some(view), MirOperand::Local(slot)) = (carried, &cur_op) {
+            self.builder.note_view(*slot, view);
         }
         cur_op
     }
