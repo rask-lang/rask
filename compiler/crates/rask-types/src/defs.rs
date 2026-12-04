@@ -116,7 +116,7 @@ pub enum TypeDef {
         /// (type.temporary). `None` for an ordinary type.
         temporary: Option<Vec<String>>,
         /// The declaration's doc comment. An error about the type quotes its
-        /// first line to say what the type is (`doc_summary`).
+        /// opening paragraph to say what the type is (`doc_summary`).
         doc: Option<String>,
         /// The declaration's own attributes (`@layout(C)`, `@packed`, …).
         attrs: Vec<Attr>,
@@ -361,22 +361,30 @@ pub struct MethodSig {
     /// Empty for a signature with no declaration behind it.
     pub defaults: Vec<Option<rask_ast::expr::Expr>>,
     /// The declaration's doc comment. An error that offers the method quotes
-    /// its first line to say what calling it costs (`doc_summary`). `None`
+    /// its opening paragraph to say what calling it does (`doc_summary`). `None`
     /// for a signature with no declaration behind it.
     pub doc: Option<String>,
 }
 
-/// A doc comment's first line, as an error quotes it: the first line with text
-/// on it, single-spaced, without the full stop. `None` when there is nothing
-/// to say. Single-spaced because the line lands in the middle of a sentence
-/// the compiler wrote, and a diagnostic with a run of spaces in it is refused
-/// (`rask_diagnostics::check_prose`): a program's doc comment mustn't be able
-/// to trip that.
+/// A doc comment's first paragraph, as an error quotes it: everything up to
+/// the first blank line, joined onto one line and single-spaced, without its
+/// closing full stops. `None` when there is nothing to say.
+///
+/// A paragraph and not a line, because doc comments wrap: the first line of
+/// one stops in the middle of a sentence. Single-spaced because a diagnostic
+/// with a run of spaces in it is refused (`rask_diagnostics::check_prose`),
+/// and a program's doc comment mustn't be able to trip that.
 pub fn doc_summary(doc: Option<&str>) -> Option<String> {
-    let line = doc?.lines().map(str::trim).find(|l| !l.is_empty())?;
-    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
-    let line = line.strip_suffix('.').unwrap_or(&line);
-    (!line.is_empty()).then(|| line.to_string())
+    let words: Vec<&str> = doc?
+        .lines()
+        .map(str::trim)
+        .skip_while(|l| l.is_empty())
+        .take_while(|l| !l.is_empty())
+        .flat_map(str::split_whitespace)
+        .collect();
+    let text = words.join(" ");
+    let text = text.trim_end_matches('.').trim_end();
+    text.chars().any(char::is_alphanumeric).then(|| text.to_string())
 }
 
 #[cfg(test)]
@@ -384,9 +392,10 @@ mod doc_summary_tests {
     use super::doc_summary;
 
     #[test]
-    fn first_line_with_text_single_spaced_no_full_stop() {
-        assert_eq!(doc_summary(Some("\n  Copies  the bytes.\nMore.")).as_deref(), Some("Copies the bytes"));
-        assert_eq!(doc_summary(Some(" \n . ")), None);
+    fn first_paragraph_on_one_line_single_spaced_no_full_stop() {
+        assert_eq!(doc_summary(Some("\n  Copies  the bytes,\n which allocates.\n\nMore.")).as_deref(), Some("Copies the bytes, which allocates"));
+        assert_eq!(doc_summary(Some("Goes on...")).as_deref(), Some("Goes on"));
+        assert_eq!(doc_summary(Some(" \n .. ")), None);
         assert_eq!(doc_summary(None), None);
     }
 }

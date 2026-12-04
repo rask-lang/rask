@@ -3823,7 +3823,8 @@ fn join_through_a_variable_is_io() {
 // for it named the rule without the reason: "`StringSlice` is declared
 // `@temporary`", "Rask is statically typed". Now they say what a slice is and
 // what each way of keeping one costs, in the words of the doc comments on the
-// type and on its methods.
+// type and on its methods. The view's doc has a second paragraph, which stays
+// out.
 #[test]
 fn a_kept_slice_says_what_it_is_and_what_each_fix_costs() {
     let out = check_output(
@@ -3837,16 +3838,17 @@ fn a_kept_slice_says_what_it_is_and_what_each_fix_costs() {
     );
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(flat.contains("E0303") && flat.contains("E0308"), "{out}");
-    assert!(flat.contains("`StringSlice`: a piece of a string that reads the string's own bytes"), "what it is: {out}");
-    assert!(flat.contains("`.view()` keeps it as a `StringView` (no copy, and the whole source string stays alive"), "the view's cost: {out}");
-    assert!(flat.contains("`.to_string()` keeps it as a `string` (copies the slice's bytes"), "the copy's cost: {out}");
-    assert!(flat.contains("convert it: `x.to_string()` (copies the slice's bytes"), "the mismatch says it too: {out}");
+    assert!(flat.contains("`StringSlice`: A piece of a string that reads the string's own bytes"), "what it is: {out}");
+    assert!(flat.contains("`.view()` keeps it as a `StringView`. No copy, and the whole source string stays alive as long as the view does `.to_string()`"), "the view's cost: {out}");
+    assert!(flat.contains("`.to_string()` keeps it as a `string`. Copies the slice's bytes"), "the copy's cost: {out}");
+    assert!(flat.contains("convert it: `x.to_string()`. Copies the slice's bytes"), "the mismatch says it too: {out}");
     assert!(!flat.contains("statically typed"), "{out}");
 }
 
 // Nothing above names a string slice: a program's own `@temporary` type gets
-// its doc lines quoted the same way, and one without doc comments gets the
-// plain wording, not an empty pair of brackets.
+// its doc comments quoted the same way: the first paragraph, wrapped lines
+// joined, as written (lowering the first letter to fit it into a sentence made
+// `I/O` into `i/O`). One without doc comments gets the plain wording.
 #[test]
 fn a_programs_own_temporary_type_is_described_from_its_doc_comments() {
     let program = |docs: bool| {
@@ -3873,17 +3875,17 @@ fn a_programs_own_temporary_type_is_described_from_its_doc_comments() {
              \x20   let w = window(rows)\n\
              \x20   println(\"{{total(window(rows))}}\")\n\
              }}\n",
-            d("/// A run of rows looked at in place.\n/// More about windows that an error shouldn't quote."),
-            d("    /// Clones every row."),
+            d("/// A run of rows looked\n/// at in place.\n///\n/// More about windows that an error shouldn't quote."),
+            d("    /// I/O free: clones\n    /// every row."),
         )
     };
     let flat = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
 
     let with = flat(check_output(&program(true)));
-    assert!(with.contains("`Window`: a run of rows looked at in place. It lives for the expression"), "{with}");
-    assert!(with.contains("`.owned()` keeps it as a `Vec<i64>` (clones every row)"), "{with}");
-    assert!(with.contains("convert it: `x.owned()` (clones every row)"), "{with}");
-    assert!(!with.contains("shouldn't quote"), "first line only: {with}");
+    assert!(with.contains("`Window`: A run of rows looked at in place. It lives for the expression"), "{with}");
+    assert!(with.contains("`.owned()` keeps it as a `Vec<i64>`. I/O free: clones every row ="), "{with}");
+    assert!(with.contains("convert it: `x.owned()`. I/O free: clones every row ="), "{with}");
+    assert!(!with.contains("shouldn't quote"), "first paragraph only: {with}");
 
     let without = flat(check_output(&program(false)));
     assert!(without.contains("`Window` is declared `@temporary`: a value lives for the expression"), "{without}");

@@ -126,30 +126,34 @@ impl ToDiagnostic for crate::TypeError {
                 // The found type has its own way to become the expected one:
                 // a slice where a `string` goes offers `.to_string()`. Which
                 // methods those are is read off the type's declaration, and so
-                // is what the error says about them: the type's doc line is
-                // what a value of it is, each method's is what calling it
-                // costs. "Statically typed" told nobody why a slice isn't a
+                // is what the error says about them: the type's doc comment
+                // opens with what a value of it is, each method's with what
+                // calling it does. "Statically typed" told nobody why a slice isn't a
                 // string or why the fix copies.
                 if !convert.is_empty() {
                     let calls: Vec<String> = convert
                         .methods
                         .iter()
                         .map(|(m, cost)| match cost {
-                            Some(cost) => format!("`x.{}()` ({})", m, as_clause(cost)),
+                            Some(cost) => format!("`x.{}()`. {}", m, cost),
                             None => format!("`x.{}()`", m),
                         })
                         .collect();
+                    // The doc text is quoted as written, as its own sentence.
+                    // Fitting it into one of ours meant lowering its first
+                    // letter, and that turned `I/O` into `i/O`.
+                    let costed = convert.methods.iter().any(|(_, cost)| cost.is_some());
                     let why = match &convert.what {
                         Some(what) => format!(
-                            "`{}`: {}. That isn't a `{}`, and becoming one is a call you write, \
-                             so what it costs shows where it's paid",
-                            found, as_clause(what), expected
+                            "`{}`: {}. That isn't a `{}`, and nothing converts on its own: \
+                             becoming one is a call you write",
+                            found, what, expected
                         ),
                         None => typed.to_string(),
                     };
                     return diag
                         .with_why(why)
-                        .with_fix(format!("convert it: {}", calls.join(" or ")))
+                        .with_fix(format!("convert it: {}", calls.join(if costed { "\n" } else { " or " })))
                         .with_help(format!(
                             "`{}` doesn't become a `{}` on its own: a conversion is a call you can see",
                             found, expected
@@ -1507,7 +1511,7 @@ impl ToDiagnostic for crate::TypeError {
                 // words. "Declared `@temporary`" alone explained the refusal
                 // by naming the rule that refuses.
                 let is = match what {
-                    Some(what) => format!("`{}`: {}. It", ty, as_clause(what)),
+                    Some(what) => format!("`{}`: {}. It", ty, what),
                     None => format!("`{}` is declared `@temporary`: a value", ty),
                 };
                 let mut d = Diagnostic::error(title)
@@ -1525,7 +1529,7 @@ impl ToDiagnostic for crate::TypeError {
                     let ways: Vec<String> = keep
                         .iter()
                         .map(|(m, out, cost)| match cost {
-                            Some(cost) => format!("`.{}()` keeps it as a `{}` ({})", m, out, as_clause(cost)),
+                            Some(cost) => format!("`.{}()` keeps it as a `{}`. {}", m, out, cost),
                             None => format!("`.{}()` keeps it as a `{}`", m, out),
                         })
                         .collect();
@@ -3772,14 +3776,3 @@ impl ToDiagnostic for crate::TypeError {
     }
 }
 
-/// A doc line as a clause inside a sentence: its first letter lowered, unless
-/// the word is a name or an acronym (`UTF-8 text…`, `` `Vec` of…``).
-fn as_clause(doc: &str) -> String {
-    let mut chars = doc.chars();
-    match (chars.next(), chars.next()) {
-        (Some(first), Some(second)) if first.is_uppercase() && !second.is_uppercase() => {
-            format!("{}{}{}", first.to_lowercase(), second, chars.as_str())
-        }
-        _ => doc.to_string(),
-    }
-}

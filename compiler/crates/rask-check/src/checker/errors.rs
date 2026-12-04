@@ -58,9 +58,9 @@ pub enum TwoBranch {
 /// what the type is and what each way costs without naming any type itself.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Conversions {
-    /// The first line of the type's doc comment: what a value of it is.
+    /// The opening of the type's doc comment: what a value of it is.
     pub what: Option<String>,
-    /// Each method that converts, with the first line of its doc comment.
+    /// Each method that converts, with the opening of its doc comment.
     pub methods: Vec<(String, Option<String>)>,
 }
 
@@ -492,10 +492,10 @@ pub enum TypeError {
         ty: String,
         /// What would have kept it.
         holder: KeptBy,
-        /// The first line of the type's doc comment: what a value of it is.
+        /// The opening of the type's doc comment: what a value of it is.
         what: Option<String>,
         /// The type's ways to keep one (`@temporary(keep: [...])`): each
-        /// method, the type it returns, and the first line of its doc
+        /// method, the type it returns, and the opening of its doc
         /// comment, which says what keeping it that way costs.
         keep: Vec<(String, String, Option<String>)>,
         span: Span,

@@ -528,6 +528,7 @@ public struct StringSlice {
 
 extend StringSlice {
     /// No copy, and the whole source string stays alive as long as the view does.
+    ///
     /// The view shares the source's buffer (V1).
     public func view(self) -> StringView {
         return StringView(text: self.text)

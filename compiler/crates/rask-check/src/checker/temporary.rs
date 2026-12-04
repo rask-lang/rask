@@ -96,7 +96,7 @@ impl TypeChecker {
     }
 
     /// The ways a temporary type says to keep one of its values, each with the
-    /// type it returns and the first line of its doc comment:
+    /// type it returns and the opening of its doc comment:
     /// `[("view", "StringView", Some("No copy…")), ("to_string", "string", …)]`.
     fn keepers(&self, ty: &Type) -> Vec<(String, String, Option<String>)> {
         let Some(id) = self.temporary_struct(ty) else { return Vec::new() };
