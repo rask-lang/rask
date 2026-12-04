@@ -46,7 +46,7 @@ func describe(e: RpnError) -> string {
 
 func solve(input: string) -> string {
     mut out: Vec<string> = Vec.new()
-    for line in input.split("\n") {
+    for line in input.lines() {
         let value = eval_line(line.to_string()) catch e => {
             out.push("error: {describe(e)}")
             continue

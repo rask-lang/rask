@@ -97,5 +97,5 @@ fn evaluate(line: &str) -> String {
 }
 
 fn solve(input: &str) -> String {
-    input.split('\n').map(evaluate).collect::<Vec<_>>().join("\n")
+    input.lines().map(evaluate).collect::<Vec<_>>().join("\n")
 }

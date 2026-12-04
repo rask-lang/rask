@@ -24,7 +24,7 @@ output = """
 input = """
 """
 output = """
-0 0"""
+"""
 
 [[hidden]]
 input = """

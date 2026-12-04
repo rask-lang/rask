@@ -1,18 +1,9 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-/// The lines of one side: a text with nothing in it has none.
-fn text_lines<'a>(lines: &[&'a str]) -> Vec<&'a str> {
-    if lines.join("\n").is_empty() {
-        Vec::new()
-    } else {
-        lines.to_vec()
-    }
-}
-
 fn solve(input: &str) -> String {
-    let lines: Vec<&str> = input.split('\n').collect();
+    let lines: Vec<&str> = input.lines().collect();
     let sep = lines.iter().position(|l| *l == "---").unwrap_or(0);
-    let a = text_lines(&lines[..sep]);
-    let b = text_lines(&lines[sep + 1..]);
+    let a = &lines[..sep];
+    let b = &lines[sep + 1..];
     let (n, m) = (a.len(), b.len());
 
     // lcs[i][j] is the length of the longest common subsequence of a[i..] and b[j..].

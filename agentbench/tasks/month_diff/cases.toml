@@ -119,8 +119,7 @@ output = """
 - beta
 - x
   
-+ alpha
-+ """
++ alpha"""
 
 [[hidden]]
 input = """
@@ -1123,7 +1122,7 @@ output = """
   delta
 - delta
 - beta
-  """
+- """
 
 [[hidden]]
 input = """

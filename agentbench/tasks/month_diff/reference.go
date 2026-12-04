@@ -5,17 +5,12 @@ import (
 	"strings"
 )
 
-// textLines turns the lines of one side into the text's lines: a text with
-// nothing in it has none.
-func textLines(lines []string) []string {
-	if strings.Join(lines, "\n") == "" {
-		return nil
-	}
-	return lines
-}
-
 func solve(input string) string {
 	lines := strings.Split(input, "\n")
+	// A "\n" ends a line: an empty input has none, and a final "\n" starts no new one.
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
 	sep := 0
 	for i, line := range lines {
 		if line == "---" {
@@ -23,7 +18,7 @@ func solve(input string) string {
 			break
 		}
 	}
-	a, b := textLines(lines[:sep]), textLines(lines[sep+1:])
+	a, b := lines[:sep], lines[sep+1:]
 	n, m := len(a), len(b)
 
 	// lcs[i][j] is the longest common subsequence of a[i:] and b[j:].

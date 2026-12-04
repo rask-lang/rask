@@ -97,7 +97,7 @@ func evaluate(line: string) -> i64 or CalcError {
 
 func solve(input: string) -> string {
     mut out: Vec<string> = Vec.new()
-    for line in input.split("\n") {
+    for line in input.lines() {
         let value = evaluate(line.to_string()) catch e => {
             out.push(match e {
                 CalcError.Empty => "error: empty",

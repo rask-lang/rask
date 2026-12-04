@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 fn solve(input: &str) -> String {
     input
-        .split('\n')
+        .lines()
         .map(|line| {
             let mut vowels = 0;
             let mut consonants = 0;

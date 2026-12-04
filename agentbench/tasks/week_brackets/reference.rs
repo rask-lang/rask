@@ -28,5 +28,5 @@ fn check(line: &str) -> String {
 }
 
 fn solve(input: &str) -> String {
-    input.split('\n').map(check).collect::<Vec<_>>().join("\n")
+    input.lines().map(check).collect::<Vec<_>>().join("\n")
 }

@@ -24,7 +24,7 @@ error: unexpected '$' at 3"""
 input = """
 """
 output = """
-error: empty"""
+"""
 
 [[hidden]]
 input = """

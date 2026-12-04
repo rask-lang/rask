@@ -55,7 +55,9 @@ the whole output as one string:
 {signature}
 ```
 
-Trailing whitespace at the ends of lines and at the end of the output is ignored.
+A `\\n` ends a line of input: an empty input has no lines, and a `\\n` at the \
+very end doesn't start another one. Trailing whitespace at the ends of lines \
+and at the end of the output is ignored.
 
 {examples}
 

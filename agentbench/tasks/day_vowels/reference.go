@@ -8,6 +8,10 @@ import (
 
 func solve(input string) string {
 	lines := strings.Split(input, "\n")
+	// A "\n" ends a line: an empty input has none, and a final "\n" starts no new one.
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
 	out := make([]string, len(lines))
 	for i, line := range lines {
 		vowels, consonants := 0, 0

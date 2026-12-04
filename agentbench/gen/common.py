@@ -5,6 +5,20 @@ day.py, week.py and month.py hold one Python solve() per task: that function is
 the oracle the expected outputs come from. Edit a task there and re-run the
 file; the cases are regenerated with fixed random seeds."""
 import os, random, sys
+def lines(text):
+    """The input's lines: `\n` ends a line, so an empty text has none and a
+    final `\n` doesn't start another. A list (a section) is already lines."""
+    if isinstance(text, list): return text
+    out = text.split("\n")
+    if out[-1] == "": out.pop()
+    return out
+
+def sections(text):
+    """The lines before the `---` line and the lines after it."""
+    ls = lines(text)
+    i = ls.index("---")
+    return ls[:i], ls[i + 1:]
+
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tasks")
 
 def _ml(s):

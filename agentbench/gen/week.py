@@ -1,24 +1,19 @@
 # SPDX-License-Identifier: (MIT OR Apache-2.0)
-from common import write, cases
+from common import write, cases, lines, sections
 import random
 R = random.Random(11)
-
-def sections(inp):
-    lines = inp.split("\n")
-    i = lines.index("---")
-    return "\n".join(lines[:i]), "\n".join(lines[i + 1:])
 
 # 17 config
 def config(inp):
     text, queries = sections(inp)
     cfg = {}
-    for line in text.split("\n"):
+    for line in lines(text):
         s = line.strip()
         if not s or s.startswith("#") or "=" not in s: continue
         k, _, v = s.partition("=")
         cfg[k.strip()] = v.strip()
     out = []
-    for q in queries.split("\n"):
+    for q in lines(queries):
         if not q.strip(): continue
         kind, _, key = q.strip().partition(" ")
         if key not in cfg: out.append(f"missing key: {key}"); continue
@@ -58,7 +53,7 @@ the line after the first space. Output one line per query:
 # 18 csv
 def csv(inp):
     rows = []
-    for line in inp.split("\n")[1:]:
+    for line in lines(inp)[1:]:
         if not line.strip(): continue
         f = line.split(",")
         if len(f) != 2: continue
@@ -99,12 +94,12 @@ no rows kept, the last line is `best none`.
 def inv(inp):
     items, queries = sections(inp)
     db = []
-    for l in items.split("\n"):
+    for l in lines(items):
         if not l.strip(): continue
         name, sku, price = [x.strip() for x in l.split("|")]
         db.append((name, sku or None, int(price)))
     out = []
-    for q in queries.split("\n"):
+    for q in lines(queries):
         if not q.strip(): continue
         cmd, _, arg = q.partition(" ")
         if cmd == "labels":
@@ -139,12 +134,12 @@ Queries, one per line, each producing one line of output:
 def roster(inp):
     people_txt, queries = sections(inp)
     people = []
-    for l in people_txt.split("\n"):
+    for l in lines(people_txt):
         if not l.strip(): continue
         n, a, c = l.split(",")
         people.append((n.strip(), int(a), c.strip()))
     out = []
-    for q in queries.split("\n"):
+    for q in lines(queries):
         if not q.strip(): continue
         cmd, _, arg = q.partition(" ")
         if cmd == "by_age": out.append(" ".join(p[0] for p in sorted(people, key=lambda p: p[1])))
@@ -182,7 +177,7 @@ whitespace around name and city). Each query produces one line:
 # 21 rpn
 def rpn(inp):
     out = []
-    for l in inp.split("\n"):
+    for l in lines(inp):
         toks = l.split()
         if not toks: out.append("error: empty expression"); continue
         st = []; err = None
@@ -225,7 +220,7 @@ only checked at the end. Values fit in a signed 64-bit integer.
 import math
 def shapes(inp):
     items = []
-    for l in inp.split("\n"):
+    for l in lines(inp):
         if not l.strip(): continue
         p = l.split()
         kind = p[0]; nums = list(map(float, p[1:]))
@@ -263,7 +258,7 @@ after the decimal point.
 # 23 stack machine
 def stackm(inp):
     st = []; out = []
-    for l in inp.split("\n"):
+    for l in lines(inp):
         p = l.split()
         if not p: continue
         c = p[0]
@@ -302,7 +297,7 @@ integers that starts empty. Blank lines are skipped.
 # 24 bank ledger
 def bank(inp):
     acc = {}; out = []
-    for l in inp.split("\n"):
+    for l in lines(inp):
         p = l.split()
         if not p: continue
         c = p[0]
@@ -388,7 +383,7 @@ a signed 64-bit integer.
 def brackets(inp):
     out = []
     pairs = {")": "(", "]": "[", "}": "{"}
-    for l in inp.split("\n"):
+    for l in lines(inp):
         st = []; res = None
         for i, ch in enumerate(l):
             if ch in "([{": st.append((ch, i))
@@ -441,7 +436,7 @@ Output the lines. Text with no words produces no output. The text is ASCII.
 # 28 intervals
 def merge(inp):
     iv = []
-    for l in inp.split("\n"):
+    for l in lines(inp):
         if not l.strip(): continue
         a, b = map(int, l.split())
         iv.append((min(a, b), max(a, b)))
@@ -466,9 +461,9 @@ in ascending order, one per line, as `start end`.
 # 29 lru cache
 from collections import OrderedDict
 def lru(inp):
-    lines = inp.split("\n")
-    cap = int(lines[0]); c = OrderedDict(); out = []
-    for l in lines[1:]:
+    ls = lines(inp)
+    cap = int(ls[0]); c = OrderedDict(); out = []
+    for l in ls[1:]:
         p = l.split()
         if not p: continue
         if p[0] == "put":
@@ -513,7 +508,7 @@ def dates(inp):
             if len(y) != 4 or len(m) != 2 or len(d) != 2: return None
             return datetime.date(int(y), int(m), int(d))
         except Exception: return None
-    for l in inp.split("\n"):
+    for l in lines(inp):
         p = l.split()
         if not p: continue
         if p[0] == "weekday":
@@ -548,7 +543,7 @@ You may not use a date library.
 
 # 31 grid paths
 def grid(inp):
-    rows = [l for l in inp.split("\n") if l.strip()]
+    rows = [l for l in lines(inp) if l.strip()]
     h, w = len(rows), len(rows[0])
     M = 1_000_000_007
     dp = [[0] * w for _ in range(h)]
@@ -574,7 +569,7 @@ If either corner is blocked the answer is 0. A 1×1 open grid has one path.
 # 32 tokenizer
 def tokenize(inp):
     out = []
-    for l in inp.split("\n"):
+    for l in lines(inp):
         toks = []; i = 0; err = None
         while i < len(l):
             ch = l[i]
@@ -620,7 +615,7 @@ character, output `error: unexpected '<char>' at <column>` for that line instead
 # 33 bar chart
 def bars(inp):
     rows = []
-    for l in inp.split("\n"):
+    for l in lines(inp):
         if not l.strip(): continue
         name, val = l.rsplit(" ", 1)
         rows.append((name.strip(), int(val)))
@@ -658,7 +653,7 @@ def col_num(s):
     return n
 def cols(inp):
     out = []
-    for l in inp.split("\n"):
+    for l in lines(inp):
         l = l.strip()
         if not l: continue
         if l.isdigit(): out.append(col_name(int(l)) if int(l) > 0 else "error")
@@ -681,7 +676,7 @@ fit in a signed 64-bit integer.
 # 35 todo list
 def todo(inp):
     items = []; nid = 1; out = []
-    for l in inp.split("\n"):
+    for l in lines(inp):
         if not l.strip(): continue
         cmd, _, rest = l.partition(" ")
         if cmd == "add":

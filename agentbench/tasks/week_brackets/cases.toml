@@ -12,7 +12,7 @@ unclosed ( at 1"""
 input = """
 """
 output = """
-ok"""
+"""
 
 [[visible]]
 input = """

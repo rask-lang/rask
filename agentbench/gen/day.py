@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: (MIT OR Apache-2.0)
-from common import write, cases
+from common import write, cases, lines, sections
 import random
 R = random.Random(7)
 
@@ -25,7 +25,7 @@ When n is 0 the output is empty.
 # 2 digits
 def digits(inp):
     out = []
-    for line in inp.split("\n"):
+    for line in lines(inp):
         line = line.strip()
         if not line: continue
         n = int(line)
@@ -55,7 +55,7 @@ its reversal.
 # 3 grades
 def grades(inp):
     out = []; counts = {}
-    for line in inp.split("\n"):
+    for line in lines(inp):
         line = line.strip()
         if not line: continue
         s = int(line)
@@ -90,7 +90,7 @@ def to_roman(n):
 ROMAN = {to_roman(i): i for i in range(1, 4000)}
 def roman(inp):
     out = []
-    for line in inp.split("\n"):
+    for line in lines(inp):
         line = line.strip()
         if not line: continue
         if line.isdigit():
@@ -118,7 +118,7 @@ Blank lines are skipped.
 
 # 5 stats
 def stats(inp):
-    vals = [float(l) for l in inp.split("\n") if l.strip()]
+    vals = [float(l) for l in lines(inp) if l.strip()]
     if not vals: return "no data"
     c = len(vals); t = sum(vals)
     return "\n".join([f"count {c}", f"sum {t:.2f}", f"min {min(vals):.2f}", f"max {max(vals):.2f}",
@@ -166,9 +166,9 @@ point is the largest one that doesn't pass stop.
 
 # 7 word frequency
 def wf(inp):
-    lines = inp.split("\n")
-    k = int(lines[0].strip())
-    words = " ".join(lines[1:]).lower().split()
+    ls = lines(inp)
+    k = int(ls[0].strip())
+    words = " ".join(ls[1:]).lower().split()
     c = {}
     for w in words: c[w] = c.get(w, 0) + 1
     top = sorted(c.items(), key=lambda kv: (-kv[1], kv[0]))[:k]
@@ -210,7 +210,7 @@ unchanged. Output the shifted text.
 # 9 anagrams
 def anag(inp):
     out = []
-    for line in inp.split("\n"):
+    for line in lines(inp):
         if not line.strip(): continue
         a, b = line.split(",")
         norm = lambda s: sorted(c for c in s.lower() if c.isalpha())
@@ -230,7 +230,7 @@ punctuation are ignored. Two phrases with no letters at all are anagrams.
 # 10 vowels
 def vow(inp):
     out = []
-    for line in inp.split("\n"):
+    for line in lines(inp):
         v = sum(1 for c in line.lower() if c in "aeiou")
         cons = sum(1 for c in line.lower() if "a" <= c <= "z" and c not in "aeiou")
         out.append(f"{v} {cons}")
@@ -250,7 +250,7 @@ accented letters.
 # 11 leap years
 def leap(inp):
     out = []
-    for l in inp.split("\n"):
+    for l in lines(inp):
         if not l.strip(): continue
         y = int(l)
         out.append("leap" if (y % 4 == 0 and y % 100 != 0) or y % 400 == 0 else "common")
@@ -267,7 +267,7 @@ by 100 is not, except that a year divisible by 400 is. Blank lines are skipped.
 # 12 binary / hex
 def bases(inp):
     out = []
-    for l in inp.split("\n"):
+    for l in lines(inp):
         if not l.strip(): continue
         n = int(l)
         sign = "-" if n < 0 else ""
@@ -287,7 +287,7 @@ Blank lines are skipped.
 # 13 triangle
 def tri(inp):
     out = []
-    for l in inp.split("\n"):
+    for l in lines(inp):
         if not l.strip(): continue
         a, b, c = sorted(map(int, l.split()))
         if a <= 0 or a + b <= c: out.append("invalid")
@@ -323,7 +323,7 @@ def rle_dec(s):
     return "".join(out)
 def rle(inp):
     out = []
-    for l in inp.split("\n"):
+    for l in lines(inp):
         if not l: continue
         cmd, _, arg = l.partition(" ")
         out.append(rle_enc(arg) if cmd == "encode" else rle_dec(arg))
@@ -344,10 +344,10 @@ empty line.
 
 # 15 change
 def change(inp):
-    lines = [l for l in inp.split("\n") if l.strip()]
-    coins = list(map(int, lines[0].split()))
+    ls = [l for l in lines(inp) if l.strip()]
+    coins = list(map(int, ls[0].split()))
     out = []
-    for l in lines[1:]:
+    for l in ls[1:]:
         amt = int(l)
         INF = 10**9
         best = [0] + [INF] * amt
@@ -371,7 +371,7 @@ works: with coins `1 3 4`, the amount 6 takes 2 coins (3 + 3), not 3.
 # 16 collatz
 def collatz(inp):
     out = []
-    for l in inp.split("\n"):
+    for l in lines(inp):
         if not l.strip(): continue
         n = int(l); steps = 0; peak = n
         while n != 1:

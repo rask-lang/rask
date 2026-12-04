@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: (MIT OR Apache-2.0)
-from common import write, cases
+from common import write, cases, lines, sections
 import random, heapq, json, re
 R = random.Random(23)
-
-def sections(inp):
-    lines = inp.split("\n")
-    i = lines.index("---")
-    return "\n".join(lines[:i]), "\n".join(lines[i + 1:])
 
 def is_int(s):
     t = s[1:] if s.startswith("-") else s
@@ -19,7 +14,7 @@ def signup(inp):
     out = []; counts = {}
     order = ["missing field", "bad email", "bad age", "age out of range", "duplicate email"]
     seen = set()
-    for n, l in enumerate(inp.split("\n"), 1):
+    for n, l in enumerate(lines(inp), 1):
         if not l.strip(): continue
         f = [x.strip() for x in l.split(";")]
         err = None
@@ -67,14 +62,14 @@ occurred at least once, in the order listed above.
 def index(inp):
     docs_txt, queries = sections(inp)
     idx = {}
-    for l in docs_txt.split("\n"):
+    for l in lines(docs_txt):
         if not l.strip(): continue
         did, _, text = l.partition(":")
         did = did.strip()
         for w in re.findall(r"[a-z0-9]+", text.lower()):
             idx.setdefault(w, set()).add(did)
     out = []
-    for q in queries.split("\n"):
+    for q in lines(queries):
         if not q.strip(): continue
         alts = [a.split() for a in q.split("|")]
         res = set()
@@ -160,7 +155,7 @@ def calc_line(s):
         if peek() is not None: raise CalcError(f"unexpected '{s[pos]}' at {pos + 1}")
         return str(v)
     except CalcError as e: return f"error: {e}"
-def calc(inp): return "\n".join(calc_line(l) for l in inp.split("\n"))
+def calc(inp): return "\n".join(calc_line(l) for l in lines(inp))
 write("month_calc", "An integer calculator", "month", ["recursive descent", "errors", "parsing"], """
 Each line of the input is an integer arithmetic expression. Evaluate it and
 output one line per input line.
@@ -198,13 +193,13 @@ Columns count characters from 1.
 def bfs(inp):
     edges, queries = sections(inp)
     g = {}
-    for l in edges.split("\n"):
+    for l in lines(edges):
         p = l.split()
         if len(p) != 2: continue
         a, b = p
         g.setdefault(a, set()).add(b); g.setdefault(b, set()).add(a)
     out = []
-    for q in queries.split("\n"):
+    for q in lines(queries):
         p = q.split()
         if len(p) != 2: continue
         s, t = p
@@ -250,12 +245,12 @@ their names, and records a node's predecessor the first time it is reached.
 def dijk(inp):
     edges, queries = sections(inp)
     g = {}
-    for l in edges.split("\n"):
+    for l in lines(edges):
         p = l.split()
         if len(p) != 3: continue
         g.setdefault(p[0], []).append((p[1], int(p[2])))
     out = []
-    for q in queries.split("\n"):
+    for q in lines(queries):
         p = q.split()
         if len(p) != 2: continue
         s, t = p
@@ -293,7 +288,7 @@ queries.
 # 41 topological order
 def topo(inp):
     nodes = set(); g = {}; indeg = {}
-    for l in inp.split("\n"):
+    for l in lines(inp):
         p = l.split()
         if not p: continue
         if len(p) == 1: nodes.add(p[0]); continue
@@ -330,7 +325,7 @@ caught in a cycle and those that depend on one, directly or not.
 
 # 42 maze with keys
 def maze(inp):
-    rows = [l for l in inp.split("\n") if l]
+    rows = [l for l in lines(inp) if l]
     h = len(rows); w = max(len(r) for r in rows)
     rows = [r.ljust(w, "#") for r in rows]
     for i in range(h):
@@ -380,7 +375,7 @@ Output the fewest steps from `S` to any `E`, or `-1` if no exit can be reached.
 def life(inp):
     first, _, rest = inp.partition("\n")
     n = int(first)
-    g = [list(r) for r in rest.split("\n") if r]
+    g = [list(r) for r in lines(rest) if r]
     h, w = len(g), len(g[0]) if g else 0
     for _ in range(n):
         ng = [["." for _ in range(w)] for _ in range(h)]
@@ -408,7 +403,7 @@ at once.
 # 44 bigint
 def bigint(inp):
     out = []
-    for l in inp.split("\n"):
+    for l in lines(inp):
         p = l.split()
         if len(p) != 3: continue
         a, op, b = int(p[0]), p[1], int(p[2])
@@ -432,8 +427,8 @@ library.
 # 45 line diff
 def diff(inp):
     a_txt, b_txt = sections(inp)
-    a = a_txt.split("\n") if a_txt else []
-    b = b_txt.split("\n") if b_txt else []
+    a = a_txt
+    b = b_txt
     n, m = len(a), len(b)
     dp = [[0] * (m + 1) for _ in range(n + 1)]
     for i in range(n - 1, -1, -1):
@@ -470,7 +465,7 @@ The texts in the tests have up to 300 lines each.
 
 # 46 sudoku
 def sudoku(inp):
-    rows = [l.strip() for l in inp.split("\n") if l.strip()]
+    rows = [l.strip() for l in lines(inp) if l.strip()]
     g = [[0 if c == "." else int(c) for c in r] for r in rows]
     def ok(i, j, v):
         for k in range(9):
@@ -520,7 +515,7 @@ well under a second.
 
 # 47 small VM
 def vm(inp):
-    prog = [l.split() for l in inp.split("\n")]
+    prog = [l.split() for l in lines(inp)]
     regs = {}; out = []; pc = 0; steps = 0
     def val(x): return int(x) if is_int(x) else regs.get(x, 0)
     while 0 <= pc < len(prog):
@@ -584,7 +579,7 @@ def uf(inp):
     def add(x):
         nonlocal groups
         if x not in parent: parent[x] = x; size[x] = 1; groups += 1
-    for l in inp.split("\n"):
+    for l in lines(inp):
         p = l.split()
         if not p: continue
         if p[0] == "union":
@@ -645,7 +640,7 @@ def glob_match(p, s):
     return m(0, 0)
 def globf(inp):
     out = []
-    for l in inp.split("\n"):
+    for l in lines(inp):
         if not l: continue
         p, _, s = l.partition(" ")
         out.append("match" if glob_match(p, s) else "no match")
@@ -674,10 +669,10 @@ is exponential in the number of `*` will be too slow.
 # 50 json path
 def jsonq(inp):
     doc, queries = sections(inp)
-    try: data = json.loads(doc)
+    try: data = json.loads("\n".join(doc))
     except Exception: return "error: invalid document"
     out = []
-    for q in queries.split("\n"):
+    for q in lines(queries):
         q = q.strip()
         if not q: continue
         cur = data; ok = True

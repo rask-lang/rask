@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // The part before the `---` line and the part after it.
 func sections(input: string) -> (Vec<string>, Vec<string>) {
-    let lines = input.split("\n").to_strings()
+    let lines = input.lines().to_strings()
     mut head: Vec<string> = Vec.new()
     mut tail: Vec<string> = Vec.new()
     mut seen = false
@@ -17,17 +17,10 @@ func sections(input: string) -> (Vec<string>, Vec<string>) {
     return (head, tail)
 }
 
-// A text with nothing in it has no lines; one empty line before the
-// separator is that case.
-func text_lines(lines: Vec<string>) -> Vec<string> {
-    if lines.len() == 1 && lines[0].is_empty() { return Vec.new() }
-    return lines.clone()
-}
-
 func solve(input: string) -> string {
     let (old_part, new_part) = sections(input)
-    let a = text_lines(old_part)
-    let b = text_lines(new_part)
+    let a = old_part
+    let b = new_part
     let n = a.len()
     let m = b.len()
     let width = m + 1

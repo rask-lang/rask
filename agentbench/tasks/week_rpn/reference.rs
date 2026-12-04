@@ -35,7 +35,7 @@ fn evaluate(line: &str) -> Result<i64, String> {
 
 fn solve(input: &str) -> String {
     input
-        .split('\n')
+        .lines()
         .map(|line| match evaluate(line) {
             Ok(value) => value.to_string(),
             Err(message) => format!("error: {message}"),

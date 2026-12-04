@@ -29,7 +29,7 @@ func check_line(line: string) -> string {
 
 func solve(input: string) -> string {
     mut out: Vec<string> = Vec.new()
-    for line in input.split("\n") {
+    for line in input.lines() {
         out.push(check_line(line.to_string()))
     }
     return out.join("\n")
