@@ -207,7 +207,7 @@ impl TypeChecker {
                             expected: a,
                             found: b,
                             span,
-                            convert: Vec::new(),
+                            convert: Default::default(),
                         });
                     }
                 }
@@ -908,7 +908,7 @@ impl TypeChecker {
             expected,
             found: Type::Array { elem: Box::new(elem), len: elems.len().into() },
             span,
-            convert: Vec::new(),
+            convert: Default::default(),
         }
     }
 
@@ -1186,7 +1186,7 @@ impl TypeChecker {
                 expected: Type::option(self.ctx.fresh_var()),
                 found: other.clone(),
                 span,
-                convert: Vec::new(),
+                convert: Default::default(),
             }),
         }
     }
@@ -2065,7 +2065,7 @@ impl TypeChecker {
                             expected: other.clone(),
                             found: self.ctx.literal_default(*id, kind),
                             span,
-                            convert: Vec::new(),
+                            convert: Default::default(),
                         });
                     }
                 }
@@ -2110,7 +2110,7 @@ impl TypeChecker {
                             expected: other.clone(),
                             found: self.ctx.literal_default(*id, kind),
                             span,
-                            convert: Vec::new(),
+                            convert: Default::default(),
                         });
                     }
                 }
@@ -2144,7 +2144,7 @@ impl TypeChecker {
                         expected: t1,
                         found: t2,
                         span,
-                        convert: Vec::new(),
+                        convert: Default::default(),
                     });
                 }
                 let mut progress = false;
@@ -2191,7 +2191,7 @@ impl TypeChecker {
                         expected: t1,
                         found: t2,
                         span,
-                        convert: Vec::new(),
+                        convert: Default::default(),
                     });
                 }
                 // FT1: a parameter's mode is part of the function type. A
@@ -2224,7 +2224,7 @@ impl TypeChecker {
                         expected: t1,
                         found: t2,
                         span,
-                        convert: Vec::new(),
+                        convert: Default::default(),
                     });
                 }
                 let mut progress = false;
@@ -2266,7 +2266,7 @@ impl TypeChecker {
                     expected: t1.clone(),
                     found: t2.clone(),
                     span,
-                    convert: Vec::new(),
+                    convert: Default::default(),
                 };
                 let lens = match (l1, l2) {
                     (ArrayLen::Known(a), ArrayLen::Known(b)) if a == b => false,
@@ -2339,7 +2339,7 @@ impl TypeChecker {
                         expected: t1,
                         found: t2,
                         span,
-                        convert: Vec::new(),
+                        convert: Default::default(),
                     });
                 }
                 let mut progress = false;
@@ -2377,7 +2377,7 @@ impl TypeChecker {
                         expected: t2,
                         found: t1,
                         span,
-                        convert: Vec::new(),
+                        convert: Default::default(),
                     })
                 }
             }
@@ -2392,7 +2392,7 @@ impl TypeChecker {
                         expected: t1,
                         found: t2,
                         span,
-                        convert: Vec::new(),
+                        convert: Default::default(),
                     })
                 }
             }
@@ -2406,7 +2406,7 @@ impl TypeChecker {
                         expected: t1,
                         found: t2,
                         span,
-                        convert: Vec::new(),
+                        convert: Default::default(),
                     })
                 }
             }
@@ -2449,7 +2449,7 @@ impl TypeChecker {
                         expected: t1,
                         found: t2,
                         span,
-                        convert: Vec::new(),
+                        convert: Default::default(),
                     });
                 }
                 self.ctx
@@ -2481,7 +2481,7 @@ impl TypeChecker {
                         expected: t1,
                         found: t2,
                         span,
-                        convert: Vec::new(),
+                        convert: Default::default(),
                     })
                 }
             }
@@ -2505,7 +2505,7 @@ impl TypeChecker {
                 expected: t1,
                 found: t2,
                 span,
-                convert: Vec::new(),
+                convert: Default::default(),
             }),
         }
     }

@@ -49,9 +49,6 @@ pub struct OwnershipResult {
     /// body. A carrying closure holds these and nothing else, and its clone
     /// copies these (mem.closures/CV2).
     pub closure_captures: HashMap<rask_ast::NodeId, Vec<String>>,
-    /// What each `return` moves, keyed by the returned expression: the
-    /// bindings its value takes. See `ReturnMoves`.
-    pub return_moves: ReturnMoves,
     /// Closure literals that capture a link or a `Local` box, so they may not
     /// reach another task (mem.ownership/T2, conc.sync/SH7). A task block
     /// that captures one is an error here; a closure value that reaches
@@ -153,15 +150,6 @@ struct WatchSnapshot {
     given_away: Vec<bool>,
     fields_consumed: usize,
 }
-
-/// The bindings each `return` hands to the caller, keyed by the returned
-/// expression.
-///
-/// Lowering needs it where a `return` doesn't run in the frame it answers
-/// for: the body of a `for` over a sequence is a closure, so `return out`
-/// there moves the enclosing function's `out` from inside a different
-/// function. The frame has to know `out` left on that exit and on no other.
-pub type ReturnMoves = HashMap<rask_ast::NodeId, Vec<String>>;
 
 impl OwnershipResult {
     pub fn is_ok(&self) -> bool {
@@ -581,8 +569,6 @@ pub struct OwnershipChecker<'a> {
     /// The parameters an `extend` header brings into scope, while its methods
     /// are walked (`rask_check::header_type_params`).
     header_type_params: Vec<String>,
-    /// See `OwnershipResult::return_moves`.
-    return_moves: ReturnMoves,
     /// Closure literals whose body assigns to something they captured. MC4
     /// promises the caller sees those writes, which only a borrow capture can
     /// deliver, so these are never swept up by the call-result rule in
@@ -946,7 +932,6 @@ impl<'a> OwnershipChecker<'a> {
             current_fn: None,
             generic_task_borrows: Vec::new(),
             header_type_params: Vec::new(),
-            return_moves: HashMap::new(),
             closure_writes_a_capture: HashSet::new(),
             mutable_captures: Vec::new(),
             fn_take_params: HashMap::new(),
@@ -1453,7 +1438,6 @@ impl<'a> OwnershipChecker<'a> {
             errors: self.errors,
             escaping_closures: self.escaping_closures,
             closure_captures: self.closure_captures,
-            return_moves: self.return_moves,
             task_bound_closures: self.task_bound_closures,
             generic_closure_captures: self.generic_closure_captures,
             lent_captures: self.lent_captures,
@@ -2769,10 +2753,6 @@ impl<'a> OwnershipChecker<'a> {
     /// view rather than a copy. Nothing asks again per instantiation here, so
     /// an unbounded `T` is the move G1a says it is.
     fn element_not_copy(&self, ty: &Type) -> bool {
-        let ty = match ty {
-            Type::Result { ok, err } if **err == Type::None => ok.as_ref(),
-            other => other,
-        };
         self.copy_verdict_params_move(ty) == CopyVerdict::Move
     }
 
@@ -4049,27 +4029,14 @@ impl<'a> OwnershipChecker<'a> {
             }
             StmtKind::Return(expr) => {
                 if let Some(expr) = expr {
-                    let held: Vec<String> = self
-                        .bindings
-                        .iter()
-                        .filter(|(_, st)| Self::is_available(st))
-                        .map(|(n, _)| n.clone())
-                        .collect();
                     self.check_expr(expr);
-                    // What the value took on the way (a constructor's fields),
-                    // and the variable itself when the value *is* one: the
-                    // move `handle_assignment` makes for `let y = x`.
+                    // `return x` hands `x` itself on, the move `handle_assignment`
+                    // makes for `let y = x`. Recorded as a moving read so that a
+                    // sequence loop's body, which reaches `x` through a capture,
+                    // takes it out of the frame rather than copying it.
                     let whole = self.moved_whole(expr);
-                    let mut moved: Vec<String> = held
-                        .into_iter()
-                        .filter(|n| {
-                            whole.as_deref() == Some(n.as_str())
-                                || self.bindings.get(n).is_some_and(|st| !Self::is_available(st))
-                        })
-                        .collect();
-                    if !moved.is_empty() {
-                        moved.sort();
-                        self.return_moves.insert(expr.id, moved);
+                    if whole.is_some() {
+                        self.moving_reads.insert(expr.id);
                     }
                     self.consume_returned_resources(expr);
                     self.give_away_if_lent(expr, Some("return"));
@@ -5688,8 +5655,9 @@ impl<'a> OwnershipChecker<'a> {
                     // `if rows.get(1)? as m` reads the element where it sits,
                     // as `let m = rows.get(1)!` does.
                     self.declare(name.clone(), self.current_block + 1, false);
-                    self.record_lent_binding(name, inner);
-                    if let Some(view) = self.lent_view(name, inner, self.current_block + 1) {
+                    let lent = self.lent_payload(inner);
+                    self.record_lent(name, lent.clone());
+                    if let Some(view) = self.lent_view_of(name, inner, self.current_block + 1, || lent) {
                         self.field_views.insert(name.clone(), view);
                     }
                     if let Some(ty) = self.node_ty(&inner.id).cloned() {
@@ -6905,7 +6873,13 @@ impl<'a> OwnershipChecker<'a> {
                         (holder, lender, None)
                     }
                 };
+                // A lookup answers `T?`, and the element it lends is the `T`.
+                // `rows[0]` answers the element itself: stripping a `?` there
+                // judged a `Vec<string?>`'s element by `string`, which is
+                // Copy, and the element went back to the caller still the
+                // vector's.
                 let ty = self.node_ty(&expr.id)?;
+                let ty = ty.as_option().unwrap_or(ty);
                 if !payload_ok(self, ty) {
                     return None;
                 }
@@ -6950,8 +6924,11 @@ impl<'a> OwnershipChecker<'a> {
             // The default side is fresh; the lookup side is not, and one path
             // out of two is enough to make the return ambiguous.
             ExprKind::NullCoalesce { value, .. } => self.lent_value_where(value, payload_ok),
-            ExprKind::Try { expr } => self.lent_value_where(expr, payload_ok),
-            ExprKind::Unwrap { expr, .. } => self.lent_value_where(expr, payload_ok),
+            // `rows[0]!` hands on the payload, so the payload is what's judged:
+            // a `Vec<Line?>` element is not Copy, the `Line` in it is.
+            ExprKind::Try { expr: inner } | ExprKind::Unwrap { expr: inner, .. } => {
+                self.lent_unwrapped(inner, self.node_ty(&expr.id)?, payload_ok)
+            }
             ExprKind::Ident(name) => self.lent_locals.get(name).cloned(),
             ExprKind::If { then_branch, else_branch, .. } => self
                 .lent_value_where(then_branch, payload_ok)
@@ -6959,18 +6936,44 @@ impl<'a> OwnershipChecker<'a> {
             ExprKind::Block(stmts) => {
                 Self::stmts_tail(stmts).and_then(|e| self.lent_value_where(e, payload_ok))
             }
-            // A part of a lent pair sits in the holder too: `p.1` of the pair
-            // `enumerate().find(…)` picked. Tuples only: a field of a lent
-            // struct is a question for the struct rules.
-            ExprKind::Field { object, .. }
-                if matches!(self.node_ty(&object.id), Some(Type::Tuple(_))) =>
+            // A field read through a link is the node's field where the rack
+            // keeps it (mem.racks/RK2). `return l.v` handed the caller the
+            // node's vector, and the rack freed it again.
+            ExprKind::Field { object, field }
+                if self.node_ty(&object.id).is_some_and(|t| self.is_link_type(t)) =>
             {
                 let ty = self.node_ty(&expr.id)?;
                 if !payload_ok(self, ty) {
                     return None;
                 }
+                let link = Self::render_place(object).unwrap_or_else(|| "link".to_string());
+                Some(LentValue {
+                    call: format!("{}.{}", link, field),
+                    holder: link,
+                    lender: "Rack".to_string(),
+                    payload_ty: self.lent_payload_display(ty),
+                    clone_form: None,
+                    span: expr.span,
+                    place: None,
+                })
+            }
+            // A part of a lent value sits in the holder too: `p.1` of the pair
+            // `enumerate().find(…)` picked, `rows[0].name` of the row the
+            // vector keeps. The copying method answers the whole element, so
+            // the fix is a `.clone()` of the part.
+            ExprKind::Field { object, field } => {
+                let ty = self.node_ty(&expr.id)?;
+                if !payload_ok(self, ty) {
+                    return None;
+                }
                 let lent = self.lent_value_where(object, &|_, _| true)?;
-                Some(LentValue { payload_ty: self.lent_payload_display(ty), span: expr.span, ..lent })
+                Some(LentValue {
+                    call: format!("{}.{}", lent.call, field),
+                    payload_ty: self.lent_payload_display(ty),
+                    clone_form: None,
+                    span: expr.span,
+                    ..lent
+                })
             }
             // An arm that names the whole scrutinee hands on what it lent.
             ExprKind::Match { scrutinee, arms } => arms.iter().find_map(|arm| {
@@ -7012,10 +7015,7 @@ impl<'a> OwnershipChecker<'a> {
     /// payload is copied into the `take` (mem.parameters/PM6b), so it has no
     /// second owner.
     fn check_lent_value_taken(&mut self, object: &Expr, method: &str) {
-        let not_copy = |this: &Self, ty: &Type| match ty {
-            Type::Result { ok, err } if **err == Type::None => !this.is_copy(ok),
-            other => !this.is_copy(other),
-        };
+        let not_copy = |this: &Self, ty: &Type| !this.is_copy(ty);
         let Some(lent) = self.lent_value_where(object, &not_copy) else { return };
         self.errors.push(OwnershipError {
             kind: OwnershipErrorKind::LentValueGivenAway {
@@ -7080,7 +7080,38 @@ impl<'a> OwnershipChecker<'a> {
     /// changing `rows` while `best` is in scope would free it under the
     /// reader (mem.borrowing/S5, E0958). Any payload that isn't Copy: a
     /// string the vector frees is gone as surely as a vector is.
+    /// What `inner` lends, judged by `ty`, the payload a `?`, `!` or
+    /// present-as takes out of it rather than the optional it answers.
+    fn lent_unwrapped(
+        &self,
+        inner: &Expr,
+        ty: &Type,
+        payload_ok: &dyn Fn(&Self, &Type) -> bool,
+    ) -> Option<LentValue> {
+        if !payload_ok(self, ty) {
+            return None;
+        }
+        let lent = self.lent_value_where(inner, &|_, _| true)?;
+        Some(LentValue { payload_ty: self.lent_payload_display(ty), ..lent })
+    }
+
+    /// `lent_value` of the payload `x? as v` binds out of `inner`.
+    fn lent_payload(&self, inner: &Expr) -> Option<LentValue> {
+        let ty = self.node_ty(&inner.id)?;
+        self.lent_unwrapped(inner, ty.as_option().unwrap_or(ty), &Self::element_not_copy)
+    }
+
     fn lent_view(&self, name: &str, init: &Expr, block: u32) -> Option<FieldView> {
+        self.lent_view_of(name, init, block, || self.lent_value(init))
+    }
+
+    fn lent_view_of(
+        &self,
+        name: &str,
+        init: &Expr,
+        block: u32,
+        lent: impl FnOnce() -> Option<LentValue>,
+    ) -> Option<FieldView> {
         if let ExprKind::Ident(src) = &init.kind {
             return self.field_views.get(src).filter(|v| v.lent).cloned().map(|v| FieldView {
                 bound: Some((name.to_string(), init.span)),
@@ -7089,7 +7120,7 @@ impl<'a> OwnershipChecker<'a> {
                 ..v
             });
         }
-        let lent = self.lent_value_where(init, &Self::element_not_copy)?;
+        let lent = lent()?;
         let (root, steps, root_sym) = lent.place?;
         Some(FieldView {
             path: lent.holder,
@@ -7109,7 +7140,7 @@ impl<'a> OwnershipChecker<'a> {
     /// type a reader recognises.
     fn lent_payload_display(&self, ty: &Type) -> String {
         match ty {
-            Type::Result { ok, err } if **err == Type::None => self.lent_payload_display(ok),
+            Type::Result { ok, err } if **err == Type::None => format!("{}?", self.lent_payload_display(ok)),
             Type::Generic { base, args } if !args.is_empty() => {
                 let head = self.program.types.type_name(*base);
                 let inner: Vec<String> = args
@@ -7128,7 +7159,12 @@ impl<'a> OwnershipChecker<'a> {
     /// did. A `mut` rebound to something fresh is no longer lent, and a stale
     /// entry would reject a program that is fine.
     fn record_lent_binding(&mut self, name: &str, init: &Expr) {
-        match self.lent_value(init) {
+        let lent = self.lent_value(init);
+        self.record_lent(name, lent);
+    }
+
+    fn record_lent(&mut self, name: &str, lent: Option<LentValue>) {
+        match lent {
             Some(lent) => {
                 self.lent_locals.insert(name.to_string(), lent);
             }
@@ -10607,16 +10643,20 @@ impl<'a> OwnershipChecker<'a> {
         if self.is_take_all(self.chain_source(iter)) {
             return None;
         }
+        // Whether the loop lends is the source's type's business, never
+        // whether it has a name to print: `for m in try f()` lent like
+        // `for m in f()` but read as owning, and the item given away was
+        // freed with the temporary.
         let place = Self::place_text(iter).or_else(|| Self::call_text(iter));
         let ty = self.node_ty(&iter.id)?;
         let name = match ty {
             Type::Generic { base, .. } => self.program.types.type_name(*base),
             Type::UnresolvedGeneric { name, .. } => name.clone(),
-            Type::Array { .. } => return place.map(|p| (p, false)),
+            Type::Array { .. } => return Some((place.unwrap_or_else(|| "the array".to_string()), false)),
             _ => return None,
         };
         match name.as_str() {
-            "Vec" | "Map" => place.map(|p| (p, false)),
+            "Vec" | "Map" => Some((place.unwrap_or_else(|| "the collection".to_string()), false)),
             // A yield lends its item for one call, whether the sequence walks
             // a collection or made the item itself (type.sequence/SEQ34).
             "Sequence" | "SequenceMut" => Some((place.unwrap_or_else(|| "the sequence".to_string()), true)),
@@ -10640,9 +10680,11 @@ impl<'a> OwnershipChecker<'a> {
         }
     }
 
-    /// `sites()` or `items.clone()`, for a message.
+    /// `sites()`, `try f()` or `items.clone()`, for a message.
     fn call_text(expr: &Expr) -> Option<String> {
         match &expr.kind {
+            ExprKind::Try { expr } => Some(format!("try {}", Self::place_text(expr).or_else(|| Self::call_text(expr))?)),
+            ExprKind::Unwrap { expr, .. } => Some(format!("{}!", Self::place_text(expr).or_else(|| Self::call_text(expr))?)),
             ExprKind::Call { func, .. } => Some(format!("{}()", Self::place_text(func)?)),
             ExprKind::MethodCall { object, method, .. } => {
                 let recv = Self::place_text(object).or_else(|| Self::call_text(object))?;
@@ -12215,7 +12257,6 @@ pub fn check_ownership(
         stdlib.check_decl(decl);
     }
     result.escaping_closures.extend(stdlib.escaping_closures);
-    result.return_moves.extend(stdlib.return_moves);
     // A stdlib closure crosses to a task the same way a program's does.
     result.task_bound_closures.extend(stdlib.task_bound_closures);
     result.lent_captures.extend(stdlib.lent_captures);

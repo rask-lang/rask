@@ -1863,6 +1863,7 @@ mod tests {
             params: vec![],
             ret: Type::String,
             defaults: Vec::new(),
+            doc: None,
         };
 
         types.register_type(TypeDef::Interface {
@@ -1892,6 +1893,7 @@ mod tests {
             no_decode: false,
             reads_as: None,
             temporary: None,
+            doc: None,
             attrs: vec![],
             field_decls: vec![],
         });
@@ -1911,6 +1913,7 @@ mod tests {
             no_decode: false,
             reads_as: None,
             temporary: None,
+            doc: None,
             attrs: vec![],
             field_decls: vec![],
         });
@@ -1930,6 +1933,7 @@ mod tests {
             no_decode: false,
             reads_as: None,
             temporary: None,
+            doc: None,
             attrs: vec![],
             field_decls: vec![],
         });
@@ -1977,6 +1981,7 @@ pub fn substitute_signature(m: &MethodSig, map: &HashMap<String, Type>) -> Metho
             .collect(),
         ret: substitute_type(&m.ret, map),
         defaults: m.defaults.clone(),
+        doc: m.doc.clone(),
     }
 }
 

@@ -120,7 +120,7 @@ fn visit_stmt_named<'a>(stmt: &'a MirStmt, f: &mut impl FnMut(Named<'a>)) {
         }
         MirStmtKind::RcInc { local }
         | MirStmtKind::RcDec { local }
-        | MirStmtKind::RcDecContents { local }
+        | MirStmtKind::Drop { local }
         | MirStmtKind::RcIncContents { local, .. } => f(Named::Local(*local)),
         MirStmtKind::ReleaseSlot { addr, .. } => f(Named::Local(*addr)),
         // Bookkeeping: an arm copies the value into the frame's unwind record
@@ -195,7 +195,7 @@ fn visit_stmt_mentions(stmt: &MirStmt, f: &mut impl FnMut(LocalId)) {
         | MirStmtKind::InterfaceDrop { .. }
         | MirStmtKind::RcInc { .. }
         | MirStmtKind::RcDec { .. }
-        | MirStmtKind::RcDecContents { .. }
+        | MirStmtKind::Drop { .. }
         | MirStmtKind::RcIncContents { .. }
         | MirStmtKind::ReleaseSlot { .. }
         | MirStmtKind::MovedOut { .. } => {}
@@ -323,7 +323,7 @@ pub fn visit_stmt_use_locals_mut(
         }
         MirStmtKind::RcInc { local }
         | MirStmtKind::RcDec { local }
-        | MirStmtKind::RcDecContents { local }
+        | MirStmtKind::Drop { local }
         | MirStmtKind::RcIncContents { local, .. } => f(local, UseKind::Value),
         // The variable's storage: a `mutate` parameter's pointer, or a local a
         // closure reaches by address, which `addr_taken` keeps in memory. The

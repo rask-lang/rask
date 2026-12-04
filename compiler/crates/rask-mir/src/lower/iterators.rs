@@ -1320,6 +1320,11 @@ impl<'a> MirLowerer<'a> {
                     // still owns it, so releasing the pair mustn't free it.
                     let tuple_ty = MirType::Tuple(vec![MirType::I64, current_ty.borrowed()]);
                     let tuple_local = self.builder.alloc_temp(tuple_ty.clone());
+                    // A new pair each turn: a string in it holds a reference
+                    // of its own, which a pair a later filter turns away has
+                    // to release. Unmarked, the pair counted as nobody's and
+                    // that reference leaked.
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: tuple_local }));
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
                         addr: tuple_local,
                         offset: 0,
@@ -1443,7 +1448,7 @@ impl<'a> MirLowerer<'a> {
     /// push moves them in (SEQ47). A chain of only `filter`/`take`/`skip`
     /// pushes items it was lent — Copy ones, the checker sees to that — and
     /// the push is a hand-over of a view, which takes a reference of its own
-    /// the way any view given to a keeper does (`rc_insert`). Before that, a
+    /// the way any view given to a keeper does (`frees`). Before that, a
     /// lent chain built a vector that owned nothing, so describing its
     /// elements released what the source still held (#1419). Over a vector
     /// made for the chain each item is moved out of it (`chain_owns_items`).
@@ -2078,7 +2083,7 @@ impl<'a> MirLowerer<'a> {
 
         // The seed is the element where it sits, so it goes into the
         // accumulator on a way of its own: stored into the option there, it
-        // is a view handed to a keeper, and `rc_insert` gives the accumulator
+        // is a view handed to a keeper, and the free pass gives the accumulator
         // its own copy. Joined with the closure's answer on the way into
         // `store_block`, it was half view and half owned, so nobody copied it
         // and replacing the accumulator freed the source's first element.
@@ -2524,6 +2529,7 @@ impl<'a> MirLowerer<'a> {
         }
         let word = rask_layout::size_of(&MirType::I64, self.ctx.target());
         let pair = self.builder.alloc_temp(MirType::Tuple(vec![MirType::I64, setup.elem_ty.borrowed()]));
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: pair }));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
             addr: pair,
             offset: 0,
@@ -2760,6 +2766,7 @@ impl<'a> MirLowerer<'a> {
     ) -> (MirOperand, MirType) {
         let tuple_ty = MirType::Tuple(vec![first.1.clone(), second.1.clone()]);
         let result_local = self.builder.alloc_temp(tuple_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result_local }));
         let offsets = rask_layout::tuple_offsets(&[first.1.clone(), second.1.clone()], self.ctx.target());
         for ((op, ty), offset) in [first, second].into_iter().zip(offsets) {
             let elem_size = rask_layout::size_of(&ty, self.ctx.target());

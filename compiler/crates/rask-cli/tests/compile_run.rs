@@ -3819,6 +3819,80 @@ fn join_through_a_variable_is_io() {
     assert_eq!(output.matches("in a loop with no").count(), 1, "only the handle's join: {}", output);
 }
 
+// `let t = line.trim()` is the first thing everyone writes, and the errors
+// for it named the rule without the reason: "`StringSlice` is declared
+// `@temporary`", "Rask is statically typed". Now they say what a slice is and
+// what each way of keeping one costs, in the words of the doc comments on the
+// type and on its methods. The view's doc has a second paragraph, which stays
+// out.
+#[test]
+fn a_kept_slice_says_what_it_is_and_what_each_fix_costs() {
+    let out = check_output(
+        "func main() {\n\
+         \x20   let line = \"  hi  \"\n\
+         \x20   mut rows: Vec<string> = Vec.new()\n\
+         \x20   let t = line.trim()\n\
+         \x20   rows.push(line.trim())\n\
+         \x20   println(\"{rows.len()}\")\n\
+         }\n",
+    );
+    let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("E0303") && flat.contains("E0308"), "{out}");
+    assert!(flat.contains("`StringSlice`: A piece of a string that reads the string's own bytes"), "what it is: {out}");
+    assert!(flat.contains("`.view()` keeps it as a `StringView`. No copy, and the whole source string stays alive as long as the view does `.to_string()`"), "the view's cost: {out}");
+    assert!(flat.contains("`.to_string()` keeps it as a `string`. Copies the slice's bytes"), "the copy's cost: {out}");
+    assert!(flat.contains("convert it: `x.to_string()`. Copies the slice's bytes"), "the mismatch says it too: {out}");
+    assert!(!flat.contains("statically typed"), "{out}");
+}
+
+// Nothing above names a string slice: a program's own `@temporary` type gets
+// its doc comments quoted the same way: the first paragraph, wrapped lines
+// joined, as written (lowering the first letter to fit it into a sentence made
+// `I/O` into `i/O`). One without doc comments gets the plain wording.
+#[test]
+fn a_programs_own_temporary_type_is_described_from_its_doc_comments() {
+    let program = |docs: bool| {
+        let d = |line: &str| if docs { format!("{line}\n") } else { String::new() };
+        format!(
+            "{}@temporary(keep: [owned])\n\
+             struct Window {{\n\
+             \x20   rows: Vec<i64>\n\
+             }}\n\
+             extend Window {{\n\
+             {}\
+             \x20   public func owned(self) -> Vec<i64> {{\n\
+             \x20       return self.rows.clone()\n\
+             \x20   }}\n\
+             }}\n\
+             func window(rows: Vec<i64>) -> Window {{\n\
+             \x20   return Window(rows: rows.clone())\n\
+             }}\n\
+             func total(rows: Vec<i64>) -> usize {{\n\
+             \x20   return rows.len()\n\
+             }}\n\
+             func main() {{\n\
+             \x20   let rows: Vec<i64> = [1, 2, 3]\n\
+             \x20   let w = window(rows)\n\
+             \x20   println(\"{{total(window(rows))}}\")\n\
+             }}\n",
+            d("/// A run of rows looked\n/// at in place.\n///\n/// More about windows that an error shouldn't quote."),
+            d("    /// I/O free: clones\n    /// every row."),
+        )
+    };
+    let flat = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    let with = flat(check_output(&program(true)));
+    assert!(with.contains("`Window`: A run of rows looked at in place. It lives for the expression"), "{with}");
+    assert!(with.contains("`.owned()` keeps it as a `Vec<i64>`. I/O free: clones every row ="), "{with}");
+    assert!(with.contains("convert it: `x.owned()`. I/O free: clones every row ="), "{with}");
+    assert!(!with.contains("shouldn't quote"), "first paragraph only: {with}");
+
+    let without = flat(check_output(&program(false)));
+    assert!(without.contains("`Window` is declared `@temporary`: a value lives for the expression"), "{without}");
+    assert!(without.contains("`.owned()` keeps it as a `Vec<i64>` = why"), "{without}");
+    assert!(without.contains("convert it: `x.owned()` = why: Rask is statically typed"), "{without}");
+}
+
 #[test]
 fn error_message_includes_line_number() {
     let output = check_output("func main() {\n    let x: i32 = \"hello\"\n}");

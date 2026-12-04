@@ -98,6 +98,11 @@ pub enum Event {
     /// `dst` also reaches into whatever `base` holds, on top of what it
     /// reached already: a scratch slot filled field by field.
     ViewAlso { dst: LocalId, base: LocalId },
+    /// `base` was stored into `dst`'s slot. When nothing `base` holds is
+    /// ours, nothing `dst` holds is from here on: an option built around an
+    /// element read where it sits is the element, not a value of its own.
+    /// What `base` owned it hands over, which is the store's own event.
+    StoredViews { dst: LocalId, base: LocalId },
     /// `dst` holds a new value, ours exactly when what every one of `srcs`
     /// held was ours here, and each is handed over either way. A call that
     /// gives back one of the containers it took, or one it built in their
@@ -132,7 +137,8 @@ impl Event {
             | Event::Remake { dst, .. }
             | Event::Part { dst, .. }
             | Event::View { dst, .. }
-            | Event::ViewAlso { dst, .. } => *dst,
+            | Event::ViewAlso { dst, .. }
+            | Event::StoredViews { dst, .. } => *dst,
         }
     }
 }
@@ -303,11 +309,17 @@ impl State {
         self.bind.get(&name).is_some_and(|s| s.iter().any(|b| b.value() == Some(v)))
     }
 
-    /// Names that certainly hold `v` itself.
+    /// Names that certainly hold `v` itself. What else a holder views
+    /// (`ViewAlso`) doesn't change what it holds: a box lent a struct holds
+    /// the box, and its drop is the box's. A view of `v` itself does: on that
+    /// path the name's bytes are stale (`written_through`).
     fn holders(&self, v: Value) -> Vec<LocalId> {
         self.bind
             .iter()
-            .filter(|(_, s)| s.len() == 1 && s.contains(&Bind::Own(v)))
+            .filter(|(_, s)| {
+                let mut held = s.iter().filter(|b| !matches!(b, Bind::View(w) if *w != v));
+                held.next() == Some(&Bind::Own(v)) && held.next().is_none()
+            })
             .map(|(n, _)| *n)
             .collect()
     }
@@ -508,7 +520,8 @@ enum Exit {
     All,
     /// Those held under none of these names.
     Except(BTreeSet<LocalId>),
-    /// Those held under one of `read`, and those made in one of `made_in`.
+    /// Those held under one of `read`, and those made in one of `made_in`
+    /// that no later body reads.
     /// And a value the body took in that nothing after it reads, whatever it
     /// holds it under by now: a body that writes a new value over the one it
     /// read leaves the old one held by no name that was live into the chain.
@@ -734,6 +747,17 @@ fn apply(
                 let cur = st.bind.entry(*dst).or_default();
                 cur.extend(seen);
             }
+            Event::StoredViews { dst, base } => {
+                let held = st.binds(*base);
+                if !held.is_empty() && held.iter().all(|b| matches!(b, Bind::View(_) | Bind::Other)) {
+                    for b in st.binds(*dst) {
+                        if let Bind::Own(v) = b {
+                            st.own.insert(v, false);
+                        }
+                    }
+                    st.bind.insert(*dst, held);
+                }
+            }
             Event::Remake { dst, srcs } => {
                 let ours = !srcs.is_empty()
                     && srcs.iter().all(|src| {
@@ -852,6 +876,34 @@ fn hand_over(st: &mut State, moved: &BTreeSet<LocalId>, n: LocalId) {
 
 fn make(st: &mut State, n: LocalId, bi: usize, si: usize) {
     let v = Value { block: bi as u32, at: si as u32, name: n };
+    // A loop runs this statement again while the last run's value is still
+    // held: `rest = *next` takes the next cell out of the one `rest` holds,
+    // which dies only once the take has read it. Both runs would be one value
+    // here, and the old one was never released. The old one moves to a value
+    // of its own, named for a name still holding it, and is released when
+    // that name dies.
+    if st.owned(v) {
+        let holder = st.bind.iter().find(|(k, b)| **k != n && b.contains(&Bind::Own(v))).map(|(k, _)| *k);
+        if let Some(holder) = holder {
+            let old = Value { block: bi as u32, at: si as u32, name: holder };
+            for binds in st.bind.values_mut() {
+                let moved: BTreeSet<Bind> = binds
+                    .iter()
+                    .map(|b| match *b {
+                        Bind::Own(x) if x == v => Bind::Own(old),
+                        Bind::Part(x) if x == v => Bind::Part(old),
+                        Bind::View(x) if x == v => Bind::View(old),
+                        b => b,
+                    })
+                    .collect();
+                *binds = moved;
+            }
+            st.own.insert(old, true);
+            if let Some(g) = st.guard.remove(&v) {
+                st.guard.insert(old, g);
+            }
+        }
+    }
     st.bind.insert(n, BTreeSet::from([Bind::Own(v)]));
     st.own.insert(v, true);
     st.guard.remove(&v);
@@ -919,16 +971,41 @@ fn join(
         // when every path brings one that's ours and nothing else needs.
         if entry_live.contains(&n) {
             let mut takes = Vec::new();
+            // Paths that bring nothing of ours: a literal before a loop that
+            // builds the next value each turn (`mut s = ""`, then `s =
+            // "{s}x"`). The join's value is ours only under a flag then, but
+            // it is still a new one each turn. Bound to the value the body
+            // makes instead, last turn's string and this turn's shared one
+            // identity, and making this turn's forgot last turn's unreleased.
+            // Only at a loop head, the value coming round the back edge: an
+            // `if c { h.label } else { Tag(…) }` joins a field moved out of
+            // `h` on one arm, which the old passes see as nothing of ours,
+            // and taking the join over dropped `h.name` on that path.
+            let mut none = Vec::new();
+            // What the name views on any path stays viewed by the joined value.
+            let mut views: BTreeSet<Bind> = BTreeSet::new();
+            let rpo_at = |b: usize| sh.rpo.iter().position(|x| *x == b);
+            let back_edge = |k: usize| matches!((rpo_at(preds[k]), rpo_at(bi)), (Some(p), Some(b)) if p >= b);
             for (k, st) in seen.iter().enumerate() {
-                let one = (sets[k].len() == 1).then(|| *sets[k].iter().next().unwrap());
+                if sets[k] == BTreeSet::from([Bind::Other]) && !back_edge(k) {
+                    none.push(k);
+                    continue;
+                }
                 // A view never holds what it reaches into, so it can't take
                 // it over. `let r = if … { A{…} as any R } else { B{…} as any
                 // R }` joined two boxes that only view their structs into one
                 // value owned by `r`, and released the structs through the
-                // box — the box freed twice and its contents leaked.
-                let Some(v) = one.filter(|b| !matches!(b, Bind::View(_))).and_then(Bind::value) else {
+                // box — the box freed twice and its contents leaked. A box
+                // that views its struct is held as the box plus the view: the
+                // box is taken over and the view kept, so the struct stays
+                // needed while the joined value lives.
+                let (seen_views, held): (Vec<Bind>, Vec<Bind>) =
+                    sets[k].iter().partition(|b| matches!(b, Bind::View(_)));
+                let one = (held.len() == 1).then(|| held[0]);
+                let Some(v) = one.and_then(Bind::value) else {
                     break;
                 };
+                views.extend(seen_views);
                 if !st.owned(v) || absorbed.iter().any(|(p, w)| *p == k && *w == v) {
                     break;
                 }
@@ -938,10 +1015,15 @@ fn join(
                 }
                 takes.push((k, v));
             }
-            if takes.len() == seen.len() {
+            if !takes.is_empty()
+                && takes.len() + none.len() == seen.len()
+                && (none.is_empty() || takes.iter().all(|(k, _)| back_edge(*k)))
+            {
                 let j = Value { block: bi as u32, at: u32::MAX, name: n };
                 // A value that came in under a flag is taken over under it.
-                let srcs: Vec<(usize, FlagSrc)> = takes.iter().map(|(k, v)| (preds[*k], flag_of(*k, *v))).collect();
+                let mut srcs: Vec<(usize, FlagSrc)> =
+                    takes.iter().map(|(k, v)| (preds[*k], flag_of(*k, *v))).collect();
+                srcs.extend(none.iter().map(|k| (preds[*k], FlagSrc::No)));
                 if srcs.iter().any(|(_, s)| *s != FlagSrc::Yes) {
                     let key = GuardKey { block: bi as u32, value: j };
                     out.guard.insert(j, key);
@@ -949,7 +1031,9 @@ fn join(
                 }
                 absorbed.extend(takes);
                 joined.push(j);
-                out.bind.insert(n, BTreeSet::from([Bind::Own(j)]));
+                let mut held = views;
+                held.insert(Bind::Own(j));
+                out.bind.insert(n, held);
                 continue;
             }
         }
@@ -1143,159 +1227,6 @@ fn solve(
     (entries, exits, defs)
 }
 
-/// Joins where a value is still needed, seen from each block.
-///
-/// Releasing a value on a path that later meets one where it is still needed
-/// leaves it the frame's on one path into the join and not the other. From
-/// there on it can't be released at all: no name certainly holds it. So a
-/// value dead on one path waits until it is dead on every path that meets
-/// it, and goes once, after the join.
-///
-/// It also keeps the releases placed so far. They are placed a round at a
-/// time against the states of that round, so one placed after a join stays
-/// there, unguarded, when a later round finds the value dead on one edge into
-/// the join. A release on that edge would free it a second time further on.
-struct NeededLater {
-    succs: Vec<Vec<usize>>,
-    /// Per value, the edges `(from, join)` into a join that still need it
-    /// there.
-    needing: std::collections::BTreeMap<Value, HashSet<(usize, usize)>>,
-    joins: HashSet<usize>,
-    /// Per value, where it is already released: `(block, statement)` and
-    /// edges `(from, to)`.
-    released_at: std::collections::BTreeMap<Value, Vec<(usize, usize)>>,
-    released_on: std::collections::BTreeMap<Value, HashSet<(usize, usize)>>,
-}
-
-impl NeededLater {
-    /// Needed on an edge into a join when a name live there holds it both in
-    /// the joined state and as that edge sees it. The joined state alone
-    /// unions what every way in brings: `let a = make(0) catch _ => Vec.new()`
-    /// joins the payload read out of the result with the handler's new
-    /// vector, so `a` might hold part of the result. On the handler's edge it
-    /// can't, and reading the union there kept the result needed past the
-    /// join, where nothing released it: the error it carried leaked (#2003).
-    fn new(
-        func: &MirFunction,
-        sh: &Shape,
-        live: &Live,
-        entries: &[Option<State>],
-        exits: &[Option<State>],
-        kills: &Kills,
-    ) -> Self {
-        let mut needing: std::collections::BTreeMap<Value, HashSet<(usize, usize)>> = Default::default();
-        for b in 0..func.blocks.len() {
-            if sh.preds[b].len() < 2 {
-                continue;
-            }
-            let Some(e) = &entries[b] else { continue };
-            let first = func.blocks[b]
-                .statements
-                .iter()
-                .take_while(|s| matches!(s.kind, MirStmtKind::Phi { .. }))
-                .count();
-            let live_in = &live.at[b][first];
-            for &p in &sh.preds[b] {
-                let Some(px) = &exits[p] else { continue };
-                let seen = edge_view(b, p, sh, px, kills);
-                for v in e.own.keys() {
-                    if e.needed(*v, live_in) && seen.needed(*v, live_in) {
-                        needing.entry(*v).or_default().insert((p, b));
-                    }
-                }
-            }
-        }
-        let joins = (0..func.blocks.len()).filter(|b| sh.preds[*b].len() >= 2).collect();
-        // Only releases that run on every path through them. A flagged one
-        // runs only where its flag is set: a `return` from inside a match arm
-        // released the arm's struct at the function's end under a flag, and
-        // reading that as covering the arm's normal exit, where the flag is
-        // clear, left the struct unreleased there (#2038).
-        let mut released_at: std::collections::BTreeMap<Value, Vec<(usize, usize)>> = Default::default();
-        for (b, si, v) in kills.at.iter().filter(|k| !kills.guarded_at.contains(k)) {
-            released_at.entry(*v).or_default().push((*b, *si));
-        }
-        let mut released_on: std::collections::BTreeMap<Value, HashSet<(usize, usize)>> = Default::default();
-        for (from, to, v) in kills.edges.iter().filter(|k| !kills.guarded_edges.contains(k)) {
-            released_on.entry(*v).or_default().insert((*from, *to));
-        }
-        NeededLater { succs: sh.succs.clone(), needing, joins, released_at, released_on }
-    }
-
-    /// `v` is already released somewhere past statement `si` of `bi`.
-    fn released_after(&self, bi: usize, si: usize, v: Value) -> bool {
-        self.released_at.get(&v).is_some_and(|at| at.iter().any(|&(b, s)| b == bi && s > si))
-            || self.succs[bi].iter().any(|&c| self.released_past(bi, c, v))
-    }
-
-    /// `v` is already released on the edge `from` → `b` or somewhere a path
-    /// over it reaches, short of the block that makes `v` again.
-    fn released_past(&self, from: usize, b: usize, v: Value) -> bool {
-        let at = self.released_at.get(&v);
-        let on = self.released_on.get(&v);
-        if at.is_none() && on.is_none() {
-            return false;
-        }
-        let made = v.block as usize;
-        let mut seen: HashSet<usize> = HashSet::new();
-        let mut frontier = vec![(from, b)];
-        while let Some((x, s)) = frontier.pop() {
-            if on.is_some_and(|on| on.contains(&(x, s))) {
-                return true;
-            }
-            if s == made || !seen.insert(s) {
-                continue;
-            }
-            if at.is_some_and(|at| at.iter().any(|&(b, _)| b == s)) {
-                return true;
-            }
-            frontier.extend(self.succs[s].iter().map(|&t| (s, t)));
-        }
-        false
-    }
-
-    /// Some join reachable over the edge `from` → `b` still needs `v` on the
-    /// edge it is reached by. Not through the block that makes `v`: past it,
-    /// it is the next turn's.
-    ///
-    /// A join reached over an edge that doesn't need `v` ends the search down
-    /// that way: no name live there holds it, so nothing past it can.
-    fn from(&self, from: usize, b: usize, v: Value) -> bool {
-        let Some(edges) = self.needing.get(&v) else { return false };
-        let made = v.block as usize;
-        let mut seen: HashSet<usize> = HashSet::new();
-        let mut frontier = vec![(from, b)];
-        while let Some((x, s)) = frontier.pop() {
-            if s == made {
-                continue;
-            }
-            if edges.contains(&(x, s)) {
-                return true;
-            }
-            if self.joins.contains(&s) || !seen.insert(s) {
-                continue;
-            }
-            frontier.extend(self.succs[s].iter().map(|&t| (s, t)));
-        }
-        false
-    }
-}
-
-/// Where a release may go.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Placement {
-    /// Right after the last use, inside a block or on an edge. For values
-    /// whose every reader this analysis is told about.
-    LastUse,
-    /// Only where the scope a value was made in ends: before a return, on a
-    /// loop's back edge, on an edge out of the region its making dominates,
-    /// and on the way into a block several paths meet at. For values that may
-    /// have readers this analysis can't see — a pointer into a vector's
-    /// buffer — so freeing between a last named use and the end of the scope
-    /// would be freeing under them.
-    ScopeEnd,
-}
-
 /// Where each value this frame owns is released and under which name, and
 /// where its unwind slot is armed and disarmed.
 pub struct Plan {
@@ -1318,7 +1249,7 @@ pub struct Plan {
 pub type MovedOut = (usize, usize, LocalId, Vec<LocalId>, Option<usize>);
 
 /// Where each value this frame owns is released, and under which name.
-pub fn plan(func: &MirFunction, facts: &Facts, placement: Placement) -> Plan {
+pub fn plan(func: &MirFunction, facts: &Facts) -> Plan {
     if func.blocks.is_empty() {
         return Plan { releases: Vec::new(), unwind: Vec::new(), guards: Vec::new(), moved_out: Vec::new() };
     }
@@ -1357,12 +1288,8 @@ pub fn plan(func: &MirFunction, facts: &Facts, placement: Placement) -> Plan {
     let edges: usize = sh.succs.iter().map(|s| s.len()).sum();
     for _ in 0..(4 * edges + 64) {
         let (entries, exits, _) = solve(func, facts, &sh, &live, &kills, &mut HashSet::new());
-        let later = NeededLater::new(func, &sh, &live, &entries, &exits, &kills);
         {
-            let mut found = match placement {
-                Placement::LastUse => after_last_use(func, facts, &sh, &live, &entries, &kills, &later),
-                Placement::ScopeEnd => before_overwrite(func, facts, &live, &entries, &kills),
-            };
+            let mut found = before_overwrite(func, facts, &live, &entries, &kills);
             // One release per value per solve, the earliest in program order.
             // Each block was read against entries that don't know about the
             // others' releases yet, so a value whose last use is in one block
@@ -1388,11 +1315,9 @@ pub fn plan(func: &MirFunction, facts: &Facts, placement: Placement) -> Plan {
                 continue;
             }
         }
-        let found = on_edges(func, facts, &sh, &live, &entries, &exits, &kills, &later, placement);
+        let found = on_edges(func, facts, &sh, &live, &entries, &exits, &kills);
         if found.is_empty() {
-            if placement == Placement::ScopeEnd {
-                before_returns(func, facts, &live, &entries, &kills, &mut flags, &mut out);
-            }
+            before_returns(func, facts, &live, &entries, &kills, &mut flags, &mut out);
             break;
         }
         // One edge per solve, the earliest in program order: a release on it
@@ -1435,6 +1360,11 @@ pub fn plan(func: &MirFunction, facts: &Facts, placement: Placement) -> Plan {
         for bi in 0..func.blocks.len() {
             eprintln!("bb{} entry {:?}", ids[bi].0, entries[bi]);
             eprintln!("    live in {:?} out {:?}", live.at[bi][0], live.out[bi]);
+            for (si, ev) in facts.events[bi].iter().enumerate().filter(|(_, e)| !e.is_empty()) {
+                eprintln!("    {si}: {ev:?}");
+            }
+            eprintln!("    term: {:?}", facts.terminator_events[bi]);
+            eprintln!("    exit own {:?}", exits[bi].as_ref().map(|e| &e.own));
         }
         eprintln!("fill updates {:?}", updates);
         eprintln!("releases {:?}", out);
@@ -1520,7 +1450,12 @@ fn before_overwrite(
             let before = st.clone();
             apply(&mut st, &facts.moved_parts, &facts.events[bi][si], bi, si, &live.at[bi][si + 1], &mut HashSet::new());
             killed_at(&mut st, kills, bi, si);
-            let MirStmtKind::Store { addr: slot, .. } = &func.blocks[bi].statements[si].kind else { continue };
+            // A store over the whole slot, or zeroing it for a new value.
+            let (MirStmtKind::Store { addr: slot, .. } | MirStmtKind::ZeroAggregate { local: slot }) =
+                &func.blocks[bi].statements[si].kind
+            else {
+                continue;
+            };
             if !facts.kills[bi][si].contains(slot) || facts.reads[bi][si].contains(slot) {
                 continue;
             }
@@ -1530,76 +1465,6 @@ fn before_overwrite(
                 }
                 out.push((bi, si, si, *slot, v, st.guard.remove(&v)));
                 st.own.insert(v, false);
-            }
-        }
-    }
-    out
-}
-
-/// Releases right after a value's last use inside a block: `(block,
-/// statement, name, value)`.
-fn after_last_use(
-    func: &MirFunction,
-    facts: &Facts,
-    sh: &Shape,
-    live: &Live,
-    entries: &[Option<State>],
-    kills: &Kills,
-    later: &NeededLater,
-) -> Vec<(usize, usize, usize, LocalId, Value, Option<GuardKey>)> {
-    let mut out = Vec::new();
-    for bi in 0..func.blocks.len() {
-        let Some(entry) = &entries[bi] else { continue };
-        let mut st = entry.clone();
-        // A parameter owned from entry that nothing ever reads: `take self`
-        // on a method that builds its answer from the other arguments. With
-        // no statement to follow, it goes before the first.
-        if bi == 0 {
-            let unread: Vec<Value> = facts
-                .owned
-                .iter()
-                .map(|n| Value { block: 0, at: u32::MAX - 1, name: *n })
-                .filter(|v| st.owned(*v) && !st.needed(*v, &live.at[0][0]))
-                .collect();
-            for v in unread {
-                if let Some(name) = pick(&st, v, &[]) {
-                    out.push((0, ENTRY, 0, name, v, st.guard.remove(&v)));
-                    st.own.insert(v, false);
-                }
-            }
-        }
-        for si in 0..func.blocks[bi].statements.len() {
-            if is_phi(func, bi, si) {
-                continue;
-            }
-            let before = st.clone();
-            apply(&mut st, &facts.moved_parts, &facts.events[bi][si], bi, si, &live.at[bi][si + 1], &mut HashSet::new());
-            killed_at(&mut st, kills, bi, si);
-            let touched: Vec<LocalId> = facts.reads[bi][si]
-                .iter()
-                .chain(facts.kills[bi][si].iter())
-                .copied()
-                .chain(facts.events[bi][si].iter().map(Event::name))
-                .collect();
-            let values: Vec<Value> = st.own.iter().filter(|(_, o)| **o).map(|(v, _)| *v).collect();
-            for v in values {
-                if st.needed(v, &live.at[bi][si + 1]) {
-                    continue;
-                }
-                let made_here = v.block as usize == bi && v.at as usize == si;
-                let alive_before = (before.owned(v) && before.needed(v, &live.at[bi][si]))
-                    || made_here
-                    || touched.iter().any(|n| before.mentions(*n, v) || st.mentions(*n, v));
-                if !alive_before
-                    || sh.succs[bi].iter().any(|&c| later.from(bi, c, v))
-                    || later.released_after(bi, si, v)
-                {
-                    continue;
-                }
-                if let Some(name) = pick(&st, v, &touched) {
-                    out.push((bi, si, si + 1, name, v, st.guard.remove(&v)));
-                    st.own.insert(v, false);
-                }
             }
         }
     }
@@ -1616,8 +1481,6 @@ fn on_edges(
     entries: &[Option<State>],
     exits: &[Option<State>],
     kills: &Kills,
-    later: &NeededLater,
-    placement: Placement,
 ) -> Vec<(usize, usize, LocalId, Value, Option<GuardKey>)> {
     let mut out = Vec::new();
     for pi in 0..func.blocks.len() {
@@ -1646,32 +1509,30 @@ fn on_edges(
                 if !seen.owned(v) || seen.needed(v, &live.at[bi][first]) {
                     continue;
                 }
-                let site = match placement {
-                    // Needed on the way out because another successor reads
-                    // it; dead on the way in here.
-                    Placement::LastUse => {
-                        px.needed(v, &p_out) && !later.from(pi, bi, v) && !later.released_past(pi, bi, v)
-                    }
-                    // The last chance: past this edge the value isn't
-                    // certainly ours any more, because another way in
-                    // doesn't bring it — a back edge, the edge out of the arm
-                    // that made it, a join where another path handed it on.
-                    // Anywhere else it is still ours further on, and waits.
-                    // A join value made at `bi` is a new one on every way
-                    // in, so the one arriving here is always the last turn's.
-                    //
-                    // And a name live past the join that holds it only as
-                    // another way in brings it was written over on this one:
-                    // `last = l` in a loop. Its scope ended at the write. Left
-                    // for the function's end, the name there held this value
-                    // or a later turn's, and neither was released.
-                    Placement::ScopeEnd => {
+                // The last chance: past this edge the value isn't
+                // certainly ours any more, because another way in
+                // doesn't bring it — a back edge, the edge out of the arm
+                // that made it, a join where another path handed it on.
+                // Anywhere else it is still ours further on, and waits.
+                // A join value made at `bi` is a new one on every way
+                // in, so the one arriving here is always the last turn's.
+                //
+                // And a name live past the join that holds it only as
+                // another way in brings it was written over on this one:
+                // `last = l` in a loop. Its scope ended at the write. Left
+                // for the function's end, the name there held this value
+                // or a later turn's, and neither was released.
+                let site = {
                         let remade = v.block as usize == bi && v.at == u32::MAX;
                         let written_over = entries[bi]
                             .as_ref()
                             .is_some_and(|e| e.needed(v, &live.at[bi][first]));
-                        remade || written_over || !entries[bi].as_ref().is_some_and(|e| e.owned(v))
-                    }
+                        // Dead here, and past the join no name certainly
+                        // holds it: the slot it sits in holds another turn's
+                        // value on the other way in, so no later release
+                        // could name it.
+                        let unnamed = entries[bi].as_ref().is_some_and(|e| e.holders(v).is_empty());
+                        remade || written_over || unnamed || !entries[bi].as_ref().is_some_and(|e| e.owned(v))
                 };
                 if !site {
                     continue;
@@ -1705,7 +1566,11 @@ fn before_returns(
                 Exit::Except(read) => !st.needed(*v, read),
                 Exit::BodyEnd { read, made_in, heads } => {
                     st.needed(*v, read)
-                        || made_in.contains(&(v.block as usize))
+                        // Made here, unless a later body reads it: one that
+                        // writes a new value over a slot the next body reads
+                        // hands that body the new value.
+                        || (made_in.contains(&(v.block as usize))
+                            && !heads.iter().any(|(_, later)| later.iter().any(|l| st.needed(*v, &live.at[*l][0]))))
                         || heads.iter().any(|(h, later)| {
                             entries[*h].as_ref().is_some_and(|eh| {
                                 eh.owned(*v)

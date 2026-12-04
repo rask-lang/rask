@@ -506,6 +506,7 @@ mod empty {
     empty_of!(vtables, HashMap<(rask_types::Type, String), rask_mono::VTable>);
     empty_of!(symbols, rask_mono::Symbols);
     empty_of!(erased_try_errors, HashMap<NodeId, rask_check::ErasedError>);
+    empty_of!(catch_block_errors, HashMap<NodeId, Type>);
 }
 
 impl<'a> MirContext<'a> {
@@ -553,7 +554,7 @@ impl<'a> MirContext<'a> {
             lent_captures: &records.lent_captures,
             field_reuses: &records.field_reuses,
             quiet_loops: &records.quiet_loops,
-            return_moves: &records.return_moves,
+            moving_reads: &records.moving_reads,
             ensure_cancels: &records.ensure_cancels,
             ensure_subjects: &records.ensure_subjects,
             task_bound_closures: NodeSet::of(&records.task_bound_closures),
@@ -564,6 +565,7 @@ impl<'a> MirContext<'a> {
             mutate_self_fns: Some(&typed.mutate_self_fns),
             interface_coercions: &typed.interface_coercions,
             erased_try_errors: &typed.erased_try_errors,
+            catch_block_errors: &typed.catch_block_errors,
             arm_widenings: &typed.arm_widenings,
             c_fn_pointers: &typed.c_fn_pointers,
             c_contexts: &typed.c_contexts,
@@ -757,10 +759,10 @@ pub struct MirContext<'a> {
     /// `for` loops over links that no delete can reach, by source expression
     /// (ownership): walked without recording the list or keeping a cursor.
     pub quiet_loops: &'a std::collections::HashSet<NodeId>,
-    /// The bindings each `return` moves, keyed by the returned expression
-    /// (ownership). A `for` body over a sequence returns from inside a
-    /// closure, and the frame learns from this what left on that exit.
-    pub return_moves: &'a std::collections::HashMap<NodeId, Vec<String>>,
+    /// Names read whole and handed to a new owner, by the `Ident` expression
+    /// (ownership). Inside a sequence loop's body such a read takes the
+    /// value out of the frame's slot.
+    pub moving_reads: &'a std::collections::HashSet<NodeId>,
     /// Consuming expression → the `ensure` statements it cancels
     /// (ownership, ctrl.ensure/C1).
     pub ensure_cancels: &'a std::collections::HashMap<NodeId, Vec<NodeId>>,
@@ -787,6 +789,8 @@ pub struct MirContext<'a> {
     pub vtables: &'a HashMap<(rask_types::Type, String), rask_mono::VTable>,
     /// See `TypedProgram::erased_try_errors`.
     pub erased_try_errors: &'a HashMap<NodeId, rask_check::ErasedError>,
+    /// See `TypedProgram::catch_block_errors`.
+    pub catch_block_errors: &'a HashMap<NodeId, Type>,
     /// CALL6: the receiver type dispatch actually selected, per call node.
     ///
     /// Authoritative for method-name qualification. `node_types` holds the type
@@ -1046,6 +1050,15 @@ impl<'a> MirContext<'a> {
         Some((error, erased.interface.clone()))
     }
 
+    /// What a `try { … } catch e =>` handler binds, at this instance.
+    pub fn catch_block_error(&self, catch_id: NodeId) -> Option<Type> {
+        let error = self.catch_block_errors.get(&catch_id)?;
+        match &self.node_types.instance {
+            Some((inst, _)) => inst.ty(error),
+            None => Some(error.clone()),
+        }
+    }
+
     /// The checker's signature for `f`, with the type arguments of the instance
     /// `symbol` names written in. `None` for a function made after checking.
     pub fn instance_sig(&self, f: &rask_ast::decl::FnDecl, symbol: &str) -> Option<rask_types::FnSignature> {
@@ -1094,8 +1107,6 @@ impl<'a> MirContext<'a> {
             std::sync::LazyLock::new(HashMap::new);
         static EMPTY_COALESCE_SHAPE: std::sync::LazyLock<std::collections::HashSet<NodeId>> =
             std::sync::LazyLock::new(std::collections::HashSet::new);
-        static EMPTY_RETURN_MOVES: std::sync::LazyLock<std::collections::HashMap<NodeId, Vec<String>>> =
-            std::sync::LazyLock::new(std::collections::HashMap::new);
         static EMPTY_ENSURE_CANCELS: std::sync::LazyLock<std::collections::HashMap<NodeId, Vec<NodeId>>> =
             std::sync::LazyLock::new(std::collections::HashMap::new);
         static EMPTY_ENSURE_SUBJECTS: std::sync::LazyLock<std::collections::HashMap<NodeId, String>> =
@@ -1132,6 +1143,7 @@ impl<'a> MirContext<'a> {
             interface_take_self: HashMap::new(),
             interface_coercions: &EMPTY_COERCIONS,
             erased_try_errors: empty::erased_try_errors(),
+            catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &EMPTY_ESCAPING,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
@@ -1143,7 +1155,7 @@ impl<'a> MirContext<'a> {
             lent_captures: &EMPTY_LENT,
             field_reuses: &EMPTY_ESCAPING,
             quiet_loops: &EMPTY_ESCAPING,
-            return_moves: &EMPTY_RETURN_MOVES,
+            moving_reads: &EMPTY_ESCAPING,
             ensure_cancels: &EMPTY_ENSURE_CANCELS,
             ensure_subjects: &EMPTY_ENSURE_SUBJECTS,
             task_bound_closures: NodeSet::of(&EMPTY_ESCAPING),
@@ -2286,9 +2298,9 @@ pub struct MirLowerer<'a> {
     /// or map, the container too: a link stored into the element is recorded
     /// against it (`emit_link_store`).
     pub(crate) placed_locals: HashMap<LocalId, Option<stmt::ElementHolder>>,
-    /// While a `for` body over a sequence is lowered: the names of the loop's
-    /// variables a `return` in it moved (`MirContext::return_moves`).
-    pub(crate) seq_moved_names: Option<std::collections::HashSet<String>>,
+    /// While a `for` body over a sequence is lowered: its exits to the
+    /// enclosing function, each with the loop's variables it moved.
+    pub(crate) seq_exits: Option<SeqExits>,
     /// Name of the function being lowered (for closure naming)
     parent_name: String,
     /// What the function's attributes say about raw-pointer checks
@@ -2754,7 +2766,7 @@ impl<'a> MirLowerer<'a> {
         } else {
             val
         };
-        let slot = self.builder.alloc_temp(result_ty.clone());
+        let slot = self.fresh_aggregate(result_ty.clone());
         self.store_wrapper_tag(slot, result_ty, rask_mono::runtime_abi::RASK_TAG_ABSENT);
         self.store_wrapper_payload(slot, result_ty, payload, &err_ty);
         Some(MirOperand::Local(slot))
@@ -3030,7 +3042,7 @@ impl<'a> MirLowerer<'a> {
         if !matches!(&ret_ty, MirType::Result { ok, .. } if matches!(ok.as_ref(), MirType::Void)) {
             return None;
         }
-        let slot = self.builder.alloc_temp(ret_ty.clone());
+        let slot = self.fresh_aggregate(ret_ty.clone());
         // The tag and a zeroed origin, so the caller's copy of the whole slot
         // carries no stale bytes.
         self.store_wrapper_tag(slot, &ret_ty, rask_mono::runtime_abi::RASK_TAG_PRESENT);
@@ -3055,6 +3067,7 @@ impl<'a> MirLowerer<'a> {
                     rvalue: MirRValue::Use(val),
                 }));
             }
+            self.raise_seq_exit();
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: cont }));
             return;
         }
@@ -3068,6 +3081,21 @@ impl<'a> MirLowerer<'a> {
                 cleanup_chain: self.cleanup_chain(),
             }));
         }
+    }
+
+    /// Raise a sequence loop's flag: the body asked to leave the enclosing
+    /// function. A moved variable needs no per-exit record here: a `return`
+    /// that hands a frame variable on takes it through the capture
+    /// (`take_through_address`), which zeroes the frame's slot, so the frame's
+    /// usual frees find nothing left on that exit and the whole value on any
+    /// other.
+    pub(crate) fn raise_seq_exit(&mut self) {
+        let Some(exits) = self.seq_exits.as_ref() else { return };
+        let flag = exits.flag;
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: flag,
+            rvalue: MirRValue::Use(MirOperand::Constant(crate::operand::MirConst::Int(1))),
+        }));
     }
 
     /// A value the fold computed, as a MIR value of the type its bytes were
@@ -3577,7 +3605,7 @@ impl<'a> MirLowerer<'a> {
             // `dst_layers[depth]` is the layer being added; everything from
             // there inwards is the type of the slot it builds.
             let layer_ty = Self::peel_layers(dst_ty, depth);
-            let slot = self.builder.alloc_temp(layer_ty.clone());
+            let slot = self.fresh_aggregate(layer_ty.clone());
             // Some for an Option, Ok for a Result; a success carries no origin.
             self.store_wrapper_tag(slot, &layer_ty, rask_mono::runtime_abi::RASK_TAG_PRESENT);
             self.store_wrapper_payload(slot, &layer_ty, cur_op, &cur_ty);
@@ -3690,6 +3718,16 @@ impl<'a> MirLowerer<'a> {
     /// Write a `T?`'s, a `T or E`'s or a union's tag (a union's member index),
     /// one byte at the front. A `T or E`'s origin is zeroed with it: a success,
     /// and an error made here rather than propagated, come from nowhere.
+    /// A temporary a value is built into, field by field. The value starts
+    /// here: the release pass takes the slot for a value of its own, so what
+    /// the stores put in it (an error's box, a payload's strings) is released
+    /// with it rather than left to whoever reads it.
+    pub(crate) fn fresh_aggregate(&mut self, ty: MirType) -> LocalId {
+        let slot = self.builder.alloc_temp(ty);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: slot }));
+        slot
+    }
+
     pub(crate) fn store_wrapper_tag(&mut self, slot: LocalId, wrapper_ty: &MirType, tag: i64) {
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
             addr: slot,
@@ -3783,7 +3821,7 @@ impl<'a> MirLowerer<'a> {
     /// released at its last read, the `.lists` that fed this call, and walking
     /// the entries read freed vectors.
     pub(crate) fn emit_map_entries(&mut self, map: MirOperand, key: &MirType, val: &MirType) -> LocalId {
-        let entries = self.builder.alloc_temp(MirType::Ptr);
+        let entries = self.builder.alloc_temp(MirType::Container(crate::types::ContainerKind::Vec));
         let args = self.map_entries_args(map, key, val);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(entries),
@@ -3798,6 +3836,12 @@ impl<'a> MirLowerer<'a> {
 
     /// Fill `slot`, a local holding a `T?`, with a present `value`. A niche
     /// option is its payload, so the value is the whole of it.
+    ///
+    /// A wrapper option is written tag and payload apart, so it starts with a
+    /// `ZeroAggregate`, as a struct literal does: that is where a new value
+    /// begins, and what the release pass reads as one. Without it, the
+    /// accumulator `reduce` refills each turn was never a value of the frame's,
+    /// and every partial result it replaced leaked.
     pub(crate) fn fill_present(&mut self, slot: LocalId, value: MirOperand) {
         let ty = self.builder.local_type(slot).expect("an option slot has a type");
         let MirType::Option(inner) = &ty else {
@@ -3811,6 +3855,7 @@ impl<'a> MirLowerer<'a> {
             return;
         }
         let inner = (**inner).clone();
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: slot }));
         self.store_wrapper_tag(slot, &ty, rask_mono::runtime_abi::RASK_TAG_PRESENT);
         self.store_wrapper_payload(slot, &ty, value, &inner);
     }
@@ -3819,6 +3864,7 @@ impl<'a> MirLowerer<'a> {
     pub(crate) fn fill_absent(&mut self, slot: LocalId) {
         let ty = self.builder.local_type(slot).expect("an option slot has a type");
         if rask_layout::wrapper_of(&ty, self.ctx.target()).is_some() {
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: slot }));
             self.store_wrapper_tag(slot, &ty, rask_mono::runtime_abi::RASK_TAG_ABSENT);
             return;
         }
@@ -4847,7 +4893,7 @@ impl<'a> MirLowerer<'a> {
             c_callback: false,
             addressed_locals: std::collections::HashSet::new(),
             placed_locals: HashMap::new(),
-            seq_moved_names: None,
+            seq_exits: None,
             parent_name: func_name,
             pointer_checks: PointerChecks::of(&fn_decl.attrs),
             local_meta: HashMap::new(),
@@ -5585,7 +5631,7 @@ impl<'a> MirLowerer<'a> {
         let index = self.union_member_index(union_ty, src_ty)?;
         let member = members.get(index)?.clone();
 
-        let slot = self.builder.alloc_temp(union_ty.clone());
+        let slot = self.fresh_aggregate(union_ty.clone());
         self.store_wrapper_tag(slot, union_ty, index as i64);
         self.store_wrapper_payload(slot, union_ty, val.clone(), &member);
         Some(MirOperand::Local(slot))
@@ -8138,7 +8184,6 @@ mod tests {
         let empty_fallback_shape = std::collections::HashSet::new();
         let empty_escaping = std::collections::HashSet::new();
         let empty_lent = std::collections::HashMap::new();
-        let empty_return_moves = std::collections::HashMap::new();
         let empty_ensure_cancels = std::collections::HashMap::new();
         let empty_ensure_subjects = std::collections::HashMap::new();
         let empty_try_placement = HashMap::new();
@@ -8164,6 +8209,7 @@ mod tests {
             interface_take_self: HashMap::new(),
             interface_coercions: &empty_coercions,
             erased_try_errors: empty::erased_try_errors(),
+            catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &crate::lower::EMPTY_C_FN_POINTERS,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
@@ -8175,7 +8221,7 @@ mod tests {
             lent_captures: &empty_lent,
             field_reuses: &empty_escaping,
             quiet_loops: &empty_escaping,
-            return_moves: &empty_return_moves,
+            moving_reads: &empty_escaping,
             ensure_cancels: &empty_ensure_cancels,
             ensure_subjects: &empty_ensure_subjects,
             task_bound_closures: NodeSet::of(&empty_escaping),
@@ -8245,7 +8291,6 @@ mod tests {
         let empty_fallback_shape = std::collections::HashSet::new();
         let empty_escaping = std::collections::HashSet::new();
         let empty_lent = std::collections::HashMap::new();
-        let empty_return_moves = std::collections::HashMap::new();
         let empty_ensure_cancels = std::collections::HashMap::new();
         let empty_ensure_subjects = std::collections::HashMap::new();
         let empty_try_placement = HashMap::new();
@@ -8271,6 +8316,7 @@ mod tests {
             interface_take_self: HashMap::new(),
             interface_coercions: &empty_coercions,
             erased_try_errors: empty::erased_try_errors(),
+            catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &crate::lower::EMPTY_C_FN_POINTERS,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
@@ -8282,7 +8328,7 @@ mod tests {
             lent_captures: &empty_lent,
             field_reuses: &empty_escaping,
             quiet_loops: &empty_escaping,
-            return_moves: &empty_return_moves,
+            moving_reads: &empty_escaping,
             ensure_cancels: &empty_ensure_cancels,
             ensure_subjects: &empty_ensure_subjects,
             task_bound_closures: NodeSet::of(&empty_escaping),
@@ -8359,7 +8405,6 @@ mod tests {
         let empty_fallback_shape = std::collections::HashSet::new();
         let empty_escaping = std::collections::HashSet::new();
         let empty_lent = std::collections::HashMap::new();
-        let empty_return_moves = std::collections::HashMap::new();
         let empty_ensure_cancels = std::collections::HashMap::new();
         let empty_ensure_subjects = std::collections::HashMap::new();
         let empty_try_placement = HashMap::new();
@@ -8385,6 +8430,7 @@ mod tests {
             interface_take_self: HashMap::new(),
             interface_coercions: &empty_coercions,
             erased_try_errors: empty::erased_try_errors(),
+            catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &crate::lower::EMPTY_C_FN_POINTERS,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
@@ -8396,7 +8442,7 @@ mod tests {
             lent_captures: &empty_lent,
             field_reuses: &empty_escaping,
             quiet_loops: &empty_escaping,
-            return_moves: &empty_return_moves,
+            moving_reads: &empty_escaping,
             ensure_cancels: &empty_ensure_cancels,
             ensure_subjects: &empty_ensure_subjects,
             task_bound_closures: NodeSet::of(&empty_escaping),
@@ -8599,4 +8645,10 @@ fn channel_half_release(extract: &'static str) -> &'static str {
     let end = if extract == "rask_channel_get_tx" { "Sender" } else { "Receiver" };
     rask_stdlib::handles::declared_release(end)
         .unwrap_or_else(|| panic!("stdlib/async.rk declares no release for `{end}`"))
+}
+
+/// How a `for` body over a sequence leaves the enclosing function.
+pub(crate) struct SeqExits {
+    /// The body's view of the frame's flag, raised to 1 by a `return`.
+    pub(crate) flag: LocalId,
 }

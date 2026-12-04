@@ -272,7 +272,7 @@ fn withdraw_borrows(fns: &mut [MirFunction], by_value: &HashSet<String>, target:
                 let mut offsets = Vec::with_capacity(captures.len());
                 for ((c, l), ty) in captures.iter_mut().zip(&laid).zip(tys) {
                     // A Copy value is copied in with references of its own,
-                    // taken at the create (`rc_insert` runs after this), so the
+                    // taken at the create (the free pass runs after this), so the
                     // environment gives them back. `|| tag` handed to
                     // `Shared.mutex` leaked its string. Anything else stays the
                     // frame's: it was never moved in.

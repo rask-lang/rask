@@ -1,0 +1,385 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+// Three places the free placement got an exit wrong, each found by review of
+// the pass that places every free from the declarations.
+//
+// 1. A function handing back its borrowed parameter gave the caller no
+//    reference of its own. `clip(s)` returning `s` answered the caller's own
+//    string, and the caller released it once per call: freed on the second.
+// 2. A match arm moving one payload field out of an enum left the other
+//    fields to nobody when another arm built a fresh value. `Named(label, pts)
+//    => pts` never released `label`.
+// 3. A `for` body over a sequence that returns an outer variable on one path
+//    and something fresh on another marked the variable moved on both, so on
+//    the fresh path nothing released it.
+// 4. The same body returning a field of an outer struct (`return h.v`) left
+//    the field in `h` too, and the frame freed it with `h`.
+// 5. `let q = try mk(); return q.b` emptied `b` in a copy of the result, and
+//    the result itself was freed with `b` still in it.
+// 6. Inside a sequence loop's body, a frame variable handed on by anything
+//    but a bare `return g` (`let k = g; return k`, `eat(g)`, a closure
+//    capturing it, a match on it, a field through `if`, `??` or a block)
+//    was copied out of the frame and freed twice, or marked moved on an exit
+//    that never took it and leaked.
+// 7. Taking the value out (point 6) went too far three ways: a field only
+//    looked at through `if` or `??` was emptied for the next turn and the
+//    frame; a closure handed out of the body stayed on the stack of the
+//    frame it left; and a generic `T` read as `string`, a copy, was taken
+//    as well as retained, and leaked.
+
+func clip(s: string) -> string {
+    if s.len() > 100 {
+        return "too long"
+    }
+    return s
+}
+
+test "a borrowed parameter handed back gets its own reference" {
+    let n = 1
+    let s = "s-{n}-padding-padding-padding"
+    mut keep: Vec<string> = Vec.new()
+    for j in 0..4 {
+        let t = clip(s)
+        keep.push("u-{j}-padding-padding-padding")
+        assert t == s
+    }
+    assert keep.len() == 4
+}
+
+enum Shape {
+    Named(label: string, pts: Vec<i64>)
+    Plain(pts: Vec<i64>)
+}
+
+func pts_of(take s: Shape) -> Vec<i64> {
+    return match s {
+        Shape.Named(label, pts) => pts,
+        Shape.Plain(pts) => Vec.new(),
+    }
+}
+
+test "a payload field moved out leaves the rest to the arm" {
+    let k = 1
+    assert pts_of(Shape.Named(label: "lab-{k}-padding-padding-padding", pts: [1, 2])).len() == 2
+    assert pts_of(Shape.Plain(pts: [1, 2, 3])).len() == 0
+}
+
+func pick(text: string) -> Vec<i64> {
+    mut g: Vec<i64> = [1]
+    for line in text.lines() {
+        if line == "ret" {
+            return [100]
+        }
+        g = [10, 11]
+        if line == "cur" {
+            return g
+        }
+    }
+    return g
+}
+
+func pick_fn(text: string) -> func() -> i64 {
+    mut g: func() -> i64 = || 0
+    for line in text.lines() {
+        for w in line.split_whitespace() {
+            if w == "stop" {
+                return g
+            }
+            if w == "now" {
+                return || 5
+            }
+            g = || 9
+        }
+    }
+    return g
+}
+
+struct Oops {}
+
+extend Oops {
+    public func message(self) -> string {
+        return "oops"
+    }
+}
+
+func vet(bad: bool) -> void or Oops {
+    if bad {
+        return Oops()
+    }
+}
+
+func pick_try(text: string) -> Vec<string> or Oops {
+    mut g: Vec<string> = ["g-{text.len()}-padding-padding-padding"]
+    for w in text.split_whitespace() {
+        try vet(w == "bad")
+        if w == "cur" {
+            return g
+        }
+    }
+    return ["end"]
+}
+
+test "each exit from a sequence loop releases what it didn't take" {
+    assert pick("a\nret")[0] == 100
+    assert pick("a\ncur")[0] == 10
+    assert pick("a")[0] == 10
+    assert pick("")[0] == 1
+    assert pick_fn("a now")() == 5
+    assert pick_fn("a\nb stop")() == 9
+    assert pick_fn("stop")() == 0
+    assert pick_fn("a")() == 9
+    assert pick_try("a cur")!.len() == 1
+    assert pick_try("a bad cur") is Oops
+    assert pick_try("a")![0] == "end"
+}
+
+struct Holder {
+    v: Vec<i64>
+    f: func() -> i64
+}
+
+func make(n: i64) -> func() -> i64 {
+    let s = "{n}-padding-padding-padding-padding"
+    return || s.len().to<i64>()!
+}
+
+func field_out(text: string) -> Vec<i64> {
+    let h = Holder(v: [1, 2, 3], f: make(7))
+    for line in text.lines() {
+        if line == "w" {
+            return h.v
+        }
+    }
+    return [9]
+}
+
+func closure_field_out(text: string) -> func() -> i64 {
+    let h = Holder(v: [1], f: make(7))
+    for line in text.lines() {
+        if line == "w" {
+            return h.f
+        }
+    }
+    return make(1000)
+}
+
+test "a field of an outer struct returned from a sequence loop" {
+    assert field_out("a\nw")[2] == 3
+    assert field_out("a")[0] == 9
+    assert closure_field_out("w")() == 33
+    assert closure_field_out("a")() == 36
+}
+
+struct Two {
+    a: Vec<i64>
+    b: Vec<i64>
+}
+
+func mk(k: i64) -> Two or Oops {
+    if k > 5 {
+        return Oops()
+    }
+    return Two(a: [1, 2, 3], b: [4, 5])
+}
+
+func second(k: i64) -> Vec<i64> or Oops {
+    let q = try mk(k)
+    return q.b
+}
+
+test "a field returned from a value `try` unwrapped" {
+    assert second(1)!.len() == 2
+    assert second(9) is Oops
+}
+
+func eat(take v: Vec<i64>) -> i64 {
+    return v.len().to<i64>()!
+}
+
+func rebound(text: string) -> Vec<i64> {
+    let g: Vec<i64> = [1, 2, 3]
+    for line in text.lines() {
+        if line == "c" {
+            let k = g
+            return k
+        }
+    }
+    return [0]
+}
+
+func eaten(text: string) -> i64 {
+    let g: Vec<i64> = [1, 2, 3]
+    for line in text.lines() {
+        if line == "c" {
+            let n = eat(g)
+            return n
+        }
+    }
+    return 0
+}
+
+func eaten_then_break(text: string) -> i64 {
+    let g: Vec<i64> = [1, 2, 3]
+    mut n = 0
+    for line in text.lines() {
+        if line == "c" {
+            n = eat(g)
+            break
+        }
+    }
+    return n
+}
+
+struct Named {
+    v: Vec<i64>
+    o: Vec<i64>?
+    s: string
+}
+
+func captured(text: string) -> func() -> i64 {
+    let h = Named(v: [1, 2, 3], o: [5, 5], s: "s-{text.len()}-padding-padding-padding")
+    for line in text.lines() {
+        if line == "c" {
+            let k = || h.s.len().to<i64>()!
+            return k
+        }
+    }
+    return || 0
+}
+
+func via_if(text: string) -> Vec<i64> {
+    let h = Named(v: [1, 2, 3], o: [5, 5], s: "s-{text.len()}-padding-padding-padding")
+    for w in text.split_whitespace() {
+        return if w == "w" { h.v } else { Vec.from([0]) }
+    }
+    return []
+}
+
+func via_opt(text: string) -> Vec<i64> {
+    let h = Named(v: [1, 2, 3], o: [5, 5], s: "s-{text.len()}-padding-padding-padding")
+    for w in text.split_whitespace() {
+        if w == "w" {
+            return h.o ?? Vec.from([0])
+        }
+    }
+    return []
+}
+
+func via_block(text: string) -> Vec<i64> {
+    let h = Named(v: [1, 2, 3], o: [5, 5], s: "s-{text.len()}-padding-padding-padding")
+    for w in text.split_whitespace() {
+        if w == "w" {
+            let x = h.v
+            return x
+        }
+    }
+    return []
+}
+
+enum Ev {
+    A(v: Vec<i64>, s: string)
+    B(n: i64)
+}
+
+func matched(text: string) -> string {
+    let e = Ev.A(v: [5, 6], s: "e-{text.len()}-padding-padding-padding")
+    for w in text.split_whitespace() {
+        if w == "e" {
+            return match e {
+                Ev.A(v, s) => s,
+                Ev.B(n) => "",
+            }
+        }
+    }
+    return "end"
+}
+
+test "a frame variable handed on from a sequence loop's body" {
+    assert rebound("a\nc").len() == 3
+    assert rebound("a").len() == 1
+    assert eaten("c") == 3
+    assert eaten("x") == 0
+    assert eaten_then_break("c") == 3
+    assert eaten_then_break("x") == 0
+    assert captured("c")() == 27
+    assert captured("x")() == 0
+    assert via_if("w").len() == 3
+    assert via_if("q").len() == 1
+    assert via_opt("w").len() == 2
+    assert via_opt("q").len() == 0
+    assert via_block("w").len() == 3
+    assert matched("e").len() == 27
+    assert matched("x") == "end"
+}
+
+func looked_at(text: string) -> i64 {
+    let h = Named(v: [1, 2, 3], o: none, s: "s")
+    mut total = 0
+    for w in text.split_whitespace() {
+        let x = if w != "" { h.v } else { Vec.from([0]) }
+        let y = h.o ?? Vec.from([0, 0])
+        total += x.len().to<i64>()! + y.len().to<i64>()!
+    }
+    return total + h.v.len().to<i64>()!
+}
+
+func looked_at_by_closure() -> i64 {
+    let h = Named(v: [1, 2, 3], o: [4, 5], s: "s")
+    let f = || {
+        let x = h.o ?? Vec.from([0])
+        return x.len().to<i64>()!
+    }
+    return f() + f() + (h.o ?? Vec.new()).len().to<i64>()!
+}
+
+struct FnBox {
+    f: func() -> i64
+    n: i64
+}
+
+func closure_out(text: string) -> func() -> i64 {
+    let s = "c-{text.len()}-padding-padding-padding"
+    let f = || s.len().to<i64>()!
+    for w in text.split_whitespace() {
+        if w == "e" {
+            let g = f
+            return g
+        }
+    }
+    return || 0
+}
+
+func closure_in_struct(text: string) -> FnBox {
+    let s = "c-{text.len()}-padding-padding-padding"
+    let f = || s.len().to<i64>()!
+    for w in text.split_whitespace() {
+        if w == "e" {
+            return FnBox(f: f, n: 1)
+        }
+    }
+    return FnBox(f: || 0, n: 0)
+}
+
+func pick_generic<T>(take x: T, take y: T, text: string) -> T {
+    for w in text.split_whitespace() {
+        if w == "c" {
+            let k = x
+            return k
+        }
+    }
+    return y
+}
+
+test "a sequence loop's body takes only what it hands on" {
+    assert looked_at("a b c") == 18
+    assert looked_at_by_closure() == 6
+    assert closure_out("e")() == 27
+    assert closure_out("x")() == 0
+    let b = closure_in_struct("e")
+    assert (b.f)() == 27
+    assert b.n == 1
+    let k = 3
+    assert pick_generic("x-{k}-padding-padding-padding", "y", "c").len() == 27
+    assert pick_generic("x-{k}-padding-padding-padding", "y", "q") == "y"
+    assert pick_generic(Vec.from([1, 2]), Vec.from([3]), "c").len() == 2
+}

@@ -301,6 +301,12 @@ impl FunctionRef {
         f
     }
 
+    /// This call, handing back a view into its receiver.
+    pub fn viewing(self) -> Self {
+        let shape = self.shape.unwrap_or_else(CallShape::borrows_receiver).viewing();
+        Self { shape: Some(shape), ..self }
+    }
+
     /// This call, with its C arguments and result lined up as `abi` says.
     pub fn with_abi(self, abi: crate::call_abi::CallAbi) -> Self {
         Self { abi, ..self }
@@ -423,6 +429,8 @@ impl Mint {
             MintWhat::Like(declared_as) => FunctionRef::like(self.name, declared_as),
             MintWhat::Borrowing => FunctionRef::borrowing(self.name),
         };
+        // A payload's address points into the box, which keeps owning it.
+        let f = if matches!(self.abi.ret, crate::call_abi::RetAdapt::BoxPayloadPtr) { f.viewing() } else { f };
         f.with_abi(self.abi)
     }
 }

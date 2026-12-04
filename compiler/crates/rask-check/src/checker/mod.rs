@@ -425,6 +425,8 @@ pub struct TypeChecker {
     pub(super) interface_coercions: HashMap<NodeId, String>,
     /// See `TypedProgram::erased_try_errors`.
     pub(super) erased_try_errors: HashMap<NodeId, type_defs::ErasedError>,
+    /// See `TypedProgram::catch_block_errors`.
+    pub(super) catch_block_errors: HashMap<NodeId, Type>,
     /// See `TypedProgram::arm_widenings`.
     pub(super) arm_widenings: HashMap<NodeId, Type>,
     /// CB1/CB2: function values coerced to a C function pointer, and where.
@@ -800,6 +802,7 @@ impl TypeChecker {
             binding_reach: BindingReach::Nowhere(DeadBinding::NotACondition),
             interface_coercions: HashMap::new(),
             erased_try_errors: HashMap::new(),
+            catch_block_errors: HashMap::new(),
             arm_widenings: HashMap::new(),
             c_fn_pointers: HashMap::new(),
             extern_c_fns: std::collections::HashSet::new(),
@@ -1379,6 +1382,10 @@ impl TypeChecker {
                 .into_iter()
                 .map(|(id, e)| (id, type_defs::ErasedError { error: self.ctx.apply(&e.error), interface: e.interface }))
                 .collect(),
+            catch_block_errors: std::mem::take(&mut self.catch_block_errors)
+                .into_iter()
+                .map(|(id, t)| (id, self.ctx.apply(&t)))
+                .collect(),
             arm_widenings,
             c_fn_pointers: std::mem::take(&mut self.c_fn_pointers).into_keys().collect(),
             c_contexts: std::mem::take(&mut self.c_contexts),
@@ -1408,7 +1415,6 @@ impl TypeChecker {
             moved_captures: HashMap::new(),
             field_reuses: std::collections::HashSet::new(),
             quiet_loops: std::collections::HashSet::new(),
-            return_moves: std::collections::HashMap::new(),
             ensure_cancels: std::collections::HashMap::new(),
             ensure_subjects: std::collections::HashMap::new(),
             // The ownership pass works these out; the driver writes them back.

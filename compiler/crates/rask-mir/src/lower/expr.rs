@@ -587,7 +587,7 @@ impl<'a> MirLowerer<'a> {
             //
             return Ok((MirOperand::Constant(MirConst::Int(sentinel)), option_ty.clone()));
         }
-        let result_local = self.builder.alloc_temp(option_ty.clone());
+        let result_local = self.fresh_aggregate(option_ty.clone());
         self.store_wrapper_tag(result_local, &option_ty, rask_mono::runtime_abi::RASK_TAG_ABSENT);
         Ok((MirOperand::Local(result_local), option_ty))
     }
@@ -901,7 +901,11 @@ impl<'a> MirLowerer<'a> {
         let layout = self.ctx.enum_layouts.get(eid.id as usize)?;
         let v = layout.variants.iter().find(|v| v.name == variant)?;
         let (tag, tag_offset, tag_bytes) = (v.tag as i64, layout.tag_offset, layout.tag_bytes());
-        let result_local = self.builder.alloc_temp(enum_ty.clone());
+        // Fresh, so the ownership passes see a value made here. Bare tag
+        // bytes in an unmarked slot read as somebody else's, and `List.Nil`
+        // stored into a `Heap(…)` made the box, and every cell built round
+        // it, borrowed: the list leaked.
+        let result_local = self.fresh_aggregate(enum_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
             addr: result_local,
             offset: tag_offset,
@@ -919,11 +923,30 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// Is the expression a value written right here, which nothing else names?
-    /// A box made from one is its only owner.
+    /// A box made from one is its only owner. A call's result is the caller's
+    /// and has no name, so `pile() as any Keeper` owns its `Pile`; a box
+    /// that borrowed it would leave nobody to release it once the box is
+    /// stored in a field, whose release owns what the box holds.
+    ///
+    /// A block is its last expression: an `if` arm `{ Tag(…) }` coerced to
+    /// `any Label` builds the `Tag` as much as a bare `Tag(…)` does. A box
+    /// that borrowed it joined, at the `if`, with a field's box that owns its
+    /// value, and no one release kind fit the joined name.
     fn builds_its_value(kind: &ExprKind) -> bool {
+        if let ExprKind::Block(stmts) = kind {
+            return match stmts.last().map(|s| &s.kind) {
+                Some(rask_ast::stmt::StmtKind::Expr(e)) => Self::builds_its_value(&e.kind),
+                _ => false,
+            };
+        }
         matches!(
             kind,
             ExprKind::StructLit { .. }
+                | ExprKind::Call { .. }
+                | ExprKind::MethodCall { .. }
+                | ExprKind::StringInterp(_)
+                | ExprKind::Array(_)
+                | ExprKind::Tuple(_)
                 | ExprKind::Int(..)
                 | ExprKind::Float(..)
                 | ExprKind::String(_)
@@ -2409,6 +2432,22 @@ impl<'a> MirLowerer<'a> {
                 }
             }
             if let Some((id, ty)) = self.locals.get(name).cloned() {
+                // A variable the body reaches by address, given away: a `for`
+                // body over a sequence moving one of the loop's variables. The
+                // frame still frees its own slot on every way out, and only
+                // the body knows the value left. `let n = eat(g); return n`
+                // freed `g` in `eat` and again in the frame. Taken, the bytes
+                // go to the new owner and the frame's slot is left empty, on
+                // whichever path the body leaves by. Only a value that moves
+                // at this instance: a generic `T` read as `string` is a copy
+                // with a reference of its own, and taking the frame's too
+                // leaked one.
+                if self.addressed_locals.contains(&id)
+                    && self.ctx.moving_reads.contains(&expr.id)
+                    && self.ctx.lookup_raw_type(expr.id).is_some_and(|t| !self.ctx.type_defs.is_copy(&t))
+                {
+                    return Ok((MirOperand::Local(self.take_through_address(id, &ty)), ty));
+                }
                 // A `mutate` parameter given away whole: the slot is the
                 // caller's, and it is the caller's unwinding that releases
                 // what is in it. Read in place, the new owner and the slot
@@ -2468,6 +2507,24 @@ impl<'a> MirLowerer<'a> {
                 Err(LoweringError::UnresolvedVariable(name.to_string()))
             }
         }
+
+    /// Take the value out of a variable the body reaches by address: the
+    /// bytes go to a new local and the variable's own slot is left empty, so
+    /// the frame that owns it releases nothing there.
+    pub(super) fn take_through_address(&mut self, id: crate::LocalId, ty: &MirType) -> crate::LocalId {
+        let addr = self.builder.alloc_temp(MirType::Ptr);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: addr, rvalue: MirRValue::Ref(id) }));
+        let dst = self.builder.alloc_temp(ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(dst),
+            func: crate::runtime_ops::field_take(),
+            args: vec![
+                MirOperand::Local(addr),
+                MirOperand::Constant(MirConst::Int(rask_layout::size_of(ty, self.ctx.target()) as i64)),
+            ],
+        }));
+        dst
+    }
 
     fn lower_unary(&mut self, op: UnaryOp, operand: &Expr) -> Result<TypedOperand, LoweringError> {
             // `&a.b` / `&v[i]`: the field's or element's own address, not a
@@ -2920,7 +2977,7 @@ impl<'a> MirLowerer<'a> {
                             _ => false,
                         })
                         .unwrap_or(fallback_ty);
-                    let result_local = self.builder.alloc_temp(result_ty.clone());
+                    let result_local = self.fresh_aggregate(result_ty.clone());
                     self.store_wrapper_tag(result_local, &result_ty, tag);
                     if let Some(payload) = arg_operands.into_iter().next() {
                         // The slot is sized by the wrapper's own arm, not by
@@ -3060,6 +3117,43 @@ impl<'a> MirLowerer<'a> {
             ],
         }));
         Ok((MirOperand::Local(dst), fty))
+    }
+
+    /// A value going into a binding: `let x = e`, `x = e`.
+    ///
+    /// `rest = *next` on a `Heap` of something that owns parts moves the
+    /// payload out of the block. Read as a place, `*next` is the block's
+    /// address, and `rest` became a name for the block: nothing freed it once
+    /// the walk moved on, one leaked block per list cell. The payload's bytes
+    /// are taken out instead and the block left zeroed, so the block goes
+    /// with whoever holds `next` and releases as an empty block.
+    pub(super) fn lower_moved_value(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
+        let ExprKind::Unary { op: UnaryOp::Deref, operand } = &expr.kind else {
+            return self.lower_expr(expr);
+        };
+        let moves = self
+            .ctx
+            .lookup_raw_type(expr.id)
+            .is_some_and(|t| !self.ctx.type_defs.is_copy(&t));
+        if !moves {
+            return self.lower_expr(expr);
+        }
+        let (block, block_ty) = self.lower_expr(operand)?;
+        let MirType::Heap(payload) = block_ty else {
+            return self.lower_expr(expr);
+        };
+        let payload = *payload;
+        if !payload.passed_by_address() {
+            return self.lower_expr(expr);
+        }
+        let size = rask_layout::size_of(&payload, self.ctx.target());
+        let dst = self.builder.alloc_temp(payload.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(dst),
+            func: crate::runtime_ops::field_take(),
+            args: vec![block, MirOperand::Constant(MirConst::Int(size as i64))],
+        }));
+        Ok((MirOperand::Local(dst), payload))
     }
 
     fn lower_field(&mut self, expr: &Expr, object: &Expr, field: &str) -> Result<TypedOperand, LoweringError> {
@@ -3989,6 +4083,18 @@ impl<'a> MirLowerer<'a> {
         let (offset, field_size) = match fields.get(i) {
             Some(f) => (payload_offset + f.offset, f.size),
             None => (payload_offset + (i as u32 * 8), 8),
+        };
+        // A `T?` or `T or E` payload given a plain `T` is wrapped, as a
+        // struct field's is. Stored bare, `Sh.Opt(o: [1, 2], w: 3)` put the
+        // vector's pointer where the option's tag belongs: the match read `o`
+        // as absent, and dropping the enum freed the tag word as a vector.
+        let val = match fields.get(i) {
+            Some(f) => {
+                let field_ty = self.ctx.niche_option_mir_type(&f.ty).unwrap_or_else(|| self.ctx.type_to_mir(&f.ty));
+                let niche = self.ctx.niche_option_sentinel(&f.ty);
+                self.wrap_sum_field_value(Some(&field_ty), niche, &val_ty, val)
+            }
+            None => val,
         };
         // A payload declared `Owned<T>` is a pointer slot, and the value
         // arriving is a `T` — OW5 lets a `T` stand where `Owned<T>` is asked
@@ -5632,8 +5738,10 @@ impl<'a> MirLowerer<'a> {
             return None;
         };
         // An array and a Vec lay their elements out alike, each at its own
-        // size, so the buffer is handed over as it is.
-        let vec_local = self.builder.alloc_temp(MirType::I64);
+        // size, so the buffer is handed over as it is. Typed as a handle its
+        // free releases, so dropping it gives back only the copy.
+        let view_ty = MirType::Container(crate::types::ContainerKind::Handle("rask_vec_free_view"));
+        let vec_local = self.builder.alloc_temp(view_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(vec_local),
             func: FunctionRef::reading("rask_vec_view").handing_back("rask_vec_free_view"),
@@ -5644,7 +5752,7 @@ impl<'a> MirLowerer<'a> {
                 crate::elem_strs::elem((**elem).clone()),
             ],
         }));
-        Some((MirOperand::Local(vec_local), MirType::I64))
+        Some((MirOperand::Local(vec_local), view_ty))
     }
 
     /// Calls where the receiver is a type or module name, not a value:
@@ -10382,6 +10490,7 @@ impl<'a> MirLowerer<'a> {
             elem: Box::new(elem_ty.clone()),
             len: rows.len() as u32,
         });
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: arr }));
         for (i, row) in rows.iter().enumerate() {
             let base = i as u32 * elem_size;
             for (name, value) in row {
@@ -10404,8 +10513,11 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// `rask_vec_from_static` over an array local already filled in.
+    /// Typed as the vector it is: as an `i64` a result nobody bound, like
+    /// `reflect.params<F>().len()`, was never freed.
     fn vec_from_static(&mut self, arr: crate::LocalId, len: usize, elem_ty: MirType) -> TypedOperand {
-        let vec_local = self.builder.alloc_temp(MirType::I64);
+        let vec_ty = MirType::Container(crate::types::ContainerKind::Vec);
+        let vec_local = self.builder.alloc_temp(vec_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(vec_local),
             func: FunctionRef::keeping("rask_vec_from_static", &[0]).handing_back("rask_vec_free"),
@@ -10417,7 +10529,7 @@ impl<'a> MirLowerer<'a> {
             ],
         }));
         self.collected_elem_types.insert(vec_local, elem_ty);
-        (MirOperand::Local(vec_local), MirType::I64)
+        (MirOperand::Local(vec_local), vec_ty)
     }
 
     /// A `Vec<string>` of constants.
@@ -10705,7 +10817,7 @@ impl<'a> MirLowerer<'a> {
         let result = self.builder.alloc_temp(kept_ty.clone());
         // Copied as raw words wherever the element is word-sized, which is
         // every element that can hold anything: a word local isn't a string
-        // to `rc_insert`, so the retain below is the only one taken. Copied
+        // to the free pass, so the retain below is the only one taken. Copied
         // through string-typed locals, each element was retained twice.
         if elem_size % 8 == 0 {
             for word in 0..(*len * elem_size / 8) {

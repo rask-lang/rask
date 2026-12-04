@@ -741,7 +741,6 @@ fn check_loaded_scoped(
     typed.closure_captures = ownership_result.closure_captures.clone();
     typed.moving_reads = ownership_result.moving_reads.clone();
     typed.moved_captures = ownership_result.moved_captures.clone();
-    typed.return_moves = ownership_result.return_moves.clone();
     typed.ensure_cancels = ownership_result.ensure_cancels.clone();
     typed.ensure_subjects = ownership_result.ensure_subjects.clone();
     // Which closures may not reach another task: ownership's answer, read
@@ -1337,7 +1336,6 @@ fn check_package_scoped(
     typed.closure_captures = ownership_result.closure_captures.clone();
     typed.moving_reads = ownership_result.moving_reads.clone();
     typed.moved_captures = ownership_result.moved_captures.clone();
-    typed.return_moves = ownership_result.return_moves.clone();
     typed.ensure_cancels = ownership_result.ensure_cancels.clone();
     typed.ensure_subjects = ownership_result.ensure_subjects.clone();
     // Which closures may not reach another task: ownership's answer, read

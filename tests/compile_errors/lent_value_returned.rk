@@ -39,4 +39,12 @@ func stale() -> Vec<i64> {
     return m.get("a key long enough to need the heap") ?? Vec.new()
 }
 
+// --- an optional element: `string?` is 24 bytes and moves, though `string`
+// is Copy. Judged by the `string` inside, the return went through and the
+// caller got a string the vector went on to free ---
+func first_name(names: Vec<string?>) -> string? {
+    // ERROR: `names[…]` hands back what `names` still holds [E0879]
+    return names[0]
+}
+
 func main() {}

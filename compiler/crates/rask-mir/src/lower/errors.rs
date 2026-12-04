@@ -231,7 +231,7 @@ impl<'a> MirLowerer<'a> {
         // the same value `else |e| ApiError.Store(e)` would have produced by hand.
         let (err_val, err_store_size) = match wrap {
             Some(w) => {
-                let wrapped = self.builder.alloc_temp(w.enum_ty.clone());
+                let wrapped = self.fresh_aggregate(w.enum_ty.clone());
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
                     addr: wrapped,
                     offset: w.tag_offset,
@@ -349,7 +349,7 @@ impl<'a> MirLowerer<'a> {
                 self.terminate_return(Some(MirOperand::Constant(MirConst::Int(sentinel))));
                 return self.finish_try_ok_path(inner, &result, &result_ty, niche.is_some(), ok_block, merge_block);
             }
-            let ret_none = self.builder.alloc_temp(none_ty.clone());
+            let ret_none = self.fresh_aggregate(none_ty.clone());
             self.store_wrapper_tag(ret_none, &none_ty, rask_mono::runtime_abi::RASK_TAG_ABSENT);
             self.terminate_return(Some(MirOperand::Local(ret_none)));
             return self.finish_try_ok_path(inner, &result, &result_ty, niche.is_some(), ok_block, merge_block);
@@ -364,7 +364,7 @@ impl<'a> MirLowerer<'a> {
             ty @ MirType::Result { .. } => ty,
             _ => result_ty.clone(),
         };
-        let ret_result = self.builder.alloc_temp(ret_result_ty.clone());
+        let ret_result = self.fresh_aggregate(ret_result_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
             addr: ret_result,
             offset: crate::types::TAG_OFFSET,
@@ -504,7 +504,7 @@ impl<'a> MirLowerer<'a> {
         let Some(member) = members.get(index).cloned() else {
             return (err_val, err_store_size);
         };
-        let slot = self.builder.alloc_temp(union_ty.clone());
+        let slot = self.fresh_aggregate(union_ty.clone());
         self.store_wrapper_tag(slot, &union_ty, index as i64);
         self.store_wrapper_payload(slot, &union_ty, MirOperand::Local(err_val), &member);
         (slot, rask_layout::size_of(&union_ty, self.ctx.target()))
@@ -600,14 +600,16 @@ impl<'a> MirLowerer<'a> {
     /// Cranelift verifier rejected outright (#480).
     pub(super) fn lower_catch_block(
         &mut self,
+        node: rask_ast::NodeId,
         block: &Expr,
         clause: &CatchClause,
     ) -> Result<TypedOperand, LoweringError> {
-        // The handler binds `e` at the enclosing function's error type — that's
-        // what the checker scopes it as.
-        let err_ty = match self.return_ty() {
-            MirType::Result { err, .. } => *err,
-            _ => MirType::I64,
+        // The handler binds `e` at the error the block propagates, which the
+        // checker settled. Reading the function's error type instead typed a
+        // `ParseError` as the caller's `LowError`.
+        let err_ty = match self.ctx.catch_block_error(node) {
+            Some(t) => self.ctx.type_to_mir(&t),
+            None => return Err(LoweringError::no_checked_type("`try { … } catch` handler")),
         };
         let err_val = self.builder.alloc_temp(err_ty.clone());
         let origin_line = self.builder.alloc_temp(MirType::U32);
@@ -677,7 +679,7 @@ impl<'a> MirLowerer<'a> {
         // so the first inner `try` that fails jumps straight to it.
         if let ExprKind::Try { expr: block } = &inner.kind {
             if matches!(block.kind, ExprKind::Block(_)) {
-                return self.lower_catch_block(block, clause);
+                return self.lower_catch_block(node, block, clause);
             }
         }
 

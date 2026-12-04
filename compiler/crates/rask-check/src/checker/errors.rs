@@ -52,6 +52,24 @@ pub enum TwoBranch {
     Neither,
 }
 
+/// What a struct's declaration says about turning one of its values into
+/// another type: `StringSlice` into a `string`, by `.to_string()`. All of it
+/// is read off the declaration, doc comments included, so an error can say
+/// what the type is and what each way costs without naming any type itself.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Conversions {
+    /// The opening of the type's doc comment: what a value of it is.
+    pub what: Option<String>,
+    /// Each method that converts, with the opening of its doc comment.
+    pub methods: Vec<(String, Option<String>)>,
+}
+
+impl Conversions {
+    pub fn is_empty(&self) -> bool {
+        self.methods.is_empty()
+    }
+}
+
 /// A type error.
 #[derive(Debug, thiserror::Error)]
 pub enum TypeError {
@@ -60,9 +78,9 @@ pub enum TypeError {
         expected: Type,
         found: Type,
         span: Span,
-        /// The found type's own ways to become the expected one: public
-        /// methods taking nothing that return it (`TypeTable::with_conversions`).
-        convert: Vec<String>,
+        /// The found type's own ways to become the expected one
+        /// (`TypeTable::with_conversions`). Empty when it has none.
+        convert: Conversions,
     },
     /// Two function types that agree on every parameter's type but not on
     /// how one of them is passed (type.functions/FT1).
@@ -474,9 +492,12 @@ pub enum TypeError {
         ty: String,
         /// What would have kept it.
         holder: KeptBy,
+        /// The opening of the type's doc comment: what a value of it is.
+        what: Option<String>,
         /// The type's ways to keep one (`@temporary(keep: [...])`): each
-        /// method and the type it returns.
-        keep: Vec<(String, String)>,
+        /// method, the type it returns, and the opening of its doc
+        /// comment, which says what keeping it that way costs.
+        keep: Vec<(String, String, Option<String>)>,
         span: Span,
     },
     /// type.reads-as/RA4: a method the field has that doesn't only read.

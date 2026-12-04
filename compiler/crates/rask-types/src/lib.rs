@@ -28,7 +28,7 @@ pub const INSTANTIATION_LIMIT: usize = 64;
 /// so the depth limit is never reached before memory is: 2^40 nodes at level
 /// 40. A type with more nodes than this is past any chain that ends.
 pub const INSTANTIATION_SIZE_LIMIT: usize = 4096;
-pub use defs::{
+pub use defs::{doc_summary, 
     conformance_symbol, ErrorWrap, FnSignature, InterfaceAssocType, InterfaceTypeParam, MemberDecl, MethodOrigin,
     MethodSig, PatternTarget, SelfParam, TypeBinding, TypeDef, VariantDecl,
 };

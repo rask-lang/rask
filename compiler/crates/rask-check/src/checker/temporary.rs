@@ -96,8 +96,9 @@ impl TypeChecker {
     }
 
     /// The ways a temporary type says to keep one of its values, each with the
-    /// type it returns: `[("view", "StringView"), ("to_string", "string")]`.
-    fn keepers(&self, ty: &Type) -> Vec<(String, String)> {
+    /// type it returns and the opening of its doc comment:
+    /// `[("view", "StringView", Some("No copy…")), ("to_string", "string", …)]`.
+    fn keepers(&self, ty: &Type) -> Vec<(String, String, Option<String>)> {
         let Some(id) = self.temporary_struct(ty) else { return Vec::new() };
         let Some(TypeDef::Struct { temporary: Some(keep), methods, .. }) = self.types.get(id) else {
             return Vec::new();
@@ -105,7 +106,11 @@ impl TypeChecker {
         keep.iter()
             .filter_map(|k| {
                 let m = methods.iter().find(|m| m.name == *k)?;
-                Some((k.clone(), self.types.display_type_names(&m.ret).to_string()))
+                Some((
+                    k.clone(),
+                    self.types.display_type_names(&m.ret).to_string(),
+                    rask_types::doc_summary(m.doc.as_deref()),
+                ))
             })
             .collect()
     }
@@ -129,6 +134,10 @@ impl TypeChecker {
         TypeError::TemporaryKept {
             ty: self.types.display_type_names(&temp).to_string(),
             holder,
+            what: self.temporary_struct(&temp).and_then(|id| match self.types.get(id) {
+                Some(TypeDef::Struct { doc, .. }) => rask_types::doc_summary(doc.as_deref()),
+                _ => None,
+            }),
             keep: self.keepers(&temp),
             span,
         }

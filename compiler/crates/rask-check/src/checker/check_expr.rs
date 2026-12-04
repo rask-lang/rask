@@ -1635,7 +1635,7 @@ impl TypeChecker {
                 if let ExprKind::Catch { value: caught, clause } = &inner.kind {
                     if matches!(caught.kind, ExprKind::Block(_)) {
                         return self.check_try_block_with_handler(
-                            caught, clause, expr.span,
+                            inner.id, caught, clause, expr.span,
                         );
                     }
                 }
@@ -1827,7 +1827,7 @@ impl TypeChecker {
                     _ => false,
                 };
                 if is_try_block {
-                    return self.check_try_block_with_handler(value, clause, expr.span);
+                    return self.check_try_block_with_handler(expr.id, value, clause, expr.span);
                 }
 
                 let val_ty = self.infer_expr(value);
@@ -5195,6 +5195,7 @@ impl TypeChecker {
     /// the block propagates, not the enclosing function's error type.
     fn check_try_block_with_handler(
         &mut self,
+        node: rask_ast::NodeId,
         block: &Expr,
         clause: &rask_ast::expr::CatchClause,
         span: Span,
@@ -5218,6 +5219,7 @@ impl TypeChecker {
                 .unwrap_or(block_err),
             settled => settled,
         };
+        self.catch_block_errors.insert(node, err_ty.clone());
         self.push_scope();
         if !clause.is_discard() {
             self.define_local_bound(
@@ -7185,7 +7187,7 @@ impl TypeChecker {
                         expected: other,
                         found: Type::Unit,
                         span,
-                        convert: Vec::new(),
+                        convert: Default::default(),
                     });
                 }
             }

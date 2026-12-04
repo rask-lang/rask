@@ -10,10 +10,10 @@
 //! releases each slot still armed. Codegen pushes the record on entry, after
 //! nothing, so the frame's own `ensure`s run first and still see what it owns.
 //!
-//! Strings aren't on the ownership plan. Each string local holds a reference
-//! of its own from where it is written to its `rc_dec`, and `rc_elide` has the
-//! last word on which of those survive, so they are read off the finished
-//! MIR: a string is the frame's wherever one of its `rc_dec`s is still ahead.
+//! A string released by an `rc_dec` isn't on the ownership plan. It holds a
+//! reference of its own from where it is written to that `rc_dec`, so it is
+//! read off the finished MIR: the frame's wherever an `rc_dec` of it is still
+//! ahead.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -247,6 +247,10 @@ fn unwind_glue(func: &MirFunction, target: rask_ast::Target) -> Option<MirFuncti
     }
     let slots = releases.keys().max().map_or(0, |m| m + 1);
     let original: HashMap<LocalId, &MirLocal> = func.locals.iter().chain(func.params.iter()).map(|l| (l.id, l)).collect();
+    // A scalar that lives in a cell (its address went to a `mutate` call or a
+    // closure) is armed as the cell's address, which codegen keeps in its
+    // variable; the same analysis says which.
+    let in_cell = crate::transform::addr_taken::analyze(func);
 
     let record = LocalId(0);
     let record_local =
@@ -312,10 +316,14 @@ fn unwind_glue(func: &MirFunction, target: rask_ast::Target) -> Option<MirFuncti
         // released in place (`ReleaseSlot`) is walked at the slot's address.
         let in_place = release.stmts.iter().any(|s| {
             matches!(&s.kind,
-                MirStmtKind::RcDecContents { local: l } | MirStmtKind::ReleaseSlot { addr: l, .. }
+                MirStmtKind::Drop { local: l } | MirStmtKind::ReleaseSlot { addr: l, .. }
                     if *l == release.placeholder)
         });
+        // A value held in a register (a handle, a container, a heap block)
+        // is the word itself, released as the normal path releases it.
+        let at_address = ph_ty.passed_by_address() || in_cell.contains(release.placeholder);
         let value = fresh(match ph_ty {
+            _ if !at_address => ph_ty.clone(),
             MirType::Buffer if !in_place => MirType::Buffer,
             _ => MirType::Ptr,
         });
@@ -326,7 +334,7 @@ fn unwind_glue(func: &MirFunction, target: rask_ast::Target) -> Option<MirFuncti
         })];
         for stmt in &release.stmts {
             let mut stmt = match &stmt.kind {
-                MirStmtKind::RcDecContents { local } if *local == release.placeholder => {
+                MirStmtKind::Drop { local } if *local == release.placeholder && at_address => {
                     MirStmt::new(
                         MirStmtKind::ReleaseSlot { addr: *local, offset: 0, ty: ph_ty.clone() },
                         stmt.span,

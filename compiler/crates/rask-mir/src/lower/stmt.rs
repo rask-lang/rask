@@ -696,28 +696,6 @@ impl<'a> MirLowerer<'a> {
 
             StmtKind::Return(opt_expr) => {
                 let mut returned_ty = None;
-                // The body's captures this return moves, marked once the
-                // value is in the slot (`MovedOut` below).
-                let mut moved_captures: Vec<crate::LocalId> = Vec::new();
-                // In a `for` body over a sequence, the loop's variables this
-                // return moves leave the frame on its early exit.
-                if let (Some(e), Some(_)) = (opt_expr, &self.seq_moved_names) {
-                    let moved: Vec<String> = self
-                        .ctx
-                        .return_moves
-                        .get(&e.id)
-                        .into_iter()
-                        .flatten()
-                        .filter(|name| {
-                            self.locals.get(*name).is_some_and(|(id, _)| self.addressed_locals.contains(id))
-                        })
-                        .cloned()
-                        .collect();
-                    moved_captures = moved.iter().filter_map(|n| self.locals.get(n).map(|(id, _)| *id)).collect();
-                    if let Some(names) = self.seq_moved_names.as_mut() {
-                        names.extend(moved);
-                    }
-                }
                 let value = if let Some(e) = opt_expr {
                     let (op, op_ty) = self.lower_expr(e)?;
                     // `return c` hands the value itself to the caller, so the
@@ -789,14 +767,8 @@ impl<'a> MirLowerer<'a> {
                             rvalue: MirRValue::Use(val),
                         }));
                     }
-                    // The body reaches the frame's variable through a borrowed
-                    // capture, which reads as a view: the slot would get a copy
-                    // with references of its own while the frame, told the
-                    // variable moved, released nothing, and the original's
-                    // strings and vectors leaked. Marked here, the capture
-                    // hands its value on instead.
-                    for local in moved_captures {
-                        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::MovedOut { local }));
+                    if seq_ret.is_some() {
+                        self.raise_seq_exit();
                     }
                     self.inline_return_taken =
                         Some(returned_ty.unwrap_or(MirType::Void));
@@ -834,7 +806,7 @@ impl<'a> MirLowerer<'a> {
                 if same_place(target, value) {
                     return Ok(());
                 }
-                let (val_op, val_ty) = self.lower_expr(value)?;
+                let (val_op, val_ty) = self.lower_moved_value(value)?;
                 // Before any widening into `T?`: a link stored into a slot is
                 // registered as the link, not as the optional around it.
                 let unwrapped_val = val_op.clone();
@@ -1007,7 +979,7 @@ impl<'a> MirLowerer<'a> {
                             //
                             // A plain scalar goes through this branch too, with
                             // a cell for a destination, and a cell's contents
-                            // are `container_drop`'s to place.
+                            // are the release pass's to place.
                             //
                             // An in-place local's old value may have been
                             // handed on first (`v.push(t)` then `t = …`), and
@@ -1023,8 +995,8 @@ impl<'a> MirLowerer<'a> {
                             // the take, so releasing the rest is safe too.
                             //
                             // A `mutate` aggregate that isn't Copy is the same:
-                            // the frame holds the caller's slot for the call
-                            // (`rc_insert::held_mutate_params`), so whether the
+                            // the frame holds the caller's slot for the call,
+                            // so whether the
                             // old value is still there to release — it may have
                             // moved out on some paths — is the release pass's
                             // to say (#1903).
@@ -1060,7 +1032,12 @@ impl<'a> MirLowerer<'a> {
                             let replaced = if renew {
                                 None
                             } else if assigns_through {
-                                self.released_on_overwrite(target, reuses_old, &dst_ty, false)
+                                // A closure slot is a scalar one: the local is
+                                // the pointer, and the closure's type is the
+                                // one released. The checker refuses to keep a
+                                // borrowed closure in a variable, so whatever
+                                // the caller's slot holds is its own.
+                                self.released_on_overwrite(target, reuses_old, scalar_mutate.as_ref().unwrap_or(&dst_ty), true)
                             } else {
                                 None
                             };
@@ -1116,10 +1093,11 @@ impl<'a> MirLowerer<'a> {
                             // parameter's is above, and the same release.
                             // `|| { line = Line { … } }` leaked the line it
                             // replaced (#1448), and a `lines()` loop body doing
-                            // `block = Vec.new()` every block.
+                            // `block = Vec.new()` every block. A closure too:
+                            // the checker refuses to keep a borrowed one in a
+                            // variable, so the one replaced is the variable's.
                             let replaced = if self.addressed_locals.contains(&local_id) {
-                                let closures = self.placed_locals.contains_key(&local_id);
-                                self.released_on_overwrite(target, reuses_old, &dst_ty, closures)
+                                self.released_on_overwrite(target, reuses_old, &dst_ty, true)
                             } else {
                                 None
                             };
@@ -1393,8 +1371,7 @@ impl<'a> MirLowerer<'a> {
                                 // Through a field (`s.v[1] = t`) the store lands
                                 // in a copy of `s`, which is the value from then
                                 // on; the release pass reads the write as one
-                                // into the aggregate the array sits in
-                                // (`rc_insert`, `inline_roots`), so the frame
+                                // into the aggregate the array sits in, so the frame
                                 // releases that copy and not the stale original.
                                 let elem_ty = (**elem).clone();
                                 if let Some(old) = self.replaced_slot_type(target, reuses_old, &elem_ty) {
@@ -2253,12 +2230,12 @@ impl<'a> MirLowerer<'a> {
     /// was just bound to a copy of borrowed storage.
     ///
     /// Copy-ness is the checker's answer, so the decision is made here and
-    /// handed down as the retain itself: `rc_insert` reads a `RcIncContents`
+    /// handed down as the retain itself: the free pass reads a `RcIncContents`
     /// it finds already in place as "this name owns what it holds" and
     /// releases it where the name dies. A non-Copy aggregate is moved, not
     /// copied, or can't be bound at all (mem.borrowing/E4). A Copy one holds
     /// no container, so the retain is strings only, never a deep clone. A bare
-    /// string copy takes its reference in `rc_insert`, like any string local.
+    /// string copy takes its reference in the free pass, like any string local.
     pub(crate) fn retain_bound_copy(&mut self, local: crate::LocalId, ty: &rask_types::Type) {
         if !self.ctx.type_defs.is_copy(ty) {
             return;
@@ -2284,7 +2261,7 @@ impl<'a> MirLowerer<'a> {
     /// checker's type for the statement is that type.
     fn lower_binding(&mut self, name: &str, annotated: Option<rask_ast::NodeId>, init: &Expr) -> Result<(), LoweringError> {
         let is_closure = matches!(&init.kind, ExprKind::Closure { .. });
-        let (init_op, inferred_ty) = self.lower_expr(init)?;
+        let (init_op, inferred_ty) = self.lower_moved_value(init)?;
         // A container of links that arrives whole — `let w = h.v.clone()`, a
         // `filter` result — carries edges nothing recorded, the same gap an
         // assignment closes: every stored link is an edge, a local container's
@@ -2881,7 +2858,7 @@ impl<'a> MirLowerer<'a> {
             map_local = Some(map_tmp);
             let pair = self.map_entry_pair_types(iter_expr);
             let entries_vec = self.emit_map_entries(MirOperand::Local(map_tmp), &pair[0], &pair[1]);
-            (MirOperand::Local(entries_vec), MirType::I64)
+            (MirOperand::Local(entries_vec), MirType::Container(crate::types::ContainerKind::Vec))
         } else {
             (iter_op, iter_ty)
         };

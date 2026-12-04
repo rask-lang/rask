@@ -253,6 +253,7 @@ impl fmt::Display for MirStmt {
                     crate::CaptureAccess::Taken => "taken ",
                     crate::CaptureAccess::Borrowed => "_ref",
                     crate::CaptureAccess::Owned => "_own",
+                    crate::CaptureAccess::Out => "_out",
                 };
                 write!(f, "_{} = load_capture{}(_{}+{})", dst.0, how, env_ptr.0, offset)
             }
@@ -309,8 +310,8 @@ impl fmt::Display for MirStmt {
             MirStmtKind::RcDec { local } => {
                 write!(f, "rc_dec(_{})", local.0)
             }
-            MirStmtKind::RcDecContents { local } => {
-                write!(f, "rc_dec_contents(_{})", local.0)
+            MirStmtKind::Drop { local } => {
+                write!(f, "drop(_{})", local.0)
             }
             MirStmtKind::RcIncContents { local, .. } => {
                 write!(f, "rc_inc_contents(_{})", local.0)

@@ -1367,6 +1367,12 @@ impl CodeGenerator {
                 _ => None,
             })
             .collect();
+        // A handle lowering made has no declaration, so its release is
+        // declared here: dropping one calls it (`rask_vec_free_view`).
+        names.extend(mir_functions.iter().flat_map(|f| f.locals.iter()).filter_map(|l| match l.ty {
+            rask_mir::MirType::Container(rask_mir::ContainerKind::Handle(release)) => Some(release),
+            _ => None,
+        }));
         names.extend(CODEGEN_RUNTIME_CALLS);
         names.sort_unstable();
         names.dedup();

@@ -425,7 +425,7 @@ impl<'a> Walk<'a> {
                 MirStmtKind::ClosureDrop { .. }
                 | MirStmtKind::RcInc { .. }
                 | MirStmtKind::RcDec { .. }
-                | MirStmtKind::RcDecContents { .. }
+                | MirStmtKind::Drop { .. }
                 | MirStmtKind::RcIncContents { .. } => {}
                 // Writing to an address hands over the value, not the address.
                 MirStmtKind::Store { value, .. } | MirStmtKind::ArrayStore { value, .. } => {
