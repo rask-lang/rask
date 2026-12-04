@@ -7178,7 +7178,7 @@ impl TypeChecker {
                         expected: other,
                         found: Type::Unit,
                         span,
-                        convert: Vec::new(),
+                        convert: Default::default(),
                     });
                 }
             }

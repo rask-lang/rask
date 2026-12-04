@@ -2018,6 +2018,7 @@ impl TypeChecker {
             no_decode,
             reads_as,
             temporary,
+            doc: s.doc.clone(),
             attrs: s.attrs.clone(),
             field_decls: s.fields.iter().map(rask_types::MemberDecl::of).collect(),
         });
@@ -2725,6 +2726,7 @@ impl TypeChecker {
 
         MethodSig {
             param_names,
+            doc: m.doc.clone(),
             origin: rask_types::MethodOrigin::Declared,
             decl: (m.id != rask_ast::NodeId::DUMMY).then_some(m.id),
             effect: m.declared_effects(),
@@ -2998,6 +3000,7 @@ impl TypeChecker {
                 params,
                 ret,
                 defaults: Vec::new(),
+                doc: None,
             };
             let other = vec![(self_ty.clone(), ParamMode::Borrow)];
 

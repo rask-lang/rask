@@ -1815,6 +1815,7 @@ mod tests {
             no_decode: false,
             reads_as: None,
             temporary: None,
+            doc: None,
             attrs,
         }
     }
