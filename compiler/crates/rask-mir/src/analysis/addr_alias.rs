@@ -198,6 +198,7 @@ mod tests {
     fn func_with(locals: Vec<(u32, MirType)>, statements: Vec<MirStmt>) -> MirFunction {
         MirFunction {
             name: "t".into(),
+            moving_locals: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: locals

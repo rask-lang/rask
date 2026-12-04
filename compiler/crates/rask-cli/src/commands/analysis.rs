@@ -117,20 +117,44 @@ fn typecheck_single(path: &str, format: Format, multi: bool, verbose: bool) {
     }
 }
 
+/// The ownership check on MIR (v0.8 part B, #2123), in place of the
+/// syntax-tree walk's verdict. Exits 1 when it finds anything.
 pub fn cmd_ownership(path: &str, format: Format) {
-    let files = resolve_rk_targets(path);
-    for file in &files {
-        let _result = crate::run_check_or_exit(file, format);
+    let cfg = rask_comptime::CfgConfig::from_host("debug", vec![]);
+    let mut failed = 0;
+    for file in &resolve_rk_targets(path) {
+        let config = crate::compiler_config(cfg.clone()).with_mir_ownership();
+        let mut output = rask_compiler::compile_file(file, &config);
+        if let Some(result) = &output.result {
+            match rask_compiler::emit::check_ownership(&rask_compiler::emit::BackEnd::of(result)) {
+                Ok(found) => output.diagnostics.extend(found),
+                Err(errors) => {
+                    for e in &errors {
+                        eprintln!("{}: {}", output::error_label(), e);
+                    }
+                    failed += 1;
+                    continue;
+                }
+            }
+        }
+        let sources = if output.source_files.is_empty() {
+            std::fs::read_to_string(file).map(|s| vec![(std::path::PathBuf::from(file), s)]).unwrap_or_default()
+        } else {
+            output.source_files.clone()
+        };
+        crate::display_pipeline_output(&output, &sources, format);
+        if output.result.is_none() || output.diagnostics.iter().any(|d| matches!(d.severity, rask_diagnostics::Severity::Error)) {
+            failed += 1;
+        }
     }
-
-    // run_frontend already checked ownership — if we get here, it passed
+    if failed > 0 {
+        if format == Format::Human {
+            eprintln!("{}", output::banner_fail("Ownership", failed));
+        }
+        process::exit(1);
+    }
     if format == Format::Human {
         println!("{}", output::banner_ok("Ownership"));
-        println!();
-        println!("All ownership and borrowing rules verified:");
-        println!("  {} No use-after-move errors", output::status_pass());
-        println!("  {} Borrow scopes valid", output::status_pass());
-        println!("  {} Aliasing rules satisfied", output::status_pass());
     }
 }
 

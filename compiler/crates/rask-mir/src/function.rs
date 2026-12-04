@@ -8,6 +8,11 @@ use crate::{MirStmt, MirTerminator, MirType};
 #[derive(Debug, Clone)]
 pub struct MirFunction {
     pub name: String,
+    /// The variables whose values move rather than copy: their type isn't
+    /// Copy, so handing one on leaves the name empty. Filled where lowering
+    /// reads a variable by name, so a variable nothing reads isn't listed.
+    /// The ownership check reads it (v0.8 part B).
+    pub moving_locals: std::collections::BTreeSet<LocalId>,
     pub params: Vec<MirLocal>,
     pub ret_ty: MirType,
     pub locals: Vec<MirLocal>,

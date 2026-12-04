@@ -398,6 +398,7 @@ mod tests {
     ) -> MirFunction {
         MirFunction {
             name: name.to_string(),
+            moving_locals: Default::default(),
             params,
             ret_ty,
             locals,

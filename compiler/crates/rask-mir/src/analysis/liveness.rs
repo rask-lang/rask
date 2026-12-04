@@ -178,6 +178,7 @@ mod tests {
             .collect();
         MirFunction {
             name: "test".to_string(),
+            moving_locals: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals,

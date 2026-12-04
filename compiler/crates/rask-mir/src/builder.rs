@@ -24,6 +24,7 @@ impl BlockBuilder {
         let entry_block = BlockId(0);
         let function = MirFunction {
             name,
+            moving_locals: Default::default(),
             params: Vec::new(),
             ret_ty,
             locals: Vec::new(),
@@ -87,6 +88,11 @@ impl BlockBuilder {
             is_param: false,
         });
         id
+    }
+
+    /// `id` is a variable whose value moves rather than copies.
+    pub fn note_moving(&mut self, id: LocalId) {
+        self.function.moving_locals.insert(id);
     }
 
     pub fn alloc_local(&mut self, name: String, ty: MirType) -> LocalId {

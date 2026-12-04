@@ -806,6 +806,7 @@ mod tests {
     fn make_fn(locals: Vec<MirLocal>, blocks: Vec<MirBlock>) -> MirFunction {
         MirFunction {
             name: "test".to_string(),
+            moving_locals: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals,
@@ -991,6 +992,7 @@ mod tests {
         // bb3: return p0
         let mut func = MirFunction {
             name: "test".to_string(),
+            moving_locals: Default::default(),
             params: vec![MirLocal { id: local(0), name: Some("p0".into()), ty: MirType::I32, is_param: true }],
             ret_ty: MirType::I32,
             locals: vec![],

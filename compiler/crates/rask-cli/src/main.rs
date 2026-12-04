@@ -777,7 +777,8 @@ fn main() {
                 eprintln!("{}: {} {} {}", "Usage".yellow(), output::command("rask"), output::command("mir"), output::arg("<file.rk>"));
                 process::exit(1);
             }
-            commands::codegen::cmd_mir(cmd_args[2], format);
+            let file = cmd_args[2..].iter().find(|a| !a.starts_with("--")).copied().unwrap_or(cmd_args[2]);
+            commands::codegen::cmd_mir(file, format, cmd_args.contains(&"--before-passes"));
         }
         "build" => {
             if cmd_args.contains(&"--help") || cmd_args.contains(&"-h") {

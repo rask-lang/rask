@@ -1215,6 +1215,7 @@ mod tests {
         // func double(x: i32) -> i32 { return x * 2 }
         MirFunction {
             name: "double".to_string(),
+            moving_locals: Default::default(),
             params: vec![make_local(0, "x", MirType::I32, true)],
             ret_ty: MirType::I32,
             locals: vec![
@@ -1249,6 +1250,7 @@ mod tests {
         // func main() -> i32 { let y = double(5); return y }
         MirFunction {
             name: "main".to_string(),
+            moving_locals: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![make_local(0, "y", MirType::I32, false)],
@@ -1326,6 +1328,7 @@ mod tests {
     fn inline_bare_return(ret_ty: MirType) -> Option<(LocalId, i64)> {
         let callee = MirFunction {
             name: "check".to_string(),
+            moving_locals: Default::default(),
             params: vec![],
             ret_ty: ret_ty.clone(),
             locals: vec![],
@@ -1343,6 +1346,7 @@ mod tests {
         };
         let caller = MirFunction {
             name: "main".to_string(),
+            moving_locals: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![make_local(0, "r", ret_ty, false)],
@@ -1409,6 +1413,7 @@ mod tests {
         let mut fns = vec![
             MirFunction {
                 name: "factorial".to_string(),
+                moving_locals: Default::default(),
                 params: vec![make_local(0, "n", MirType::I32, true)],
                 ret_ty: MirType::I32,
                 locals: vec![
@@ -1448,6 +1453,7 @@ mod tests {
         let cell = MirType::Struct(crate::types::StructLayoutId::new(0, 8, 8));
         MirFunction {
             name: "write".to_string(),
+            moving_locals: Default::default(),
             params: vec![
                 make_local(0, "self", cell.clone(), true),
                 make_local(1, "body", MirType::Ptr, true),
@@ -1502,6 +1508,7 @@ mod tests {
     fn no_inline_extern() {
         let mut fns = vec![MirFunction {
             name: "main".to_string(),
+            moving_locals: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
