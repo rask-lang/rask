@@ -302,6 +302,13 @@ class Rask(Language):
                 if reached == [c.got for c in ncases[:len(reached)]]:
                     return Verdict(_outcome_from_run(native, ncases), cases=ncases, build=build,
                                    runs=[interp, native], error_codes=codes)
+            if run_limit and native.exit_code == 124 and interp.exit_code != 124:
+                # Native ran out of its run_limit while the interpreter (which
+                # is not held to it) finished: slow, not a disagreement.
+                reached = [c.got for c in ncases if c.got is not None]
+                if reached == [c.got for c in icases[:len(reached)]]:
+                    return Verdict(_outcome_from_run(native, ncases), cases=ncases, build=build,
+                                   runs=[interp, native], error_codes=codes)
             same_answers = [c.got for c in icases] == [c.got for c in ncases]
             same_ending = (interp.exit_code == 0) == (native.exit_code == 0)
             if not (same_answers and same_ending):
