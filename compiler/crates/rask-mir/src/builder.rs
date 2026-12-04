@@ -27,6 +27,7 @@ impl BlockBuilder {
             moving_locals: Default::default(),
             declared_params: Default::default(),
             linear_locals: Default::default(),
+            empty_values: Default::default(),
             params: Vec::new(),
             ret_ty,
             locals: Vec::new(),
@@ -134,12 +135,17 @@ impl BlockBuilder {
         id
     }
 
-    /// `local` is a parameter the program wrote, declared at `at`.
     /// `local` holds a value that has to be consumed exactly once.
     pub fn note_linear(&mut self, local: LocalId) {
         self.function.linear_locals.insert(local);
     }
 
+    /// `local` holds `none`, which owes nothing.
+    pub fn note_empty(&mut self, local: LocalId) {
+        self.function.empty_values.insert(local);
+    }
+
+    /// `local` is a parameter the program wrote, declared at `at`.
     pub fn declare_param(&mut self, local: LocalId, at: rask_ast::Span, of_closure: bool, linear: bool) {
         self.function.declared_params.push(crate::function::DeclaredParam { local, at, of_closure, linear });
     }

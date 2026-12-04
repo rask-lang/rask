@@ -414,6 +414,11 @@ impl<'a> MirLowerer<'a> {
                 None
             };
         }
+        // A capture carried in by value moves the variable into the closure,
+        // which the ownership check reads as a move like any other.
+        for cap in captures.iter().filter(|c| !c.by_ref && !c.copy && !c.lent && c.owns.is_some()) {
+            self.builder.note_moving(cap.local_id);
+        }
 
         // 4. Synthesize a MIR function for the closure body.
         //

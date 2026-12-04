@@ -50,8 +50,11 @@ pub enum Finding {
     /// return, so the caller gets its variable back empty.
     MutateLeftEmpty { name: String, consumed_at: Span, declared_at: Span, maybe: bool },
     /// A value that has to be consumed still held where the function ends,
-    /// along every path (`maybe` false) or some.
-    NotConsumed { name: String, at: Span, maybe: bool },
+    /// along every path (`maybe` false) or some. `heap` when it is a
+    /// `Heap`, whose fix is `drop` rather than a consuming method.
+    NotConsumed { name: String, at: Span, maybe: bool, heap: bool },
+    /// A value that has to be consumed written over while still held.
+    Overwritten { name: String, at: Span },
 }
 
 /// Each function's declared parameter modes, by name: what a call hands on.
@@ -65,8 +68,11 @@ pub fn modes_of(fns: &[MirFunction]) -> Modes {
 enum Gone {
     /// Handed on along every path here.
     Moved(Span),
-    /// Handed on along some paths here.
+    /// Handed on along some paths here, holding its value along others.
     Maybe(Span),
+    /// Handed on along some paths here and owing nothing along the rest:
+    /// reading it is wrong, but nothing is left to consume.
+    MaybePaid(Span),
     /// Owes nothing along every path here, and reading it is fine: its
     /// `let` is still ahead, or a part of it went on (`close(w.conn)`), or
     /// its variant was tested (`match s`, `maybe? as c`), which hands the
@@ -76,36 +82,72 @@ enum Gone {
     MaybeSettled,
 }
 
+/// Whether a variable still owes its value along the paths reaching a point.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owes {
+    No,
+    Some,
+    All,
+}
+
 impl Gone {
     /// Where the value was handed on, for one that was.
     fn moved_at(self) -> Option<Span> {
         match self {
-            Gone::Moved(s) | Gone::Maybe(s) => Some(s),
+            Gone::Moved(s) | Gone::Maybe(s) | Gone::MaybePaid(s) => Some(s),
             Gone::Settled | Gone::MaybeSettled => None,
         }
     }
+
+    /// Whether it was handed on along only some paths.
+    fn maybe_moved(self) -> bool {
+        matches!(self, Gone::Maybe(_) | Gone::MaybePaid(_))
+    }
+
+    /// The state from where it went (span, along every path?) and what it owes.
+    fn from_parts(moved: Option<(Span, bool)>, owes: Owes) -> Option<Gone> {
+        match (moved, owes) {
+            (None, Owes::All) => None,
+            (None, Owes::No) => Some(Gone::Settled),
+            (None, Owes::Some) => Some(Gone::MaybeSettled),
+            (Some((s, true)), _) => Some(Gone::Moved(s)),
+            (Some((s, false)), Owes::No) => Some(Gone::MaybePaid(s)),
+            (Some((s, false)), _) => Some(Gone::Maybe(s)),
+        }
+    }
+}
+
+fn parts(g: Option<Gone>) -> (Option<(Span, bool)>, Owes) {
+    match g {
+        None => (None, Owes::All),
+        Some(Gone::Moved(s)) => (Some((s, true)), Owes::No),
+        Some(Gone::Maybe(s)) => (Some((s, false)), Owes::Some),
+        Some(Gone::MaybePaid(s)) => (Some((s, false)), Owes::No),
+        Some(Gone::Settled) => (None, Owes::No),
+        Some(Gone::MaybeSettled) => (None, Owes::Some),
+    }
+}
+
+fn owes(g: Option<Gone>) -> Owes {
+    parts(g).1
 }
 
 /// Which variables are empty at a point. A variable not listed holds its value.
 type State = BTreeMap<LocalId, Gone>;
 
-/// A variable's state where two paths meet; `None` holds its value.
+/// A variable's state where two paths meet; `None` holds its value. Where
+/// it went and what it owes meet separately, so a value consumed on one
+/// path and not yet declared on the other owes nothing.
 fn meet(a: Option<Gone>, b: Option<Gone>) -> Option<Gone> {
-    use Gone::*;
-    match (a, b) {
+    let (ma, oa) = parts(a);
+    let (mb, ob) = parts(b);
+    let moved = match (ma, mb) {
         (None, None) => None,
-        (None, Some(g)) | (Some(g), None) => Some(match g {
-            Moved(s) | Maybe(s) => Maybe(s),
-            Settled | MaybeSettled => MaybeSettled,
-        }),
-        (Some(Maybe(s)), _) | (_, Some(Maybe(s))) => Some(Maybe(s)),
-        (Some(Moved(s)), Some(o)) | (Some(o), Some(Moved(s))) => Some(match o {
-            Moved(_) => Moved(s),
-            _ => Maybe(s),
-        }),
-        (Some(Settled), Some(Settled)) => Some(Settled),
-        _ => Some(MaybeSettled),
-    }
+        (Some((s, x)), Some((_, y))) => Some((s, x && y)),
+        (Some((s, _)), None) | (None, Some((s, _))) => Some((s, false)),
+    };
+    let owes = if oa == ob { oa } else { Owes::Some };
+    Gone::from_parts(moved, owes)
 }
 
 fn join(into: &mut State, from: &State) -> bool {
@@ -138,6 +180,10 @@ struct Frame<'a> {
     /// `t = v.k`, a field or payload read out of a linear variable `v`,
     /// mapped to `v`; a part of a part maps to the same `v`.
     part_of: HashMap<LocalId, LocalId>,
+    /// The address of a part of a linear variable (`a = v + 8`), mapped to
+    /// that variable: taking the part out through it (`let (a, b) = t`)
+    /// hands the part on.
+    part_at: HashMap<LocalId, LocalId>,
     /// Temporaries whose value the function returns: the returned local,
     /// what is copied or wrapped into it, and the payload stored into a
     /// returned `T or E` built in place. Handing a value into one is returning it.
@@ -253,15 +299,24 @@ impl Frame<'_> {
         state.insert(v, Gone::Moved(at));
     }
 
+    /// A new value written into linear variable `l` while it may still
+    /// hold the old one, which would be thrown away unconsumed.
+    fn overwrite(&self, l: LocalId, at: Span, state: &State, report: &mut impl FnMut(Finding)) {
+        if owes(state.get(&l).copied()) != Owes::No {
+            report(Finding::Overwritten { name: self.name_of(l), at });
+        }
+    }
+
     /// At a return: each linear variable still holding its value.
     fn held(&self, at: Span, state: &State, report: &mut impl FnMut(Finding)) {
         for &l in &self.func.linear_locals {
-            let maybe = match state.get(&l) {
-                None => false,
-                Some(Gone::Maybe(_) | Gone::MaybeSettled) => true,
-                Some(Gone::Moved(_) | Gone::Settled) => continue,
+            let maybe = match owes(state.get(&l).copied()) {
+                Owes::All => false,
+                Owes::Some => true,
+                Owes::No => continue,
             };
-            report(Finding::NotConsumed { name: self.name_of(l), at, maybe });
+            let heap = self.func.locals.iter().any(|x| x.id == l && matches!(x.ty, MirType::Heap(_)));
+            report(Finding::NotConsumed { name: self.name_of(l), at, maybe, heap });
         }
     }
 
@@ -277,7 +332,7 @@ impl Frame<'_> {
                     name: self.name_of(d.local),
                     consumed_at,
                     declared_at: d.at,
-                    maybe: matches!(g, Gone::Maybe(_)),
+                    maybe: g.maybe_moved(),
                 });
             }
         }
@@ -297,8 +352,9 @@ impl Frame<'_> {
     /// A part of a linear variable went on, or its variant was tested: it
     /// owes nothing more along this path.
     fn settle(&self, v: LocalId, state: &mut State) {
-        if matches!(state.get(&v), None | Some(Gone::MaybeSettled)) {
-            state.insert(v, Gone::Settled);
+        let (moved, _) = parts(state.get(&v).copied());
+        if let Some(g) = Gone::from_parts(moved, Owes::No) {
+            state.insert(v, g);
         }
     }
 
@@ -307,6 +363,36 @@ impl Frame<'_> {
         if let Some(v) = uses::operand_local(op).and_then(|l| self.part_of.get(&l)) {
             self.settle(*v, state);
         }
+    }
+
+    /// Whether `l`'s bytes could hold a value that must be consumed. A
+    /// number or a string can't, so reading one out of a resource hands
+    /// nothing on.
+    fn can_hold_linear(&self, l: LocalId) -> bool {
+        self.func.locals.iter().find(|x| x.id == l).is_some_and(|x| {
+            !matches!(
+                x.ty,
+                MirType::Bool
+                    | MirType::I8
+                    | MirType::I16
+                    | MirType::I32
+                    | MirType::I64
+                    | MirType::I128
+                    | MirType::U8
+                    | MirType::U16
+                    | MirType::U32
+                    | MirType::U64
+                    | MirType::U128
+                    | MirType::F32
+                    | MirType::F64
+                    | MirType::Char
+                    | MirType::Void
+                    | MirType::Buffer
+                    | MirType::Ptr
+                    | MirType::RawPtr
+                    | MirType::FuncPtr(_)
+            )
+        })
     }
 
     fn op_variable(&self, op: &MirOperand) -> Option<LocalId> {
@@ -485,7 +571,7 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
             break;
         }
     }
-    let mut frame = Frame { func, modes, root, joins, slot_of: HashMap::new(), part_of: HashMap::new(), returned: Default::default() };
+    let mut frame = Frame { func, modes, root, joins, slot_of: HashMap::new(), part_of: HashMap::new(), part_at: HashMap::new(), returned: Default::default() };
     for b in &func.blocks {
         if let MirTerminatorKind::Return { value: Some(MirOperand::Local(l)) } = &b.terminator.kind {
             frame.returned.insert(*l);
@@ -543,13 +629,25 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
                 continue;
             }
             let whole = frame.part_of.get(b).copied().or_else(|| frame.linear(*b));
-            if let Some(v) = whole {
+            if let Some(v) = whole.filter(|_| frame.can_hold_linear(*dst)) {
                 frame.part_of.insert(*dst, v);
                 grew = true;
             }
         }
         if !grew {
             break;
+        }
+    }
+
+    for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+        if let MirStmtKind::Assign {
+            dst,
+            rvalue: MirRValue::BinaryOp { op: crate::operand::BinOp::Add, left: MirOperand::Local(b), .. },
+        } = &stmt.kind
+        {
+            if let Some(v) = frame.part_of.get(b).copied().or_else(|| frame.linear(*b)) {
+                frame.part_at.insert(*dst, v);
+            }
         }
     }
 
@@ -603,7 +701,7 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         Finding::UseAfterMove(u) => (u.used.start, u.moved.start),
         Finding::GaveAwayBorrowed { at, .. } | Finding::ReturnedBorrowed { at, .. } => (at.start, 0),
         Finding::MutateLeftEmpty { consumed_at, .. } => (consumed_at.start, 0),
-        Finding::NotConsumed { at, .. } => (at.start, 0),
+        Finding::NotConsumed { at, .. } | Finding::Overwritten { at, .. } => (at.start, 0),
     });
     found
 }
@@ -617,7 +715,7 @@ fn run_block(frame: &Frame, bi: usize, state: &mut State, report: &mut impl FnMu
                     name: frame.name_of(v),
                     used: at,
                     moved,
-                    maybe: matches!(state.get(&v), Some(Gone::Maybe(_))),
+                    maybe: state.get(&v).is_some_and(|g| g.maybe_moved()),
                 }));
             }
         }
@@ -701,6 +799,14 @@ fn run_block(frame: &Frame, bi: usize, state: &mut State, report: &mut impl FnMu
                 frame.settle_part(base, state);
             }
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } if frame.keeps(*dst) => frame.settle_part(op, state),
+            MirStmtKind::Call { func, args, dst: Some(d) }
+                if func.name == crate::runtime_ops::FIELD_TAKE && frame.can_hold_linear(*d) =>
+            {
+                let at = args.first().and_then(uses::operand_local);
+                if let Some(v) = at.and_then(|a| frame.part_at.get(&a)) {
+                    frame.settle(*v, state);
+                }
+            }
             MirStmtKind::Call { func, args, .. } => {
                 for (i, a) in args.iter().enumerate() {
                     if frame.gives(func, i) {
@@ -719,8 +825,22 @@ fn run_block(frame: &Frame, bi: usize, state: &mut State, report: &mut impl FnMu
             _ => {}
         }
         if let Some(d) = uses::stmt_def(stmt) {
+            if frame.func.linear_locals.contains(&d) {
+                frame.overwrite(d, stmt.span, state, report);
+            }
             if frame.func.moving_locals.contains(&d) || frame.func.linear_locals.contains(&d) {
                 state.remove(&d);
+            }
+            // `none`, or a niche optional's sentinel, holds nothing to consume.
+            let empty = match &stmt.kind {
+                MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(t)), .. } => {
+                    frame.func.empty_values.contains(t)
+                }
+                MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Constant(_)), .. } => true,
+                _ => false,
+            };
+            if empty && frame.func.linear_locals.contains(&d) {
+                state.insert(d, Gone::Settled);
             }
         }
     }

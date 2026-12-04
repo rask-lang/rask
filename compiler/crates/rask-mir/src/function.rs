@@ -22,6 +22,8 @@ pub struct MirFunction {
     /// resource, a `Heap`, a container of them), from the checker's type.
     /// The ownership check reports one still held where the function ends.
     pub linear_locals: std::collections::BTreeSet<LocalId>,
+    /// Temporaries holding `none`: a linear variable given one owes nothing.
+    pub empty_values: std::collections::BTreeSet<LocalId>,
     pub params: Vec<MirLocal>,
     pub ret_ty: MirType,
     pub locals: Vec<MirLocal>,

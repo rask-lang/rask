@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A value that must be consumed is owed only along paths where it exists
+// and hasn't gone anywhere (mem.linear/L1). Each function here consumes
+// every resource it makes, so the ownership check must stay quiet.
+
+import async.{Handles, JoinError}
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+struct Wrap {
+    conn: Conn
+    n: i64
+}
+
+func eat(take w: Wrap) -> i64 {
+    return w.conn.close()
+}
+
+// Made and closed inside the branch; the other branch never had one.
+func only_in_branch(b: bool) -> i64 {
+    mut total = 0
+    if b {
+        let c = Conn(id: 1)
+        total = c.close()
+    }
+    return total
+}
+
+// A fresh one each turn, closed before the next.
+func each_turn() -> i64 {
+    mut total = 0
+    for i in 0..3 {
+        let c = Conn(id: i)
+        total += c.close()
+    }
+    return total
+}
+
+// Given away whole on one branch, its field closed on the other.
+func whole_or_part(b: bool) -> i64 {
+    let w = Wrap(conn: Conn(id: 4), n: 1)
+    return if b { eat(w) } else { w.conn.close() }
+}
+
+// Taken apart by a tuple pattern; the pieces are closed.
+func taken_apart() -> i64 {
+    let t = (Conn(id: 5), Conn(id: 6))
+    let (a, b) = t
+    return a.close() + b.close()
+}
+
+// Moved into a task, which closes it.
+func into_task() -> i64 {
+    mut r = 0
+    using Multitasking {
+        let c = Conn(id: 7)
+        let h = spawn { return c.close() }
+        r = h.join() catch _ => 0
+    }
+    return r
+}
+
+test "a resource made on one path is owed only on that path" {
+    assert only_in_branch(true) == 1
+    assert only_in_branch(false) == 0
+    assert each_turn() == 3
+}
+
+test "a resource consumed whole or through its field" {
+    assert whole_or_part(true) == 4
+    assert whole_or_part(false) == 4
+}
+
+test "a tuple of resources taken apart" {
+    assert taken_apart() == 11
+}
+
+test "a resource moved into a task" {
+    assert into_task() == 7
+}

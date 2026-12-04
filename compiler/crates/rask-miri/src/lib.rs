@@ -401,6 +401,7 @@ mod tests {
             moving_locals: Default::default(),
             declared_params: Default::default(),
             linear_locals: Default::default(),
+            empty_values: Default::default(),
             params,
             ret_ty,
             locals,

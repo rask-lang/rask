@@ -182,6 +182,7 @@ fn build(owned: &[(String, Release, MirType)]) -> MirFunction {
         moving_locals: Default::default(),
         declared_params: Default::default(),
         linear_locals: Default::default(),
+        empty_values: Default::default(),
         params: Vec::new(),
         ret_ty: MirType::Void,
         locals,

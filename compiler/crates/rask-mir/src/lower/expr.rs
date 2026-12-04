@@ -589,6 +589,7 @@ impl<'a> MirLowerer<'a> {
         }
         let result_local = self.fresh_aggregate(option_ty.clone());
         self.store_wrapper_tag(result_local, &option_ty, rask_mono::runtime_abi::RASK_TAG_ABSENT);
+        self.builder.note_empty(result_local);
         Ok((MirOperand::Local(result_local), option_ty))
     }
 
