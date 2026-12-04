@@ -21,7 +21,13 @@ agentbench/bench.py selftest                       # free: do all 150 references
 agentbench/bench.py run --model mock:solves@2      # free: exercises the whole loop
 agentbench/bench.py run --model cli:<model> --yes-spend
 agentbench/bench.py report agentbench/runs/<run>   # re-score old transcripts, no new spend
+agentbench/bench.py spread runs/a runs/b runs/c     # repeated runs: mean and range per metric
 ```
+
+One run is a sample: a task the model solves on Monday it can miss on
+Tuesday. `spread` puts repeated runs side by side, and a gap between languages
+smaller than one language's own range across runs is noise. Three runs per
+language is the minimum before a number goes in a decision.
 
 A real model spends something, so `run` prints an estimate and refuses without
 `--yes-spend`. `--langs rask`, `--select day`, `--limit 3` and

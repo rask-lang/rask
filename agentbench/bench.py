@@ -219,6 +219,8 @@ def cmd_run(args) -> int:
         "started": started,
         "tasks": [t.id for t in selected],
         "billing": probe.billing,
+        # Every call resends the system prompt, which for Rask is the card.
+        "system_prompt_chars": {l.name: len(attempts.system_prompt(l)) for l in languages},
     }
     print(f"agentbench: {len(selected)} task(s) × {', '.join(meta['langs'])}, "
           f"model {args.model}, budget {args.max_attempts} attempt(s)")
@@ -254,7 +256,7 @@ def cmd_run(args) -> int:
         print(f"\nStopped early: {quota.reason}")
         print("  Partial results are scored and written; rerun to pick up the rest.")
 
-    scores = [report.score(results, l.name) for l in languages]
+    scores = [report.score(results, l.name, meta) for l in languages]
     report.write_run(out_dir, scores, results, {t.id: t for t in selected}, meta)
 
     print("\n" + "─" * 50)
@@ -307,10 +309,24 @@ def cmd_report(args) -> int:
     payload = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
     results = [_result_from_json(r) for r in payload["results"]]
     meta = payload["meta"]
-    scores = [report.score(results, lang) for lang in meta.get("langs", ["rask"])]
+    scores = [report.score(results, lang, meta) for lang in meta.get("langs", ["rask"])]
     by_id = {t.id: t for t in tasks.load_tasks(None)}
     report.write_run(run_dir, scores, results, by_id, meta)
     print(report.render_report(scores, results, meta))
+    return 0
+
+
+def cmd_spread(args) -> int:
+    """Put repeated runs side by side: how far does each number move?"""
+    runs = []
+    for d in args.runs:
+        payload = json.loads((Path(d) / "run.json").read_text(encoding="utf-8"))
+        results = [_result_from_json(r) for r in payload["results"]]
+        if args.select:
+            wanted = {t.id for t in tasks.load_tasks(args.select)}
+            results = [r for r in results if r.task_id in wanted]
+        runs.append((Path(d).name, results, payload["meta"]))
+    print(report.render_spread(runs))
     return 0
 
 
@@ -368,6 +384,11 @@ def main(argv=None) -> int:
                    help="required for cli:/api: models — this run spends plan quota "
                         "or API credit")
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("spread", help="compare repeated runs: mean and range per metric")
+    p.add_argument("runs", nargs="+", help="run directories")
+    p.add_argument("--select", default=None, help="score only these tasks (horizon, id, concept)")
+    p.set_defaults(func=cmd_spread)
 
     p = sub.add_parser("report", help="re-score a finished run from its run.json")
     p.add_argument("run")

@@ -64,6 +64,9 @@ class Score:
     by_horizon: dict[str, dict]
     aborted_tasks: list = field(default_factory=list)
     waited_seconds: float = 0.0
+    # Input tokens spent resending the system prompt (for Rask, the card),
+    # estimated at four characters a token. None for runs that predate it.
+    system_tokens: int | None = None
 
     @property
     def pass_rate(self) -> float:
@@ -89,7 +92,7 @@ class Score:
             "bug_rate": self.bug_rate}
 
 
-def score(results: list[TaskResult], lang: str) -> Score:
+def score(results: list[TaskResult], lang: str, meta: dict | None = None) -> Score:
     """Score one language's results.
 
     An aborted task is one the provider never answered for. Scoring it would
@@ -120,7 +123,16 @@ def score(results: list[TaskResult], lang: str) -> Score:
         by_horizon=_by_horizon(scored),
         aborted_tasks=[(r.task_id, r.aborted) for r in mine if r.aborted],
         waited_seconds=sum(r.waited_seconds for r in mine),
+        system_tokens=_system_tokens(mine, lang, meta or {}),
     )
+
+
+def _system_tokens(mine: list[TaskResult], lang: str, meta: dict) -> int | None:
+    chars = (meta.get("system_prompt_chars") or {}).get(lang)
+    if chars is None:
+        return None
+    calls = sum(1 for r in mine for a in r.attempts if a.input_tokens)
+    return calls * chars // 4
 
 
 def check_targets(s: Score) -> list[tuple[str, str, str, bool]]:
@@ -222,12 +234,16 @@ def render_report(scores: list[Score], results: list[TaskResult], meta: dict) ->
         row("tasks with a compile-retry loop", lambda s: f"{s.tasks_with_compile_failure}/{s.total}"),
         row("tasks that thrashed", lambda s: str(len(s.thrash_tasks))),
         row("input tokens per task", lambda s: _per_task(s.input_tokens, s)),
+        row("… of which system prompt (est.)",
+            lambda s: "–" if s.system_tokens is None else _per_task(s.system_tokens, s)),
         row("output tokens per task", lambda s: _per_task(s.output_tokens, s)),
         row(cost_label, lambda s: f"${s.cost_usd:.2f}"),
         row("toolchain + model time", lambda s: f"{s.seconds:.0f}s"),
         "",
         "Input tokens include the conversation carried into each retry, so they",
-        "grow with compile loops as well as with the Rask card.",
+        "grow with compile loops as well as with the Rask card. The system prompt",
+        "is resent on every call; for Rask it is the card, estimated at four",
+        "characters a token.",
         "",
     ]
 
@@ -369,3 +385,66 @@ def write_run(directory: Path, scores: list[Score], results: list[TaskResult],
     for result in results:
         (directory / "transcripts" / f"{result.task_id}.{result.lang}.md").write_text(
             render_transcript(result, tasks_by_id.get(result.task_id)), encoding="utf-8")
+
+
+def render_spread(runs: list[tuple[str, list[TaskResult], dict]]) -> str:
+    """Repeated runs side by side, one row per metric: mean, then min–max.
+
+    One run is a sample. A gap between languages smaller than the spread
+    within one language across runs is noise.
+    """
+    langs = []
+    for _, _, meta in runs:
+        for lang in meta.get("langs", ["rask"]):
+            if lang not in langs:
+                langs.append(lang)
+    per_lang = {lang: [score(results, lang, meta) for _, results, meta in runs
+                       if lang in meta.get("langs", ["rask"])] for lang in langs}
+
+    metrics = [
+        ("pass rate", lambda s: s.pass_rate * 100, "{:.0f}%"),
+        ("pass@1", lambda s: s.pass_at_1 * 100, "{:.0f}%"),
+        ("bugs survived", lambda s: len(s.bugs_survived), "{:.1f}"),
+        ("mean attempts", lambda s: s.attempts_mean, "{:.2f}"),
+        ("attempts that didn't build", lambda s: s.compile_failures, "{:.1f}"),
+        ("input tokens/task", lambda s: s.input_tokens / s.total if s.total else 0, "{:,.0f}"),
+        ("… system prompt/task (est.)",
+         lambda s: (s.system_tokens or 0) / s.total if s.total else 0, "{:,.0f}"),
+        ("output tokens/task", lambda s: s.output_tokens / s.total if s.total else 0, "{:,.0f}"),
+    ]
+
+    def cell(scores, fn, fmt):
+        if not scores:
+            return "–"
+        vals = [fn(s) for s in scores]
+        mean = sum(vals) / len(vals)
+        if len(vals) == 1:
+            return fmt.format(mean)
+        return f"{fmt.format(mean)} ({fmt.format(min(vals))}–{fmt.format(max(vals))})"
+
+    lines = [
+        "# Spread over repeated runs",
+        "",
+        "Runs: " + ", ".join(f"`{name}`" for name, _, _ in runs),
+        "",
+        "Each cell is the mean, then the lowest and highest run.",
+        "",
+        "| metric | " + " | ".join(langs) + " |",
+        "|---|" + "---|" * len(langs),
+    ]
+    for label, fn, fmt in metrics:
+        lines.append(f"| {label} | " + " | ".join(cell(per_lang[l], fn, fmt) for l in langs) + " |")
+
+    lines += ["", "## Tasks that didn't pass every run", ""]
+    for lang in langs:
+        outcomes: dict[str, list[str]] = {}
+        for _, results, meta in runs:
+            for r in results:
+                if r.lang == lang and not r.aborted:
+                    outcomes.setdefault(r.task_id, []).append(
+                        "pass" if r.solved else ("bug" if r.bug_survived else "fail"))
+        flaky = {t: o for t, o in sorted(outcomes.items()) if any(x != "pass" for x in o)}
+        lines.append(f"**{lang}**: " + (", ".join(f"`{t}` {'/'.join(o)}" for t, o in flaky.items())
+                                        or "every task passed every run"))
+        lines.append("")
+    return "\n".join(lines)
