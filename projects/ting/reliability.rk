@@ -23,10 +23,12 @@ func tick(mutate server: Endpoint, mutate client: Endpoint, mutate at_server: Ve
     try client.flush()
     try server.flush()
     time.sleep(Duration.millis(1))!
-    for m in try server.poll() {
+    mut from_server = try server.poll()
+    for m in from_server.take_all() {
         at_server.push(m)
     }
-    for m in try client.poll() {
+    mut from_client = try client.poll()
+    for m in from_client.take_all() {
         at_client.push(m)
     }
     return

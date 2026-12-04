@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A variant payload declared `T?` given a plain `T` is wrapped, as a struct
+// field is. Both backends stored it bare: `Sh.Opt(o: [1, 2], w: 3)` put the
+// vector where the option belongs, so a match read `o` as absent (natively)
+// or refused `o?` as not an optional (interpreter), and dropping the enum
+// freed the option's tag word as a vector.
+
+enum Sh {
+    Opt(o: Vec<i64>?, w: i64)
+    Pair(label: string?, pts: Vec<i64>)
+    Num(f: i64)
+}
+
+func size(take s: Sh) -> i64 {
+    return match s {
+        Sh.Opt(o, w) => (o ?? Vec.new()).len().to<i64>()! + w,
+        Sh.Pair(label, pts) => label_len(label) + pts.len().to<i64>()!,
+        Sh.Num(f) => f,
+    }
+}
+
+func label_len(label: string?) -> i64 {
+    if label? as s {
+        return s.len().to<i64>()!
+    }
+    return -1
+}
+
+func present(s: Sh) -> bool {
+    return match s {
+        Sh.Opt(o, w) => o?,
+        Sh.Pair(label, pts) => label?,
+        Sh.Num(f) => false,
+    }
+}
+
+test "a plain value in an optional payload arrives present" {
+    let k = 1
+    assert size(Sh.Opt(o: [1, 2], w: 3)) == 5
+    assert size(Sh.Opt(o: none, w: 3)) == 3
+    assert size(Sh.Pair(label: "l-{k}-padding-padding-padding", pts: [1])) == 28
+    assert size(Sh.Pair(label: none, pts: [1, 2])) == 1
+    assert present(Sh.Opt(o: [1], w: 0))
+    assert !present(Sh.Opt(o: none, w: 0))
+    assert present(Sh.Pair(label: "x", pts: []))
+}

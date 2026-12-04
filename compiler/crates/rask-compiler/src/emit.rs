@@ -180,15 +180,13 @@ pub fn lower(input: &BackEnd, entry: &Entry) -> Result<Lowered, Vec<String>> {
     // shared the `as_sequence` yield with a live `map` body and made it take
     // rows it was only lent.
     let made_for_calls = input.mono.functions.iter().map(|f| f.name.clone()).collect();
-    // `RASK_OLD_FREES=off` leaves out the per-kind free passes, to measure
-    // what v0.8's single free pass covers without them (`tests/frees_count.sh`).
-    let old_frees = std::env::var("RASK_OLD_FREES").map_or(true, |v| v != "off");
-    let pipeline = rask_mir::PassManager::default_pipeline(old_frees).run_with(
+    let pipeline = rask_mir::PassManager::default_pipeline().run_with(
         &mut functions,
         rask_mir::transform::pass::PassContext {
             target,
             rack_holders,
             copy_layouts,
+            field_types,
             const_init_thunks,
             vtable_bodies,
             outside_roots,

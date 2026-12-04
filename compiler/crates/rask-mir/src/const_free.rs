@@ -23,7 +23,7 @@ use std::collections::HashMap;
 
 use crate::function::{BlockId, LocalId, MirBlock, MirFunction, MirLocal};
 use crate::lower::{const_slot_name, CONST_SLOT_PREFIX};
-use crate::operand::{MirOperand, MirRValue};
+use crate::operand::{FunctionRef, MirOperand, MirRValue};
 use crate::stmt::{MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind};
 use crate::types::MirType;
 
@@ -73,7 +73,7 @@ fn const_a_thunk_owns(func: &MirFunction) -> Option<(String, Release, MirType)> 
     // Which locals hold the address of which slot, and which hold the result of
     // which call.
     let mut slot_of: HashMap<LocalId, String> = HashMap::new();
-    let mut made_by: HashMap<LocalId, &crate::FunctionRef> = HashMap::new();
+    let mut made_by: HashMap<LocalId, &FunctionRef> = HashMap::new();
     let mut copied_from: HashMap<LocalId, LocalId> = HashMap::new();
     let mut closures: std::collections::HashSet<LocalId> = std::collections::HashSet::new();
     let mut stored: Option<(String, LocalId)> = None;
@@ -141,7 +141,7 @@ fn const_a_thunk_owns(func: &MirFunction) -> Option<(String, Release, MirType)> 
         return Some((slot, Release::Call("rask_free"), MirType::Ptr));
     }
 
-    let free_fn = crate::container_drop::free_for(ctor)?;
+    let free_fn = free_for(ctor)?;
     Some((slot, Release::Call(free_fn), ty))
 }
 
@@ -170,7 +170,7 @@ fn build(owned: &[(String, Release, MirType)]) -> MirFunction {
         statements.push(MirStmt::dummy(match release {
             Release::Call(free_fn) => MirStmtKind::Call {
                 dst: None,
-                func: crate::container_drop::free_call(free_fn),
+                func: free_call(free_fn),
                 args: vec![MirOperand::Local(value)],
             },
             Release::Closure => MirStmtKind::ClosureDrop { closure: value, made: None },
@@ -193,5 +193,24 @@ fn build(owned: &[(String, Release, MirType)]) -> MirFunction {
         inline_hint: false,
         param_modes: Vec::new(),
         item_mode_from_body: false,
+    }
+}
+
+/// What frees a value fresh out of a call to `ctor`, or `None` if the call
+/// made nothing the caller owns. The call's shape says: a stdlib declaration's
+/// gives it (`Vec.new()`, `Random.new()`), and a call lowering makes up states
+/// it where it is emitted (`rask_vec_from_static`, a channel's ends).
+pub(crate) fn free_for(ctor: &FunctionRef) -> Option<&'static str> {
+    ctor.shape.and_then(|s| s.fresh_release())
+}
+
+/// The call that gives back what `free` frees. A handle's declared release is
+/// a runtime symbol called as itself; anything else is a stdlib name codegen
+/// dispatches.
+pub(crate) fn free_call(free: &str) -> FunctionRef {
+    if rask_stdlib::handles::is_declared_release(free) {
+        FunctionRef::runtime(free.to_string())
+    } else {
+        FunctionRef::releasing(free)
     }
 }

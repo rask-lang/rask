@@ -645,6 +645,9 @@ pub struct TypedProgram {
     /// `any I`, so the error is boxed on the way out. Keyed by the `try`'s
     /// node.
     pub erased_try_errors: HashMap<NodeId, ErasedError>,
+    /// ER18: what a `try { … } catch e =>` handler binds, the error the block
+    /// propagates. Keyed by the `catch` node.
+    pub catch_block_errors: HashMap<NodeId, Type>,
     /// An `if`/`match` arm that gains a `T?` layer because another arm is a
     /// `T?` (`CoercionSite::Branch`): the arm's node → the whole expression's
     /// type. Lowering wraps the arm's value there.
@@ -719,9 +722,6 @@ pub struct TypedProgram {
     /// expression: lowering walks those without recording the list with its
     /// rack (mem.racks/RK16). Written back by the ownership pass.
     pub quiet_loops: std::collections::HashSet<NodeId>,
-    /// The bindings each `return` moves, keyed by the returned expression
-    /// (`rask_ownership::ReturnMoves`). Written back by the ownership pass.
-    pub return_moves: std::collections::HashMap<NodeId, Vec<String>>,
     /// Consuming expression → the `ensure` statements it cancels
     /// (`rask_ownership::EnsureCancels`, ctrl.ensure/C1). Written back by the
     /// ownership pass.

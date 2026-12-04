@@ -226,24 +226,20 @@ pub enum MirStmtKind {
     RcDec {
         local: LocalId,
     },
-    /// Release the strings an aggregate holds, at the point the aggregate dies.
+    /// Release everything the value in `local` owns: a string's reference, a
+    /// container and its elements, a `Heap` block and what is in it, a box and
+    /// its value, a closure; an aggregate releases each of its parts, behind
+    /// its tag where it has one. What each type owns is its layout's to say,
+    /// so codegen walks the type; the pass that places this needs neither.
     ///
-    /// A struct field, an optional's payload, a `T or E`'s payload: the
-    /// aggregate owns a reference to each of them, and without this nothing
-    /// ever gives it back. `RcDec` can't do the job because it takes a value,
-    /// and where the strings sit inside one of these depends on the layout —
-    /// and on a tag, for anything with variants. Codegen walks the type and
-    /// emits the branches; the pass that inserts this doesn't have the layouts
-    /// and doesn't need them.
-    ///
-    /// A no-op for an aggregate holding no strings, which is most of them.
-    RcDecContents {
+    /// A no-op for a value that owns nothing (a `Point`, an `i64?`).
+    Drop {
         local: LocalId,
     },
     /// Take a reference to everything an aggregate holds, for a copy of it
     /// that is about to be handed to a keeper.
     ///
-    /// The counterpart of `RcDecContents`. A copy of a struct read out of
+    /// The counterpart of `Drop`. A copy of a struct read out of
     /// storage somebody else owns — an element of a vector, say — shares that
     /// storage's strings. Handing the copy to `out.push(t)` gives `out` a second
     /// owner of each, and both release them (#1414). `RcInc` can't do it for
@@ -267,7 +263,7 @@ pub enum MirStmtKind {
     /// and frees whatever is in the slot *then*, which is the new value. So the
     /// replacement is where the old value ends, and this is what says so.
     ///
-    /// Neither of the other two fits. `RcDec` takes a value; `RcDecContents`
+    /// Neither of the other two fits. `RcDec` takes a value; `Drop`
     /// takes a whole local and walks all of it. This one names a slot, and the
     /// type is the field's own — carried here because a MIR local's type says
     /// nothing about what sits at a byte offset inside it, and a container
@@ -359,7 +355,7 @@ pub struct ClosureCapture {
     /// The checker says the captured value's type is Copy. Capturing one by
     /// value copies it and the frame keeps its own (`mem.closures/CM2`), so a
     /// heap environment's copy needs references of its own to the strings in
-    /// it, the way a captured string does (`rc_insert`).
+    /// it, the way a captured string does.
     pub copy: bool,
     /// The captured value is a lent parameter of the frame that built the
     /// closure: the caller's, held across the call (mem.closures/CM3). A
@@ -410,7 +406,7 @@ pub fn lay_out_captures(
 
 /// How a closure body reaches one of its captures.
 ///
-/// The three answers differ in what the environment slot holds and therefore
+/// The answers differ in what the environment slot holds and therefore
 /// in where a write inside the body lands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureAccess {
@@ -418,8 +414,7 @@ pub enum CaptureAccess {
     Value,
     /// A task block's capture (`spawn { … }`). The slot holds the value, as
     /// for `Value`, and the block owns it: it runs once, so it may give the
-    /// value away, and the environment's drop glue frees only what it didn't
-    /// (`container_drop::task_captures_given_away`).
+    /// value away, and the environment's drop glue frees only what it didn't.
     Taken,
     /// The slot holds a pointer into the frame that built the closure, so a
     /// write through it is a write to that frame's variable (mem.closures/MC1).
@@ -429,12 +424,17 @@ pub enum CaptureAccess {
     /// value out instead threw every write away, and a counter closure answered
     /// 1 forever however many times it was called.
     Owned,
+    /// A pointer to a sequence loop's return-value slot, as for `Borrowed`,
+    /// except the slot is empty until a `return` in the body fills it. A
+    /// `Borrowed` slot always holds the variable's value, so the body holds
+    /// it for the call; this one holds nothing the body could release.
+    Out,
 }
 
 impl CaptureAccess {
     /// True when the body works through an address rather than a loaded value.
     pub fn is_addressed(self) -> bool {
-        matches!(self, CaptureAccess::Borrowed | CaptureAccess::Owned)
+        matches!(self, CaptureAccess::Borrowed | CaptureAccess::Owned | CaptureAccess::Out)
     }
 }
 

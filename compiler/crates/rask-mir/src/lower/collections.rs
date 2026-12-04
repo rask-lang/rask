@@ -89,6 +89,9 @@ impl<'a> MirLowerer<'a> {
             len: elems.len() as u32,
         };
         let arr_local = self.builder.alloc_temp(array_ty);
+        // The array's life starts here: it holds the elements until the
+        // vector takes them.
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: arr_local }));
         // Every element at its own size. Without one, codegen stored a string
         // constant's address in the slot where its 16 bytes belonged, and
         // `Vec.from(["ab", "cde"])` reported len 15 for every element (#508).

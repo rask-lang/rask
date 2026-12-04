@@ -553,9 +553,9 @@ The LSP path runs the frontend (lex → typecheck → ownership) and stops — i
 
 | Phase | What | Enables | Status |
 |-------|------|---------|--------|
-| **A: Analysis foundation** | Dominator tree, dataflow framework, liveness | Everything else | ✅ Done — `analysis/dominators.rs`, `analysis/dataflow.rs`, `analysis/liveness.rs`, `analysis/escape.rs`, `analysis/intervals.rs`, `analysis/typestate.rs`, `analysis/loops.rs`, `analysis/call_graph.rs` |
+| **A: Analysis foundation** | Dominator tree, dataflow framework, liveness | Everything else | ✅ Done — `analysis/dominators.rs`, `analysis/dataflow.rs`, `analysis/liveness.rs`, `analysis/intervals.rs`, `analysis/typestate.rs`, `analysis/loops.rs`, `analysis/call_graph.rs` |
 | **B: SSA** | SSA construction + de-SSA | String RC, constant prop, precise analyses | ✅ Done — `transform/ssa.rs` |
-| **C: String RC** | RC insertion/fusion/elision/reuse for strings | `comp.string-refcount-elision`, SSO preparation | ✅ Done — `transform/rc_insert.rs`, `transform/rc_elide.rs` |
+| **C: String RC** | RC insertion/fusion/elision/reuse for strings | `comp.string-refcount-elision`, SSO preparation | ✅ Done — strings are released by the one free pass, `frees.rs`, like every other owned value |
 | **D: MIR CTFE** | MIR interpreter crate | Comptime correctness, reflection | ✅ Done — `rask-miri` crate (`lib.rs`, `memory.rs`, `eval.rs`, `intrinsics.rs`, `stdlib.rs`) |
 | **E: Debug info** | Spans on MIR, DWARF emission | Debugger support | ✅ Done — `rask-codegen/src/debug_info.rs` |
 | **F: Inlining** | Cross-function inliner with span preservation | Wider optimization window for per-function passes | ✅ Done — `transform/inline.rs`, `analysis/call_graph.rs` |

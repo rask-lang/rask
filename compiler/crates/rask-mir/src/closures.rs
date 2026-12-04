@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 
-//! Closure optimization pass — escape analysis, ownership transfer, and drop insertion.
+//! Closure escape analysis: whether each closure's environment lives on the
+//! stack or the heap.
 //!
-//! Entry points: `optimize_all_closures(fns)` decides stack vs heap, and
-//! `insert_all_closure_drops(fns)` frees what each frame is left holding. They
-//! run either side of inlining — see `insert_all_closure_drops` for why.
+//! Entry point: `optimize_all_closures(fns)`, before inlining. Where a heap
+//! environment is freed is the free pass's (`crate::frees`).
 //!
 //! Per function, using cross-function callee escape info:
 //! 1. Identifies closure locals (destinations of ClosureCreate)
@@ -49,8 +49,7 @@ struct LentCells {
     /// hands on (`captures_holding_heap_closures`).
     slots: HashSet<(String, u32)>,
     /// (function, index) of each `mutate` parameter. `setit(mutate g)` lends
-    /// `g` itself, and a body that assigns `g = || n` stores through it
-    /// (`container_drop::release_before_param_stores`).
+    /// `g` itself, and a body that assigns `g = || n` stores through it.
     mutate_params: HashSet<(String, usize)>,
 }
 
@@ -125,15 +124,34 @@ fn captures_holding_heap_closures(fns: &[MirFunction]) -> HashSet<(String, u32)>
                 break;
             }
         }
+        // The address of one: handed to a call, the value may leave through
+        // it. A loop body's `return f` takes the closure out of the frame's
+        // variable through its address (`take_through_address`), and the
+        // closure stayed on the stack of the frame it was handed out of.
+        let addresses: HashMap<LocalId, u32> = func
+            .blocks
+            .iter()
+            .flat_map(|b| b.statements.iter())
+            .filter_map(|stmt| match &stmt.kind {
+                MirStmtKind::Assign { dst, rvalue: crate::MirRValue::Ref(src) } => {
+                    holders.get(src).map(|offset| (*dst, *offset))
+                }
+                _ => None,
+            })
+            .collect();
         let held = |op: &MirOperand| match op {
             MirOperand::Local(l) => holders.get(l).copied(),
+            _ => None,
+        };
+        let held_or_address = |op: &MirOperand| match op {
+            MirOperand::Local(l) => holders.get(l).or_else(|| addresses.get(l)).copied(),
             _ => None,
         };
         for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
             let handed: Vec<u32> = match &stmt.kind {
                 MirStmtKind::Call { args, .. }
                 | MirStmtKind::InterfaceCall { args, .. }
-                | MirStmtKind::ClosureCall { args, .. } => args.iter().filter_map(held).collect(),
+                | MirStmtKind::ClosureCall { args, .. } => args.iter().filter_map(held_or_address).collect(),
                 MirStmtKind::Store { value, .. }
                 | MirStmtKind::ArrayStore { value, .. }
                 | MirStmtKind::InterfaceBox { value, .. } => held(value).into_iter().collect(),
@@ -203,9 +221,9 @@ fn captures_holding_heap_closures(fns: &[MirFunction]) -> HashSet<(String, u32)>
 /// yield.
 pub(crate) struct KeptThroughCalls {
     targets: crate::closure_targets::ClosureTargets,
-    /// The plain walk, the one `container_drop` reads: a variable is only
-    /// worth heap closures when the pass that releases them sees the same
-    /// call targets.
+    /// The plain walk, the one the free pass reads: a variable is only worth
+    /// heap closures when the pass that releases them sees the same call
+    /// targets.
     plain_targets: crate::closure_targets::ClosureTargets,
     routes: HashMap<String, Vec<Route>>,
     any_keeper: bool,
@@ -239,8 +257,8 @@ impl KeptThroughCalls {
 
     /// Might `closure(args)` in `func` hand argument `i` to a body's `mutate`
     /// parameter? Only bodies the call is known to reach count: through an
-    /// unknown one, the caller's variable isn't taken as owning its closure
-    /// (`container_drop::cell_used_as_variable`), so nothing replaces it.
+    /// unknown one, the caller's variable isn't taken as owning its closure,
+    /// so nothing replaces it.
     fn lends_to_mutate(&self, func: &str, closure: LocalId, i: usize, lent: &LentCells) -> bool {
         self.plain_targets
             .known(func, closure)
@@ -260,45 +278,6 @@ impl KeptThroughCalls {
             None => true,
         }
     }
-}
-
-/// Free the heap closures each frame is left holding.
-///
-/// Split out of `optimize_all_closures` and run **after** inlining, which is
-/// the whole reason a chain leaked. `v.filter(p)` is three small stdlib
-/// functions, so the inliner takes all of them — and it copies their
-/// `ClosureCreate`s into the caller *after* the ownership analysis has already
-/// run. Every environment in an inlined chain therefore reached codegen having
-/// been analysed only in a frame it no longer lives in, and `main` was never
-/// looked at at all: no owner, no drop, three allocations a call (#1045).
-///
-/// The allocation decision above still runs before inlining and has to — it
-/// answers "does this outlive its frame", which is a question about the frame
-/// the closure was *written* in. The flag rides along when the statement is
-/// copied. Ownership is the opposite kind of question: it is about the frame
-/// that ends up holding the thing, so it can only be asked once inlining has
-/// settled which frame that is.
-pub fn insert_all_closure_drops(fns: &mut [MirFunction], vtables: &VtableBodies) {
-    let callee_escapes = build_callee_escape_map(fns, CaptureRule::HeapClosure, vtables);
-
-    // A function that hands a closure back makes its caller the owner —
-    // `let tick = counter()` is the caller receiving a block nobody else will
-    // free.
-    let hands_back = functions_handing_back_a_closure(fns);
-    let targets = crate::closure_targets::ClosureTargets::build(fns);
-    let reach = crate::closure_reach::ClosureReach::build(fns);
-    let through = ThroughClosures { targets: &targets, reach: &reach };
-
-    for func in fns.iter_mut() {
-        insert_drops(func, &callee_escapes, &hands_back, &through);
-    }
-}
-
-/// Which bodies a call through a closure can reach, to ask what each does
-/// with its arguments.
-struct ThroughClosures<'a> {
-    targets: &'a crate::closure_targets::ClosureTargets,
-    reach: &'a crate::closure_reach::ClosureReach,
 }
 
 /// Does a call keep argument `i`? A callee with no body of its own keeps what
@@ -679,234 +658,6 @@ fn frame_routes(
     (into_result, away)
 }
 
-/// Free the heap closures this frame is left holding.
-///
-/// Two ways to be left holding one: build it here, or take one back from a
-/// call. Both are owned values with a single owner like anything else in Rask,
-/// so the frame that still has one when it returns is the frame that frees it
-/// (mem.ownership/O1). A closure it handed on — returned, stored, or passed to
-/// something that keeps it — belongs to whoever took it.
-fn insert_drops(
-    func: &mut MirFunction,
-    callee_escapes: &HashMap<String, Vec<bool>>,
-    hands_back: &HashSet<String>,
-    through: &ThroughClosures,
-) {
-    let mut owned: HashMap<LocalId, bool> =
-        retain_loads_handed_on(func, callee_escapes).into_iter().map(|l| (l, true)).collect();
-    owned.extend(clone_lent_params_handed_on(func, callee_escapes).into_iter().map(|l| (l, true)));
-    owned.extend(carry_closures_heap_environments_point_at(func).into_iter().map(|l| (l, true)));
-    for block in &func.blocks {
-        for stmt in &block.statements {
-            match &stmt.kind {
-                // A heap closure, and a stack one whose environment owns what
-                // it carried: dropping it is what releases that.
-                MirStmtKind::ClosureCreate { dst, heap, captures, .. }
-                    if *heap || captures.iter().any(|c| c.owns.is_some()) =>
-                {
-                    owned.insert(*dst, true);
-                }
-                // A closure value a task block captured is the task's: the
-                // block runs once and frees it unless it hands it on. The
-                // frame that started the task gave it a reference of its own.
-                MirStmtKind::LoadCapture { dst, access: crate::CaptureAccess::Taken, .. }
-                    if matches!(func.local_ty(*dst), Some(crate::MirType::FuncPtr(_))) =>
-                {
-                    owned.insert(*dst, true);
-                }
-                MirStmtKind::Call { dst: Some(dst), func: callee, .. }
-                    if hands_back.contains(&callee.name) || callee.name == "rask_closure_clone" =>
-                {
-                    owned.insert(*dst, true);
-                }
-                // A closure taken out of a container (`fs.remove(i)`,
-                // `fs.replace(i, g)`, and so `fs[i] = g`) is the caller's now,
-                // by the declaration's `@moves_out`. Nothing here made it, so
-                // without this nothing freed it.
-                MirStmtKind::Call { dst: Some(dst), func: callee, .. }
-                    if matches!(func.local_ty(*dst), Some(crate::MirType::FuncPtr(_)))
-                        && callee.moves_out() =>
-                {
-                    owned.insert(*dst, true);
-                }
-                // A third way: take one back from a call *through* a closure.
-                // Same rule as the named case, and it needs no body to ask:
-                // whatever `flat_map(|x| upto(x))` calls hands back its own.
-                MirStmtKind::ClosureCall { dst: Some(dst), .. }
-                    if matches!(func.local_ty(*dst), Some(crate::MirType::FuncPtr(_))) =>
-                {
-                    owned.insert(*dst, true);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    if owned.is_empty() {
-        return;
-    }
-
-    let aliases = closure_aliases(func, &owned);
-    let facts = closure_facts(func, &owned, &aliases, callee_escapes, through);
-    let plan = crate::analysis::ownership::plan(
-        func,
-        &facts,
-        crate::analysis::ownership::Placement::ScopeEnd,
-    );
-    let drops_for = |name: LocalId, made: Option<LocalId>| -> Vec<MirStmt> {
-        vec![MirStmt::dummy(MirStmtKind::ClosureDrop { closure: name, made })]
-    };
-    let guards = crate::analysis::ownership::Guards::new(func, &plan);
-    let (shifted, unwind_edges) = crate::analysis::ownership::place_unwind(
-        func,
-        plan.unwind,
-        &guards,
-        &mut |_: &mut MirFunction, name: LocalId, made: Option<LocalId>| drops_for(name, made),
-    );
-    let mut in_block: Vec<(usize, usize, LocalId, Option<LocalId>, Option<usize>)> = Vec::new();
-    let mut on_edges: Vec<(crate::BlockId, crate::BlockId, Vec<MirStmt>)> = Vec::new();
-    for r in plan.releases {
-        match r {
-            crate::analysis::ownership::Release::At { block, at, name, made, guard } => {
-                in_block.push((block, at, name, made, guard))
-            }
-            crate::analysis::ownership::Release::OnEdge { from, to, name, made, guard } => {
-                on_edges.push((from, to, guards.wrap(guard, drops_for(name, made))))
-            }
-        }
-    }
-    in_block.sort_by_key(|(b, at, l, _, _)| (*b, *at, l.0));
-    let in_block = in_block
-        .into_iter()
-        .map(|(block, at, name, made, guard)| (block, at, guards.wrap(guard, drops_for(name, made))))
-        .collect();
-    shifted.insert_releases(func, in_block);
-    let flag_edges = guards.edges(func);
-    crate::analysis::ownership::insert_on_edges(
-        func,
-        crate::analysis::ownership::merge_edges(
-            crate::analysis::ownership::merge_edges(unwind_edges, on_edges),
-            flag_edges,
-        ),
-    );
-    guards.finish(func);
-}
-
-/// A closure read out of a variable's cell and handed to something that keeps
-/// it gets a copy of its own, made at the read.
-///
-/// A closure variable a closure body writes lives in a cell, and the cell owns
-/// the closure it holds: an overwrite releases the old one and the frame
-/// releases the last (`container_drop::closure_cell_is_a_variable`). Reading
-/// the cell copies the pointer, so `fs.push(g)` in a loop body hands the vector
-/// the block the cell still holds, and the next `g = || 7` freed it under the vector. The
-/// cell doesn't know the read moved its closure out, so the read clones it
-/// (CV2), and this frame owns the copy like any other: handed over where it
-/// goes, released where it doesn't. The cell goes on releasing its own.
-///
-/// The copy is made at the read, not the hand-off, because a write to the
-/// cell in between (`let r = g; g = || 3; return r`) releases the cell's.
-fn retain_loads_handed_on(func: &mut MirFunction, callee_escapes: &HashMap<String, Vec<bool>>) -> HashSet<LocalId> {
-    let is_closure = |func: &MirFunction, l: &LocalId| matches!(func.local_ty(*l), Some(crate::MirType::FuncPtr(_)));
-    let mut handed: HashSet<LocalId> = HashSet::new();
-    for block in &func.blocks {
-        for stmt in &block.statements {
-            match &stmt.kind {
-                MirStmtKind::ClosureCreate { heap: true, captures, .. } => {
-                    handed.extend(captures.iter().filter(|c| !c.by_ref).map(|c| c.local_id));
-                }
-                MirStmtKind::Call { func: callee, args, .. } => {
-                    for (i, arg) in args.iter().enumerate() {
-                        if let Some(id) = uses::operand_local(arg).filter(|_| callee_keeps(callee_escapes, callee, i)) {
-                            handed.insert(id);
-                        }
-                    }
-                }
-                MirStmtKind::Store { value: MirOperand::Local(id), .. }
-                | MirStmtKind::ArrayStore { value: MirOperand::Local(id), .. }
-                | MirStmtKind::InterfaceBox { value: MirOperand::Local(id), .. } => {
-                    handed.insert(*id);
-                }
-                _ => {}
-            }
-        }
-        if let MirTerminatorKind::Return { value: Some(MirOperand::Local(id)) }
-        | MirTerminatorKind::CleanupReturn { value: Some(MirOperand::Local(id)), .. } = &block.terminator.kind
-        {
-            handed.insert(*id);
-        }
-    }
-    // A read kept in a variable (`let r = g`) may be used after the cell is
-    // written, which releases the cell's reference, so it takes its own too.
-    // A read used only to call it right away needs none.
-    for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
-        if let MirStmtKind::Assign { rvalue: crate::MirRValue::Use(MirOperand::Local(src)), .. } = &stmt.kind {
-            handed.insert(*src);
-        }
-    }
-    loop {
-        let before = handed.len();
-        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
-            if let MirStmtKind::Assign { dst, rvalue: crate::MirRValue::Use(MirOperand::Local(src)) } = &stmt.kind {
-                if handed.contains(dst) {
-                    handed.insert(*src);
-                }
-            }
-        }
-        if handed.len() == before {
-            break;
-        }
-    }
-    // Only a variable's cell: one this function writes, or a loop body's
-    // view of the enclosing frame's. The slot a body's `return` fills is read
-    // once by the frame and handed over, so a read of it takes nothing; a
-    // reference taken there was one nobody released.
-    let variables: HashSet<LocalId> = func
-        .blocks
-        .iter()
-        .flat_map(|b| b.statements.iter())
-        .filter_map(|st| match &st.kind {
-            MirStmtKind::Store { addr, offset: 0, .. } => Some(*addr),
-            MirStmtKind::LoadCapture { dst, .. } => Some(*dst),
-            _ => None,
-        })
-        .collect();
-    let mut next = func.locals.iter().chain(func.params.iter()).map(|l| l.id.0).max().map_or(0, |m| m + 1);
-    let mut cloned = HashSet::new();
-    for bi in 0..func.blocks.len() {
-        let mut si = 0;
-        while si < func.blocks[bi].statements.len() {
-            if let MirStmtKind::Assign { dst, rvalue: crate::MirRValue::Deref(MirOperand::Local(cell)) } =
-                &func.blocks[bi].statements[si].kind
-            {
-                let dst = *dst;
-                if handed.contains(&dst) && is_closure(func, &dst) && is_closure(func, cell) && variables.contains(cell) {
-                    let read = LocalId(next);
-                    next += 1;
-                    let ty = func.local_ty(dst).cloned().unwrap_or(crate::MirType::Ptr);
-                    func.locals.push(crate::MirLocal { id: read, name: None, ty, is_param: false });
-                    let MirStmtKind::Assign { dst: d, .. } = &mut func.blocks[bi].statements[si].kind else {
-                        unreachable!()
-                    };
-                    *d = read;
-                    func.blocks[bi].statements.insert(
-                        si + 1,
-                        MirStmt::dummy(MirStmtKind::Call {
-                            dst: Some(dst),
-                            func: crate::FunctionRef::borrowing("rask_closure_clone"),
-                            args: vec![MirOperand::Local(read)],
-                        }),
-                    );
-                    cloned.insert(dst);
-                    si += 1;
-                }
-            }
-            si += 1;
-        }
-    }
-    cloned
-}
-
 /// A closure a heap environment points at goes where that environment goes.
 ///
 /// `|x| f(x)` over a borrowed `f` points at the caller's closure (CM3), and the
@@ -920,7 +671,7 @@ fn retain_loads_handed_on(func: &mut MirFunction, callee_escapes: &HashMap<Strin
 /// clone points where the original points, so it keeps the same limit (CV2).
 ///
 /// Returns the clones, which this frame owns until the environment takes them.
-fn carry_closures_heap_environments_point_at(func: &mut MirFunction) -> HashSet<LocalId> {
+pub(crate) fn carry_closures_heap_environments_point_at(func: &mut MirFunction) -> HashSet<LocalId> {
     let is_closure = |func: &MirFunction, l: LocalId| matches!(func.local_ty(l), Some(crate::MirType::FuncPtr(_)));
     let mut sites: Vec<(usize, usize, usize)> = Vec::new();
     for (bi, block) in func.blocks.iter().enumerate() {
@@ -1035,240 +786,6 @@ fn carry_closures_heap_environments_point_at(func: &mut MirFunction) -> HashSet<
     cloned
 }
 
-/// A closure parameter the function only borrows, handed to something that
-/// keeps it: the keeper gets a clone (mem.closures/CV2), made at the hand-off
-/// and owned by this frame until then.
-///
-/// The checker rules this out in a body someone wrote (PM6), so what reaches
-/// here is a loop body lowering made. A yield lends its item (SEQ34), and a
-/// body that keeps one keeps a copy unless every call reaching it hands the
-/// item over (`container_drop::settle_loop_item_modes`). `to_vec` over a
-/// `map(keep_i)` pushed the closure `map` was about to free.
-fn clone_lent_params_handed_on(func: &mut MirFunction, callee_escapes: &HashMap<String, Vec<bool>>) -> HashSet<LocalId> {
-    let mut lent: HashSet<LocalId> = func
-        .params
-        .iter()
-        .zip(&func.param_modes)
-        .filter(|(p, m)| **m == rask_ast::ty::ParamMode::Borrow && matches!(p.ty, crate::MirType::FuncPtr(_)))
-        .map(|(p, _)| p.id)
-        .collect();
-    let mut cloned = HashSet::new();
-    if lent.is_empty() {
-        return cloned;
-    }
-    loop {
-        let before = lent.len();
-        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
-            if let MirStmtKind::Assign { dst, rvalue: crate::MirRValue::Use(MirOperand::Local(src)) } = &stmt.kind {
-                if lent.contains(src) {
-                    lent.insert(*dst);
-                }
-            }
-        }
-        if lent.len() == before {
-            break;
-        }
-    }
-    let mut next = func.locals.iter().chain(func.params.iter()).map(|l| l.id.0).max().map_or(0, |m| m + 1);
-    let mut fresh = |func: &mut MirFunction, of: LocalId| {
-        let id = LocalId(next);
-        next += 1;
-        let ty = func.local_ty(of).cloned().unwrap_or(crate::MirType::Ptr);
-        func.locals.push(crate::MirLocal { id, name: None, ty, is_param: false });
-        id
-    };
-    let clone_of = |dst: LocalId, of: LocalId| {
-        MirStmt::dummy(MirStmtKind::Call {
-            dst: Some(dst),
-            func: crate::FunctionRef::borrowing("rask_closure_clone"),
-            args: vec![MirOperand::Local(of)],
-        })
-    };
-    for bi in 0..func.blocks.len() {
-        let mut si = 0;
-        while si < func.blocks[bi].statements.len() {
-            let mut swaps: Vec<LocalId> = Vec::new();
-            match &func.blocks[bi].statements[si].kind {
-                MirStmtKind::ClosureCreate { heap: true, captures, .. } => {
-                    swaps.extend(captures.iter().filter(|c| !c.by_ref && !c.lent).map(|c| c.local_id));
-                }
-                MirStmtKind::Call { func: callee, args, .. } => {
-                    swaps.extend(
-                        args.iter()
-                            .enumerate()
-                            .filter(|(i, _)| callee_keeps(callee_escapes, callee, *i))
-                            .filter_map(|(_, a)| uses::operand_local(a)),
-                    );
-                }
-                MirStmtKind::Store { value: MirOperand::Local(id), .. }
-                | MirStmtKind::ArrayStore { value: MirOperand::Local(id), .. }
-                | MirStmtKind::InterfaceBox { value: MirOperand::Local(id), .. } => swaps.push(*id),
-                _ => {}
-            }
-            swaps.retain(|id| lent.contains(id));
-            for of in swaps {
-                let copy = fresh(func, of);
-                func.blocks[bi].statements.insert(si, clone_of(copy, of));
-                si += 1;
-                let swap = |l: &mut LocalId| {
-                    if *l == of {
-                        *l = copy;
-                    }
-                };
-                let swap_op = |op: &mut MirOperand| {
-                    if let MirOperand::Local(l) = op {
-                        swap(l);
-                    }
-                };
-                match &mut func.blocks[bi].statements[si].kind {
-                    MirStmtKind::ClosureCreate { captures, .. } => captures.iter_mut().for_each(|c| swap(&mut c.local_id)),
-                    MirStmtKind::Call { args, .. } => args.iter_mut().for_each(swap_op),
-                    MirStmtKind::Store { value, .. }
-                    | MirStmtKind::ArrayStore { value, .. }
-                    | MirStmtKind::InterfaceBox { value, .. } => swap_op(value),
-                    _ => {}
-                }
-                cloned.insert(copy);
-            }
-            si += 1;
-        }
-        if let MirTerminatorKind::Return { value: Some(MirOperand::Local(id)) } = &func.blocks[bi].terminator.kind {
-            let of = *id;
-            if lent.contains(&of) {
-                let copy = fresh(func, of);
-                func.blocks[bi].statements.push(clone_of(copy, of));
-                func.blocks[bi].terminator.kind = MirTerminatorKind::Return { value: Some(MirOperand::Local(copy)) };
-                cloned.insert(copy);
-            }
-        }
-    }
-    cloned
-}
-
-/// What each statement does to the closures this frame may hold.
-///
-/// Made here: built, or handed back by a call. Handed over: captured by an
-/// escaping closure (its environment now holds it, and frees it with itself),
-/// stored, returned, or passed to a callee that keeps the argument. A callee
-/// whose body says it keeps nothing leaves the closure to this frame; no
-/// answer means it might keep it. Calling a closure is a borrow.
-///
-fn closure_facts(
-    func: &MirFunction,
-    made: &HashMap<LocalId, bool>,
-    aliases: &ClosureAliases,
-    callee_escapes: &HashMap<String, Vec<bool>>,
-    through: &ThroughClosures,
-) -> crate::analysis::ownership::Facts {
-    use crate::analysis::ownership::Event;
-    let tracked: std::collections::BTreeSet<LocalId> = aliases.map.keys().copied().collect();
-    let is = |l: &LocalId| tracked.contains(l);
-    let mut facts = crate::analysis::ownership::Facts {
-        moved_parts: Default::default(),
-        names: tracked.clone(),
-        events: Vec::new(),
-        terminator_events: Vec::new(),
-        reads: Vec::new(),
-        kills: Vec::new(),
-        terminator_reads: Vec::new(),
-        foreign: func.params.iter().map(|p| p.id).filter(|p| is(p)).collect(),
-        owned: Vec::new(),
-        caller_slots: Vec::new(),
-    };
-    for block in &func.blocks {
-        let (mut events, mut reads, mut kills) = (Vec::new(), Vec::new(), Vec::new());
-        for stmt in &block.statements {
-            let mut ev: Vec<Event> = Vec::new();
-            let give = |ev: &mut Vec<Event>, id: LocalId| {
-                if is(&id) {
-                    ev.push(Event::HandOver(id));
-                }
-            };
-            match &stmt.kind {
-                // Carried in: the environment owns it now (CM2).
-                MirStmtKind::ClosureCreate { captures, .. } => {
-                    for cap in captures.iter().filter(|c| !c.by_ref && !c.lent) {
-                        give(&mut ev, cap.local_id);
-                    }
-                }
-                MirStmtKind::Call { func: callee, args, .. } => {
-                    for (i, arg) in args.iter().enumerate() {
-                        let Some(id) = uses::operand_local(arg) else { continue };
-                        if callee_keeps(callee_escapes, callee, i) {
-                            give(&mut ev, id);
-                        }
-                    }
-                }
-                // A closure handed to a `take` parameter of a closure is
-                // that body's, the same as through a named call: `f(x)` with
-                // `f = |take p| p` hands `x` back as the result, and freeing
-                // `x` here as well freed the one environment twice. Any other
-                // parameter only borrows (`mem.closures/CP1`). That has to be
-                // read off the call: a sequence's yield calls a body nobody
-                // can place, and "unknown, so it keeps" leaked every closure
-                // `map(keep_i).to_vec()` yielded.
-                MirStmtKind::ClosureCall { closure, args, modes, .. } => {
-                    for (i, arg) in args.iter().enumerate() {
-                        let Some(id) = uses::operand_local(arg) else { continue };
-                        if modes.get(i) == Some(&rask_ast::ty::ParamMode::Take)
-                            && crate::container_drop::closure_call_keeps_argument(
-                            through.targets, through.reach, callee_escapes, &func.name, *closure, i, args.len(),
-                        ) {
-                            give(&mut ev, id);
-                        }
-                    }
-                }
-                MirStmtKind::Store { value: MirOperand::Local(id), .. }
-                | MirStmtKind::ArrayStore { value: MirOperand::Local(id), .. }
-                | MirStmtKind::InterfaceBox { value: MirOperand::Local(id), .. } => give(&mut ev, *id),
-                MirStmtKind::Assign { dst, rvalue: crate::MirRValue::Use(MirOperand::Local(src)) }
-                    if is(dst) && is(src) && !made.contains_key(dst) =>
-                {
-                    ev.push(Event::Alias { dst: *dst, src: *src });
-                }
-                _ => {}
-            }
-            if let Some(d) = uses::stmt_def(stmt).filter(|d| is(d)) {
-                let bound = ev.iter().any(|e| matches!(e, Event::Alias { dst, .. } if *dst == d));
-                if !bound && !matches!(stmt.kind, MirStmtKind::Phi { .. }) {
-                    ev.push(if made.contains_key(&d) { Event::Make(d) } else { Event::Other(d) });
-                }
-            }
-            let (mut r, mut k) = (Vec::new(), Vec::new());
-            if !matches!(stmt.kind, MirStmtKind::Phi { .. }) {
-                for n in &tracked {
-                    if uses::stmt_reads(stmt, *n) {
-                        r.push(*n);
-                    }
-                    if uses::stmt_def(stmt) == Some(*n) {
-                        k.push(*n);
-                    }
-                }
-            }
-            events.push(ev);
-            reads.push(r);
-            kills.push(k);
-        }
-        facts.events.push(events);
-        facts.reads.push(reads);
-        facts.kills.push(kills);
-        let mut term = Vec::new();
-        if let MirTerminatorKind::Return { value: Some(MirOperand::Local(id)) }
-        | MirTerminatorKind::CleanupReturn { value: Some(MirOperand::Local(id)), .. } =
-            &block.terminator.kind
-        {
-            if is(id) {
-                term.push(Event::HandOver(*id));
-            }
-        }
-        facts.terminator_events.push(term);
-        facts
-            .terminator_reads
-            .push(tracked.iter().copied().filter(|n| uses::terminator_reads(&block.terminator, *n)).collect());
-    }
-    facts
-}
-
 /// The `ClosureCreate` destinations in a function.
 fn created_closures(func: &MirFunction) -> HashMap<LocalId, bool> {
     let mut found = HashMap::new();
@@ -1280,26 +797,6 @@ fn created_closures(func: &MirFunction) -> HashMap<LocalId, bool> {
         }
     }
     found
-}
-
-/// Functions that hand back a closure: the caller owns it.
-///
-/// The type says so. A closure is move-only (mem.closures/CV1), and the
-/// checker refuses every return that would hand out a second name for one: a
-/// lent parameter (E0872, or lowering clones it), a capture (E0907), an
-/// element a container still holds (E0879). What's left is made here, taken
-/// out of something this frame owned, or handed back by a call, and each is
-/// the caller's.
-///
-/// This used to be worked out from the body, one source at a time: made here,
-/// read out of a join, loaded from a cell. Each missed source was a leak, and
-/// a call through a callback had no body to look at, so `map(|f| f.clone())`
-/// leaked every closure it built.
-fn functions_handing_back_a_closure(fns: &[MirFunction]) -> HashSet<String> {
-    fns.iter()
-        .filter(|f| !f.is_extern_c && matches!(f.ret_ty, crate::MirType::FuncPtr(_)))
-        .map(|f| f.name.clone())
-        .collect()
 }
 
 /// How a parameter that a closure captures counts in the callee escape map.
@@ -1868,15 +1365,8 @@ mod tests {
     use crate::operand::FunctionRef;
     use crate::MirTerminatorKind;
 
-    /// Both halves, in pipeline order.
-    ///
-    /// The real pipeline runs allocation before inlining and drop insertion
-    /// after it, because an inlined chain's environments land in a frame the
-    /// first pass never saw (#1045). A test that called only the first half
-    /// would assert on drops that nothing had inserted yet.
     fn run_closure_passes(fns: &mut Vec<MirFunction>) {
         optimize_all_closures(fns, &VtableBodies::default());
-        insert_all_closure_drops(fns, &VtableBodies::default());
     }
 
     fn temp(id: u32, ty: MirType) -> MirLocal { MirLocal { id: LocalId(id), name: None, ty, is_param: false } }
@@ -2411,74 +1901,6 @@ mod tests {
     }
 
     #[test]
-    fn closure_in_loop_body_transferred() {
-        // Closure in loop body passed to unknown callee (e.g., register_callback).
-        // Must be heap-allocated. Ownership transferred each iteration → no drop.
-        //
-        //   block2:
-        //     _1 = ClosureCreate[heap] { captures: [] }
-        //     Call(register, [_1])
-        //     goto block1
-
-        let mut fns = vec![MirFunction {
-            name: "f".to_string(),
-            params: vec![],
-            ret_ty: MirType::Void,
-            locals: vec![
-                temp(0, MirType::I64),
-                temp(1, MirType::Ptr),
-            ],
-            blocks: vec![
-                block(0, vec![], MirTerminator::dummy(MirTerminatorKind::Goto { target: BlockId(1) })),
-                block(1, vec![], MirTerminator::dummy(MirTerminatorKind::Branch {
-                    cond: MirOperand::Local(LocalId(0)),
-                    then_block: BlockId(2),
-                    else_block: BlockId(3),
-                })),
-                block(2, vec![
-                    MirStmt::dummy(MirStmtKind::ClosureCreate {
-                        dst: LocalId(1),
-                        func_name: "f__closure_0".to_string(),
-                        captures: vec![],
-                        heap: true,
-                        task_bound: false,
-                    }),
-                    MirStmt::dummy(MirStmtKind::Call {
-                        dst: None,
-                        func: FunctionRef::internal("register".to_string()),
-                        args: vec![MirOperand::Local(LocalId(1))],
-                    }),
-                ], MirTerminator::dummy(MirTerminatorKind::Goto { target: BlockId(1) })),
-                block(3, vec![], ret(None)),
-            ],
-            entry_block: BlockId(0),
-            is_extern_c: false,
-            span: rask_ast::Span::new(0, 0),
-            inline_hint: false,
-            param_modes: Vec::new(),
-            item_mode_from_body: false,
-        }];
-
-        run_closure_passes(&mut fns);
-
-        let loop_block = &fns[0].blocks[2];
-        let heap = loop_block.statements.iter().find_map(|s| {
-            if let MirStmtKind::ClosureCreate { heap, .. } = &s.kind { Some(*heap) } else { None }
-        }).unwrap();
-        assert!(heap, "closure passed to unknown callee must stay heap");
-
-        // Ownership transferred to register → no drop anywhere
-        let any_drop = fns[0].blocks.iter()
-            .flat_map(|b| &b.statements)
-            .any(|s| matches!(s.kind, MirStmtKind::ClosureDrop { .. }));
-        assert!(!any_drop, "ownership transferred — no drop needed");
-    }
-
-    // ═══════════════════════════════════════════════════════════
-    // Edge cases: closures in match arms
-    // ═══════════════════════════════════════════════════════════
-
-    #[test]
     fn closures_in_different_match_arms_local_only() {
         // Two closures created in different match arms, both only used
         // via ClosureCall. Both should be stack-allocated.
@@ -2614,138 +2036,4 @@ mod tests {
     // Loop back-edge drops
     // ═══════════════════════════════════════════════════════════
 
-    #[test]
-    fn closure_in_loop_owning_capture_gets_back_edge_drop() {
-        // Closure in loop body whose environment owns what it carried, called
-        // locally. Stack, but dropping it releases the capture: drop at the
-        // back-edge.
-        //
-        //   block0: goto block1
-        //   block1: branch(cond, block2, block3)
-        //   block2:
-        //     _1 = ClosureCreate[_3 owns]
-        //     _2 = ClosureCall(_1)
-        //     goto block1             ← back-edge: drop _1 here
-        //   block3: return void      ← and *not* here: block2 doesn't dominate it
-
-        let mut fns = vec![MirFunction {
-            name: "f".to_string(),
-            params: vec![],
-            ret_ty: MirType::Void,
-            locals: vec![
-                temp(0, MirType::I64),
-                temp(1, MirType::Ptr),
-                temp(2, MirType::I64),
-                temp(3, MirType::Ptr),
-            ],
-            blocks: vec![
-                block(0, vec![], MirTerminator::dummy(MirTerminatorKind::Goto { target: BlockId(1) })),
-                block(1, vec![], MirTerminator::dummy(MirTerminatorKind::Branch {
-                    cond: MirOperand::Local(LocalId(0)),
-                    then_block: BlockId(2),
-                    else_block: BlockId(3),
-                })),
-                block(2, vec![
-                    MirStmt::dummy(MirStmtKind::ClosureCreate {
-                        dst: LocalId(1),
-                        func_name: "f__closure_0".to_string(),
-                        captures: vec![crate::ClosureCapture {
-                            local_id: LocalId(3),
-                            offset: 0,
-                            size: 8,
-                            by_ref: false,
-                            copy: false,
-                            lent: false,
-                            owns: Some(MirType::Ptr),
-                        }],
-                        heap: false,
-                        task_bound: false,
-                    }),
-                    MirStmt::dummy(MirStmtKind::ClosureCall {
-                        dst: Some(LocalId(2)),
-                        closure: LocalId(1),
-                        args: vec![],
-                        modes: vec![rask_ast::ty::ParamMode::Borrow; 0],
-                    }),
-                ], MirTerminator::dummy(MirTerminatorKind::Goto { target: BlockId(1) })),
-                block(3, vec![], ret(None)),
-            ],
-            entry_block: BlockId(0),
-            is_extern_c: false,
-            span: rask_ast::Span::new(0, 0),
-            inline_hint: false,
-            param_modes: Vec::new(),
-            item_mode_from_body: false,
-        }];
-
-        run_closure_passes(&mut fns);
-
-        let loop_block = &fns[0].blocks[2];
-        assert!(
-            loop_block.statements.iter().any(|s| matches!(s.kind, MirStmtKind::ClosureDrop { .. })),
-            "back-edge block should have ClosureDrop for leaked closure"
-        );
-
-        // And *not* at the return. Block 2 is the loop body; the exit path
-        // 0 → 1 → 3 never runs it, so there is nothing to free there — and on a
-        // path that did run it, the back-edge drop above already freed it. This
-        // assertion used to demand the second drop, which was a double free
-        // waiting for the back-edge case to start working (#1045).
-        let exit_block = &fns[0].blocks[3];
-        assert!(
-            !exit_block.statements.iter().any(|s| matches!(s.kind, MirStmtKind::ClosureDrop { .. })),
-            "return block must not drop a closure the loop body made"
-        );
-    }
-
-    #[test]
-    fn drop_under_a_copy_names_its_create() {
-        // _0 = closure; _1 = _0; call _1 — the frame frees it, under whichever
-        // name, and says it was made as _0.
-        let func = MirFunction {
-            name: "f".to_string(),
-            params: vec![],
-            ret_ty: MirType::Void,
-            locals: vec![temp(0, MirType::Ptr), temp(1, MirType::Ptr)],
-            blocks: vec![block(0, vec![
-                MirStmt::dummy(MirStmtKind::ClosureCreate {
-                    dst: LocalId(0),
-                    func_name: "f__closure_0".to_string(),
-                    captures: vec![],
-                    heap: true,
-                    task_bound: false,
-                }),
-                MirStmt::dummy(MirStmtKind::Assign {
-                    dst: LocalId(1),
-                    rvalue: crate::MirRValue::Use(MirOperand::Local(LocalId(0))),
-                }),
-                MirStmt::dummy(MirStmtKind::Call {
-                    dst: None,
-                    func: FunctionRef::internal("keep_nothing".to_string()),
-                    args: vec![MirOperand::Local(LocalId(1))],
-                }),
-            ], ret(None))],
-            entry_block: BlockId(0),
-            is_extern_c: false,
-            span: rask_ast::Span::new(0, 0),
-            inline_hint: false,
-            param_modes: Vec::new(),
-            item_mode_from_body: false,
-        };
-        let mut fns = vec![func];
-        let escapes = HashMap::from([("keep_nothing".to_string(), vec![false])]);
-        let targets = crate::closure_targets::ClosureTargets::build(&fns);
-        let reach = crate::closure_reach::ClosureReach::build(&fns);
-        let through = ThroughClosures { targets: &targets, reach: &reach };
-        insert_drops(&mut fns[0], &escapes, &HashSet::new(), &through);
-        let made: Vec<Option<LocalId>> = fns[0].blocks[0]
-            .statements
-            .iter()
-            .filter_map(|s| match &s.kind {
-                MirStmtKind::ClosureDrop { made, .. } => Some(*made),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(made, vec![Some(LocalId(0))]);
-    }
 }

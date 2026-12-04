@@ -1,0 +1,1366 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+//! The one pass that places every free.
+//!
+//! An owned value is dropped where its scope ends unless it moved, with a drop
+//! flag where it moved on some paths only. What counts as a move is read off
+//! the declarations, never guessed from a body: a call's `shape` for the
+//! stdlib, the callee's `param_modes` for the program's own functions, a
+//! closure call's `modes`. What dropping a value does is its layout's
+//! business: every release here is one `Drop`, and codegen walks the type.
+//!
+//! Two kinds of owning value:
+//!
+//! - **Move-only** (a `Vec`, a struct over 16 bytes, anything holding a
+//!   container or a block). `dst = src` is the same value under a second
+//!   name; giving it to a `take` parameter, storing it, returning it hands it
+//!   over.
+//! - **Copy and refcounted** (a `string`, a small struct of strings). Every
+//!   name holds a reference of its own: a copy is retained where it is made,
+//!   and a hand-over gives the callee a fresh reference, so the name is still
+//!   the frame's to drop. Pairs that cancel are for an elision pass to find.
+//!
+//! Where a fact is missing, the value is handed over: a leak is a counted
+//! failure, a double free a crash.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use rask_ast::ty::ParamMode;
+
+use crate::analysis::ownership::{self, Event, Facts, Release};
+use crate::analysis::uses;
+use crate::{
+    BlockId, CopyLayouts, FieldAccess, FieldTypes, FunctionRef, LocalId, MirFunction, MirOperand, MirRValue, MirStmt,
+    MirStmtKind, MirTerminatorKind, MirType,
+};
+
+/// Everything a frame needs to know about the rest of the program.
+struct Program<'a> {
+    fields: &'a FieldTypes,
+    copy: &'a CopyLayouts,
+    /// Each function's declared parameter modes, by name.
+    modes: HashMap<String, Vec<ParamMode>>,
+    vtables: &'a crate::vtable_layout::VtableBodies,
+    /// Which bodies a call through a function value may reach.
+    targets: crate::closure_targets::ClosureTargets,
+    reach: crate::closure_reach::ClosureReach,
+    kept: HashMap<String, Vec<bool>>,
+    /// The `mutate` parameters each body with code can write through: store
+    /// to, or forward to a callee that does. One it only reads or indexes
+    /// leaves the caller's copies of the value current.
+    writes: HashMap<String, std::collections::HashSet<usize>>,
+}
+
+pub fn insert_frees(
+    fns: &mut [MirFunction],
+    fields: &FieldTypes,
+    copy: &CopyLayouts,
+    vtables: &crate::vtable_layout::VtableBodies,
+) {
+    // A `for` body over a sequence takes its item when it keeps it (SEQ47);
+    // which ones do is read off the bodies before anything asks.
+    crate::callee_keeps::settle_loop_item_modes(fns);
+    // A heap environment owns the closures it points at: the ones it would
+    // only borrow are carried in or cloned first, so the plan sees an owned
+    // capture rather than one that outlives its frame.
+    for func in fns.iter_mut() {
+        crate::closures::carry_closures_heap_environments_point_at(func);
+    }
+    let modes = fns.iter().map(|f| (f.name.clone(), f.param_modes.clone())).collect();
+    let targets = crate::closure_targets::ClosureTargets::build(fns);
+    let reach = crate::closure_reach::ClosureReach::build(fns);
+    let kept = crate::callee_keeps::params_a_callee_keeps(fns);
+    let mut writes = crate::transform::inline::params_written_through(fns);
+    for f in fns.iter() {
+        if f.blocks.is_empty() {
+            writes.remove(&f.name);
+        }
+    }
+    let program = Program { fields, copy, modes, vtables, targets, reach, kept, writes };
+    for func in fns.iter_mut() {
+        if func.blocks.is_empty() {
+            continue;
+        }
+        insert_for_function(func, &program);
+    }
+    leave_task_captures_to_the_body(fns);
+}
+
+/// A task block owns what it captured (conc.async/S6): the body frees each
+/// capture it loads (`LoadCapture` with `Taken` makes it the body's), so the
+/// environment's drop glue must not free it again. A capture the body never
+/// loads stays the environment's.
+fn leave_task_captures_to_the_body(fns: &mut [MirFunction]) {
+    let taken: HashMap<String, HashSet<u32>> = fns
+        .iter()
+        .map(|f| {
+            let offsets: HashSet<u32> = f
+                .blocks
+                .iter()
+                .flat_map(|b| b.statements.iter())
+                .filter_map(|st| match &st.kind {
+                    MirStmtKind::LoadCapture { offset, access: crate::CaptureAccess::Taken, .. } => Some(*offset),
+                    _ => None,
+                })
+                .collect();
+            (f.name.clone(), offsets)
+        })
+        .filter(|(_, o)| !o.is_empty())
+        .collect();
+    if taken.is_empty() {
+        return;
+    }
+    for stmt in fns.iter_mut().flat_map(|f| f.blocks.iter_mut()).flat_map(|b| b.statements.iter_mut()) {
+        let MirStmtKind::ClosureCreate { func_name, captures, .. } = &mut stmt.kind else { continue };
+        let Some(offsets) = taken.get(func_name.as_str()) else { continue };
+        for c in captures.iter_mut().filter(|c| offsets.contains(&c.offset)) {
+            c.owns = None;
+        }
+    }
+}
+
+/// Does a value of this type own anything a drop would release?
+pub fn owns(ty: &MirType, fields: &FieldTypes) -> bool {
+    owns_at(ty, fields, 0)
+}
+
+fn owns_at(ty: &MirType, fields: &FieldTypes, depth: u32) -> bool {
+    // Deeper than any real nesting; a recursive type goes through a `Heap`.
+    if depth > 32 {
+        return false;
+    }
+    match ty {
+        MirType::Buffer
+        | MirType::Container(_)
+        | MirType::Heap(_)
+        | MirType::InterfaceObject { .. }
+        | MirType::FuncPtr(_) => true,
+        MirType::Option(inner) => owns_at(inner, fields, depth + 1),
+        MirType::Result { ok, err } => owns_at(ok, fields, depth + 1) || owns_at(err, fields, depth + 1),
+        MirType::Union(parts) | MirType::Tuple(parts) => parts.iter().any(|p| owns_at(p, fields, depth + 1)),
+        MirType::Array { elem, .. } => owns_at(elem, fields, depth + 1),
+        MirType::Struct(id) => fields.struct_fields(id.id).iter().any(|f| owns_at(f, fields, depth + 1)),
+        MirType::Enum(id) => fields
+            .variants
+            .get(id.id as usize)
+            .is_some_and(|vs| vs.iter().flatten().any(|f| owns_at(f, fields, depth + 1))),
+        _ => false,
+    }
+}
+
+/// How the frame holds a name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// One owner; copies name the same value.
+    Moves,
+    /// Each name holds references of its own.
+    Counted,
+}
+
+struct Frame<'a> {
+    kinds: HashMap<LocalId, Kind>,
+    ty_of: HashMap<LocalId, MirType>,
+    program: &'a Program<'a>,
+}
+
+impl Frame<'_> {
+    fn kind(&self, l: &LocalId) -> Option<Kind> {
+        self.kinds.get(l).copied()
+    }
+    fn tracked(&self, l: &LocalId) -> bool {
+        matches!(self.kind(l), Some(Kind::Moves | Kind::Counted))
+    }
+    fn counted(&self, l: &LocalId) -> bool {
+        self.kind(l) == Some(Kind::Counted)
+    }
+    fn named(&self, l: &LocalId) -> bool {
+        self.kinds.contains_key(l)
+    }
+    fn by_address(&self, l: &LocalId) -> bool {
+        self.ty_of.get(l).is_some_and(|t| t.passed_by_address())
+    }
+
+    /// The modes of a call's arguments, receiver first, where the
+    /// declaration says them.
+    fn gives(&self, fref: &FunctionRef, i: usize) -> bool {
+        if fref.shape.is_some() {
+            if i == 0 && fref.consumes_receiver() {
+                return true;
+            }
+            if i == 0 && fref.borrows_receiver() {
+                return false;
+            }
+            return fref.gives(i);
+        }
+        match self.program.modes.get(&fref.name) {
+            Some(modes) if !modes.is_empty() => modes.get(i) == Some(&ParamMode::Take),
+            // A body MIR made for itself with no declaration: whatever it
+            // does with an argument isn't written anywhere.
+            Some(_) => true,
+            // The C runtime, called by symbol: it borrows.
+            None => false,
+        }
+    }
+
+    /// Whether a program function's argument `i` is `mutate`.
+    /// Whether the call may write a new value into argument `i`'s slot. A
+    /// `mutate` parameter the body never writes through leaves every copy
+    /// of the caller's value current: `scatter(mutate w)` inlined copies
+    /// `w` into the body's own name and hands that to a callee that only
+    /// stores into `w.pos[i]`. Read as a rewrite, the copy became the one
+    /// name `w` was released under, and it died in the loop body: `w` was
+    /// never released.
+    fn mutates(&self, fref: &FunctionRef, i: usize) -> bool {
+        fref.shape.is_none()
+            && self.program.modes.get(&fref.name).is_some_and(|m| m.get(i) == Some(&ParamMode::Mutate))
+            && self.program.writes.get(&fref.name).is_none_or(|s| s.contains(&i))
+    }
+
+    /// Whether a body the closure call can reach takes argument `i` as
+    /// `mutate`. Closure bodies list their environment first.
+    fn closure_mutates(&self, func: &str, closure: LocalId, i: usize, arg_count: usize) -> bool {
+        let mutates = |b: &str| {
+            self.program.modes.get(b).is_some_and(|m| m.len() == arg_count + 1 && m.get(i + 1) == Some(&ParamMode::Mutate))
+        };
+        match self.program.targets.known(func, closure) {
+            Some(bodies) => bodies.iter().any(|b| mutates(b)),
+            None => self.program.reach.may_hold(func, closure).into_iter().any(mutates),
+        }
+    }
+
+    /// Whether an interface call's argument `i` (not counting `self`) goes to
+    /// the method: when every body the slot can land in takes it.
+    fn interface_gives(&self, object: &LocalId, method: &str, i: usize) -> bool {
+        let Some(MirType::InterfaceObject { interface_name }) = self.ty_of.get(object) else { return true };
+        let Some(bodies) = self.program.vtables.bodies(interface_name, method) else { return true };
+        bodies.iter().any(|b| match self.program.modes.get(b) {
+            Some(modes) if !modes.is_empty() => modes.get(i + 1) == Some(&ParamMode::Take),
+            _ => true,
+        })
+    }
+}
+
+/// Carry what each name maps to into every name copied from it (`dst = src`,
+/// a phi), until nothing grows.
+fn spread_through_copies(func: &MirFunction, map: &mut HashMap<LocalId, Vec<LocalId>>) {
+    loop {
+        let mut grew = false;
+        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+            let (dst, srcs): (LocalId, Vec<LocalId>) = match &stmt.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(src)) } => (*dst, vec![*src]),
+                MirStmtKind::Phi { dst, args } => {
+                    (*dst, args.iter().filter_map(|(_, op)| uses::operand_local(op)).collect())
+                }
+                _ => continue,
+            };
+            let from: Vec<LocalId> = srcs.iter().filter_map(|s| map.get(s)).flatten().copied().collect();
+            if from.is_empty() {
+                continue;
+            }
+            let into = map.entry(dst).or_default();
+            for v in from {
+                if !into.contains(&v) {
+                    into.push(v);
+                    grew = true;
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+}
+
+fn retain(local: LocalId, span: crate::Span) -> MirStmt {
+    MirStmt::new(MirStmtKind::RcIncContents { local, for_hand_off: false }, span)
+}
+
+fn insert_for_function(func: &mut MirFunction, program: &Program) {
+    let name = func.name.clone();
+    let ty_of: HashMap<LocalId, MirType> =
+        func.locals.iter().chain(func.params.iter()).map(|l| (l.id, l.ty.clone())).collect();
+    let mut kinds: HashMap<LocalId, Kind> = HashMap::new();
+    for (id, ty) in &ty_of {
+        if owns(ty, program.fields) {
+            kinds.insert(*id, if program.copy.is_copy(ty) { Kind::Counted } else { Kind::Moves });
+        }
+    }
+    if kinds.is_empty() {
+        return;
+    }
+    let frame = Frame { kinds, ty_of, program };
+    // Variables a closure reaches by address live in a stack cell
+    // (`addr_taken`): the local holds the cell, a load out of it is the value
+    // and a store into it a new one. A drop releases what the cell holds.
+    let mut cells: HashSet<LocalId> =
+        crate::transform::addr_taken::analyze(func).owned.into_iter().filter(|c| frame.named(c)).collect();
+    // A body's capture it reaches by address, holding a word-sized value that
+    // moves (a closure, a container): the outer variable's cell, which the
+    // body holds for the call the way a `mutate` parameter's slot is held.
+    // A load out of it is the value, a store into it a new one, and what it
+    // holds at a `return` goes back. Left foreign, `let r = g; g = || 4` in a
+    // loop body moved the old closure into `r` and nobody released it.
+    let held_captures: HashSet<LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| b.statements.iter())
+        .filter_map(|st| match &st.kind {
+            MirStmtKind::LoadCapture { dst, access, .. }
+                if matches!(access, crate::CaptureAccess::Borrowed | crate::CaptureAccess::Owned)
+                    && frame.kind(dst) == Some(Kind::Moves)
+                    && !frame.by_address(dst) =>
+            {
+                Some(*dst)
+            }
+            _ => None,
+        })
+        .collect();
+    cells.extend(held_captures.iter().copied());
+    // The same for a struct or other by-address value: the frame's variable,
+    // held for the call and gone back at every `return`. Not a cell, since a
+    // store at offset 0 is its first field. Held, a field the body hands on
+    // is a part of it and its slot is emptied (`Plan::moved_out`): `let x =
+    // h.v; return x` in a `for` body over a sequence returned `h.v` while
+    // the frame went on to free it with `h`.
+    let held_aggregates: HashSet<LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| b.statements.iter())
+        .filter_map(|st| match &st.kind {
+            MirStmtKind::LoadCapture { dst, access, .. }
+                if matches!(access, crate::CaptureAccess::Borrowed | crate::CaptureAccess::Owned)
+                    && frame.kind(dst) == Some(Kind::Moves)
+                    && frame.by_address(dst) =>
+            {
+                Some(*dst)
+            }
+            _ => None,
+        })
+        .collect();
+    let cell_store = |stmt: &MirStmt| match &stmt.kind {
+        MirStmtKind::Store { addr, offset: 0, value, .. } if cells.contains(addr) => Some((*addr, value.clone())),
+        _ => None,
+    };
+
+    // Parameters: a `take` one is the frame's; a plain one the caller's. A
+    // move-only `mutate` one is the caller's slot, held by the frame for the
+    // call: it may move the value out and put another in (`b = eat(b)`), and
+    // whatever is there at a `return` goes back to the caller.
+    let mut owned_params = Vec::new();
+    let mut foreign = Vec::new();
+    let mut slots = Vec::new();
+    for (i, p) in func.params.iter().enumerate() {
+        if !frame.tracked(&p.id) {
+            continue;
+        }
+        match func.param_modes.get(i) {
+            Some(ParamMode::Take) if !func.is_extern_c => owned_params.push(p.id),
+            Some(ParamMode::Mutate) if frame.kind(&p.id) == Some(Kind::Moves) => {
+                owned_params.push(p.id);
+                slots.push(p.id);
+            }
+            _ => foreign.push(p.id),
+        }
+    }
+
+    // Field reads that move a value out of a struct or tuple, with where it
+    // sat, so a hand-over empties the slot (`Plan::moved_out`).
+    let mut parts: HashMap<LocalId, Part> = HashMap::new();
+    // Every by-value field read with its base and offset, payloads of an
+    // optional or enum included: a part read out of such a copy sits in the
+    // base's slot, and that's where emptying it has to land.
+    let mut read_from: HashMap<LocalId, (LocalId, u32)> = HashMap::new();
+    // Plain copies of a name, followed after the scan: a part copied before
+    // it is handed on (`_21 = _20; return _21`) is the same field.
+    let mut copies: Vec<(LocalId, LocalId)> = Vec::new();
+    // Addresses taken of a tracked name: a call given one may write a new
+    // value into the slot.
+    // Built before the scan: blocks aren't in flow order, so an address used
+    // in one block may be taken in a later-numbered one. An offset from such
+    // an address is into the same slot.
+    let mut ref_of: HashMap<LocalId, LocalId> = HashMap::new();
+    loop {
+        let before = ref_of.len();
+        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+            // `with v[i] as x` names the element through its address.
+            if let MirStmtKind::BindPlace { dst, addr } = &stmt.kind {
+                if let Some(r) = ref_of.get(addr).copied() {
+                    ref_of.entry(*dst).or_insert(r);
+                }
+                continue;
+            }
+            let MirStmtKind::Assign { dst, rvalue } = &stmt.kind else { continue };
+            let root = match rvalue {
+                MirRValue::Ref(src) if frame.named(src) => *src,
+                MirRValue::BinaryOp { op: crate::BinOp::Add, left: MirOperand::Local(base), .. } => {
+                    match ref_of.get(base) {
+                        Some(r) => *r,
+                        None if frame.named(base) && frame.by_address(base) => *base,
+                        None => continue,
+                    }
+                }
+                _ => continue,
+            };
+            ref_of.entry(*dst).or_insert(root);
+        }
+        if ref_of.len() == before {
+            break;
+        }
+    }
+
+    // `&s` itself, not an address inside it: a call writing through one
+    // writes the whole value.
+    let whole_ref: HashMap<LocalId, LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| b.statements.iter())
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(src) } if frame.named(src) => Some((*dst, *src)),
+            _ => None,
+        })
+        .collect();
+
+    // Names the frame keeps, lent to a box made from them (`owns_value` off),
+    // through every copy of that box. A box that leaves for a keeper, or
+    // whose `take self` method runs, takes the value with it: the keeper's
+    // release and the method release it through the box.
+    let mut lent: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
+    // Boxes read out of something else (`v[i]`): the reader shares the block,
+    // whose count (`rask_box_retain`) lets it leave as a reference of its own.
+    // A borrowed parameter that isn't Copy reaches a taker only through a
+    // generic body or a sequence's yield (`to_vec` pushing what `map` lent
+    // it): the taker gets a copy with references of its own, and the caller
+    // still releases what it lent.
+    let mut lent_params: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
+    for (i, p) in func.params.iter().enumerate() {
+        if frame.kind(&p.id) == Some(Kind::Moves)
+            && foreign.contains(&p.id)
+            && crate::callee_keeps::retains_what_it_hands_on(func, i, program.copy)
+        {
+            lent_params.insert(p.id, vec![p.id]);
+        }
+    }
+    spread_through_copies(func, &mut lent_params);
+
+    let mut shared_box = HashSet::new();
+    // Slots a closure captured by address, through every copy of the
+    // closure. Using the closure reads whatever the slot holds then, so the
+    // slot is read wherever the closure is: a value written into it later is
+    // the one the closure sees, and the one before it is done at the write.
+    let mut reaches: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
+    // Captures the body works on through the environment slot's address.
+    let addressed: HashSet<LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| b.statements.iter())
+        .filter_map(|st| match &st.kind {
+            MirStmtKind::LoadCapture { dst, access, .. } if access.is_addressed() => Some(*dst),
+            _ => None,
+        })
+        .collect();
+    for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+        match &stmt.kind {
+            MirStmtKind::InterfaceBox { dst, value, owns_value: false, .. } => {
+                if let Some(v) = uses::operand_local(value).filter(|v| frame.tracked(v)) {
+                    lent.entry(*dst).or_default().push(v);
+                }
+            }
+            MirStmtKind::ClosureCreate { dst, captures, .. } => {
+                let slots: Vec<LocalId> =
+                    captures.iter().filter(|c| c.by_ref && frame.tracked(&c.local_id)).map(|c| c.local_id).collect();
+                if !slots.is_empty() {
+                    reaches.insert(*dst, slots);
+                }
+            }
+            MirStmtKind::Call { dst: Some(d), func: fref, .. }
+                if fref.returns_a_view()
+                    && matches!(frame.ty_of.get(d), Some(MirType::InterfaceObject { .. })) =>
+            {
+                shared_box.insert(*d);
+            }
+            _ => {}
+        }
+    }
+    loop {
+        let mut grew = false;
+        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+            if let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(src)) } = &stmt.kind {
+                if shared_box.contains(src) && shared_box.insert(*dst) {
+                    grew = true;
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    spread_through_copies(func, &mut lent);
+    spread_through_copies(func, &mut reaches);
+
+    // Rebuild each block with the retains a counted value needs, and the
+    // events of each statement alongside.
+    let mut all_events: Vec<Vec<Vec<Event>>> = Vec::new();
+    for block in func.blocks.iter_mut() {
+        let old = std::mem::take(&mut block.statements);
+        let mut stmts: Vec<MirStmt> = Vec::with_capacity(old.len());
+        let mut events: Vec<Vec<Event>> = Vec::with_capacity(old.len());
+        for (si, stmt) in old.iter().enumerate() {
+            let span = stmt.span;
+            let mut ev: Vec<Event> = Vec::new();
+            let mut before: Vec<MirStmt> = Vec::new();
+            let mut after: Vec<MirStmt> = Vec::new();
+            // A value leaves for somewhere that keeps it. A counted one leaves
+            // as a fresh reference and the name keeps its own.
+            let give = |op: &MirOperand, ev: &mut Vec<Event>, before: &mut Vec<MirStmt>| {
+                let Some(id) = uses::operand_local(op) else { return };
+                match frame.kind(&id) {
+                    Some(Kind::Counted) => before.push(retain(id, span)),
+                    Some(Kind::Moves) if shared_box.contains(&id) || lent_params.contains_key(&id) => {
+                        before.push(retain(id, span))
+                    }
+                    Some(Kind::Moves) => ev.push(Event::HandOver(id)),
+                    _ => {}
+                }
+                ev.extend(lent.get(&id).into_iter().flatten().map(|v| Event::HandOver(*v)));
+            };
+            // A counted name bound to a value someone else holds: it takes a
+            // reference of its own, unless lowering already gave it one.
+            let lowering_retains = |dst: LocalId| {
+                old[si + 1..]
+                    .iter()
+                    // A later remake of the slot brings its own retain.
+                    .take_while(|s| {
+                        uses::stmt_def(s) != Some(dst)
+                            && !matches!(s.kind, MirStmtKind::ZeroAggregate { local } if local == dst)
+                    })
+                    .any(|s| matches!(s.kind, MirStmtKind::RcIncContents { local, for_hand_off: false } if local == dst))
+            };
+            let mut copied = |dst: LocalId, ev: &mut Vec<Event>, after: &mut Vec<MirStmt>| {
+                ev.push(Event::Make(dst));
+                if !lowering_retains(dst) {
+                    after.push(retain(dst, span));
+                }
+            };
+            match &stmt.kind {
+                MirStmtKind::Phi { .. } => {}
+                // Lowering copied the value out with references of its own
+                // (a copy out of borrowed storage): the copy owns them.
+                MirStmtKind::Assign { dst, rvalue }
+                    if !matches!(rvalue, MirRValue::Ref(_))
+                        && frame.kind(dst) == Some(Kind::Moves)
+                        && lowering_retains(*dst) =>
+                {
+                    ev.push(Event::Make(*dst))
+                }
+                MirStmtKind::Assign { dst, rvalue } => match rvalue {
+                    MirRValue::Use(MirOperand::Local(src)) => match frame.kind(dst) {
+                        Some(Kind::Counted) => copied(*dst, &mut ev, &mut after),
+                        Some(Kind::Moves) => {
+                            if frame.kind(src) == frame.kind(dst) {
+                                ev.push(Event::Alias { dst: *dst, src: *src });
+                                copies.push((*dst, *src));
+                                // A field read out of the copy sits in the
+                                // source's bytes. Emptied in the copy only,
+                                // `let q = try mk(); return q.b` left `b` in
+                                // the result `q` came from, and that was
+                                // freed with `b` still in it.
+                                read_from.insert(*dst, (*src, 0));
+                            } else {
+                                ev.push(Event::Other(*dst));
+                            }
+                        }
+                        None => {}
+                    },
+                    MirRValue::Field { base: MirOperand::Local(base), byte_offset, access, .. } => match frame.kind(dst) {
+                        Some(Kind::Counted) => copied(*dst, &mut ev, &mut after),
+                        Some(Kind::Moves) if frame.tracked(base) => {
+                            ev.push(Event::Part { dst: *dst, base: *base });
+                            if let Some(at) = byte_offset {
+                                read_from.insert(*dst, (*base, *at));
+                            }
+                            // An enum's payload field too: a match arm that
+                            // moves `pts` out of `Named(label, pts)` leaves
+                            // `label` ours, and a fresh value in another arm
+                            // made the join own the whole enum's bytes as one
+                            // value, so `label` was never released. So is an
+                            // optional's or a result's: `return h.o ?? []`
+                            // handed on all of `h` with the payload, and `h`'s
+                            // other fields leaked.
+                            if let (
+                                Some(at),
+                                Some(
+                                    MirType::Struct(_)
+                                    | MirType::Tuple(_)
+                                    | MirType::Enum(_)
+                                    | MirType::Option(_)
+                                    | MirType::Result { .. },
+                                ),
+                            ) =
+                                (byte_offset, frame.ty_of.get(base))
+                            {
+                                let (size, by_address) = match access {
+                                    FieldAccess::Word => (8, false),
+                                    FieldAccess::Sized(n) => (*n, *n > 8),
+                                    FieldAccess::InPlace(n) => (*n, true),
+                                    FieldAccess::InRegister(n) => (*n, false),
+                                };
+                                parts.insert(*dst, Part { root: *base, offset: *at, size, by_address });
+                            }
+                        }
+                        Some(_) => ev.push(Event::Other(*dst)),
+                        None => {}
+                    },
+                    MirRValue::Deref(MirOperand::Local(cell)) if cells.contains(cell) => match frame.kind(dst) {
+                        Some(Kind::Counted) => copied(*dst, &mut ev, &mut after),
+                        Some(k) if Some(k) == frame.kind(cell) => {
+                            ev.push(Event::Alias { dst: *dst, src: *cell })
+                        }
+                        Some(_) => ev.push(Event::Other(*dst)),
+                        None => {}
+                    },
+                    MirRValue::Deref(_) | MirRValue::ArrayIndex { .. } | MirRValue::Field { .. } => {
+                        match frame.kind(dst) {
+                            Some(Kind::Counted) => copied(*dst, &mut ev, &mut after),
+                            Some(_) => ev.push(Event::Other(*dst)),
+                            None => {}
+                        }
+                    }
+                    // A literal is a value of our own: releasing it is a no-op
+                    // (static strings carry the sentinel count). Counting it as
+                    // made lets a join where one arm writes `""` and the others
+                    // write built strings still own, and free, the result.
+                    MirRValue::Use(MirOperand::Constant(_)) if frame.kind(dst) == Some(Kind::Counted) => {
+                        ev.push(Event::Make(*dst))
+                    }
+                    // An address into a slot (`ref_of`).
+                    MirRValue::Ref(_) => {}
+                    MirRValue::BinaryOp { .. } if ref_of.contains_key(dst) => {}
+                    _ => {
+                        if frame.named(dst) {
+                            ev.push(Event::Other(*dst));
+                        }
+                    }
+                },
+                MirStmtKind::Call { dst, func: fref, args } => {
+                    for (i, arg) in args.iter().enumerate() {
+                        if frame.gives(fref, i) {
+                            give(arg, &mut ev, &mut before);
+                        } else if frame.mutates(fref, i) {
+                            // An aggregate is passed by its address: the
+                            // callee may move out of the slot and refill it.
+                            if let Some(id) = uses::operand_local(arg).filter(|a| frame.tracked(a)) {
+                                ev.push(Event::WriteThrough(id));
+                            }
+                            // A counted one by `&s`: the callee releases what
+                            // the slot held and stores a string with a
+                            // reference of its own, which is the frame's now.
+                            // `grow(mutate s)` on a `mut s = ""` left `s`
+                            // holding the literal's untracked binding, and
+                            // the grown string leaked.
+                            if let Some(root) = uses::operand_local(arg)
+                                .and_then(|a| whole_ref.get(&a).copied())
+                                .filter(|r| frame.counted(r) && !foreign.contains(r))
+                            {
+                                ev.push(Event::WriteThrough(root));
+                                ev.push(Event::Make(root));
+                            }
+                        }
+                    }
+                    if let Some(d) = dst {
+                        call_result(&frame, *d, fref, args, &mut ev, &mut copied, &mut after);
+                    }
+                }
+                MirStmtKind::ClosureCall { dst, closure, args, .. } => {
+                    for (i, arg) in args.iter().enumerate() {
+                        // The bodies' modes, not the value's type: a `for`
+                        // body is called through a lending `func(T) -> bool`
+                        // and still takes an item the chain owns (SEQ47).
+                        if crate::callee_keeps::closure_call_keeps_argument(
+                            &program.targets,
+                            &program.reach,
+                            &program.kept,
+                            &name,
+                            *closure,
+                            i,
+                            args.len(),
+                        ) {
+                            give(arg, &mut ev, &mut before);
+                        } else if frame.closure_mutates(&name, *closure, i, args.len()) {
+                            // The body may write a new value through the
+                            // argument's address.
+                            if let Some(id) = uses::operand_local(arg).filter(|a| frame.tracked(a)) {
+                                ev.push(Event::WriteThrough(id));
+                            }
+                        }
+                    }
+                    if let Some(d) = dst.filter(|d| frame.named(d)) {
+                        ev.push(Event::Make(d));
+                    }
+                }
+                MirStmtKind::InterfaceCall { dst, interface_object, method_name, args, takes_receiver, .. } => {
+                    // A `take self` method released the value; the block is
+                    // left, and nothing names it after the call.
+                    if *takes_receiver && frame.tracked(interface_object) {
+                        // This name's reference is the one the call ends.
+                        ev.push(Event::HandOver(*interface_object));
+                        ev.extend(lent.get(interface_object).into_iter().flatten().map(|v| Event::HandOver(*v)));
+                        after.push(MirStmt::new(
+                            MirStmtKind::InterfaceDrop {
+                                interface_object: *interface_object,
+                                release: crate::BoxRelease::Taken,
+                            },
+                            span,
+                        ));
+                    }
+                    for (i, arg) in args.iter().enumerate() {
+                        if frame.interface_gives(interface_object, method_name, i) {
+                            give(arg, &mut ev, &mut before);
+                        }
+                    }
+                    if let Some(d) = dst.filter(|d| frame.named(d)) {
+                        ev.push(Event::Make(d));
+                    }
+                }
+                _ if cell_store(stmt).is_some() => {
+                    let (cell, value) = cell_store(stmt).unwrap();
+                    let src = uses::operand_local(&value).filter(|v| frame.kind(v) == frame.kind(&cell));
+                    match (frame.kind(&cell), src) {
+                        (Some(Kind::Counted), _) => {
+                            give(&value, &mut ev, &mut before);
+                            ev.push(Event::Make(cell));
+                        }
+                        (_, Some(v)) => ev.push(Event::Alias { dst: cell, src: v }),
+                        _ => {
+                            give(&value, &mut ev, &mut before);
+                            ev.push(Event::Other(cell));
+                        }
+                    }
+                }
+                // A write into an aggregate's slot changes those bytes only:
+                // a copy made by `x = y` is a slot of its own (`lower_assign`),
+                // so after `h2 = h; h2.label = …` it is `h2` that holds the
+                // value, and `h` the replaced box.
+                MirStmtKind::Store { addr: slot, value, .. } | MirStmtKind::ArrayStore { base: slot, value, .. } => {
+                    let root = ref_of.get(slot).copied().unwrap_or(*slot);
+                    // `let half = p.left` whose variable lives in a slot is a
+                    // store and then lowering's retain of the slot: that
+                    // retain is the slot's reference, so the stored copy
+                    // isn't given a second one. Whatever its width: a
+                    // `string?` (24 bytes) written into a captured variable
+                    // was given and retained both, and the string leaked.
+                    let slot_retained = matches!(
+                        old.get(si + 1).map(|s| &s.kind),
+                        Some(MirStmtKind::RcIncContents { local, for_hand_off: false }) if *local == root
+                    );
+                    if !slot_retained {
+                        // An element read where it sits, stored into an
+                        // option this frame built: the option is a view of
+                        // the element, and releasing it freed what the
+                        // array frees again.
+                        if let Some(v) = uses::operand_local(value).filter(|v| {
+                            frame.tracked(&root)
+                                && frame.kind(v) == Some(Kind::Moves)
+                                && !shared_box.contains(v)
+                                && !lent_params.contains_key(v)
+                        }) {
+                            ev.push(Event::StoredViews { dst: root, base: v });
+                        }
+                        give(value, &mut ev, &mut before);
+                    }
+                    if frame.tracked(&root) && frame.by_address(&root) {
+                        ev.push(Event::WriteThrough(root));
+                    }
+                }
+                // Lowering releases what a held capture had before a store
+                // over it, when the old value wasn't moved out.
+                MirStmtKind::ReleaseSlot { addr, offset: 0, .. } if held_captures.contains(addr) => {
+                    ev.push(Event::HandOver(*addr))
+                }
+                MirStmtKind::ReleaseSlot { addr, .. } => {
+                    let root = ref_of.get(addr).copied().unwrap_or(*addr);
+                    if frame.tracked(&root) && frame.by_address(&root) {
+                        ev.push(Event::WriteThrough(root));
+                    }
+                }
+                MirStmtKind::InterfaceBox { dst, value, owns_value, .. } => {
+                    match uses::operand_local(value).filter(|v| frame.tracked(v)) {
+                        Some(v) if !owns_value => {
+                            ev.push(Event::Make(*dst));
+                            ev.push(Event::ViewAlso { dst: *dst, base: v });
+                        }
+                        _ => {
+                            give(value, &mut ev, &mut before);
+                            ev.push(Event::Make(*dst));
+                        }
+                    }
+                }
+                // The closure is ours, stack or heap: releasing it releases
+                // what it took (`rask_closure_free`). What it reaches by
+                // address stays needed while it lives.
+                MirStmtKind::ClosureCreate { dst, captures, .. } => {
+                    let mut views = Vec::new();
+                    for cap in captures {
+                        if !frame.tracked(&cap.local_id) {
+                            continue;
+                        }
+                        // The environment releases what `owns` names. A lent
+                        // capture it owns is a Copy one (or a string): the
+                        // slot holds references of its own, so it's given a
+                        // retain and the frame keeps its own.
+                        if cap.by_ref {
+                            // Read through the slot wherever the closure is
+                            // used (`reaches`).
+                            continue;
+                        }
+                        if cap.owns.is_some() && (!cap.lent || frame.counted(&cap.local_id)) {
+                            give(&MirOperand::Local(cap.local_id), &mut ev, &mut before);
+                        } else {
+                            views.push(Event::ViewAlso { dst: *dst, base: cap.local_id });
+                        }
+                    }
+                    ev.push(Event::Make(*dst));
+                    ev.extend(views);
+                }
+                // A hook holds what it reads by reference: the slot stays
+                // the frame's, and the hook reads whatever it holds then.
+                MirStmtKind::EnsureHookRegister { captures, .. } => {
+                    for cap in captures.iter().filter(|c| !c.by_ref) {
+                        give(&MirOperand::Local(cap.local_id), &mut ev, &mut before);
+                    }
+                }
+                // A capture read out of the environment is the environment's,
+                // kept for the next call: a counted one takes a reference of
+                // its own. A task block's runs once, so the block owns it. A
+                // borrowed or owned capture names the slot itself, whose
+                // value belongs to the frame or the environment: retaining
+                // and dropping it there freed what a write through it stored.
+                // One the body returns is retained at the return.
+                MirStmtKind::LoadCapture { dst, access, .. } if frame.tracked(dst) => match (access, frame.kind(dst)) {
+                    (crate::CaptureAccess::Taken, _) => ev.push(Event::Make(*dst)),
+                    _ if held_captures.contains(dst) || held_aggregates.contains(dst) => ev.push(Event::Make(*dst)),
+                    (a, _) if a.is_addressed() => ev.push(Event::Other(*dst)),
+                    (_, Some(Kind::Counted)) => copied(*dst, &mut ev, &mut after),
+                    _ => ev.push(Event::Other(*dst)),
+                },
+                MirStmtKind::ZeroAggregate { local } if frame.tracked(local) => ev.push(Event::Make(*local)),
+                // Lowering's retain of a whole move-only slot: the slot was
+                // just filled with a copy of something (`a.clone()` on a
+                // `[string; 2]` word by word, a Copy struct bound out of a
+                // place) and now holds references of its own. The copy
+                // wasn't the frame's before this, and it leaked. Not a slot
+                // reached through the environment: that retain is the
+                // reference the outer variable keeps, and a sequence body
+                // that counted it as its own freed what `best = s` stored.
+                MirStmtKind::RcIncContents { local, for_hand_off: false }
+                    if frame.kind(local) == Some(Kind::Moves) && !addressed.contains(local) =>
+                {
+                    ev.push(Event::Make(*local))
+                }
+                // Gone already: a `return` out of a loop body took it, or
+                // something lowering emitted released it.
+                MirStmtKind::MovedOut { local } | MirStmtKind::Drop { local } if frame.tracked(local) => {
+                    ev.push(Event::HandOver(*local))
+                }
+                _ => {
+                    if let Some(d) = uses::stmt_def(stmt).filter(|d| frame.named(d)) {
+                        ev.push(Event::Other(d));
+                    }
+                }
+            }
+            // A call given the address of a tracked name may write a new
+            // value there: the slot is the value from here on.
+            if matches!(
+                stmt.kind,
+                MirStmtKind::Call { .. } | MirStmtKind::ClosureCall { .. } | MirStmtKind::InterfaceCall { .. }
+            ) {
+                let mut written: Vec<LocalId> =
+                    ref_of.iter().filter(|(r, _)| uses::stmt_reads(stmt, **r)).map(|(_, s)| *s).collect();
+                written.sort_by_key(|l| l.0);
+                written.dedup();
+                for slot in written.into_iter().filter(|s| frame.tracked(s)) {
+                    ev.push(Event::WriteThrough(slot));
+                }
+                // A call that runs a closure reaching a word-sized cell by
+                // address lends the cell to it, as a `mutate` argument's slot
+                // is lent: the body may move the value out, release it or
+                // store another (`held_captures` on its side), and the cell
+                // is what holds the value afterwards. Without this, a closure
+                // the body moved out was counted still held by the name the
+                // variable was first given, and released under it.
+                let mut lent_cells: Vec<LocalId> = reaches
+                    .iter()
+                    .filter(|(c, _)| uses::stmt_reads(stmt, **c))
+                    .flat_map(|(_, cs)| cs.iter().copied())
+                    .filter(|c| cells.contains(c) && frame.kind(c) == Some(Kind::Moves) && !frame.by_address(c))
+                    .collect();
+                lent_cells.sort_by_key(|l| l.0);
+                lent_cells.dedup();
+                ev.extend(lent_cells.into_iter().map(Event::WriteThrough));
+            }
+            for s in before {
+                stmts.push(s);
+                events.push(Vec::new());
+            }
+            stmts.push(stmt.clone());
+            events.push(ev);
+            for s in after {
+                stmts.push(s);
+                events.push(Vec::new());
+            }
+        }
+        // A slot the body reaches its capture through isn't the body's to
+        // hand over, and neither is a borrowed parameter: the caller gets a
+        // reference of its own. `clip(s: string) -> string` returning `s`
+        // handed back the caller's own reference, and the caller released
+        // its string once per call.
+        if let MirTerminatorKind::Return { value: Some(MirOperand::Local(id)) }
+        | MirTerminatorKind::CleanupReturn { value: Some(MirOperand::Local(id)), .. } = &block.terminator.kind
+        {
+            if (addressed.contains(id) || foreign.contains(id)) && frame.counted(id) {
+                stmts.push(retain(*id, block.terminator.span));
+                events.push(Vec::new());
+            }
+        }
+        block.statements = stmts;
+        all_events.push(events);
+    }
+
+    loop {
+        let found: Vec<(LocalId, Part)> = copies
+            .iter()
+            .filter(|(dst, _)| !parts.contains_key(dst))
+            .filter_map(|(dst, src)| parts.get(src).map(|p| (*dst, *p)))
+            .collect();
+        if found.is_empty() {
+            break;
+        }
+        parts.extend(found);
+    }
+    let mut names: BTreeSet<LocalId> = frame.kinds.keys().copied().collect();
+    names.extend(ref_of.values().copied());
+    let mut facts = Facts {
+        names: names.clone(),
+        events: all_events,
+        terminator_events: Vec::new(),
+        reads: Vec::new(),
+        kills: Vec::new(),
+        terminator_reads: Vec::new(),
+        foreign,
+        owned: owned_params,
+        // A held capture is the outer frame's to release on a panic, as a
+        // `mutate` parameter's slot is the caller's.
+        caller_slots: slots.iter().chain(held_captures.iter()).chain(held_aggregates.iter()).copied().collect(),
+        moved_parts: parts.keys().copied().collect(),
+    };
+    let mut def_count: HashMap<LocalId, usize> = HashMap::new();
+    for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+        if let Some(d) = uses::stmt_def(stmt) {
+            *def_count.entry(d).or_default() += 1;
+        }
+    }
+    let multi_def: HashSet<LocalId> = def_count.into_iter().filter(|(_, n)| *n > 1).map(|(d, _)| d).collect();
+    // Slots the caller reads again after this frame returns: a `mutate`
+    // parameter's and a held capture's.
+    let callers: HashSet<LocalId> =
+        slots.iter().chain(held_captures.iter()).chain(held_aggregates.iter()).copied().collect();
+    // Values this frame hands on somewhere, with every name copied to or
+    // from them and every value joined into them.
+    let joins: Vec<(LocalId, LocalId)> = func
+        .blocks
+        .iter()
+        .flat_map(|b| b.statements.iter())
+        .filter_map(|st| match &st.kind {
+            MirStmtKind::Phi { dst, args } => Some((*dst, args)),
+            _ => None,
+        })
+        .flat_map(|(dst, args)| args.iter().filter_map(move |(_, op)| uses::operand_local(op).map(|a| (dst, a))))
+        .collect();
+    let handed: HashSet<LocalId> = {
+        let mut h: HashSet<LocalId> = facts
+            .events
+            .iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| match e {
+                Event::HandOver(id) => Some(*id),
+                _ => None,
+            })
+            .chain(func.blocks.iter().filter_map(|b| match &b.terminator.kind {
+                MirTerminatorKind::Return { value: Some(MirOperand::Local(id)) }
+                | MirTerminatorKind::CleanupReturn { value: Some(MirOperand::Local(id)), .. } => Some(*id),
+                _ => None,
+            }))
+            .collect();
+        loop {
+            let before = h.len();
+            for (dst, src) in &copies {
+                if h.contains(dst) || h.contains(src) {
+                    h.insert(*dst);
+                    h.insert(*src);
+                }
+            }
+            for (dst, arg) in &joins {
+                if h.contains(dst) {
+                    h.insert(*arg);
+                }
+            }
+            if h.len() == before {
+                break h;
+            }
+        }
+    };
+    for block in &func.blocks {
+        let mut reads = Vec::with_capacity(block.statements.len());
+        let mut kills = Vec::with_capacity(block.statements.len());
+        for stmt in &block.statements {
+            if matches!(stmt.kind, MirStmtKind::Phi { .. }) {
+                reads.push(Vec::new());
+                kills.push(Vec::new());
+                continue;
+            }
+            if let Some((cell, value)) = cell_store(stmt) {
+                // A whole write of the cell: what it held is dead before it.
+                reads.push(uses::operand_local(&value).filter(|v| names.contains(v)).into_iter().collect());
+                kills.push(vec![cell]);
+                continue;
+            }
+            let mut read: Vec<LocalId> = names.iter().copied().filter(|n| uses::stmt_reads(stmt, *n)).collect();
+            for c in reaches.keys().filter(|c| uses::stmt_reads(stmt, **c)) {
+                read.extend(reaches[c].iter().filter(|s| !read.contains(s)).copied().collect::<Vec<_>>());
+            }
+            reads.push(read);
+            // Zeroing a slot starts a new value in it, so whatever it held is
+            // dead there. Without the kill a slot remade each loop turn read
+            // as live around the loop, and each turn's value leaked.
+            if let MirStmtKind::ZeroAggregate { local } = &stmt.kind {
+                kills.push(Some(*local).filter(|l| names.contains(l)).into_iter().collect());
+                continue;
+            }
+            kills.push(uses::stmt_def(stmt).filter(|d| names.contains(d)).into_iter().collect());
+        }
+        facts.reads.push(reads);
+        facts.kills.push(kills);
+        let mut term = Vec::new();
+        if let MirTerminatorKind::Return { value: Some(MirOperand::Local(id)) }
+        | MirTerminatorKind::CleanupReturn { value: Some(MirOperand::Local(id)), .. } = &block.terminator.kind
+        {
+            if frame.tracked(id) {
+                term.push(Event::HandOver(*id));
+            }
+            term.extend(lent.get(id).into_iter().flatten().map(|v| Event::HandOver(*v)));
+        }
+        if matches!(
+            block.terminator.kind,
+            MirTerminatorKind::Return { .. } | MirTerminatorKind::CleanupReturn { .. }
+        ) {
+            term.extend(
+                slots.iter().chain(held_captures.iter()).chain(held_aggregates.iter()).map(|s| Event::HandOver(*s)),
+            );
+        }
+        // A field read out of a struct and joined with other values (`if c {
+        // h.label } else { Tag(…) }`, or an inlined `return h.label` beside
+        // another `return`) leaves the struct on its way into the join: the
+        // field is emptied there and what the join holds is a value of its
+        // own on this path too, so the join owns and releases it on every
+        // path. Left as a part, the join held something of `h` on one path
+        // and a new value on the other, took neither over, and leaked one of
+        // them. Only on a plain jump: a branch would move the field out on
+        // the path that doesn't reach the join as well.
+        if let MirTerminatorKind::Goto { target } = &block.terminator.kind {
+            let mut into: Vec<LocalId> = Vec::new();
+            if let Some(succ) = func.blocks.iter().find(|b| b.id == *target) {
+                for stmt in &succ.statements {
+                    let MirStmtKind::Phi { args, .. } = &stmt.kind else { continue };
+                    into.extend(
+                        args.iter().filter(|(from, _)| *from == block.id).filter_map(|(_, op)| uses::operand_local(op)),
+                    );
+                }
+            }
+            // A name written on several paths is a join too. It takes the
+            // field when this block's last write to it reads the field.
+            let mut last_write: HashSet<LocalId> = HashSet::new();
+            for stmt in block.statements.iter().rev() {
+                let Some(dst) = uses::stmt_def(stmt).filter(|d| last_write.insert(*d)) else { continue };
+                let reads_part = match &stmt.kind {
+                    MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(src)), .. } => parts.contains_key(src),
+                    MirStmtKind::Assign { rvalue: MirRValue::Field { .. }, .. } => true,
+                    _ => false,
+                };
+                if reads_part && multi_def.contains(&dst) && !into.contains(&dst) {
+                    into.push(dst);
+                }
+            }
+            // Only when nothing reads those bytes of the struct afterwards: a
+            // later read (`assert a.inner?.v?` twice) means the join only
+            // looked at the field, and taking it would leave the next read
+            // an empty slot.
+            //
+            // A slot the caller reads again (a held capture, a `mutate`
+            // parameter) is always read afterwards, so its field leaves only
+            // when the join is handed on. A `for` body's `let x = if c { h.v }
+            // else { [] }` only looked at `h.v`, yet emptied it for the next
+            // turn and for the frame.
+            for p in into.into_iter().filter(|p| parts.contains_key(p)) {
+                let part = parts[&p];
+                let (root, offset) = slot_of(&read_from, part.root, part.offset);
+                let read_after = if callers.contains(&root) {
+                    !handed.contains(&p)
+                } else {
+                    bytes_read_after(func, *target, root, offset, part.size, &copies)
+                };
+                if !read_after {
+                    term.push(Event::Remake { dst: p, srcs: vec![p] });
+                }
+            }
+        }
+        facts.terminator_events.push(term);
+        // A held capture goes back at every `return`, so what it holds is
+        // needed until then.
+        let returns = matches!(
+            block.terminator.kind,
+            MirTerminatorKind::Return { .. } | MirTerminatorKind::CleanupReturn { .. }
+        );
+        facts.terminator_reads.push(
+            names
+                .iter()
+                .copied()
+                .filter(|n| uses::terminator_reads(&block.terminator, *n) || (returns && (held_captures.contains(n) || held_aggregates.contains(n))))
+                .collect(),
+        );
+    }
+
+    let plan = ownership::plan(func, &facts);
+    // A box lent its value frees its block alone; the value is the frame's.
+    let drop_of = |local: LocalId| {
+        vec![MirStmt::dummy(match lent.contains_key(&local) {
+            true => MirStmtKind::InterfaceDrop { interface_object: local, release: crate::BoxRelease::Borrows },
+            false => MirStmtKind::Drop { local },
+        })]
+    };
+    let guards = ownership::Guards::new(func, &plan);
+    let (shifted, unwind_edges) =
+        ownership::place_unwind(func, plan.unwind, &guards, &mut |_: &mut MirFunction, name: LocalId, _| {
+            drop_of(name)
+        });
+
+    // A field handed on leaves its slot empty, so the struct's drop skips it.
+    let mut clears: Vec<(usize, usize, Vec<MirStmt>)> = Vec::new();
+    for (bi, si, name, holders, guard) in &plan.moved_out {
+        let Some(&Part { root, offset, size, by_address }) = parts.get(name) else { continue };
+        let (root, offset) = slot_of(&read_from, root, offset);
+        let mut copies: Vec<LocalId> =
+            holders.iter().copied().filter(|h| frame.ty_of.get(h) == frame.ty_of.get(&root)).collect();
+        if !copies.contains(&root) {
+            copies.push(root);
+        }
+        let empty: Vec<MirStmt> = copies.into_iter().flat_map(|addr| zero_stores(addr, offset, size)).collect();
+        // A part read by address is the field's own bytes: the statement
+        // that hands it on reads them, so they're emptied after it. At a
+        // `return` the value handed back is a copy lowering made already.
+        let len = func.blocks[*bi].statements.len();
+        let at = if by_address && *si < len { si + 1 } else { *si };
+        clears.push((*bi, at, guards.wrap(*guard, empty)));
+    }
+
+    let mut in_block: Vec<(usize, usize, LocalId, Option<usize>)> = Vec::new();
+    let mut on_edges: Vec<(BlockId, BlockId, Vec<MirStmt>)> = Vec::new();
+    for r in plan.releases {
+        match r {
+            Release::At { block, at, name, guard, .. } => in_block.push((block, at, name, guard)),
+            Release::OnEdge { from, to, name, guard, .. } => on_edges.push((from, to, guards.wrap(guard, drop_of(name)))),
+        }
+    }
+    in_block.sort_by_key(|(b, at, l, _)| (*b, *at, l.0));
+    // Clears go ahead of a release at the same spot.
+    let mut placed: Vec<(usize, usize, Vec<MirStmt>)> = clears;
+    placed.extend(in_block.into_iter().map(|(block, at, name, guard)| (block, at, guards.wrap(guard, drop_of(name)))));
+    shifted.insert_releases(func, placed);
+    let flag_edges = guards.edges(func);
+    ownership::insert_on_edges(
+        func,
+        ownership::merge_edges(ownership::merge_edges(unwind_edges, on_edges), flag_edges),
+    );
+    guards.finish(func);
+}
+
+/// A value read out of a field of `root`, `size` bytes at `offset`.
+/// `by_address`: the read names the field's own bytes rather than a copy.
+#[derive(Clone, Copy)]
+struct Part {
+    root: LocalId,
+    offset: u32,
+    size: u32,
+    by_address: bool,
+}
+
+/// Where `offset` in `root` really sits. A field of a field reads the outer
+/// field into a copy first, so the slot is in the value that copy came from
+/// (`_18 = _16.0; _19 = _18.0` puts `_19` in `_16`, offsets added).
+fn slot_of(read_from: &HashMap<LocalId, (LocalId, u32)>, mut root: LocalId, mut offset: u32) -> (LocalId, u32) {
+    while let Some(&(base, at)) = read_from.get(&root) {
+        offset += at;
+        root = base;
+    }
+    (root, offset)
+}
+
+/// Whether code reachable from `from` reads `size` bytes at `offset` in
+/// `root` or in a copy of it. A field read elsewhere in the struct doesn't
+/// count; anything else that reads the whole value does.
+fn bytes_read_after(
+    func: &MirFunction,
+    from: BlockId,
+    root: LocalId,
+    offset: u32,
+    size: u32,
+    copies: &[(LocalId, LocalId)],
+) -> bool {
+    let mut holders: HashSet<LocalId> = HashSet::from([root]);
+    loop {
+        let before = holders.len();
+        for (dst, src) in copies {
+            if holders.contains(dst) || holders.contains(src) {
+                holders.insert(*dst);
+                holders.insert(*src);
+            }
+        }
+        if holders.len() == before {
+            break;
+        }
+    }
+    let stmts = || func.blocks.iter().flat_map(|b| b.statements.iter());
+    let tokens: HashSet<LocalId> = stmts()
+        .filter_map(|st| match &st.kind {
+            MirStmtKind::ResourceRegister { dst, slot: Some(slot), .. } if holders.contains(slot) => Some(*dst),
+            _ => None,
+        })
+        .collect();
+    let consumed_flag: HashSet<LocalId> = stmts()
+        .filter_map(|st| match &st.kind {
+            MirStmtKind::Call { dst: Some(dst), func: f, args } if f.name == crate::RESOURCE_IS_CONSUMED => {
+                args.first().and_then(uses::operand_local).filter(|t| tokens.contains(t)).map(|_| *dst)
+            }
+            _ => None,
+        })
+        .collect();
+    let overlaps = |at: u32, n: u32| at < offset + size && offset < at + n;
+    // A holder written again holds another value from there on (the next
+    // trip round a loop), so the walk carries the holders still current.
+    let mut seen: HashSet<(BlockId, Vec<LocalId>)> = HashSet::new();
+    let mut start: Vec<LocalId> = holders.into_iter().collect();
+    start.sort_by_key(|l| l.0);
+    let mut work = vec![(from, start)];
+    while let Some((id, mut live)) = work.pop() {
+        if live.is_empty() || !seen.insert((id, live.clone())) {
+            continue;
+        }
+        let Some(block) = func.blocks.iter().find(|b| b.id == id) else { continue };
+        for stmt in &block.statements {
+            let field_read = match &stmt.kind {
+                MirStmtKind::Assign {
+                    rvalue: MirRValue::Field { base: MirOperand::Local(base), byte_offset: Some(at), access, .. },
+                    ..
+                } if live.contains(base) => Some(match access {
+                    FieldAccess::Word => (*at, 8),
+                    FieldAccess::Sized(n) | FieldAccess::InPlace(n) | FieldAccess::InRegister(n) => (*at, *n),
+                }),
+                _ => None,
+            };
+            // Building a fresh value in a holder's slot writes it. Popping an
+            // `ensure` hook only keeps the value alive for the hook, which
+            // asks whether it was consumed before it reads anything.
+            let writes = match &stmt.kind {
+                MirStmtKind::EnsureHookPop { .. } => true,
+                MirStmtKind::ZeroAggregate { local } if live.contains(local) => {
+                    live.retain(|h| h != local);
+                    continue;
+                }
+                MirStmtKind::Store { addr, value, .. } => {
+                    live.contains(addr) && uses::operand_local(value).is_none_or(|v| !live.contains(&v))
+                }
+                _ => false,
+            };
+            match field_read {
+                _ if writes => {}
+                Some((at, n)) if overlaps(at, n) => return true,
+                Some(_) => {}
+                None if live.iter().any(|h| uses::stmt_reads(stmt, *h)) => return true,
+                None => {}
+            }
+            if let Some(d) = uses::stmt_def(stmt) {
+                live.retain(|h| *h != d);
+            }
+        }
+        if live.iter().any(|h| uses::terminator_reads(&block.terminator, *h)) {
+            return true;
+        }
+        // An `ensure` body starts by asking whether its value was consumed
+        // and runs only if not; the checker rejects one that reads a moved
+        // value, so the walk takes only the consumed edge.
+        if let MirTerminatorKind::Branch { cond: MirOperand::Local(c), then_block, .. } = &block.terminator.kind {
+            if consumed_flag.contains(c) {
+                work.push((*then_block, live.clone()));
+                continue;
+            }
+        }
+        work.extend(crate::analysis::cfg::successors(&block.terminator).into_iter().map(|s| (s, live.clone())));
+    }
+    false
+}
+
+/// Stores that zero `size` bytes at `offset` in `addr`, the widest first: an
+/// emptied slot holds the value that frees as nothing.
+pub(crate) fn zero_stores(addr: LocalId, offset: u32, size: u32) -> Vec<MirStmt> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for width in [8u32, 4, 2, 1] {
+        while size - at >= width {
+            out.push(MirStmt::dummy(MirStmtKind::Store {
+                addr,
+                offset: offset + at,
+                value: MirOperand::Constant(crate::MirConst::Int(0)),
+                store_size: width,
+                field: None,
+            }));
+            at += width;
+        }
+    }
+    out
+}
+
+/// What a call's result is to the frame: a value of its own, or a view into
+/// the argument it points into.
+fn call_result(
+    frame: &Frame,
+    dst: LocalId,
+    fref: &FunctionRef,
+    args: &[MirOperand],
+    ev: &mut Vec<Event>,
+    copied: &mut impl FnMut(LocalId, &mut Vec<Event>, &mut Vec<MirStmt>),
+    after: &mut Vec<MirStmt>,
+) {
+    let Some(kind) = frame.kind(&dst) else { return };
+    let viewed = fref
+        .returns_a_view()
+        .then(|| fref.viewed_argument().and_then(|i| args.get(i)).and_then(uses::operand_local))
+        .flatten();
+    // A sync box's payload that lives in its own storage is bound by its
+    // address: the name is the box's slot, not a copy of it.
+    let in_place = matches!(fref.abi.ret, crate::call_abi::RetAdapt::BoxPayloadPtr) && frame.by_address(&dst);
+    match (kind, viewed) {
+        (Kind::Counted, Some(_)) if !in_place => copied(dst, ev, after),
+        (_, Some(base)) if frame.named(&base) => ev.push(Event::View { dst, base }),
+        (_, Some(_)) => ev.push(Event::Other(dst)),
+        (_, None) if fref.returns_a_view() => ev.push(Event::Other(dst)),
+        _ => {
+            ev.push(Event::Make(dst));
+            // A value of its own that reads through its arguments (a map's
+            // entries): they stay needed while it lives.
+            if fref.points_into_args {
+                for base in args.iter().filter_map(uses::operand_local).filter(|a| frame.tracked(a)) {
+                    ev.push(Event::ViewAlso { dst, base });
+                }
+            }
+        }
+    }
+}

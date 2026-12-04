@@ -400,7 +400,7 @@ impl<'a> MirLowerer<'a> {
         // What the environment owns: everything carried in by value (CM2), and
         // a task's copies (conc.async/S6). A lent parameter stays the caller's,
         // except a copy: a string, or a Copy struct holding strings, whose slot
-        // holds references taken at the create (`rc_insert`) rather than the
+        // holds references taken at the create (`frees`) rather than the
         // caller's own. `keeper(l: Line) -> || l` leaked its string otherwise.
         for (cap, (_, _, ty, _)) in captures.iter_mut().zip(free_vars.iter()) {
             if cap.by_ref {
@@ -537,7 +537,7 @@ impl<'a> MirLowerer<'a> {
             // redirect sent the closure's `return` to a block id of the loop
             // body's function (#2010).
             let saved_inline = self.inline_return_target.take();
-            let saved_moved = self.seq_moved_names.take();
+            let saved_exits = self.seq_exits.take();
 
             // The tag read has to be emitted while the closure's own builder is
             // still installed, so it lands inside the closure body. An explicit
@@ -569,7 +569,7 @@ impl<'a> MirLowerer<'a> {
             self.ensure_flags = saved_ensure_flags;
             self.in_test_body = saved_in_test;
             self.inline_return_target = saved_inline;
-            self.seq_moved_names = saved_moved;
+            self.seq_exits = saved_exits;
             self.restore_names(outer_param_names);
 
             let (body_val, _body_ty) = body_result?;
@@ -642,6 +642,17 @@ impl<'a> MirLowerer<'a> {
             cap.local_id = copy;
             cap.lent = false;
             cap.owns = Some(ty);
+        }
+        // A carrying closure built inside a body that reaches the variable by
+        // address (a `for` body over a sequence) moves it out of the frame's
+        // slot. Copied instead, `let k = || h.s.len(); return k` left `h` in
+        // the frame too, which freed it while the closure still read it.
+        for cap in captures.iter_mut().filter(|c| !c.by_ref && !c.copy && !c.lent && c.owns.is_some()) {
+            if !self.addressed_locals.contains(&cap.local_id) {
+                continue;
+            }
+            let Some(ty) = self.builder.local_type(cap.local_id) else { continue };
+            cap.local_id = self.take_through_address(cap.local_id, &ty);
         }
         let result_local = self.builder.alloc_temp(MirType::FuncPtr(crate::types::SignatureId(0)));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ClosureCreate {
@@ -805,7 +816,7 @@ impl<'a> MirLowerer<'a> {
         // owns, and a copy of one it was lent (SEQ47). Which bodies do is read
         // off this body once the whole program is lowered, since a call in it
         // may keep the item only through another body
-        // (`container_drop::settle_loop_item_modes`).
+        // (`callee_keeps::settle_loop_item_modes`).
         let counted_aggregate = matches!(
             elem_ty,
             MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Option(_)
@@ -829,7 +840,11 @@ impl<'a> MirLowerer<'a> {
                 dst,
                 env_ptr: env_param,
                 offset: captures[i].offset,
-                access: crate::CaptureAccess::Borrowed,
+                access: if Some(*outer_id) == ret_value {
+                    crate::CaptureAccess::Out
+                } else {
+                    crate::CaptureAccess::Borrowed
+                },
             }));
             if *outer_id == ret_flag {
                 inner_flag = Some(dst);
@@ -847,14 +862,15 @@ impl<'a> MirLowerer<'a> {
         let nonlocal_block = yb.create_block();
 
         let mut body_result: Result<(), LoweringError> = Ok(());
-        // The frame's variables a `return` in the body moved.
-        let mut moved_out: Vec<LocalId> = Vec::new();
         {
             let saved_builder = std::mem::replace(&mut self.builder, yb);
             let saved_locals = std::mem::replace(&mut self.locals, yield_locals);
             let saved_captures = std::mem::replace(&mut self.addressed_locals, body_captures);
             let saved_placed = std::mem::take(&mut self.placed_locals);
-            let saved_moved = std::mem::replace(&mut self.seq_moved_names, Some(Default::default()));
+            let saved_exits = std::mem::replace(
+                &mut self.seq_exits,
+                inner_flag.map(|flag| super::SeqExits { flag }),
+            );
             let saved_loops = std::mem::take(&mut self.loop_stack);
             // The cleanup chain belongs to the enclosing function, and its
             // blocks live in that function's MIR. A `return` inside this body
@@ -917,17 +933,7 @@ impl<'a> MirLowerer<'a> {
             self.locals = saved_locals;
             self.addressed_locals = saved_captures;
             self.placed_locals = saved_placed;
-            let moved = std::mem::replace(&mut self.seq_moved_names, saved_moved).unwrap_or_default();
-            // A `return` in a loop nested in another loop's body leaves that
-            // body too, so what it moved is moved there as well.
-            if let Some(outer) = self.seq_moved_names.as_mut() {
-                outer.extend(moved.iter().cloned());
-            }
-            moved_out = free_vars
-                .iter()
-                .filter(|(name, _, _, _)| moved.contains(name))
-                .map(|(_, outer_id, _, _)| *outer_id)
-                .collect();
+            self.seq_exits = saved_exits;
         }
         body_result?;
 
@@ -946,12 +952,6 @@ impl<'a> MirLowerer<'a> {
             value: Some(MirOperand::Constant(crate::operand::MirConst::Int(0))),
         }));
         yb.switch_to_block(nonlocal_block);
-        if let Some(flag) = inner_flag {
-            yb.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                dst: flag,
-                rvalue: MirRValue::Use(MirOperand::Constant(crate::operand::MirConst::Int(1))),
-            }));
-        }
         yb.terminate(MirTerminator::dummy(MirTerminatorKind::Return {
             value: Some(MirOperand::Constant(crate::operand::MirConst::Int(0))),
         }));
@@ -989,17 +989,14 @@ impl<'a> MirLowerer<'a> {
         if !body_returns {
             return Ok(());
         }
-        let taken = self.builder.create_block();
         let done = self.builder.create_block();
-        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
-            cond: MirOperand::Local(ret_flag),
-            then_block: taken,
-            else_block: done,
+        let taken = self.builder.create_block();
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Switch {
+            value: MirOperand::Local(ret_flag),
+            cases: vec![(1, taken)],
+            default: done,
         }));
         self.builder.switch_to_block(taken);
-        for local in moved_out {
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::MovedOut { local }));
-        }
         // Already in the enclosing body's slot: leave with nothing to write.
         let answer = if enclosing_slot.is_some() { None } else { ret_value.map(MirOperand::Local) };
         self.terminate_return(answer);
