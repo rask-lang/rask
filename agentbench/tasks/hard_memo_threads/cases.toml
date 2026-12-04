@@ -1,0 +1,660 @@
+[[visible]]
+input = """
+bolt base
+nut base
+hinge = bolt bolt nut
+door = hinge hinge panel
+panel base
+---
+door
+hinge
+bolt
+latch
+"""
+output = """
+door 445
+hinge 214
+bolt 71
+latch unknown
+lookups 3"""
+
+[[visible]]
+input = """
+cc = bm bg bd
+ch = bm cf
+cg = ce cb
+bd base
+bm base
+ca = bc bi
+bf base
+ce = ba bo bi bh
+be base
+bc base
+bb base
+bk base
+bi base
+bn base
+bg base
+ba base
+bj base
+cj = ca bh
+cd = ba bm bn
+cf = bd bk ba ba
+bl base
+bh base
+cb = bp bo
+bp base
+bo base
+ci = bn ch
+---
+bi
+bf
+bg
+cb
+bn
+bd
+bb
+bm
+"""
+output = """
+bi 81
+bf 60
+bg 67
+cb 74
+bn 26
+bd 46
+bb 32
+bm 19
+lookups 9"""
+
+[[visible]]
+input = """
+cc = bi bt bg
+bc base
+bm base
+bg base
+cn = cc cj bx
+ba base
+cg = bq bi ce
+bq base
+bb base
+ca = bc bc
+bu base
+cd = bb bs bv bf
+bd base
+bl base
+be base
+bn base
+ce = bu bm cb
+bj base
+cb = bf bx bv
+bi base
+bt base
+bf base
+bk base
+bh base
+bv base
+bp base
+bo base
+cl = bl bi ci
+co = bw bx ce bk
+bx base
+bs base
+ck = bb bl
+cj = bk bl bp
+cf = cd bq bl br
+bw base
+cm = bx ci cl bl
+ci = cf bu ca
+cp = cf cj bp
+br base
+ch = cd ba
+---
+co
+cg
+ci
+cp
+cd
+cc
+zzl
+cb
+zzc
+zzx
+bh
+ck
+"""
+output = """
+co 615
+cg 463
+ci 505
+cp 539
+cd 236
+cc 217
+zzl unknown
+cb 239
+zzc unknown
+zzx unknown
+bh 74
+ck 45
+lookups 18"""
+
+[[hidden]]
+input = """
+---
+zz
+"""
+output = """
+zz unknown
+lookups 0"""
+
+[[hidden]]
+input = """
+a base
+---
+
+a
+a
+"""
+output = """
+a 59
+a 59
+lookups 1"""
+
+[[hidden]]
+input = """
+bb base
+bf base
+bh base
+ba base
+ca = bc bf
+be base
+cd = bh ca ca bh
+cb = bh bb ba bh
+bd base
+bc base
+cc = ca bd bd
+bg base
+---
+zzs
+zzy
+zzi
+"""
+output = """
+zzs unknown
+zzy unknown
+zzi unknown
+lookups 0"""
+
+[[hidden]]
+input = """
+bf base
+ch = bx bf cg
+ck = bf cd bt
+bi base
+cg = bm bk bt
+bab base
+by base
+cb = bz beb bj bf
+cm = bt ca bm bab
+bq base
+cn = cg bs bbb
+cj = bp beb
+bs base
+bdb base
+cc = bb bz
+bn base
+be base
+bt base
+bx base
+bz base
+cr = cj beb cm bv
+bk base
+ca = bt bg
+beb base
+bc base
+co = bk bo bt
+bfb base
+bb base
+ba base
+ce = bx br bl bg
+bj base
+cp = bc bf bc
+bv base
+bh base
+bp base
+cq = ci br cb
+bo base
+bd base
+bg base
+cl = bs ce
+bm base
+cd = bs bd bo cb
+cs = cl bm
+bu base
+cf = bn bb bq
+bbb base
+bw base
+bl base
+br base
+bcb base
+ct = bab bm
+ci = by ca bp
+---
+ca
+bj
+beb
+cs
+bi
+bh
+ch
+zzb
+bs
+cj
+bo
+cp
+cc
+bn
+bg
+cm
+"""
+output = """
+ca 136
+bj 88
+beb 19
+cs 312
+bi 81
+bh 74
+ch 340
+zzb unknown
+bs 61
+cj 60
+bo 33
+cp 139
+cc 53
+bn 26
+bg 67
+cm 305
+lookups 20"""
+
+[[hidden]]
+input = """
+cc = bpb bd
+bhb base
+ba base
+by base
+bm base
+cab = bfb cl
+bu base
+bkb base
+bcb base
+bgb base
+ch = br bl cb
+blb base
+bh base
+cy = bub ca bb
+bx base
+br base
+ci = bk ca cd
+ca = bq bvb bw bsb
+btb base
+cl = bn cb
+cj = bi bnb
+ck = bcb bi bi ba
+bo base
+bbb base
+co = bib ci
+cx = btb cd bc cw
+bb base
+be base
+cu = bnb cn bob
+cw = bw bh bgb bc
+cf = bkb bp
+bg base
+bqb base
+cd = bh bx
+bi base
+bn base
+bv base
+bfb base
+cb = bpb bhb bb bdb
+cg = bub bn
+cn = bs bu
+ccb = cl bn cbb
+bpb base
+bdb base
+bq base
+cq = bz cb bmb bc
+ce = bp by bib
+bvb base
+bp base
+bc base
+bz base
+bib base
+bmb base
+bf base
+bd base
+cm = bk ch
+cp = bob bn bl cm
+beb base
+bt base
+bsb base
+cz = bf bx bz
+bj base
+cs = bi bqb bmb
+bk base
+bw base
+ct = ba brb bi bnb
+bob base
+bnb base
+cdb = bvb blb be ch
+cv = cn cm
+bjb base
+cbb = cr btb ct
+bs base
+bub base
+cr = cf bv bs
+brb base
+bab base
+bl base
+---
+bob
+bq
+zzz
+btb
+bj
+bf
+bd
+bh
+bn
+bsb
+beb
+bc
+bf
+bib
+bp
+bo
+bw
+cw
+bbb
+bm
+"""
+output = """
+bob 89
+bq 47
+zzz unknown
+btb 34
+bj 88
+bf 60
+bd 46
+bh 74
+bn 26
+bsb 27
+beb 19
+bc 39
+bf 60
+bib 47
+bp 40
+bo 33
+bw 89
+cw 236
+bbb 88
+bm 19
+lookups 18"""
+
+[[hidden]]
+input = """
+bn base
+cib = bgb ca cb cab
+bm base
+bnb base
+bsb base
+cs = bz bwb cj
+cfb = cq bp
+cg = bg bm bkb bjb
+cz = byb bm ce bfb
+bkb base
+bv base
+clb = bnb cdb ch
+bw base
+bgb base
+cgb = cx bub by
+cm = blb bm bf bz
+cp = cd bmb btb bp
+bl base
+cb = ba bj
+cw = bnb bvb bwb cp
+bs base
+bbb base
+bhb base
+br base
+bz base
+cr = bo bib
+chb = cm cf bqb
+ce = bfb bzb bm
+cy = bx cc
+cx = blb bq ck
+bab base
+cd = bu bxb bb
+bwb base
+bfb base
+bcb base
+bq base
+bk base
+bf base
+bi base
+bjb base
+cq = cm cp
+bzb base
+be base
+cv = bqb ct
+beb base
+bpb base
+ca = bf bfb bwb bq
+bxb base
+btb base
+co = bub bfb
+bqb base
+cmb = bub cgb bu
+bc base
+ch = bzb bub bq bqb
+cjb = bib cz ci
+bmb base
+bp base
+cnb = bwb ckb cz bib
+brb base
+cn = bub ck by cm
+cj = bf bx bzb
+ccb = ci bmb ca
+bg base
+bdb base
+ci = brb bf cc bbb
+bj base
+ckb = cj ck bs bwb
+cc = blb beb bwb bvb
+bb base
+bib base
+bt base
+by base
+cdb = by bib
+cl = bg bwb bm bsb
+bub base
+bvb base
+bo base
+cu = co bb by bv
+cab = cz cf
+bd base
+bx base
+bh base
+cf = cd bab bib bib
+cbb = bwb bj co
+ba base
+ct = br bab
+blb base
+bu base
+ck = bzb bq bcb
+byb base
+ceb = ck bw bc
+bob base
+---
+ce
+bd
+cg
+cab
+bd
+cu
+co
+cr
+bx
+cq
+zzq
+cx
+ct
+ct
+bj
+ccb
+bzb
+bn
+ba
+bfb
+bgb
+bb
+bbb
+bk
+bbb
+bsb
+cdb
+bh
+cx
+cv
+"""
+output = """
+ce 122
+bd 46
+cg 202
+cab 584
+bd 46
+cu 196
+co 68
+cr 81
+bx 96
+cq 489
+zzq unknown
+cx 335
+ct 136
+ct 136
+bj 88
+ccb 625
+bzb 76
+bn 26
+ba 25
+bfb 26
+bgb 33
+bb 32
+bbb 88
+bk 95
+bbb 88
+bsb 27
+cdb 61
+bh 74
+cx 335
+cv 150
+lookups 40"""
+
+[[hidden]]
+input = """
+cc = blb bd bgb
+ce = bab be bp
+cx = ci bv
+chb = bfb ck
+cq = bbb cj bu bdb
+bgb base
+br base
+bab base
+bf base
+by base
+ck = bi bs bab bj
+bfb base
+ci = bd bkb blb bz
+cab = ce cx cs
+cb = bib bg
+bo base
+cu = bhb bfb cq
+cfb = bo cx
+bnb base
+bp base
+bw base
+cnb = bt bdb
+bl base
+bi base
+bu base
+cf = bjb bbb
+cg = bkb bh
+bt base
+cib = cx bk bv
+bbb base
+bc base
+cmb = bt bk
+ckb = cp ceb
+blb base
+bib base
+bj base
+cgb = bbb bkb
+clb = cn cf ci
+cdb = cr bkb cj ce
+bmb base
+bv base
+bh base
+bk base
+bcb base
+bn base
+be base
+bm base
+bd base
+cm = bl bg blb bkb
+cbb = bl bib
+beb base
+cy = cw cn
+ceb = ct cf
+co = be bkb bd bnb
+ct = bf bkb
+bz base
+bjb base
+cl = bh bkb bt bjb
+cd = bc bf
+cv = cg bcb bs
+cj = bo bc
+cp = bfb cd
+cr = bdb bx bt bp
+cs = ce cj
+bg base
+cz = bj ca
+bq base
+ca = bj bz bd
+ch = ca ca
+ccb = bi bh bnb
+cn = bm bx bg bjb
+bs base
+ba base
+bkb base
+bhb base
+bx base
+cjb = cl ceb bjb
+cw = be bh bgb bab
+bb base
+bdb base
+---
+bdb
+bbb
+cl
+chb
+cv
+ccb
+"""
+output = """
+bdb 12
+bbb 88
+cl 258
+chb 339
+cv 293
+ccb 238
+lookups 13"""

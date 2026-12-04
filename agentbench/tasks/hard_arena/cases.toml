@@ -1,0 +1,638 @@
+[[visible]]
+input = """
+ash red 0 10 3 1
+bly blue 5 10 2 1
+cor blue -6 10 2 1
+---
+tick 2
+status
+tick 3
+status
+"""
+output = """
+ash hp=10 x=2 target=bly
+bly hp=10 x=3 target=ash
+cor hp=10 x=-4 target=ash
+ash hp=4 x=2 target=bly
+bly hp=1 x=3 target=ash
+cor hp=10 x=-1 target=ash"""
+
+[[visible]]
+input = """
+ash red 0 6 2 2 3
+bly blue 2 9 4 2
+---
+tick 1
+status
+tick 1
+status
+"""
+output = """
+ash hp=2 x=0 target=bly
+bly hp=4 x=2 target=ash
+ash falls
+bly falls
+(nobody)"""
+
+[[visible]]
+input = """
+ash red 0 20 2 1
+bly blue 3 8 2 1
+cor blue 9 8 2 1
+---
+focus red cor
+tick 4
+status
+focus red bly
+focus blue cor
+focus red zed
+"""
+output = """
+ash hp=16 x=4 target=cor
+bly hp=8 x=3 target=ash
+cor hp=8 x=5 target=ash
+error: cor is on team blue
+error: no unit zed"""
+
+[[hidden]]
+input = """
+ash red 0 5 1 1
+---
+tick 3
+status
+"""
+output = """
+ash hp=5 x=0 target=-"""
+
+[[hidden]]
+input = """
+ash red 0 3 5 1 2
+bly blue 1 3 5 1 2
+---
+tick 1
+status
+"""
+output = """
+bly falls
+ash hp=1 x=0 target=-"""
+
+[[hidden]]
+input = """
+ash red 0 4 9 1
+bly blue 1 4 9 1
+cor blue 1 9 1 1
+---
+tick 1
+status
+tick 1
+status
+tick 5
+status
+"""
+output = """
+bly falls
+ash hp=3 x=0 target=-
+cor hp=9 x=1 target=ash
+cor falls
+ash hp=3 x=0 target=-
+ash hp=3 x=0 target=-"""
+
+[[hidden]]
+input = """
+ash red 0 30 1 1
+bly blue 4 30 1 1
+cor blue -2 30 1 1
+---
+tick 2
+status
+tick 3
+status
+"""
+output = """
+ash hp=28 x=-1 target=cor
+bly hp=30 x=2 target=ash
+cor hp=29 x=-2 target=ash
+ash hp=24 x=-1 target=cor
+bly hp=30 x=0 target=ash
+cor hp=26 x=-2 target=ash"""
+
+[[hidden]]
+input = """
+ash red 0 30 1 3
+bly blue 2 2 1 1
+cor blue 3 30 1 1 2
+---
+tick 1
+status
+tick 1
+status
+"""
+output = """
+ash hp=30 x=0 target=bly
+bly hp=1 x=1 target=ash
+cor hp=30 x=2 target=ash
+bly falls
+ash hp=30 x=0 target=-
+cor hp=30 x=1 target=ash"""
+
+[[hidden]]
+input = """
+ash red 0 10 2 1
+bly blue 6 10 2 1
+---
+focus blue ash
+status
+focus red ash
+focus blue bly
+tick 2
+status
+"""
+output = """
+ash hp=10 x=0 target=-
+bly hp=10 x=6 target=ash
+error: ash is on team red
+error: bly is on team blue
+ash hp=10 x=2 target=bly
+bly hp=10 x=4 target=ash"""
+
+[[hidden]]
+input = """
+cor blue 1 25 1 3
+kai blue -5 24 1 2 1
+ash red -12 18 6 1
+oro blue 4 13 4 2
+gil red 9 13 4 2
+fen blue 5 26 1 1
+---
+status
+tick 3
+tick 3
+focus blue gil
+status
+focus blue kai
+tick 2
+focus blue gil
+status
+tick 1
+status
+tick 3
+status
+"""
+output = """
+cor hp=25 x=1 target=-
+kai hp=24 x=-5 target=-
+ash hp=18 x=-12 target=-
+oro hp=13 x=4 target=-
+gil hp=13 x=9 target=-
+fen hp=26 x=5 target=-
+gil falls
+error: no unit gil
+cor hp=25 x=4 target=ash
+kai hp=6 x=-8 target=ash
+ash hp=12 x=-9 target=kai
+oro hp=1 x=5 target=ash
+fen hp=26 x=5 target=ash
+error: kai is on team blue
+kai falls
+error: no unit gil
+cor hp=25 x=2 target=ash
+ash hp=10 x=-8 target=cor
+oro hp=1 x=3 target=ash
+fen hp=26 x=3 target=ash
+cor hp=25 x=1 target=ash
+ash hp=10 x=-7 target=cor
+oro hp=1 x=2 target=ash
+fen hp=26 x=2 target=ash
+cor hp=25 x=-2 target=ash
+ash hp=10 x=-4 target=cor
+oro hp=1 x=-1 target=ash
+fen hp=26 x=-1 target=ash"""
+
+[[hidden]]
+input = """
+mo red 4 17 5 2
+lux blue -12 17 4 2
+hal red 4 11 5 1 1
+nix red -8 22 5 2
+gil red -7 20 4 3
+ash blue -1 24 3 2
+ivo red -7 18 6 3
+dax blue 3 14 4 3
+---
+status
+status
+tick 2
+tick 3
+focus blue dax
+status
+focus blue hal
+status
+tick 2
+focus blue zed
+tick 1
+tick 2
+focus blue lux
+status
+focus red nix
+tick 3
+status
+"""
+output = """
+mo hp=17 x=4 target=-
+lux hp=17 x=-12 target=-
+hal hp=11 x=4 target=-
+nix hp=22 x=-8 target=-
+gil hp=20 x=-7 target=-
+ash hp=24 x=-1 target=-
+ivo hp=18 x=-7 target=-
+dax hp=14 x=3 target=-
+mo hp=17 x=4 target=-
+lux hp=17 x=-12 target=-
+hal hp=11 x=4 target=-
+nix hp=22 x=-8 target=-
+gil hp=20 x=-7 target=-
+ash hp=24 x=-1 target=-
+ivo hp=18 x=-7 target=-
+dax hp=14 x=3 target=-
+dax falls
+lux falls
+error: no unit dax
+mo hp=4 x=3 target=ash
+hal hp=11 x=2 target=ash
+nix hp=14 x=-7 target=ash
+gil hp=20 x=-5 target=ash
+ash hp=4 x=1 target=mo
+ivo hp=18 x=-5 target=ash
+mo hp=4 x=3 target=ash
+hal hp=11 x=2 target=ash
+nix hp=14 x=-7 target=ash
+gil hp=20 x=-5 target=ash
+ash hp=4 x=1 target=hal
+ivo hp=18 x=-5 target=ash
+ash falls
+error: no unit zed
+error: no unit lux
+mo hp=4 x=3 target=-
+hal hp=11 x=2 target=-
+nix hp=14 x=-7 target=-
+gil hp=20 x=-5 target=-
+ivo hp=18 x=-5 target=-
+error: nix is on team red
+mo hp=4 x=3 target=-
+hal hp=11 x=2 target=-
+nix hp=14 x=-7 target=-
+gil hp=20 x=-5 target=-
+ivo hp=18 x=-5 target=-"""
+
+[[hidden]]
+input = """
+eve red 5 21 4 3
+lux blue -8 22 4 3 1
+kai red -3 6 3 2
+nix blue 0 28 4 2
+mo red -8 17 1 1 1
+dax blue 9 19 6 2
+gil red 6 17 5 3
+ash blue -2 27 1 2
+bly red -7 28 3 3
+pim blue 10 26 2 3
+---
+status
+tick 1
+tick 3
+focus blue lux
+focus red gil
+tick 2
+status
+focus red eve
+tick 3
+tick 2
+status
+focus red mo
+tick 3
+status
+focus blue gil
+status
+tick 1
+focus blue dax
+tick 1
+focus blue gil
+status
+"""
+output = """
+eve hp=21 x=5 target=-
+lux hp=22 x=-8 target=-
+kai hp=6 x=-3 target=-
+nix hp=28 x=0 target=-
+mo hp=17 x=-8 target=-
+dax hp=19 x=9 target=-
+gil hp=17 x=6 target=-
+ash hp=27 x=-2 target=-
+bly hp=28 x=-7 target=-
+pim hp=26 x=10 target=-
+kai falls
+dax falls
+mo falls
+error: lux is on team blue
+error: gil is on team red
+lux falls
+pim falls
+eve hp=1 x=6 target=-
+nix hp=25 x=-5 target=bly
+gil hp=17 x=6 target=-
+ash hp=21 x=-5 target=bly
+bly hp=18 x=-7 target=nix
+error: eve is on team red
+bly falls
+eve hp=1 x=1 target=nix
+nix hp=16 x=-4 target=eve
+gil hp=17 x=1 target=nix
+ash hp=21 x=-3 target=eve
+error: no unit mo
+eve falls
+nix hp=2 x=-2 target=gil
+gil hp=12 x=0 target=nix
+ash hp=21 x=-2 target=gil
+nix hp=2 x=-2 target=gil
+gil hp=12 x=0 target=nix
+ash hp=21 x=-2 target=gil
+nix falls
+error: no unit dax
+gil hp=6 x=0 target=ash
+ash hp=16 x=-2 target=gil"""
+
+[[hidden]]
+input = """
+kai red -1 14 2 1 1
+fen blue -4 14 2 1 3
+mo red -1 8 5 2
+jet blue -7 13 4 2 3
+oro red -12 15 5 3
+dax blue 4 12 4 2 2
+ash red -5 15 3 1 2
+ivo blue -4 22 5 3 2
+nix red -10 19 2 3
+cor blue -1 19 6 3 3
+pim blue -9 7 6 1 3
+gil blue -5 9 3 1 1
+---
+tick 3
+tick 2
+status
+focus blue kai
+tick 1
+status
+tick 3
+status
+tick 3
+tick 2
+tick 2
+tick 1
+tick 1
+tick 2
+tick 2
+focus red cor
+tick 1
+tick 1
+tick 1
+tick 1
+status
+focus red cor
+status
+status
+status
+"""
+output = """
+ash falls
+pim falls
+kai falls
+mo falls
+jet falls
+nix falls
+gil falls
+fen hp=12 x=-6 target=-
+oro hp=5 x=-11 target=-
+dax hp=12 x=-1 target=-
+ivo hp=17 x=-7 target=-
+cor hp=4 x=-4 target=oro
+error: no unit kai
+oro falls
+fen hp=12 x=-7 target=-
+dax hp=12 x=-2 target=-
+ivo hp=17 x=-7 target=-
+cor hp=4 x=-4 target=-
+fen hp=12 x=-7 target=-
+dax hp=12 x=-2 target=-
+ivo hp=17 x=-7 target=-
+cor hp=4 x=-4 target=-
+fen hp=12 x=-7 target=-
+dax hp=12 x=-2 target=-
+ivo hp=17 x=-7 target=-
+cor hp=4 x=-4 target=-
+fen hp=12 x=-7 target=-
+dax hp=12 x=-2 target=-
+ivo hp=17 x=-7 target=-
+cor hp=4 x=-4 target=-
+fen hp=12 x=-7 target=-
+dax hp=12 x=-2 target=-
+ivo hp=17 x=-7 target=-
+cor hp=4 x=-4 target=-
+fen hp=12 x=-7 target=-
+dax hp=12 x=-2 target=-
+ivo hp=17 x=-7 target=-
+cor hp=4 x=-4 target=-"""
+
+[[hidden]]
+input = """
+cor red -5 18 5 1
+dax red 1 14 2 2 1
+eve blue -8 10 1 1 1
+nix blue -7 11 3 2
+jet red 9 26 2 1
+bly blue 0 15 1 2
+gil red -4 8 3 2
+hal blue 7 27 6 2 2
+ash red 3 28 3 1
+pim blue -11 14 1 3
+kai red 5 19 3 2
+oro red 10 11 5 1 1
+mo red 2 17 5 2
+fen blue 2 9 5 3
+lux red -3 7 4 1 3
+ivo blue -8 16 3 3
+---
+tick 2
+tick 1
+status
+status
+tick 2
+tick 1
+tick 3
+status
+tick 1
+status
+tick 2
+tick 2
+tick 3
+tick 2
+tick 1
+tick 3
+status
+tick 2
+tick 2
+tick 1
+focus red pim
+tick 3
+focus blue zed
+focus blue kai
+tick 2
+tick 1
+tick 3
+focus blue ivo
+tick 2
+tick 3
+status
+"""
+output = """
+fen falls
+cor falls
+bly falls
+dax hp=11 x=1 target=-
+eve hp=4 x=-7 target=-
+nix hp=1 x=-7 target=-
+jet hp=4 x=8 target=hal
+gil hp=3 x=-5 target=eve
+hal hp=9 x=7 target=jet
+ash hp=28 x=2 target=-
+pim hp=14 x=-9 target=-
+kai hp=13 x=5 target=hal
+oro hp=9 x=8 target=hal
+mo hp=12 x=2 target=-
+lux hp=7 x=-2 target=eve
+ivo hp=16 x=-8 target=gil
+dax hp=11 x=1 target=-
+eve hp=4 x=-7 target=-
+nix hp=1 x=-7 target=-
+jet hp=4 x=8 target=hal
+gil hp=3 x=-5 target=eve
+hal hp=9 x=7 target=jet
+ash hp=28 x=2 target=-
+pim hp=14 x=-9 target=-
+kai hp=13 x=5 target=hal
+oro hp=9 x=8 target=hal
+mo hp=12 x=2 target=-
+lux hp=7 x=-2 target=eve
+ivo hp=16 x=-8 target=gil
+jet falls
+gil falls
+hal falls
+nix falls
+lux falls
+eve falls
+dax hp=9 x=-3 target=pim
+ash hp=28 x=-2 target=pim
+pim hp=12 x=-5 target=dax
+kai hp=11 x=0 target=pim
+oro hp=7 x=3 target=pim
+mo hp=5 x=-3 target=pim
+ivo hp=13 x=-5 target=mo
+dax hp=8 x=-3 target=pim
+ash hp=28 x=-3 target=pim
+pim hp=4 x=-5 target=dax
+kai hp=11 x=-1 target=pim
+oro hp=7 x=2 target=pim
+mo hp=2 x=-3 target=pim
+ivo hp=13 x=-5 target=mo
+pim falls
+mo falls
+ivo falls
+dax hp=7 x=-3 target=-
+ash hp=25 x=-4 target=-
+kai hp=11 x=-3 target=-
+oro hp=7 x=0 target=-
+error: no unit pim
+error: no unit zed
+error: no unit ivo
+dax hp=7 x=-3 target=-
+ash hp=25 x=-4 target=-
+kai hp=11 x=-3 target=-
+oro hp=7 x=0 target=-"""
+
+[[hidden]]
+input = """
+nix red 5 27 1 1
+bly blue 11 14 6 3
+ivo red -2 8 3 2
+dax blue -9 12 6 3
+gil red 6 12 6 2
+kai blue -6 22 5 3
+jet red 4 6 6 2
+fen blue -1 24 1 1
+oro red -6 9 5 3
+---
+status
+tick 1
+tick 1
+focus red oro
+tick 1
+tick 2
+status
+status
+status
+tick 3
+tick 1
+status
+tick 1
+tick 3
+focus blue bly
+tick 1
+focus blue fen
+status
+status
+"""
+output = """
+nix hp=27 x=5 target=-
+bly hp=14 x=11 target=-
+ivo hp=8 x=-2 target=-
+dax hp=12 x=-9 target=-
+gil hp=12 x=6 target=-
+kai hp=22 x=-6 target=-
+jet hp=6 x=4 target=-
+fen hp=24 x=-1 target=-
+oro hp=9 x=-6 target=-
+oro falls
+error: no unit oro
+ivo falls
+bly falls
+nix hp=3 x=9 target=-
+dax hp=12 x=-5 target=jet
+gil hp=12 x=8 target=-
+kai hp=22 x=-3 target=jet
+jet hp=5 x=1 target=fen
+fen hp=3 x=0 target=jet
+nix hp=3 x=9 target=-
+dax hp=12 x=-5 target=jet
+gil hp=12 x=8 target=-
+kai hp=22 x=-3 target=jet
+jet hp=5 x=1 target=fen
+fen hp=3 x=0 target=jet
+nix hp=3 x=9 target=-
+dax hp=12 x=-5 target=jet
+gil hp=12 x=8 target=-
+kai hp=22 x=-3 target=jet
+jet hp=5 x=1 target=fen
+fen hp=3 x=0 target=jet
+fen falls
+jet falls
+nix hp=3 x=5 target=kai
+dax hp=12 x=-1 target=nix
+gil hp=12 x=4 target=kai
+kai hp=22 x=0 target=gil
+nix falls
+gil falls
+error: no unit bly
+error: no unit fen
+dax hp=12 x=0 target=-
+kai hp=22 x=0 target=-
+dax hp=12 x=0 target=-
+kai hp=22 x=0 target=-"""

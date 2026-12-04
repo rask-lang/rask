@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A battle on a line. Units lock onto an enemy and hit it once it is in range;
+// a unit at 0 hp or below falls when the round ends.
+import memory.Rack
+import memory.Link
+
+struct Unit {
+    name: string
+    team: string
+    x: i64
+    hp: i64
+    attack: i64
+    range: i64
+    thorns: i64
+    target: Link<Unit>?
+}
+
+func distance(a: i64, b: i64) -> i64 {
+    if a < b { return b - a }
+    return a - b
+}
+
+struct Battle {
+    units: Rack<Unit>
+    log: Vec<string>
+}
+
+extend Battle {
+    func parse(lines: Vec<string>) -> Battle {
+        mut units = Rack<Unit>.new()
+        for line in lines {
+            let w = line.split_whitespace().to_strings()
+            if w.is_empty() { continue }
+            mut thorns: i64 = 0
+            if w.len() > 6 { thorns = w[6].parse<i64>()! }
+            let _ = units.insert(Unit(
+                name: w[0],
+                team: w[1],
+                x: w[2].parse<i64>()!,
+                hp: w[3].parse<i64>()!,
+                attack: w[4].parse<i64>()!,
+                range: w[5].parse<i64>()!,
+                thorns: thorns,
+                target: none,
+            ))
+        }
+        return Battle(units: units, log: Vec.new())
+    }
+
+    // The living enemy nearest to `u`; the earlier one wins a tie.
+    func nearest_enemy(self, u: Link<Unit>) -> Link<Unit>? {
+        mut best: Link<Unit>? = none
+        mut best_distance: i64 = 0
+        for e in self.units.nodes() {
+            if e.team == u.team || e.hp <= 0 { continue }
+            let d = distance(e.x, u.x)
+            if best is none || d < best_distance {
+                best = e
+                best_distance = d
+            }
+        }
+        return best
+    }
+
+    func act(mutate self, u: Link<Unit>) {
+        if u.hp <= 0 { return }
+        mut keep = false
+        if u.target? as t { keep = t.hp > 0 }
+        if !keep { u.target = self.nearest_enemy(u) }
+        let t = u.target ?? return
+        if distance(t.x, u.x) <= u.range {
+            t.hp -= u.attack
+            if t.thorns > 0 { u.hp -= t.thorns }
+        } else if t.x > u.x {
+            u.x += 1
+        } else {
+            u.x -= 1
+        }
+    }
+
+    func round(deleting self) {
+        for u in self.units.nodes() {
+            self.act(u)
+        }
+        // Deleting a unit clears every target that pointed at it.
+        for u in self.units.nodes() {
+            if u.hp <= 0 {
+                self.log.push("{u.name} falls")
+                self.units.delete(u)
+            }
+        }
+    }
+
+    func focus(mutate self, team: string, name: string) {
+        mut found: Link<Unit>? = none
+        for u in self.units.nodes() {
+            if u.name == name { found = u }
+        }
+        if found is none {
+            self.log.push("error: no unit {name}")
+            return
+        }
+        let target = found!
+        if target.team == team {
+            self.log.push("error: {name} is on team {team}")
+            return
+        }
+        for u in self.units.nodes() {
+            if u.team == team { u.target = target }
+        }
+    }
+
+    func status(mutate self) {
+        if self.units.is_empty() {
+            self.log.push("(nobody)")
+            return
+        }
+        for u in self.units.nodes() {
+            mut aim = "-"
+            if u.target? as t { aim = t.name }
+            self.log.push("{u.name} hp={u.hp} x={u.x} target={aim}")
+        }
+    }
+}
+
+func solve(input: string) -> string {
+    mut setup: Vec<string> = Vec.new()
+    mut commands: Vec<string> = Vec.new()
+    mut seen_divider = false
+    for line in input.lines() {
+        if line.trim() == "---" {
+            seen_divider = true
+        } else if seen_divider {
+            commands.push(line.to_string())
+        } else {
+            setup.push(line.to_string())
+        }
+    }
+    mut battle = Battle.parse(setup)
+    for command in commands {
+        let w = command.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        if w[0] == "tick" {
+            let n = w[1].parse<i64>()!
+            for _ in 0..n {
+                battle.round()
+            }
+        } else if w[0] == "status" {
+            battle.status()
+        } else if w[0] == "focus" {
+            battle.focus(w[1], w[2])
+        }
+    }
+    return battle.log.join("\n")
+}
