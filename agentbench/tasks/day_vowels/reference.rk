@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+func solve(input: string) -> string {
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n") {
+        mut vowels = 0
+        mut consonants = 0
+        for c in line.chars() {
+            if !c.is_ascii_alphabetic() { continue }
+            match c.to_ascii_lowercase() {
+                'a' | 'e' | 'i' | 'o' | 'u' => vowels += 1,
+                _ => consonants += 1,
+            }
+        }
+        out.push("{vowels} {consonants}")
+    }
+    return out.join("\n")
+}

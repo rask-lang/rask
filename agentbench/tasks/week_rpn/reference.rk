@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+func is_int(text: string) -> bool {
+    let digits = if text.starts_with("-") { text[1..text.len()].to_string() } else { text }
+    if digits.is_empty() { return false }
+    for c in digits.chars() {
+        if !c.is_ascii_digit() { return false }
+    }
+    return true
+}
+
+enum RpnError {
+    Empty
+    NotEnoughOperands
+    LeftoverOperands
+    BadToken(token: string)
+}
+
+func eval_line(line: string) -> i64 or RpnError {
+    let tokens = line.split_whitespace().to_strings()
+    if tokens.is_empty() { return RpnError.Empty }
+    mut stack: Vec<i64> = Vec.new()
+    for token in tokens {
+        if token == "+" || token == "-" || token == "*" {
+            if stack.len() < 2 { return RpnError.NotEnoughOperands }
+            let right = stack.pop()!
+            let left = stack.pop()!
+            stack.push(if token == "+" { left + right } else if token == "-" { left - right } else { left * right })
+        } else if is_int(token) {
+            stack.push(token.parse<i64>()!)
+        } else {
+            return RpnError.BadToken(token)
+        }
+    }
+    if stack.len() > 1 { return RpnError.LeftoverOperands }
+    return stack[0]
+}
+
+func describe(e: RpnError) -> string {
+    return match e {
+        RpnError.Empty => "empty expression",
+        RpnError.NotEnoughOperands => "not enough operands",
+        RpnError.LeftoverOperands => "leftover operands",
+        RpnError.BadToken(token) => "bad token: {token}",
+    }
+}
+
+func solve(input: string) -> string {
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n") {
+        let value = eval_line(line.to_string()) catch e => {
+            out.push("error: {describe(e)}")
+            continue
+        }
+        out.push("{value}")
+    }
+    return out.join("\n")
+}

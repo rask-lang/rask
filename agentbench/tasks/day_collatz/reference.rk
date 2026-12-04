@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+func solve(input: string) -> string {
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n") {
+        let text = line.trim().to_string()
+        if text.is_empty() { continue }
+        mut n = text.parse<i64>()!
+        mut steps = 0
+        mut peak = n
+        while n != 1 {
+            if n % 2 == 0 { n = n / 2 } else { n = 3 * n + 1 }
+            if n > peak { peak = n }
+            steps += 1
+        }
+        out.push("{steps} {peak}")
+    }
+    return out.join("\n")
+}

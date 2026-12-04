@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+struct Date {
+    year: i64
+    month: i64
+    day: i64
+}
+
+func is_leap(y: i64) -> bool {
+    return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+func days_in_month(y: i64, m: i64) -> i64 {
+    if m == 2 { return if is_leap(y) { 29 } else { 28 } }
+    if m == 4 || m == 6 || m == 9 || m == 11 { return 30 }
+    return 31
+}
+
+func number(text: string, from: usize, to: usize) -> i64? {
+    mut n: i64 = 0
+    for i in from..to {
+        let c = text.char_at(i) ?? return none
+        if !c.is_ascii_digit() { return none }
+        n = n * 10 + (c as u32 - '0' as u32) as i64
+    }
+    return n
+}
+
+func parse_date(text: string) -> Date? {
+    if text.len() != 10 || text.char_at(4) != '-' || text.char_at(7) != '-' { return none }
+    let y = number(text, 0, 4) ?? return none
+    let m = number(text, 5, 7) ?? return none
+    let d = number(text, 8, 10) ?? return none
+    if y < 1 || m < 1 || m > 12 || d < 1 || d > days_in_month(y, m) { return none }
+    return Date(year: y, month: m, day: d)
+}
+
+// Days since 1970-01-01 (Howard Hinnant's days_from_civil).
+func days(d: Date) -> i64 {
+    let y = if d.month <= 2 { d.year - 1 } else { d.year }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let yoe = y - era * 400
+    let mp = (d.month + 9) % 12
+    let doy = (153 * mp + 2) / 5 + d.day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+func solve(input: string) -> string {
+    let names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n") {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        if w[0] == "weekday" {
+            if parse_date(w[1])? as d {
+                // 1970-01-01 was a Thursday, index 3.
+                let index = ((days(d) % 7) + 7 + 3) % 7
+                out.push(names[index.to<usize>()!])
+            } else {
+                out.push("invalid date: {w[1]}")
+            }
+        } else {
+            let a = parse_date(w[1]) ?? {
+                out.push("invalid date: {w[1]}")
+                continue
+            }
+            let b = parse_date(w[2]) ?? {
+                out.push("invalid date: {w[2]}")
+                continue
+            }
+            out.push("{days(b) - days(a)}")
+        }
+    }
+    return out.join("\n")
+}

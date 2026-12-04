@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+struct Item {
+    name: string
+    sku: string?
+    price: i64
+}
+
+// The part before the `---` line and the part after it.
+func sections(input: string) -> (Vec<string>, Vec<string>) {
+    let lines = input.split("\n").to_strings()
+    mut head: Vec<string> = Vec.new()
+    mut tail: Vec<string> = Vec.new()
+    mut seen = false
+    for line in lines {
+        if !seen && line == "---" {
+            seen = true
+        } else if seen {
+            tail.push(line)
+        } else {
+            head.push(line)
+        }
+    }
+    return (head, tail)
+}
+
+func find(items: Vec<Item>, name: string) -> usize? {
+    for i in 0..items.len() {
+        if items[i].name == name { return i }
+    }
+    return none
+}
+
+func solve(input: string) -> string {
+    let (stock, queries) = sections(input)
+    mut items: Vec<Item> = Vec.new()
+    for line in stock {
+        if line.trim().is_empty() { continue }
+        let fields = line.split("|").to_strings()
+        let sku_text = fields[1].trim().to_string()
+        let sku: string? = if sku_text.is_empty() { none } else { sku_text }
+        items.push(Item(
+            name: fields[0].trim().to_string()
+            sku: sku
+            price: fields[2].trim().parse<i64>()!
+        ))
+    }
+    mut out: Vec<string> = Vec.new()
+    for query in queries {
+        if query.trim().is_empty() { continue }
+        let space = query.index_of(" ") ?? query.len()
+        let command = query[0..space].to_string()
+        let arg = if space < query.len() { query[space + 1..query.len()].to_string() } else { "" }
+        if command == "labels" {
+            mut labels: Vec<string> = Vec.new()
+            for item in items {
+                if item.sku? as sku {
+                    labels.push("{item.name} ({sku})")
+                } else {
+                    labels.push(item.name)
+                }
+            }
+            out.push(labels.join(", "))
+        } else if command == "sku" {
+            let i = find(items, arg)
+            if i? as index && items[index].sku? as sku {
+                out.push(sku)
+            } else {
+                out.push("unknown")
+            }
+        } else if command == "price" {
+            if find(items, arg)? as index {
+                out.push("{items[index].price}")
+            } else {
+                out.push("-1")
+            }
+        }
+    }
+    return out.join("\n")
+}

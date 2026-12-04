@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import string.StringBuilder
+
+func column_name(number: i64) -> string {
+    mut n = number
+    mut letters: Vec<char> = Vec.new()
+    while n > 0 {
+        n -= 1
+        letters.push(char.from_u32('A' as u32 + (n % 26).to<u32>()!)!)
+        n = n / 26
+    }
+    letters.reverse()
+    mut sb = StringBuilder.new()
+    for c in letters { sb.push_char(c) }
+    return sb.build()
+}
+
+func convert(text: string) -> string {
+    if text.chars().all(|c| c.is_ascii_digit()) {
+        let n = text.parse<i64>()!
+        return if n > 0 { column_name(n) } else { "error" }
+    }
+    if text.chars().all(|c| c >= 'A' && c <= 'Z') {
+        mut n: i64 = 0
+        for c in text.chars() {
+            n = n * 26 + (c as u32 - 'A' as u32 + 1) as i64
+        }
+        return "{n}"
+    }
+    return "error"
+}
+
+func solve(input: string) -> string {
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n") {
+        let text = line.trim().to_string()
+        if text.is_empty() { continue }
+        out.push(convert(text))
+    }
+    return out.join("\n")
+}

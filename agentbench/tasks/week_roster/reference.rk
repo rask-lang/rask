@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+struct Person {
+    name: string
+    age: i64
+    city: string
+}
+
+// The part before the `---` line and the part after it.
+func sections(input: string) -> (Vec<string>, Vec<string>) {
+    let lines = input.split("\n").to_strings()
+    mut head: Vec<string> = Vec.new()
+    mut tail: Vec<string> = Vec.new()
+    mut seen = false
+    for line in lines {
+        if !seen && line == "---" {
+            seen = true
+        } else if seen {
+            tail.push(line)
+        } else {
+            head.push(line)
+        }
+    }
+    return (head, tail)
+}
+
+func solve(input: string) -> string {
+    let (roster, queries) = sections(input)
+    mut people: Vec<Person> = Vec.new()
+    for line in roster {
+        if line.trim().is_empty() { continue }
+        let f = line.split(",").to_strings()
+        people.push(Person(name: f[0].trim().to_string(), age: f[1].trim().parse<i64>()!, city: f[2].trim().to_string()))
+    }
+    mut out: Vec<string> = Vec.new()
+    for query in queries {
+        if query.trim().is_empty() { continue }
+        let space = query.index_of(" ") ?? query.len()
+        let command = query[0..space].to_string()
+        let arg = if space < query.len() { query[space + 1..query.len()].to_string() } else { "" }
+        if command == "by_age" {
+            mut sorted = people.clone()
+            sorted.sort_by(|a, b| a.age.compare(b.age))
+            out.push(sorted.map(|p| p.name).to_vec().join(" "))
+        } else if command == "city" {
+            out.push(people.filter(|p| p.city == arg).map(|p| p.name).to_vec().join(" "))
+        } else if command == "average" {
+            if people.is_empty() {
+                out.push("0.00")
+            } else {
+                mut total: i64 = 0
+                for p in people { total += p.age }
+                let mean = total.round<f64>() / people.len().round<f64>()
+                out.push("{mean:.2}")
+            }
+        } else if command == "oldest" {
+            if people.is_empty() {
+                out.push("none")
+            } else {
+                mut best: usize = 0
+                for i in 1..people.len() {
+                    if people[i].age > people[best].age { best = i }
+                }
+                out.push(people[best].name)
+            }
+        }
+    }
+    return out.join("\n")
+}

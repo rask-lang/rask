@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+func solve(input: string) -> string {
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n") {
+        let text = line.trim().to_string()
+        if text.is_empty() { continue }
+        let year = text.parse<i64>()!
+        let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+        out.push(if leap { "leap" } else { "common" })
+    }
+    return out.join("\n")
+}

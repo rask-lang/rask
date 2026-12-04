@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+func letters(phrase: string) -> Vec<char> {
+    mut out: Vec<char> = Vec.new()
+    for c in phrase.chars() {
+        if c.is_ascii_alphabetic() {
+            out.push(c.to_ascii_lowercase())
+        }
+    }
+    out.sort()
+    return out
+}
+
+func solve(input: string) -> string {
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n") {
+        if line.trim().is_empty() { continue }
+        let comma = line.index_of(",")!
+        let a = letters(line[0..comma].to_string())
+        let b = letters(line[comma + 1..line.len()].to_string())
+        out.push(if a == b { "yes" } else { "no" })
+    }
+    return out.join("\n")
+}

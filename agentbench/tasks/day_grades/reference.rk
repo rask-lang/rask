@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+func solve(input: string) -> string {
+    let letters = ["A", "B", "C", "D", "F"]
+    mut counts = [0, 0, 0, 0, 0]
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n") {
+        let text = line.trim().to_string()
+        if text.is_empty() { continue }
+        let score = text.parse<i64>()!
+        if score < 0 || score > 100 {
+            out.push("invalid")
+            continue
+        }
+        let index: usize = if score >= 90 { 0 } else if score >= 80 { 1 } else if score >= 70 { 2 } else if score >= 60 { 3 } else { 4 }
+        counts[index] += 1
+        out.push(letters[index])
+    }
+    mut summary: Vec<string> = Vec.new()
+    for i in 0..5 {
+        if counts[i] > 0 {
+            summary.push("{letters[i]}={counts[i]}")
+        }
+    }
+    out.push(summary.join(" "))
+    return out.join("\n")
+}

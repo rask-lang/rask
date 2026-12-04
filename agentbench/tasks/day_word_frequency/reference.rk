@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+struct Entry {
+    word: string
+    count: i64
+}
+
+func solve(input: string) -> string {
+    let newline = input.index_of("\n") ?? input.len()
+    let k = input[0..newline].trim().parse<usize>()!
+    mut counts: Map<string, i64> = Map.new()
+    if newline < input.len() {
+        for word in input[newline + 1..input.len()].split_whitespace() {
+            let w = word.to_lowercase()
+            counts[w] = (counts.get(w) ?? 0) + 1
+        }
+    }
+    mut entries: Vec<Entry> = Vec.new()
+    for word in counts.keys() {
+        entries.push(Entry(word: word, count: counts[word]))
+    }
+    entries.sort_by(|a, b| if a.count != b.count { b.count.compare(a.count) } else { a.word.compare(b.word) })
+    mut out: Vec<string> = Vec.new()
+    for i in 0..entries.len() {
+        if i >= k { break }
+        out.push("{entries[i].word} {entries[i].count}")
+    }
+    return out.join("\n")
+}

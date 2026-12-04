@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import string.StringBuilder
+
+func to_roman(n: i64) -> string {
+    let values = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+    let symbols = ["M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"]
+    mut rest = n
+    mut sb = StringBuilder.new()
+    for i in 0..13 {
+        while rest >= values[i] {
+            sb.push(symbols[i])
+            rest -= values[i]
+        }
+    }
+    return sb.build()
+}
+
+func digit_value(c: char) -> i64 {
+    return match c {
+        'I' => 1,
+        'V' => 5,
+        'X' => 10,
+        'L' => 50,
+        'C' => 100,
+        'D' => 500,
+        'M' => 1000,
+        _ => 0,
+    }
+}
+
+// Read the numeral loosely, then accept it only if writing the value back
+// gives the same text. That rejects every non-canonical spelling in one go.
+func from_roman(text: string) -> i64? {
+    let chars = text.chars().to_vec()
+    if chars.is_empty() { return none }
+    mut total: i64 = 0
+    for i in 0..chars.len() {
+        let v = digit_value(chars[i])
+        if v == 0 { return none }
+        if i + 1 < chars.len() && v < digit_value(chars[i + 1]) {
+            total -= v
+        } else {
+            total += v
+        }
+    }
+    if total < 1 || total > 3999 { return none }
+    if to_roman(total) != text { return none }
+    return total
+}
+
+func is_digits(text: string) -> bool {
+    for c in text.chars() {
+        if !c.is_ascii_digit() { return false }
+    }
+    return true
+}
+
+func solve(input: string) -> string {
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n") {
+        let text = line.trim().to_string()
+        if text.is_empty() { continue }
+        if is_digits(text) {
+            let n = text.parse<i64>() catch _ => 0
+            out.push(if n >= 1 && n <= 3999 { to_roman(n) } else { "error" })
+        } else if from_roman(text)? as value {
+            out.push("{value}")
+        } else {
+            out.push("error")
+        }
+    }
+    return out.join("\n")
+}

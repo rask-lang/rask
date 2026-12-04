@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+func solve(input: string) -> string {
+    mut values: Vec<f64> = Vec.new()
+    for line in input.split("\n") {
+        let text = line.trim().to_string()
+        if text.is_empty() { continue }
+        values.push(text.parse<f64>()!)
+    }
+    if values.is_empty() { return "no data" }
+    mut sum = 0.0
+    mut low = values[0]
+    mut high = values[0]
+    for v in values {
+        sum += v
+        if v < low { low = v }
+        if v > high { high = v }
+    }
+    let count = values.len()
+    let mean = sum / count.round<f64>()
+    let span = high - low
+    return "count {count}\nsum {sum:.2}\nmin {low:.2}\nmax {high:.2}\nmean {mean:.2}\nspan {span:.2}"
+}
