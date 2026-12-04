@@ -4454,14 +4454,21 @@ impl TypeChecker {
                 && (Self::resolved_by_name(base_name)
                     || rask_stdlib::StubRegistry::load().get_type(base_name).is_some())
             {
-                // A generic stdlib type declared in Rask (`Set<T>`) is a
-                // receiver like a program type's. The types `resolve_method`
+                // A stdlib type declared in Rask (`Set<T>`, `StringBuilder`)
+                // is a receiver like a program type's, pinned here, where the
+                // code was written. Left as a bare name, the method resolved
+                // later, outside the stdlib's scope, and a stdlib template
+                // copied into a program that declares its own `StringBuilder`
+                // called the program's (#2145). The types `resolve_method`
                 // answers by name keep the bare spelling it matches on.
                 let declared = self
                     .types
                     .get_type_id(base_name)
                     .filter(|_| !Self::resolved_by_name(base_name))
-                    .and_then(|id| self.static_receiver(id, base_name, type_args, object.span));
+                    .map(|id| {
+                        self.static_receiver(id, base_name, type_args, object.span)
+                            .unwrap_or(Type::Named(id))
+                    });
                 let obj_ty = if let Some(receiver) = declared {
                     receiver
                 } else if type_args.is_empty() {

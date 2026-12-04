@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A stdlib template copied into a program reads type names the way the
+// stdlib does (#2145).
+//
+// `csv.encode<Shade>` writes `StringBuilder.new()`. With a program
+// `struct StringBuilder` in scope, that call reported "`StringBuilder.new`
+// doesn't match this call": the receiver was kept as a bare name and the
+// method was looked up later, outside the stdlib's scope, where the name
+// meant the program's struct.
+
+import csv
+
+struct Shade {
+    public r: i64
+    public g: i64
+}
+
+struct StringBuilder {
+    public parts: i64
+}
+
+test "a stdlib template uses the stdlib's StringBuilder" {
+    let v: Vec<Shade> = [Shade(r: 1, g: 2)]
+    assert csv.encode(v) == "r,g\n1,2\n"
+}
+
+test "the program's StringBuilder is still the program's" {
+    let b = StringBuilder(parts: 3)
+    assert b.parts == 3
+}
