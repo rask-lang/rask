@@ -11144,3 +11144,26 @@ fn ownership_on_mir_finds_reads_after_a_move() {
     );
     assert!(!out.status.success());
 }
+
+#[test]
+fn ownership_on_mir_keeps_parameters_the_callers() {
+    let out = Command::new(rask_binary())
+        .arg("ownership")
+        .arg(fixture("params_on_mir.rk"))
+        .output()
+        .expect("failed to run rask ownership");
+    let combined = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let mut sites = error_sites(&combined);
+    sites.retain(|(_, c)| c.is_some());
+    assert_eq!(
+        sites,
+        vec![
+            (15, Some("E0835".into())),
+            (20, Some("E0872".into())),
+            (31, Some("E0836".into())),
+            (42, Some("E0835".into())),
+        ],
+        "{combined}"
+    );
+    assert!(!out.status.success());
+}

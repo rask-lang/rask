@@ -199,6 +199,7 @@ mod tests {
         MirFunction {
             name: "t".into(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: locals

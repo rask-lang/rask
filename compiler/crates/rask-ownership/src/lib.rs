@@ -7282,7 +7282,7 @@ impl<'a> OwnershipChecker<'a> {
                         path: view.path,
                         root: view.root,
                         of_closure,
-                        field_ty: view.field_ty,
+                        field_ty: Some(view.field_ty),
                         declared_at,
                         is_mutate,
                     },
@@ -7337,7 +7337,7 @@ impl<'a> OwnershipChecker<'a> {
         self.errors.push(OwnershipError {
             kind: OwnershipErrorKind::BorrowedFieldEscapes {
                 path,
-                field_ty: self.resource_type_display(&ty),
+                field_ty: Some(self.resource_type_display(&ty)),
                 declared_at,
                 is_mutate,
                 of_closure: self.closure_params.contains(&root),

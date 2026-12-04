@@ -125,7 +125,8 @@ pub enum OwnershipErrorKind {
         path: String,
         /// The parameter the path starts at.
         root: String,
-        field_ty: String,
+        /// The value's type, when the checker that found it knows it.
+        field_ty: Option<String>,
         /// Where the parameter is declared, to point at and suggest `take` on.
         declared_at: Span,
         is_mutate: bool,

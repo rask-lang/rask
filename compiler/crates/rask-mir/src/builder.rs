@@ -25,6 +25,7 @@ impl BlockBuilder {
         let function = MirFunction {
             name,
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: Vec::new(),
             ret_ty,
             locals: Vec::new(),
@@ -130,6 +131,11 @@ impl BlockBuilder {
         self.function.param_modes.push(mode);
         self.function.locals.push(local);
         id
+    }
+
+    /// `local` is a parameter the program wrote, declared at `at`.
+    pub fn declare_param(&mut self, local: LocalId, at: rask_ast::Span, of_closure: bool) {
+        self.function.declared_params.push(crate::function::DeclaredParam { local, at, of_closure });
     }
 
     /// Is this local one of the function's parameters?

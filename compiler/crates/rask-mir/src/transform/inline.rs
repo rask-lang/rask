@@ -1216,6 +1216,7 @@ mod tests {
         MirFunction {
             name: "double".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![make_local(0, "x", MirType::I32, true)],
             ret_ty: MirType::I32,
             locals: vec![
@@ -1251,6 +1252,7 @@ mod tests {
         MirFunction {
             name: "main".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![make_local(0, "y", MirType::I32, false)],
@@ -1329,6 +1331,7 @@ mod tests {
         let callee = MirFunction {
             name: "check".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: ret_ty.clone(),
             locals: vec![],
@@ -1347,6 +1350,7 @@ mod tests {
         let caller = MirFunction {
             name: "main".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![make_local(0, "r", ret_ty, false)],
@@ -1414,6 +1418,7 @@ mod tests {
             MirFunction {
                 name: "factorial".to_string(),
                 moving_locals: Default::default(),
+                declared_params: Default::default(),
                 params: vec![make_local(0, "n", MirType::I32, true)],
                 ret_ty: MirType::I32,
                 locals: vec![
@@ -1454,6 +1459,7 @@ mod tests {
         MirFunction {
             name: "write".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![
                 make_local(0, "self", cell.clone(), true),
                 make_local(1, "body", MirType::Ptr, true),
@@ -1509,6 +1515,7 @@ mod tests {
         let mut fns = vec![MirFunction {
             name: "main".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],

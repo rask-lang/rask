@@ -489,6 +489,7 @@ impl<'a> MirLowerer<'a> {
             let (scalar_mutate, _) = super::mutate_param_passing(mode, &param.name, &param_ty);
             let local_ty = if scalar_mutate.is_some() { MirType::Ptr } else { param_ty.clone() };
             let param_id = closure_builder.add_param(param.name.clone(), local_ty.clone(), mode);
+            closure_builder.declare_param(param_id, param.name_span, true);
             closure_locals.insert(param.name.clone(), (param_id, local_ty));
             if param.is_mutate {
                 self.meta_mut(&param.name).assigns_through = true;
@@ -576,9 +577,8 @@ impl<'a> MirLowerer<'a> {
 
             if closure_builder.current_block_unterminated() {
                 let ret_value = if closure_ret == MirType::Void { None } else { Some(body_val) };
-                closure_builder.terminate(MirTerminator::dummy(MirTerminatorKind::Return {
-                    value: ret_value,
-                }));
+                // The body is what's returned, so the return is at the body.
+                closure_builder.terminate(MirTerminator::new(MirTerminatorKind::Return { value: ret_value }, body.span));
             }
         }
 

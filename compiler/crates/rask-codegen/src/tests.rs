@@ -71,6 +71,7 @@ mod tests {
         let mir = MirFunction {
             name: "f".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![],
@@ -97,6 +98,7 @@ mod tests {
         let mir = MirFunction {
             name: "f".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
@@ -123,6 +125,7 @@ mod tests {
         let mir = MirFunction {
             name: "add".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![
                 local(0, "a", MirType::I32, true),
                 local(1, "b", MirType::I32, true),
@@ -167,6 +170,7 @@ mod tests {
         let add_fn = MirFunction {
             name: "add".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![
                 local(0, "a", MirType::I32, true),
                 local(1, "b", MirType::I32, true),
@@ -197,6 +201,7 @@ mod tests {
         let main_fn = MirFunction {
             name: "main".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![
@@ -229,6 +234,7 @@ mod tests {
         let noop_fn = MirFunction {
             name: "noop".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
@@ -244,6 +250,7 @@ mod tests {
         let main_fn = MirFunction {
             name: "caller".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
@@ -276,6 +283,7 @@ mod tests {
         let mir = MirFunction {
             name: "countdown".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![local(0, "n", MirType::I32, true)],
             ret_ty: MirType::I32,
             locals: vec![
@@ -334,6 +342,7 @@ mod tests {
         let mir = MirFunction {
             name: "sum_to_n".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![local(0, "n", MirType::I32, true)],
             ret_ty: MirType::I32,
             locals: vec![
@@ -403,6 +412,7 @@ mod tests {
         let add_fn = MirFunction {
             name: "add".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![
                 local(0, "a", MirType::I32, true),
                 local(1, "b", MirType::I32, true),
@@ -433,6 +443,7 @@ mod tests {
         let run_fn = MirFunction {
             name: "run".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![local(0, "n", MirType::I32, true)],
             ret_ty: MirType::I32,
             locals: vec![
@@ -492,6 +503,7 @@ mod tests {
         let mir = MirFunction {
             name: "answer".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![],
@@ -530,6 +542,7 @@ mod tests {
         let mir = MirFunction {
             name: "f".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![local(0, "x", MirType::I32, true)],
             ret_ty: MirType::I64,
             locals: vec![
@@ -568,6 +581,7 @@ mod tests {
         let mir = MirFunction {
             name: "caller".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
@@ -600,6 +614,7 @@ mod tests {
         let mir = MirFunction {
             name: "f".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
@@ -629,6 +644,7 @@ mod tests {
         let mir = MirFunction {
             name: "f".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![],
@@ -668,6 +684,7 @@ mod tests {
         let mir = MirFunction {
             name: "get_y".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![local(0, "p", struct_layout_id.clone(), true)],
             ret_ty: MirType::I32,
             locals: vec![
@@ -708,6 +725,7 @@ mod tests {
         let mir = MirFunction {
             name: "make_point".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![
@@ -751,6 +769,7 @@ mod tests {
         let mir = MirFunction {
             name: "get_tag".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![local(0, "r", enum_ty.clone(), true)],
             ret_ty: MirType::U8,
             locals: vec![
@@ -792,6 +811,7 @@ mod tests {
         let mir = MirFunction {
             name: "unwrap_ok".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![local(0, "r", enum_ty.clone(), true)],
             ret_ty: MirType::I32,
             locals: vec![
@@ -847,6 +867,7 @@ mod tests {
         let mir = MirFunction {
             name: "ref_struct".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::Ptr,
             locals: vec![
@@ -882,6 +903,7 @@ mod tests {
         let mir = MirFunction {
             name: "ref_scalar".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::Ptr,
             locals: vec![
@@ -918,6 +940,7 @@ mod tests {
         let mir = MirFunction {
             name: "deref_test".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![
@@ -956,6 +979,7 @@ mod tests {
         let mir = MirFunction {
             name: "greet".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
@@ -988,6 +1012,7 @@ mod tests {
         let mir = MirFunction {
             name: "greet2".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
@@ -1024,6 +1049,7 @@ mod tests {
         let mir = MirFunction {
             name: "str_val".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1068,6 +1094,7 @@ mod tests {
         let mir = MirFunction {
             name: "alloc_struct".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![
@@ -1107,6 +1134,7 @@ mod tests {
         let mir = MirFunction {
             name: "alloc_enum".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::U8,
             locals: vec![
@@ -1145,6 +1173,7 @@ mod tests {
         let mir = MirFunction {
             name: "io_test".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1197,6 +1226,7 @@ mod tests {
         let mir = MirFunction {
             name: "f".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
@@ -1230,6 +1260,7 @@ mod tests {
         let mir = MirFunction {
             name: "f".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![],
@@ -1262,6 +1293,7 @@ mod tests {
         let mir = MirFunction {
             name: "f".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![],
@@ -1300,6 +1332,7 @@ mod tests {
         let mir = MirFunction {
             name: "f".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![
@@ -1332,6 +1365,7 @@ mod tests {
         let mir = MirFunction {
             name: "f".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1363,6 +1397,7 @@ mod tests {
         let push_fn = MirFunction {
             name: "push".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![local(0, "x", MirType::I32, true)],
             ret_ty: MirType::Void,
             locals: vec![local(0, "x", MirType::I32, true)],
@@ -1378,6 +1413,7 @@ mod tests {
         let caller_fn = MirFunction {
             name: "caller".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
@@ -1446,6 +1482,7 @@ mod tests {
         let closure_fn = MirFunction {
             name: "main__closure_0".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![
                 local(0, "__env", MirType::Ptr, true),
                 local(1, "x", MirType::I64, true),
@@ -1469,6 +1506,7 @@ mod tests {
         let main_fn = MirFunction {
             name: "main".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1526,6 +1564,7 @@ mod tests {
         let closure_fn = MirFunction {
             name: "main__closure_0".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![
                 local(0, "__env", MirType::Ptr, true),
             ],
@@ -1555,6 +1594,7 @@ mod tests {
         let main_fn = MirFunction {
             name: "main".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1629,6 +1669,7 @@ mod tests {
         let closure_fn = MirFunction {
             name: "make_closure__closure_0".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![local(0, "__env", MirType::Ptr, true)],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1656,6 +1697,7 @@ mod tests {
         let make_fn = MirFunction {
             name: "make_closure".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::Ptr,
             locals: vec![
@@ -1687,6 +1729,7 @@ mod tests {
         let main_fn = MirFunction {
             name: "main".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1739,6 +1782,7 @@ mod tests {
         let closure_fn = MirFunction {
             name: "main__closure_0".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![
                 local(0, "__env", MirType::Ptr, true),
             ],
@@ -1760,6 +1804,7 @@ mod tests {
         let main_fn = MirFunction {
             name: "main".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1828,6 +1873,7 @@ mod tests {
         let inner_fn = MirFunction {
             name: "main__closure_1".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![local(0, "__env", MirType::Ptr, true)],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1850,6 +1896,7 @@ mod tests {
         let outer_fn = MirFunction {
             name: "main__closure_0".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![local(0, "__env", MirType::Ptr, true)],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1889,6 +1936,7 @@ mod tests {
         let main_fn = MirFunction {
             name: "main".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1952,6 +2000,7 @@ mod tests {
         let closure_fn = MirFunction {
             name: "main__closure_0".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![
                 local(0, "__env", MirType::Ptr, true),
                 local(1, "x", MirType::I64, true),
@@ -1975,6 +2024,7 @@ mod tests {
         let main_fn = MirFunction {
             name: "main".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I64,
             locals: vec![
@@ -2052,6 +2102,7 @@ mod tests {
         let add_fn = MirFunction {
             name: "main__closure_0".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![
                 local(0, "__env", MirType::Ptr, true),
                 local(1, "x", MirType::I64, true),
@@ -2082,6 +2133,7 @@ mod tests {
         let sub_fn = MirFunction {
             name: "main__closure_1".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![
                 local(0, "__env", MirType::Ptr, true),
                 local(1, "x", MirType::I64, true),
@@ -2112,6 +2164,7 @@ mod tests {
         let main_fn = MirFunction {
             name: "main".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![local(0, "flag", MirType::I64, true)],
             ret_ty: MirType::I64,
             locals: vec![

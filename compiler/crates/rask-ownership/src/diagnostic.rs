@@ -311,7 +311,10 @@ impl ToDiagnostic for crate::OwnershipError {
                     path
                 ))
                 .with_code("E0872")
-                .with_primary(self.span, format!("`{}` isn't Copy, so this is a view, not a copy", field_ty))
+                .with_primary(self.span, match field_ty {
+                    Some(t) => format!("`{}` isn't Copy, so this is a view, not a copy", t),
+                    None => "this isn't Copy, so it is a view, not a copy".to_string(),
+                })
                 .with_secondary(*declared_at, format!("`{}` is a {} — the caller keeps it", root, mode))
                 .with_fix(fix)
                 .with_why(

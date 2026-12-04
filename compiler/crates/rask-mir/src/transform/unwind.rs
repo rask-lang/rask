@@ -366,6 +366,7 @@ fn unwind_glue(func: &MirFunction, target: rask_ast::Target) -> Option<MirFuncti
     Some(MirFunction {
         name: format!("{}{}", func.name, UNWIND_SUFFIX),
         moving_locals: Default::default(),
+        declared_params: Default::default(),
         params,
         ret_ty: MirType::Void,
         locals,

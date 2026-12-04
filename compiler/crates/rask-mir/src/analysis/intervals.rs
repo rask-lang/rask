@@ -863,6 +863,7 @@ mod tests {
         let func = MirFunction {
             name: "test".into(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![
                 MirLocal { id: local(0), name: Some("vec".into()), ty: MirType::Ptr, is_param: true },
             ],
@@ -917,6 +918,7 @@ mod tests {
         let func = MirFunction {
             name: "loop_test".into(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![
                 MirLocal { id: local(0), name: Some("vec".into()), ty: MirType::Ptr, is_param: true },
             ],
@@ -1028,6 +1030,7 @@ mod tests {
         MirFunction {
             name: "range_loop".into(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![
                 MirLocal { id: local(0), name: Some("vec".into()), ty: MirType::Ptr, is_param: true },
             ],
@@ -1097,6 +1100,7 @@ mod tests {
         let func = MirFunction {
             name: "pure".into(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![int_local(0, "x")],
@@ -1128,6 +1132,7 @@ mod tests {
             let func = MirFunction {
                 name: "t".into(),
                 moving_locals: Default::default(),
+                declared_params: Default::default(),
                 params: vec![],
                 ret_ty: MirType::Void,
                 locals: vec![int_local(0, "x")],

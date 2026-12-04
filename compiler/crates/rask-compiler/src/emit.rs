@@ -748,19 +748,43 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
     let mut seen = HashSet::new();
     Ok(functions
         .iter()
-        .flat_map(|f| rask_mir::check::use_after_move(f, &modes))
-        .filter(|u| seen.insert((u.used, u.moved)))
-        .map(|u| {
-            // Why the type moves (heap memory, size, `@unique`) is worked out
-            // from checker types by the tree checker today; it comes here
-            // when that walk is deleted.
-            let reason = rask_ownership::MoveReason::Unknown;
-            let kind = if u.maybe {
-                rask_ownership::OwnershipErrorKind::UseAfterMaybeMove { name: u.name, moved_at: u.moved, reason }
-            } else {
-                rask_ownership::OwnershipErrorKind::UseAfterMove { name: u.name, moved_at: u.moved, reason }
+        .flat_map(|f| rask_mir::check::check(f, &modes))
+        .filter(|f| seen.insert(f.clone()))
+        .map(|f| {
+            use rask_mir::check::Finding;
+            use rask_ownership::OwnershipErrorKind as K;
+            let (kind, span) = match f {
+                Finding::UseAfterMove(u) => {
+                    // Why the type moves (heap memory, size, `@unique`) is
+                    // worked out from checker types by the tree checker today;
+                    // it comes here when that walk is deleted.
+                    let reason = rask_ownership::MoveReason::Unknown;
+                    let kind = if u.maybe {
+                        K::UseAfterMaybeMove { name: u.name, moved_at: u.moved, reason }
+                    } else {
+                        K::UseAfterMove { name: u.name, moved_at: u.moved, reason }
+                    };
+                    (kind, u.used)
+                }
+                Finding::GaveAwayBorrowed { name, at, declared_at, is_mutate, of_closure } => {
+                    (K::ConsumeBorrowedParam { name, declared_at, is_mutate, sink: None, of_closure }, at)
+                }
+                Finding::ReturnedBorrowed { name, at, declared_at, is_mutate, of_closure } => (
+                    K::BorrowedFieldEscapes {
+                        path: name.clone(),
+                        root: name,
+                        field_ty: None,
+                        declared_at,
+                        is_mutate,
+                        of_closure,
+                    },
+                    at,
+                ),
+                Finding::MutateLeftEmpty { name, consumed_at, declared_at, maybe } => {
+                    (K::MutateParamLeftEmpty { name, consumed_at, declared_at, maybe }, consumed_at)
+                }
             };
-            rask_diagnostics::ToDiagnostic::to_diagnostic(&rask_ownership::OwnershipError { kind, span: u.used })
+            rask_diagnostics::ToDiagnostic::to_diagnostic(&rask_ownership::OwnershipError { kind, span })
         })
         .collect())
 }

@@ -807,6 +807,7 @@ mod tests {
         MirFunction {
             name: "test".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals,
@@ -993,6 +994,7 @@ mod tests {
         let mut func = MirFunction {
             name: "test".to_string(),
             moving_locals: Default::default(),
+            declared_params: Default::default(),
             params: vec![MirLocal { id: local(0), name: Some("p0".into()), ty: MirType::I32, is_param: true }],
             ret_ty: MirType::I32,
             locals: vec![],

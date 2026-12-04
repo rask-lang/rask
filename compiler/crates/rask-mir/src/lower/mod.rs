@@ -4971,6 +4971,7 @@ impl<'a> MirLowerer<'a> {
                 declared_ty,
                 rask_ast::ty::ParamMode::from_flags(param.is_take, param.is_mutate),
             );
+            lowerer.builder.declare_param(local_id, param.name_span, false);
             lowerer.locals.insert(param.name.clone(), (local_id, local_ty));
             {
                 let meta = lowerer.local_meta.entry(param.name.clone()).or_default();

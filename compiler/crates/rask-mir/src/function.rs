@@ -13,6 +13,11 @@ pub struct MirFunction {
     /// reads a variable by name, so a variable nothing reads isn't listed.
     /// The ownership check reads it (v0.8 part B).
     pub moving_locals: std::collections::BTreeSet<LocalId>,
+    /// The parameters written in the source, with where each is declared.
+    /// A parameter lowering adds itself (a closure's environment, a
+    /// wrapper's forwarded argument) isn't listed; the ownership check
+    /// judges only these.
+    pub declared_params: Vec<DeclaredParam>,
     pub params: Vec<MirLocal>,
     pub ret_ty: MirType,
     pub locals: Vec<MirLocal>,
@@ -90,3 +95,13 @@ pub struct BlockId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LocalId(pub u32);
+
+/// A parameter the program wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeclaredParam {
+    pub local: LocalId,
+    /// Where its name is written.
+    pub at: rask_ast::Span,
+    /// A closure's parameter, written between the pipes.
+    pub of_closure: bool,
+}

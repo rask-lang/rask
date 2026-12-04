@@ -2391,6 +2391,9 @@ impl<'a> MirLowerer<'a> {
             // the scalar through it (writes store through it; see stmt.rs).
             if let Some(sty) = self.meta(name).and_then(|m| m.scalar_through_ptr.clone()) {
                 if let Some((id, _)) = self.locals.get(name).cloned() {
+                    if self.ctx.lookup_raw_type(expr.id).is_some_and(|t| !self.ctx.type_defs.is_copy(&t)) {
+                        self.builder.note_moving(id);
+                    }
                     // A container `mutate` parameter given away whole: the
                     // slot holds its handle, and the caller's unwinding frees
                     // what the slot holds. Taken, the handle goes to a local
