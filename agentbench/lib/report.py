@@ -77,6 +77,11 @@ class Score:
     def bug_rate(self) -> float:
         return len(self.bugs_survived) / self.passed_visible if self.passed_visible else 0.0
 
+    @property
+    def attempts_text(self) -> str:
+        """Mean attempts, or a dash when nothing passed: 0.00 would read as perfect."""
+        return f"{self.attempts_mean:.2f}" if self.passed_visible else "–"
+
     def to_json(self) -> dict:
         return {k: (dict(v) if isinstance(v, Counter) else v)
                 for k, v in self.__dict__.items()} | {
@@ -133,7 +138,7 @@ def check_targets(s: Score) -> list[tuple[str, str, str, bool]]:
     return [
         ("ASR — pass rate, day+week", f"≥ {TARGETS['ASR']:.0%}",
          f"{asr:.0%} ({core_solved}/{core_total})", asr >= TARGETS["ASR"]),
-        ("AC — mean attempts", f"≤ {TARGETS['AC']}", f"{s.attempts_mean:.2f}",
+        ("AC — mean attempts", f"≤ {TARGETS['AC']}", s.attempts_text,
          s.attempts_mean <= TARGETS["AC"] and s.passed_visible > 0),
         ("BD — tasks hitting a backend divergence", "0",
          f"{len(s.divergent_tasks)}/{s.total}", divergence <= TARGETS["BD"]),
@@ -212,7 +217,7 @@ def render_report(scores: list[Score], results: list[TaskResult], meta: dict) ->
         row("passed what the model could see", lambda s: f"{s.passed_visible}/{s.total}"),
         row("**bugs that survived** (hidden failed)",
             lambda s: f"{len(s.bugs_survived)} ({s.bug_rate:.0%} of those)"),
-        row("mean attempts (visible passed)", lambda s: f"{s.attempts_mean:.2f}"),
+        row("mean attempts (visible passed)", lambda s: s.attempts_text),
         row("attempts that didn't build", lambda s: str(s.compile_failures)),
         row("tasks with a compile-retry loop", lambda s: f"{s.tasks_with_compile_failure}/{s.total}"),
         row("tasks that thrashed", lambda s: str(len(s.thrash_tasks))),

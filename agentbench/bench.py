@@ -239,7 +239,7 @@ def cmd_run(args) -> int:
     print("\n" + "─" * 50)
     for s in scores:
         print(f"{s.lang:<5} pass {s.solved}/{s.total} ({s.pass_rate:.0%}) · "
-              f"pass@1 {s.pass_at_1:.0%} · attempts {s.attempts_mean:.2f} · "
+              f"pass@1 {s.pass_at_1:.0%} · attempts {s.attempts_text} · "
               f"didn't build {s.compile_failures} · bugs survived {len(s.bugs_survived)} · "
               f"tokens {s.input_tokens:,} in / {s.output_tokens:,} out")
         if s.divergent_tasks:
