@@ -288,7 +288,7 @@ def _parse_cli_json(stdout: str) -> Reply:
     text = payload.get("result") or payload.get("text") or ""
     # `input_tokens` counts only what wasn't served from cache. On a
     # subscription every one of these still comes off the plan window, and the
-    # card is 6k tokens resent every attempt, so cached reads are most of the
+    # card is about 8k tokens resent every attempt, so cached reads are most of the
     # real spend — count all three or the run under-reports by ~100x.
     total_in = (int(usage.get("input_tokens", 0) or 0)
                 + int(usage.get("cache_creation_input_tokens", 0) or 0)

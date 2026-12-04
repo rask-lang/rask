@@ -1,14 +1,15 @@
 # agentbench
 
-Have models write Rask against this compiler, measure how fast they converge,
-and keep the failures readable.
+The same 50 tasks, the same model, in Rask, Go and Rust. It measures how often
+the model gets the program right, how many compile-and-retry rounds that took,
+how many tokens it spent, and how many bugs got past the tests the model could
+see.
 
 NORTH_STAR says decisions get made by measurement: "have models write Rask
 against the compiler, measure convergence, and read the failure transcripts."
-This is that instrument. It exists because "the native compiler is stable" had
-no exit criterion — every gate was green while `match n { 1 => 2.5, _ => 0.0 }`
-returned 2. A bug count doesn't say what fraction of ordinary programs compile
-and run correctly. This does.
+This is that instrument. Go and Rust are the yardstick: a model has read
+millions of lines of both and none of Rask, so the gap between the columns is
+what the language costs a newcomer that learned it from one page.
 
 ## Running it
 
@@ -16,15 +17,16 @@ and run correctly. This does.
 cd compiler && cargo build --release -p rask-cli   # the benchmark needs a compiler
 
 agentbench/bench.py tasks                          # what's in the set
-agentbench/bench.py selftest                       # free — do the references still build?
-agentbench/bench.py run --model mock:solves@2      # free — exercises the whole loop
-agentbench/bench.py run --model cli:claude-sonnet-5 --yes-spend
+agentbench/bench.py selftest                       # free: do all 150 references still pass?
+agentbench/bench.py run --model mock:solves@2      # free: exercises the whole loop
+agentbench/bench.py run --model cli:<model> --yes-spend
 agentbench/bench.py report agentbench/runs/<run>   # re-score old transcripts, no new spend
 ```
 
 A real model spends something, so `run` prints an estimate and refuses without
-`--yes-spend`. `--select day`, `--limit 3` and `--max-attempts 2` are the knobs
-for a cheap partial run.
+`--yes-spend`. `--langs rask`, `--select day`, `--limit 3` and
+`--max-attempts 2` are the knobs for a cheap partial run. Go needs `go` on the
+PATH and Rust needs `rustc`; a missing one is reported, not scored.
 
 ## Running it on a Claude subscription
 
@@ -38,7 +40,7 @@ agentbench/bench.py run --model cli:claude-sonnet-5 --yes-spend
 ```
 
 `run` asks `claude auth status` before spending anything and stops with the
-login command if the machine isn't signed in — eighteen tasks each discovering
+login command if the machine isn't signed in — a hundred and fifty tasks each discovering
 the same missing login makes for a confusing report. That's also where the
 billing label comes from: `authMethod: oauth_token` is a plan, and a key reached
 through `apiKeyHelper` is metered even with nothing in the environment.
@@ -74,70 +76,93 @@ the CLI prices every call at API rates, which is a useful number, but no money
 changed hands. Token counts include cached input, because cached reads come off
 the plan window too.
 
-Rough size, so nobody wipes out their own window by accident: the full
-eighteen-task set at three attempts is about **335k tokens** (277k in, 57k out
-on the first Sonnet run) and takes ~11 minutes at `--jobs 4`. `--select day`
-is about a fifth of that.
+`run` prints its own token estimate before it spends. The last measured
+figure is from the old Rask-only set: eighteen tasks at three attempts was about
+335k tokens. Rask's prompts carry the card (32 KB, about 8k tokens) on every call, so
+its column costs several times what Go's or Rust's does.
 
 Everything a run produces lands in `agentbench/runs/<stamp>-<model>/`, which is
 gitignored: `run.json` (everything, machine-readable), `report.md` (the scores),
 and `transcripts/<task>.md` (one readable log per task — prompt, every attempt,
 every diagnostic).
 
+## What the model gets
+
+Every language gets the same prompt and writes the same function: `solve`
+takes the whole input as a string and returns the whole output as a string.
+
+| language | signature | system prompt |
+|---|---|---|
+| Rask | `func solve(input: string) -> string` | `LANGUAGE_CARD.md`, unedited |
+| Go | `func solve(input string) string` | none |
+| Rust | `fn solve(input: &str) -> String` | none |
+
+Rask gets the one-page card, not `specs/`. The full specs are about 700k
+tokens, which no model call can carry. The card is the spec as far as the
+benchmark is concerned, and where it is wrong the model believes it and burns
+an attempt. That is part of the measurement, so the card doesn't get patched to
+make the numbers look better.
+
+Go and Rust get nothing: the model already knows them.
+
 ## What a task is
 
-A directory under `tasks/` with three files:
+A directory under `tasks/`:
 
 | file | what it is |
 |---|---|
-| `task.toml` | the prompt, the contract the solution must satisfy, metadata |
-| `verify.rk` | `test` blocks that exercise the contract — the model never sees these |
-| `reference.rk` | a hand-written solution |
+| `task.toml` | title, horizon (day/week/month), concepts, the prompt |
+| `cases.toml` | `[[visible]]` and `[[hidden]]` input/output pairs |
+| `reference.rk`, `.go`, `.rs` | hand-written solutions, one per language |
 
-The model gets `LANGUAGE_CARD.md` as its system prompt, the task prompt, and
-the contract. Its reply is glued in front of `verify.rk` and the whole thing goes
-through `rask test --interp` and `rask test`. Both green and identical, or the
-attempt failed and the compiler's own words go back as the next turn.
+The prompt shows the visible cases. Each attempt runs them, and a failure (a
+compile error, a crash, a wrong output) goes back to the model as the next
+turn. When the visible cases pass, or the attempts run out, the hidden cases run
+once on the final answer. Output is compared ignoring trailing whitespace. Rask
+runs on both the interpreter and native, and a disagreement between them is a
+divergence, not a pass.
 
-**The reference is what makes the numbers mean anything.** Without it a red task
-could be "the model can't write this" or "the compiler can't build this" and
-there's no telling from the outside. `selftest` runs every reference on both
-backends; a task whose reference is red goes in `quarantine.txt` with an issue
-number and drops out of the scored set until the bug is fixed. Same contract as
-`tests/known_divergences.txt`, including the UNEXPECTED PASS that tells you to
-prune the line.
+The tasks and cases are generated by `gen/day.py`, `gen/week.py` and
+`gen/month.py`. Each holds a Python solution per task that writes the expected
+outputs, with fixed seeds, so regenerating gives the same files. Change a task
+there and rerun the script; don't hand-edit `cases.toml`.
 
-Granularity matches `tests/suite/`'s day/week/month files rather than the five
-validation programs in `examples/` — a task should be one sitting, not a
-project.
+**The references are what make the numbers mean anything.** Without them a red
+task could be "the model can't write this" or "the toolchain can't build this"
+and there's no telling from the outside. `selftest` runs all 150. A task whose
+Rask reference is red goes in `quarantine.txt` with an issue number and drops
+out of the scored set for every language, so the three columns always cover the
+same problems. A quarantined task that starts passing is an UNEXPECTED PASS,
+same as `tests/known_divergences.txt`.
 
 ## What it measures
 
+Per language, over the same tasks:
+
 | metric | reading |
 |---|---|
-| **solve rate** | fraction correct on both backends inside the attempt budget |
-| **pass@1** | fraction correct on the first try — how well the language reads, before the error messages get a chance to help |
-| **convergence** | mean attempts among solved tasks. 1.0 is perfect; a number climbing over releases means the language got harder to hit |
-| **divergences** | attempts where the two backends disagreed |
-| **thrash** | tasks where two attempts in a row failed the same way with the same error codes |
-| **teach rate** | per error code: of the times it appeared with a retry after it, how often was it gone next time |
+| **pass rate** | visible and hidden cases all pass within the attempt budget |
+| **pass@1** | the same, on the first reply, before any feedback helped |
+| **attempts** | mean attempts among tasks whose visible cases passed |
+| **compile loops** | attempts that didn't build: the cost of retrying on the compiler |
+| **tokens** | in and out, per task |
+| **bugs survived** | visible cases passed, hidden cases failed. The model stopped with a bug that compiling and testing didn't catch |
 
-Two of those are not about the model at all.
+Two more are about Rask's toolchain rather than the model:
 
 **Divergences are compiler bugs the benchmark found.** They're reported
 separately, never scored against the model, and each one belongs in
 `tests/suite/` as a probe. The first task set turned up two on the way in:
-#1000 (a `const [string; N]` element reads back as garbage natively) and #1002
-(a method on a union-narrowed error dispatches against the whole union).
+#1000 and #1002.
 
-**Teach rate is a diagnostics metric.** NORTH_STAR commitment 4 says every rule
-the compiler enforces is a rule it explains. A code that keeps appearing and
-keeps not getting cleared is a message that didn't teach — that's a bug to file
-against the diagnostic, not a model to blame.
+**Teach rate is a diagnostics metric.** Per error code: of the times it
+appeared with a retry after it, how often was it gone next time. A code that
+keeps coming back is a message that didn't teach, and that's a bug to file
+against the diagnostic.
 
 ## Targets
 
-`report.md` grades every run against four numbers, in the style of
+`report.md` grades Rask's column against four numbers, in the style of
 `specs/METRICS.md`:
 
 ```
@@ -151,21 +176,6 @@ ASR excludes the month tasks on purpose. Those are the frontier; holding them to
 the same bar would make the number say "the hard tasks are hard" rather than
 "ordinary programs work".
 
-**BD is the exit criterion "the native compiler is stable" never had.** A run
-where models write nineteen ordinary programs and not one of them exposes a
-backend disagreement is evidence in a way a bug count isn't. Today it fails
-before a model is even called: two of the nineteen references tripped a
-divergence while being written (#1000, #1002).
-
-## The card is under test too
-
-The system prompt is `LANGUAGE_CARD.md`, unedited. Where the card and the
-compiler disagree, models believe the card and burn an attempt — which is the
-measurement, so the card doesn't get patched to make the numbers look better.
-Live example: the card says `Error` is auto-derived for enums and the compiler
-rejects every error enum without a hand-written `message` (#1001). Anything
-touching `T or E` pays for that on attempt one.
-
 ## Model adapters
 
 ```
@@ -177,7 +187,7 @@ api:<model>        Anthropic messages API                 API credit
 ```
 
 The mocks exist so the loop — prompting, assembly, compilation, scoring,
-transcripts — can be exercised end to end for nothing. Run one by hand when you
+transcripts, can be exercised end to end for nothing. Run one by hand when you
 change the harness; CI doesn't, on purpose — the gate there checks the reference
 solutions and nothing else, so a green build never depends on benchmark
 plumbing. `mock:garbage` emits
@@ -186,13 +196,12 @@ gets wrong here, so the harness gets tested against realistic diagnostics.
 
 ## Adding a task
 
-1. `mkdir tasks/<horizon>_<name>` and write the three files.
-2. `agentbench/bench.py selftest --select <name>` until the reference is green
-   on both backends.
-3. If it can't go green, that's a compiler bug: file it, add a probe to
-   `tests/suite/`, and put the task in `quarantine.txt` against the issue.
+1. Add the task to `gen/<horizon>.py`: prompt, Python solution, case inputs.
+   Run the script.
+2. Write `reference.rk`, `reference.go` and `reference.rs`.
+3. `agentbench/bench.py selftest --select <name>` until all three are green.
+4. If the Rask one can't go green, that's a compiler bug: file it, add a probe
+   to `tests/suite/`, and put the task in `quarantine.txt` against the issue.
 
-Keep a task small enough to be one prompt and specific enough that the contract
-pins the API. `verify.rk` should test behaviour the prompt actually states —
-a test the prompt didn't call for measures the model's mind-reading, not its
-Rask.
+A hidden case should test something the prompt states. A case the prompt
+didn't call for measures the model's mind-reading, not the language.
