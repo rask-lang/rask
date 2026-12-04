@@ -65,6 +65,23 @@ extend Scene {
         let f = |e: Link<Entity>| { e.health = 42 }  // ERROR: `e` is a view [E0378]
         for e in self.nodes.nodes() { f(e) }
     }
+
+    // Captured by an inner closure, the outer one's parameter is still a view.
+    func through_nested_closure(mutate self) {
+        let f = |e: Link<Entity>| {
+            let g = || { e.health = 43 }            // ERROR: `e` is a view [E0378]
+            g()
+        }
+        for e in self.nodes.nodes() { f(e) }
+    }
+
+    // A binding that reuses the parameter's name is a new link: this `other`
+    // comes from the writable rack, so writing it is fine.
+    func shadowed(mutate self, other: Link<Entity>) {
+        for other in self.nodes.nodes() {
+            other.health = 7
+        }
+    }
 }
 
 // No rack in scope at all: the link arrived alone.

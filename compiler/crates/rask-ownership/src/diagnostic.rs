@@ -1025,7 +1025,7 @@ impl ToDiagnostic for crate::OwnershipError {
                     .with_fix(fix)
                     .with_why("a `Link<T>` is a pointer to a node, and the nodes live in the rack — so when the rack goes out of scope the node goes with it and the link dangles. Nothing else catches this: no `delete` happened, so the use-after-delete rule never looks, and a link is Copy so it escapes the scope that produced it. A link into a rack the *caller* owns is fine — that rack outlives the call")
             }
-            NodeWriteNeedsWritableRack { link, rack } => {
+            NodeWriteNeedsWritableRack { link, rack, of_closure } => {
                 // `with_help` isn't rendered on this path — `fix` and `why` are —
                 // so the actionable line goes in `with_fix`.
                 let d = match rack {
@@ -1055,10 +1055,17 @@ impl ToDiagnostic for crate::OwnershipError {
                         self.span,
                         format!("`{}` was lent for reading, not for writing", link),
                     )
-                    .with_fix(format!(
-                        "say the function writes it: `mutate {}: Link<…>` in the signature — the caller then marks it `mutate {}` at the call",
-                        link, link
-                    )),
+                    .with_fix(if *of_closure {
+                        format!(
+                            "write the node in a loop instead: `for {} in rack.nodes() {{ ... }}` where the rack is writable",
+                            link
+                        )
+                    } else {
+                        format!(
+                            "say the function writes it: `mutate {}: Link<…>` in the signature — the caller then marks it `mutate {}` at the call",
+                            link, link
+                        )
+                    }),
                 };
                 d.with_why("writing a node is a permission, and permission travels with the link: `n: Link<T>` is a view — it reads the node and everything reachable from it — and `mutate n: Link<T>` is the writable one. It's the same borrow-versus-mutate distinction every other type has, so no second link type is needed and no rack has to be threaded through. A view stays a view when you follow an edge, and can't be passed on as `mutate`; a writer's permission does travel along edges, because an edge only connects nodes in one rack")
             }

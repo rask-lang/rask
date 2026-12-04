@@ -331,6 +331,9 @@ pub struct OwnershipChecker<'a> {
     /// being walked. They follow the function rules; only the fix is spelled
     /// differently, `|take p: T|` (mem.closures/CP4).
     closure_params: HashSet<String>,
+    /// Parameters of the closures enclosing this one. Captured, an outer
+    /// closure's link parameter is still a view here.
+    enclosing_closure_params: HashSet<String>,
     /// `mutate` parameters: name → declaration span. Consuming one is allowed —
     /// that's what exclusive access is for — but the value has to be back before
     /// the function returns (#815).
@@ -854,6 +857,7 @@ impl<'a> OwnershipChecker<'a> {
             refills: HashMap::new(),
             borrowed_captures: HashMap::new(),
             closure_params: HashSet::new(),
+            enclosing_closure_params: HashSet::new(),
             mutate_params: HashMap::new(),
             ensure_registered: HashSet::new(),
             ensure_spans: HashMap::new(),
@@ -5186,6 +5190,8 @@ impl<'a> OwnershipChecker<'a> {
                 // Only this closure's own: an enclosing closure's parameter
                 // reached from here is a capture, which the capture rules cover.
                 let saved_closure_params = std::mem::take(&mut self.closure_params);
+                let saved_enclosing = self.enclosing_closure_params.clone();
+                self.enclosing_closure_params.extend(saved_closure_params.iter().cloned());
                 let saved_parts = self.parts.clone();
                 // The closure's parameters shadow outer names only inside it.
                 // Left behind, `|v|`'s `Vec` type answered for a later
@@ -5376,6 +5382,7 @@ impl<'a> OwnershipChecker<'a> {
                 self.borrowed_params = saved_borrowed_params;
                 self.mutate_params = saved_mutate_params;
                 self.closure_params = saved_closure_params;
+                self.enclosing_closure_params = saved_enclosing;
                 self.parts = saved_parts;
                 self.binding_types = saved_binding_types;
                 self.leave_scope(saved_decls);
@@ -6112,6 +6119,7 @@ impl<'a> OwnershipChecker<'a> {
                         kind: OwnershipErrorKind::NodeWriteNeedsWritableRack {
                             link: root,
                             rack: Some(rack),
+                            of_closure: false,
                         },
                         span,
                     });
@@ -6125,13 +6133,20 @@ impl<'a> OwnershipChecker<'a> {
             // the one writable rack it could have come from, since an edge only
             // connects co-owned nodes; with none, nothing granted the write.
             None => {
-                let view_param = (self.link_params.contains(&root) || self.closure_params.contains(&root))
+                // The name must still mean the parameter: `if m.get(k)? as o`
+                // inside `f(o: Link<T>)` is a new `o`.
+                let is_param = self.binding_decl_blocks.get(&root).is_some_and(|d| d.param);
+                let in_closure = self.closure_params.contains(&root)
+                    || self.enclosing_closure_params.contains(&root);
+                let view_param = is_param
+                    && (in_closure || self.link_params.contains(&root))
                     && !self.take_link_params.contains(&root);
                 if view_param || self.writable_racks.is_empty() {
                     self.errors.push(OwnershipError {
                         kind: OwnershipErrorKind::NodeWriteNeedsWritableRack {
                             link: root,
                             rack: None,
+                            of_closure: is_param && in_closure,
                         },
                         span,
                     });
@@ -6545,8 +6560,47 @@ impl<'a> OwnershipChecker<'a> {
             return None;
         }
         match self.node_ty(&arg.id) {
-            Some(ty) if self.rack_elem_of(ty).is_none() => None,
+            Some(ty) if !self.type_holds_rack(ty, &mut Vec::new()) => None,
             _ => Some(root),
+        }
+    }
+
+    /// Could a value of this type reach a `Rack`: itself, a field, a type
+    /// argument (`Vec<Rack<T>>`, `Wrap<Rack<T>>`), a variant's payload. An
+    /// argument that can is a rack the callee may delete from.
+    fn type_holds_rack(&self, ty: &rask_types::Type, seen: &mut Vec<rask_types::TypeId>) -> bool {
+        use rask_types::{GenericArg, Type, TypeDef};
+        if self.type_name_of(ty).as_deref() == Some("Rack") {
+            return true;
+        }
+        let (id, args): (rask_types::TypeId, &[GenericArg]) = match ty {
+            Type::Named(id) => (*id, &[]),
+            Type::Generic { base, args } => (*base, args.as_slice()),
+            Type::Tuple(items) | Type::Union(items) => {
+                return items.iter().any(|t| self.type_holds_rack(t, seen));
+            }
+            Type::Array { elem, .. } => return self.type_holds_rack(elem, seen),
+            Type::Result { ok, err } => {
+                return self.type_holds_rack(ok, seen) || self.type_holds_rack(err, seen);
+            }
+            _ => return false,
+        };
+        if args.iter().any(|GenericArg::Type(t)| self.type_holds_rack(t, seen)) {
+            return true;
+        }
+        if seen.contains(&id) {
+            return false;
+        }
+        seen.push(id);
+        match self.program.types.get(id) {
+            Some(TypeDef::Struct { fields, .. }) => {
+                fields.clone().iter().any(|(_, t)| self.type_holds_rack(t, seen))
+            }
+            Some(TypeDef::Enum { variants, .. }) => variants
+                .clone()
+                .iter()
+                .any(|(_, ts)| ts.iter().any(|t| self.type_holds_rack(t, seen))),
+            _ => false,
         }
     }
 
@@ -6555,13 +6609,14 @@ impl<'a> OwnershipChecker<'a> {
         // `self` has no written type; its type is the owner's.
         if name == "self" {
             if let Some(ty) = &self.self_ty {
-                return self.rack_elem_of(ty).is_some();
+                return self.type_holds_rack(ty, &mut Vec::new());
             }
         }
-        self.param_types
-            .get(name)
-            .and_then(Option::as_ref)
-            .is_some_and(|ty| self.type_string_holds_rack(ty))
+        let Some(Some(written)) = self.param_types.get(name) else { return false };
+        match self.type_from_name(written) {
+            Some(ty) => self.type_holds_rack(&ty, &mut Vec::new()),
+            None => self.type_string_holds_rack(written),
+        }
     }
 
     /// Does a declared type name hold a `Rack` — directly or in a field?

@@ -2602,7 +2602,7 @@ fn error_rack_delete_undeclared() {
     // `deleting` parameter (#1664) — plus the two-rack blame case below.
     assert_eq!(
         out.matches("error[E0329]").count(),
-        5,
+        7,
         "each unnamed delete is reported once: {}",
         out
     );
@@ -2617,6 +2617,13 @@ fn error_rack_delete_undeclared() {
     assert!(
         out.contains("declare `deleting g`"),
         "the fix names the parameter: {}",
+        out
+    );
+    // A rack inside a `Vec` or a generic struct is still a rack the callee
+    // can delete from.
+    assert!(
+        out.contains("declare `deleting h`"),
+        "a rack in a Vec or a Wrap<T> field is handed over too: {}",
         out
     );
     // And the one that deletes only what it was handed needs nothing — a `take`
@@ -2869,7 +2876,7 @@ fn error_node_write_needs_a_writable_rack() {
     // Named rack, rack in a field, and no rack at all.
     assert_eq!(
         out.matches("error[E0378]").count(),
-        8,
+        9,
         "every way of writing a node without permission: {}",
         out
     );
