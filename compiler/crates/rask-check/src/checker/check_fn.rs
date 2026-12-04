@@ -212,8 +212,7 @@ impl TypeChecker {
         let self_param = f.params.iter().find(|p| p.name == "self");
         let inferred_self_mutate = if let Some(sp) = self_param {
             if !sp.is_mutate && !sp.is_take && !f.is_pub {
-                // Scan body for self mutations
-                Self::body_writes_self(&f.body)
+                Self::body_assigns_self(&f.body)
                     || self.current_self_type.clone().is_some_and(|t| self.body_mutates_self_place(&f.body, &t))
             } else {
                 sp.is_mutate || sp.is_take
@@ -847,16 +846,6 @@ impl TypeChecker {
         }
     }
 
-    /// GC9: Check if body writes to self fields (implies mutate self).
-    /// Conservative: any method call on `self` counts as a write.
-    ///
-    /// Right for GC9, which uses it to *infer* `mutate` on a private method —
-    /// over-inferring there is harmless. Wrong for anything that reports an
-    /// error; use `body_assigns_self` for that.
-    pub(super) fn body_writes_self(body: &[Stmt]) -> bool {
-        body.iter().any(|stmt| Self::stmt_writes_self(stmt, true))
-    }
-
     /// GC9 for a write the syntactic scan can't see: a mutating method on a
     /// field or element of `self`, `self.lines.push(t)`, or one handed on as
     /// `mutate self.lines`. Whether `push` writes depends on the field's
@@ -873,9 +862,19 @@ impl TypeChecker {
             fn expr(&mut self, e: &'a Expr) -> bool {
                 let place = |x: &Expr| self.checker.self_place_type(x, self.self_ty);
                 match &e.kind {
+                    // `self.helper()` and `self.items.push(n)` alike: the
+                    // method's own signature says whether it writes. Guessing
+                    // "any call on `self` writes" made a private reader that
+                    // called another reader `mutate`, and every read-only
+                    // caller of it an error.
                     ExprKind::MethodCall { object, method, .. }
-                        if matches!(object.kind, ExprKind::Field { .. } | ExprKind::Index { .. })
-                            && place(object).is_some_and(|ty| self.checker.method_mutates_self_ty(&ty, method)) =>
+                        if place(object).is_some_and(|ty| {
+                            if matches!(object.kind, ExprKind::Ident(_)) {
+                                self.checker.method_writes_self_ty(&ty, method)
+                            } else {
+                                self.checker.method_mutates_self_ty(&ty, method)
+                            }
+                        }) =>
                     {
                         self.found = true;
                     }
@@ -951,37 +950,33 @@ impl TypeChecker {
         Some(ty)
     }
 
-    /// Definite writes only — an actual assignment into `self`.
-    ///
-    /// GC10 rejects a public method that mutates without saying so, and that
-    /// has to be certain. The conservative walk assumes `self.foo()` mutates
-    /// because it can't see `foo`'s declaration, so a public method that only
-    /// *reads* through a helper was reported as mutating (#513).
+    /// An assignment into `self`, read off the syntax alone. A write through
+    /// a call needs the callee's signature; `body_mutates_self_place` asks it.
     pub(super) fn body_assigns_self(body: &[Stmt]) -> bool {
-        body.iter().any(|stmt| Self::stmt_writes_self(stmt, false))
+        body.iter().any(|stmt| Self::stmt_writes_self(stmt))
     }
 
-    fn stmt_writes_self(stmt: &Stmt, conservative: bool) -> bool {
+    fn stmt_writes_self(stmt: &Stmt) -> bool {
         match &stmt.kind {
             StmtKind::Assign { target, value, .. } => {
-                Self::expr_targets_self(target) || Self::expr_writes_self(value, conservative)
+                Self::expr_targets_self(target) || Self::expr_writes_self(value)
             }
-            StmtKind::Expr(e) => Self::expr_writes_self(e, conservative),
+            StmtKind::Expr(e) => Self::expr_writes_self(e),
             StmtKind::Let { init, .. } | StmtKind::Mut { init, .. } => {
-                Self::expr_writes_self(init, conservative)
+                Self::expr_writes_self(init)
             }
             StmtKind::LetTuple { init, .. } | StmtKind::MutTuple { init, .. } => {
-                Self::expr_writes_self(init, conservative)
+                Self::expr_writes_self(init)
             }
             StmtKind::LetPattern { init, else_branch, .. } => {
-                Self::expr_writes_self(init, conservative)
-                    || else_branch.as_ref().is_some_and(|e| Self::expr_writes_self(e, conservative))
+                Self::expr_writes_self(init)
+                    || else_branch.as_ref().is_some_and(|e| Self::expr_writes_self(e))
             }
-            StmtKind::Return(Some(e)) => Self::expr_writes_self(e, conservative),
-            StmtKind::Break { value: Some(v), .. } => Self::expr_writes_self(v, conservative),
+            StmtKind::Return(Some(e)) => Self::expr_writes_self(e),
+            StmtKind::Break { value: Some(v), .. } => Self::expr_writes_self(v),
             StmtKind::While { body, .. } | StmtKind::For { body, .. }
             | StmtKind::Loop { body, .. } | StmtKind::WhileLet { body, .. } => {
-                body.iter().any(|s| Self::stmt_writes_self(s, conservative))
+                body.iter().any(|s| Self::stmt_writes_self(s))
             }
             _ => false,
         }
@@ -998,39 +993,26 @@ impl TypeChecker {
     }
 
     /// Check if an expression contains self-mutating method calls.
-    fn expr_writes_self(expr: &Expr, conservative: bool) -> bool {
+    fn expr_writes_self(expr: &Expr) -> bool {
         match &expr.kind {
-            ExprKind::MethodCall { object, .. } if conservative => {
-                // Conservative: a direct method call on self (`self.foo()`)
-                // is assumed to mutate. Without a second pass over all
-                // declarations we can't know whether `foo` is `self` or
-                // `mutate self`. Marking the enclosing private method as
-                // mutate is safe — it's inference for the common case.
-                if let Some(name) = object.name() {
-                    if name == "self" {
-                        return true;
-                    }
-                }
-                false
-            }
-            ExprKind::Block(stmts) => stmts.iter().any(|s| Self::stmt_writes_self(s, conservative)),
+            ExprKind::Block(stmts) => stmts.iter().any(|s| Self::stmt_writes_self(s)),
             ExprKind::If { then_branch, else_branch, .. }
             | ExprKind::IfLet { then_branch, else_branch, .. } => {
-                Self::expr_writes_self(then_branch, conservative)
-                    || else_branch.as_ref().map_or(false, |e| Self::expr_writes_self(e, conservative))
+                Self::expr_writes_self(then_branch)
+                    || else_branch.as_ref().map_or(false, |e| Self::expr_writes_self(e))
             }
             ExprKind::Match { arms, .. } => {
-                arms.iter().any(|arm| Self::expr_writes_self(&arm.body, conservative))
+                arms.iter().any(|arm| Self::expr_writes_self(&arm.body))
             }
-            ExprKind::Try { expr, .. } => Self::expr_writes_self(expr, conservative),
+            ExprKind::Try { expr, .. } => Self::expr_writes_self(expr),
             ExprKind::Unwrap { expr, .. } | ExprKind::IsPresent { expr, .. } => {
-                Self::expr_writes_self(expr, conservative)
+                Self::expr_writes_self(expr)
             }
             ExprKind::Unsafe { body } | ExprKind::Comptime { body } => {
-                body.iter().any(|s| Self::stmt_writes_self(s, conservative))
+                body.iter().any(|s| Self::stmt_writes_self(s))
             }
             ExprKind::Loop { body, .. } => {
-                body.iter().any(|s| Self::stmt_writes_self(s, conservative))
+                body.iter().any(|s| Self::stmt_writes_self(s))
             }
             _ => false,
         }
