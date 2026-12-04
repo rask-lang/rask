@@ -34,7 +34,7 @@ Most of Rust's complexity comes from one feature: storable references. Once a re
 
 Remove storable references, and the entire lifetime system becomes unnecessary.
 
-In Rask, references are temporary. You can borrow a value for an expression or a `with` block, but you can't store that borrow anywhere. For complex data structures — graphs, caches, entity systems — you use handles: validated indices into typed pools, with generation counters that catch stale access.
+In Rask, references are temporary. You can borrow a value for an expression or a `with` block, but you can't store that borrow anywhere. Graphs, caches and entity systems get the one stored reference there is: a `Rack<T>` owns the nodes, and a struct field may hold a `Link<T>` into it. Deleting a node sets every link pointing at it to `none` before the delete returns, so there is never a stale one to catch.
 
 Here's what that looks like in practice. A Rust function that processes borrowed data:
 
@@ -74,9 +74,11 @@ Most of Rask is assembled from existing ideas. I'm not claiming otherwise.
 - Simplicity as a design goal — Go
 - Compile-time execution (`comptime`) — Zig
 - Value semantics as the foundation — Hylo
-- Generational references as a concept — Vale
 - Deferred cleanup (`ensure`) — Swift's `defer`, Go's `defer`
 - Result types and error propagation — Rust, ML family
+- `extend` blocks and `T?` — Kotlin
+- Build scripts as real code — Jai
+- Bit-level pattern matching — Erlang
 
 **What Rask combines differently:**
 - **Block-scoped references as the entire model** — not a restriction layered on top, but the foundation everything else builds on
@@ -173,7 +175,7 @@ Rask is more pragmatic. I hit problems that pure MVS doesn't solve and built ext
 - **Racks and links for graphs and cycles.** Hylo doesn't have a built-in answer for self-referential structures. Entity-component systems, dependency graphs, caches with cross-references — all of them need one. A `Rack<T>` owns the nodes; a `Link<T>` is a stored reference to one, and deleting a node nulls every edge pointing at it before the delete returns, so there is no stale link to check for.
 - **`with` blocks with control flow.** Hylo uses subscripts (similar to computed properties) for scoped access. These are closures underneath, which means you can't `return` from the enclosing function, `break` from a loop, or `try` an error inside them. Rask's `with` is a real lexical block — all control flow works.
 - **Context clauses.** An allocator that every layer needs, and that no layer's signature is about, is threaded with `using Allocator` — implicit where it's noise, explicit where it matters (public API boundaries).
-- **Custom allocators.** Arena, FixedBuffer, and scoped allocation blocks — all using the same `using` context mechanism as pools. Compiler-enforced scope restriction replaces lifetime annotations. Hylo doesn't specify custom allocator support.
+- **Custom allocators.** Arena, FixedBuffer, and scoped allocation blocks, all through `using Allocator`. Compiler-enforced scope restriction replaces lifetime annotations. Hylo doesn't specify custom allocator support.
 - **Concurrency model.** Green tasks, channels, must-use handles, thread pools. Hylo doesn't specify a concurrency story yet.
 
 Hylo may well end up being the better language. It has stronger theoretical backing. Rask's bet is that the practical extensions matter more than formal elegance for building real software — and that you can only discover the right extensions by trying to build real programs.
@@ -196,7 +198,7 @@ This is a narrow audience. Most developers don't need a new language. If Go or p
 
 **Nanosecond-budget hot paths.** Reading through a link is free — a pointer hop, same as any field. Writing an *edge* isn't quite: it costs ~2.6 ns against ~2.9 ns for a raw pointer store, because the rack records the incoming edge so it can null it on delete. For audio engines, HFT, or inner loops rewiring many entities per frame, that's a real number to know about.
 
-**Anyone who needs production-ready today.** Rask is in design phase. The interpreter runs programs. There's no optimizing compiler. Don't build your startup on this.
+**Anyone who needs production-ready today.** The compiler runs real programs, but it still frees memory wrongly in known cases and nothing is stable. Don't build your startup on this.
 
 **People who like Rust's borrow checker.** It's genuinely more powerful than what Rask offers. If lifetimes and `'a` annotations feel like useful documentation to you rather than overhead, Rust is the better choice. Rask trades expressiveness for simplicity — that's not universally better.
 
@@ -284,7 +286,7 @@ Go gives you this with garbage collection. Rask gives you this with deterministi
 
 ### Custom allocators
 
-Arena-scoped memory, fixed-buffer allocation for embedded, request-scoped scratch space — all using the same `using` context mechanism as pools. No Zig-style parameter threading, no lifetime annotations.
+Arena-scoped memory, fixed-buffer allocation for embedded, request-scoped scratch space, all through `using Allocator`. No Zig-style parameter threading, no lifetime annotations.
 
 ```rask
 func handle_request(req: Request) -> Response {
@@ -415,9 +417,9 @@ These compound. The Rask version has less noise on every line, and `ensure` is a
 
 ## Status
 
-Design phase. Working interpreter. All five validation programs exist as source; three run in the interpreter (grep clone, game loop, text editor). The HTTP server and sensor processor exercise concurrency and resource types — the areas with the most unresolved design questions. No optimizing compiler; handle overhead and string refcount elision are estimated, not measured.
+v0.7.0. The compiler (Cranelift) and the interpreter both run all five validation programs: the grep clone, the game loop, the text editor, the HTTP JSON server and the sensor processor. Tasks are preempted fibers on Linux and OS threads on macOS.
 
-The question being answered right now is whether the approach is viable — not whether the implementation is ready.
+Not memory-safe yet. The design is; natively compiled code still leaks or frees twice in known cases, and the [issue tracker](https://github.com/rask-lang/rask/issues) lists them. The string refcount figures above are estimates, not measurements.
 
 **Dig deeper:**
 - [CORE_DESIGN.md](specs/CORE_DESIGN.md) — full design rationale
