@@ -4236,12 +4236,9 @@ impl<'a> MirLowerer<'a> {
             self.bind_tested_pattern(&test, pattern, expr, val.clone(), bind_ty, is_niche, &val_ty);
             let (then_val, then_ty) = self.lower_expr(then_branch)?;
             self.restore_names(outer);
-            let result_local = self.builder.alloc_temp(then_ty.clone());
+            let result_slot = self.match_result_slot(is_stmt);
             if self.builder.current_block_unterminated() {
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                    dst: result_local,
-                    rvalue: MirRValue::Use(then_val),
-                }));
+                self.assign_arm_result(result_slot, then_val);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
             }
 
@@ -4267,24 +4264,18 @@ impl<'a> MirLowerer<'a> {
                     }
                 }
                 if self.builder.current_block_unterminated() {
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                        dst: result_local,
-                        rvalue: MirRValue::Use(else_val),
-                    }));
+                    self.assign_arm_result(result_slot, else_val);
                 }
             } else if self.builder.current_block_unterminated() {
                 // No else branch — initialize to default zero value
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                    dst: result_local,
-                    rvalue: MirRValue::Use(MirOperand::Constant(MirConst::Int(0))),
-                }));
+                self.assign_arm_result(result_slot, MirOperand::Constant(MirConst::Int(0)));
             }
             if self.builder.current_block_unterminated() {
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
             }
 
             self.builder.switch_to_block(merge_block);
-            Ok((MirOperand::Local(result_local), then_ty))
+            Ok(self.match_result(result_slot, then_ty))
         }
 
     /// ER22: what `else as e` holds after `if val is <pattern>` missed — the

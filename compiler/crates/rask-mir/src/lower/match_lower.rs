@@ -1907,11 +1907,11 @@ impl<'a> MirLowerer<'a> {
     /// as unit throws its value away, so its arms needn't agree and nothing
     /// gathers them: one slot typed by the first arm got a `string` from one
     /// arm and a struct from the next.
-    fn match_result_slot(&mut self, is_stmt: bool) -> Option<crate::LocalId> {
+    pub(super) fn match_result_slot(&mut self, is_stmt: bool) -> Option<crate::LocalId> {
         (!is_stmt).then(|| self.builder.alloc_temp(MirType::I64))
     }
 
-    fn assign_arm_result(&mut self, slot: Option<crate::LocalId>, value: MirOperand) {
+    pub(super) fn assign_arm_result(&mut self, slot: Option<crate::LocalId>, value: MirOperand) {
         if let Some(dst) = slot {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                 dst,
@@ -1924,7 +1924,7 @@ impl<'a> MirLowerer<'a> {
     // as a placeholder word. Now that the arms have reported one, give it the
     // real one: assigning an f64 into an `i64` local converts rather than
     // reinterprets, so `match n { 1 => 2.5, _ => 0.0 }` was 2 (#973).
-    fn match_result(&mut self, slot: Option<crate::LocalId>, ty: MirType) -> TypedOperand {
+    pub(super) fn match_result(&mut self, slot: Option<crate::LocalId>, ty: MirType) -> TypedOperand {
         match slot {
             Some(local) => {
                 self.builder.set_local_type(local, ty.clone());

@@ -1132,14 +1132,17 @@ impl TypeChecker {
                     if else_binding.is_some() {
                         self.pop_scope();
                     }
-                    if is_stmt {
-                        return Type::Unit;
+                    if !is_stmt {
+                        self.ctx.add_constraint(TypeConstraint::Equal(
+                            then_ty.clone(),
+                            else_ty,
+                            expr.span,
+                        ));
                     }
-                    self.ctx.add_constraint(TypeConstraint::Equal(
-                        then_ty.clone(),
-                        else_ty,
-                        expr.span,
-                    ));
+                }
+                // A statement's value is discarded, with or without an else.
+                if is_stmt {
+                    return Type::Unit;
                 }
                 then_ty
             }
