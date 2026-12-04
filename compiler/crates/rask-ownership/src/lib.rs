@@ -1317,6 +1317,18 @@ impl<'a> OwnershipChecker<'a> {
     /// because the modes are part of the value's type (type.functions/FT1).
     /// A callee the checker left untyped falls back to the declaration of
     /// that name.
+    /// The callee is the compiler's builtin, not a program function that
+    /// took its name. `drop`, `skip` and `expect_fail` aren't reserved, so
+    /// the written name alone doesn't say which (#2144).
+    pub(crate) fn is_builtin_call(&self, func: &Expr) -> bool {
+        self.program.resolutions.get(&func.id).map_or(true, |sym| {
+            matches!(
+                self.program.symbols.get(*sym).map(|s| &s.kind),
+                Some(rask_resolve::SymbolKind::BuiltinFunction { .. })
+            )
+        })
+    }
+
     fn callee_take_params(&self, func: &Expr) -> Option<Vec<bool>> {
         match self.node_ty(&func.id) {
             Some(Type::Fn { params, .. }) => {
@@ -4446,7 +4458,7 @@ impl<'a> OwnershipChecker<'a> {
                     // that, `drop(p)` didn't consume `p`: the leak was reported on
                     // a value that had just been freed, and freeing it twice drew
                     // no error at all (#819). mem.owned/OW3 says it consumes.
-                    if name == "drop" {
+                    if name == "drop" && self.is_builtin_call(func) {
                         self.check_drop_of_a_field(args);
                         Some(vec![true])
                     } else {
@@ -4525,7 +4537,7 @@ impl<'a> OwnershipChecker<'a> {
                         // reason to write it is to go on using the box (#882).
                         // `drop(src.items)` has its own message (E0890).
                         let callee = callee_name.clone().unwrap_or_else(|| "this call".to_string());
-                        if callee == "drop"
+                        if (callee == "drop" && self.is_builtin_call(func))
                             || !self.check_flow(&arg.expr, Sink::TakeArg { callee }, arg.expr.span)
                         {
                             self.consume_arg_or_commit(&arg.expr, callee_name.as_deref());

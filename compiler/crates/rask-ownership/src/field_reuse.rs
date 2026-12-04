@@ -193,7 +193,7 @@ impl Finder<'_, '_> {
             ExprKind::Unary { op: UnaryOp::Heap, operand } => vec![operand.as_ref()],
             ExprKind::Call { func, args } => {
                 let takes = match func.name() {
-                    Some("drop") => Some(vec![true]),
+                    Some("drop") if c.is_builtin_call(func) => Some(vec![true]),
                     Some(name) => c.fn_take_params.get(name).cloned(),
                     None => None,
                 };

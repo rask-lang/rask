@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// A program's own `skip`, `drop` or `expect_fail` is the function called.
+// A program's own `skip`, `drop` or `expect_fail` is the function called (#2144).
 //
 //     func skip(mutate p: Parser) { p.pos += 1 }
 //
 // Those three builtins aren't reserved, so a program can take the name. The
 // interpreter called the program's function; native called the test
 // framework's `skip`, which panicked with a garbage message, and the checker
-// typed the call as never returning. Taking the name also made the stdlib's
-// own `skip(...)` in `sim.require` resolve to the program's function, since
-// both shared one top level. The stdlib now resolves its bodies against the
-// names it declared.
+// typed the call as never returning. The ownership checker read any
+// `drop(x)` as consuming `x`, so a `drop` that only borrows left `x` moved.
+// Taking the name also made the stdlib's own `skip(...)` in `sim.require`
+// resolve to the program's function, since both shared one top level.
 
-struct Parser { pos: i64 }
+struct Parser { toks: Vec<i64>, pos: i64 }
 
 func skip(mutate p: Parser) {
     p.pos += 1
 }
 
-func drop(n: i64) -> i64 {
-    return n + 1
+func drop(p: Parser) -> i64 {
+    return p.toks.len().wrap<i64>() - p.pos
 }
 
 func expect_fail(n: i64) -> i64 {
@@ -26,10 +26,11 @@ func expect_fail(n: i64) -> i64 {
 }
 
 test "a program's skip, drop and expect_fail are its own" {
-    mut p = Parser(pos: 0)
+    mut p = Parser(toks: [1, 2, 3], pos: 0)
     skip(mutate p)
     skip(mutate p)
     assert p.pos == 2
-    assert drop(1) == 2
+    assert drop(p) == 1
+    assert p.pos == 2
     assert expect_fail(3) == 6
 }
