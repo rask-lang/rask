@@ -691,6 +691,14 @@ impl<'a> MirLowerer<'a> {
                 }
                 let r = self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init);
                 self.mark_consumed_by(init);
+                // `let tmp = src.items`: the same view under a name of its own.
+                if let Some((_, t)) = self.last_view.take().filter(|(id, _)| *id == init.id) {
+                    let bound = self.locals.get(name).map(|(l, _)| *l);
+                    if let (Some(l), Some(mut view)) = (bound, self.builder.view(t).cloned()) {
+                        view.bound = Some((name.clone(), stmt.span));
+                        self.builder.note_view(l, view);
+                    }
+                }
                 r
             }
 

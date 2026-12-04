@@ -2413,6 +2413,9 @@ pub struct MirLowerer<'a> {
     /// `value.(name)` reads them so a field name can be given a name of its own
     /// (`let which = comptime { "y" }`) instead of being spelled inline (#930).
     comptime_strings: HashMap<String, String>,
+    /// The last field read noted as a view: its expression and local. A
+    /// `let` bound straight to that expression is the view under a name.
+    last_view: Option<(rask_ast::NodeId, LocalId)>,
     /// Raw pointers whose block lowering saw made, by the local holding them.
     /// See `PtrBlock`.
     ptr_blocks: HashMap<LocalId, PtrBlock>,
@@ -4916,6 +4919,7 @@ impl<'a> MirLowerer<'a> {
             in_test_body: fn_decl.attrs.iter().any(|a| a.is("test_body")),
             pending_try_step: None,
             comptime_strings: HashMap::new(),
+            last_view: None,
             ptr_blocks: HashMap::new(),
         };
 

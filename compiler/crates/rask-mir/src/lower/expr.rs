@@ -1686,9 +1686,15 @@ impl<'a> MirLowerer<'a> {
                 self.lower_field_move_out(expr)
             }
             ExprKind::Field { .. } | ExprKind::Index { .. } if self.through_pointer(expr) => {
-                self.read_pointer_place(expr)
+                let read = self.read_pointer_place(expr)?;
+                self.note_field_view(expr, &read.0);
+                Ok(read)
             }
-            ExprKind::Field { object, field } => self.lower_field(expr, object, field),
+            ExprKind::Field { object, field } => {
+                let read = self.lower_field(expr, object, field)?;
+                self.note_field_view(expr, &read.0);
+                Ok(read)
+            }
 
             // Dynamic field access: value.(expr) — CT49 resolves this to a
             // direct field access once `expr` is comptime-known. See
@@ -3154,6 +3160,30 @@ impl<'a> MirLowerer<'a> {
             args: vec![block, MirOperand::Constant(MirConst::Int(size as i64))],
         }));
         Ok((MirOperand::Local(dst), payload))
+    }
+
+    /// `expr` is a field read that landed in temporary `op`: when the
+    /// field isn't Copy, the temporary is a view of it (mem.borrowing/S1),
+    /// which the ownership check follows.
+    fn note_field_view(&mut self, expr: &Expr, op: &MirOperand) {
+        let MirOperand::Local(t) = op else { return };
+        if !matches!(expr.kind, ExprKind::Field { .. }) || !self.builder.is_temp(*t) {
+            return;
+        }
+        let Some(ty) = self.ctx.lookup_raw_type(expr.id) else { return };
+        // A linear field moves out with what it owes, and a link copies.
+        if self.ctx.type_defs.is_copy(&ty) || self.ctx.type_defs.is_linear_value(&ty) || self.ctx.is_link_type(&ty) {
+            return;
+        }
+        let (base, fields) = Self::peel_field_path(expr);
+        // `IoError.Eof` names a variant, not a variable's field.
+        let Some(root) = base.name().filter(|n| self.locals.contains_key(*n)) else { return };
+        let path = std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".");
+        self.builder.note_view(
+            *t,
+            crate::FieldView { path, root: root.to_string(), ty: ty.to_string(), at: expr.span, bound: None },
+        );
+        self.last_view = Some((expr.id, *t));
     }
 
     fn lower_field(&mut self, expr: &Expr, object: &Expr, field: &str) -> Result<TypedOperand, LoweringError> {

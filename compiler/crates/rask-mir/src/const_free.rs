@@ -183,6 +183,7 @@ fn build(owned: &[(String, Release, MirType)]) -> MirFunction {
         declared_params: Default::default(),
         linear_locals: Default::default(),
         empty_values: Default::default(),
+        views: Default::default(),
         params: Vec::new(),
         ret_ty: MirType::Void,
         locals,

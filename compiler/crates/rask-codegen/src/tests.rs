@@ -74,6 +74,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![],
@@ -103,6 +104,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
@@ -132,6 +134,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![
                 local(0, "a", MirType::I32, true),
                 local(1, "b", MirType::I32, true),
@@ -179,6 +182,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![
                 local(0, "a", MirType::I32, true),
                 local(1, "b", MirType::I32, true),
@@ -212,6 +216,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![
@@ -247,6 +252,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
@@ -265,6 +271,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
@@ -300,6 +307,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![local(0, "n", MirType::I32, true)],
             ret_ty: MirType::I32,
             locals: vec![
@@ -361,6 +369,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![local(0, "n", MirType::I32, true)],
             ret_ty: MirType::I32,
             locals: vec![
@@ -433,6 +442,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![
                 local(0, "a", MirType::I32, true),
                 local(1, "b", MirType::I32, true),
@@ -466,6 +476,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![local(0, "n", MirType::I32, true)],
             ret_ty: MirType::I32,
             locals: vec![
@@ -528,6 +539,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![],
@@ -569,6 +581,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![local(0, "x", MirType::I32, true)],
             ret_ty: MirType::I64,
             locals: vec![
@@ -610,6 +623,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
@@ -645,6 +659,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
@@ -677,6 +692,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![],
@@ -719,6 +735,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![local(0, "p", struct_layout_id.clone(), true)],
             ret_ty: MirType::I32,
             locals: vec![
@@ -762,6 +779,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![
@@ -808,6 +826,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![local(0, "r", enum_ty.clone(), true)],
             ret_ty: MirType::U8,
             locals: vec![
@@ -852,6 +871,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![local(0, "r", enum_ty.clone(), true)],
             ret_ty: MirType::I32,
             locals: vec![
@@ -910,6 +930,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::Ptr,
             locals: vec![
@@ -948,6 +969,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::Ptr,
             locals: vec![
@@ -987,6 +1009,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![
@@ -1028,6 +1051,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
@@ -1063,6 +1087,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
@@ -1102,6 +1127,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1149,6 +1175,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![
@@ -1191,6 +1218,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::U8,
             locals: vec![
@@ -1232,6 +1260,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1287,6 +1316,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
@@ -1323,6 +1353,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![],
@@ -1358,6 +1389,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::I32,
             locals: vec![],
@@ -1399,6 +1431,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![
@@ -1434,6 +1467,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1468,6 +1502,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![local(0, "x", MirType::I32, true)],
             ret_ty: MirType::Void,
             locals: vec![local(0, "x", MirType::I32, true)],
@@ -1486,6 +1521,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
@@ -1557,6 +1593,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![
                 local(0, "__env", MirType::Ptr, true),
                 local(1, "x", MirType::I64, true),
@@ -1583,6 +1620,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1643,6 +1681,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![
                 local(0, "__env", MirType::Ptr, true),
             ],
@@ -1675,6 +1714,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1752,6 +1792,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![local(0, "__env", MirType::Ptr, true)],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1782,6 +1823,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::Ptr,
             locals: vec![
@@ -1816,6 +1858,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1871,6 +1914,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![
                 local(0, "__env", MirType::Ptr, true),
             ],
@@ -1895,6 +1939,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1966,6 +2011,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![local(0, "__env", MirType::Ptr, true)],
             ret_ty: MirType::I64,
             locals: vec![
@@ -1991,6 +2037,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![local(0, "__env", MirType::Ptr, true)],
             ret_ty: MirType::I64,
             locals: vec![
@@ -2033,6 +2080,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::I64,
             locals: vec![
@@ -2099,6 +2147,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![
                 local(0, "__env", MirType::Ptr, true),
                 local(1, "x", MirType::I64, true),
@@ -2125,6 +2174,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![],
             ret_ty: MirType::I64,
             locals: vec![
@@ -2205,6 +2255,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![
                 local(0, "__env", MirType::Ptr, true),
                 local(1, "x", MirType::I64, true),
@@ -2238,6 +2289,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![
                 local(0, "__env", MirType::Ptr, true),
                 local(1, "x", MirType::I64, true),
@@ -2271,6 +2323,7 @@ mod tests {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: vec![local(0, "flag", MirType::I64, true)],
             ret_ty: MirType::I64,
             locals: vec![

@@ -23,6 +23,8 @@ use rask_ast::Span;
 
 use crate::analysis::{cfg, uses};
 use crate::operand::BinOp;
+pub mod views;
+
 use crate::{BlockId, LocalId, MirFunction, MirOperand, MirRValue, MirStmtKind, MirTerminatorKind, MirType};
 
 /// A variable read after its value was handed on.
@@ -55,6 +57,27 @@ pub enum Finding {
     NotConsumed { name: String, at: Span, maybe: bool, heap: bool },
     /// A value that has to be consumed written over while still held.
     Overwritten { name: String, at: Span },
+    /// A field written over, or emptied, at `at` while a view of it is
+    /// still read afterwards.
+    ViewReplaced { view: crate::FieldView, at: Span },
+    /// A field view handed to something that keeps it.
+    ViewStored { view: crate::FieldView, into: views::Owner, at: Span },
+    /// A view into a parameter the caller still owns, returned.
+    ViewReturned { view: crate::FieldView, at: Span, declared_at: Span, is_mutate: bool, of_closure: bool },
+}
+
+/// Whether a call to `func` keeps argument `i`.
+fn keeps_arg(modes: &Modes, func: &crate::FunctionRef, i: usize) -> bool {
+    if func.shape.is_some() {
+        if i == 0 && func.consumes_receiver() {
+            return true;
+        }
+        if i == 0 && func.borrows_receiver() {
+            return false;
+        }
+        return func.gives(i);
+    }
+    modes.get(&func.name).is_some_and(|m| m.get(i) == Some(&ParamMode::Take))
 }
 
 /// Each function's declared parameter modes, by name: what a call hands on.
@@ -408,16 +431,7 @@ impl Frame<'_> {
 
     /// Whether the call keeps argument `i`.
     fn gives(&self, func: &crate::FunctionRef, i: usize) -> bool {
-        if func.shape.is_some() {
-            if i == 0 && func.consumes_receiver() {
-                return true;
-            }
-            if i == 0 && func.borrows_receiver() {
-                return false;
-            }
-            return func.gives(i);
-        }
-        self.modes.get(&func.name).is_some_and(|m| m.get(i) == Some(&ParamMode::Take))
+        keeps_arg(self.modes, func, i)
     }
 
     /// The variables one statement hands on.
@@ -701,7 +715,11 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         Finding::UseAfterMove(u) => (u.used.start, u.moved.start),
         Finding::GaveAwayBorrowed { at, .. } | Finding::ReturnedBorrowed { at, .. } => (at.start, 0),
         Finding::MutateLeftEmpty { consumed_at, .. } => (consumed_at.start, 0),
-        Finding::NotConsumed { at, .. } | Finding::Overwritten { at, .. } => (at.start, 0),
+        Finding::NotConsumed { at, .. }
+        | Finding::Overwritten { at, .. }
+        | Finding::ViewReplaced { at, .. }
+        | Finding::ViewStored { at, .. }
+        | Finding::ViewReturned { at, .. } => (at.start, 0),
     });
     found
 }

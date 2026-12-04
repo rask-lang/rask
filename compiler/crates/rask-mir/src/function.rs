@@ -4,6 +4,21 @@
 
 use crate::{MirStmt, MirTerminator, MirType};
 
+/// A field read that isn't Copy, as the program wrote it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FieldView {
+    /// `src.items`.
+    pub path: String,
+    /// `src`.
+    pub root: String,
+    /// The field's type, for messages.
+    pub ty: String,
+    /// The read.
+    pub at: rask_ast::Span,
+    /// `let tmp = src.items`: the name and where it was bound.
+    pub bound: Option<(String, rask_ast::Span)>,
+}
+
 /// MIR function
 #[derive(Debug, Clone)]
 pub struct MirFunction {
@@ -24,6 +39,10 @@ pub struct MirFunction {
     pub linear_locals: std::collections::BTreeSet<LocalId>,
     /// Temporaries holding `none`: a linear variable given one owes nothing.
     pub empty_values: std::collections::BTreeSet<LocalId>,
+    /// Locals holding a field read that isn't Copy: a view of storage the
+    /// struct still holds (mem.borrowing/S1). The temporary the read lands
+    /// in, and a `let` bound straight to one.
+    pub views: std::collections::BTreeMap<LocalId, FieldView>,
     pub params: Vec<MirLocal>,
     pub ret_ty: MirType,
     pub locals: Vec<MirLocal>,

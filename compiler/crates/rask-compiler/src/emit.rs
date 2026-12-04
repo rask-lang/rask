@@ -743,12 +743,18 @@ fn collect_vtables(functions: &[MirFunction], mono: &MonoProgram) -> Vec<rask_co
 /// What the ownership check on MIR finds (v0.8 part B, #2123). A generic
 /// body lowered at several instances reports each mistake once.
 pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> {
-    let functions = lower_unoptimized(input, &Entry::Main)?;
+    let (target, functions) = lower_then(input, &Entry::Main, |ctx, functions| Ok((ctx.target(), functions)))?;
     let modes = rask_mir::check::modes_of(&functions);
+    let program = rask_mir::check::views::Program::of(&functions, target);
+    let layouts = &input.mono.struct_layouts;
     let mut seen = HashSet::new();
     Ok(functions
         .iter()
-        .flat_map(|f| rask_mir::check::check(f, &modes))
+        .flat_map(|f| {
+            let mut found = rask_mir::check::check(f, &modes);
+            found.extend(rask_mir::check::views::check(f, &modes, &program, target));
+            found
+        })
         .filter(|f| seen.insert(f.clone()))
         .map(|f| {
             use rask_mir::check::Finding;
@@ -786,6 +792,54 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::Overwritten { name, at } => (K::LinearOverwritten { name, consume: Vec::new() }, at),
                 Finding::NotConsumed { name, at, heap: true, .. } => (K::OwnedNotConsumed { name }, at),
                 Finding::NotConsumed { name, at, .. } => (K::ResourceNotConsumed { name, consume: Vec::new() }, at),
+                Finding::ViewReplaced { view, at } => (
+                    K::ViewOutlivedReplace {
+                        name: view.bound.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| view.path.clone()),
+                        viewed_at: view.bound.as_ref().map(|(_, s)| *s).unwrap_or(view.at),
+                        path: view.path,
+                        element: false,
+                    },
+                    at,
+                ),
+                Finding::ViewStored { view, into, at } => {
+                    use rask_mir::check::views::Owner;
+                    use rask_ownership::Sink;
+                    let field_name = |layout: u32, field: u32| {
+                        let l = layouts.get(layout as usize);
+                        let f = l.and_then(|l| l.fields.get(field as usize)).map(|f| f.name.clone()).unwrap_or_default();
+                        (l.map(|l| l.name.clone()).unwrap_or_default(), f)
+                    };
+                    let into = match into {
+                        Owner::Variable(place) => Sink::Place { place: place.clone(), root: place },
+                        Owner::Field { variable: Some(v), layout, field } => {
+                            let (_, f) = field_name(layout, field);
+                            Sink::Place { place: format!("{v}.{f}"), root: v }
+                        }
+                        Owner::Field { variable: None, layout, field } => {
+                            let (ty, field) = field_name(layout, field);
+                            Sink::StructField { ty, field }
+                        }
+                        Owner::Element => Sink::Element,
+                        Owner::Payload => Sink::Payload { variant: "Some".to_string() },
+                        Owner::TakeArg(callee) => Sink::TakeArg { callee },
+                        Owner::Closure => Sink::Closure,
+                    };
+                    (
+                        K::FieldViewStored { into, path: view.path, root: view.root, field_ty: view.ty, bound: view.bound },
+                        at,
+                    )
+                }
+                Finding::ViewReturned { view, at, declared_at, is_mutate, of_closure } => (
+                    K::BorrowedFieldEscapes {
+                        path: view.path,
+                        root: view.root,
+                        field_ty: Some(view.ty),
+                        declared_at,
+                        is_mutate,
+                        of_closure,
+                    },
+                    at,
+                ),
             };
             rask_diagnostics::ToDiagnostic::to_diagnostic(&rask_ownership::OwnershipError { kind, span })
         })

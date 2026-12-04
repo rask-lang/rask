@@ -28,6 +28,7 @@ impl BlockBuilder {
             declared_params: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
+            views: Default::default(),
             params: Vec::new(),
             ret_ty,
             locals: Vec::new(),
@@ -145,12 +146,27 @@ impl BlockBuilder {
         self.function.empty_values.insert(local);
     }
 
+    /// `local` holds a field read that isn't Copy.
+    pub fn note_view(&mut self, local: LocalId, view: crate::FieldView) {
+        self.function.views.insert(local, view);
+    }
+
+    /// The view `local` holds, if it holds one.
+    pub fn view(&self, local: LocalId) -> Option<&crate::FieldView> {
+        self.function.views.get(&local)
+    }
+
     /// `local` is a parameter the program wrote, declared at `at`.
     pub fn declare_param(&mut self, local: LocalId, at: rask_ast::Span, of_closure: bool, linear: bool) {
         self.function.declared_params.push(crate::function::DeclaredParam { local, at, of_closure, linear });
     }
 
     /// Is this local one of the function's parameters?
+    /// A local lowering made, not one the program named.
+    pub fn is_temp(&self, id: LocalId) -> bool {
+        self.function.locals.iter().any(|l| l.id == id && l.name.is_none())
+    }
+
     pub fn is_param(&self, id: LocalId) -> bool {
         self.function.params.iter().any(|p| p.id == id)
     }
