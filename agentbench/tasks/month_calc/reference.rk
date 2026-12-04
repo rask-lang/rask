@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+enum CalcError {
+    Empty
+    DivisionByZero(column: usize)
+    Unexpected(c: char, column: usize)
+    UnexpectedEnd
+}
+
+struct Parser {
+    chars: Vec<char>
+    pos: usize
+}
+
+extend Parser {
+    func peek(mutate self) -> char? {
+        while self.pos < self.chars.len() && self.chars[self.pos] == ' ' {
+            self.pos += 1
+        }
+        if self.pos < self.chars.len() { return self.chars[self.pos] }
+        return none
+    }
+
+    func unexpected(self) -> CalcError {
+        if self.pos < self.chars.len() {
+            return CalcError.Unexpected(c: self.chars[self.pos], column: self.pos + 1)
+        }
+        return CalcError.UnexpectedEnd
+    }
+
+    func expr(mutate self) -> i64 or CalcError {
+        mut value = try self.term()
+        loop {
+            let op = self.peek() ?? break
+            if op != '+' && op != '-' { break }
+            self.pos += 1
+            let right = try self.term()
+            value = if op == '+' { value + right } else { value - right }
+        }
+        return value
+    }
+
+    func term(mutate self) -> i64 or CalcError {
+        mut value = try self.unary()
+        loop {
+            let op = self.peek() ?? break
+            if op != '*' && op != '/' && op != '%' { break }
+            let column = self.pos + 1
+            self.pos += 1
+            let right = try self.unary()
+            if op == '*' {
+                value = value * right
+            } else {
+                if right == 0 { return CalcError.DivisionByZero(column: column) }
+                value = if op == '/' { value / right } else { value % right }
+            }
+        }
+        return value
+    }
+
+    func unary(mutate self) -> i64 or CalcError {
+        if self.peek() == '-' {
+            self.pos += 1
+            let inner = try self.unary()
+            return 0 - inner
+        }
+        return try self.atom()
+    }
+
+    func atom(mutate self) -> i64 or CalcError {
+        let c = self.peek() ?? return CalcError.UnexpectedEnd
+        if c == '(' {
+            self.pos += 1
+            let value = try self.expr()
+            if self.peek() != ')' { return self.unexpected() }
+            self.pos += 1
+            return value
+        }
+        if c.is_ascii_digit() {
+            mut value: i64 = 0
+            while self.pos < self.chars.len() && self.chars[self.pos].is_ascii_digit() {
+                value = value * 10 + (self.chars[self.pos] as u32 - '0' as u32) as i64
+                self.pos += 1
+            }
+            return value
+        }
+        return self.unexpected()
+    }
+}
+
+func evaluate(line: string) -> i64 or CalcError {
+    mut p = Parser(chars: line.chars().to_vec(), pos: 0)
+    if p.peek() == none { return CalcError.Empty }
+    let value = try p.expr()
+    if p.peek()? { return p.unexpected() }
+    return value
+}
+
+func solve(input: string) -> string {
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n") {
+        let value = evaluate(line.to_string()) catch e => {
+            out.push(match e {
+                CalcError.Empty => "error: empty",
+                CalcError.DivisionByZero(column) => "error: division by zero at {column}",
+                CalcError.Unexpected(c, column) => "error: unexpected '{c}' at {column}",
+                CalcError.UnexpectedEnd => "error: unexpected end",
+            })
+            continue
+        }
+        out.push("{value}")
+    }
+    return out.join("\n")
+}

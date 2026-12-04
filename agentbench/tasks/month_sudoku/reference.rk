@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import string.StringBuilder
+
+// Each row, column and box keeps a bit mask of the digits it already has.
+struct Board {
+    cells: Vec<i64>
+    rows: Vec<i64>
+    cols: Vec<i64>
+    boxes: Vec<i64>
+}
+
+func box_of(cell: usize) -> usize {
+    return (cell / 27) * 3 + (cell % 9) / 3
+}
+
+extend Board {
+    func used(self, cell: usize) -> i64 {
+        return self.rows[cell / 9] | self.cols[cell % 9] | self.boxes[box_of(cell)]
+    }
+
+    func place(mutate self, cell: usize, digit: i64) {
+        let bit = 1 << digit
+        self.cells[cell] = digit
+        self.rows[cell / 9] = self.rows[cell / 9] | bit
+        self.cols[cell % 9] = self.cols[cell % 9] | bit
+        self.boxes[box_of(cell)] = self.boxes[box_of(cell)] | bit
+    }
+
+    func clear(mutate self, cell: usize, digit: i64) {
+        let bit = 1 << digit
+        self.cells[cell] = 0
+        self.rows[cell / 9] = self.rows[cell / 9] ^ bit
+        self.cols[cell % 9] = self.cols[cell % 9] ^ bit
+        self.boxes[box_of(cell)] = self.boxes[box_of(cell)] ^ bit
+    }
+
+    // Fill the empty cell with the fewest candidates first.
+    func search(mutate self) -> bool {
+        mut best: usize? = none
+        mut best_count = 10
+        for cell in 0..81 {
+            if self.cells[cell] != 0 { continue }
+            let used = self.used(cell)
+            mut count = 0
+            for d in 1..=9 {
+                if used & (1 << d) == 0 { count += 1 }
+            }
+            if count < best_count {
+                best = cell
+                best_count = count
+            }
+        }
+        let cell = best ?? return true
+        let used = self.used(cell)
+        for d in 1..=9 {
+            if used & (1 << d) != 0 { continue }
+            self.place(cell, d)
+            if self.search() { return true }
+            self.clear(cell, d)
+        }
+        return false
+    }
+}
+
+func solve(input: string) -> string {
+    mut board = Board(cells: Vec.new(), rows: Vec.new(), cols: Vec.new(), boxes: Vec.new())
+    for _ in 0..81 { board.cells.push(0) }
+    for _ in 0..9 {
+        board.rows.push(0)
+        board.cols.push(0)
+        board.boxes.push(0)
+    }
+    mut cell: usize = 0
+    for line in input.split("\n") {
+        let text = line.trim().to_string()
+        if text.is_empty() { continue }
+        for c in text.chars() {
+            if c != '.' {
+                let d = (c as u32 - '0' as u32) as i64
+                if board.used(cell) & (1 << d) != 0 { return "no solution" }
+                board.place(cell, d)
+            }
+            cell += 1
+        }
+    }
+    if !board.search() { return "no solution" }
+    mut out: Vec<string> = Vec.new()
+    for r in 0..9 {
+        mut sb = StringBuilder.new()
+        for c in 0..9 { sb.push("{board.cells[r * 9 + c]}") }
+        out.push(sb.build())
+    }
+    return out.join("\n")
+}

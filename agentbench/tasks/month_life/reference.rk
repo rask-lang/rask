@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import string.StringBuilder
+
+func solve(input: string) -> string {
+    let newline = input.index_of("\n") ?? input.len()
+    let generations = input[0..newline].trim().parse<i64>()!
+    mut grid: Vec<Vec<bool>> = Vec.new()
+    if newline < input.len() {
+        for line in input[newline + 1..input.len()].split("\n") {
+            if line.trim().is_empty() { continue }
+            grid.push(line.chars().map(|c| c == '#').to_vec())
+        }
+    }
+    let h = grid.len()
+    let w = if h > 0 { grid[0].len() } else { 0 }
+    for _ in 0..generations {
+        mut next: Vec<Vec<bool>> = Vec.new()
+        for i in 0..h {
+            mut row: Vec<bool> = Vec.new()
+            for j in 0..w {
+                mut alive = 0
+                for a in (if i > 0 { i - 1 } else { 0 })..=(if i + 1 < h { i + 1 } else { i }) {
+                    for b in (if j > 0 { j - 1 } else { 0 })..=(if j + 1 < w { j + 1 } else { j }) {
+                        if (a != i || b != j) && grid[a][b] { alive += 1 }
+                    }
+                }
+                row.push(alive == 3 || (alive == 2 && grid[i][j]))
+            }
+            next.push(row)
+        }
+        grid = next
+    }
+    mut out: Vec<string> = Vec.new()
+    for row in grid {
+        mut sb = StringBuilder.new()
+        for cell in row { sb.push_char(if cell { '#' } else { '.' }) }
+        out.push(sb.build())
+    }
+    return out.join("\n")
+}
