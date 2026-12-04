@@ -514,6 +514,24 @@ impl CallShape {
         self.effects.shrinks || self.effects.drops_elements || self.effects.moves_out
     }
 
+    /// What the call does to its receiver's size or order, when it changes
+    /// either: a place held inside the receiver doesn't survive it
+    /// (mem.borrowing/W2, ctrl.loops/LP14). The word fits "cannot _ `v`".
+    pub fn resizes(&self) -> Option<&'static str> {
+        let e = &self.effects;
+        if e.grows {
+            Some("grow")
+        } else if e.shrinks {
+            Some("shrink")
+        } else if e.drops_elements {
+            Some("empty")
+        } else if e.reorders {
+            Some("reorder")
+        } else {
+            None
+        }
+    }
+
     /// Is the declared answer a `Result` or an optional that mentions one of
     /// the type's own parameters? Its layout is whatever the call site's type
     /// made of them, so lowering reads the checker's type for the call rather

@@ -68,10 +68,24 @@ pub enum Finding {
     /// An element a container lends, bound with `mut`.
     ViewMutable { view: crate::View },
     ViewReturned { view: crate::View, at: Span, declared_at: Span, is_mutate: bool, of_closure: bool },
+    /// A collection a `with` block or loop holds a place in, resized,
+    /// reordered or replaced (`operation`) inside it, by the call `via`
+    /// when its body does it.
+    /// The element a `with` or `for mutate` binds where it sits, handed to
+    /// something that keeps it: the collection still owns it.
+    HeldGivenAway { item: String, collection: String, form: crate::HoldForm, held_at: Span, at: Span },
+    HeldChanged {
+        collection: String,
+        form: crate::HoldForm,
+        held_at: Span,
+        operation: &'static str,
+        via: Option<String>,
+        at: Span,
+    },
 }
 
 /// Whether a call to `func` keeps argument `i`.
-fn keeps_arg(modes: &Modes, func: &crate::FunctionRef, i: usize) -> bool {
+pub(crate) fn keeps_arg(modes: &Modes, func: &crate::FunctionRef, i: usize) -> bool {
     if func.shape.is_some() {
         if i == 0 && func.consumes_receiver() {
             return true;
@@ -724,7 +738,9 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         | Finding::ViewReplaced { at, .. }
         | Finding::ViewStored { at, .. }
         | Finding::ViewReturned { at, .. }
-        | Finding::LentReturned { at, .. } => (at.start, 0),
+        | Finding::LentReturned { at, .. }
+        | Finding::HeldChanged { at, .. }
+        | Finding::HeldGivenAway { at, .. } => (at.start, 0),
         Finding::ViewMutable { view } => (view.bound.as_ref().map_or(view.at, |b| b.1).start, 0),
     });
     found

@@ -41,6 +41,39 @@ pub struct WithValue {
     pub at: rask_ast::Span,
 }
 
+/// What holds a place inside a collection's buffer for a stretch of code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HoldForm {
+    /// `with v[i] as x { ... }`
+    With,
+    /// `for x in v { ... }`
+    For,
+    /// `for mutate x in v { ... }`
+    ForMutate,
+}
+
+/// A `with` block or a loop that holds a place inside a collection, so the
+/// collection may not be resized or replaced until it ends (mem.borrowing/W2,
+/// ctrl.loops/LP8, LP14).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hold {
+    /// The collection, or the local its address or value was read into.
+    pub source: LocalId,
+    /// The bytes of `source` the collection sits in, when it is a field of
+    /// it: offset and length.
+    pub part: Option<(u32, u32)>,
+    /// The collection as written, for messages.
+    pub collection: String,
+    pub form: HoldForm,
+    /// The binding (`with`) or the loop header.
+    pub at: rask_ast::Span,
+    /// The name bound to the element where it sits, when there is one
+    /// (`with v[0] as x`, `for mutate x in v`): the collection still owns it.
+    pub binding: Option<(LocalId, String)>,
+    /// The statements of the body, by block and position.
+    pub body: Vec<(BlockId, usize)>,
+}
+
 /// MIR function
 #[derive(Debug, Clone)]
 pub struct MirFunction {
@@ -67,6 +100,8 @@ pub struct MirFunction {
     pub views: std::collections::BTreeMap<LocalId, View>,
     /// The values `with` blocks end in, which outlive the block's bindings.
     pub with_values: Vec<WithValue>,
+    /// The `with` blocks and loops holding a place in a collection.
+    pub holds: Vec<Hold>,
     /// The parameter a stdlib method's declaration says its result points
     /// into (`Vec.max_by_key` hands back an element of `self`).
     pub lends_from: Option<usize>,

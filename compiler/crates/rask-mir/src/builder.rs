@@ -15,6 +15,9 @@ pub struct BlockBuilder {
     /// Answers built from an element where its collection keeps it, with no
     /// viewing call to say so: a pick over a fixed array or an `enumerate`.
     lent_answers: std::collections::HashSet<LocalId>,
+    /// The holds whose bodies are being lowered: every statement pushed
+    /// meanwhile is part of each.
+    open_holds: Vec<usize>,
 }
 
 impl BlockBuilder {
@@ -33,6 +36,7 @@ impl BlockBuilder {
             empty_values: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
+            holds: Default::default(),
             lends_from: None,
             params: Vec::new(),
             ret_ty,
@@ -57,6 +61,7 @@ impl BlockBuilder {
             next_block_id: 1,
             current_span: Span::new(0, 0),
             lent_answers: Default::default(),
+            open_holds: Vec::new(),
         }
     }
 
@@ -240,7 +245,31 @@ impl BlockBuilder {
             stmt.span = self.current_span;
         }
         let block = &mut self.function.blocks[self.current_block.0 as usize];
+        let at = (self.current_block, block.statements.len());
         block.statements.push(stmt);
+        for &h in &self.open_holds {
+            self.function.holds[h].body.push(at);
+        }
+    }
+
+    /// Start a hold: the statements pushed until `close_hold` are its body.
+    pub fn open_hold(
+        &mut self,
+        source: LocalId,
+        part: Option<(u32, u32)>,
+        collection: String,
+        form: crate::HoldForm,
+        at: Span,
+        binding: Option<(LocalId, String)>,
+    ) -> usize {
+        self.function.holds.push(crate::Hold { source, part, collection, form, at, binding, body: Vec::new() });
+        let h = self.function.holds.len() - 1;
+        self.open_holds.push(h);
+        h
+    }
+
+    pub fn close_hold(&mut self, h: usize) {
+        self.open_holds.retain(|&o| o != h);
     }
 
     pub fn terminate(&mut self, mut term: MirTerminator) {

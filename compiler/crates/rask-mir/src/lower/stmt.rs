@@ -206,6 +206,35 @@ impl<'a> MirLowerer<'a> {
         (base, fields)
     }
 
+    /// A loop body that holds a place in the collection it walks, which
+    /// `source` holds or points at: nothing in it may resize or replace that
+    /// collection (ctrl.loops/LP8, LP14).
+    pub(crate) fn lower_held_body(
+        &mut self,
+        source: Option<crate::LocalId>,
+        walked: &Expr,
+        mutate: bool,
+        binding: Option<(crate::LocalId, String)>,
+        body: &[Stmt],
+    ) -> Result<(), LoweringError> {
+        let Some(source) = source else { return self.lower_body_scoped(body) };
+        let form = if mutate { crate::HoldForm::ForMutate } else { crate::HoldForm::For };
+        let h = self.builder.open_hold(source, None, Self::held_name(walked), form, walked.span, binding);
+        let lowered = self.lower_body_scoped(body);
+        self.builder.close_hold(h);
+        lowered
+    }
+
+    /// The collection a loop or `with` block holds, as written: `h.items` for
+    /// `h.items[0]`, `nested` for `nested[0]`, whose element sits in it.
+    pub(crate) fn held_name(expr: &Expr) -> String {
+        match &expr.kind {
+            ExprKind::Index { object, .. } => Self::held_name(object),
+            ExprKind::Field { object, field } => format!("{}.{field}", Self::held_name(object)),
+            _ => expr.name().unwrap_or("the collection").to_string(),
+        }
+    }
+
     /// Summed byte offset of a whole field path within `base_ty`.
     /// Byte offset of a field path, and how many bytes sit at the end of it.
     /// The width is what tells a store how much to copy — without it a 16-byte
@@ -3037,7 +3066,14 @@ impl<'a> MirLowerer<'a> {
             ensure_depth,
         });
 
-        self.lower_body_scoped(body)?;
+        // A fixed array can't be resized, so walking one holds nothing.
+        let held = (array_len.is_none()).then(|| map_local.unwrap_or(collection));
+        // A `for mutate` binding over a vector is the element where it sits.
+        let in_place_binding = match binding {
+            ForBinding::Single(name) if mutate && !is_map && array_len.is_none() => Some((elem_slot, name.clone())),
+            _ => None,
+        };
+        self.lower_held_body(held, iter_expr, mutate, in_place_binding, body)?;
         self.close_loop_body(ensure_depth, inc_block);
 
         // inc: _i = _i + 1
@@ -3756,7 +3792,8 @@ impl<'a> MirLowerer<'a> {
             ensure_depth,
         });
 
-        self.lower_body_scoped(body)?;
+        let held = (!self.is_fixed_array(chain.source)).then_some(setup.collection);
+        self.lower_held_body(held, chain.source, false, None, body)?;
 
         self.close_loop_body(ensure_depth, setup.inc_block);
         self.loop_stack.pop();

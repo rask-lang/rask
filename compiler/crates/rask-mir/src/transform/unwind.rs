@@ -371,6 +371,7 @@ fn unwind_glue(func: &MirFunction, target: rask_ast::Target) -> Option<MirFuncti
         empty_values: Default::default(),
         views: Default::default(),
         with_values: Default::default(),
+        holds: Default::default(),
         lends_from: None,
         params,
         ret_ty: MirType::Void,

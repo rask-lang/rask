@@ -868,6 +868,7 @@ mod tests {
             empty_values: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
+            holds: Default::default(),
             lends_from: None,
             params: vec![
                 MirLocal { id: local(0), name: Some("vec".into()), ty: MirType::Ptr, is_param: true },
@@ -928,6 +929,7 @@ mod tests {
             empty_values: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
+            holds: Default::default(),
             lends_from: None,
             params: vec![
                 MirLocal { id: local(0), name: Some("vec".into()), ty: MirType::Ptr, is_param: true },
@@ -1045,6 +1047,7 @@ mod tests {
             empty_values: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
+            holds: Default::default(),
             lends_from: None,
             params: vec![
                 MirLocal { id: local(0), name: Some("vec".into()), ty: MirType::Ptr, is_param: true },
@@ -1120,6 +1123,7 @@ mod tests {
             empty_values: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
+            holds: Default::default(),
             lends_from: None,
             params: vec![],
             ret_ty: MirType::Void,
@@ -1157,6 +1161,7 @@ mod tests {
                 empty_values: Default::default(),
                 views: Default::default(),
                 with_values: Default::default(),
+                holds: Default::default(),
                 lends_from: None,
                 params: vec![],
                 ret_ty: MirType::Void,

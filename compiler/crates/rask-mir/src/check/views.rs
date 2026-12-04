@@ -57,10 +57,21 @@ struct Place {
     dynamic: bool,
 }
 
+/// What a write changes in the bytes it reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Wrote {
+    /// The bytes themselves.
+    Bytes,
+    /// The elements of the container held there.
+    Elements,
+    /// The size or order of the container held there, with the word for it
+    /// ("grow", "reorder").
+    Size(&'static str),
+}
+
 /// What each function writes over in what its parameters point at, by name:
-/// the parameter's position, the bytes, and whether what's written is the
-/// elements of the container held there rather than the bytes themselves.
-pub type Replaces = HashMap<String, BTreeSet<(usize, u32, u32, bool)>>;
+/// the parameter's position, the bytes, and what the write changes there.
+pub type Replaces = HashMap<String, BTreeSet<(usize, u32, u32, Wrote)>>;
 
 /// What the view check knows of the functions a body calls.
 pub struct Program {
@@ -295,7 +306,7 @@ impl<'a> Frame<'a> {
     fn writes(&self, stmt: &MirStmt, replaces: &Replaces) -> Vec<Region> {
         let mut out = Vec::new();
         let through_call = |name: &str, args: &[MirOperand], first: usize, out: &mut Vec<Region>| {
-            self.through_call(replaces, false, name, args, first, out)
+            self.through_call(replaces, |w| w == Wrote::Bytes, name, args, first, out)
         };
         match &stmt.kind {
             MirStmtKind::ReleaseSlot { addr, offset, ty } => {
@@ -369,9 +380,9 @@ impl<'a> Frame<'a> {
     /// `clear` or `Map.insert` is called on.
     /// The regions `replaces` says a call to `name` writes over, or writes
     /// the elements of when `elements`.
-    fn through_call(&self, replaces: &Replaces, elements: bool, name: &str, args: &[MirOperand], first: usize, out: &mut Vec<Region>) {
-        for &(i, off, len, e) in replaces.get(name).into_iter().flatten() {
-            if e != elements {
+    fn through_call(&self, replaces: &Replaces, kind: impl Fn(Wrote) -> bool, name: &str, args: &[MirOperand], first: usize, out: &mut Vec<Region>) {
+        for &(i, off, len, w) in replaces.get(name).into_iter().flatten() {
+            if !kind(w) {
                 continue;
             }
             let Some(MirOperand::Local(a)) = i.checked_sub(first).and_then(|j| args.get(j)) else { continue };
@@ -393,16 +404,57 @@ impl<'a> Frame<'a> {
                         out.push(region(self.place(*c)));
                     }
                 }
-                self.through_call(replaces, true, &func.name, args, 0, &mut out);
+                self.through_call(replaces, |w| w == Wrote::Elements, &func.name, args, 0, &mut out);
             }
             MirStmtKind::ClosureCall { closure, args, .. } => {
                 if let Some(f) = self.closure_fn.get(closure) {
-                    self.through_call(replaces, true, f, args, 1, &mut out);
+                    self.through_call(replaces, |w| w == Wrote::Elements, f, args, 1, &mut out);
                 }
             }
             MirStmtKind::ReleaseSlot { addr, .. } => {
                 if let Some(c) = self.containers.get(addr).or_else(|| self.containers.get(&self.place(*addr).root)) {
                     out.push(*c);
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// The containers one statement may change the size or order of, the
+    /// word for the change, and the function whose body does it when it
+    /// isn't the call itself: a stdlib method declared to (`push`, `sort`),
+    /// a call whose body does, and an interface method handed a `mutate`
+    /// argument, whose body can't be seen.
+    fn resizes(&self, stmt: &MirStmt, replaces: &Replaces) -> Vec<(Region, &'static str, Option<String>)> {
+        let mut out = Vec::new();
+        let region = |p: Place| Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } };
+        let mut through = |name: &str, args: &[MirOperand], first: usize, out: &mut Vec<(Region, &'static str, Option<String>)>| {
+            for &(i, off, len, w) in replaces.get(name).into_iter().flatten() {
+                let Wrote::Size(word) = w else { continue };
+                let Some(MirOperand::Local(a)) = i.checked_sub(first).and_then(|j| args.get(j)) else { continue };
+                out.push((self.written(*a, off, len), word, Some(name.to_string())));
+            }
+        };
+        match &stmt.kind {
+            MirStmtKind::Call { func, args, .. } => {
+                if let Some(word) = func.shape.and_then(|s| s.resizes()) {
+                    if let Some(MirOperand::Local(c)) = args.first() {
+                        out.push((region(self.place(*c)), word, None));
+                    }
+                }
+                through(&func.name, args, 0, &mut out);
+            }
+            MirStmtKind::ClosureCall { closure, args, .. } => {
+                if let Some(f) = self.closure_fn.get(closure) {
+                    through(f, args, 1, &mut out);
+                }
+            }
+            MirStmtKind::InterfaceCall { args, mutated, method_name, .. } => {
+                for (a, _) in args.iter().zip(mutated).filter(|(_, m)| **m) {
+                    if let MirOperand::Local(a) = a {
+                        out.push((self.written(*a, 0, u32::MAX), "resize", Some(method_name.clone())));
+                    }
                 }
             }
             _ => {}
@@ -509,9 +561,10 @@ fn replaces_of(fns: &[MirFunction], target: Target) -> Replaces {
         for frame in &frames {
             let mut mine = BTreeSet::new();
             for stmt in frame.func.blocks.iter().flat_map(|b| &b.statements) {
-                let bytes = frame.writes(stmt, &out).into_iter().map(|r| (r, false));
-                let elements = frame.element_writes(stmt, &out).into_iter().map(|r| (r, true));
-                for (r, e) in bytes.chain(elements) {
+                let bytes = frame.writes(stmt, &out).into_iter().map(|r| (r, Wrote::Bytes));
+                let elements = frame.element_writes(stmt, &out).into_iter().map(|r| (r, Wrote::Elements));
+                let sizes = frame.resizes(stmt, &out).into_iter().map(|(r, word, _)| (r, Wrote::Size(word)));
+                for (r, e) in bytes.chain(elements).chain(sizes) {
                     if let Some(i) = frame.func.params.iter().position(|p| p.id == r.root) {
                         mine.insert((i, r.off, r.len, e));
                     }
@@ -533,6 +586,63 @@ fn replaces_of(fns: &[MirFunction], target: Target) -> Replaces {
     out
 }
 
+/// What changes the size, order or whole value of a collection inside a
+/// `with` block or loop holding a place in it (mem.borrowing/W2,
+/// ctrl.loops/LP8, LP14).
+fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Finding> {
+    let func = frame.func;
+    let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+    let mut found = Vec::new();
+    for hold in &func.holds {
+        let held = match hold.part {
+            Some((off, len)) => frame.written(hold.source, off, len),
+            None => frame.region(hold.source).unwrap_or(Region { root: hold.source, off: 0, len: u32::MAX }),
+        };
+        let report = |operation, via, at| Finding::HeldChanged {
+            collection: hold.collection.clone(),
+            form: hold.form,
+            held_at: hold.at,
+            operation,
+            via,
+            at,
+        };
+        for &(b, i) in &hold.body {
+            let Some(stmt) = index.get(&b).and_then(|&bi| func.blocks[bi].statements.get(i)) else { continue };
+            if let (Some((item, name)), MirStmtKind::Call { func: callee, args, .. }) = (&hold.binding, &stmt.kind) {
+                let root = frame.place(*item).root;
+                // Handed on whole, or moved out of where it sits
+                // (`consume(row)` takes the element out of its slot).
+                let given = if callee.name == crate::runtime_ops::FIELD_TAKE {
+                    matches!(args.first(), Some(MirOperand::Local(a)) if frame.place(*a).root == root)
+                } else {
+                    args.iter().enumerate().any(|(j, a)| {
+                        matches!(a, MirOperand::Local(l) if l == item) && super::keeps_arg(modes, callee, j)
+                    })
+                };
+                if given {
+                    found.push(Finding::HeldGivenAway {
+                        item: name.clone(),
+                        collection: hold.collection.clone(),
+                        form: hold.form,
+                        held_at: hold.at,
+                        at: stmt.span,
+                    });
+                }
+            }
+            if let Some((_, word, via)) = frame.resizes(stmt, replaces).into_iter().find(|(r, ..)| r.overlaps(held)) {
+                found.push(report(word, via, stmt.span));
+            } else if frame.writes(stmt, replaces).iter().any(|w| w.overlaps(held)) {
+                let via = match &stmt.kind {
+                    MirStmtKind::Call { func, .. } if func.shape.is_none() => Some(func.name.clone()),
+                    _ => None,
+                };
+                found.push(report("replace", via, stmt.span));
+            }
+        }
+    }
+    found
+}
+
 /// Which views are read after a write over what they view, at each point:
 /// the view and the write.
 type State = BTreeMap<LocalId, Span>;
@@ -540,11 +650,14 @@ type State = BTreeMap<LocalId, Span>;
 /// What is wrong with the field views in one function.
 pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Target) -> Vec<Finding> {
     let replaces = &program.replaces;
-    if func.views.is_empty() || func.blocks.is_empty() {
+    if func.blocks.is_empty() {
         return Vec::new();
     }
     let frame = Frame::new(func, target);
-    let mut found = Vec::new();
+    let mut found = held_changes(&frame, replaces, modes);
+    if func.views.is_empty() {
+        return found;
+    }
     let view = |v: LocalId| func.views[&v].clone();
 
     // `s.chain = Link(v, Heap(s.chain))`: the value built out of the read
@@ -641,6 +754,16 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
             }
         });
     }
+    // Resizing what a loop walks also replaces the element it is on: one
+    // mistake, said once.
+    let held: HashSet<Span> = found
+        .iter()
+        .filter_map(|f| match f {
+            Finding::HeldChanged { at, .. } => Some(*at),
+            _ => None,
+        })
+        .collect();
+    found.retain(|f| !matches!(f, Finding::ViewReplaced { at, .. } if held.contains(at)));
     found
 }
 

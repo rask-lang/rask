@@ -720,6 +720,26 @@ impl<'a> MirLowerer<'a> {
     /// Writing through a capture is exactly what #1038 unblocked, and so is the
     /// ordinary accumulating body — `for x in seq { total = total + x }` reaches
     /// `total` because the yield closure borrows it.
+    /// `for k in m.keys()`: a sequence a method makes off a place walks that
+    /// place as it goes (type.sequence), so the body, lowered as the yield
+    /// function, holds it. The place is the yield's capture of its root.
+    fn sequence_hold(&mut self, iter_expr: &Expr) -> Option<usize> {
+        let rask_ast::expr::ExprKind::MethodCall { object, .. } = &iter_expr.kind else { return None };
+        let mut place = object.as_ref();
+        while let rask_ast::expr::ExprKind::Index { object, .. } = &place.kind {
+            place = object;
+        }
+        let (base, fields) = Self::peel_field_path(place);
+        let (local, ty) = self.locals.get(base.name()?)?.clone();
+        let part = if fields.is_empty() {
+            None
+        } else {
+            let (off, len, _) = self.field_path_offset_ty(&ty, &fields)?;
+            Some((off, len))
+        };
+        Some(self.builder.open_hold(local, part, Self::held_name(object), crate::HoldForm::For, object.span, None))
+    }
+
     pub(super) fn lower_for_sequence(
         &mut self,
         label: Option<&str>,
@@ -917,11 +937,15 @@ impl<'a> MirLowerer<'a> {
                 }
             }
 
+            let hold = self.sequence_hold(iter_expr);
             for stmt in body {
                 if let Err(e) = self.lower_stmt(stmt) {
                     body_result = Err(e);
                     break;
                 }
+            }
+            if let Some(h) = hold {
+                self.builder.close_hold(h);
             }
             // Fell off the end of the body: another item, please (SEQ3).
             if self.builder.current_block_unterminated() {

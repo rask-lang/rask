@@ -203,6 +203,9 @@ pub enum MirStmtKind {
         vtable_offset: u32,
         args: Vec<MirOperand>,
         takes_receiver: bool,
+        /// Which arguments were handed over `mutate`, by position. The
+        /// method's body can't be seen, so it may resize or replace them.
+        mutated: Vec<bool>,
     },
     /// Drop an interface object's box. What happens to the value inside is
     /// `release`'s.

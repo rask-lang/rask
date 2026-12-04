@@ -867,6 +867,7 @@ impl<'a> MirLowerer<'a> {
                     method_name: "message".to_string(),
                     vtable_offset: crate::vtable_layout::method_offset(idx),
                     args: Vec::new(),
+                    mutated: Vec::new(),
                     takes_receiver: self
                         .ctx
                         .interface_take_self
@@ -5194,6 +5195,7 @@ impl<'a> MirLowerer<'a> {
             // A `with v[i]` / `with m[k]` binding names the element where it
             // sits, so a write through it is a write to the element.
             let mut placed: Vec<PlacedElement> = Vec::new();
+            let mut holds = Vec::new();
             for binding in bindings {
                 // Reached through a field (`self.items[0]`) just as much as by
                 // bare name.
@@ -5228,6 +5230,9 @@ impl<'a> MirLowerer<'a> {
                 match (element, array_element) {
                     (Some((collection, at, map, elem_ty)), _) => {
                         let local = self.builder.alloc_local(binding.name.clone(), elem_ty.clone());
+                        if let MirOperand::Local(c) = &collection {
+                            holds.push((*c, Self::held_name(&binding.source), binding.source.span, (local, binding.name.clone())));
+                        }
                         self.locals.insert(binding.name.clone(), (local, elem_ty));
                         let slot = self.bind_element_in_place(local, collection.clone(), at.clone(), map);
                         placed.push(PlacedElement { collection, at, by_slot: map, slot });
@@ -5252,7 +5257,15 @@ impl<'a> MirLowerer<'a> {
                 }
             }
             self.emit_with_alias_check(&placed);
-            let value = self.lower_block(body)?;
+            let holds: Vec<usize> = holds
+                .into_iter()
+                .map(|(c, name, at, b)| self.builder.open_hold(c, None, name, crate::HoldForm::With, at, Some(b)))
+                .collect();
+            let value = self.lower_block(body);
+            for h in holds {
+                self.builder.close_hold(h);
+            }
+            let value = value?;
             if let (MirOperand::Local(l), Some(rask_ast::stmt::StmtKind::Expr(tail))) =
                 (&value.0, body.last().map(|s| &s.kind))
             {
@@ -11076,6 +11089,10 @@ impl<'a> MirLowerer<'a> {
                         method_name: method.clone(),
                         vtable_offset,
                         args: arg_operands,
+                        mutated: args.iter().map(|a| matches!(
+                            a.mode,
+                            rask_ast::expr::ArgMode::Mutate | rask_ast::expr::ArgMode::Deleting
+                        )).collect(),
                         takes_receiver: self
                             .ctx
                             .interface_take_self

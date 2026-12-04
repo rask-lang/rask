@@ -882,6 +882,7 @@ fn remap_stmt(
             vtable_offset,
             args,
             takes_receiver,
+            mutated,
         } => MirStmtKind::InterfaceCall {
             dst: dst.map(|d| local_map.get(&d).copied().unwrap_or(d)),
             interface_object: local_map.get(interface_object).copied().unwrap_or(*interface_object),
@@ -889,6 +890,7 @@ fn remap_stmt(
             vtable_offset: *vtable_offset,
             args: args.iter().map(|a| remap_operand(a, local_map)).collect(),
             takes_receiver: *takes_receiver,
+            mutated: mutated.clone(),
         },
         MirStmtKind::InterfaceDrop { interface_object, release } => MirStmtKind::InterfaceDrop {
             interface_object: local_map.get(interface_object).copied().unwrap_or(*interface_object),
@@ -1221,6 +1223,7 @@ mod tests {
             empty_values: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
+            holds: Default::default(),
             lends_from: None,
             params: vec![make_local(0, "x", MirType::I32, true)],
             ret_ty: MirType::I32,
@@ -1262,6 +1265,7 @@ mod tests {
             empty_values: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
+            holds: Default::default(),
             lends_from: None,
             params: vec![],
             ret_ty: MirType::I32,
@@ -1346,6 +1350,7 @@ mod tests {
             empty_values: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
+            holds: Default::default(),
             lends_from: None,
             params: vec![],
             ret_ty: ret_ty.clone(),
@@ -1370,6 +1375,7 @@ mod tests {
             empty_values: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
+            holds: Default::default(),
             lends_from: None,
             params: vec![],
             ret_ty: MirType::Void,
@@ -1443,6 +1449,7 @@ mod tests {
                 empty_values: Default::default(),
                 views: Default::default(),
                 with_values: Default::default(),
+                holds: Default::default(),
                 lends_from: None,
                 params: vec![make_local(0, "n", MirType::I32, true)],
                 ret_ty: MirType::I32,
@@ -1489,6 +1496,7 @@ mod tests {
             empty_values: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
+            holds: Default::default(),
             lends_from: None,
             params: vec![
                 make_local(0, "self", cell.clone(), true),
@@ -1535,6 +1543,7 @@ mod tests {
             vtable_offset: 0,
             args: vec![MirOperand::Local(LocalId(0))],
             takes_receiver: false,
+            mutated: vec![false],
         });
         let written = params_written_through(&[f]);
         assert!(written["write"].contains(&0));
@@ -1550,6 +1559,7 @@ mod tests {
             empty_values: Default::default(),
             views: Default::default(),
             with_values: Default::default(),
+            holds: Default::default(),
             lends_from: None,
             params: vec![],
             ret_ty: MirType::Void,

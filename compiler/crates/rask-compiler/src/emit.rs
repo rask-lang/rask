@@ -809,6 +809,38 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     let (binding, at) = view.bound.clone().unwrap_or((view.path.clone(), view.at));
                     (K::MutableElementView { binding, elem_ty: view.ty, call: view.path }, at)
                 }
+                Finding::HeldGivenAway { item, collection, form, held_at, at } => {
+                    let kind = match form {
+                        rask_mir::HoldForm::With => {
+                            K::ConsumeWithBinding { name: item, from: collection, with_at: held_at, sink: None }
+                        }
+                        rask_mir::HoldForm::ForMutate => K::ForMutateTakeItem { item, collection, loop_span: held_at },
+                        rask_mir::HoldForm::For => K::ConsumeLoopItem {
+                            name: item,
+                            from: collection,
+                            by_sequence: false,
+                            loop_at: held_at,
+                            sink: None,
+                        },
+                    };
+                    (kind, at)
+                }
+                Finding::HeldChanged { collection, form, held_at, operation, via, at } => {
+                    let operation = operation.to_string();
+                    let kind = match form {
+                        rask_mir::HoldForm::With => {
+                            K::WithBlockStructuralMutation { collection, operation, via, binding_span: held_at }
+                        }
+                        rask_mir::HoldForm::For | rask_mir::HoldForm::ForMutate => K::ForMutateStructuralMutation {
+                            collection,
+                            operation,
+                            via,
+                            loop_span: held_at,
+                            loop_form: if form == rask_mir::HoldForm::ForMutate { "for mutate" } else { "for" },
+                        },
+                    };
+                    (kind, at)
+                }
                 Finding::LentReturned { view, at } => {
                     let ViewKind::Element { holder, lender } = view.kind else { unreachable!("a field view is no lent value") };
                     (
