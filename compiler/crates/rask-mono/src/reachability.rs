@@ -631,6 +631,22 @@ impl<'a> Monomorphizer<'a> {
                 self.enqueue_root(f.name.clone());
             }
         }
+        // Methods too, from type declarations and `extend` blocks alike. One
+        // on a generic owner (`extend Box<T>`) is generic itself.
+        let mut methods: Vec<String> = self
+            .method_table
+            .iter()
+            .filter(|(name, _)| !self.symbols.owners.contains_key(*name))
+            .filter(|(_, d)| {
+                matches!(&d.kind, DeclKind::Fn(f) if !f.body.is_empty()
+                    && rask_ast::type_params::signature_type_param_names(f).is_empty())
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        methods.sort();
+        for name in methods {
+            self.enqueue_root(name);
+        }
     }
 
     pub fn add_exported_roots(&mut self) {

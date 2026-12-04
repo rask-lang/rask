@@ -751,7 +751,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
         .flat_map(|f| rask_mir::check::use_after_move(f, &modes))
         .filter(|u| seen.insert((u.used, u.moved)))
         .map(|u| {
-            let reason = rask_ownership::MoveReason::Owned;
+            // Why the type moves (heap memory, size, `@unique`) is worked out
+            // from checker types by the tree checker today; it comes here
+            // when that walk is deleted.
+            let reason = rask_ownership::MoveReason::Unknown;
             let kind = if u.maybe {
                 rask_ownership::OwnershipErrorKind::UseAfterMaybeMove { name: u.name, moved_at: u.moved, reason }
             } else {

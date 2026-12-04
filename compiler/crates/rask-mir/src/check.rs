@@ -141,6 +141,13 @@ impl Frame<'_> {
             }
             MirStmtKind::Assign { rvalue: MirRValue::WrapSome(op), .. } => self.op_variable(op).into_iter().collect(),
             MirStmtKind::Store { value, .. } => self.op_variable(value).into_iter().collect(),
+            // A closure that keeps its own copy of a capture (`own`, `spawn`,
+            // one that escapes) takes it; the free pass reads the same flags.
+            MirStmtKind::ClosureCreate { captures, .. } => captures
+                .iter()
+                .filter(|c| !c.by_ref && c.owns.is_some() && !c.lent)
+                .filter_map(|c| self.variable(c.local_id))
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -333,8 +340,21 @@ fn run_block(frame: &Frame, bi: usize, state: &mut State, report: &mut impl FnMu
         if frame.takes_address(&stmt.kind) || matches!(stmt.kind, MirStmtKind::EnsureHookPop { .. }) {
             continue;
         }
-        for l in uses::stmt_uses(stmt) {
-            read(l, stmt.span, state);
+        // Arguments go left to right, so `both(v, v)` reads `v` after the
+        // first position took it.
+        if let MirStmtKind::Call { func, args, .. } = &stmt.kind {
+            for (i, a) in args.iter().enumerate() {
+                if let Some(l) = uses::operand_local(a) {
+                    read(l, stmt.span, state);
+                }
+                if let Some(v) = frame.op_variable(a).filter(|_| frame.gives(func, i)) {
+                    state.insert(v, Gone::Moved(stmt.span));
+                }
+            }
+        } else {
+            for l in uses::stmt_uses(stmt) {
+                read(l, stmt.span, state);
+            }
         }
         if let MirStmtKind::Assign { rvalue: MirRValue::Ref(l), .. } = &stmt.kind {
             read(*l, stmt.span, state);

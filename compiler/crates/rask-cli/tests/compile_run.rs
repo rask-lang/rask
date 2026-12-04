@@ -11062,6 +11062,9 @@ fn ownership_on_mir_finds_reads_after_a_move() {
             (31, Some("E0813".into())),
             (37, Some("E0800".into())),
             (53, Some("E0813".into())),
+            (87, Some("E0800".into())),
+            (96, Some("E0813".into())),
+            (103, Some("E0800".into())),
         ],
         "{combined}"
     );

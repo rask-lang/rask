@@ -23,7 +23,8 @@ LIST = "--list" in sys.argv
 RASK = args[0] if args else os.path.join(ROOT, "compiler/target/release/rask")
 
 CODES = os.path.join(ROOT, "compiler/crates/rask-diagnostics/src/codes.rs")
-OWNERSHIP = set(re.findall(r'"(E\d{4})" => \([^;]*?, Ownership,', open(CODES).read()))
+# One entry per line: `"E0800" => ("use after move", Ownership,`.
+OWNERSHIP = set(re.findall(r'^\s*"(E\d{4})" => \(.*, Ownership,\s*$', open(CODES).read(), re.M))
 CODE = re.compile(r"(?<![A-Za-z0-9])([EWR]\d{4})(?![A-Za-z0-9])")
 
 

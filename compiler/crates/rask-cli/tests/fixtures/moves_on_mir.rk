@@ -80,6 +80,30 @@ func fine_break() -> Conn {
     return out
 }
 
+// Arguments go left to right: the second `v` is read after the first took it.
+func both(take a: Vec<i64>, take b: Vec<i64>) -> usize { return a.len() + b.len() }
+func five() -> usize {
+    let v = Vec.from([1])
+    return both(v, v)
+}
+
+// `??` hands on whichever side it produces (OPT26), so `fb` may be gone.
+// The tree checker misses this one; only the check on MIR reports it.
+func six() -> usize {
+    let o: Vec<i64>? = Vec.from([1])
+    let fb = Vec.from([2])
+    let x = o ?? fb
+    return x.len() + fb.len()
+}
+
+// A method nothing calls is still checked.
+extend Big {
+    func twice(self, take v: Vec<i64>) -> usize {
+        let w = v
+        return v.len() + w.len()
+    }
+}
+
 func main() {
     fine()
     println("{fine_refill()} {fine_ensure()} {fine_break().close()}")
