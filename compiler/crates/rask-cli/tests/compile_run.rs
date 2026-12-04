@@ -11044,3 +11044,26 @@ fn spawn_through_any_panics_without_its_block() {
         assert!(combined.contains("using Multitasking"), "{args:?}: the green spawn should panic:\n{combined}");
     }
 }
+
+#[test]
+fn ownership_on_mir_finds_reads_after_a_move() {
+    let out = Command::new(rask_binary())
+        .arg("ownership")
+        .arg(fixture("moves_on_mir.rk"))
+        .output()
+        .expect("failed to run rask ownership");
+    let combined = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let mut sites = error_sites(&combined);
+    sites.retain(|(_, c)| c.is_some());
+    assert_eq!(
+        sites,
+        vec![
+            (21, Some("E0800".into())),
+            (31, Some("E0813".into())),
+            (37, Some("E0800".into())),
+            (53, Some("E0813".into())),
+        ],
+        "{combined}"
+    );
+    assert!(!out.status.success());
+}

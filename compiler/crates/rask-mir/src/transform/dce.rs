@@ -122,6 +122,7 @@ mod tests {
     fn removes_unreachable_block() {
         let mut func = MirFunction {
             name: "test".to_string(),
+            moving_locals: Default::default(),
             params: vec![],
             locals: vec![make_local(0)],
             blocks: vec![
@@ -159,6 +160,7 @@ mod tests {
     fn removes_dead_assignment() {
         let mut func = MirFunction {
             name: "test".to_string(),
+            moving_locals: Default::default(),
             params: vec![],
             locals: vec![make_local(0), make_local(1)],
             blocks: vec![
@@ -199,6 +201,7 @@ mod tests {
     fn keeps_live_assignment() {
         let mut func = MirFunction {
             name: "test".to_string(),
+            moving_locals: Default::default(),
             params: vec![],
             locals: vec![make_local(0), make_local(1)],
             blocks: vec![

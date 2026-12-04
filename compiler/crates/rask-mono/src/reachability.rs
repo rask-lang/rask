@@ -626,7 +626,8 @@ impl<'a> Monomorphizer<'a> {
     pub fn add_all_plain_fn_roots(&mut self) {
         for decl in self.decls {
             let DeclKind::Fn(f) = &decl.kind else { continue };
-            if !f.body.is_empty() && f.type_params.is_empty() {
+            // Generic counts a parameter written without `<T>` (`value: T`).
+            if !f.body.is_empty() && rask_ast::type_params::signature_type_param_names(f).is_empty() {
                 self.enqueue_root(f.name.clone());
             }
         }

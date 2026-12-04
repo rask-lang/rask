@@ -169,10 +169,31 @@ pub fn cmd_mono(path: &str, format: Format) {
 }
 
 /// Dump MIR for a single file.
-pub fn cmd_mir(path: &str, format: Format) {
+/// `before_passes` prints each function as lowering made it, the MIR the
+/// ownership check reads, instead of after every pass.
+pub fn cmd_mir(path: &str, format: Format, before_passes: bool) {
     let cfg = rask_comptime::CfgConfig::from_host("debug", vec![]);
-    let (result, source) = run_pipeline(path, format, &cfg);
-    let functions = lower_or_exit(&result, path, source.as_deref(), &rask_compiler::emit::Entry::Main);
+    let functions = if before_passes {
+        // The tree walk's verdict would stop a program the MIR check is
+        // meant to look at.
+        let output = rask_compiler::compile_file(path, &crate::compiler_config(cfg).with_mir_ownership());
+        let Some(result) = &output.result else {
+            let sources = std::fs::read_to_string(path).map(|s| vec![(std::path::PathBuf::from(path), s)]).unwrap_or_default();
+            crate::display_pipeline_output(&output, &sources, format);
+            process::exit(1);
+        };
+        let input = rask_compiler::emit::BackEnd::of(result);
+        rask_compiler::emit::lower_unoptimized(&input, &rask_compiler::emit::Entry::Main).unwrap_or_else(|errors| {
+            for e in &errors {
+                eprintln!("{}: {}", output::error_label(), e);
+            }
+            eprintln!("{}", output::banner_fail("MIR lowering", errors.len()));
+            process::exit(1);
+        })
+    } else {
+        let (result, source) = run_pipeline(path, format, &cfg);
+        lower_or_exit(&result, path, source.as_deref(), &rask_compiler::emit::Entry::Main)
+    };
     if format == Format::Human {
         println!(
             "{} MIR ({} function{}) {}\n",

@@ -819,6 +819,10 @@ pub enum Roots {
     /// The result is not a program you can run: nothing in it says which
     /// function starts.
     Analysis,
+    /// `main` if there is one, and every non-generic top-level function as
+    /// well. For checking ownership on MIR: a function nothing calls is
+    /// still the programmer's code, and its moves are still checked.
+    Every,
 }
 
 /// Monomorphize a type-checked program.
@@ -842,11 +846,12 @@ pub fn monomorphize(
     mono.set_package_modules(package_modules);
     mono.set_interface_coercions(&program.interface_coercions);
 
-    if !mono.add_entry("main") {
-        if roots == Roots::Main {
-            return Err(MonomorphizeError::NoEntryPoint);
-        }
-        mono.add_all_plain_fn_roots();
+    let has_main = mono.add_entry("main");
+    match roots {
+        Roots::Main if !has_main => return Err(MonomorphizeError::NoEntryPoint),
+        Roots::Analysis if !has_main => mono.add_all_plain_fn_roots(),
+        Roots::Every => mono.add_all_plain_fn_roots(),
+        _ => {}
     }
     mono.add_module_const_roots();
     mono.add_exported_roots();

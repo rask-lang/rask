@@ -80,6 +80,7 @@ mod tests {
         let mut prog = empty_program();
         prog.functions.push(MirFunction {
             name: "main".to_string(),
+            moving_locals: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![MirLocal {
@@ -125,6 +126,7 @@ mod tests {
         let mut prog = empty_program();
         prog.functions.push(MirFunction {
             name: "foo".to_string(),
+            moving_locals: Default::default(),
             params: vec![],
             ret_ty: MirType::Void,
             locals: vec![],
