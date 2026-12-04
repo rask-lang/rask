@@ -78,7 +78,7 @@ with units[i] as e { e.health -= 10 } // one-liner form
 
 - Inside `with` on Vec/Map: no structural mutation (push/insert/remove/clear) — compile error (`mem.borrowing/W2`). A rack needs no `with` at all: a link is already a stable name for a node, so you hold it directly.
 - Aliasing: many readers XOR one mutator, per field — disjoint fields of the same struct can be borrowed simultaneously (F2).
-- String slices `s[i..j]` are expression-scoped views (`@temporary`); store `s[i..j].to_string()` or `Span` indices instead. A slice reads as a string as a method receiver only: pass `s[i..j].to_string()` where a `string` goes.
+- `s[i..j]`, `trim()` and the pieces `split`/`lines` yield are slices (`@temporary`): they live for one expression. `let t = line.trim()` is refused; `line.trim().to_string()` copies, `.view()` shares. A slice is a method receiver, not a `string` argument.
 - All checks are function-local. Errors point at the function you're editing.
 
 ## Racks and links
@@ -175,7 +175,7 @@ A chain can be split across statements inside one block — `let s = v.filter(p)
 
 ## Strings
 
-`string`: UTF-8, immutable, refcounted, Copy (`std.strings`). Interpolation is the one way to combine strings — no `+`, no concat function. `StringBuilder` for loops (`push`, `push_char`, zero-copy `build()`), `join` for lists. `s[i..j]` slices are expression-scoped; `.to_string()` copies out.
+`string`: UTF-8, immutable, refcounted, Copy (`std.strings`). Interpolation is the one way to combine strings — no `+`, no concat function. `StringBuilder` for loops (`push`, `push_char`, zero-copy `build()`), `join` for lists.
 
 `bytes`: the same value without the UTF-8 rule (`std.bytes`). Literal `x"89 50 4E 47"`. Fill a `Vec<u8>`, then `v.freeze()` (no copy); `b.to_vec()` gives the bytes back as a `Vec<u8>`, reusing the buffer when nothing else holds it. `s.as_bytes()` is free; `string.from_utf8(b)` checks and shares. `b[i]` is a `u8`; `b[i..j]` slices like a string (`.view()` shares, `.to_bytes()` copies). Not Displayable: print with `{b:debug}`. `bits.BinaryReader.new(b)` reads it.
 
