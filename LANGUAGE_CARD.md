@@ -183,11 +183,11 @@ A chain can be split across statements inside one block — `let s = v.filter(p)
 
 The names below are the ones that exist. Guessing from Rust or Python is the
 most common way to lose a first attempt here — `to_lower`, `collect`, `find` on
-a string and `entries` on a map are all things that look right and aren't.
+a string and `entries` on a map look right and aren't.
 
 **`string`** — `len` `is_empty` `contains` `starts_with` `ends_with` `trim`
-`trim_start` `trim_end` `to_uppercase` `to_lowercase` `replace` `replacen`
-`repeat` `reverse` `substring` `char_count` `is_ascii` `to_string`
+`trim_start` `trim_end` `to_uppercase` `to_lowercase` `replace` (`limit:` n)
+`repeat` `reverse` `is_ascii` · `s[i..j]`, not `substring`
 `split` `split_whitespace` `lines` `chars` `char_indices` `bytes`
 `parse<T>` (`"42".parse<i32>()`, not `parse_int`)
 `index_of` / `last_index_of` (→ `usize?`, not a plain index) · `char_at` (→ `char?`) · `as_bytes`
@@ -200,8 +200,7 @@ a string and `entries` on a map are all things that look right and aren't.
 `join`
 
 **`Map<K,V>`** — `insert` `get` `remove` `keys` `values` `len` `is_empty`
-`clear` `iter` `clone`, and **`contains`** for presence — `Vec` and `string`
-say `contains`, a map does not. `m[k] = v` inserts or replaces; `m[k]` reads and
+`clear` `clone`, and **`contains`** for presence, not `contains_key`. `m[k] = v` inserts or replaces; `m[k]` reads and
 panics when the key is absent, so test with `contains` or use `get`.
 
 **Sequence adapters** (straight off a collection, or a `string` splitter) — `map` `filter`

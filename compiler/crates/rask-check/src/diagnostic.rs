@@ -620,6 +620,35 @@ impl ToDiagnostic for crate::TypeError {
                     )
             }
 
+            // A substring is the slice operator, and a capped replace is
+            // `replace`'s `limit:` argument. Neither is a method name, so the
+            // spelling table can't point at it. Agentbench's three-run sweep
+            // lost six tasks' first attempts to `substring` and `replacen`.
+            NoSuchMethod { ty, method, span }
+                if matches!(type_base(&ty.to_string()), "string" | "StringSlice")
+                    && matches!(method.as_str(), "substring" | "substr" | "slice" | "replacen") =>
+            {
+                let (fix, help, why) = if method == "replacen" {
+                    (
+                        "s.replace(from, to, limit: n)",
+                        "`replace` takes an optional `limit:` — the count of matches to replace",
+                        "one method replaces every match or the first n; a second name for the capped case would be the same job twice [std.api/SD5]",
+                    )
+                } else {
+                    (
+                        "s[start..end].to_string()",
+                        "slice with `s[start..end]` (byte offsets); `.to_string()` keeps a copy, `.view()` keeps it without copying",
+                        "a substring is the slice operator; a method for it would be the slice under a second name [std.api/SD5]",
+                    )
+                };
+                Diagnostic::error(format!("no method `{}` on `{}`", method, ty))
+                    .with_code("E0313")
+                    .with_primary(*span, "method not found")
+                    .with_fix(fix.to_string())
+                    .with_help(help.to_string())
+                    .with_why(why.to_string())
+            }
+
             NoSuchMethod { ty, method, span } => {
                 // "check available methods on `string`" is a dead end when the
                 // caller is one letter off. Nearly every method-not-found in
