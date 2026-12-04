@@ -152,7 +152,7 @@ func tend(mutate roster: Rack<Player>) {
 
 ## Collections and iteration
 
-`Vec<T>`, `Map<K,V>` and `Set<T>` (`std.collections`). Growth ops (`push`, `insert`) **panic** on allocation failure; `try_push`/`try_insert` return the rejected value for OOM-aware code. `Set` is `insert`/`contains`/`remove`/`len`/`is_empty`/`clear`/`to_vec`, where `insert` and `remove` answer `bool` — whether the set changed. Membership is `contains`, not `contains`: a set has no keys. **Map iteration order is unspecified and seeded per process — never depend on it**; sort explicitly (`determinism/D7`).
+`Vec<T>`, `Map<K,V>` and `Set<T>` (`std.collections`). Growth ops (`push`, `insert`) **panic** on allocation failure; `try_push`/`try_insert` return the rejected value for OOM-aware code. `Set` is `insert`/`contains`/`remove`/`len`/`is_empty`/`clear`/`to_vec`, where `insert` and `remove` answer `bool` — whether the set changed. **Map iteration order is unspecified and seeded per process — never depend on it**; sort explicitly (`determinism/D7`).
 
 There are no stored iterator objects. Collection methods return `Sequence<T>` — a push-based protocol where the source drives the loop and hands you each item (`type.sequence`). A chain is lazy: building it runs nothing, and the work happens at the terminal in a single pass.
 
