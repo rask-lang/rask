@@ -398,18 +398,6 @@ fn main() {
                 process::exit(1);
             }
         }
-        "ownership" => {
-            if cmd_args.contains(&"--help") || cmd_args.contains(&"-h") {
-                help::print_ownership_help();
-                return;
-            }
-            if cmd_args.len() < 3 {
-                eprintln!("{}: missing file or directory argument", output::error_label());
-                eprintln!("{}: {} {} {}", "Usage".yellow(), output::command("rask"), output::command("ownership"), output::arg("<file.rk | dir>"));
-                process::exit(1);
-            }
-            commands::analysis::cmd_ownership(cmd_args[2], format);
-        }
         "comptime" => {
             if cmd_args.contains(&"--help") || cmd_args.contains(&"-h") {
                 help::print_comptime_help();

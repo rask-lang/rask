@@ -84,7 +84,7 @@ const VERBOSE: &[Flag] = &[("--verbose", SWITCH), ("-v", SWITCH)];
 /// arguments (`add`, which names its own unknown flags) or isn't one.
 fn flags_of(command: &str) -> Option<&'static [Flag]> {
     Some(match command {
-        "lex" | "parse" | "resolve" | "ownership" | "comptime" | "unsafe" | "mono" => NONE,
+        "lex" | "parse" | "resolve" | "comptime" | "unsafe" | "mono" => NONE,
         "mir" => &[("--before-passes", SWITCH)],
         "typecheck" | "check" => CHECK,
         "run" => RUN,
