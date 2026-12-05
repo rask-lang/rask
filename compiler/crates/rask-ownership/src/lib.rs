@@ -6249,7 +6249,17 @@ impl<'a> OwnershipChecker<'a> {
         for e in lent {
             let Some(root) = Self::extract_root_and_fields(e).0 else { continue };
             let is_link = self.binding_types.get(&root).is_some_and(|ty| self.is_link_type(ty));
-            if is_link {
+            if !is_link {
+                continue;
+            }
+            // The function's own view parameter, lent as is, is the checker's
+            // E0321 already; reporting it here too said one mistake twice.
+            let own_param = self.binding_decl_blocks.get(&root).is_some_and(|d| d.param)
+                && self
+                    .decl_id(&root)
+                    .and_then(|d| self.view_decls.get(&d))
+                    .is_some_and(|o| !o.of_closure);
+            if !own_param {
                 self.view_write(&root, e.span);
             }
         }

@@ -92,6 +92,11 @@ extend Scene {
         heal(mutate p)              // ERROR: `p` is a copy of `other` [E0378]
     }
 
+    func copied_same_name_then_lent(mutate self, other: Link<Entity>) {
+        let other = other
+        heal(mutate other)          // ERROR: still the view [E0378]
+    }
+
     // A view assigned later taints the writes before it too: the loop runs
     // them again after the assignment.
     func assigned_in_loop(mutate self, other: Link<Entity>) {

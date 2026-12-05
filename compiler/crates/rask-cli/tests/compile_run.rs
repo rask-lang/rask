@@ -2876,7 +2876,7 @@ fn error_node_write_needs_a_writable_rack() {
     // Named rack, rack in a field, and no rack at all.
     assert_eq!(
         out.matches("error[E0378]").count(),
-        14,
+        15,
         "every way of writing a node without permission: {}",
         out
     );
