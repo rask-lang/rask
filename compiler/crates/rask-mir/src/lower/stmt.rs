@@ -2436,6 +2436,7 @@ impl<'a> MirLowerer<'a> {
             .filter(|t| !crate::fallback::type_is_open(t));
         let linear = binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t));
         let local_box = binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.holds_local_box(t));
+        let debts = binding_checked.as_ref().filter(|_| linear).map(|t| self.field_debts(t, 0)).unwrap_or_default();
         if let Some(ty) = binding_checked {
             self.meta_mut(name).checked_type = Some(ty);
         }
@@ -2503,6 +2504,7 @@ impl<'a> MirLowerer<'a> {
         let local_id = self.builder.alloc_local(name.to_string(), var_ty.clone());
         if linear {
             self.builder.note_linear(local_id);
+            self.note_field_debts(local_id, name, debts);
         }
         if local_box {
             self.builder.note_local_box(local_id);

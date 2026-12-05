@@ -47,6 +47,17 @@ pub struct ChainBinding {
     pub next_test: rask_ast::Span,
 }
 
+/// One resource field a linear variable owes: `p.b` of a `Pair` holding
+/// two connections.
+#[derive(Debug, Clone)]
+pub struct FieldDebt {
+    pub owner: LocalId,
+    /// Field indices from the variable down to the resource.
+    pub path: Vec<u32>,
+    /// The path as written, for messages: `p.b`.
+    pub shown: String,
+}
+
 /// A `Heap` freed by `drop`.
 #[derive(Debug, Clone)]
 pub struct HandDrop {
@@ -260,6 +271,13 @@ pub struct MirFunction {
     pub dropped_parts: Vec<DroppedPart>,
     /// Resources bound mid-chain; each leaks where a later test fails.
     pub chain_bindings: Vec<ChainBinding>,
+    /// Temporaries that take a variable's value where they are assigned,
+    /// like a named variable would: a tuple or list element moved in as it
+    /// is read, ahead of the store that builds the literal.
+    pub taking_temps: std::collections::BTreeSet<LocalId>,
+    /// Linear variables that owe field by field: each resource inside a
+    /// plain struct is its own debt, paid when that field is given away.
+    pub field_debts: Vec<FieldDebt>,
     /// Block scopes, by id. Scope 0 is the body.
     pub scopes: Vec<Scope>,
     /// The scope each named variable was declared in. A variable ends with

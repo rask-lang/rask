@@ -23,6 +23,7 @@ use rask_ast::Span;
 
 use crate::analysis::{cfg, uses};
 use crate::operand::BinOp;
+mod debts;
 pub mod lost_writes;
 pub mod views;
 
@@ -373,6 +374,9 @@ fn owes(g: Option<Gone>) -> Owes {
 /// Which variables are empty at a point. A variable not listed holds its value.
 type State = BTreeMap<LocalId, Gone>;
 
+/// A variable and the field indices down to a part of it.
+type Place = (LocalId, Vec<u32>);
+
 /// A variable's state where two paths meet; `None` holds its value. Where
 /// it went and what it owes meet separately, so a value consumed on one
 /// path and not yet declared on the other owes nothing.
@@ -422,6 +426,10 @@ struct Frame<'a> {
     /// that variable: taking the part out through it (`let (a, b) = t`)
     /// hands the part on.
     part_at: HashMap<LocalId, LocalId>,
+    /// A temporary read out of a variable by field projections, mapped to
+    /// that variable and the field indices down to it, so giving away
+    /// `p.a` is told apart from `p.b`.
+    path_of: HashMap<LocalId, Place>,
     /// Unnamed temporaries whose value the function returns: the returned local,
     /// what is copied or wrapped into it, and the payload stored into a
     /// returned `T or E` built in place. Handing a value into one is returning it.
@@ -573,6 +581,10 @@ impl Frame<'_> {
             if self.func.chain_bindings.iter().any(|b| b.local == l) {
                 continue;
             }
+            // Owed field by field: `debts::unpaid` reports each one.
+            if self.func.field_debts.iter().any(|d| d.owner == l) {
+                continue;
+            }
             let maybe = match owes(state.get(&l).copied()) {
                 Owes::All => false,
                 Owes::Some => true,
@@ -669,9 +681,10 @@ impl Frame<'_> {
     }
 
     /// Whether assigning a variable to `l` hands it on: `l` is a program
-    /// variable or an `if`/`match` result.
+    /// variable, an `if`/`match` result, or a literal part moved in place.
     fn keeps(&self, l: LocalId) -> bool {
         self.joins.contains(&l)
+            || self.func.taking_temps.contains(&l)
             || self.func.locals.iter().any(|x| x.id == l && x.name.is_some())
     }
 
@@ -702,7 +715,6 @@ impl Frame<'_> {
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } if self.keeps(*dst) => {
                 self.op_variable(op).filter(|v| v != dst).into_iter().collect()
             }
-            MirStmtKind::Call { .. } if self.takes_slot(kind).is_some() => self.takes_slot(kind).into_iter().collect(),
             MirStmtKind::ClosureCall { args, modes, .. } => args
                 .iter()
                 .zip(modes)
@@ -962,32 +974,7 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
         })
     };
     let var = |l: LocalId| frame.variable(l).or_else(|| frame.linear(l));
-    // A place: a variable and the fields down to a part of it, so giving
-    // away `p.a` is told apart from `p.b`.
-    type Place = (LocalId, Vec<u32>);
-    let mut path_of: HashMap<LocalId, Place> = HashMap::new();
-    loop {
-        let mut grew = false;
-        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
-            let MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(b), field_index, .. } } =
-                &stmt.kind
-            else {
-                continue;
-            };
-            if path_of.contains_key(dst) {
-                continue;
-            }
-            let base = path_of.get(b).cloned().or_else(|| var(*b).map(|v| (v, Vec::new())));
-            if let Some((v, mut path)) = base {
-                path.push(*field_index as u32);
-                path_of.insert(*dst, (v, path));
-                grew = true;
-            }
-        }
-        if !grew {
-            break;
-        }
-    }
+    let path_of = &frame.path_of;
     let place = |l: LocalId| path_of.get(&l).cloned().or_else(|| var(l).map(|v| (v, Vec::new())));
     // What a statement gives away.
     let given = |stmt: &crate::MirStmt| -> Vec<Place> {
@@ -1251,7 +1238,9 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
     let joins: std::collections::HashSet<LocalId> =
         defs.iter().filter(|(_, n)| **n > 1).map(|(l, _)| *l).collect();
     let mut root = HashMap::new();
-    let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some()) || joins.contains(&l);
+    let named = |l: LocalId| {
+        func.locals.iter().any(|x| x.id == l && x.name.is_some()) || joins.contains(&l) || func.taking_temps.contains(&l)
+    };
     loop {
         let mut grew = false;
         for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
@@ -1273,7 +1262,17 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
             break;
         }
     }
-    let mut frame = Frame { func, modes, root, joins, slot_of: HashMap::new(), part_of: HashMap::new(), part_at: HashMap::new(), returned: Default::default() };
+    let mut frame = Frame {
+        func,
+        modes,
+        root,
+        joins,
+        slot_of: HashMap::new(),
+        part_of: HashMap::new(),
+        part_at: HashMap::new(),
+        path_of: HashMap::new(),
+        returned: Default::default(),
+    };
     // `let es = match v { T(es) => es, … }; return es`: once the value has
     // a name, the `let` is where it changes hands, not the return.
     let has_name = |l: &LocalId| func.locals.iter().any(|x| x.id == *l && x.name.is_some());
@@ -1365,6 +1364,30 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
         }
     }
 
+    let var = |frame: &Frame, l: LocalId| frame.variable(l).or_else(|| frame.linear(l));
+    loop {
+        let mut grew = false;
+        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+            let MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(b), field_index, .. } } =
+                &stmt.kind
+            else {
+                continue;
+            };
+            if frame.path_of.contains_key(dst) {
+                continue;
+            }
+            let base = frame.path_of.get(b).cloned().or_else(|| var(&frame, *b).map(|v| (v, Vec::new())));
+            if let Some((v, mut path)) = base {
+                path.push(*field_index);
+                frame.path_of.insert(*dst, (v, path));
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+
     frame
 }
 
@@ -1420,6 +1443,7 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         });
     }
     found.extend(commit_windows(&frame, &index, &entry));
+    found.extend(debts::unpaid(&frame, &index));
     // `let b = make_body(w)` before `ensure w.destroy()` puts `w`'s cleanup
     // after `b`'s, so it runs first and `b`'s reads a destroyed `w`. That is
     // the window's mistake, said there once.

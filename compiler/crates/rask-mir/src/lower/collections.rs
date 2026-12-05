@@ -52,8 +52,8 @@ impl<'a> MirLowerer<'a> {
         literal_id: Option<rask_ast::NodeId>,
     ) -> Result<TypedOperand, LoweringError> {
         let mut lowered = Vec::new();
-        for elem in elems {
-            lowered.push(self.lower_expr(elem)?);
+        for (i, elem) in elems.iter().enumerate() {
+            lowered.push(self.lower_literal_part(elem, i + 1 == elems.len())?);
         }
         // The element type is the checker's: the first element's own lowered
         // type is a guess. It can't see that the slot wants a `T?`, so

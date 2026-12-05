@@ -52,6 +52,8 @@ impl BlockBuilder {
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
+            taking_temps: Default::default(),
+            field_debts: Default::default(),
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -251,6 +253,14 @@ impl BlockBuilder {
         if !self.function.dropped_parts.contains(&part) {
             self.function.dropped_parts.push(part);
         }
+    }
+
+    pub fn note_field_debt(&mut self, debt: crate::FieldDebt) {
+        self.function.field_debts.push(debt);
+    }
+
+    pub fn note_taking_temp(&mut self, local: LocalId) {
+        self.function.taking_temps.insert(local);
     }
 
     /// First note wins: `(a? as x && b) && c` blames `b`, the test right after.

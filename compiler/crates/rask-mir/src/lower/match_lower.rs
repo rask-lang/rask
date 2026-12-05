@@ -1918,7 +1918,51 @@ impl<'a> MirLowerer<'a> {
             if let Some(&(local, _)) = self.locals.get(name) {
                 self.builder.note_linear(local);
                 self.linear_bindings.insert(local, self.ctx.type_defs.resolve_type_names(ty).to_string());
+                let debts = self.field_debts(ty, 0);
+                self.note_field_debts(local, name, debts);
             }
+        }
+    }
+
+    /// The field paths inside `ty` that owe a consume each, as MIR field
+    /// indices and as names; empty when `ty` owes as a whole. A plain struct
+    /// holding two resources owes each one separately, so closing `p.a`
+    /// leaves `p.b` owed. A `@resource` is the obligation itself, and a
+    /// tuple, optional or enum keeps the whole-value obligation.
+    pub(super) fn field_debts(&self, ty: &Type, depth: u32) -> Vec<(Vec<u32>, Vec<String>)> {
+        let id = match ty {
+            Type::Named(id) | Type::Generic { base: id, .. } => *id,
+            _ => return Vec::new(),
+        };
+        if depth > 8 || self.ctx.type_defs.is_resource_type_by_id(id) {
+            return Vec::new();
+        }
+        let (Some(fields), Some(layout)) = (self.struct_fields_of(ty), self.struct_layout_of(ty)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (name, fty) in &fields {
+            if !self.ctx.type_defs.is_linear_value(fty) {
+                continue;
+            }
+            let Some(index) = layout.fields.iter().position(|f| f.name == *name) else { return Vec::new() };
+            let inner = self.field_debts(fty, depth + 1);
+            if inner.is_empty() {
+                out.push((vec![index as u32], vec![name.clone()]));
+            }
+            for (mut at, mut names) in inner {
+                at.insert(0, index as u32);
+                names.insert(0, name.clone());
+                out.push((at, names));
+            }
+        }
+        out
+    }
+
+    pub(super) fn note_field_debts(&mut self, owner: crate::LocalId, name: &str, debts: Vec<(Vec<u32>, Vec<String>)>) {
+        for (path, names) in debts {
+            let shown = format!("{name}.{}", names.join("."));
+            self.builder.note_field_debt(crate::FieldDebt { owner, path, shown });
         }
     }
 

@@ -3873,7 +3873,7 @@ impl<'a> MirLowerer<'a> {
             let mut lowered = Vec::new();
             let mut elem_ty = MirType::I32;
             for (i, elem) in elems.iter().enumerate() {
-                let (elem_op, ty) = self.lower_expr(elem)?;
+                let (elem_op, ty) = self.lower_literal_part(elem, i + 1 == elems.len())?;
                 if i == 0 {
                     elem_ty = ty.clone();
                 }
@@ -3918,11 +3918,35 @@ impl<'a> MirLowerer<'a> {
             Ok((MirOperand::Local(result_local), array_ty))
         }
 
+    /// One element of a tuple or list literal. Each element moves in as it
+    /// is read (mem.ownership/O2), but the literal is stored only once all
+    /// of them are evaluated. A variable is moved into a temporary on the
+    /// spot, so a later element that reads it (`(c, c.len())`) reads a moved
+    /// value, as it would in a struct literal.
+    pub(super) fn lower_literal_part(&mut self, elem: &Expr, last: bool) -> Result<TypedOperand, LoweringError> {
+        let (op, ty) = self.lower_expr(elem)?;
+        let moves = !last
+            && matches!(elem.kind, ExprKind::Ident(_))
+            && self.ctx.lookup_raw_type(elem.id).is_some_and(|t| !self.ctx.type_defs.is_copy(&t));
+        match op {
+            MirOperand::Local(l) if moves => {
+                let tmp = self.builder.alloc_temp(ty.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: tmp,
+                    rvalue: MirRValue::Use(MirOperand::Local(l)),
+                }));
+                self.builder.note_taking_temp(tmp);
+                Ok((MirOperand::Local(tmp), ty))
+            }
+            op => Ok((op, ty)),
+        }
+    }
+
     fn lower_tuple(&mut self, expr: &Expr, elems: &[Expr]) -> Result<TypedOperand, LoweringError> {
             let mut elem_types = Vec::new();
             let mut lowered_elems = Vec::new();
-            for elem in elems.iter() {
-                let (elem_op, elem_ty) = self.lower_expr(elem)?;
+            for (i, elem) in elems.iter().enumerate() {
+                let (elem_op, elem_ty) = self.lower_literal_part(elem, i + 1 == elems.len())?;
                 lowered_elems.push(elem_op);
                 elem_types.push(elem_ty);
             }
