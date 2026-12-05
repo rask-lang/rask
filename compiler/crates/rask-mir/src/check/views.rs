@@ -967,6 +967,9 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                         matches!(a, MirOperand::Local(l) if l == item) && super::keeps_arg(modes, callee, j)
                     })
                 };
+                // A copy of a Copy value leaves the slot as it was
+                // (`with m.write() as n { tx.send(n) }` with an `i64`).
+                let given = given && func.moving_locals.contains_key(item);
                 // A task carrying it off is reported as that, closer to
                 // the mistake: one mistake, one error.
                 let carried = func.carrying_tasks.iter().any(|t| t.sources.iter().any(|(_, s)| s == item));
