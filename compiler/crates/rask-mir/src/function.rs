@@ -350,4 +350,8 @@ pub struct DeclaredParam {
     /// What a `mutate` parameter passed by pointer points at: its local is
     /// a `Ptr`, and this is the type the program wrote (`mutate s: Rack<T>`).
     pub pointee: Option<MirType>,
+    /// A sequence loop's item, as its body's parameter: the sequence, as
+    /// written, lends it for one pass of the loop at the span, and takes it
+    /// back after (type.sequence/SEQ34).
+    pub lent_by: Option<(String, rask_ast::Span)>,
 }

@@ -56,6 +56,9 @@ pub enum Lender {
     /// The loop at `loop_at`: the value is its item, an element
     /// `collection` still owns.
     LoopItem { collection: String, loop_at: Span },
+    /// The sequence loop at `loop_at`: the value is its item, which
+    /// `source` lends for one pass of the body.
+    SequenceItem { source: String, loop_at: Span },
 }
 
 /// Who owns `l` when `func` only reads it. See `Frame::lender`.
@@ -76,6 +79,9 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
             .then(|| Lender::LoopItem { collection: h.collection.clone(), loop_at: h.at });
     }
     let d = func.declared_params.iter().find(|d| d.local == l)?.clone();
+    if let Some((source, loop_at)) = d.lent_by {
+        return func.moving_locals.contains_key(&l).then_some(Lender::SequenceItem { source, loop_at });
+    }
     // A borrowed param whose type isn't known to be Copy (a `T` with no Copy
     // bound counts, type.generics/G1a) can't be returned or handed to a
     // `take`: that would make a second owner (#2154).
@@ -211,6 +217,8 @@ pub enum Finding {
     /// A delete that picks its own victims in a rack the caller handed over
     /// without `deleting` (E0329).
     UndeclaredDelete { param: String, how: UnnamedDelete, at: Span },
+    /// A delete that can free the node a block holds a place in (E0928).
+    HeldNodeDeleted { collection: String, link: String, holder_span: Span, in_loop: bool, at: Span },
 }
 
 /// How a body deletes rack nodes its caller never named.
@@ -1349,6 +1357,7 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         | Finding::PointerEscapes { at, .. }
         | Finding::PointerWriteUnderView { at, .. }
         | Finding::UndeclaredDelete { at, .. }
+        | Finding::HeldNodeDeleted { at, .. }
         | Finding::OutlivesLimit { at, .. } => (at.start, 0),
         Finding::ViewMutable { view } => (view.bound.as_ref().map_or(view.at, |b| b.1).start, 0),
     });

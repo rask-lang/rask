@@ -1170,6 +1170,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     };
     found.extend(pointers::check(&frame, &known, &program.capture_uses));
     found.extend(deleting::check(&frame, program, modes));
+    found.extend(deleting::held_nodes(&frame, program, modes));
     if func.views.is_empty() {
         return found;
     }

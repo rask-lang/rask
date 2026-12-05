@@ -2950,13 +2950,13 @@ impl<'a> MirLowerer<'a> {
         // at `Bag`, found no element type, and gave up in MIR while the
         // interpreter ran the same program fine.
         if let Some(elem) = self.sequence_elem_ty(as_written) {
-            return self.lower_for_sequence(label, binding, as_written, body, elem);
+            return self.lower_for_sequence(label, binding, as_written, body, elem, mutate);
         }
 
         // The same question about the unwrapped receiver: a `Sequence<T>` held
         // in a variable, rather than one a method just returned.
         if let Some(elem) = self.sequence_elem_ty(iter_expr) {
-            return self.lower_for_sequence(label, binding, iter_expr, body, elem);
+            return self.lower_for_sequence(label, binding, iter_expr, body, elem, mutate);
         }
 
         // LP13: Detect Map iteration for correct writeback target.

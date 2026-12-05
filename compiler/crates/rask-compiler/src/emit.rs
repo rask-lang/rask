@@ -800,6 +800,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         K::ConsumeLoopItem { name, from: collection, by_sequence: false, loop_at, sink: None },
                         at,
                     ),
+                    Lender::SequenceItem { source, loop_at } => (
+                        K::ConsumeLoopItem { name, from: source, by_sequence: true, loop_at, sink: None },
+                        at,
+                    ),
                 },
                 Finding::ReturnedBorrowed { name, at, owner } => match owner {
                     Lender::Param { declared_at, is_mutate, of_closure } => (
@@ -819,6 +823,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     Lender::Const => (K::ConsumeConst { name, sink: None }, at),
                     Lender::LoopItem { collection, loop_at } => (
                         K::ConsumeLoopItem { name, from: collection, by_sequence: false, loop_at, sink: None },
+                        at,
+                    ),
+                    Lender::SequenceItem { source, loop_at } => (
+                        K::ConsumeLoopItem { name, from: source, by_sequence: true, loop_at, sink: None },
                         at,
                     ),
                 },
@@ -1058,6 +1066,9 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::PointerEscapes { pointee, into }, at)
                 }
+                Finding::HeldNodeDeleted { collection, link, holder_span, in_loop, at } => {
+                    (K::HeldNodeDeleted { collection, link, holder_span, in_loop }, at)
+                }
                 Finding::UndeclaredDelete { param, how, at } => {
                     use rask_mir::check::UnnamedDelete as D;
                     let operation = match how {
@@ -1109,6 +1120,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     Lender::Const => (K::ConsumeConst { name: view.root, sink: None }, at),
                     Lender::LoopItem { collection, loop_at } => (
                         K::ConsumeLoopItem { name: view.root, from: collection, by_sequence: false, loop_at, sink: None },
+                        at,
+                    ),
+                    Lender::SequenceItem { source, loop_at } => (
+                        K::ConsumeLoopItem { name: view.root, from: source, by_sequence: true, loop_at, sink: None },
                         at,
                     ),
                 },

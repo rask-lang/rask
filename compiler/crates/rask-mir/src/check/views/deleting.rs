@@ -16,7 +16,7 @@
 //! }
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rask_ast::ty::ParamMode;
 
@@ -43,31 +43,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
         func.params[i].name.clone()
     };
-    // Links from `insert`, by the local the call writes.
-    let placed: HashMap<LocalId, ()> = func
-        .blocks
-        .iter()
-        .flat_map(|b| &b.statements)
-        .filter_map(|s| match &s.kind {
-            MirStmtKind::Call { dst: Some(d), func: f, .. } if f.places_node() => Some((*d, ())),
-            _ => None,
-        })
-        .collect();
-    let identified = |mut l: LocalId| -> bool {
-        for _ in 0..16 {
-            if placed.contains_key(&l) {
-                return true;
-            }
-            if let Some(i) = func.params.iter().position(|p| p.id == l) {
-                return func.param_modes.get(i) == Some(&ParamMode::Take);
-            }
-            match frame.copied_from.get(&l) {
-                Some(s) => l = *s,
-                None => return false,
-            }
-        }
-        false
-    };
+    let links = Links::of(frame);
+    let identified = |l: LocalId| links.origin(l).is_some();
     let is_rack = |l: LocalId| matches!(ty(l), Some(MirType::Container(ContainerKind::Rack)));
     let mut found = Vec::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
@@ -109,6 +86,98 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 if let Some(param) = undeclared(r) {
                     report(param, how.clone());
                 }
+            }
+        }
+    }
+    found
+}
+
+/// Which links this body can vouch for: each traces back, through copies,
+/// to one node it knows by name.
+pub(super) struct Links<'f> {
+    frame: &'f Frame<'f>,
+    /// Links from `insert`, by the local the call writes.
+    placed: HashSet<LocalId>,
+}
+
+impl<'f> Links<'f> {
+    pub(super) fn of(frame: &'f Frame<'f>) -> Self {
+        let placed = frame
+            .func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|s| match &s.kind {
+                MirStmtKind::Call { dst: Some(d), func: f, .. } if f.places_node() => Some(*d),
+                _ => None,
+            })
+            .collect();
+        Links { frame, placed }
+    }
+
+    /// The `insert` result or `take` link parameter `l` is a copy of. Two
+    /// links with different origins name different nodes; a link with none
+    /// (out of iteration, out of an edge) may name any node.
+    pub(super) fn origin(&self, mut l: LocalId) -> Option<LocalId> {
+        let func = self.frame.func;
+        for _ in 0..16 {
+            if self.placed.contains(&l) {
+                return Some(l);
+            }
+            if let Some(i) = func.params.iter().position(|p| p.id == l) {
+                return (func.param_modes.get(i) == Some(&ParamMode::Take)).then_some(l);
+            }
+            l = *self.frame.copied_from.get(&l)?;
+        }
+        None
+    }
+
+    /// May `a` and `b` name the same node?
+    fn may_alias(&self, a: LocalId, b: LocalId) -> bool {
+        match (self.origin(a), self.origin(b)) {
+            (Some(x), Some(y)) => x == y,
+            _ => true,
+        }
+    }
+}
+
+/// A delete that can free the node a `with` block or `for mutate` loop
+/// holds a place inside (mem.racks/RK1): `with a.items[0] as first {
+/// r.delete(a) }` leaves `first` pointing into freed memory. Deleting a node
+/// known to be another one is fine: nodes never move.
+pub(super) fn held_nodes(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
+    let func = frame.func;
+    let links = Links::of(frame);
+    let index: HashMap<crate::BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+    let is_link = |l: LocalId| func.local_ty(l).is_some_and(|t| t.as_link().is_some());
+    let mut found = Vec::new();
+    for hold in &func.holds {
+        let node = frame.place(hold.source).root;
+        if !is_link(node) {
+            continue;
+        }
+        for &(b, i) in &hold.body {
+            let Some(stmt) = index.get(&b).and_then(|&bi| func.blocks[bi].statements.get(i)) else { continue };
+            let MirStmtKind::Call { func: f, args, .. } = &stmt.kind else { continue };
+            let arg = |i: usize| args.get(i).and_then(uses::operand_local);
+            let shape = f.shape;
+            let clears = shape.is_some_and(|s| s.empties())
+                && arg(0).is_some_and(|r| matches!(func.local_ty(r), Some(MirType::Container(ContainerKind::Rack))));
+            let deletes = shape.is_some_and(|s| s.shrinks())
+                && (0..args.len()).any(|i| arg(i).is_some_and(|l| is_link(l) && keeps_arg(modes, f, i) && links.may_alias(l, node)));
+            let forwards = program
+                .deleting
+                .get(&f.name)
+                .is_some_and(|d| d.iter().enumerate().any(|(i, &del)| del && arg(i).is_some()));
+            if clears || deletes || forwards {
+                found.push(Finding::HeldNodeDeleted {
+                    collection: hold.collection.clone(),
+                    link: frame.name_of(node).unwrap_or_else(|| "the link".to_string()),
+                    holder_span: hold.at,
+                    in_loop: hold.form == crate::HoldForm::ForMutate,
+                    at: stmt.span,
+                });
+                break;
             }
         }
     }

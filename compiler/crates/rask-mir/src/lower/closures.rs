@@ -504,6 +504,7 @@ impl<'a> MirLowerer<'a> {
                 declared: rask_check::CopyVerdict::Move,
                 deleting: false,
                 pointee: None,
+                lent_by: None,
             });
             closure_locals.insert(param.name.clone(), (param_id, local_ty));
             if param.is_mutate {
@@ -779,6 +780,7 @@ impl<'a> MirLowerer<'a> {
         iter_expr: &Expr,
         body: &[Stmt],
         elem_ty: MirType,
+        mutate: bool,
     ) -> Result<(), LoweringError> {
         use rask_ast::stmt::ForBinding;
 
@@ -880,6 +882,21 @@ impl<'a> MirLowerer<'a> {
                 | MirType::Result { .. } | MirType::Array { .. }
         ) && self.ctx.mir_owns_only_counted(&elem_ty, 0);
         let item_param = yb.add_param(param_name.clone(), elem_ty.clone(), rask_ast::ty::ParamMode::Borrow);
+        // The body may not keep the item, unless the loop walks the receiver
+        // of a terminal that keeps its own items (`to_vec` over `self`).
+        let lends = !mutate && !(self.keeps_own_items && rask_check::lent_items::rooted_at_self(iter_expr));
+        if lends && matches!(binding, ForBinding::Single(_)) {
+            yb.declare_param(crate::DeclaredParam {
+                local: item_param,
+                at: iter_expr.span,
+                of_closure: true,
+                linear: false,
+                declared: rask_check::CopyVerdict::Unknown,
+                deleting: false,
+                pointee: None,
+                lent_by: Some((Self::held_name(iter_expr), iter_expr.span)),
+            });
+        }
 
         let mut yield_locals = std::collections::HashMap::new();
         if matches!(binding, ForBinding::Single(_)) {

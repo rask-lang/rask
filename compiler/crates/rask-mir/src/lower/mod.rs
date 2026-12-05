@@ -2433,6 +2433,10 @@ pub struct MirLowerer<'a> {
     /// without a return annotation has one of those, `main` included, and
     /// guessing panicked in them with a message about test blocks.
     in_test_body: bool,
+    /// The function is a sequence terminal marked `@keeps_items` or
+    /// `@picks_item`: the items of a loop over its own receiver are its to
+    /// keep.
+    keeps_own_items: bool,
     /// ER16a: the `try` whose branch is still owed, and the chain step it
     /// attaches to. Armed by `lower_try` and discharged by `lower_expr` when it
     /// reaches that step.
@@ -4959,6 +4963,7 @@ impl<'a> MirLowerer<'a> {
             catch_frames: Vec::new(),
             in_ensure_body: 0,
             in_test_body: fn_decl.attrs.iter().any(|a| a.is("test_body")),
+            keeps_own_items: ["keeps_items", "picks_item"].iter().any(|a| rask_ast::attr::has(&fn_decl.attrs, a)),
             pending_try_step: None,
             comptime_strings: HashMap::new(),
             expr_views: HashMap::new(),
@@ -5037,6 +5042,7 @@ impl<'a> MirLowerer<'a> {
                 declared,
                 deleting: param.is_deleting,
                 pointee: scalar_mutate.then(|| param_ty.clone()),
+                lent_by: None,
             });
             let consumes_itself = param.name == "self"
                 && checked_param.as_ref().is_some_and(|t| ctx.type_defs.take_self_consumes(t));
