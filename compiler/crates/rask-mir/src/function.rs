@@ -53,6 +53,20 @@ pub struct WithValue {
     pub at: rask_ast::Span,
 }
 
+/// `match s { Full(c) => … }`: `c` is read out of `s`'s storage. With `s`
+/// only lent, `c` is on the same loan, and giving it away or returning it
+/// would make a second owner (#1425).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    pub local: LocalId,
+    /// The variable whose storage the pattern read: `s` for `s.val[0]`.
+    pub root: LocalId,
+    /// That variable as written, for messages.
+    pub from: String,
+    /// The pattern.
+    pub at: rask_ast::Span,
+}
+
 /// What holds a place inside a collection's buffer for a stretch of code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HoldForm {
@@ -187,6 +201,11 @@ pub struct MirFunction {
     pub with_values: Vec<WithValue>,
     /// The `with` blocks and loops holding a place in a collection.
     pub holds: Vec<Hold>,
+    /// Names a pattern bound out of another variable's storage.
+    pub parts: Vec<Part>,
+    /// Where `discard x` released a value: the span of the `Drop` lowering
+    /// emitted for it. Reading the value after is reading a discarded one.
+    pub discards: Vec<rask_ast::Span>,
     /// Block scopes, by id. Scope 0 is the body.
     pub scopes: Vec<Scope>,
     /// The scope each named variable was declared in. A variable ends with

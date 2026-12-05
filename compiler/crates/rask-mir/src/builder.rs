@@ -47,6 +47,8 @@ impl BlockBuilder {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            parts: Default::default(),
+            discards: Default::default(),
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -231,6 +233,20 @@ impl BlockBuilder {
     /// `local` holds `none`, which owes nothing.
     pub fn note_empty(&mut self, local: LocalId) {
         self.function.empty_values.insert(local);
+    }
+
+    /// A pattern bound `part.local` out of `part.root`'s storage.
+    pub fn note_part(&mut self, part: crate::Part) {
+        self.function.parts.push(part);
+    }
+
+    pub fn note_discard(&mut self, at: rask_ast::Span) {
+        self.function.discards.push(at);
+    }
+
+    /// The part `local` is, if a pattern bound it.
+    pub fn part(&self, local: LocalId) -> Option<&crate::Part> {
+        self.function.parts.iter().find(|p| p.local == local)
     }
 
     /// `local` holds a field read that isn't Copy.

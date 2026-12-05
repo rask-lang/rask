@@ -3,9 +3,9 @@
 //
 // Each of these compiled. `let a = if c: 1` printed `()` on the interpreter
 // and 0 natively; `p?.x` on a plain `Point` gave 0 natively and failed on the
-// interpreter; `[0; -1]` overflowed a capacity; a second `discard` freed
-// nothing twice; `g<i32>(1)` on a non-generic `g` ran, and on a method failed
-// to link.
+// interpreter; `[0; -1]` overflowed a capacity; `g<i32>(1)` on a non-generic
+// `g` ran, and on a method failed to link. A second `discard` is in
+// discard_twice.rk: ownership is checked once types are.
 
 struct Point { x: i32 }
 
@@ -24,10 +24,6 @@ func main() {
     let z = [0; -1]
     // ERROR: `g` takes no type arguments [E0885]
     let n = g<i32>(1)
-    let items = Vec.from([1])
-    discard items
-    // ERROR: it's already gone [E0811]
-    discard items
 
     // FIX
     let b = if ready { 1 } else { 0 }

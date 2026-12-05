@@ -1201,6 +1201,17 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
         }
     }
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+        // `o.bag.finish()` with `finish(take self)` and `o` only lent: the
+        // call takes a field the caller still owns.
+        if let MirStmtKind::Call { func: f, args, .. } = &stmt.kind {
+            let field = args.first().and_then(|a| frame.view_op(a)).filter(|&v| !frame.is_element(v));
+            if let Some(v) = field.filter(|_| program.consumes_receiver(f) && keeps_arg(modes, f, 0)) {
+                let owner = frame.region(v).and_then(|r| super::lender(func, r.root, true));
+                if let Some(owner) = owner {
+                    found.push(Finding::GaveAwayBorrowed { name: func.views[&v].path.clone(), at: stmt.span, owner });
+                }
+            }
+        }
         for (v, into) in frame.stored(stmt, modes, program) {
             if !refilled_by_its_statement(v) {
                 found.push(Finding::ViewStored { view: view(v), into, at: stmt.span });
@@ -1218,6 +1229,12 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
             continue;
         }
         if lends_from.is_some_and(|p| frame.region(v).is_some_and(|r| r.root == p)) {
+            continue;
+        }
+        // A part a pattern read out of a borrowed value: the move check
+        // reports returning it, against the pattern.
+        let returned = uses::operand_local(op);
+        if returned.is_some_and(|l| func.parts.iter().any(|p| p.local == l) && super::lender(func, l, false).is_some()) {
             continue;
         }
         // A container's element is its own, whoever owns the container.

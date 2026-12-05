@@ -787,6 +787,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (kind, u.used)
                 }
+                Finding::UseAfterDiscard { name, used, discarded } => (K::UseAfterDiscard { name, discarded_at: discarded }, used),
                 Finding::GaveAwayBorrowed { name, at, owner } => match owner {
                     Lender::Param { declared_at, is_mutate, of_closure } => {
                         (K::ConsumeBorrowedParam { name, declared_at, is_mutate, sink: None, of_closure }, at)
@@ -804,6 +805,9 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         K::ConsumeLoopItem { name, from: source, by_sequence: true, loop_at, sink: None },
                         at,
                     ),
+                    Lender::Part { from, matched_at, .. } => {
+                        (K::ConsumeBorrowedPart { name, from, matched_at, sink: None }, at)
+                    }
                 },
                 Finding::ReturnedBorrowed { name, at, owner } => match owner {
                     Lender::Param { declared_at, is_mutate, of_closure } => (
@@ -827,6 +831,17 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     ),
                     Lender::SequenceItem { source, loop_at } => (
                         K::ConsumeLoopItem { name, from: source, by_sequence: true, loop_at, sink: None },
+                        at,
+                    ),
+                    Lender::Part { from, declared_at, of_closure, .. } => (
+                        K::BorrowedFieldEscapes {
+                            path: name,
+                            root: from,
+                            field_ty: None,
+                            declared_at,
+                            is_mutate: false,
+                            of_closure,
+                        },
                         at,
                     ),
                 },
@@ -1124,6 +1139,17 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     ),
                     Lender::SequenceItem { source, loop_at } => (
                         K::ConsumeLoopItem { name: view.root, from: source, by_sequence: true, loop_at, sink: None },
+                        at,
+                    ),
+                    Lender::Part { from, declared_at, of_closure, .. } => (
+                        K::BorrowedFieldEscapes {
+                            path: view.path,
+                            root: from,
+                            field_ty: Some(view.ty),
+                            declared_at,
+                            is_mutate: false,
+                            of_closure,
+                        },
                         at,
                     ),
                 },

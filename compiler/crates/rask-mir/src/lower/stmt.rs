@@ -1738,13 +1738,19 @@ impl<'a> MirLowerer<'a> {
                 Ok(())
             }
 
-            // Discard (D1): value dropped, binding invalidated.
-            // At MIR level this is a no-op — the value becomes dead.
-            // Ownership checker handles use-after-discard errors.
+            // Discard (D1): the value is released here and the name is
+            // spent. The name stays in scope so the ownership check sees a
+            // later use and reports it against this `discard`.
             StmtKind::Discard { name, .. } => {
-                // If the local exists, remove it from scope so later
-                // references fail during lowering rather than silently.
-                self.locals.remove(name);
+                if let Some(&(local, _)) = self.locals.get(name) {
+                    let ty = self.meta(name).and_then(|m| m.checked_type.clone());
+                    if let Some(ty) = ty.filter(|t| !self.ctx.type_defs.is_copy(t)) {
+                        let cause = self.ctx.type_defs.move_cause(&ty, &rask_layout::no_params, &|_| false);
+                        self.builder.note_moving(local, cause);
+                    }
+                    self.builder.push_stmt(MirStmt::new(MirStmtKind::Drop { local }, stmt.span));
+                    self.builder.note_discard(stmt.span);
+                }
                 Ok(())
             }
 

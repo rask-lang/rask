@@ -1835,6 +1835,26 @@ impl<'a> MirLowerer<'a> {
         scrutinee_ty: &MirType,
     ) {
         let checked = self.ctx.lookup_raw_type(scrutinee.id).map(std::borrow::Cow::into_owned);
+        self.note_parts(pattern, scrutinee, scrutinee_ty, checked.as_ref());
+        // `rows.find(…)? as m`, `State.Running(job) =>` over `self.state`:
+        // a payload that isn't Copy is what the scrutinee views.
+        if let (rask_ast::expr::PatternKind::Constructor { fields, .. }, Some(from)) =
+            (&pattern.kind, self.expr_views.get(&scrutinee.id).copied())
+        {
+            let mut copies = Vec::new();
+            if let Some(ty) = checked.as_ref() {
+                self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut copies);
+            }
+            copies.retain(|(_, t)| self.ctx.type_defs.is_copy(t));
+            for p in fields {
+                let rask_ast::expr::PatternKind::Ident(name) = &p.kind else { continue };
+                if copies.iter().any(|(n, _)| n == name) {
+                    continue;
+                }
+                let Some((bound, _)) = self.locals.get(name).cloned() else { continue };
+                self.carry_view(bound, name, &MirOperand::Local(from), p.span);
+            }
+        }
         if let Some(ty) = checked.as_ref().filter(|t| !matches!(t, Type::Result { .. })) {
             if !matches!(pattern.kind, rask_ast::expr::PatternKind::Ident(_)) {
                 let mut bound = Vec::new();
@@ -1861,6 +1881,44 @@ impl<'a> MirLowerer<'a> {
         for (name, ty) in bound {
             if let Some((local, _)) = self.locals.get(&name).cloned() {
                 self.retain_bound_copy(local, &ty);
+            }
+        }
+    }
+
+    /// Record what `pattern` binds out of a variable's storage (`s`,
+    /// `s.val`, `rows[0]`), so the ownership check can tell whose it is. A
+    /// `T or E` is a wrapper, not storage: its payload is the pattern's.
+    fn note_parts(
+        &mut self,
+        pattern: &rask_ast::expr::Pattern,
+        scrutinee: &Expr,
+        scrutinee_ty: &MirType,
+        checked: Option<&Type>,
+    ) {
+        let Some(ty) = checked.filter(|t| !matches!(t, Type::Result { .. })) else { return };
+        let mut bound = Vec::new();
+        self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut bound);
+        let names: Vec<String> = bound.into_iter().map(|(n, _)| n).collect();
+        self.note_parts_named(scrutinee, &names, pattern.span);
+    }
+
+    /// Record `names`, just bound out of `scrutinee`, as parts of the
+    /// variable whose storage `scrutinee` reads.
+    pub(super) fn note_parts_named(&mut self, scrutinee: &Expr, names: &[String], at: rask_ast::Span) {
+        let mut base = scrutinee;
+        while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &base.kind {
+            base = object;
+        }
+        let ExprKind::Ident(name) = &base.kind else { return };
+        let Some(&(var, _)) = self.locals.get(name) else { return };
+        let (root, from) = match self.builder.part(var) {
+            Some(p) => (p.root, p.from.clone()),
+            None => (var, name.clone()),
+        };
+        for bound_name in names {
+            let Some(&(local, _)) = self.locals.get(bound_name) else { continue };
+            if local != var {
+                self.builder.note_part(crate::Part { local, root, from: from.clone(), at });
             }
         }
     }

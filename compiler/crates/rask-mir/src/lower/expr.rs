@@ -8897,16 +8897,6 @@ impl<'a> MirLowerer<'a> {
     ) {
         let checked = self.ctx.lookup_raw_type(scrutinee.id);
         self.bind_tested_pattern_typed(test, pattern, checked.as_deref(), val.clone(), payload_ty, is_niche, val_ty);
-        // `rows.find(…)? as m`: the payload is what the scrutinee views.
-        if let PatternKind::Constructor { fields, .. } = &pattern.kind {
-            if let ([p], Some(from)) = (fields.as_slice(), self.expr_views.get(&scrutinee.id).copied()) {
-                if let PatternKind::Ident(name) = &p.kind {
-                    if let Some((bound, _)) = self.locals.get(name).cloned() {
-                        self.carry_view(bound, name, &MirOperand::Local(from), p.span);
-                    }
-                }
-            }
-        }
         let retained_ty = match &test.flat_payload {
             Some((_, leaf)) => MirType::Option(Box::new(leaf.clone())),
             None => val_ty.clone(),
@@ -11309,6 +11299,7 @@ impl<'a> MirLowerer<'a> {
         self.builder.switch_to_block(bind_block);
         let payload_ty = self.presence_payload_type(inner, &scrutinee_ty);
         self.bind_presence_payload(name, inner, &val, &payload_ty, is_niche);
+        self.note_parts_named(inner, &[name.to_string()], inner.span);
         if let Some((bound, _)) = self.locals.get(name).cloned() {
             self.carry_view(bound, name, &val, inner.span);
             // `s.next? as n` reads the box where `s` keeps it. A bare

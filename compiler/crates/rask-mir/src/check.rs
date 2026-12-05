@@ -59,6 +59,9 @@ pub enum Lender {
     /// The sequence loop at `loop_at`: the value is its item, which
     /// `source` lends for one pass of the body.
     SequenceItem { source: String, loop_at: Span },
+    /// The caller, through `from`, a parameter without `take`: the value is
+    /// a part the pattern at `matched_at` read out of it.
+    Part { from: String, matched_at: Span, declared_at: Span, of_closure: bool },
 }
 
 /// Who owns `l` when `func` only reads it. See `Frame::lender`.
@@ -77,6 +80,17 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
             .moving_locals
             .contains_key(&l)
             .then(|| Lender::LoopItem { collection: h.collection.clone(), loop_at: h.at });
+    }
+    if let Some(p) = func.parts.iter().find(|p| p.local == l) {
+        if !func.moving_locals.contains_key(&l) {
+            return None;
+        }
+        let root = func.params.iter().position(|q| q.id == p.root);
+        if root.and_then(|i| func.param_modes.get(i)) != Some(&ParamMode::Borrow) {
+            return None;
+        }
+        let d = func.declared_params.iter().find(|d| d.local == p.root)?;
+        return Some(Lender::Part { from: p.from.clone(), matched_at: p.at, declared_at: d.at, of_closure: d.of_closure });
     }
     let d = func.declared_params.iter().find(|d| d.local == l)?.clone();
     if let Some((source, loop_at)) = d.lent_by {
@@ -113,6 +127,8 @@ pub enum Loaner {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Finding {
     UseAfterMove(UseAfterMove),
+    /// Read after `discard` released it.
+    UseAfterDiscard { name: String, used: Span, discarded: Span },
     /// A value the frame doesn't own handed on: a parameter without
     /// `take`, or a closure's capture.
     GaveAwayBorrowed { name: String, at: Span, owner: Lender },
@@ -397,7 +413,7 @@ struct Frame<'a> {
     /// that variable: taking the part out through it (`let (a, b) = t`)
     /// hands the part on.
     part_at: HashMap<LocalId, LocalId>,
-    /// Temporaries whose value the function returns: the returned local,
+    /// Unnamed temporaries whose value the function returns: the returned local,
     /// what is copied or wrapped into it, and the payload stored into a
     /// returned `T or E` built in place. Handing a value into one is returning it.
     returned: std::collections::HashSet<LocalId>,
@@ -1139,7 +1155,15 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
             }
         })
         .collect();
-    let mut found = check_moves(func, modes);
+    let mut found: Vec<Finding> = check_moves(func, modes)
+        .into_iter()
+        .map(|f| match f {
+            Finding::UseAfterMove(u) if !u.maybe && func.discards.contains(&u.moved) => {
+                Finding::UseAfterDiscard { name: u.name, used: u.used, discarded: u.moved }
+            }
+            f => f,
+        })
+        .collect();
     found.extend(carried);
     found
 }
@@ -1183,9 +1207,14 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
         }
     }
     let mut frame = Frame { func, modes, root, joins, slot_of: HashMap::new(), part_of: HashMap::new(), part_at: HashMap::new(), returned: Default::default() };
+    // `let es = match v { T(es) => es, … }; return es`: once the value has
+    // a name, the `let` is where it changes hands, not the return.
+    let has_name = |l: &LocalId| func.locals.iter().any(|x| x.id == *l && x.name.is_some());
     for b in &func.blocks {
         if let MirTerminatorKind::Return { value: Some(MirOperand::Local(l)) } = &b.terminator.kind {
-            frame.returned.insert(*l);
+            if !has_name(l) {
+                frame.returned.insert(*l);
+            }
         }
     }
     loop {
@@ -1203,7 +1232,7 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
                 }
                 _ => continue,
             };
-            if !frame.keeps(src) || frame.joins.contains(&src) {
+            if (!frame.keeps(src) || frame.joins.contains(&src)) && !has_name(&src) {
                 grew |= frame.returned.insert(src);
             }
         }
@@ -1347,6 +1376,7 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
     found.retain(|f| !matches!(f, Finding::UseAfterMove(u) if under_ensure.iter().any(|(n, at)| *n == u.name && *at == u.moved)));
     found.sort_by_key(|f| match f {
         Finding::UseAfterMove(u) => (u.used.start, u.moved.start),
+        Finding::UseAfterDiscard { used, discarded, .. } => (used.start, discarded.start),
         Finding::GaveAwayBorrowed { at, .. } | Finding::ReturnedBorrowed { at, .. } => (at.start, 0),
         Finding::MutateLeftEmpty { consumed_at, .. } => (consumed_at.start, 0),
         Finding::EnsureMaybeConsumed { ensure_at: at, .. }
@@ -1635,7 +1665,12 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
             MirStmtKind::Store { addr, .. } => frame.returns_payload(*addr),
             _ => false,
         };
-        let moved = frame.moves(&stmt.kind);
+        let mut moved = frame.moves(&stmt.kind);
+        if let MirStmtKind::Drop { local } = &stmt.kind {
+            if frame.func.discards.contains(&stmt.span) {
+                moved.extend(frame.variable(*local));
+            }
+        }
         for (i, &v) in moved.iter().enumerate() {
             // Handed on twice by one statement, `both(v, v)`: the second
             // gets a value the first already took.
