@@ -201,6 +201,35 @@ pub enum Finding {
         via: Option<String>,
         at: Span,
     },
+    /// A raw pointer used after what it points into changed (E0929).
+    PointerDangles { name: String, pointee: String, loss: PointerLoss, lost_at: Span, at: Span },
+    /// A raw pointer into this frame leaving for somewhere that outlives
+    /// it (E0930).
+    PointerEscapes { pointee: String, into: PointerSink, at: Span },
+    /// A write through a raw pointer into a place a block holds (E0931).
+    PointerWriteUnderView { pointee: String, holder_span: Span, in_loop: bool, at: Span },
+}
+
+/// How what a raw pointer points into went away (mem.unsafe/PT3).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PointerLoss {
+    /// It changed size, so its buffer may have moved: `push`, or a call that
+    /// resizes it through a `mutate` parameter (`via` names that call).
+    Resized { operation: &'static str, via: Option<String> },
+    Moved,
+    /// An assignment replaced it, freeing what it held.
+    Replaced,
+    OutOfScope,
+}
+
+/// Where a raw pointer into this frame was going (mem.unsafe/PT2).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PointerSink {
+    Return,
+    /// A place the caller can see, through this parameter.
+    Place(String),
+    /// A task, as this capture.
+    Task(String),
 }
 
 /// Whether a call to `func` keeps argument `i`.
@@ -1072,10 +1101,9 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
     found
 }
 
-fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
-    if (func.moving_locals.is_empty() && func.linear_locals.is_empty()) || func.blocks.is_empty() {
-        return Vec::new();
-    }
+/// What the move check knows of one function: which temporaries stand for
+/// which variables, and which assignments hand a value on.
+fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
     // How often each local is assigned. A temporary assigned once holds
     // the value it was given; one assigned on each branch of an `if` or
     // `match` is where the branches leave the expression's value, so what
@@ -1198,6 +1226,14 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         }
     }
 
+    frame
+}
+
+fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
+    if (func.moving_locals.is_empty() && func.linear_locals.is_empty()) || func.blocks.is_empty() {
+        return Vec::new();
+    }
+    let frame = move_frame(func, modes);
     let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
     let mut entry: Vec<Option<State>> = vec![None; func.blocks.len()];
     // A linear variable is empty until its `let`, so a path that never
@@ -1293,6 +1329,9 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         | Finding::ArgsAtOnce { at, .. }
         | Finding::SharedGraphWrite { at, .. }
         | Finding::StagedFnHoldsLink { at }
+        | Finding::PointerDangles { at, .. }
+        | Finding::PointerEscapes { at, .. }
+        | Finding::PointerWriteUnderView { at, .. }
         | Finding::OutlivesLimit { at, .. } => (at.start, 0),
         Finding::ViewMutable { view } => (view.bound.as_ref().map_or(view.at, |b| b.1).start, 0),
     });
@@ -1490,8 +1529,12 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                 continue;
             }
         }
-        // Dropping the panic hook only forgets the addresses it held.
-        if frame.takes_address(&stmt.kind) || matches!(stmt.kind, MirStmtKind::EnsureHookPop { .. }) {
+        // Dropping the panic hook only forgets the addresses it held; a
+        // probe looks at bytes without using them.
+        if frame.takes_address(&stmt.kind)
+            || matches!(&stmt.kind, MirStmtKind::EnsureHookPop { .. })
+            || matches!(&stmt.kind, MirStmtKind::Call { func, .. } if func.probes())
+        {
             continue;
         }
         // Writing a new value into a by-pointer parameter's slot fills it.

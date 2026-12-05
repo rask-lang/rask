@@ -25,6 +25,7 @@ mod graph;
 pub use graph::Edges;
 mod tasks;
 mod exclusive;
+mod pointers;
 pub use at_once::AtOnce;
 
 use super::{keeps_arg, Finding, Modes};
@@ -127,15 +128,29 @@ pub struct Program {
     /// Where each closure body first uses each capture, by its offset in
     /// the environment.
     pub capture_uses: HashMap<String, HashMap<u32, Span>>,
+    /// The parameters what each function returns can point into.
+    pub pointer_returns: pointers::PointerReturns,
+    /// The parameters whose raw pointer each function writes a new one over.
+    pub pointer_stores: pointers::PointerStores,
 }
 
 impl Program {
-    pub fn of(fns: &[MirFunction], target: Target, fields: crate::FieldTypes) -> Self {
+    pub fn of(fns: &[MirFunction], target: Target, fields: crate::FieldTypes, modes: &Modes) -> Self {
         let bodies: HashSet<String> = fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| f.name.clone()).collect();
         let edges = Edges::new(fields);
         let frames: Vec<Frame> = fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| Frame::new(f, target)).collect();
+        let replaces = replaces_of(fns, target);
+        let (pointer_stores, pointer_returns) = {
+            let none = (pointers::PointerStores::new(), pointers::PointerReturns::new());
+            let known = pointers::Known { replaces: &replaces, stores: &none.0, bodies: &bodies, returns: &none.1, modes };
+            let stores = pointers::stores_of(&frames, &known);
+            let returns = pointers::returns_of(&frames, &pointers::Known { stores: &stores, ..known });
+            (stores, returns)
+        };
         Program {
-            replaces: replaces_of(fns, target),
+            pointer_returns,
+            pointer_stores,
+            replaces,
             reads: reads_of(fns, target, &bodies),
             bodies,
             at_once: at_once::at_once_of(fns, target),
@@ -1136,6 +1151,14 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     found.extend(at_once::check(&frame, program));
     found.extend(graph::check(&frame, program));
     found.extend(graph::deferred_holds_link(&frame));
+    let known = pointers::Known {
+        replaces,
+        stores: &program.pointer_stores,
+        bodies: &program.bodies,
+        returns: &program.pointer_returns,
+        modes,
+    };
+    found.extend(pointers::check(&frame, &known, &program.capture_uses));
     if func.views.is_empty() {
         return found;
     }

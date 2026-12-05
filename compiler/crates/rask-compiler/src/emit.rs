@@ -746,7 +746,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
     let (target, fields, functions) =
         lower_then(input, &Entry::Main, |ctx, functions| Ok((ctx.target(), ctx.field_types(), functions)))?;
     let modes = rask_mir::check::modes_of(&functions);
-    let program = rask_mir::check::views::Program::of(&functions, target, fields);
+    let program = rask_mir::check::views::Program::of(&functions, target, fields, &modes);
     let layouts = &input.mono.struct_layouts;
     let mut seen = HashSet::new();
     let mut sites = HashSet::new();
@@ -1037,6 +1037,30 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 }
                 Finding::SharedGraphWrite { what, at } => (K::SharedGraphWrite { what }, at),
                 Finding::StagedFnHoldsLink { at } => (K::StagedFnHoldsLink, at),
+                Finding::PointerDangles { name, pointee, loss, lost_at, at } => {
+                    use rask_mir::check::PointerLoss as L;
+                    let loss = match loss {
+                        L::Resized { operation, via } => {
+                            rask_ownership::PointerLoss::Resized { operation: operation.to_string(), via }
+                        }
+                        L::Moved => rask_ownership::PointerLoss::Moved,
+                        L::Replaced => rask_ownership::PointerLoss::Replaced,
+                        L::OutOfScope => rask_ownership::PointerLoss::OutOfScope,
+                    };
+                    (K::PointerDangles { name, pointee, loss, lost_at }, at)
+                }
+                Finding::PointerEscapes { pointee, into, at } => {
+                    use rask_mir::check::PointerSink as S;
+                    let into = match into {
+                        S::Return => rask_ownership::PointerSink::Return,
+                        S::Place(p) => rask_ownership::PointerSink::Place(p),
+                        S::Task(t) => rask_ownership::PointerSink::Task(t),
+                    };
+                    (K::PointerEscapes { pointee, into }, at)
+                }
+                Finding::PointerWriteUnderView { pointee, holder_span, in_loop, at } => {
+                    (K::PointerWriteUnderView { pointee, holder_span, in_loop }, at)
+                }
                 Finding::ArgsAtOnce { what, at } => (K::ParallelArgsConflict { what, other_span: at }, at),
                 Finding::TaskWriteLost { name, at, spawn_at } => (K::TaskWriteLost { name, spawn_span: spawn_at }, at),
                 Finding::TaskCarriesLoan { name, at, lender } => {

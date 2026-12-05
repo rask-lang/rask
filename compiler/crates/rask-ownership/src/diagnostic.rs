@@ -1499,7 +1499,7 @@ impl ToDiagnostic for crate::OwnershipError {
                         "changed size, so its storage may have moved".to_string(),
                         match via {
                             Some(callee) => format!("`{}` can resize `{}` here", callee, pointee),
-                            None => format!("`{}` here can move `{}`'s storage", operation, pointee),
+                            None => format!("this can {} `{}`, which may move its storage", operation, pointee),
                         },
                         format!("take the pointer again after the change: `{} = unsafe {}.as_ptr()`", name, pointee),
                     ),

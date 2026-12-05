@@ -259,7 +259,7 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
         let mut s = inner;
         while s != outer {
             match func.scopes.get(s as usize) {
-                Some(&p) if p != s => s = p,
+                Some(sc) if sc.parent != s => s = sc.parent,
                 _ => return false,
             }
         }

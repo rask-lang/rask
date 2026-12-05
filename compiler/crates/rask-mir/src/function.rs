@@ -143,6 +143,17 @@ pub struct Hold {
     pub body: Vec<(BlockId, usize)>,
 }
 
+/// A block scope: the variables declared in it end with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scope {
+    /// The enclosing scope.
+    pub parent: u32,
+    /// Where the scope's normal path ends: the block and the number of its
+    /// statements before the end. A `break` or `return` out of it leaves
+    /// elsewhere.
+    pub end: Option<(BlockId, usize)>,
+}
+
 /// MIR function
 #[derive(Debug, Clone)]
 pub struct MirFunction {
@@ -176,8 +187,8 @@ pub struct MirFunction {
     pub with_values: Vec<WithValue>,
     /// The `with` blocks and loops holding a place in a collection.
     pub holds: Vec<Hold>,
-    /// Block scopes: each one's enclosing scope. Scope 0 is the body.
-    pub scopes: Vec<u32>,
+    /// Block scopes, by id. Scope 0 is the body.
+    pub scopes: Vec<Scope>,
     /// The scope each named variable was declared in. A variable ends with
     /// its scope; one missing here lives as long as the body.
     pub local_scopes: std::collections::BTreeMap<LocalId, u32>,

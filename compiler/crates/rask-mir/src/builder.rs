@@ -163,16 +163,19 @@ impl BlockBuilder {
     /// with it.
     pub fn open_scope(&mut self) {
         if self.function.scopes.is_empty() {
-            self.function.scopes.push(0);
+            self.function.scopes.push(crate::Scope { parent: 0, end: None });
         }
         let parent = self.scope_stack.last().copied().unwrap_or(0);
         let id = self.function.scopes.len() as u32;
-        self.function.scopes.push(parent);
+        self.function.scopes.push(crate::Scope { parent, end: None });
         self.scope_stack.push(id);
     }
 
     pub fn close_scope(&mut self) {
         if let Some(s) = self.scope_stack.pop() {
+            let at = self.current_block;
+            let n = self.function.blocks[at.0 as usize].statements.len();
+            self.function.scopes[s as usize].end = Some((at, n));
             self.open_box_views.retain(|(_, of)| *of != s);
         }
     }

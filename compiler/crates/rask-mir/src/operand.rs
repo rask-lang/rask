@@ -307,6 +307,27 @@ impl FunctionRef {
         Self { shape: Some(shape), ..self }
     }
 
+    /// This call, writing through the raw pointer it is handed first.
+    pub fn writing_pointee(self) -> Self {
+        let shape = self.shape.unwrap_or_else(CallShape::no_receiver).writing_pointee();
+        Self { shape: Some(shape), ..self }
+    }
+
+    /// Does this call write through the raw pointer it is handed first?
+    pub fn writes_pointee(&self) -> bool {
+        self.shape.is_some_and(|s| s.writes_pointee())
+    }
+
+    /// A runtime check reading its arguments' bytes, using none of them.
+    pub fn probing(name: impl Into<String>) -> Self {
+        Self::shaped(name, CallShape::no_receiver().probing())
+    }
+
+    /// Does this call only look at its arguments' bytes?
+    pub fn probes(&self) -> bool {
+        self.shape.is_some_and(|s| s.probes())
+    }
+
     /// This call, handing back a view into its receiver.
     pub fn viewing(self) -> Self {
         let shape = self.shape.unwrap_or_else(CallShape::borrows_receiver).viewing();

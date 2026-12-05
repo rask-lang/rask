@@ -379,6 +379,12 @@ pub struct CallShape {
     /// Writes a link into a slot and records the edge with the link's rack
     /// (mem.racks/RK15), which every other store to that rack writes too.
     stores_link: bool,
+    /// Writes through the raw pointer it is handed first (`p.write(v)`).
+    writes_pointee: bool,
+    /// A runtime check that reads its arguments' bytes whatever state they
+    /// are in, so it uses none of them: `ptr_check` reads a moved `Vec`'s
+    /// header to bound a pointer into it.
+    probes: bool,
 }
 
 impl CallShape {
@@ -396,6 +402,8 @@ impl CallShape {
             generic_result: false,
             copies_receiver: false,
             stores_link: false,
+            writes_pointee: false,
+            probes: false,
         }
     }
 
@@ -468,6 +476,8 @@ impl CallShape {
             generic_result,
             copies_receiver: false,
             stores_link: false,
+            writes_pointee: false,
+            probes: false,
         }
     }
 
@@ -485,6 +495,26 @@ impl CallShape {
     /// Does the call record a link with its rack?
     pub fn stores_link(&self) -> bool {
         self.stores_link
+    }
+
+    /// This operation, but writing through the pointer it is handed first.
+    pub const fn writing_pointee(self) -> Self {
+        Self { writes_pointee: true, ..self }
+    }
+
+    /// Does the call write through the pointer it is handed first?
+    pub fn writes_pointee(&self) -> bool {
+        self.writes_pointee
+    }
+
+    /// This operation, but only looking at its arguments' bytes.
+    pub const fn probing(self) -> Self {
+        Self { probes: true, ..self }
+    }
+
+    /// Does the call only look at its arguments' bytes?
+    pub fn probes(&self) -> bool {
+        self.probes
     }
 
     /// This operation, but running its closure argument to completion.
