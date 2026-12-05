@@ -28,7 +28,7 @@ func is_absent(x: i64??) -> bool {
     return x is none
 }
 
-func wrap<T>(x: T) -> T? {
+func wrap<T: Copy>(x: T) -> T? {
     return x
 }
 

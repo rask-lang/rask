@@ -191,8 +191,12 @@ impl MonoFunction {
     /// A copy at a type parameter rather than a type: a generic body
     /// checked as written (`Roots::Every`). Nothing runs it.
     pub fn is_stand_in(&self) -> bool {
-        self.type_args.iter().any(|b| b.ty.mentions_type_param(&rask_ast::type_params::is_type_param_name))
+        is_stand_in(&self.type_args)
     }
+}
+
+fn is_stand_in(type_args: &[TypeBinding]) -> bool {
+    type_args.iter().any(|b| b.ty.mentions_type_param(&rask_ast::type_params::is_type_param_name))
 }
 
 /// The type names a field's layout waits on.

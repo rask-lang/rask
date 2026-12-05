@@ -53,7 +53,7 @@ func make_f32() -> f32 or Bad {
     return 7.5
 }
 
-func through<T>(x: T) -> T {
+func through<T: Copy>(x: T) -> T {
     return x
 }
 

@@ -66,11 +66,9 @@ struct Pair<T, U> {
     public second: U
 }
 
-func swap<T, U>(pair: Pair<T, U>) -> Pair<U, T> {
-    return Pair(
-        first: pair.second
-        second: pair.first
-    )
+func swap<T, U>(take pair: Pair<T, U>) -> Pair<U, T> {
+    let Pair(first, second) = pair
+    return Pair(first: second, second: first)
 }
 
 test "type.generics — swapped instantiations don't share a layout" {

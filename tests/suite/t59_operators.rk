@@ -33,7 +33,7 @@ extend Version {
 
 // ORD1: a Comparable bound grants `>`/`<` on the type parameter, resolved to
 // the concrete type's comparison at monomorphization.
-func largest(a: T, b: T) -> T where T: Comparable {
+func largest(a: T, b: T) -> T where T: Comparable + Copy {
     if a > b {
         return a
     }

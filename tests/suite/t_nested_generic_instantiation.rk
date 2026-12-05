@@ -48,7 +48,7 @@ enum Maybe<T> {
     Just(T)
 }
 
-func unwrap_or<T>(m: Maybe<T>, fallback: T) -> T {
+func unwrap_or<T: Copy>(m: Maybe<T>, fallback: T) -> T {
     match m {
         Maybe.Just(v) => { return v }
         Maybe.Nothing => { return fallback }

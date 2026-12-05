@@ -23,7 +23,7 @@ extend Pair<A, B> {
     }
 }
 
-func identity<T>(x: T) -> T {
+func identity<T: Copy>(x: T) -> T {
     return x
 }
 

@@ -29,7 +29,7 @@ extend Money {
     }
 }
 
-func biggest<T: Comparable>(a: T, b: T) -> T {
+func biggest<T: Comparable + Copy>(a: T, b: T) -> T {
     if a > b {
         return a
     }

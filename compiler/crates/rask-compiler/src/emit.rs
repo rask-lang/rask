@@ -1043,7 +1043,23 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     let field_name = |layout: u32, field: u32| {
                         let l = layouts.get(layout as usize);
                         let f = l.and_then(|l| l.fields.get(field as usize)).map(|f| f.name.clone()).unwrap_or_default();
-                        (l.map(|l| l.name.clone()).unwrap_or_default(), f)
+                        // `Pair<U, T>` as the user writes it, not the
+                        // layout's mangled `Pair$U$T`.
+                        let shown = l.map(|l| match &l.key {
+                            Some(k) => {
+                                let ty = if k.args.is_empty() {
+                                    rask_types::Type::Named(k.id)
+                                } else {
+                                    rask_types::Type::Generic {
+                                        base: k.id,
+                                        args: k.args.iter().map(|a| rask_types::GenericArg::Type(Box::new(a.clone()))).collect(),
+                                    }
+                                };
+                                input.typed.types.resolve_type_names(&ty).to_string()
+                            }
+                            None => l.name.clone(),
+                        });
+                        (shown.unwrap_or_default(), f)
                     };
                     let into = match into {
                         Owner::Variable(place) => Sink::Place { place: place.clone(), root: place },

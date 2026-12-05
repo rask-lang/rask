@@ -659,7 +659,13 @@ impl<'a> Monomorphizer<'a> {
         for decl in self.decls {
             let DeclKind::Fn(f) = &decl.kind else { continue };
             let params = rask_ast::type_params::signature_type_param_names(f);
-            if f.body_lives_elsewhere() || params.is_empty() || rask_stdlib::is_stdlib_span(decl.span) {
+            // A `comptime N` has no abstract stand-in: an array's length must
+            // be a number to lay it out.
+            if f.body_lives_elsewhere()
+                || params.is_empty()
+                || f.type_params.iter().any(|tp| tp.is_comptime)
+                || rask_stdlib::is_stdlib_span(decl.span)
+            {
                 continue;
             }
             let args: Vec<TypeBinding> =
@@ -767,8 +773,12 @@ impl<'a> Monomorphizer<'a> {
             };
             self.instance_projections = projections.clone();
 
-            // Walk the concrete body to discover more calls (M4: transitive)
-            if let DeclKind::Fn(fn_decl) = &concrete.kind {
+            // Walk the concrete body to discover more calls (M4: transitive).
+            // A stand-in is checked for its own body only: the calls it makes
+            // are at types it doesn't know (`load(w, i)` inside a `comptime
+            // for` has no `T` yet), and the generics it calls get stand-ins
+            // of their own.
+            if let (DeclKind::Fn(fn_decl), false) = (&concrete.kind, crate::is_stand_in(&item.type_args)) {
                 self.in_test_body = fn_decl.attrs.iter().any(|a| a.is("test_body"));
                 for stmt in &fn_decl.body {
                     self.visit_stmt(stmt);

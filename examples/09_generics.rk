@@ -28,16 +28,14 @@ extend Wrapper<T> {
 }
 
 // Generic function that swaps a pair
-func swap(pair: Pair<T, U>) -> Pair<U, T> {
-    return Pair(
-        first: pair.second
-        second: pair.first
-    )
+func swap(take pair: Pair<T, U>) -> Pair<U, T> {
+    let Pair(first, second) = pair
+    return Pair(first: second, second: first)
 }
 
 // Generic function that finds the larger of two values
 // Note: In real Rask, would need Comparable interface constraint
-func max_value(a: T, b: T, compare: func(T, T) -> bool) -> T {
+func max_value(a: T, b: T, compare: func(T, T) -> bool) -> T where T: Copy {
     if compare(a, b) {
         return a
     }
@@ -50,7 +48,7 @@ func wrap<T>(take value: T) -> Wrapper<T> {
 }
 
 // Generic function that works with any type
-func identity<T>(x: T) -> T {
+func identity<T: Copy>(x: T) -> T {
     return x
 }
 

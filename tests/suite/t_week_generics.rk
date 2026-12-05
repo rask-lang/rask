@@ -65,7 +65,7 @@ func identity(take x: T) -> T {
 }
 
 // Same letter twice means the same type.
-func pick_first(a: T, b: T) -> T {
+func pick_first(a: T, b: T) -> T where T: Copy {
     return a
 }
 
