@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A tuple of resources owes each element on its own: closing `t.0` then
+// `t.1` consumes both, once each (mem.linear/L1).
+//
+// The syntax-tree walk owed the tuple as one value, so the first `close`
+// read as consuming all of it and this was refused (E0882).
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    public func close(take self, mutate log: Vec<i64>) {
+        log.push(self.id)
+    }
+}
+
+func run() -> Vec<i64> {
+    mut log: Vec<i64> = Vec.new()
+    let t = (Conn(id: 1), Conn(id: 2))
+    t.0.close(log)
+    t.1.close(log)
+    return log
+}
+
+test "each element of a tuple of resources closes once" {
+    let log = run()
+    assert log.len() == 2
+    assert log[0] == 1
+    assert log[1] == 2
+}

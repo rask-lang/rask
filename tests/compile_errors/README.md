@@ -178,6 +178,7 @@ go down.
 | File | What it tests |
 |------|--------------|
 | [ownership_errors.rk](ownership_errors.rk) | Use-after-move, conditional move, @unique, @resource leak/double-consume, Vec never Copy |
+| [resource_part_consumed_twice.rk](resource_part_consumed_twice.rk) | A resource in a struct field or tuple element consumed twice (L1, E0800). Each part was owed on its own, but a second consume of the same part went unnoticed |
 | [resource_discarded.rk](resource_discarded.rk) | `discard` on a `@resource` (D3, E0389) |
 | [noreturn.rk](noreturn.rk) | A `@noreturn` body that can finish (E0809) or has a `return` (E0850), and `Never`, which isn't a type you can write any more (E0356) |
 | [linear_containers.rk](linear_containers.rk) | A Vec or Map of linear values is owed itself (RC1/RC3, E0805), nothing may drop or copy an element (`clear`, `v[i] = …`, `remove_where`, `get`, `first`: RC5, E0823; a `for` over `take_all()`: E0844; the same through a generic body: E0849), and a Rack can't hold one (RC2, E0820) |

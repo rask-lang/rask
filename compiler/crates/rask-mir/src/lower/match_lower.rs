@@ -1877,9 +1877,28 @@ impl<'a> MirLowerer<'a> {
     /// The field paths inside `ty` that owe a consume each, as MIR field
     /// indices and as names; empty when `ty` owes as a whole. A plain struct
     /// holding two resources owes each one separately, so closing `p.a`
-    /// leaves `p.b` owed. A `@resource` is the obligation itself, and a
-    /// tuple, optional or enum keeps the whole-value obligation.
-    pub(super) fn field_debts(&self, ty: &Type, depth: u32) -> Vec<(Vec<u32>, Vec<String>)> {
+    /// leaves `p.b` owed; a tuple's elements likewise. A `@resource` is the
+    /// obligation itself, and an optional or enum keeps the whole-value
+    /// obligation.
+    pub(super) fn field_debts(&self, ty: &Type, depth: u32) -> Vec<(Vec<u32>, Vec<String>, String)> {
+        if let Type::Tuple(elems) = ty {
+            if depth > 8 {
+                return Vec::new();
+            }
+            let mut out = Vec::new();
+            for (index, ety) in elems.iter().enumerate().filter(|(_, t)| self.ctx.type_defs.is_linear_value(t)) {
+                let inner = self.field_debts(ety, depth + 1);
+                if inner.is_empty() {
+                    out.push((vec![index as u32], vec![index.to_string()], self.ctx.type_defs.display_type_names(ety).to_string()));
+                }
+                for (mut at, mut names, t) in inner {
+                    at.insert(0, index as u32);
+                    names.insert(0, index.to_string());
+                    out.push((at, names, t));
+                }
+            }
+            return out;
+        }
         let id = match ty {
             Type::Named(id) | Type::Generic { base: id, .. } => *id,
             _ => return Vec::new(),
@@ -1898,21 +1917,21 @@ impl<'a> MirLowerer<'a> {
             let Some(index) = layout.fields.iter().position(|f| f.name == *name) else { return Vec::new() };
             let inner = self.field_debts(fty, depth + 1);
             if inner.is_empty() {
-                out.push((vec![index as u32], vec![name.clone()]));
+                out.push((vec![index as u32], vec![name.clone()], self.ctx.type_defs.display_type_names(fty).to_string()));
             }
-            for (mut at, mut names) in inner {
+            for (mut at, mut names, t) in inner {
                 at.insert(0, index as u32);
                 names.insert(0, name.clone());
-                out.push((at, names));
+                out.push((at, names, t));
             }
         }
         out
     }
 
-    pub(super) fn note_field_debts(&mut self, owner: crate::LocalId, name: &str, debts: Vec<(Vec<u32>, Vec<String>)>) {
-        for (path, names) in debts {
+    pub(super) fn note_field_debts(&mut self, owner: crate::LocalId, name: &str, debts: Vec<(Vec<u32>, Vec<String>, String)>) {
+        for (path, names, ty) in debts {
             let shown = format!("{name}.{}", names.join("."));
-            self.builder.note_field_debt(crate::FieldDebt { owner, path, shown });
+            self.builder.note_field_debt(crate::FieldDebt { owner, path, shown, ty });
         }
     }
 

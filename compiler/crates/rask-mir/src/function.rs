@@ -95,6 +95,8 @@ pub struct FieldDebt {
     pub path: Vec<u32>,
     /// The path as written, for messages: `p.b`.
     pub shown: String,
+    /// The type owed at the end of the path, for messages.
+    pub ty: String,
 }
 
 /// A `Heap` freed by `drop`.

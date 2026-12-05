@@ -7,9 +7,10 @@
 //!
 //! The main check settles the whole variable when any part of it goes on,
 //! which is right for a variable that owes as one value. This runs beside
-//! it for the variables lowering broke into field debts.
+//! it for the variables lowering broke into field debts, and reports a part
+//! paid twice: `p.a.close()` a second time closes it again.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rask_ast::Span;
 
@@ -17,28 +18,39 @@ use super::{Finding, Frame, Place};
 use crate::analysis::{cfg, uses};
 use crate::{BlockId, LocalId, MirOperand, MirRValue, MirStmt, MirStmtKind, MirTerminatorKind};
 
-/// Debts owed along every path (`all`) and along some (`some`).
+/// Debts owed along every path (`all`) and along some (`some`), and where
+/// each debt already paid along some path was paid (`paid`).
 #[derive(Clone, Default, PartialEq)]
 struct Owed {
     all: BTreeSet<usize>,
     some: BTreeSet<usize>,
+    paid: BTreeMap<usize, Span>,
 }
 
 impl Owed {
     fn owe(&mut self, d: usize) {
         self.all.insert(d);
         self.some.insert(d);
+        self.paid.remove(&d);
     }
 
-    fn pay(&mut self, d: usize) {
+    /// Pay `d` at `at`; where it was paid before, when it already was
+    /// along some path, and whether along every one.
+    fn pay(&mut self, d: usize, at: Span) -> Option<(Span, bool)> {
+        let before = self.paid.get(&d).map(|&s| (s, !self.some.contains(&d)));
         self.all.remove(&d);
         self.some.remove(&d);
+        self.paid.insert(d, at);
+        before
     }
 
     fn join(&mut self, other: &Owed) -> bool {
         let before = self.clone();
         self.all.retain(|d| other.all.contains(d));
         self.some.extend(other.some.iter().copied());
+        for (&d, &at) in &other.paid {
+            self.paid.entry(d).or_insert(at);
+        }
         *self != before
     }
 }
@@ -56,18 +68,26 @@ pub(super) fn unpaid(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Find
             start.owe(d);
         }
     }
-    let pay = |owed: &mut Owed, (v, path): &Place| {
+    let pay = |owed: &mut Owed, (v, path): &Place, at: Span, twice: &mut Vec<Finding>| {
         for (d, debt) in debts.iter().enumerate() {
             if debt.owner == *v && debt.path.starts_with(path) {
-                owed.pay(d);
+                if let Some((moved, every)) = owed.pay(d, at) {
+                    twice.push(Finding::UseAfterMove(super::UseAfterMove {
+                        name: debt.shown.clone(),
+                        used: at,
+                        moved,
+                        maybe: !every,
+                        cause: rask_check::MoveCause::Resource { type_name: debt.ty.clone() },
+                    }));
+                }
             }
         }
     };
-    let run = |bi: usize, owed: &mut Owed| {
+    let run = |bi: usize, owed: &mut Owed, twice: &mut Vec<Finding>| {
         let block = &func.blocks[bi];
         for stmt in &block.statements {
             for place in paid(frame, stmt) {
-                pay(owed, &place);
+                pay(owed, &place, stmt.span, twice);
             }
             if let Some(def) = uses::stmt_def(stmt) {
                 for (d, debt) in debts.iter().enumerate() {
@@ -80,7 +100,7 @@ pub(super) fn unpaid(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Find
         match &block.terminator.kind {
             MirTerminatorKind::Return { value } | MirTerminatorKind::CleanupReturn { value, .. } => {
                 if let Some(place) = value.as_ref().and_then(|op| place_of(frame, op)) {
-                    pay(owed, &place);
+                    pay(owed, &place, block.terminator.span, twice);
                 }
             }
             _ => {}
@@ -92,7 +112,7 @@ pub(super) fn unpaid(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Find
                     let Some(&ci) = index.get(&b) else { continue };
                     for stmt in &func.blocks[ci].statements {
                         for place in paid(frame, stmt) {
-                            pay(owed, &place);
+                            pay(owed, &place, stmt.span, twice);
                         }
                     }
                 }
@@ -105,7 +125,7 @@ pub(super) fn unpaid(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Find
     let mut work = vec![index[&func.entry_block]];
     while let Some(bi) = work.pop() {
         let mut owed = entry[bi].clone().unwrap_or_default();
-        run(bi, &mut owed);
+        run(bi, &mut owed, &mut Vec::new());
         for s in cfg::successors(&func.blocks[bi].terminator) {
             let Some(&si) = index.get(&s) else { continue };
             let changed = match &mut entry[si] {
@@ -123,11 +143,11 @@ pub(super) fn unpaid(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Find
 
     let mut found = Vec::new();
     for (bi, block) in func.blocks.iter().enumerate() {
+        let Some(mut owed) = entry[bi].clone() else { continue };
+        run(bi, &mut owed, &mut found);
         if !matches!(block.terminator.kind, MirTerminatorKind::Return { .. } | MirTerminatorKind::CleanupReturn { .. }) {
             continue;
         }
-        let Some(mut owed) = entry[bi].clone() else { continue };
-        run(bi, &mut owed);
         let at: Span = block.terminator.span;
         for &d in &owed.some {
             found.push(Finding::NotConsumed {
