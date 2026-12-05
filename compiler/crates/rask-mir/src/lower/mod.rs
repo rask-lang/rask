@@ -2415,6 +2415,9 @@ pub struct MirLowerer<'a> {
     /// A `try` inside one of these blocks jumps to the handler instead of
     /// returning from the function (ER18).
     catch_frames: Vec<CatchFrame>,
+    /// How many `ensure` bodies are being lowered. Their statements are the
+    /// cleanup, not statements standing between an acquisition and it.
+    in_ensure_body: u32,
     /// This body is a `test` block's, lowered as a void function by
     /// `extract_tests`. A `try` here has no caller to propagate to and ends the
     /// test instead (#932). Read off the synthetic declaration's `test_body`
@@ -4946,6 +4949,7 @@ impl<'a> MirLowerer<'a> {
             collected_elem_types: HashMap::new(),
             field_type_hint: None,
             catch_frames: Vec::new(),
+            in_ensure_body: 0,
             in_test_body: fn_decl.attrs.iter().any(|a| a.is("test_body")),
             pending_try_step: None,
             comptime_strings: HashMap::new(),

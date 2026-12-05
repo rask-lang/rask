@@ -695,6 +695,20 @@ impl<'a> MirLowerer<'a> {
             let dead = self.builder.create_block();
             self.builder.switch_to_block(dead);
         }
+        let start = self.builder.position();
+        let result = self.lower_stmt_kind(stmt);
+        if self.in_ensure_body == 0 {
+            let kind = match &stmt.kind {
+                StmtKind::Ensure { .. } => crate::WindowKind::Ensure,
+                StmtKind::Return(_) | StmtKind::Break { .. } | StmtKind::Continue(_) => crate::WindowKind::Leaves,
+                _ => crate::WindowKind::Plain,
+            };
+            self.builder.note_window(start, stmt.span, kind);
+        }
+        result
+    }
+
+    fn lower_stmt_kind(&mut self, stmt: &Stmt) -> Result<(), LoweringError> {
         match &stmt.kind {
             StmtKind::Expr(e) => {
                 self.lower_expr(e)?;
@@ -3917,12 +3931,14 @@ impl<'a> MirLowerer<'a> {
         let saved_strings = self.comptime_strings.clone();
         let depth = self.ensure_stack.len();
         let mut result = Ok(());
+        self.in_ensure_body += 1;
         for s in body {
             result = self.lower_stmt(s);
             if result.is_err() {
                 break;
             }
         }
+        self.in_ensure_body -= 1;
         if result.is_ok() {
             if let Some((param_name, handler_body)) = else_handler {
                 result = self.lower_ensure_else_handler(param_name, handler_body);

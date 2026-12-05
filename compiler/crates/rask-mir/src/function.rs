@@ -77,6 +77,34 @@ pub struct BorrowingTask {
     pub at: rask_ast::Span,
 }
 
+/// A point in a function being lowered: before statement `index` of
+/// `block`, with `blocks` blocks made so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Position {
+    pub block: BlockId,
+    pub index: usize,
+    pub blocks: u32,
+}
+
+/// The MIR one source statement became: from `start` up to `end`, plus
+/// every block made in between.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StmtWindow {
+    pub start: Position,
+    pub end: Position,
+    pub at: rask_ast::Span,
+    pub kind: WindowKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowKind {
+    Plain,
+    /// An `ensure`, which registers a cleanup.
+    Ensure,
+    /// A `return`, `break` or `continue`, which leaves the scope.
+    Leaves,
+}
+
 /// A task spawned with copies of its captures: its block outlives the
 /// frame, so nothing it writes to a capture reaches the frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,6 +217,12 @@ pub struct MirFunction {
     /// The `[x; n]` whose `x` moves rather than copies, as the body
     /// declares it: each slot would own the same value (mem.value/VS11).
     pub repeats: Vec<Repeat>,
+    /// Blocks that return because a `try` failed and no handler caught it:
+    /// the error leaves the function there.
+    pub try_exits: std::collections::BTreeSet<BlockId>,
+    /// Each source statement's stretch of MIR, outside `ensure` bodies, in
+    /// the order lowering finished them.
+    pub windows: Vec<StmtWindow>,
     /// The parameter a stdlib method's declaration says its result points
     /// into (`Vec.max_by_key` hands back an element of `self`).
     pub lends_from: Option<usize>,

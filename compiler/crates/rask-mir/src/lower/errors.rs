@@ -225,6 +225,7 @@ impl<'a> MirLowerer<'a> {
             }));
             return self.finish_try_ok_path(inner, &result, &result_ty, niche.is_some(), ok_block, merge_block);
         }
+        self.builder.note_try_exit();
 
         // ER31a: hand the caller the error type it declared. A `try store.view(id)`
         // inside `-> TaskView or ApiError` builds `ApiError.Store(e)` right here —

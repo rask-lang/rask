@@ -833,7 +833,19 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 }
                 Finding::CarriesUncloneable { name, ty, at } => (K::CarriesUncloneable { captured: name, ty }, at),
                 Finding::Overwritten { name, at } => (K::LinearOverwritten { name, consume: Vec::new() }, at),
+                Finding::CommitDeferred { name, at, acquired_at, ensure: true } => {
+                    (K::EnsureConsumesNothing { name, acquired_at, consume: Vec::new() }, at)
+                }
+                Finding::CommitDeferred { name, at, acquired_at, ensure: false } => {
+                    (K::ResourceCommitDeferred { name, acquired_at, consume: Vec::new() }, at)
+                }
+                Finding::EnsureMaybeConsumed { name, ensure_at, consumed_at } => {
+                    (K::EnsureMaybeConsumed { name, ensure_at, consumed_at }, ensure_at)
+                }
                 Finding::NotConsumed { name, at, heap: true, .. } => (K::OwnedNotConsumed { name }, at),
+                Finding::NotConsumed { name, at, on_try: Some(acquired_at), .. } => {
+                    (K::ResourceLeaksOnTry { name, acquired_at, consume: Vec::new() }, at)
+                }
                 Finding::NotConsumed { name, at, .. } => (K::ResourceNotConsumed { name, consume: Vec::new() }, at),
                 Finding::ViewReplaced { view, at } => (
                     K::ViewOutlivedReplace {

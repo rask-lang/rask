@@ -25,6 +25,8 @@ pub struct BlockBuilder {
     /// Box views still in scope, with the scope each ends with: every
     /// statement pushed meanwhile runs while it borrows its box.
     open_box_views: Vec<(LocalId, u32)>,
+    /// Blocks where a failed `try` starts leaving the function.
+    try_err_blocks: Vec<BlockId>,
 }
 
 impl BlockBuilder {
@@ -55,6 +57,8 @@ impl BlockBuilder {
             local_boxes: Default::default(),
             carrying_tasks: Default::default(),
             repeats: Default::default(),
+            try_exits: Default::default(),
+            windows: Default::default(),
             lends_from: None,
             params: Vec::new(),
             ret_ty,
@@ -83,6 +87,7 @@ impl BlockBuilder {
             open_holds: Vec::new(),
             scope_stack: Vec::new(),
             open_box_views: Vec::new(),
+            try_err_blocks: Vec::new(),
         }
     }
 
@@ -539,7 +544,51 @@ impl BlockBuilder {
         )
     }
 
-    pub fn finish(self) -> MirFunction {
+    /// Where the next statement goes: the current block and its length.
+    /// With the block count, so a window knows which blocks it made.
+    pub fn position(&self) -> crate::Position {
+        crate::Position {
+            block: self.current_block,
+            index: self.function.blocks[self.current_block.0 as usize].statements.len(),
+            blocks: self.next_block_id,
+        }
+    }
+
+    /// A source statement lowered from `start` to here.
+    pub fn note_window(&mut self, start: crate::Position, at: Span, kind: crate::WindowKind) {
+        let end = self.position();
+        self.function.windows.push(crate::StmtWindow { start, end, at, kind });
+    }
+
+    /// The current block is where a failed `try` starts leaving the
+    /// function, with no handler to catch the error.
+    pub fn note_try_exit(&mut self) {
+        self.try_err_blocks.push(self.current_block);
+    }
+
+    pub fn finish(mut self) -> MirFunction {
+        self.function.try_exits = self.try_returns();
         self.function
+    }
+
+    /// The returns each failed `try` reaches. The error path builds its
+    /// result over a few blocks before it returns.
+    fn try_returns(&self) -> std::collections::BTreeSet<BlockId> {
+        let mut found = std::collections::BTreeSet::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut work = self.try_err_blocks.clone();
+        while let Some(b) = work.pop() {
+            if !seen.insert(b) {
+                continue;
+            }
+            let term = &self.function.blocks[b.0 as usize].terminator;
+            match &term.kind {
+                MirTerminatorKind::Return { .. } | MirTerminatorKind::CleanupReturn { .. } => {
+                    found.insert(b);
+                }
+                _ => work.extend(crate::analysis::cfg::successors(term)),
+            }
+        }
+        found
     }
 }

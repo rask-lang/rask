@@ -16,7 +16,7 @@
 //! - Is a `mutate` parameter handed on and still empty when the function
 //!   returns?
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rask_ast::ty::ParamMode;
 use rask_ast::Span;
@@ -117,7 +117,17 @@ pub enum Finding {
     /// A value that has to be consumed still held where the function ends,
     /// along every path (`maybe` false) or some. `heap` when it is a
     /// `Heap`, whose fix is `drop` rather than a consuming method.
-    NotConsumed { name: String, at: Span, maybe: bool, heap: bool },
+    /// `on_try` when a failed `try` is what ends it, with where the value
+    /// was acquired.
+    NotConsumed { name: String, at: Span, maybe: bool, heap: bool, on_try: Option<Span> },
+    /// A statement that runs while `name` owes a consumption with no
+    /// cleanup committed for it, and commits nothing itself: a panic in it
+    /// would leak the value (mem.linear/L7). `ensure` when the statement is
+    /// an `ensure` whose body consumes none of what is owed.
+    CommitDeferred { name: String, at: Span, acquired_at: Span, ensure: bool },
+    /// An `ensure` whose consumes were given away on some paths before the
+    /// scope ends: it is cancelled on those and runs on the rest.
+    EnsureMaybeConsumed { name: String, ensure_at: Span, consumed_at: Span },
     /// A closure that outlives its frame carries away `name`, which has to
     /// be consumed: its body can't give a capture away, so nothing could.
     CarriesLinear { name: String, ty: String, at: Span },
@@ -450,7 +460,9 @@ impl Frame<'_> {
     }
 
     /// At a return: each linear variable still holding its value.
-    fn held(&self, at: Span, state: &State, report: &mut impl FnMut(Finding)) {
+    fn held(&self, block: BlockId, at: Span, state: &State, report: &mut impl FnMut(Finding)) {
+        let on_try = self.func.try_exits.contains(&block);
+
         for &l in &self.func.linear_locals {
             let maybe = match owes(state.get(&l).copied()) {
                 Owes::All => false,
@@ -458,8 +470,14 @@ impl Frame<'_> {
                 Owes::No => continue,
             };
             let heap = self.func.locals.iter().any(|x| x.id == l && matches!(x.ty, MirType::Heap(_)));
-            report(Finding::NotConsumed { name: self.name_of(l), at, maybe, heap });
+            let on_try = on_try.then(|| self.acquired_at(l)).flatten();
+            report(Finding::NotConsumed { name: self.name_of(l), at, maybe, heap, on_try });
         }
+    }
+
+    /// Where linear variable `l` first gets its value.
+    fn acquired_at(&self, l: LocalId) -> Option<Span> {
+        self.func.blocks.iter().flat_map(|b| &b.statements).find(|s| uses::stmt_def(s) == Some(l)).map(|s| s.span)
     }
 
     /// At a return: each `mutate` parameter that is still empty.
@@ -551,6 +569,16 @@ impl Frame<'_> {
     /// Whether the call keeps argument `i`.
     fn gives(&self, func: &crate::FunctionRef, i: usize) -> bool {
         keeps_arg(self.modes, func, i)
+    }
+
+    /// The linear variables a call hands a part of on: `w.conn.close()`.
+    fn parts_given(&self, kind: &MirStmtKind) -> Vec<LocalId> {
+        let MirStmtKind::Call { func, args, .. } = kind else { return Vec::new() };
+        args.iter()
+            .enumerate()
+            .filter(|(i, _)| self.gives(func, *i))
+            .filter_map(|(_, a)| uses::operand_local(a).and_then(|l| self.part_of.get(&l).copied()))
+            .collect()
     }
 
     /// The variables one statement hands on.
@@ -649,6 +677,119 @@ impl Frame<'_> {
         seen
     }
 
+    /// The state once a `cleanup_return` has run its `ensure` bodies, in
+    /// chain order. Each body ends in `unreachable`, the code generator
+    /// running the next one after it, so the walk over the graph sees each
+    /// body on its own; whether anything is left owed at the return depends
+    /// on all of them having run. A body whose consumes are already gone
+    /// was cancelled and doesn't run.
+    ///
+    /// A body whose consumes are gone on some paths only is cancelled on
+    /// those and runs on the rest, so whether the value is consumed twice
+    /// depends on the path (ctrl.ensure/C4).
+    fn after_cleanups(&self, chain: &[BlockId], state: &State, report: &mut dyn FnMut(Finding)) -> State {
+        let index: HashMap<BlockId, usize> = self.func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+        let mut now = state.clone();
+        for &body in chain {
+            if !index.contains_key(&body) {
+                continue;
+            }
+            let blocks = self.reach(&index, body);
+            let consumed: Vec<LocalId> = blocks
+                .iter()
+                .filter_map(|b| index.get(b))
+                .flat_map(|&bi| self.func.blocks[bi].statements.iter().flat_map(|s| self.moves(&s.kind)))
+                .collect();
+            let partly: Vec<(LocalId, Span)> = consumed
+                .iter()
+                .filter_map(|v| match now.get(v) {
+                    Some(Gone::Maybe(at) | Gone::MaybePaid(at)) => Some((*v, *at)),
+                    _ => None,
+                })
+                .collect();
+            if !partly.is_empty() {
+                let ensure_at = self.ensure_push_at(body);
+                for (v, consumed_at) in partly {
+                    report(Finding::EnsureMaybeConsumed { name: self.name_of(v), ensure_at, consumed_at });
+                }
+                for v in consumed {
+                    now.insert(v, Gone::Settled);
+                }
+                continue;
+            }
+            if self.consumes_gone(&index, &blocks, &now) {
+                continue;
+            }
+            let mut entry: HashMap<BlockId, State> = HashMap::from([(body, now.clone())]);
+            let mut work = vec![body];
+            let mut end: Option<State> = None;
+            while let Some(b) = work.pop() {
+                let Some(&bi) = index.get(&b) else { continue };
+                let mut st = entry[&b].clone();
+                let quiet: &mut dyn FnMut(Finding) = &mut |_| {};
+                run_block(self, bi, &mut st, &mut { quiet });
+                // Here the body's consumes are known held, so its question
+                // whether they were already consumed answers no.
+                let next = match self.asks_consumed(bi) {
+                    Some((_, held)) => vec![held],
+                    None => cfg::successors(&self.func.blocks[bi].terminator),
+                };
+                if next.is_empty() {
+                    match &mut end {
+                        Some(e) => {
+                            join(e, &st);
+                        }
+                        None => end = Some(st.clone()),
+                    }
+                }
+                for n in next {
+                    let changed = match entry.get_mut(&n) {
+                        Some(e) => join(e, &st),
+                        None => {
+                            entry.insert(n, st.clone());
+                            true
+                        }
+                    };
+                    if changed && !work.contains(&n) {
+                        work.push(n);
+                    }
+                }
+            }
+            if let Some(e) = end {
+                now = e;
+            }
+        }
+        now
+    }
+
+    /// A block ending in `if rask_resource_is_consumed(flag)`, the question
+    /// an `ensure` body asks before it runs: the side taken when the value
+    /// was already consumed, and the side that runs the body.
+    fn asks_consumed(&self, bi: usize) -> Option<(BlockId, BlockId)> {
+        let block = &self.func.blocks[bi];
+        let MirTerminatorKind::Branch { cond: MirOperand::Local(c), then_block, else_block } = &block.terminator.kind else {
+            return None;
+        };
+        block
+            .statements
+            .iter()
+            .any(|s| {
+                matches!(&s.kind, MirStmtKind::Call { dst: Some(d), func, .. }
+                    if d == c && func.name == crate::RESOURCE_IS_CONSUMED)
+            })
+            .then_some((*then_block, *else_block))
+    }
+
+    /// Where the `ensure` whose body starts at `body` was written.
+    fn ensure_push_at(&self, body: BlockId) -> Span {
+        self.func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .find(|s| matches!(s.kind, MirStmtKind::EnsurePush { cleanup_block } if cleanup_block == body))
+            .map_or(Span::new(0, 0), |s| s.span)
+    }
+
     /// Whether any variable the `blocks` hand on is already gone.
     fn consumes_gone(&self, index: &HashMap<BlockId, usize>, blocks: &std::collections::HashSet<BlockId>, state: &State) -> bool {
         blocks.iter().filter_map(|b| index.get(b)).any(|&bi| {
@@ -670,16 +811,13 @@ impl Frame<'_> {
         let block = &self.func.blocks[bi];
         match &block.terminator.kind {
             MirTerminatorKind::CleanupReturn { .. } => self.consumes_gone(index, &self.reach(index, to), state),
-            MirTerminatorKind::Branch { cond: MirOperand::Local(c), then_block, else_block } if to == *else_block => {
-                let asks_flag = block.statements.iter().any(|s| {
-                    matches!(&s.kind, MirStmtKind::Call { dst: Some(d), func, .. }
-                        if d == c && func.name == crate::RESOURCE_IS_CONSUMED)
-                });
-                if !asks_flag {
+            MirTerminatorKind::Branch { .. } => {
+                let Some((then_block, else_block)) = self.asks_consumed(bi) else { return false };
+                if to != else_block {
                     return false;
                 }
                 let here = Some(block.id);
-                let skip = self.reach_short_of(index, *then_block, here);
+                let skip = self.reach_short_of(index, then_block, here);
                 let body = self.reach_short_of(index, to, here).into_iter().filter(|b| !skip.contains(b)).collect();
                 self.consumes_gone(index, &body, state)
             }
@@ -1103,6 +1241,18 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
             }
         });
     }
+    found.extend(commit_windows(&frame, &index, &entry));
+    // `let b = make_body(w)` before `ensure w.destroy()` puts `w`'s cleanup
+    // after `b`'s, so it runs first and `b`'s reads a destroyed `w`. That is
+    // the window's mistake, said there once.
+    let deferred: Vec<String> = found
+        .iter()
+        .filter_map(|f| match f {
+            Finding::CommitDeferred { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    found.retain(|f| !matches!(f, Finding::EnsureNeedsMoved { name, .. } if deferred.contains(name)));
     // The cleanup reading what was given away under it is the same mistake
     // as the give-away, said once.
     let under_ensure: Vec<(String, Span)> = found
@@ -1117,7 +1267,9 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         Finding::UseAfterMove(u) => (u.used.start, u.moved.start),
         Finding::GaveAwayBorrowed { at, .. } | Finding::ReturnedBorrowed { at, .. } => (at.start, 0),
         Finding::MutateLeftEmpty { consumed_at, .. } => (consumed_at.start, 0),
-        Finding::NotConsumed { at, .. }
+        Finding::EnsureMaybeConsumed { ensure_at: at, .. }
+        | Finding::CommitDeferred { at, .. }
+        | Finding::NotConsumed { at, .. }
         | Finding::Overwritten { at, .. }
         | Finding::CarriesLinear { at, .. }
         | Finding::CarriesUncloneable { at, .. }
@@ -1144,7 +1296,174 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
     found
 }
 
+/// mem.linear/L7: nothing may stand between acquiring a linear value and
+/// committing its cleanup.
+///
+/// ```text
+/// let file = try File.open(path)
+/// let limit = config.read_limit()   // panics here and `file` is gone
+/// ensure file.close()
+/// ```
+///
+/// A panic runs no destructor, so the statement after an acquisition has
+/// to commit it: consume it, refill it, or `ensure` a body that consumes
+/// it. One commitment per statement is enough, which lets `let (a, b) =
+/// pair()` take two statements to ensure both.
+///
+/// Leaving the scope isn't standing in the window; the leak check owns
+/// those paths, and a failing `try` in the statement is its exit too.
+fn commit_windows(frame: &Frame, index: &HashMap<BlockId, usize>, entry: &[Option<State>]) -> Vec<Finding> {
+    let func = frame.func;
+    if func.windows.is_empty() || func.linear_locals.is_empty() {
+        return Vec::new();
+    }
+    // `let h = spawn { … }` copies the spawn's result into `h`, so the
+    // handle a borrowing task is noted on is the temporary; follow copies.
+    let mut borrowing: HashSet<LocalId> = func.borrowing_tasks.iter().map(|t| t.handle).collect();
+    loop {
+        let before = borrowing.len();
+        for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            if let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(src)) } = &stmt.kind {
+                if borrowing.contains(src) {
+                    borrowing.insert(*dst);
+                }
+            }
+        }
+        if borrowing.len() == before {
+            break;
+        }
+    }
+    // What each `ensure` commits: the variables its body consumes.
+    let mut commits: HashMap<(usize, usize), Vec<LocalId>> = HashMap::new();
+    for (bi, b) in func.blocks.iter().enumerate() {
+        for (si, stmt) in b.statements.iter().enumerate() {
+            let MirStmtKind::EnsurePush { cleanup_block } = &stmt.kind else { continue };
+            let consumed = frame
+                .reach(index, *cleanup_block)
+                .iter()
+                .filter_map(|c| index.get(c))
+                .flat_map(|&ci| {
+                    func.blocks[ci].statements.iter().flat_map(|s| {
+                        let mut gone = frame.moves(&s.kind);
+                        gone.extend(frame.parts_given(&s.kind));
+                        gone
+                    })
+                })
+                .collect();
+            commits.insert((bi, si), consumed);
+        }
+    }
+    // Which variables have a committed cleanup on every path to a block.
+    type Covered = std::collections::BTreeSet<LocalId>;
+    let gen = |bi: usize, upto: usize, into: &mut Covered| {
+        for si in 0..upto.min(func.blocks[bi].statements.len()) {
+            if let Some(vs) = commits.get(&(bi, si)) {
+                into.extend(vs.iter().copied());
+            }
+        }
+    };
+    let mut cover: Vec<Option<Covered>> = vec![None; func.blocks.len()];
+    cover[index[&func.entry_block]] = Some(Covered::new());
+    let mut work = vec![index[&func.entry_block]];
+    while let Some(bi) = work.pop() {
+        let mut out = cover[bi].clone().unwrap_or_default();
+        gen(bi, usize::MAX, &mut out);
+        for s in cfg::successors(&func.blocks[bi].terminator) {
+            let Some(&si) = index.get(&s) else { continue };
+            let changed = match &mut cover[si] {
+                Some(c) => {
+                    let before = c.len();
+                    c.retain(|v| out.contains(v));
+                    c.len() != before
+                }
+                slot @ None => {
+                    *slot = Some(out.clone());
+                    true
+                }
+            };
+            if changed && !work.contains(&si) {
+                work.push(si);
+            }
+        }
+    }
+    // What is owed and uncommitted at a point; `None` where nothing reaches.
+    let pending = |at: &crate::Position| -> Option<Vec<LocalId>> {
+        let bi = *index.get(&at.block)?;
+        let mut state = entry[bi].clone()?;
+        run_block_upto(frame, bi, Some(at.index), &mut state, &mut |_| {});
+        let mut covered = cover[bi].clone().unwrap_or_default();
+        gen(bi, at.index, &mut covered);
+        Some(
+            func.linear_locals
+                .iter()
+                .copied()
+                .filter(|l| owes(state.get(l).copied()) != Owes::No && !covered.contains(l))
+                .filter(|l| func.locals.iter().chain(&func.params).any(|x| x.id == *l && x.name.is_some()))
+                .collect(),
+        )
+    };
+    let mut reported = std::collections::HashSet::new();
+    let mut found = Vec::new();
+    for w in &func.windows {
+        if w.kind == crate::WindowKind::Leaves {
+            continue;
+        }
+        let Some(before) = pending(&w.start) else { continue };
+        if before.is_empty() {
+            continue;
+        }
+        // The blocks the statement made, beside the one it started in.
+        let made: Vec<usize> = (w.start.blocks..w.end.blocks)
+            .filter_map(|id| index.get(&BlockId(id)).copied())
+            .collect();
+        if made.iter().any(|&bi| func.try_exits.contains(&func.blocks[bi].id)) {
+            continue;
+        }
+        let Some(after) = pending(&w.end) else { continue };
+        let start_bi = index[&w.start.block];
+        let end_bi = index.get(&w.end.block).copied();
+        let tail = |bi: usize| {
+            let b = &func.blocks[bi];
+            let from = if bi == start_bi { w.start.index } else { 0 };
+            let to = if Some(bi) == end_bi { w.end.index } else { b.statements.len() };
+            b.statements.get(from..to.max(from)).unwrap_or(&[])
+        };
+        let refilled = std::iter::once(start_bi)
+            .chain(made.iter().copied())
+            .flat_map(tail)
+            .filter_map(uses::stmt_def)
+            .any(|d| before.contains(&d));
+        if refilled || before.iter().any(|l| !after.contains(l)) {
+            continue;
+        }
+        for &l in &before {
+            let name = frame.name_of(l);
+            // A `take self` method is where its receiver is consumed, so it
+            // has no window to commit in; the leak check covers the end.
+            if name == "self" {
+                continue;
+            }
+            // A task borrowing this frame needs no `ensure`: a panic before
+            // its join waits for it already (conc.async/S5).
+            if borrowing.contains(&l) {
+                continue;
+            }
+            if !reported.insert(l) {
+                continue;
+            }
+            let acquired_at = frame.acquired_at(l).unwrap_or(w.at);
+            found.push(Finding::CommitDeferred { name, at: w.at, acquired_at, ensure: w.kind == crate::WindowKind::Ensure });
+        }
+    }
+    found
+}
+
 fn run_block(frame: &Frame, bi: usize, state: &mut State, report: &mut impl FnMut(Finding)) {
+    run_block_upto(frame, bi, None, state, report)
+}
+
+/// `run_block`, stopping before statement `upto` when given one.
+fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut State, report: &mut impl FnMut(Finding)) {
     let block = &frame.func.blocks[bi];
     let read = |l: LocalId, at: Span, state: &State, report: &mut dyn FnMut(Finding)| {
         if let Some(v) = frame.variable(l) {
@@ -1158,7 +1477,7 @@ fn run_block(frame: &Frame, bi: usize, state: &mut State, report: &mut impl FnMu
             }
         }
     };
-    for stmt in &block.statements {
+    for stmt in block.statements.iter().take(upto.unwrap_or(usize::MAX)) {
         // Clearing a variable's storage starts writing a whole new value
         // into it (`a = b` on an aggregate): a fresh definition, not a read.
         if let MirStmtKind::ZeroAggregate { local } = &stmt.kind {
@@ -1298,6 +1617,9 @@ fn run_block(frame: &Frame, bi: usize, state: &mut State, report: &mut impl FnMu
             }
         }
     }
+    if upto.is_some() {
+        return;
+    }
     for l in uses::terminator_uses(&block.terminator) {
         read(l, block.terminator.span, state, report);
     }
@@ -1310,7 +1632,12 @@ fn run_block(frame: &Frame, bi: usize, state: &mut State, report: &mut impl FnMu
         }
         frame.left_empty(state, report);
     }
-    if let MirTerminatorKind::Return { .. } = &block.terminator.kind {
-        frame.held(block.terminator.span, state, report);
+    match &block.terminator.kind {
+        MirTerminatorKind::Return { .. } => frame.held(block.id, block.terminator.span, state, report),
+        MirTerminatorKind::CleanupReturn { cleanup_chain, .. } => {
+            let after = frame.after_cleanups(cleanup_chain, state, report);
+            frame.held(block.id, block.terminator.span, &after, report);
+        }
+        _ => {}
     }
 }
