@@ -26,6 +26,7 @@ pub use graph::Edges;
 mod tasks;
 mod exclusive;
 mod deleting;
+mod dead_links;
 mod pointers;
 pub use at_once::AtOnce;
 
@@ -135,6 +136,8 @@ pub struct Program {
     pub pointer_stores: pointers::PointerStores,
     /// Per function, which parameters are declared `deleting`.
     pub deleting: HashMap<String, Vec<bool>>,
+    /// What calling each closure body deletes of what its caller holds.
+    pub link_kills: HashMap<String, dead_links::Kill>,
 }
 
 impl Program {
@@ -150,14 +153,20 @@ impl Program {
             let returns = pointers::returns_of(&frames, &pointers::Known { stores: &stores, ..known });
             (stores, returns)
         };
+        let deleting: HashMap<String, Vec<bool>> = fns
+            .iter()
+            .map(|f| {
+                let declared = |id| f.declared_params.iter().any(|d| d.local == id && d.deleting);
+                (f.name.clone(), f.params.iter().map(|p| declared(p.id)).collect())
+            })
+            .collect();
+        let link_kills = frames
+            .iter()
+            .filter_map(|f| Some((f.func.name.clone(), dead_links::closure_kills(f, &deleting, modes)?)))
+            .collect();
         Program {
-            deleting: fns
-                .iter()
-                .map(|f| {
-                    let declared = |id| f.declared_params.iter().any(|d| d.local == id && d.deleting);
-                    (f.name.clone(), f.params.iter().map(|p| declared(p.id)).collect())
-                })
-                .collect(),
+            deleting,
+            link_kills,
             pointer_returns,
             pointer_stores,
             replaces,
@@ -1174,6 +1183,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     found.extend(pointers::check(&frame, &known, &program.capture_uses));
     found.extend(deleting::check(&frame, program, modes));
     found.extend(deleting::held_nodes(&frame, program, modes));
+    found.extend(dead_links::check(&frame, program, modes));
     if func.views.is_empty() {
         return found;
     }

@@ -1120,6 +1120,15 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::PointerEscapes { pointee, into }, at)
                 }
+                Finding::LinkDeleted { name, used, deleted_at, maybe, revoked } => {
+                    let reason = if revoked { rask_ownership::MoveReason::LinkRevoked } else { rask_ownership::MoveReason::LinkDeleted };
+                    let kind = if maybe {
+                        K::UseAfterMaybeMove { name, moved_at: deleted_at, reason }
+                    } else {
+                        K::UseAfterMove { name, moved_at: deleted_at, reason }
+                    };
+                    (kind, used)
+                }
                 Finding::HeldNodeDeleted { collection, link, holder_span, in_loop, at } => {
                     (K::HeldNodeDeleted { collection, link, holder_span, in_loop }, at)
                 }

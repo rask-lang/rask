@@ -247,6 +247,11 @@ pub enum Finding {
     UndeclaredDelete { param: String, how: UnnamedDelete, at: Span },
     /// A delete that can free the node a block holds a place in (E0928).
     HeldNodeDeleted { collection: String, link: String, holder_span: Span, in_loop: bool, at: Span },
+    /// A link read at `used` after a delete at `deleted_at` freed, or may
+    /// have freed, its node (`maybe` when only some paths delete it).
+    /// `revoked` when the delete didn't name it: it may be a second name
+    /// for the node deleted, or every node went.
+    LinkDeleted { name: String, used: Span, deleted_at: Span, maybe: bool, revoked: bool },
 }
 
 /// How a body deletes rack nodes its caller never named.
@@ -1515,6 +1520,7 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         | Finding::PointerWriteUnderView { at, .. }
         | Finding::UndeclaredDelete { at, .. }
         | Finding::HeldNodeDeleted { at, .. }
+        | Finding::LinkDeleted { used: at, .. }
         | Finding::OutlivesLimit { at, .. } => (at.start, 0),
         Finding::ViewMutable { view } => (view.bound.as_ref().map_or(view.at, |b| b.1).start, 0),
     });
