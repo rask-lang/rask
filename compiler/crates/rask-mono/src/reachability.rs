@@ -631,10 +631,16 @@ impl<'a> Monomorphizer<'a> {
     /// with no `main` — a test-only file — where an analysis pass still needs
     /// layouts and call targets.
     pub fn add_all_plain_fn_roots(&mut self) {
+        // The program's own functions, not the stdlib's: those are roots
+        // only where the program reaches them, as for stand-ins. Rooting
+        // every one lowered the whole stdlib for each file checked.
         for decl in self.decls {
             let DeclKind::Fn(f) = &decl.kind else { continue };
             // Generic counts a parameter written without `<T>` (`value: T`).
-            if !f.body_lives_elsewhere() && rask_ast::type_params::signature_type_param_names(f).is_empty() {
+            if !f.body_lives_elsewhere()
+                && rask_ast::type_params::signature_type_param_names(f).is_empty()
+                && !rask_stdlib::is_stdlib_span(decl.span)
+            {
                 self.enqueue_root(f.name.clone());
             }
         }
@@ -645,7 +651,8 @@ impl<'a> Monomorphizer<'a> {
             .iter()
             .filter(|(name, _)| !self.symbols.owners.contains_key(*name))
             .filter(|(_, d)| {
-                matches!(&d.kind, DeclKind::Fn(f) if !f.body_lives_elsewhere()
+                !rask_stdlib::is_stdlib_span(d.span)
+                    && matches!(&d.kind, DeclKind::Fn(f) if !f.body_lives_elsewhere()
                     && rask_ast::type_params::signature_type_param_names(f).is_empty())
             })
             .map(|(name, _)| name.clone())
