@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A battle on a line. Units close in on the nearest enemy and hit it once it is
+// in range; a unit at 0 hp or below falls when the round ends.
+struct Unit {
+    name: string
+    team: string
+    x: i64
+    hp: i64
+    attack: i64
+    range: i64
+}
+
+extend Unit {
+    func alive(self) -> bool {
+        return self.hp > 0
+    }
+
+    func distance(self, other: Unit) -> i64 {
+        let d = self.x - other.x
+        if d < 0 { return -d }
+        return d
+    }
+
+    func describe(self) -> string {
+        return "{self.name} hp={self.hp} x={self.x}"
+    }
+}
+
+struct Battle {
+    units: Vec<Unit>
+    log: Vec<string>
+}
+
+extend Battle {
+    func parse(lines: Vec<string>) -> Battle {
+        mut units: Vec<Unit> = Vec.new()
+        for line in lines {
+            let w = line.split_whitespace().to_strings()
+            if w.is_empty() { continue }
+            units.push(Unit(
+                name: w[0],
+                team: w[1],
+                x: w[2].parse<i64>()!,
+                hp: w[3].parse<i64>()!,
+                attack: w[4].parse<i64>()!,
+                range: w[5].parse<i64>()!,
+            ))
+        }
+        return Battle(units: units, log: Vec.new())
+    }
+
+    // The index of the living enemy nearest to unit `i`; the earlier one wins a tie.
+    func nearest_enemy(self, i: usize) -> usize? {
+        mut best: usize? = none
+        mut best_distance: i64 = 0
+        for j in 0..self.units.len() {
+            if self.units[j].team == self.units[i].team || !self.units[j].alive() { continue }
+            let d = self.units[i].distance(self.units[j])
+            if best is none || d < best_distance {
+                best = j
+                best_distance = d
+            }
+        }
+        return best
+    }
+
+    func act(mutate self, i: usize) {
+        if !self.units[i].alive() { return }
+        let j = self.nearest_enemy(i) ?? return
+        let gap = self.units[j].x - self.units[i].x
+        if self.units[i].distance(self.units[j]) <= self.units[i].range {
+            self.units[j].hp -= self.units[i].attack
+        } else if gap > 0 {
+            self.units[i].x += 1
+        } else {
+            self.units[i].x -= 1
+        }
+    }
+
+    func bury(mutate self) {
+        for unit in self.units {
+            if !unit.alive() { self.log.push("{unit.name} falls") }
+        }
+        mut i = self.units.len()
+        while i > 0 {
+            i -= 1
+            if !self.units[i].alive() { self.units.remove(i) }
+        }
+    }
+
+    func round(mutate self) {
+        for i in 0..self.units.len() {
+            self.act(i)
+        }
+        self.bury()
+    }
+
+    func status(mutate self) {
+        if self.units.is_empty() {
+            self.log.push("(nobody)")
+            return
+        }
+        for unit in self.units {
+            self.log.push(unit.describe())
+        }
+    }
+}
+
+func solve(input: string) -> string {
+    mut setup: Vec<string> = Vec.new()
+    mut commands: Vec<string> = Vec.new()
+    mut seen_divider = false
+    for line in input.lines() {
+        if line.trim() == "---" {
+            seen_divider = true
+        } else if seen_divider {
+            commands.push(line.to_string())
+        } else {
+            setup.push(line.to_string())
+        }
+    }
+    mut battle = Battle.parse(setup)
+    for command in commands {
+        let w = command.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        if w[0] == "tick" {
+            let n = w[1].parse<i64>()!
+            for _ in 0..n {
+                battle.round()
+            }
+        } else if w[0] == "status" {
+            battle.status()
+        }
+    }
+    return battle.log.join("\n")
+}

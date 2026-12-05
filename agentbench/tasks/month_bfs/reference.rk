@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// The part before the `---` line and the part after it.
+func sections(input: string) -> (Vec<string>, Vec<string>) {
+    let lines = input.split("\n").to_strings()
+    mut head: Vec<string> = Vec.new()
+    mut tail: Vec<string> = Vec.new()
+    mut seen = false
+    for line in lines {
+        if !seen && line == "---" {
+            seen = true
+        } else if seen {
+            tail.push(line)
+        } else {
+            head.push(line)
+        }
+    }
+    return (head, tail)
+}
+
+func solve(input: string) -> string {
+    let (edges, queries) = sections(input)
+    mut ids: Map<string, usize> = Map.new()
+    mut names: Vec<string> = Vec.new()
+    mut adjacent: Vec<Vec<usize>> = Vec.new()
+    for line in edges {
+        let w = line.split_whitespace().to_strings()
+        if w.len() != 2 { continue }
+        for name in w {
+            if !ids.contains(name) {
+                ids[name] = names.len()
+                names.push(name)
+                adjacent.push(Vec.new())
+            }
+        }
+        let a = ids[w[0]]
+        let b = ids[w[1]]
+        adjacent[a].push(b)
+        adjacent[b].push(a)
+    }
+    // Visit neighbours in byte order of their names.
+    for i in 0..adjacent.len() {
+        adjacent[i].sort_by(|x, y| names[x].compare(names[y]))
+    }
+    mut out: Vec<string> = Vec.new()
+    for line in queries {
+        let w = line.split_whitespace().to_strings()
+        if w.len() != 2 { continue }
+        if w[0] == w[1] {
+            out.push("0 {w[0]}")
+            continue
+        }
+        let s = ids.get(w[0]) ?? {
+            out.push("no path")
+            continue
+        }
+        let t = ids.get(w[1]) ?? {
+            out.push("no path")
+            continue
+        }
+        mut previous: Vec<usize?> = Vec.new()
+        mut reached: Vec<bool> = Vec.new()
+        for _ in 0..names.len() {
+            previous.push(none)
+            reached.push(false)
+        }
+        mut queue: Vec<usize> = Vec.new()
+        queue.push(s)
+        reached[s] = true
+        mut head: usize = 0
+        while head < queue.len() && !reached[t] {
+            let u = queue[head]
+            head += 1
+            for v in adjacent[u] {
+                if !reached[v] {
+                    reached[v] = true
+                    previous[v] = u
+                    queue.push(v)
+                }
+            }
+        }
+        if !reached[t] {
+            out.push("no path")
+            continue
+        }
+        mut path: Vec<string> = Vec.new()
+        mut at = t
+        path.push(names[at])
+        while previous[at]? as p {
+            at = p
+            path.push(names[at])
+        }
+        path.reverse()
+        out.push("{path.len() - 1} {path.join(" ")}")
+    }
+    return out.join("\n")
+}

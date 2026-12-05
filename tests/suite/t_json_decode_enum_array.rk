@@ -61,7 +61,14 @@ test "an enum and a fixed array round-trip through json" {
     assert text.contains("\"named\":\{\"a\":\{\"Whole\":3\}\}")
     assert text.contains("\"maybe\":[\"Point\",null]")
     assert text.contains("\"grid\":[7,8,9]")
-    assert outcome(text) == text
+    // `lists` has two keys and a map's order differs run to run, so the
+    // decoded copy can encode them the other way round.
+    let ln = "\"l\":[1,2],\"n\":null"
+    let nl = "\"n\":null,\"l\":[1,2]"
+    assert text.contains(ln) || text.contains(nl)
+    let swapped = if text.contains(ln) { text.replace(ln, nl) } else { text.replace(nl, ln) }
+    let back = outcome(text)
+    assert back == text || back == swapped
 }
 
 test "each enum form decodes to its variant" {

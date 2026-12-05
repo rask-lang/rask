@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A warehouse driven by command lines. Each item keeps the units in the
+// warehouse and how many of them are reserved; a reservation remembers its item
+// and size, so releasing or collecting it needs only its name.
+struct Stock {
+    units: i64
+    reserved: i64
+}
+
+struct Reservation {
+    item: string
+    units: i64
+}
+
+struct Warehouse {
+    items: Map<string, Stock>
+    held: Map<string, Reservation>
+}
+
+extend Warehouse {
+    func new() -> Warehouse {
+        return Warehouse(items: Map.new(), held: Map.new())
+    }
+
+    func available(self, item: string) -> i64 {
+        let stock = self.items[item]
+        return stock.units - stock.reserved
+    }
+
+    func stock(mutate self, item: string, n: i64) {
+        if self.items.contains(item) {
+            self.items[item].units += n
+        } else {
+            self.items[item] = Stock(units: n, reserved: 0)
+        }
+    }
+
+    func take(mutate self, item: string, n: i64) -> string? {
+        if !self.items.contains(item) { return "error: unknown {item}" }
+        let free = self.available(item)
+        if free < n { return "error: only {free} {item} available" }
+        self.items[item].units -= n
+        return none
+    }
+
+    func reserve(mutate self, id: string, item: string, n: i64) -> string? {
+        if self.held.contains(id) { return "error: duplicate reservation {id}" }
+        if !self.items.contains(item) { return "error: unknown {item}" }
+        let free = self.available(item)
+        if free < n { return "error: only {free} {item} available" }
+        self.items[item].reserved += n
+        self.held[id] = Reservation(item: item, units: n)
+        return none
+    }
+
+    // Ends a reservation; `ship` also takes its units out of the warehouse.
+    func end(mutate self, id: string, ship: bool) -> string? {
+        if !self.held.contains(id) { return "error: unknown reservation {id}" }
+        let item = self.held[id].item.clone()
+        let units = self.held[id].units
+        self.held.remove(id)
+        self.items[item].reserved -= units
+        if ship { self.items[item].units -= units }
+        return none
+    }
+
+    func names(self) -> Vec<string> {
+        mut names = self.items.keys().to_vec()
+        names.sort()
+        return names
+    }
+}
+
+func solve(input: string) -> string {
+    mut house = Warehouse.new()
+    mut out: Vec<string> = Vec.new()
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        mut err: string? = none
+        if w[0] == "stock" {
+            house.stock(w[1], w[2].parse<i64>()!)
+        } else if w[0] == "take" {
+            err = house.take(w[1], w[2].parse<i64>()!)
+        } else if w[0] == "reserve" {
+            err = house.reserve(w[1], w[2], w[3].parse<i64>()!)
+        } else if w[0] == "release" {
+            err = house.end(w[1], false)
+        } else if w[0] == "collect" {
+            err = house.end(w[1], true)
+        } else if w[0] == "count" {
+            if house.items.contains(w[1]) {
+                out.push("{house.available(w[1])}")
+            } else {
+                err = "error: unknown {w[1]}"
+            }
+        } else if w[0] == "report" {
+            if house.items.is_empty() { out.push("(empty)") }
+            for item in house.names() {
+                let stock = house.items[item]
+                if stock.reserved > 0 {
+                    out.push("{item} {stock.units} ({stock.reserved} reserved)")
+                } else {
+                    out.push("{item} {stock.units}")
+                }
+            }
+        }
+        if err? as message { out.push(message) }
+    }
+    return out.join("\n")
+}

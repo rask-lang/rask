@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A bank driven by command lines. A member holds an account through a shared
+// handle; joint holders hold clones of the same handle, so a change through
+// one is visible through all. Nothing here crosses a thread, so no lock.
+import sync.{Shared, Local}
+
+struct Account {
+    id: usize
+    balance: i64
+}
+
+struct Bank {
+    members: Map<string, Shared<Account, Local>>
+    next_id: usize
+}
+
+extend Bank {
+    func new() -> Bank {
+        return Bank(members: Map.new(), next_id: 1)
+    }
+
+    func join(mutate self, name: string) -> string? {
+        if self.members.contains(name) { return "error: duplicate {name}" }
+        self.members[name] = Shared.local(Account(id: self.next_id, balance: 0))
+        self.next_id += 1
+        return none
+    }
+
+    func balance_of(self, name: string) -> i64 {
+        return self.members[name].read().balance
+    }
+
+    func id_of(self, name: string) -> usize {
+        return self.members[name].read().id
+    }
+
+    func deposit(mutate self, name: string, amount: i64) -> string? {
+        if !self.members.contains(name) { return "error: unknown {name}" }
+        self.members[name].write().balance += amount
+        return none
+    }
+
+    func withdraw(mutate self, name: string, amount: i64) -> string? {
+        if !self.members.contains(name) { return "error: unknown {name}" }
+        if self.balance_of(name) < amount { return "error: insufficient funds" }
+        self.members[name].write().balance -= amount
+        return none
+    }
+
+    func transfer(mutate self, from: string, to: string, amount: i64) -> string? {
+        if !self.members.contains(from) { return "error: unknown {from}" }
+        if !self.members.contains(to) { return "error: unknown {to}" }
+        if self.balance_of(from) < amount { return "error: insufficient funds" }
+        self.members[from].write().balance -= amount
+        self.members[to].write().balance += amount
+        return none
+    }
+
+    func names(self) -> Vec<string> {
+        mut names = self.members.keys().to_vec()
+        names.sort()
+        return names
+    }
+
+    // `a` and `b` end up holding one account with their balances combined,
+    // along with everyone who already held either.
+    func share(mutate self, a: string, b: string) -> string? {
+        if !self.members.contains(a) { return "error: unknown {a}" }
+        if !self.members.contains(b) { return "error: unknown {b}" }
+        let keep = self.id_of(a)
+        let drop = self.id_of(b)
+        if keep == drop { return none }
+        let combined = self.balance_of(a) + self.balance_of(b)
+        let account = self.members[a].clone()
+        account.write().balance = combined
+        for name in self.names() {
+            if self.id_of(name) == drop {
+                self.members[name] = account.clone()
+            }
+        }
+        return none
+    }
+
+    func holders(self, name: string) -> Vec<string> {
+        let id = self.id_of(name)
+        return self.names().filter(|n| self.id_of(n) == id).to_vec()
+    }
+}
+
+func solve(input: string) -> string {
+    mut bank = Bank.new()
+    mut out: Vec<string> = Vec.new()
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        mut err: string? = none
+        if w[0] == "join" {
+            err = bank.join(w[1])
+        } else if w[0] == "deposit" {
+            err = bank.deposit(w[1], w[2].parse<i64>()!)
+        } else if w[0] == "withdraw" {
+            err = bank.withdraw(w[1], w[2].parse<i64>()!)
+        } else if w[0] == "transfer" {
+            err = bank.transfer(w[1], w[2], w[3].parse<i64>()!)
+        } else if w[0] == "share" {
+            err = bank.share(w[1], w[2])
+        } else if w[0] == "balance" {
+            if bank.members.contains(w[1]) {
+                out.push("{w[1]}: {bank.balance_of(w[1])}")
+            } else {
+                err = "error: unknown {w[1]}"
+            }
+        } else if w[0] == "holders" {
+            if bank.members.contains(w[1]) {
+                out.push(bank.holders(w[1]).join(" "))
+            } else {
+                err = "error: unknown {w[1]}"
+            }
+        } else if w[0] == "report" {
+            mut total: i64 = 0
+            mut counted: Set<usize> = Set.new()
+            for name in bank.names() {
+                let balance = bank.balance_of(name)
+                out.push("{name} {balance}")
+                if counted.insert(bank.id_of(name)) {
+                    total += balance
+                }
+            }
+            out.push("total {total}")
+        }
+        if err? as message { out.push(message) }
+    }
+    return out.join("\n")
+}

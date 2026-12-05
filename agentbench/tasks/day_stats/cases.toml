@@ -1,0 +1,129 @@
+[[visible]]
+input = """
+1
+2
+3
+4"""
+output = """
+count 4
+sum 10.00
+min 1.00
+max 4.00
+mean 2.50
+span 3.00"""
+
+[[visible]]
+input = """
+2.5"""
+output = """
+count 1
+sum 2.50
+min 2.50
+max 2.50
+mean 2.50
+span 0.00"""
+
+[[visible]]
+input = """
+"""
+output = """
+no data"""
+
+[[hidden]]
+input = """
+-1.5
+1.5"""
+output = """
+count 2
+sum 0.00
+min -1.50
+max 1.50
+mean 0.00
+span 3.00"""
+
+[[hidden]]
+input = """
+10
+
+20
+30.25"""
+output = """
+count 3
+sum 60.25
+min 10.00
+max 30.25
+mean 20.08
+span 20.25"""
+
+[[hidden]]
+input = """
+  
+"""
+output = """
+no data"""
+
+[[hidden]]
+input = """
+0.1
+0.2
+0.3"""
+output = """
+count 3
+sum 0.60
+min 0.10
+max 0.30
+mean 0.20
+span 0.20"""
+
+[[hidden]]
+input = """
+-79.0
+53.875
+74.625
+-62.625
+-104.125
+22.0
+-48.25
+9.375
+1.625
+99.0
+-37.125
+61.625
+-10.125
+-51.375
+30.875
+-106.375
+-94.875
+6.0
+-18.0
+-82.875
+68.75
+-37.5
+-86.125
+113.875
+0.125
+-17.125
+-115.0
+121.25
+46.0
+-105.25"""
+output = """
+count 30
+sum -346.75
+min -115.00
+max 121.25
+mean -11.56
+span 236.25"""
+
+[[hidden]]
+input = """
+-7
+-3
+-12"""
+output = """
+count 3
+sum -22.00
+min -12.00
+max -3.00
+mean -7.33
+span 9.00"""

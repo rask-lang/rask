@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import string.StringBuilder
+
+// The document is parsed into a flat list of nodes; containers refer to
+// their children by index. Scalars keep their compact JSON text.
+enum Kind {
+    Scalar
+    Array
+    Object
+}
+
+struct Node {
+    kind: Kind
+    text: string
+    keys: Vec<string>
+    children: Vec<usize>
+}
+
+struct Parser {
+    s: Vec<char>
+    pos: usize
+    nodes: Vec<Node>
+}
+
+struct Invalid {}
+
+Invalid implements Error {
+    func message(self) -> string { return "invalid document" }
+}
+
+extend Parser {
+    func skip_space(mutate self) {
+        while self.pos < self.s.len() && (self.s[self.pos] == ' ' || self.s[self.pos] == '\t' || self.s[self.pos] == '\n' || self.s[self.pos] == '\r') {
+            self.pos += 1
+        }
+    }
+
+    func at(self) -> char? {
+        if self.pos < self.s.len() { return self.s[self.pos] }
+        return none
+    }
+
+    func expect(mutate self, word: string) -> void or Invalid {
+        for c in word.chars() {
+            if self.at() != c { return Invalid() }
+            self.pos += 1
+        }
+    }
+
+    func add(mutate self, kind: Kind, text: string, take keys: Vec<string>, take children: Vec<usize>) -> usize {
+        self.nodes.push(Node(kind: kind, text: text, keys: keys, children: children))
+        return self.nodes.len() - 1
+    }
+
+    // The string's raw contents, escapes resolved.
+    func string_body(mutate self) -> string or Invalid {
+        try self.expect("\"")
+        mut sb = StringBuilder.new()
+        loop {
+            let c = self.at() ?? return Invalid()
+            self.pos += 1
+            if c == '"' { break }
+            if (c as u32) < 32 { return Invalid() }
+            if c == '\\' {
+                let e = self.at() ?? return Invalid()
+                if e != '"' && e != '\\' { return Invalid() }
+                self.pos += 1
+                sb.push_char(e)
+            } else {
+                sb.push_char(c)
+            }
+        }
+        return sb.build()
+    }
+
+    func value(mutate self) -> usize or Invalid {
+        self.skip_space()
+        let c = self.at() ?? return Invalid()
+        if c == '{' {
+            self.pos += 1
+            mut keys: Vec<string> = Vec.new()
+            mut children: Vec<usize> = Vec.new()
+            self.skip_space()
+            if self.at() == '}' {
+                self.pos += 1
+                return self.add(Kind.Object, "", keys, children)
+            }
+            loop {
+                self.skip_space()
+                keys.push(try self.string_body())
+                self.skip_space()
+                try self.expect(":")
+                children.push(try self.value())
+                self.skip_space()
+                let next = self.at() ?? return Invalid()
+                self.pos += 1
+                if next == '}' { break }
+                if next != ',' { return Invalid() }
+            }
+            return self.add(Kind.Object, "", keys, children)
+        }
+        if c == '[' {
+            self.pos += 1
+            mut children: Vec<usize> = Vec.new()
+            self.skip_space()
+            if self.at() == ']' {
+                self.pos += 1
+                return self.add(Kind.Array, "", Vec.new(), children)
+            }
+            loop {
+                children.push(try self.value())
+                self.skip_space()
+                let next = self.at() ?? return Invalid()
+                self.pos += 1
+                if next == ']' { break }
+                if next != ',' { return Invalid() }
+            }
+            return self.add(Kind.Array, "", Vec.new(), children)
+        }
+        if c == '"' {
+            let body = try self.string_body()
+            return self.add(Kind.Scalar, quote(body), Vec.new(), Vec.new())
+        }
+        if c == '-' || c.is_ascii_digit() {
+            let start = self.pos
+            if c == '-' { self.pos += 1 }
+            let first = self.pos
+            while self.at()? as d && d.is_ascii_digit() { self.pos += 1 }
+            let count = self.pos - first
+            if count == 0 || (count > 1 && self.s[first] == '0') { return Invalid() }
+            mut sb = StringBuilder.new()
+            for i in start..self.pos { sb.push_char(self.s[i]) }
+            return self.add(Kind.Scalar, sb.build(), Vec.new(), Vec.new())
+        }
+        for word in ["true", "false", "null"] {
+            if c == word.char_at(0)! {
+                try self.expect(word)
+                return self.add(Kind.Scalar, word, Vec.new(), Vec.new())
+            }
+        }
+        return Invalid()
+    }
+}
+
+func quote(body: string) -> string {
+    mut sb = StringBuilder.new()
+    sb.push_char('"')
+    for c in body.chars() {
+        if c == '"' || c == '\\' { sb.push_char('\\') }
+        sb.push_char(c)
+    }
+    sb.push_char('"')
+    return sb.build()
+}
+
+func compact(nodes: Vec<Node>, i: usize, mutate sb: StringBuilder) {
+    match nodes[i].kind {
+        Kind.Scalar => sb.push(nodes[i].text),
+        Kind.Array => {
+            sb.push_char('[')
+            for k in 0..nodes[i].children.len() {
+                if k > 0 { sb.push_char(',') }
+                compact(nodes, nodes[i].children[k], mutate sb)
+            }
+            sb.push_char(']')
+        }
+        Kind.Object => {
+            sb.push_char('{')
+            for k in 0..nodes[i].children.len() {
+                if k > 0 { sb.push_char(',') }
+                sb.push(quote(nodes[i].keys[k]))
+                sb.push_char(':')
+                compact(nodes, nodes[i].children[k], mutate sb)
+            }
+            sb.push_char('}')
+        }
+    }
+}
+
+// Follow a query's steps from the root; none when a step doesn't apply.
+func lookup(nodes: Vec<Node>, root: usize, query: string) -> usize? {
+    let q = query.chars().to_vec()
+    mut at = root
+    mut i: usize = 1
+    while i < q.len() {
+        if q[i] == '.' {
+            mut j = i + 1
+            while j < q.len() && (q[j].is_ascii_alphabetic() || q[j].is_ascii_digit() || q[j] == '_') { j += 1 }
+            let key = query[i + 1..j].to_string()
+            match nodes[at].kind {
+                Kind.Object => {}
+                _ => return none,
+            }
+            mut found: usize? = none
+            for k in 0..nodes[at].keys.len() {
+                if nodes[at].keys[k] == key { found = nodes[at].children[k] }
+            }
+            at = found ?? return none
+            i = j
+        } else {
+            mut j = i + 1
+            mut n: usize = 0
+            while j < q.len() && q[j].is_ascii_digit() {
+                n = n * 10 + (q[j] as u32 - '0' as u32) as usize
+                j += 1
+            }
+            match nodes[at].kind {
+                Kind.Array => {}
+                _ => return none,
+            }
+            if n >= nodes[at].children.len() { return none }
+            at = nodes[at].children[n]
+            i = j + 1
+        }
+    }
+    return at
+}
+
+func solve(input: string) -> string {
+    let lines = input.split("\n").to_strings()
+    mut doc: Vec<string> = Vec.new()
+    mut queries: Vec<string> = Vec.new()
+    mut seen = false
+    for line in lines {
+        if !seen && line == "---" {
+            seen = true
+        } else if seen {
+            queries.push(line)
+        } else {
+            doc.push(line)
+        }
+    }
+    mut p = Parser(s: doc.join("\n").chars().to_vec(), pos: 0, nodes: Vec.new())
+    let root = p.value() catch _ => return "error: invalid document"
+    p.skip_space()
+    if p.pos != p.s.len() { return "error: invalid document" }
+    mut out: Vec<string> = Vec.new()
+    for query in queries {
+        let q = query.trim().to_string()
+        if q.is_empty() { continue }
+        if lookup(p.nodes, root, q)? as node {
+            mut sb = StringBuilder.new()
+            compact(p.nodes, node, mutate sb)
+            out.push(sb.build())
+        } else {
+            out.push("not found")
+        }
+    }
+    return out.join("\n")
+}

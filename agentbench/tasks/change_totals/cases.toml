@@ -1,0 +1,385 @@
+[[visible]]
+input = """
+bob nut 17
+ann plate 49
+di plate 42
+di gear 7
+di bolt 25
+di bolt 45
+di xray 47
+bob nut 21
+"""
+output = """
+ann 1862
+bob 912
+di 3983
+unknown 1"""
+
+[[visible]]
+input = """
+ann nut 6
+cy washer 48
+flo xray 17
+ed gear 39
+ann washer 28
+flo xcrate 47
+ed spring 35
+di xray 3
+ann spring 30
+cy xcrate 28
+ed washer 36
+bob gear 15
+ann washer 21
+bob washer 33
+ed spring 33
+flo washer 29
+"""
+output = """
+ann 3699
+bob 1950
+cy 2160
+di 0
+ed 5889
+flo 1305
+unknown 4"""
+
+[[visible]]
+input = """
+bob washer 24
+ed plate 41
+ed nut 39
+ann plate 17
+ed gear 13
+flo plate 35
+ed plate 26
+flo washer 15
+flo washer 34
+di bolt 43
+ann washer 49
+ed bolt 20
+ann xray 31
+ed xcrate 46
+di xcrate 47
+ed plate 9
+"""
+output = """
+ann 2851
+bob 1080
+di 1333
+ed 4847
+flo 3535
+unknown 3"""
+
+[[visible]]
+input = """
+bob xray 7
+flo xcrate 31
+bob nut 5
+ann xcrate 36
+cy bolt 15
+ed spring 18
+bob nut 17
+bob bolt 42
+cy xray 13
+bob xray 19
+flo spring 6
+ed spring 43
+di gear 12
+bob plate 18
+ann xray 1
+cy xray 49
+ed gear 27
+di xray 28
+di washer 15
+cy xray 3
+ann bolt 30
+flo xray 34
+ed plate 45
+cy washer 44
+"""
+output = """
+ann 930
+bob 2514
+cy 2445
+di 1047
+ed 5292
+flo 270
+unknown 10"""
+
+[[hidden]]
+input = """
+"""
+output = """
+unknown 0"""
+
+[[hidden]]
+input = """
+ed xray 48
+"""
+output = """
+ed 0
+unknown 1"""
+
+[[hidden]]
+input = """
+ed nut 32
+cy bolt 1
+bob plate 49
+"""
+output = """
+bob 1862
+cy 31
+ed 768
+unknown 0"""
+
+[[hidden]]
+input = """
+cy washer 26
+flo bolt 5
+ed nut 24
+ed bolt 33
+bob bolt 6
+di xcrate 5
+bob nut 36
+di bolt 37
+ann gear 41
+"""
+output = """
+ann 1271
+bob 1050
+cy 1170
+di 1147
+ed 1599
+flo 155
+unknown 1"""
+
+[[hidden]]
+input = """
+bob spring 25
+bob gear 46
+ann nut 9
+bob gear 26
+flo bolt 30
+di plate 25
+di gear 26
+ann plate 15
+"""
+output = """
+ann 786
+bob 3357
+di 1756
+flo 930
+unknown 0"""
+
+[[hidden]]
+input = """
+di spring 18
+
+flo bolt 22
+ed nut 22
+ed bolt 47
+flo plate 47
+bob gear 4
+
+ed nut 45
+flo nut 19
+bob xcrate 6
+bob xcrate 18
+ann gear 46
+di bolt 25
+bob bolt 16
+ann bolt 8
+bob gear 22
+
+ann washer 35
+"""
+output = """
+ann 3249
+bob 1302
+di 1585
+ed 3065
+flo 2924
+unknown 2"""
+
+[[hidden]]
+input = """
+ed bolt 28
+di bolt 14
+di plate 18
+flo washer 3
+ed plate 21
+ann gear 48
+cy bolt 27
+bob spring 25
+di xray 44
+cy plate 12
+flo xray 43
+cy washer 30
+bob plate 40
+di bolt 38
+ann gear 9
+bob xray 35
+cy gear 21
+flo plate 28
+di nut 42
+ed spring 33
+bob gear 27
+bob bolt 3
+di xray 39
+flo nut 35
+"""
+output = """
+ann 1767
+bob 3575
+cy 3294
+di 3304
+ed 3151
+flo 2039
+unknown 4"""
+
+[[hidden]]
+input = """
+di plate 29
+ed gear 12
+di washer 7
+bob nut 35
+flo bolt 39
+di washer 40
+
+ed nut 4
+
+bob bolt 30
+ed gear 34
+cy plate 1
+di xray 27
+ann xray 21
+ed xray 2
+
+ann xcrate 7
+di nut 2
+ann gear 14
+ann plate 25
+di xcrate 5
+bob xray 22
+
+cy bolt 27
+ann washer 16
+ann bolt 30
+bob gear 29
+flo washer 27
+"""
+output = """
+ann 3034
+bob 2669
+cy 875
+di 3265
+ed 1522
+flo 2424
+unknown 6"""
+
+[[hidden]]
+input = """
+di xray 43
+ed spring 10
+di bolt 24
+di xray 42
+di gear 36
+ann washer 29
+cy washer 22
+bob bolt 37
+bob nut 33
+flo spring 44
+di nut 2
+ann gear 6
+di plate 8
+flo xcrate 9
+ed spring 40
+ed washer 45
+ann washer 33
+ann xcrate 39
+di plate 31
+ed xcrate 35
+ann nut 13
+flo xray 23
+cy xcrate 44
+cy nut 17
+bob spring 24
+cy washer 2
+di xcrate 3
+ed bolt 15
+flo xcrate 3
+di gear 39
+ann gear 12
+ann xray 3
+"""
+output = """
+ann 3660
+bob 3019
+cy 1488
+di 4599
+ed 4740
+flo 1980
+unknown 10"""
+
+[[hidden]]
+input = """
+cy xray 44
+flo washer 42
+bob washer 15
+flo washer 9
+ann gear 48
+cy bolt 28
+bob bolt 18
+bob nut 17
+di xcrate 9
+cy spring 15
+di xcrate 43
+cy xcrate 41
+cy nut 23
+ed xray 45
+di washer 29
+flo plate 35
+bob xray 13
+bob spring 17
+cy plate 17
+ed xray 26
+bob plate 36
+bob gear 13
+flo spring 9
+ann xcrate 42
+flo plate 25
+ann xcrate 3
+bob washer 32
+flo plate 41
+cy washer 47
+di xray 49
+cy gear 46
+flo spring 34
+flo washer 46
+ed gear 47
+di gear 40
+ann bolt 23
+ed spring 12
+cy gear 11
+flo nut 15
+bob nut 28
+"""
+output = """
+ann 2201
+bob 6289
+cy 6623
+di 2545
+ed 1997
+flo 10498
+unknown 10"""
+
+[[hidden]]
+input = """
+ann xray 3
+ann xcrate 9
+bob xray 1
+"""
+output = """
+ann 0
+bob 0
+unknown 3"""

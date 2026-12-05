@@ -1,0 +1,1164 @@
+[[visible]]
+input = """
+open ops 100
+open sav 0
+sweep ops above 50 to sav
+move sav ops 0
+move ops sav 10
+list
+open ops 3
+"""
+output = """
+sweep ops 50 sav
+ops 40
+sav 60
+error: ops exists"""
+
+[[visible]]
+input = """
+open a 10
+open b 0
+open c 0
+sweep a above 5 to b
+sweep b above 1 to c
+watch c below 100
+move c a 0
+list
+"""
+output = """
+sweep a 5 b
+sweep b 4 c
+alert c 4
+alert c 4
+alert c 4
+a 5
+b 1
+c 4"""
+
+[[visible]]
+input = """
+open a 10
+open b 10
+sweep a above 0 to b
+sweep b above 0 to a
+move a b 1
+list
+sweep a above 0 to a
+sweep a above 0 to zed
+"""
+output = """
+error: sweep loop
+a 10
+b 10
+error: sweep to self
+error: no account zed"""
+
+[[hidden]]
+input = """
+list
+move a b 1
+balance a
+"""
+output = """
+(none)
+error: no account a
+error: no account a"""
+
+[[hidden]]
+input = """
+open a 5
+open b 0
+move a b 6
+move a zed 1
+move zed a 1
+move a b 5
+list
+"""
+output = """
+error: insufficient a
+error: no account zed
+error: no account zed
+a 0
+b 5"""
+
+[[hidden]]
+input = """
+open a 30
+open b 0
+watch a below 25
+sweep a above 20 to b
+watch a below 25
+move b a 0
+list
+"""
+output = """
+sweep a 10 b
+alert a 20
+alert a 20
+alert a 20
+a 20
+b 10"""
+
+[[hidden]]
+input = """
+open a 0
+open b 0
+open c 0
+sweep a above 0 to b
+sweep b above 0 to c
+sweep c above 0 to a
+watch a below 1
+move a b 0
+open d 5
+move d a 5
+list
+"""
+output = """
+alert a 0
+error: sweep loop
+a 0
+b 0
+c 0
+d 5"""
+
+[[hidden]]
+input = """
+open a 100
+open b 0
+open c 0
+sweep a above 10 to b
+sweep a above 5 to c
+sweep b above 50 to c
+move a b 0
+list
+move c a 100
+list
+"""
+output = """
+sweep a 90 b
+sweep a 5 c
+sweep b 40 c
+a 5
+b 50
+c 45
+error: insufficient c
+a 5
+b 50
+c 45"""
+
+[[hidden]]
+input = """
+open a 25
+open b 0
+sweep a above 20 to b
+sweep b above 1 to a
+move b a 0
+list
+move a b 1
+list
+"""
+output = """
+error: sweep loop
+a 25
+b 0
+error: sweep loop
+a 25
+b 0"""
+
+[[hidden]]
+input = """
+open ops 34
+open pay 145
+open res 195
+open tax 16
+move tax tax 61
+sweep pay above 124 to ops
+move tax tax 78
+balance ops
+move sav pay 76
+list
+move sav fun 2
+list
+move tax sav 4
+watch tax below 70
+move pay sav 29
+balance res
+move fun sav 13
+move sav res 16
+balance sav
+watch tax below 85
+move res fun 113
+watch fun below 75
+list
+balance tax
+sweep res above 95 to fun
+move sav fun 14
+balance fun
+move sav ops 61
+move sav fun 76
+sweep sav above 43 to pay
+watch ops below 69
+list
+move res fun 46
+watch res below 70
+list
+"""
+output = """
+error: insufficient tax
+error: insufficient tax
+34
+error: no account sav
+ops 34
+pay 145
+res 195
+tax 16
+error: no account sav
+ops 34
+pay 145
+res 195
+tax 16
+error: no account sav
+error: no account sav
+195
+error: no account fun
+error: no account sav
+error: no account sav
+error: no account fun
+error: no account fun
+ops 34
+pay 145
+res 195
+tax 16
+16
+error: no account fun
+error: no account sav
+error: no account fun
+error: no account sav
+error: no account sav
+error: no account sav
+ops 34
+pay 145
+res 195
+tax 16
+error: no account fun
+ops 34
+pay 145
+res 195
+tax 16"""
+
+[[hidden]]
+input = """
+open ops 14
+open pay 23
+open res 21
+open tax 92
+balance sav
+list
+move ops fun 88
+move tax sav 51
+balance fun
+watch tax below 34
+list
+watch res below 54
+list
+sweep pay above 6 to pay
+move pay pay 66
+watch fun below 71
+move tax tax 95
+watch res below 45
+move tax pay 97
+move sav tax 84
+watch tax below 63
+watch res below 58
+list
+sweep fun above 116 to sav
+watch pay below 89
+balance fun
+balance tax
+move sav fun 72
+watch sav below 75
+move sav pay 63
+watch sav below 9
+balance res
+move pay sav 14
+move sav ops 35
+sweep sav above 133 to ops
+move res pay 106
+move ops tax 115
+open ops 92
+move pay sav 4
+move ops ops 6
+balance ops
+move pay sav 24
+watch ops below 75
+move pay pay 5
+list
+"""
+output = """
+error: no account sav
+ops 14
+pay 23
+res 21
+tax 92
+error: no account fun
+error: no account sav
+error: no account fun
+ops 14
+pay 23
+res 21
+tax 92
+ops 14
+pay 23
+res 21
+tax 92
+error: sweep to self
+error: insufficient pay
+error: no account fun
+error: insufficient tax
+error: insufficient tax
+error: no account sav
+ops 14
+pay 23
+res 21
+tax 92
+error: no account fun
+error: no account fun
+92
+error: no account sav
+error: no account sav
+error: no account sav
+error: no account sav
+21
+error: no account sav
+error: no account sav
+error: no account sav
+error: insufficient res
+error: insufficient ops
+error: ops exists
+error: no account sav
+alert res 21
+alert res 21
+alert res 21
+alert pay 23
+14
+error: no account sav
+alert res 21
+alert res 21
+alert res 21
+alert pay 23
+alert ops 14
+ops 14
+pay 23
+res 21
+tax 92"""
+
+[[hidden]]
+input = """
+open ops 60
+open pay 151
+open res 139
+open tax 33
+move fun tax 81
+open fun 120
+move pay pay 92
+watch fun below 50
+open pay 133
+move ops sav 100
+move fun ops 39
+balance res
+open tax 109
+move fun tax 18
+list
+move pay res 87
+move sav res 54
+watch tax below 44
+watch tax below 29
+list
+list
+open sav 138
+list
+open pay 146
+move ops ops 62
+list
+move ops tax 115
+move res tax 99
+move ops ops 78
+open ops 84
+sweep res above 9 to fun
+move ops ops 77
+watch pay below 37
+sweep pay above 86 to sav
+move pay tax 49
+watch fun below 82
+list
+move fun res 56
+open sav 111
+list
+watch ops below 74
+move tax fun 76
+open ops 119
+move res fun 91
+move tax ops 76
+move sav ops 48
+move tax res 76
+sweep pay above 94 to res
+balance res
+balance ops
+list
+move fun pay 84
+balance pay
+move tax sav 90
+list
+"""
+output = """
+error: no account fun
+error: pay exists
+error: no account sav
+139
+error: tax exists
+fun 63
+ops 99
+pay 151
+res 139
+tax 51
+error: no account sav
+fun 63
+ops 99
+pay 64
+res 226
+tax 51
+fun 63
+ops 99
+pay 64
+res 226
+tax 51
+fun 63
+ops 99
+pay 64
+res 226
+sav 138
+tax 51
+error: pay exists
+fun 63
+ops 99
+pay 64
+res 226
+sav 138
+tax 51
+error: insufficient ops
+error: ops exists
+sweep res 118 fun
+alert pay 15
+fun 181
+ops 99
+pay 15
+res 9
+sav 138
+tax 199
+sweep res 56 fun
+alert pay 15
+alert pay 15
+error: sav exists
+fun 181
+ops 99
+pay 15
+res 9
+sav 138
+tax 199
+alert pay 15
+error: ops exists
+error: insufficient res
+alert pay 15
+alert pay 15
+error: insufficient tax
+9
+223
+fun 257
+ops 223
+pay 15
+res 9
+sav 90
+tax 47
+sweep pay 13 sav
+86
+error: insufficient tax
+fun 173
+ops 223
+pay 86
+res 9
+sav 103
+tax 47"""
+
+[[hidden]]
+input = """
+open ops 60
+open pay 77
+open res 26
+open tax 184
+move pay ops 9
+move fun res 103
+list
+watch res below 99
+move ops res 28
+list
+balance res
+move res sav 112
+balance res
+balance res
+move pay pay 32
+watch ops below 38
+move res fun 91
+list
+move fun res 56
+watch pay below 33
+balance ops
+move sav res 67
+watch tax below 43
+move sav pay 9
+move pay sav 81
+move pay res 56
+balance res
+sweep res above 15 to ops
+open res 157
+list
+list
+move res sav 11
+list
+open res 82
+move pay sav 53
+list
+balance res
+move tax res 18
+move fun pay 43
+sweep res above 116 to ops
+move res res 74
+move pay tax 118
+move ops ops 8
+balance fun
+list
+watch fun below 41
+list
+move tax sav 26
+watch pay below 52
+watch pay below 56
+move tax pay 64
+move ops res 33
+move pay pay 54
+list
+move res fun 15
+list
+sweep sav above 10 to sav
+watch ops below 26
+list
+move sav tax 103
+list
+watch sav below 34
+move tax tax 10
+list
+list
+"""
+output = """
+error: no account fun
+ops 69
+pay 68
+res 26
+tax 184
+alert res 54
+ops 41
+pay 68
+res 54
+tax 184
+54
+error: no account sav
+54
+54
+alert res 54
+error: no account fun
+ops 41
+pay 68
+res 54
+tax 184
+error: no account fun
+41
+error: no account sav
+error: no account sav
+error: no account sav
+alert pay 12
+110
+error: res exists
+ops 41
+pay 12
+res 110
+tax 184
+ops 41
+pay 12
+res 110
+tax 184
+error: no account sav
+ops 41
+pay 12
+res 110
+tax 184
+error: res exists
+error: no account sav
+ops 41
+pay 12
+res 110
+tax 184
+110
+alert pay 12
+sweep res 113 ops
+alert res 15
+alert pay 12
+error: no account fun
+error: insufficient res
+error: insufficient pay
+alert res 15
+alert pay 12
+error: no account fun
+ops 154
+pay 12
+res 15
+tax 166
+error: no account fun
+ops 154
+pay 12
+res 15
+tax 166
+error: no account sav
+alert res 15
+alert res 48
+sweep res 33 ops
+alert res 15
+alert res 15
+ops 154
+pay 76
+res 15
+tax 102
+error: no account fun
+ops 154
+pay 76
+res 15
+tax 102
+error: no account sav
+ops 154
+pay 76
+res 15
+tax 102
+error: no account sav
+ops 154
+pay 76
+res 15
+tax 102
+error: no account sav
+alert res 15
+ops 154
+pay 76
+res 15
+tax 102
+ops 154
+pay 76
+res 15
+tax 102"""
+
+[[hidden]]
+input = """
+open ops 159
+open pay 65
+open res 189
+open tax 91
+balance sav
+list
+balance pay
+move pay ops 48
+watch pay below 69
+move pay ops 94
+move res pay 118
+list
+balance ops
+sweep tax above 33 to pay
+move ops pay 100
+move pay pay 38
+move pay fun 113
+open pay 176
+move tax res 3
+move pay pay 34
+move res fun 76
+move sav sav 44
+move res res 62
+open pay 120
+open ops 5
+list
+move tax res 49
+sweep ops above 11 to tax
+open fun 30
+balance tax
+watch fun below 99
+watch fun below 99
+balance res
+move ops pay 44
+watch res below 43
+move sav fun 12
+move res res 23
+balance sav
+balance res
+move ops ops 77
+watch tax below 30
+balance res
+watch tax below 7
+list
+balance res
+move sav fun 17
+sweep tax above 43 to ops
+move pay ops 109
+move pay tax 119
+list
+watch tax below 93
+move res res 61
+move pay ops 49
+balance fun
+sweep tax above 46 to res
+move res fun 101
+watch fun below 8
+balance res
+sweep ops above 93 to res
+sweep sav above 124 to res
+move sav sav 38
+list
+move ops tax 71
+balance res
+move res fun 83
+open res 70
+sweep sav above 89 to tax
+list
+move res res 67
+move pay pay 108
+move tax res 89
+move sav sav 54
+move fun fun 86
+list
+sweep sav above 7 to res
+move fun tax 80
+sweep pay above 46 to sav
+sweep ops above 57 to tax
+move pay ops 41
+list
+watch tax below 44
+move fun ops 76
+move sav res 1
+move res tax 111
+list
+"""
+output = """
+error: no account sav
+ops 159
+pay 65
+res 189
+tax 91
+65
+error: insufficient pay
+ops 207
+pay 135
+res 71
+tax 91
+207
+sweep tax 58 pay
+error: no account fun
+error: pay exists
+error: no account fun
+error: no account sav
+error: pay exists
+error: ops exists
+ops 107
+pay 293
+res 74
+tax 30
+error: insufficient tax
+30
+74
+sweep ops 52 tax
+sweep tax 49 pay
+alert fun 30
+alert fun 30
+alert fun 30
+alert fun 30
+alert fun 30
+alert fun 30
+error: no account sav
+alert fun 30
+alert fun 30
+error: no account sav
+74
+error: insufficient ops
+74
+fun 30
+ops 11
+pay 386
+res 74
+tax 33
+74
+error: no account sav
+sweep ops 109 tax
+sweep tax 109 pay
+alert fun 30
+alert fun 30
+alert fun 30
+alert fun 30
+alert fun 30
+alert fun 30
+sweep tax 119 pay
+alert fun 30
+alert fun 30
+alert fun 30
+alert fun 30
+fun 30
+ops 11
+pay 386
+res 74
+tax 33
+alert fun 30
+alert fun 30
+alert tax 33
+sweep ops 49 tax
+sweep tax 49 pay
+alert fun 30
+alert fun 30
+alert tax 33
+alert fun 30
+alert fun 30
+alert tax 33
+alert fun 30
+alert fun 30
+alert tax 33
+30
+error: insufficient res
+74
+error: no account sav
+error: no account sav
+fun 30
+ops 11
+pay 386
+res 74
+tax 33
+error: insufficient ops
+74
+error: insufficient res
+error: res exists
+error: no account sav
+fun 30
+ops 11
+pay 386
+res 74
+tax 33
+alert fun 30
+alert fun 30
+alert tax 33
+alert fun 30
+alert fun 30
+alert tax 33
+error: insufficient tax
+error: no account sav
+error: insufficient fun
+fun 30
+ops 11
+pay 386
+res 74
+tax 33
+error: no account sav
+error: insufficient fun
+error: no account sav
+sweep ops 41 tax
+sweep tax 41 pay
+alert fun 30
+alert fun 30
+alert tax 33
+alert fun 30
+alert fun 30
+alert tax 33
+alert fun 30
+alert fun 30
+alert tax 33
+fun 30
+ops 11
+pay 386
+res 74
+tax 33
+error: insufficient fun
+error: no account sav
+error: insufficient res
+fun 30
+ops 11
+pay 386
+res 74
+tax 33"""
+
+[[hidden]]
+input = """
+open ops 146
+open pay 20
+open res 124
+open tax 195
+move ops pay 85
+sweep sav above 5 to res
+move pay sav 112
+move fun fun 88
+move fun fun 90
+balance res
+balance sav
+balance res
+move tax res 57
+open pay 162
+balance ops
+open pay 124
+list
+open sav 7
+sweep pay above 91 to fun
+open ops 134
+move fun sav 35
+move pay tax 62
+move fun pay 107
+list
+move pay ops 83
+move sav fun 80
+move tax fun 50
+move sav tax 7
+move fun sav 51
+move tax pay 104
+list
+list
+balance tax
+watch tax below 90
+balance ops
+balance res
+watch pay below 2
+watch res below 46
+move fun tax 43
+list
+list
+watch fun below 84
+watch pay below 48
+watch sav below 41
+move pay fun 49
+open res 165
+move tax sav 102
+move res fun 1
+sweep ops above 145 to pay
+move sav res 47
+list
+move pay pay 35
+sweep tax above 120 to fun
+move res res 19
+open pay 81
+move sav sav 13
+open ops 122
+watch ops below 3
+open pay 21
+move sav res 117
+balance sav
+watch ops below 17
+balance pay
+watch tax below 71
+move sav fun 9
+balance res
+move ops ops 65
+list
+list
+list
+move fun sav 31
+watch ops below 22
+move ops ops 95
+balance pay
+move ops pay 94
+open tax 34
+watch tax below 9
+move res fun 4
+move sav pay 24
+move pay fun 73
+list
+open sav 107
+open res 143
+sweep fun above 83 to tax
+list
+move fun fun 109
+open sav 190
+move sav pay 20
+move sav pay 50
+move ops ops 61
+balance ops
+open ops 94
+sweep ops above 104 to fun
+move fun sav 119
+list
+move fun ops 22
+list
+list
+move ops sav 94
+move sav res 33
+move pay sav 100
+watch sav below 35
+open res 190
+list
+list
+"""
+output = """
+error: no account sav
+error: no account sav
+error: no account fun
+error: no account fun
+124
+error: no account sav
+124
+error: pay exists
+61
+error: pay exists
+ops 61
+pay 105
+res 181
+tax 138
+error: no account fun
+error: ops exists
+error: no account fun
+error: no account fun
+ops 61
+pay 43
+res 181
+sav 7
+tax 200
+error: insufficient pay
+error: no account fun
+error: no account fun
+error: no account fun
+ops 61
+pay 147
+res 181
+sav 0
+tax 103
+ops 61
+pay 147
+res 181
+sav 0
+tax 103
+103
+61
+181
+error: no account fun
+ops 61
+pay 147
+res 181
+sav 0
+tax 103
+ops 61
+pay 147
+res 181
+sav 0
+tax 103
+error: no account fun
+error: no account fun
+error: res exists
+alert tax 1
+error: no account fun
+alert tax 1
+ops 61
+pay 147
+res 228
+sav 55
+tax 1
+alert tax 1
+error: no account fun
+alert tax 1
+error: pay exists
+alert tax 1
+error: ops exists
+error: pay exists
+error: insufficient sav
+55
+147
+error: no account fun
+228
+error: insufficient ops
+ops 61
+pay 147
+res 228
+sav 55
+tax 1
+ops 61
+pay 147
+res 228
+sav 55
+tax 1
+ops 61
+pay 147
+res 228
+sav 55
+tax 1
+error: no account fun
+error: insufficient ops
+147
+error: insufficient ops
+error: tax exists
+error: no account fun
+alert tax 1
+alert sav 31
+alert tax 1
+alert tax 1
+error: no account fun
+ops 61
+pay 171
+res 228
+sav 31
+tax 1
+error: sav exists
+error: res exists
+error: no account fun
+ops 61
+pay 171
+res 228
+sav 31
+tax 1
+error: no account fun
+error: sav exists
+alert tax 1
+alert sav 11
+alert tax 1
+alert tax 1
+error: insufficient sav
+alert tax 1
+alert sav 11
+alert tax 1
+alert tax 1
+61
+error: ops exists
+error: no account fun
+error: no account fun
+ops 61
+pay 191
+res 228
+sav 11
+tax 1
+error: no account fun
+ops 61
+pay 191
+res 228
+sav 11
+tax 1
+ops 61
+pay 191
+res 228
+sav 11
+tax 1
+error: insufficient ops
+error: insufficient sav
+alert tax 1
+alert tax 1
+alert tax 1
+error: res exists
+ops 61
+pay 91
+res 228
+sav 111
+tax 1
+ops 61
+pay 91
+res 228
+sav 111
+tax 1"""

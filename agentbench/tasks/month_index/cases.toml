@@ -1,0 +1,128 @@
+[[visible]]
+input = """
+d1: The cat sat on the mat.
+d2: A dog chased the cat!
+d3: Dogs and cats, living together.
+d10: the end
+---
+cat
+the cat
+dog | cats"""
+output = """
+d1 d2
+d1 d2
+d2 d3"""
+
+[[visible]]
+input = """
+d1: The cat sat on the mat.
+d2: A dog chased the cat!
+d3: Dogs and cats, living together.
+d10: the end
+---
+bird"""
+output = """
+none"""
+
+[[visible]]
+input = """
+a: x y
+---
+X
+x z | y"""
+output = """
+a
+a"""
+
+[[hidden]]
+input = """
+d1: The cat sat on the mat.
+d2: A dog chased the cat!
+d3: Dogs and cats, living together.
+d10: the end
+---
+THE
+the | 
+ | 
+end dogs | living"""
+output = """
+d1 d10 d2
+d1 d10 d2
+none
+d3"""
+
+[[hidden]]
+input = """
+---
+anything"""
+output = """
+none"""
+
+[[hidden]]
+input = """
+a: one
+b: two
+a: two
+---
+one two
+two"""
+output = """
+a
+a b"""
+
+[[hidden]]
+input = """
+x1: foo-bar baz_qux 42
+---
+foo bar
+baz qux
+42
+foo-bar"""
+output = """
+x1
+x1
+x1
+none"""
+
+[[hidden]]
+input = """
+doc0: alpha delta beta gamma beta
+doc1: eps gamma alpha eps delta
+doc2: alpha gamma eps delta alpha
+doc3: alpha gamma alpha beta eps
+doc4: delta alpha delta alpha gamma
+doc5: beta gamma eps beta eps
+doc6: alpha beta eps delta eps
+doc7: gamma gamma alpha eps eps
+doc8: beta alpha alpha beta alpha
+doc9: beta eps beta gamma delta
+doc10: gamma eps alpha alpha eps
+doc11: eps alpha gamma alpha beta
+doc12: gamma alpha beta beta beta
+doc13: delta gamma eps beta eps
+doc14: eps delta gamma eps beta
+doc15: eps gamma delta beta gamma
+doc16: delta gamma alpha delta delta
+doc17: gamma beta eps beta beta
+doc18: gamma delta delta alpha alpha
+doc19: gamma delta delta beta eps
+doc20: delta gamma beta gamma alpha
+doc21: gamma delta beta delta gamma
+doc22: eps delta alpha eps eps
+doc23: delta eps beta delta beta
+doc24: delta alpha delta alpha delta
+doc25: delta gamma alpha alpha delta
+doc26: delta gamma gamma beta beta
+doc27: eps alpha eps eps delta
+doc28: eps alpha alpha delta delta
+doc29: beta gamma alpha eps alpha
+---
+alpha beta
+gamma | delta eps
+alpha beta gamma delta eps
+zeta"""
+output = """
+doc0 doc11 doc12 doc20 doc29 doc3 doc6 doc8
+doc0 doc1 doc10 doc11 doc12 doc13 doc14 doc15 doc16 doc17 doc18 doc19 doc2 doc20 doc21 doc22 doc23 doc25 doc26 doc27 doc28 doc29 doc3 doc4 doc5 doc6 doc7 doc9
+none
+none"""

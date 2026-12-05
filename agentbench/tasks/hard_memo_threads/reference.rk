@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Prices items from a recipe book. A base item's price comes from `lookup`; a
+// recipe costs 1 plus its parts. Every price worked out is remembered.
+//
+// The base items the queries reach are found first and looked up on eight
+// worker threads, each taking every eighth one, so the waits overlap. The
+// recipes are then priced on this thread, in query order, from those prices.
+import time
+import time.Duration
+import thread.Thread
+import async.Handles
+import async.Sender
+
+const WORKERS: usize = 8
+
+// Stands in for a remote call: every lookup takes about 100ms.
+func lookup(name: string) -> i64 {
+    time.sleep(Duration.millis(100))!
+    mut total: i64 = 0
+    for b in name.bytes() { total += b.to<i64>()! }
+    return total * 7 % 90 + 10
+}
+
+struct Recipe {
+    base: bool
+    parts: Vec<string>
+}
+
+struct Book {
+    recipes: Map<string, Recipe>
+    prices: Map<string, i64>
+    lookups: i64
+}
+
+extend Book {
+    func parse(lines: Vec<string>) -> Book {
+        mut recipes: Map<string, Recipe> = Map.new()
+        for line in lines {
+            let w = line.split_whitespace().to_strings()
+            if w.is_empty() { continue }
+            mut parts: Vec<string> = Vec.new()
+            for i in 2..w.len() { parts.push(w[i]) }
+            recipes[w[0]] = Recipe(base: w[1] == "base", parts: parts)
+        }
+        return Book(recipes: recipes, prices: Map.new(), lookups: 0)
+    }
+
+    func price(mutate self, item: string) -> i64 {
+        if self.prices.get(item)? as known { return known }
+        let recipe = self.recipes[item].clone()
+        mut total: i64 = 0
+        if recipe.base {
+            self.lookups += 1
+            total = lookup(item)
+        } else {
+            total = 1
+            for part in recipe.parts { total += self.price(part) }
+        }
+        self.prices[item] = total
+        return total
+    }
+
+    // Every base item behind `items`, each once.
+    func bases_behind(self, items: Vec<string>) -> Vec<string> {
+        mut seen: Set<string> = Set.new()
+        mut bases: Vec<string> = Vec.new()
+        mut stack: Vec<string> = Vec.new()
+        for item in items {
+            if self.recipes.contains(item) { stack.push(item) }
+        }
+        while stack.pop()? as item {
+            if !seen.insert(item) { continue }
+            let recipe = self.recipes[item].clone()
+            if recipe.base {
+                bases.push(item)
+            } else {
+                for part in recipe.parts { stack.push(part) }
+            }
+        }
+        return bases
+    }
+
+    // Looks up every base in `bases` on WORKERS threads.
+    func fetch(mutate self, bases: Vec<string>) {
+        let (tx, rx) = Channel<Fetched>.buffered(bases.len() + 1)
+        mut workers = Handles<void>.new()
+        ensure workers.detach()
+        for w in 0..WORKERS {
+            let mine = bases.clone()
+            let results = tx.clone()
+            workers.add(Thread.spawn { fetch_some(mine, w, results) })
+        }
+        for _ in 0..bases.len() {
+            let f = rx.receive()!
+            self.prices[f.name] = f.price
+            self.lookups += 1
+        }
+        let _ = workers.join_all()
+    }
+}
+
+struct Fetched {
+    name: string
+    price: i64
+}
+
+// Worker `w` looks up bases w, w + WORKERS, w + 2 * WORKERS, ...
+func fetch_some(bases: Vec<string>, w: usize, tx: Sender<Fetched>) {
+    mut i = w
+    while i < bases.len() {
+        tx.send(Fetched(name: bases[i], price: lookup(bases[i])))!
+        i += WORKERS
+    }
+}
+
+func solve(input: string) -> string {
+    mut head: Vec<string> = Vec.new()
+    mut queries: Vec<string> = Vec.new()
+    mut seen_divider = false
+    for line in input.lines() {
+        if line.trim() == "---" {
+            seen_divider = true
+        } else if seen_divider {
+            queries.push(line.trim().to_string())
+        } else {
+            head.push(line.to_string())
+        }
+    }
+    mut book = Book.parse(head)
+    book.fetch(book.bases_behind(queries))
+    mut out: Vec<string> = Vec.new()
+    for q in queries {
+        if q.is_empty() { continue }
+        if book.recipes.contains(q) {
+            out.push("{q} {book.price(q)}")
+        } else {
+            out.push("{q} unknown")
+        }
+    }
+    out.push("lookups {book.lookups}")
+    return out.join("\n")
+}

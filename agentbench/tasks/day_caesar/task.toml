@@ -1,0 +1,12 @@
+title = "Caesar cipher"
+horizon = "day"
+concepts = ["strings", "chars", "modular arithmetic"]
+issues = []
+
+prompt = """
+The first line of the input is an integer shift, which may be negative or larger
+than 26. Everything after that first newline is the text. Shift every ASCII
+letter forward through the alphabet by the shift, wrapping around and keeping
+its case; every other character, including newlines and non-ASCII letters, is
+unchanged. Output the shifted text.
+"""

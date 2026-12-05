@@ -1,42 +1,23 @@
 title = "Read a key=value config"
 horizon = "week"
-concepts = ["errors", "try", "catch", "Map", "strings"]
-issues = ["1001"]
-
-contract = """
-enum ConfigError {
-    MissingKey(key: string)
-    NotANumber(key: string, text: string)
-}
-
-ConfigError implements Error {
-    func message(self) -> string
-}
-
-func parse(text: string) -> Map<string, string>
-func get_text(config: Map<string, string>, key: string) -> string or ConfigError
-func get_number(config: Map<string, string>, key: string) -> i64 or ConfigError
-func port_or_default(text: string) -> i64
-"""
+concepts = ["strings", "maps", "errors"]
+issues = []
 
 prompt = """
-Read a small `key=value` config file.
+The input is a config file, then a line holding exactly `---`, then queries.
 
-`parse` takes the whole text and returns the pairs. One pair per line. Blank
-lines and lines whose first non-blank character is `#` are skipped. Whitespace
-around the key and around the value is trimmed. A line with no `=` is skipped.
-A repeated key takes its last value.
+The config has one `key=value` pair per line. Blank lines and lines whose first
+non-blank character is `#` are skipped, and so is any line with no `=`. The key
+is everything before the first `=`, the value everything after it, both with
+surrounding whitespace trimmed. A repeated key takes its last value. A value may
+be empty.
 
-`get_text` returns the value, or `MissingKey` when the key isn't there.
-`get_number` also parses it as an integer and returns `NotANumber`, carrying the
-key and the offending text, when that fails.
+Each query line is `text <key>` or `number <key>`, where the key is the rest of
+the line after the first space. Output one line per query:
 
-The two error messages read exactly:
-
-- `missing key: port`
-- `not a number for name: web`
-
-`port_or_default` parses the text, looks up "port", and returns 8080 if anything
-at all went wrong. Write that one with `catch` so the swallowed failure is
-visible at the line where it happens.
+- `text`: the value
+- `number`: the value as a decimal integer, optionally with a leading `-`. Print
+  it back without leading zeros. If the value isn't an integer, output
+  `not a number for <key>: <value>`
+- if the key isn't in the config, either query outputs `missing key: <key>`
 """

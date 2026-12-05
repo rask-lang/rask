@@ -1,0 +1,16 @@
+title = "Run-length encoding"
+horizon = "day"
+concepts = ["strings", "loops"]
+issues = []
+
+prompt = """
+Each non-empty line of the input is a command: `encode <text>` or
+`decode <text>`, with exactly one space after the command word. The text runs
+to the end of the line and may contain spaces, but never digits.
+
+`encode` replaces every run of the same character with the run's length
+followed by the character, so `aaabcc` becomes `3a1b2c`. The length is always
+written, even when it is 1. `decode` reverses that; a length can have more than
+one digit (`12x`). Output one line per command. Encoding an empty text gives an
+empty line.
+"""

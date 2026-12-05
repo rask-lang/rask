@@ -1,0 +1,169 @@
+[[visible]]
+input = """
+1994
+MCMXCIV"""
+output = """
+MCMXCIV
+1994"""
+
+[[visible]]
+input = """
+4
+IX"""
+output = """
+IV
+9"""
+
+[[visible]]
+input = """
+0"""
+output = """
+error"""
+
+[[hidden]]
+input = """
+3999
+MMMCMXCIX"""
+output = """
+MMMCMXCIX
+3999"""
+
+[[hidden]]
+input = """
+IIII
+VX
+IC"""
+output = """
+error
+error
+error"""
+
+[[hidden]]
+input = """
+4000
+MMMM"""
+output = """
+error
+error"""
+
+[[hidden]]
+input = """
+1
+I
+40
+XL
+900
+CM"""
+output = """
+I
+1
+XL
+40
+CM
+900"""
+
+[[hidden]]
+input = """
+abc
+XLII
+2024"""
+output = """
+error
+42
+MMXXIV"""
+
+[[hidden]]
+input = """
+546
+1187
+1717
+591
+2215
+483
+2339
+1264
+2295
+3343
+2794
+741
+423
+2383
+2340
+2617
+770
+1526
+400
+2244"""
+output = """
+DXLVI
+MCLXXXVII
+MDCCXVII
+DXCI
+MMCCXV
+CDLXXXIII
+MMCCCXXXIX
+MCCLXIV
+MMCCXCV
+MMMCCCXLIII
+MMDCCXCIV
+DCCXLI
+CDXXIII
+MMCCCLXXXIII
+MMCCCXL
+MMDCXVII
+DCCLXX
+MDXXVI
+CD
+MMCCXLIV"""
+
+[[hidden]]
+input = """
+MMCMXVII
+CCLVIII
+MMCCCXII
+CCXLV
+MMDXXXVI
+DCCCXLIV
+MMXXXIV
+MMDCCLXXXVII
+MMCLXXVIII
+MDCCLII
+MMMCLXXXIV
+MCCLXXXVII
+MCMVIII
+MMCCCXCIX
+MMMDCCLXXXIII
+MDCCCLVII
+MCDLXXXII
+MCCXXVIII
+MXVIII
+MMMCCLIV"""
+output = """
+2917
+258
+2312
+245
+2536
+844
+2034
+2787
+2178
+1752
+3184
+1287
+1908
+2399
+3783
+1857
+1482
+1228
+1018
+3254"""
+
+[[hidden]]
+input = """
+xiv
+MCMLXXXIV"""
+output = """
+error
+1984"""

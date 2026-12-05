@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import string.StringBuilder
+
+func shift_letter(c: char, base: char, shift: i64) -> char {
+    let offset = (c as u32 - base as u32) as i64
+    let moved = ((offset + shift) % 26 + 26) % 26
+    return char.from_u32(base as u32 + moved.to<u32>()!)!
+}
+
+func solve(input: string) -> string {
+    let newline = input.index_of("\n") ?? input.len()
+    let shift = input[0..newline].trim().parse<i64>()!
+    if newline >= input.len() { return "" }
+    mut sb = StringBuilder.new()
+    for c in input[newline + 1..input.len()].chars() {
+        if c >= 'a' && c <= 'z' {
+            sb.push_char(shift_letter(c, 'a', shift))
+        } else if c >= 'A' && c <= 'Z' {
+            sb.push_char(shift_letter(c, 'A', shift))
+        } else {
+            sb.push_char(c)
+        }
+    }
+    return sb.build()
+}

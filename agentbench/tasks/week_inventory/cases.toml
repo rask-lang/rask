@@ -1,0 +1,146 @@
+[[visible]]
+input = """
+bolt | B-100 | 25
+nut |  | 10
+washer | W-7 | 5
+nut | N-2 | 12
+---
+sku bolt
+sku nut
+price washer
+price screw"""
+output = """
+B-100
+unknown
+5
+-1"""
+
+[[visible]]
+input = """
+bolt | B-100 | 25
+nut |  | 10
+washer | W-7 | 5
+nut | N-2 | 12
+---
+labels"""
+output = """
+bolt (B-100), nut, washer (W-7), nut (N-2)"""
+
+[[visible]]
+input = """
+a | | 1
+---
+sku a
+sku b"""
+output = """
+unknown
+unknown"""
+
+[[hidden]]
+input = """
+bolt | B-100 | 25
+nut |  | 10
+washer | W-7 | 5
+nut | N-2 | 12
+---
+price nut
+sku washer
+labels
+sku screw"""
+output = """
+10
+W-7
+bolt (B-100), nut, washer (W-7), nut (N-2)
+unknown"""
+
+[[hidden]]
+input = """
+x|y|0
+---
+price x
+labels"""
+output = """
+0
+x (y)"""
+
+[[hidden]]
+input = """
+---
+labels
+price a"""
+output = """
+
+-1"""
+
+[[hidden]]
+input = """
+big item | SKU 9 | 100000
+---
+sku big item
+price big item"""
+output = """
+SKU 9
+100000"""
+
+[[hidden]]
+input = """
+item0 |  | 0
+item1 | S1 | 10
+item2 | S2 | 20
+item3 |  | 30
+item4 | S4 | 40
+item5 | S5 | 50
+item6 |  | 60
+item0 | S7 | 70
+item1 | S8 | 80
+item2 |  | 90
+item3 | S10 | 100
+item4 | S11 | 110
+item5 |  | 120
+item6 | S13 | 130
+item0 | S14 | 140
+item1 |  | 150
+item2 | S16 | 160
+item3 | S17 | 170
+item4 |  | 180
+item5 | S19 | 190
+---
+sku item0
+price item0
+sku item1
+price item1
+sku item2
+price item2
+sku item3
+price item3
+sku item4
+price item4
+sku item5
+price item5
+sku item6
+price item6
+sku item7
+price item7
+sku item8
+price item8
+labels"""
+output = """
+unknown
+0
+S1
+10
+S2
+20
+unknown
+30
+S4
+40
+S5
+50
+unknown
+60
+unknown
+-1
+unknown
+-1
+item0, item1 (S1), item2 (S2), item3, item4 (S4), item5 (S5), item6, item0 (S7), item1 (S8), item2, item3 (S10), item4 (S11), item5, item6 (S13), item0 (S14), item1, item2 (S16), item3 (S17), item4, item5 (S19)"""

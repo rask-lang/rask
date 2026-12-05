@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+struct Item {
+    id: i64
+    text: string
+    done: bool
+}
+
+func find(items: Vec<Item>, id_text: string) -> usize? {
+    let id = id_text.trim().parse<i64>() catch _ => return none
+    for i in 0..items.len() {
+        if items[i].id == id { return i }
+    }
+    return none
+}
+
+func solve(input: string) -> string {
+    mut items: Vec<Item> = Vec.new()
+    mut next_id: i64 = 1
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n") {
+        if line.trim().is_empty() { continue }
+        let space = line.index_of(" ") ?? line.len()
+        let command = line[0..space].to_string()
+        let rest = if space < line.len() { line[space + 1..line.len()].to_string() } else { "" }
+        if command == "add" {
+            items.push(Item(id: next_id, text: rest, done: false))
+            out.push("added {next_id}")
+            next_id += 1
+        } else if command == "done" || command == "remove" {
+            let i = find(items, rest) ?? {
+                out.push("error: no item {rest}")
+                continue
+            }
+            if command == "remove" {
+                items.remove(i)
+                continue
+            }
+            items[i].done = true
+        } else if command == "list" {
+            mut any = false
+            for item in items {
+                if (rest == "open" && item.done) || (rest == "done" && !item.done) { continue }
+                let mark = if item.done { "x" } else { " " }
+                out.push("{item.id} [{mark}] {item.text}")
+                any = true
+            }
+            if !any { out.push("(nothing)") }
+        }
+    }
+    return out.join("\n")
+}

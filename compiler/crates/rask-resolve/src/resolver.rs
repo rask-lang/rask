@@ -587,11 +587,14 @@ impl Resolver {
         resolver.collect_declarations(stdlib);
         resolver.check_annotations(stdlib);
         resolver.stdlib_mode = false;
+        let stdlib_globals = resolver.scopes.globals();
         resolver.collect_declarations(decls);
         resolver.check_annotations(decls);
 
         resolver.stdlib_mode = true;
+        resolver.scopes.set_stdlib_view(Some(&stdlib_globals));
         resolver.resolve_bodies(stdlib);
+        resolver.scopes.set_stdlib_view(None);
         resolver.stdlib_mode = false;
         resolver.resolve_bodies(decls);
 

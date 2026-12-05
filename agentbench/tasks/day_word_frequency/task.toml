@@ -1,19 +1,15 @@
-title = "Word frequencies from a line of text"
+title = "Word frequencies"
 horizon = "day"
-concepts = ["Map", "strings", "loops"]
+concepts = ["strings", "maps", "sorting"]
 issues = []
 
-contract = """
-func word_frequency(text: string) -> Map<string, i64>
-func most_common(text: string) -> string
-"""
-
 prompt = """
-Count how often each word appears in a piece of text.
+The first line of the input is an integer k. The rest is text. Split the text
+on whitespace (spaces, tabs and newlines), lowercase every word, and count how
+often each one appears. Punctuation is part of a word: `end.` and `end` are
+different words.
 
-Split on whitespace, lowercase every word, and count. `word_frequency` returns
-the counts. `most_common` returns the word with the highest count; when two
-words tie, return the one that is alphabetically first, so the answer doesn't
-depend on Map iteration order. Empty text gives an empty map and an empty
-string.
+Output the k most frequent words, one per line, as `word count`. Higher counts
+come first; words with the same count are in alphabetical order. If there are
+fewer than k distinct words, output all of them.
 """

@@ -1,0 +1,1143 @@
+[[visible]]
+input = """
+a
+b
+c
+---
+a
+x
+c"""
+output = """
+  a
+- b
++ x
+  c"""
+
+[[visible]]
+input = """
+---
+new"""
+output = """
++ new"""
+
+[[visible]]
+input = """
+same
+---
+same"""
+output = """
+  same"""
+
+[[hidden]]
+input = """
+old
+---"""
+output = """
+- old"""
+
+[[hidden]]
+input = """
+a
+b
+---
+b
+a"""
+output = """
+- a
+  b
++ a"""
+
+[[hidden]]
+input = """
+x
+y
+z
+---
+q
+r"""
+output = """
+- x
+- y
+- z
++ q
++ r"""
+
+[[hidden]]
+input = """
+
+
+---
+"""
+output = """
+- 
+- """
+
+[[hidden]]
+input = """
+delta
+
+beta
+alpha
+alpha
+
+x
+
+alpha
+beta
+x
+
+---
+
+beta
+delta
+
+alpha
+
+alpha
+alpha
+
+x
+
+alpha
+
+alpha
+"""
+output = """
+- delta
+  
+  beta
++ delta
++ 
+  alpha
++ 
+  alpha
++ alpha
+  
+  x
+  
+  alpha
+- beta
+- x
+  
++ alpha"""
+
+[[hidden]]
+input = """
+
+alpha
+x
+x
+delta
+x
+beta
+gamma
+beta
+beta
+alpha
+
+gamma
+gamma
+delta
+gamma
+
+delta
+beta
+alpha
+alpha
+x
+beta
+x
+gamma
+delta
+delta
+beta
+
+
+gamma
+delta
+
+alpha
+
+beta
+
+alpha
+x
+gamma
+gamma
+alpha
+x
+
+gamma
+beta
+x
+alpha
+alpha
+beta
+delta
+beta
+gamma
+delta
+beta
+x
+alpha
+alpha
+gamma
+
+gamma
+x
+x
+beta
+
+delta
+alpha
+delta
+
+alpha
+
+x
+gamma
+beta
+delta
+
+delta
+gamma
+x
+gamma
+
+gamma
+beta
+
+x
+delta
+delta
+alpha
+delta
+gamma
+delta
+beta
+
+gamma
+
+alpha
+
+gamma
+delta
+delta
+
+gamma
+beta
+gamma
+
+alpha
+
+
+delta
+alpha
+x
+delta
+gamma
+
+gamma
+delta
+beta
+alpha
+beta
+x
+gamma
+gamma
+gamma
+x
+beta
+
+x
+delta
+beta
+delta
+delta
+x
+delta
+beta
+beta
+delta
+delta
+delta
+
+
+x
+gamma
+beta
+gamma
+beta
+alpha
+alpha
+x
+delta
+delta
+beta
+
+alpha
+gamma
+delta
+beta
+x
+delta
+
+gamma
+
+delta
+
+
+gamma
+beta
+alpha
+delta
+x
+alpha
+
+beta
+beta
+gamma
+x
+
+
+beta
+delta
+gamma
+alpha
+x
+x
+delta
+delta
+
+x
+beta
+delta
+x
+gamma
+gamma
+
+
+beta
+alpha
+
+alpha
+
+beta
+x
+gamma
+delta
+beta
+gamma
+x
+beta
+
+gamma
+gamma
+
+x
+
+delta
+alpha
+x
+alpha
+alpha
+gamma
+x
+delta
+beta
+
+beta
+delta
+delta
+beta
+x
+beta
+delta
+
+
+beta
+x
+delta
+x
+gamma
+
+delta
+delta
+beta
+gamma
+beta
+gamma
+alpha
+alpha
+delta
+beta
+gamma
+delta
+alpha
+gamma
+
+gamma
+x
+x
+
+x
+gamma
+x
+gamma
+delta
+x
+beta
+delta
+gamma
+delta
+delta
+gamma
+alpha
+alpha
+gamma
+gamma
+delta
+x
+delta
+beta
+
+beta
+beta
+x
+alpha
+
+alpha
+
+x
+delta
+gamma
+beta
+alpha
+beta
+beta
+gamma
+alpha
+alpha
+delta
+delta
+delta
+beta
+
+---
+
+x
+
+gamma
+
+alpha
+delta
+delta
+beta
+gamma
+delta
+gamma
+beta
+beta
+
+
+beta
+
+delta
+gamma
+gamma
+beta
+beta
+alpha
+delta
+beta
+alpha
+alpha
+x
+gamma
+x
+delta
+delta
+x
+delta
+delta
+delta
+x
+delta
+gamma
+beta
+
+x
+beta
+alpha
+x
+delta
+alpha
+delta
+beta
+alpha
+delta
+beta
+delta
+beta
+beta
+beta
+alpha
+gamma
+alpha
+beta
+
+alpha
+gamma
+gamma
+x
+
+alpha
+alpha
+x
+gamma
+beta
+alpha
+
+delta
+beta
+beta
+beta
+gamma
+x
+delta
+alpha
+gamma
+alpha
+gamma
+gamma
+
+delta
+
+
+
+
+
+delta
+x
+
+x
+gamma
+delta
+x
+
+
+alpha
+beta
+gamma
+
+
+gamma
+gamma
+alpha
+gamma
+beta
+gamma
+x
+delta
+gamma
+beta
+x
+delta
+delta
+
+gamma
+delta
+alpha
+beta
+
+delta
+gamma
+delta
+delta
+gamma
+delta
+x
+alpha
+gamma
+x
+x
+gamma
+x
+beta
+gamma
+beta
+delta
+x
+delta
+gamma
+beta
+
+x
+delta
+x
+x
+alpha
+delta
+delta
+delta
+beta
+alpha
+
+
+x
+gamma
+gamma
+
+beta
+alpha
+alpha
+delta
+
+delta
+
+delta
+beta
+alpha
+alpha
+gamma
+delta
+delta
+beta
+beta
+
+alpha
+alpha
+beta
+delta
+delta
+
+
+delta
+delta
+alpha
+gamma
+beta
+delta
+beta
+alpha
+gamma
+delta
+x
+gamma
+
+x
+alpha
+beta
+gamma
+alpha
+gamma
+alpha
+alpha
+
+alpha
+
+gamma
+delta
+beta
+
+beta
+
+beta
+x
+delta
+alpha
+beta
+alpha
+alpha
+beta
+alpha
+gamma
+
+beta
+alpha
+
+delta
+gamma
+alpha
+alpha
+
+
+alpha
+x
+x
+delta
+alpha
+x
+delta
+gamma
+delta
+x
+gamma
+gamma
+alpha
+x
+alpha
+alpha
+
+gamma
+gamma
+
+
+delta
+delta
+gamma
+delta
+x
+beta
+gamma
+delta
+gamma
+x
+
+delta
+
+alpha
+x
+beta
+x
+alpha
+delta
+delta
+"""
+output = """
+  
+- alpha
+  x
+- x
++ 
++ gamma
++ 
++ alpha
+  delta
+- x
++ delta
+  beta
+  gamma
++ delta
++ gamma
+  beta
+  beta
+- alpha
+  
+- gamma
+- gamma
++ 
++ beta
++ 
+  delta
+  gamma
+- 
++ gamma
++ beta
++ beta
++ alpha
+  delta
+  beta
+  alpha
+  alpha
+  x
+- beta
+- x
+  gamma
+- delta
++ x
+  delta
+- beta
+- 
+- 
+- gamma
+  delta
+- 
+- alpha
+- 
+- beta
+- 
+- alpha
+  x
+- gamma
+- gamma
+- alpha
++ delta
++ delta
++ delta
+  x
+- 
++ delta
+  gamma
+  beta
++ 
+  x
++ beta
+  alpha
++ x
++ delta
+  alpha
++ delta
+  beta
++ alpha
+  delta
+  beta
+- gamma
+  delta
+  beta
+- x
+- alpha
++ beta
++ beta
+  alpha
+  gamma
++ alpha
++ beta
+  
++ alpha
+  gamma
+- x
++ gamma
+  x
+- beta
+  
+- delta
+  alpha
+- delta
+- 
+  alpha
+- 
+  x
+  gamma
+  beta
+- delta
++ alpha
+  
+  delta
+- gamma
+- x
+- gamma
+- 
+- gamma
+  beta
+- 
++ beta
++ beta
++ gamma
+  x
+  delta
+- delta
+  alpha
+- delta
+  gamma
++ alpha
++ gamma
++ gamma
++ 
+  delta
+- beta
+  
+- gamma
+  
+- alpha
+  
+- gamma
+- delta
++ 
++ 
+  delta
++ x
+  
+- gamma
+- beta
++ x
+  gamma
++ delta
++ x
+  
++ 
+  alpha
++ beta
++ gamma
+  
+  
+- delta
++ gamma
++ gamma
+  alpha
++ gamma
++ beta
++ gamma
+  x
+  delta
+  gamma
++ beta
++ x
++ delta
++ delta
+  
+  gamma
+  delta
+- beta
+  alpha
+  beta
+- x
++ 
++ delta
+  gamma
++ delta
++ delta
+  gamma
++ delta
++ x
++ alpha
+  gamma
+  x
+- beta
+- 
+  x
+- delta
++ gamma
++ x
+  beta
+- delta
++ gamma
++ beta
+  delta
+  x
+  delta
+- beta
++ gamma
+  beta
++ 
++ x
+  delta
++ x
++ x
++ alpha
+  delta
+  delta
++ delta
++ beta
++ alpha
+  
+  
+  x
+  gamma
+- beta
+  gamma
++ 
+  beta
+  alpha
+  alpha
+- x
+  delta
++ 
+  delta
+- beta
+  
++ delta
++ beta
+  alpha
++ alpha
+  gamma
+  delta
+- beta
+- x
+  delta
+- 
+- gamma
++ beta
++ beta
+  
++ alpha
++ alpha
++ beta
+  delta
++ delta
+  
+  
+- gamma
+- beta
+- alpha
+  delta
+- x
++ delta
+  alpha
+- 
+- beta
+- beta
+  gamma
+- x
+- 
+- 
+  beta
+  delta
+- gamma
++ beta
+  alpha
+- x
+- x
+- delta
++ gamma
+  delta
++ x
++ gamma
+  
+  x
++ alpha
+  beta
+- delta
+- x
+  gamma
++ alpha
+  gamma
+- 
+- 
+- beta
+  alpha
++ alpha
+  
+  alpha
+  
+- beta
+- x
+  gamma
+  delta
+  beta
+- gamma
+- x
+- beta
+  
+- gamma
+- gamma
++ beta
+  
++ beta
+  x
+- 
+  delta
+  alpha
+- x
++ beta
+  alpha
+  alpha
+- gamma
+- x
+- delta
+  beta
++ alpha
++ gamma
+  
+  beta
+- delta
+- delta
+- beta
+- x
+- beta
++ alpha
++ 
+  delta
++ gamma
++ alpha
++ alpha
+  
+  
+- beta
++ alpha
+  x
++ x
+  delta
++ alpha
+  x
+- gamma
+- 
+  delta
++ gamma
+  delta
+- beta
++ x
+  gamma
+- beta
+  gamma
+  alpha
++ x
+  alpha
+- delta
+- beta
+- gamma
+- delta
+  alpha
+- gamma
+  
+  gamma
+- x
+- x
+- 
+- x
+  gamma
+- x
++ 
++ 
++ delta
++ delta
+  gamma
+  delta
+  x
+  beta
+- delta
+  gamma
+  delta
+- delta
+  gamma
+- alpha
+- alpha
+- gamma
+- gamma
+- delta
+  x
+- delta
+- beta
+  
+- beta
+- beta
+- x
+- alpha
++ delta
+  
+  alpha
+- 
+  x
+- delta
+- gamma
+  beta
+- alpha
+- beta
+- beta
+- gamma
+- alpha
++ x
+  alpha
+  delta
+  delta
+- delta
+- beta
+- """
+
+[[hidden]]
+input = """
+a
+b
+c
+d
+---
+b
+c
+d
+e"""
+output = """
+- a
+  b
+  c
+  d
++ e"""

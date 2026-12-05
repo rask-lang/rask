@@ -1,0 +1,112 @@
+[[visible]]
+input = """
+2024
+2023"""
+output = """
+leap
+common"""
+
+[[visible]]
+input = """
+1900"""
+output = """
+common"""
+
+[[visible]]
+input = """
+2000"""
+output = """
+leap"""
+
+[[hidden]]
+input = """
+4
+1
+100
+400"""
+output = """
+leap
+common
+common
+leap"""
+
+[[hidden]]
+input = """
+1600
+1700
+1800"""
+output = """
+leap
+common
+common"""
+
+[[hidden]]
+input = """
+2100
+2400"""
+output = """
+common
+leap"""
+
+[[hidden]]
+input = """
+
+1996
+
+"""
+output = """
+leap"""
+
+[[hidden]]
+input = """
+1068
+344
+2492
+911
+273
+1084
+499
+1859
+48
+1390
+2266
+1712
+1098
+2547
+530
+177
+2159
+2907
+977
+449
+662
+1073
+207
+742
+827"""
+output = """
+leap
+leap
+leap
+common
+common
+leap
+common
+common
+leap
+common
+common
+leap
+common
+common
+common
+common
+common
+common
+common
+common
+common
+common
+common
+common
+common"""

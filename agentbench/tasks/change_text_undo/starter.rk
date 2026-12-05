@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A text buffer driven by command lines: insert, delete, show, len.
+struct Buffer {
+    text: string
+}
+
+extend Buffer {
+    func new() -> Buffer {
+        return Buffer(text: "")
+    }
+
+    func insert(mutate self, pos: usize, text: string) -> bool {
+        if pos > self.text.len() { return false }
+        let head = self.text[0..pos].to_string()
+        let tail = self.text[pos..self.text.len()].to_string()
+        self.text = "{head}{text}{tail}"
+        return true
+    }
+
+    func delete(mutate self, pos: usize, n: usize) -> bool {
+        if pos + n > self.text.len() { return false }
+        let head = self.text[0..pos].to_string()
+        let tail = self.text[pos + n..self.text.len()].to_string()
+        self.text = "{head}{tail}"
+        return true
+    }
+}
+
+// Splits off the first word; the rest keeps its spaces.
+func split_word(line: string) -> (string, string) {
+    if line.index_of(" ")? as i {
+        return (line[0..i].to_string(), line[i + 1..line.len()].to_string())
+    }
+    return (line, "")
+}
+
+func solve(input: string) -> string {
+    mut buf = Buffer.new()
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n").to_strings() {
+        if line.trim().is_empty() { continue }
+        let (cmd, rest) = split_word(line)
+        if cmd == "insert" {
+            let (pos_text, text) = split_word(rest)
+            let pos = pos_text.parse<usize>()!
+            if !buf.insert(pos, text) {
+                out.push("error: position {pos} out of range")
+            }
+        } else if cmd == "delete" {
+            let args = rest.split_whitespace().to_strings()
+            let pos = args[0].parse<usize>()!
+            let n = args[1].parse<usize>()!
+            if !buf.delete(pos, n) {
+                out.push("error: range {pos}+{n} out of range")
+            }
+        } else if cmd == "show" {
+            out.push("|{buf.text}|")
+        } else if cmd == "len" {
+            out.push("{buf.text.len()}")
+        }
+    }
+    return out.join("\n")
+}

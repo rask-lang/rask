@@ -1,0 +1,66 @@
+[[visible]]
+input = """
+listen,silent
+apple,paple
+abc,abd"""
+output = """
+yes
+yes
+no"""
+
+[[visible]]
+input = """
+Dormitory,Dirty room"""
+output = """
+yes"""
+
+[[visible]]
+input = """
+a,aa"""
+output = """
+no"""
+
+[[hidden]]
+input = """
+The eyes,They see"""
+output = """
+yes"""
+
+[[hidden]]
+input = """
+Astronomer,Moon starer!
+hello,world"""
+output = """
+yes
+no"""
+
+[[hidden]]
+input = """
+123,456"""
+output = """
+yes"""
+
+[[hidden]]
+input = """
+ab,b a
+ab,abb"""
+output = """
+yes
+no"""
+
+[[hidden]]
+input = """
+Conversation,Voices rant on
+
+Schoolmaster,The classroom"""
+output = """
+yes
+yes"""
+
+[[hidden]]
+input = """
+aabb,abab
+abc,cbaa"""
+output = """
+yes
+no"""

@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import string.StringBuilder
+
+enum Problem {
+    MissingField
+    BadEmail
+    BadAge
+    AgeOutOfRange
+    DuplicateEmail
+}
+
+extend Problem {
+    func index(self) -> usize {
+        return match self {
+            Problem.MissingField => 0,
+            Problem.BadEmail => 1,
+            Problem.BadAge => 2,
+            Problem.AgeOutOfRange => 3,
+            Problem.DuplicateEmail => 4,
+        }
+    }
+}
+
+const NAMES: [string; 5] = ["missing field", "bad email", "bad age", "age out of range", "duplicate email"]
+
+func is_int(text: string) -> bool {
+    let digits = if text.starts_with("-") { text[1..text.len()].to_string() } else { text }
+    if digits.is_empty() { return false }
+    for c in digits.chars() {
+        if !c.is_ascii_digit() { return false }
+    }
+    return true
+}
+
+func ascii_lower(text: string) -> string {
+    mut sb = StringBuilder.new()
+    for c in text.chars() { sb.push_char(c.to_ascii_lowercase()) }
+    return sb.build()
+}
+
+func valid_email(email: string) -> bool {
+    let parts = email.split("@").to_strings()
+    if parts.len() != 2 || parts[0].is_empty() { return false }
+    let domain = parts[1]
+    return domain.contains(".") && !domain.starts_with(".") && !domain.ends_with(".")
+}
+
+func validate(fields: Vec<string>, seen: Set<string>) -> string or Problem {
+    if fields.len() != 3 { return Problem.MissingField }
+    for f in fields {
+        if f.is_empty() { return Problem.MissingField }
+    }
+    if !valid_email(fields[1]) { return Problem.BadEmail }
+    if !is_int(fields[2]) { return Problem.BadAge }
+    let age = fields[2].parse<i64>() catch _ => return Problem.AgeOutOfRange
+    if age < 13 || age > 120 { return Problem.AgeOutOfRange }
+    let key = ascii_lower(fields[1])
+    if seen.contains(key) { return Problem.DuplicateEmail }
+    return key
+}
+
+func solve(input: string) -> string {
+    mut seen: Set<string> = Set.new()
+    mut counts = [0, 0, 0, 0, 0]
+    mut out: Vec<string> = Vec.new()
+    mut number = 0
+    for line in input.split("\n") {
+        number += 1
+        if line.trim().is_empty() { continue }
+        let fields = line.split(";").map(|f| f.trim().to_string()).to_vec()
+        let key = validate(fields, seen) catch problem => {
+            counts[problem.index()] += 1
+            out.push("line {number}: {NAMES[problem.index()]}")
+            continue
+        }
+        seen.insert(key)
+        out.push("line {number}: ok {fields[0]}")
+    }
+    out.push("accepted {seen.len()}")
+    for i in 0..5 {
+        if counts[i] > 0 { out.push("{NAMES[i]}: {counts[i]}") }
+    }
+    return out.join("\n")
+}

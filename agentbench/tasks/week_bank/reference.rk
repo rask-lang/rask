@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+func solve(input: string) -> string {
+    mut accounts: Map<string, i64> = Map.new()
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n") {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        let command = w[0]
+        if command == "open" {
+            if accounts.contains(w[1]) {
+                out.push("error: {w[1]} already exists")
+            } else {
+                accounts[w[1]] = 0
+            }
+        } else if command == "deposit" || command == "withdraw" {
+            let name = w[1]
+            let amount = w[2].parse<i64>()!
+            if !accounts.contains(name) {
+                out.push("error: no account {name}")
+            } else if amount <= 0 {
+                out.push("error: amount must be positive")
+            } else if command == "deposit" {
+                accounts[name] = accounts[name] + amount
+            } else if accounts[name] < amount {
+                out.push("error: insufficient funds in {name}")
+            } else {
+                accounts[name] = accounts[name] - amount
+            }
+        } else if command == "transfer" {
+            let from = w[1]
+            let to = w[2]
+            let amount = w[3].parse<i64>()!
+            if !accounts.contains(from) {
+                out.push("error: no account {from}")
+            } else if !accounts.contains(to) {
+                out.push("error: no account {to}")
+            } else if amount <= 0 {
+                out.push("error: amount must be positive")
+            } else if accounts[from] < amount {
+                out.push("error: insufficient funds in {from}")
+            } else {
+                accounts[from] = accounts[from] - amount
+                accounts[to] = accounts[to] + amount
+            }
+        } else if command == "balance" {
+            if accounts.get(w[1])? as balance {
+                out.push("{w[1]} {balance}")
+            } else {
+                out.push("error: no account {w[1]}")
+            }
+        } else if command == "report" {
+            mut names = accounts.keys().to_vec()
+            names.sort()
+            for name in names {
+                out.push("{name} {accounts[name]}")
+            }
+        }
+    }
+    return out.join("\n")
+}

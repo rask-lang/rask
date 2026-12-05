@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A key-value store driven by command lines: set, get, del, size, keys.
+struct Store {
+    values: Map<string, string>
+}
+
+extend Store {
+    func new() -> Store {
+        return Store(values: Map.new())
+    }
+
+    func set(mutate self, key: string, value: string) {
+        self.values[key] = value
+    }
+
+    func get(self, key: string) -> string? {
+        return self.values.get(key)
+    }
+
+    func del(mutate self, key: string) -> bool {
+        return self.values.remove(key)?
+    }
+
+    func size(self) -> usize {
+        return self.values.len()
+    }
+
+    func keys(self) -> Vec<string> {
+        mut keys = self.values.keys().to_vec()
+        keys.sort()
+        return keys
+    }
+}
+
+func solve(input: string) -> string {
+    mut store = Store.new()
+    mut out: Vec<string> = Vec.new()
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        if w[0] == "set" {
+            store.set(w[1], w[2])
+        } else if w[0] == "get" {
+            out.push(store.get(w[1]) ?? "none")
+        } else if w[0] == "del" {
+            out.push(if store.del(w[1]) { "deleted" } else { "absent" })
+        } else if w[0] == "size" {
+            out.push("{store.size()}")
+        } else if w[0] == "keys" {
+            let keys = store.keys()
+            out.push(if keys.is_empty() { "(empty)" } else { keys.join(" ") })
+        }
+    }
+    return out.join("\n")
+}

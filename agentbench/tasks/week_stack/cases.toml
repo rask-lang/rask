@@ -1,0 +1,274 @@
+[[visible]]
+input = """
+push 1
+push 2
+peek
+pop
+pop
+pop"""
+output = """
+2
+2
+1
+empty"""
+
+[[visible]]
+input = """
+push 5
+dup
+size
+dump"""
+output = """
+2
+5 5"""
+
+[[visible]]
+input = """
+swap
+dump"""
+output = """
+too few
+(empty)"""
+
+[[hidden]]
+input = """
+push 1
+swap
+push 2
+swap
+dump"""
+output = """
+too few
+2 1"""
+
+[[hidden]]
+input = """
+dup
+peek
+size"""
+output = """
+empty
+empty
+0"""
+
+[[hidden]]
+input = """
+push -9223372036854775807
+peek"""
+output = """
+-9223372036854775807"""
+
+[[hidden]]
+input = """
+pop
+dup
+dup
+dump
+swap
+size
+peek
+swap
+pop
+size
+pop
+size
+dup
+pop
+pop
+peek
+swap
+peek
+push -29
+size
+pop
+size
+dup
+swap
+swap
+size
+push -9
+peek
+push 27
+swap
+dup
+peek
+dump
+push 22
+pop
+size
+push -26
+dump
+pop
+pop
+swap
+size
+swap
+swap
+dump
+push -3
+pop
+dump
+peek
+swap
+dump
+dup
+push 41
+pop
+dump
+dup
+dup
+dup
+pop
+dump
+pop
+size
+size
+size
+pop
+push 30
+dup
+swap
+dump
+size
+swap
+push -24
+dump
+swap
+pop
+size
+peek
+dump
+peek
+dump
+peek
+push 14
+size
+dup
+dump
+size
+pop
+size
+pop
+peek
+dump
+size
+dup
+dup
+swap
+size
+swap
+dump
+size
+dup
+dump
+dup
+pop
+dup
+peek
+swap
+dump
+pop
+dump
+dup
+peek
+size
+size
+push 18
+push 14
+size
+dup
+dup
+dup
+push 22"""
+output = """
+empty
+empty
+empty
+(empty)
+too few
+0
+empty
+too few
+empty
+0
+empty
+0
+empty
+empty
+empty
+empty
+too few
+empty
+1
+-29
+0
+empty
+too few
+too few
+0
+-9
+-9
+27 -9 -9
+22
+3
+27 -9 -9 -26
+-26
+-9
+2
+-9 27
+-3
+-9 27
+27
+27 -9
+41
+27 -9 -9
+-9
+27 -9 -9 -9 -9
+-9
+4
+4
+4
+-9
+27 -9 -9 30 30
+5
+27 -9 -9 30 30 -24
+30
+5
+-24
+27 -9 -9 30 -24
+-24
+27 -9 -9 30 -24
+-24
+6
+27 -9 -9 30 -24 14 14
+7
+14
+6
+14
+-24
+27 -9 -9 30 -24
+5
+7
+27 -9 -9 30 -24 -24 -24
+7
+27 -9 -9 30 -24 -24 -24 -24
+-24
+-24
+27 -9 -9 30 -24 -24 -24 -24 -24
+-24
+27 -9 -9 30 -24 -24 -24 -24
+-24
+9
+9
+11"""
+
+[[hidden]]
+input = """
+
+
+push 3
+
+pop
+"""
+output = """
+3"""

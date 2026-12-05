@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A private method with plain `self` becomes `mutate self` only when its body
+// writes `self`. Calling another plain-`self` method on `self` is not a write.
+//
+// Any method call on `self` used to count as one, so `readers` below came out
+// `mutate self`, and iterating it from the read-only `dependents` said "cannot
+// mutate parameter `self`". The model hit this in the spreadsheet task.
+
+struct Sheet {
+    cells: Map<string, string>
+    hits: i64
+}
+
+extend Sheet {
+    func reads(self, name: string) -> Vec<string> {
+        mut out: Vec<string> = Vec.new()
+        if self.cells.contains(name) { out.push(name) }
+        return out
+    }
+
+    func readers(self, target: string) -> Vec<string> {
+        return self.reads(target)
+    }
+
+    func dependents(self, cell: string) -> Vec<string> {
+        mut found: Vec<string> = Vec.new()
+        for r in self.readers(cell) {
+            found.push(r)
+        }
+        return found
+    }
+
+    // These still infer `mutate self`: one writes a field, the other calls it.
+    func bump(self) {
+        self.hits += 1
+    }
+
+    func bump_twice(self) {
+        self.bump()
+        self.bump()
+    }
+}
+
+test "a reader calling a reader stays a reader" {
+    mut cells: Map<string, string> = Map.new()
+    cells.insert("a", "1")
+    let s = Sheet(cells: cells, hits: 0)
+    assert s.dependents("a").len() == 1
+    assert s.dependents("b").len() == 0
+}
+
+test "calling a writer on self still makes a writer" {
+    mut s = Sheet(cells: Map.new(), hits: 0)
+    s.bump_twice()
+    assert s.hits == 2
+}

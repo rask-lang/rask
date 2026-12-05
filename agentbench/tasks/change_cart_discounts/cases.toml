@@ -1,0 +1,567 @@
+[[visible]]
+input = """
+add pen 4 120
+add ink 2 455
+deal pen 2
+show
+coupon 10
+total
+"""
+output = """
+pen x4 @120 (every 2th free)
+ink x2 @455
+total 1150
+total 1035 (10% off)"""
+
+[[visible]]
+input = """
+add pad 3 799
+add pad 1 800
+remove pad 5
+remove pad 1
+show
+remove pad 3
+show
+"""
+output = """
+error: pad is priced 799
+error: only 3 pad in cart
+pad x2 @799
+total 1598
+error: only 2 pad in cart
+pad x2 @799
+total 1598"""
+
+[[visible]]
+input = """
+add tape 7 95
+deal tape 3
+total
+remove tape 3
+show
+deal tape 1
+deal pen 2
+"""
+output = """
+total 475
+tape x4 @95 (every 3th free)
+total 285
+error: bad deal 1
+error: unknown pen"""
+
+[[hidden]]
+input = """
+show
+total
+coupon 20
+total
+show
+"""
+output = """
+(empty)
+total 0
+total 0 (20% off)
+(empty)"""
+
+[[hidden]]
+input = """
+add pen 5 120
+deal pen 5
+show
+remove pen 5
+show
+add pen 5 120
+show
+"""
+output = """
+pen x5 @120 (every 5th free)
+total 480
+(empty)
+pen x5 @120
+total 600"""
+
+[[hidden]]
+input = """
+add ink 3 455
+deal ink 2
+deal ink 3
+show
+deal ink 0
+deal zzz 2
+deal zzz 1
+"""
+output = """
+ink x3 @455 (every 3th free)
+total 910
+error: bad deal 0
+error: unknown zzz
+error: bad deal 1"""
+
+[[hidden]]
+input = """
+add pen 1 99
+add ink 1 99
+coupon 33
+total
+coupon 100
+coupon -1
+coupon 0
+total
+"""
+output = """
+total 132 (33% off)
+error: bad percent 100
+error: bad percent -1
+total 198"""
+
+[[hidden]]
+input = """
+add pen 3 33
+add ink 3 33
+coupon 50
+total
+show
+coupon 99
+total
+"""
+output = """
+total 99 (50% off)
+pen x3 @33
+ink x3 @33
+total 99 (50% off)
+total 1 (99% off)"""
+
+[[hidden]]
+input = """
+add pen 3 120
+deal pen 3
+deal pen 2
+show
+total
+remove pen 1
+show
+remove pen 2
+show
+"""
+output = """
+pen x3 @120 (every 2th free)
+total 240
+total 240
+pen x2 @120 (every 2th free)
+total 120
+(empty)"""
+
+[[hidden]]
+input = """
+add pen 2 120
+coupon 10
+remove pen 2
+total
+show
+add ink 1 455
+show
+"""
+output = """
+total 0 (10% off)
+(empty)
+ink x1 @455
+total 409 (10% off)"""
+
+[[hidden]]
+input = """
+add pen 2 120
+add pen 2 121
+add ink 1 455
+add pen 1 120
+deal ink 2
+show
+remove ink 1
+add ink 1 455
+show
+"""
+output = """
+error: pen is priced 120
+pen x3 @120
+ink x1 @455 (every 2th free)
+total 815
+pen x3 @120
+ink x1 @455
+total 815"""
+
+[[hidden]]
+input = """
+add pad 2 799
+add tape 3 95
+add pen 4 120
+deal tape 3
+deal pen 4
+coupon 15
+show
+remove pen 1
+show
+"""
+output = """
+pad x2 @799
+tape x3 @95 (every 3th free)
+pen x4 @120 (every 4th free)
+total 1825 (15% off)
+pad x2 @799
+tape x3 @95 (every 3th free)
+pen x3 @120 (every 4th free)
+total 1825 (15% off)"""
+
+[[hidden]]
+input = """
+add pen 1 1
+deal pen 2
+coupon 5
+total
+remove pen 1
+total
+show
+"""
+output = """
+total 0 (5% off)
+total 0 (5% off)
+(empty)"""
+
+[[hidden]]
+input = """
+add pen 4 120
+total
+total
+add pen 4 120
+deal pen 4
+add ink 1 455
+show
+add pen 4 120
+total
+total
+total
+coupon 5
+total
+show
+deal pen 2
+coupon 0
+total
+deal ink 3
+add tape 5 95
+remove pen 4
+add tape 2 95
+remove pad 1
+deal pen 2
+deal tape 3
+deal pen 4
+add tape 2 95
+deal pen 2
+deal ink 4
+deal pad 4
+show
+remove ink 5
+total
+deal pen 4
+show
+show
+deal pad 4
+remove pad 4
+coupon 99
+add ink 7 455
+coupon 0
+show
+"""
+output = """
+total 480
+total 480
+pen x8 @120 (every 4th free)
+ink x1 @455
+total 1175
+total 1535
+total 1535
+total 1535
+total 1458 (5% off)
+pen x12 @120 (every 4th free)
+ink x1 @455
+total 1458 (5% off)
+total 1175
+error: unknown pad
+error: unknown pad
+pen x8 @120 (every 2th free)
+ink x1 @455 (every 4th free)
+tape x9 @95 (every 3th free)
+total 1505
+error: only 1 ink in cart
+total 1505
+pen x8 @120 (every 4th free)
+ink x1 @455 (every 4th free)
+tape x9 @95 (every 3th free)
+total 1745
+pen x8 @120 (every 4th free)
+ink x1 @455 (every 4th free)
+tape x9 @95 (every 3th free)
+total 1745
+error: unknown pad
+error: unknown pad
+pen x8 @120 (every 4th free)
+ink x8 @455 (every 4th free)
+tape x9 @95 (every 3th free)
+total 4020"""
+
+[[hidden]]
+input = """
+show
+add pad 6 799
+show
+add ink 5 455
+total
+coupon 33
+show
+show
+remove pad 4
+deal ink 2
+add pen 2 120
+add pad 6 799
+coupon 100
+deal pad 3
+remove tape 2
+show
+total
+total
+deal tape 3
+total
+show
+remove tape 4
+total
+show
+show
+total
+remove tape 3
+total
+deal pen 3
+total
+show
+add pen 2 120
+total
+total
+show
+show
+deal pen 1
+remove ink 2
+total
+add pen 6 127
+show
+add ink 5 455
+total
+coupon 5
+show
+remove pen 3
+remove pen 3
+deal pen 3
+total
+deal ink 1
+show
+"""
+output = """
+(empty)
+pad x6 @799
+total 4794
+total 7069
+pad x6 @799
+ink x5 @455
+total 4736 (33% off)
+pad x6 @799
+ink x5 @455
+total 4736 (33% off)
+error: bad percent 100
+error: unknown tape
+pad x8 @799 (every 3th free)
+ink x5 @455 (every 2th free)
+pen x2 @120
+total 4287 (33% off)
+total 4287 (33% off)
+total 4287 (33% off)
+error: unknown tape
+total 4287 (33% off)
+pad x8 @799 (every 3th free)
+ink x5 @455 (every 2th free)
+pen x2 @120
+total 4287 (33% off)
+error: unknown tape
+total 4287 (33% off)
+pad x8 @799 (every 3th free)
+ink x5 @455 (every 2th free)
+pen x2 @120
+total 4287 (33% off)
+pad x8 @799 (every 3th free)
+ink x5 @455 (every 2th free)
+pen x2 @120
+total 4287 (33% off)
+total 4287 (33% off)
+error: unknown tape
+total 4287 (33% off)
+total 4287 (33% off)
+pad x8 @799 (every 3th free)
+ink x5 @455 (every 2th free)
+pen x2 @120 (every 3th free)
+total 4287 (33% off)
+total 4367 (33% off)
+total 4367 (33% off)
+pad x8 @799 (every 3th free)
+ink x5 @455 (every 2th free)
+pen x4 @120 (every 3th free)
+total 4367 (33% off)
+pad x8 @799 (every 3th free)
+ink x5 @455 (every 2th free)
+pen x4 @120 (every 3th free)
+total 4367 (33% off)
+error: bad deal 1
+total 4062 (33% off)
+error: pen is priced 120
+pad x8 @799 (every 3th free)
+ink x3 @455 (every 2th free)
+pen x4 @120 (every 3th free)
+total 4062 (33% off)
+total 4672 (33% off)
+pad x8 @799 (every 3th free)
+ink x8 @455 (every 2th free)
+pen x4 @120 (every 3th free)
+total 6625 (5% off)
+error: only 1 pen in cart
+total 6397 (5% off)
+error: bad deal 1
+pad x8 @799 (every 3th free)
+ink x8 @455 (every 2th free)
+pen x1 @120 (every 3th free)
+total 6397 (5% off)"""
+
+[[hidden]]
+input = """
+add ink 5 455
+deal pen 1
+show
+add ink 6 455
+deal tape 4
+coupon 5
+coupon 99
+add pen 5 120
+add pen 3 120
+deal tape 4
+remove tape 2
+show
+add tape 6 95
+deal pad 4
+deal tape 3
+deal tape 2
+show
+show
+total
+show
+total
+coupon 10
+add tape 4 95
+add pen 2 120
+add tape 7 95
+add pen 5 120
+remove pad 5
+add pen 1 120
+add pen 4 120
+add pad 1 799
+show
+remove ink 4
+remove tape 5
+total
+coupon 15
+coupon 10
+deal pad 3
+deal pen 4
+show
+add ink 6 462
+remove pad 3
+coupon 99
+deal pen 1
+show
+coupon 33
+coupon 10
+add pad 3 799
+remove tape 1
+total
+show
+remove ink 3
+add ink 6 455
+total
+coupon 99
+show
+show
+add ink 4 455
+add pen 2 127
+remove ink 3
+remove pen 5
+show
+"""
+output = """
+error: bad deal 1
+ink x5 @455
+total 2275
+error: unknown tape
+error: unknown tape
+error: unknown tape
+ink x11 @455
+pen x8 @120
+total 59 (99% off)
+error: unknown pad
+ink x11 @455
+pen x8 @120
+tape x6 @95 (every 2th free)
+total 62 (99% off)
+ink x11 @455
+pen x8 @120
+tape x6 @95 (every 2th free)
+total 62 (99% off)
+total 62 (99% off)
+ink x11 @455
+pen x8 @120
+tape x6 @95 (every 2th free)
+total 62 (99% off)
+total 62 (99% off)
+error: unknown pad
+ink x11 @455
+pen x20 @120
+tape x17 @95 (every 2th free)
+pad x1 @799
+total 8153 (10% off)
+total 6258 (10% off)
+ink x7 @455
+pen x20 @120 (every 4th free)
+tape x12 @95 (every 2th free)
+pad x1 @799 (every 3th free)
+total 5718 (10% off)
+error: ink is priced 455
+error: only 1 pad in cart
+error: bad deal 1
+ink x7 @455
+pen x20 @120 (every 4th free)
+tape x12 @95 (every 2th free)
+pad x1 @799 (every 3th free)
+total 63 (99% off)
+total 7156 (10% off)
+ink x7 @455
+pen x20 @120 (every 4th free)
+tape x11 @95 (every 2th free)
+pad x4 @799 (every 3th free)
+total 7156 (10% off)
+total 8385 (10% off)
+ink x10 @455
+pen x20 @120 (every 4th free)
+tape x11 @95 (every 2th free)
+pad x4 @799 (every 3th free)
+total 93 (99% off)
+ink x10 @455
+pen x20 @120 (every 4th free)
+tape x11 @95 (every 2th free)
+pad x4 @799 (every 3th free)
+total 93 (99% off)
+error: pen is priced 120
+ink x11 @455
+pen x15 @120 (every 4th free)
+tape x11 @95 (every 2th free)
+pad x4 @799 (every 3th free)
+total 94 (99% off)"""

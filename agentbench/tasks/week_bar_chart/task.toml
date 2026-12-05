@@ -1,0 +1,18 @@
+title = "Text bar chart"
+horizon = "week"
+concepts = ["strings", "formatting", "integers"]
+issues = []
+
+prompt = """
+Each non-blank line of the input is a label and a non-negative integer value,
+separated by the last space on the line (the label may contain spaces). Draw a
+horizontal bar chart, one line per input row in input order:
+
+```
+<label padded with spaces to the longest label's length> | <bar> <value>
+```
+
+The bar is `#` repeated round(value × 20 / max) times, where max is the largest
+value; round halves up, using integer arithmetic. If max is 0 every bar is empty
+(the line then has two spaces between `|` and the value). Labels are ASCII.
+"""

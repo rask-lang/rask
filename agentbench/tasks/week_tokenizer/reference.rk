@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+func is_ident_start(c: char) -> bool {
+    return c.is_ascii_alphabetic() || c == '_'
+}
+
+func is_ident(c: char) -> bool {
+    return c.is_ascii_alphabetic() || c.is_ascii_digit() || c == '_'
+}
+
+func tokenize(line: string) -> string {
+    let cs = line.chars().to_vec()
+    let n = cs.len()
+    mut tokens: Vec<string> = Vec.new()
+    mut i: usize = 0
+    while i < n {
+        let c = cs[i]
+        if c == ' ' || c == '\t' {
+            i += 1
+        } else if c.is_ascii_digit() {
+            mut j = i
+            while j < n && cs[j].is_ascii_digit() { j += 1 }
+            if j + 1 < n && cs[j] == '.' && cs[j + 1].is_ascii_digit() {
+                j += 1
+                while j < n && cs[j].is_ascii_digit() { j += 1 }
+            }
+            tokens.push("NUM({line[i..j]})")
+            i = j
+        } else if is_ident_start(c) {
+            mut j = i
+            while j < n && is_ident(cs[j]) { j += 1 }
+            tokens.push("IDENT({line[i..j]})")
+            i = j
+        } else if i + 1 < n && (line[i..i + 2] == "==" || line[i..i + 2] == "!=" || line[i..i + 2] == "<=" || line[i..i + 2] == ">=" || line[i..i + 2] == "**") {
+            tokens.push("OP({line[i..i + 2]})")
+            i += 2
+        } else if c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '<' || c == '>' || c == '=' || c == '!' {
+            tokens.push("OP({c})")
+            i += 1
+        } else if c == '(' {
+            tokens.push("LPAREN")
+            i += 1
+        } else if c == ')' {
+            tokens.push("RPAREN")
+            i += 1
+        } else {
+            return "error: unexpected '{c}' at {i + 1}"
+        }
+    }
+    return tokens.join(" ")
+}
+
+func solve(input: string) -> string {
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n") {
+        out.push(tokenize(line.to_string()))
+    }
+    return out.join("\n")
+}

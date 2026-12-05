@@ -1,0 +1,17 @@
+title = "Solve a Sudoku"
+horizon = "month"
+concepts = ["backtracking", "2d arrays"]
+issues = []
+
+prompt = """
+The input is a 9×9 Sudoku, nine lines of nine characters, each a digit `1`–`9`
+or `.` for an empty cell. Surrounding whitespace and blank lines are ignored.
+
+Fill the empty cells so every row, column and 3×3 box holds each digit once, and
+output the solved grid in the same format. If the given digits already break the
+rule, or no filling works, output `no solution`. Every puzzle in the tests that
+has a solution has exactly one.
+
+Hidden tests include puzzles that defeat naive backtracking; each should take
+well under a second.
+"""

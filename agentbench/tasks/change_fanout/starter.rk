@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Runs a batch of jobs, one line each, and prints one result line per job.
+import time
+import time.Duration
+
+struct Job {
+    name: string
+    size: i64
+}
+
+// Stands in for a remote call: every job takes about 100ms.
+func slow(job: Job) -> string {
+    time.sleep(Duration.millis(100))!
+    return "{job.name} {job.size * job.size % 1000}"
+}
+
+func parse(input: string) -> Vec<Job> {
+    mut jobs: Vec<Job> = Vec.new()
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        jobs.push(Job(name: w[0], size: w[1].parse<i64>()!))
+    }
+    return jobs
+}
+
+func solve(input: string) -> string {
+    let jobs = parse(input)
+    mut out: Vec<string> = Vec.new()
+    for job in jobs {
+        out.push(slow(job))
+    }
+    return out.join("\n")
+}

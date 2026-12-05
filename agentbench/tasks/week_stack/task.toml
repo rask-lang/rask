@@ -1,32 +1,21 @@
-title = "A generic stack"
+title = "A stack machine"
 horizon = "week"
-concepts = ["generics", "extend", "optionals", "Vec"]
+concepts = ["generics", "stacks", "optionals"]
 issues = []
 
-contract = """
-struct Stack<T> { items: Vec<T> }
-
-extend Stack<T> {
-    func new() -> Stack<T>
-    func push(mutate self, value: T)
-    func pop(mutate self) -> T?
-    func len(self) -> i64
-    func is_empty(self) -> bool
-}
-
-extend Stack<T> where T: Cloneable {
-    func peek(self) -> T?
-}
-"""
-
 prompt = """
-A last-in-first-out stack over a Vec.
+The input is a list of commands, one per line, run in order against a stack of
+integers that starts empty. Blank lines are skipped.
 
-`pop` removes and returns the top; `peek` returns a copy of it and leaves it
-in place, which is why it needs `T: Cloneable`. Both
-give back the absent value when the stack is empty — no panic. `len` counts the
-items and `is_empty` is the obvious question.
+- `push <n>` — push n (fits in a signed 64-bit integer); no output
+- `pop` — remove the top and output it
+- `peek` — output the top without removing it
+- `size` — output how many values are on the stack
+- `dup` — push a copy of the top; no output
+- `swap` — exchange the top two values; no output
+- `dump` — output the whole stack bottom to top, separated by spaces, or
+  `(empty)`
 
-Methods go in an `extend` block, and `new` is a static one, called as
-`Stack.new()`.
+`pop`, `peek` and `dup` on an empty stack output `empty` and change nothing.
+`swap` with fewer than two values outputs `too few` and changes nothing.
 """

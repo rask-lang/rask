@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import string.StringBuilder
+
+// A magnitude is its decimal digits, least significant first, with no
+// trailing zeros; zero is the empty Vec.
+struct Big {
+    negative: bool
+    digits: Vec<i64>
+}
+
+func trim(mutate d: Vec<i64>) {
+    while d.len() > 0 && d[d.len() - 1] == 0 { d.pop() }
+}
+
+func parse_big(text: string) -> Big {
+    let negative = text.starts_with("-")
+    mut digits: Vec<i64> = Vec.new()
+    for c in text.chars() {
+        if c.is_ascii_digit() { digits.push((c as u32 - '0' as u32) as i64) }
+    }
+    digits.reverse()
+    trim(mutate digits)
+    return Big(negative: negative && !digits.is_empty(), digits: digits)
+}
+
+func compare_mag(a: Vec<i64>, b: Vec<i64>) -> i64 {
+    if a.len() != b.len() { return if a.len() < b.len() { -1 } else { 1 } }
+    mut i = a.len()
+    while i > 0 {
+        i -= 1
+        if a[i] != b[i] { return if a[i] < b[i] { -1 } else { 1 } }
+    }
+    return 0
+}
+
+func add_mag(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
+    mut out: Vec<i64> = Vec.new()
+    mut carry: i64 = 0
+    mut i: usize = 0
+    while i < a.len() || i < b.len() || carry > 0 {
+        mut sum = carry
+        if i < a.len() { sum += a[i] }
+        if i < b.len() { sum += b[i] }
+        out.push(sum % 10)
+        carry = sum / 10
+        i += 1
+    }
+    return out
+}
+
+// a - b where a >= b.
+func sub_mag(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
+    mut out: Vec<i64> = Vec.new()
+    mut borrow: i64 = 0
+    for i in 0..a.len() {
+        mut d = a[i] - borrow
+        if i < b.len() { d -= b[i] }
+        if d < 0 {
+            d += 10
+            borrow = 1
+        } else {
+            borrow = 0
+        }
+        out.push(d)
+    }
+    trim(mutate out)
+    return out
+}
+
+func mul_mag(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
+    if a.is_empty() || b.is_empty() { return Vec.new() }
+    mut out: Vec<i64> = Vec.new()
+    for _ in 0..a.len() + b.len() { out.push(0) }
+    for i in 0..a.len() {
+        mut carry: i64 = 0
+        for j in 0..b.len() {
+            let cell = out[i + j] + a[i] * b[j] + carry
+            out[i + j] = cell % 10
+            carry = cell / 10
+        }
+        mut k = i + b.len()
+        while carry > 0 {
+            let cell = out[k] + carry
+            out[k] = cell % 10
+            carry = cell / 10
+            k += 1
+        }
+    }
+    trim(mutate out)
+    return out
+}
+
+func add(a: Big, b: Big) -> Big {
+    if a.negative == b.negative {
+        return Big(negative: a.negative, digits: add_mag(a.digits, b.digits))
+    }
+    let order = compare_mag(a.digits, b.digits)
+    if order == 0 { return Big(negative: false, digits: Vec.new()) }
+    if order > 0 {
+        return Big(negative: a.negative, digits: sub_mag(a.digits, b.digits))
+    }
+    return Big(negative: b.negative, digits: sub_mag(b.digits, a.digits))
+}
+
+func show(n: Big) -> string {
+    if n.digits.is_empty() { return "0" }
+    mut sb = StringBuilder.new()
+    if n.negative { sb.push("-") }
+    mut i = n.digits.len()
+    while i > 0 {
+        i -= 1
+        sb.push("{n.digits[i]}")
+    }
+    return sb.build()
+}
+
+func solve(input: string) -> string {
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n") {
+        let w = line.split_whitespace().to_strings()
+        if w.len() != 3 { continue }
+        let a = parse_big(w[0])
+        let b = parse_big(w[2])
+        let result = if w[1] == "+" {
+            add(a, b)
+        } else if w[1] == "-" {
+            add(a, Big(negative: !b.negative && !b.digits.is_empty(), digits: b.digits.clone()))
+        } else {
+            let digits = mul_mag(a.digits, b.digits)
+            Big(negative: a.negative != b.negative && !digits.is_empty(), digits: digits)
+        }
+        out.push(show(result))
+    }
+    return out.join("\n")
+}

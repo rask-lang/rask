@@ -78,7 +78,7 @@ with units[i] as e { e.health -= 10 } // one-liner form
 
 - Inside `with` on Vec/Map: no structural mutation (push/insert/remove/clear) — compile error (`mem.borrowing/W2`). A rack needs no `with` at all: a link is already a stable name for a node, so you hold it directly.
 - Aliasing: many readers XOR one mutator, per field — disjoint fields of the same struct can be borrowed simultaneously (F2).
-- String slices `s[i..j]` are expression-scoped views (`@temporary`); store `s[i..j].to_string()` or `Span` indices instead. A slice reads as a string as a method receiver only: pass `s[i..j].to_string()` where a `string` goes.
+- `s[i..j]`, `trim()` and the pieces `split`/`lines` yield are slices (`@temporary`): they live for one expression. `let t = line.trim()` is refused; `line.trim().to_string()` copies, `.view()` shares. A slice is a method receiver, not a `string` argument.
 - All checks are function-local. Errors point at the function you're editing.
 
 ## Racks and links
@@ -152,7 +152,7 @@ func tend(mutate roster: Rack<Player>) {
 
 ## Collections and iteration
 
-`Vec<T>`, `Map<K,V>` and `Set<T>` (`std.collections`). Growth ops (`push`, `insert`) **panic** on allocation failure; `try_push`/`try_insert` return the rejected value for OOM-aware code. `Set` is `insert`/`contains`/`remove`/`len`/`is_empty`/`clear`/`to_vec`, where `insert` and `remove` answer `bool` — whether the set changed. Membership is `contains`, not `contains`: a set has no keys. **Map iteration order is unspecified and seeded per process — never depend on it**; sort explicitly (`determinism/D7`).
+`Vec<T>`, `Map<K,V>` and `Set<T>` (`std.collections`). Growth ops (`push`, `insert`) **panic** on allocation failure; `try_push`/`try_insert` return the rejected value for OOM-aware code. `Set` is `insert`/`contains`/`remove`/`len`/`is_empty`/`clear`/`to_vec`, where `insert` and `remove` answer `bool` — whether the set changed. **Map iteration order is unspecified and seeded per process — never depend on it**; sort explicitly (`determinism/D7`).
 
 There are no stored iterator objects. Collection methods return `Sequence<T>` — a push-based protocol where the source drives the loop and hands you each item (`type.sequence`). A chain is lazy: building it runs nothing, and the work happens at the terminal in a single pass.
 
@@ -175,7 +175,7 @@ A chain can be split across statements inside one block — `let s = v.filter(p)
 
 ## Strings
 
-`string`: UTF-8, immutable, refcounted, Copy (`std.strings`). Interpolation is the one way to combine strings — no `+`, no concat function. `StringBuilder` for loops (`push`, `push_char`, zero-copy `build()`), `join` for lists. `s[i..j]` slices are expression-scoped; `.to_string()` copies out.
+`string`: UTF-8, immutable, refcounted, Copy (`std.strings`). Interpolation is the one way to combine strings — no `+`, no concat function. `StringBuilder` for loops (`push`, `push_char`, zero-copy `build()`), `join` for lists.
 
 `bytes`: the same value without the UTF-8 rule (`std.bytes`). Literal `x"89 50 4E 47"`. Fill a `Vec<u8>`, then `v.freeze()` (no copy); `b.to_vec()` gives the bytes back as a `Vec<u8>`, reusing the buffer when nothing else holds it. `s.as_bytes()` is free; `string.from_utf8(b)` checks and shares. `b[i]` is a `u8`; `b[i..j]` slices like a string (`.view()` shares, `.to_bytes()` copies). Not Displayable: print with `{b:debug}`. `bits.BinaryReader.new(b)` reads it.
 
@@ -183,11 +183,11 @@ A chain can be split across statements inside one block — `let s = v.filter(p)
 
 The names below are the ones that exist. Guessing from Rust or Python is the
 most common way to lose a first attempt here — `to_lower`, `collect`, `find` on
-a string and `entries` on a map are all things that look right and aren't.
+a string and `entries` on a map look right and aren't.
 
 **`string`** — `len` `is_empty` `contains` `starts_with` `ends_with` `trim`
-`trim_start` `trim_end` `to_uppercase` `to_lowercase` `replace` `replacen`
-`repeat` `reverse` `substring` `char_count` `is_ascii` `to_string`
+`trim_start` `trim_end` `to_uppercase` `to_lowercase` `replace` (`limit:` n)
+`repeat` `reverse` `is_ascii` · `s[i..j]`, not `substring`
 `split` `split_whitespace` `lines` `chars` `char_indices` `bytes`
 `parse<T>` (`"42".parse<i32>()`, not `parse_int`)
 `index_of` / `last_index_of` (→ `usize?`, not a plain index) · `char_at` (→ `char?`) · `as_bytes`
@@ -200,8 +200,7 @@ a string and `entries` on a map are all things that look right and aren't.
 `join`
 
 **`Map<K,V>`** — `insert` `get` `remove` `keys` `values` `len` `is_empty`
-`clear` `iter` `clone`, and **`contains`** for presence — `Vec` and `string`
-say `contains`, a map does not. `m[k] = v` inserts or replaces; `m[k]` reads and
+`clear` `clone`, and **`contains`** for presence, not `contains_key`. `m[k] = v` inserts or replaces; `m[k]` reads and
 panics when the key is absent, so test with `contains` or use `get`.
 
 **Sequence adapters** (straight off a collection, or a `string` splitter) — `map` `filter`
@@ -371,7 +370,7 @@ func main() -> void or Error {
 }
 ```
 
-- `spawn {}` → green task (needs `using Multitasking`); `ThreadPool.spawn` → CPU work (needs `using ThreadPool`; combine: `using Multitasking, ThreadPool`); `Thread.spawn` → raw OS thread.
+- `spawn {}` → green task (needs `using Multitasking`); `ThreadPool.spawn` → CPU work (needs `using ThreadPool`; combine: `using Multitasking, ThreadPool`); `Thread.spawn {}` → OS thread.
 - A spawned closure carries what it captured: the task outlives the block that made it, so captures move in rather than borrow, and the outer name is gone. Nothing to write — the compiler works it out. Two tasks that both need the same `Shared` each get a `.clone()` of it.
 - Every spawn form returns `Handle<T>`. `h.join()` → `T or JoinError` (`JoinError.Panicked(msg)` is the only failure); `h.cancel()` raises the flag the body polls with `cancelled()` and returns what the body returned; `Handles<T>` holds a run-time count (`add`, `join_all`, `detach`); dropping a handle unconsumed is a compile error.
 - Channels transfer ownership: `mut (tx, rx) = Channel<Msg>.buffered(100)`; `try tx.send(m)`, `rx.receive()` (not `recv`), non-blocking `try_send`/`try_receive`.

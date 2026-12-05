@@ -360,6 +360,12 @@ impl TypeChecker {
         }
     }
 
+    /// Does a call change or consume the receiver? For GC9: a private method
+    /// that calls one of these on `self` needs `self` writable.
+    pub(super) fn method_writes_self_ty(&self, ty: &Type, method_name: &str) -> bool {
+        matches!(self.receiver_self_param(ty, method_name), Some(SelfParam::Mutate | SelfParam::Take))
+    }
+
     /// How a method takes its receiver, or `None` while the receiver's type is
     /// still open.
     fn receiver_self_param(&self, ty: &Type, method_name: &str) -> Option<SelfParam> {

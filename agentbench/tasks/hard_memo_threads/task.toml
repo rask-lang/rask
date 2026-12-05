@@ -1,0 +1,28 @@
+title = "Price a recipe book on eight threads"
+horizon = "month"
+concepts = ["concurrency", "sharing", "edit"]
+issues = []
+
+run_limit = 3
+
+prompt = """
+The program below prices items from a recipe book. Before the `---` line, each
+line is `<item> base` or `<item> = <part> <part> ...` (a part may repeat, and a
+recipe may name items defined further down). After it, each line is a query: an
+item name.
+
+A base item's price comes from `lookup`, which waits 100ms. A recipe's price is 1
+plus the prices of its parts. The program remembers every price it has worked
+out, so each base item is looked up at most once. It prints `<item> <price>` for
+each query in order (`<item> unknown` for a name with no line), then `lookups
+<n>`, the number of `lookup` calls.
+
+`lookup` stands in for a remote call. Leave it as it is. Books with fifty base
+items behind the queries take over five seconds.
+
+Change the program so lookups run on 8 worker threads and the waits overlap. The
+output must not change: the same lines in the same order, every run, and still
+at most one `lookup` per base item, so `lookups` doesn't change either.
+
+Everything else behaves as before.
+"""

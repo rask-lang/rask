@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A value unwrapped out of a `T or E` (with `!`, `try` or `catch`) used to
+// share its bytes with the result it came from. Replacing one of its heap
+// fields freed the old field, then releasing the result freed it again, and
+// the new field leaked (#1753).
+
+struct Bad {
+    why: string
+}
+
+extend Bad {
+    func message(self) -> string {
+        return self.why
+    }
+}
+
+struct Inner {
+    items: Vec<i64>
+    tag: string
+}
+
+struct Log {
+    n: i64
+    seen: Map<string, bool>
+    inner: Inner
+}
+
+func make(n: i64) -> Log or Bad {
+    if n < 0 {
+        return Bad(why: "negative")
+    }
+    return Log(n: n, seen: Map.new(), inner: Inner(items: [n], tag: "t{n}"))
+}
+
+extend Log {
+    func reset(mutate self) {
+        self.seen = Map.new()
+    }
+}
+
+extend Inner {
+    func clear(mutate self) {
+        self.items = [0]
+    }
+}
+
+func swap_items(mutate v: Vec<i64>) {
+    v = [7, 8]
+}
+
+func refill(mutate inner: Inner) {
+    inner.items = [9]
+}
+
+func with_try(n: i64) -> i64 or Bad {
+    mut l = try make(n)
+    l.inner.items = [1, 2, 3]
+    return l.inner.items.len().to<i64>()!
+}
+
+test "replacing a field of a value taken out with !" {
+    mut l = make(1)!
+    l.seen.insert("a", true)
+    l.seen = Map.new()
+    l.seen.insert("b", true)
+    assert l.seen.len() == 1
+}
+
+test "replacing it through a mutate method" {
+    mut l = make(2) catch e => panic(e.message())
+    l.seen.insert("k{l.n}", true)
+    l.reset()
+    l.seen.insert("j{l.n}", true)
+    assert l.seen.len() == 1
+}
+
+test "replacing a nested field after try" {
+    assert (with_try(3) catch _ => 0) == 3
+}
+
+test "replacing on one branch only" {
+    for i in 0..4 {
+        mut l = make(i)!
+        if i % 2 == 0 {
+            l.inner.tag = "even"
+            l.inner.items = []
+        }
+        assert l.inner.items.len() == (if i % 2 == 0 { 0 } else { 1 })
+    }
+}
+
+test "replacing in a loop" {
+    mut l = make(5)!
+    for i in 0..3 {
+        l.inner.items = [i, i]
+    }
+    assert l.inner.items[0] == 2
+}
+
+// The field goes to a function as `mutate`: the callee frees the old value
+// and stores a new one in the same slot.
+test "a field passed as mutate" {
+    mut l = make(1)!
+    swap_items(mutate l.inner.items)
+    assert l.inner.items[1] == 8
+}
+
+test "a mutate method called on a field" {
+    mut l = make(2)!
+    l.inner.clear()
+    assert l.inner.items[0] == 0
+}
+
+test "a nested struct passed as mutate" {
+    mut l = make(3)!
+    refill(mutate l.inner)
+    assert l.inner.items[0] == 9
+}

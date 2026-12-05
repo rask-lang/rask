@@ -1,0 +1,63 @@
+[[visible]]
+input = """
+encode aaabcc
+decode 3a1b2c"""
+output = """
+3a1b2c
+aaabcc"""
+
+[[visible]]
+input = """
+encode a  b"""
+output = """
+1a2 1b"""
+
+[[visible]]
+input = """
+decode 12x1y"""
+output = """
+xxxxxxxxxxxxy"""
+
+[[hidden]]
+input = """
+encode abc"""
+output = """
+1a1b1c"""
+
+[[hidden]]
+input = """
+decode 1a1b1c"""
+output = """
+abc"""
+
+[[hidden]]
+input = """
+encode zzzzzzzzzzzzzzz"""
+output = """
+15z"""
+
+[[hidden]]
+input = """
+decode 100q"""
+output = """
+qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"""
+
+[[hidden]]
+input = """
+encode   
+decode 3 """
+output = """
+2 
+   """
+
+[[hidden]]
+input = """
+encode xxYYxx"""
+output = """
+2x2Y2x"""
+
+[[hidden]]
+input = """
+decode 2.3!1?"""
+output = """
+..!!!?"""

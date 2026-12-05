@@ -1,0 +1,83 @@
+[[visible]]
+input = """
+x1 = (a + 3.5) * b_2"""
+output = """
+IDENT(x1) OP(=) LPAREN IDENT(a) OP(+) NUM(3.5) RPAREN OP(*) IDENT(b_2)"""
+
+[[visible]]
+input = """
+a<=b!=c**2"""
+output = """
+IDENT(a) OP(<=) IDENT(b) OP(!=) IDENT(c) OP(**) NUM(2)"""
+
+[[visible]]
+input = """
+1 + $"""
+output = """
+error: unexpected '$' at 5"""
+
+[[hidden]]
+input = """
+"""
+output = """
+"""
+
+[[hidden]]
+input = """
+3."""
+output = """
+error: unexpected '.' at 2"""
+
+[[hidden]]
+input = """
+3.x"""
+output = """
+error: unexpected '.' at 2"""
+
+[[hidden]]
+input = """
+  42  """
+output = """
+NUM(42)"""
+
+[[hidden]]
+input = """
+_ __ a_b9"""
+output = """
+IDENT(_) IDENT(__) IDENT(a_b9)"""
+
+[[hidden]]
+input = """
+!!=="""
+output = """
+OP(!) OP(!=) OP(=)"""
+
+[[hidden]]
+input = """
+(((x)))"""
+output = """
+LPAREN LPAREN LPAREN IDENT(x) RPAREN RPAREN RPAREN"""
+
+[[hidden]]
+input = """
+1.2.3"""
+output = """
+error: unexpected '.' at 4"""
+
+[[hidden]]
+input = """
+a	b"""
+output = """
+IDENT(a) IDENT(b)"""
+
+[[hidden]]
+input = """
+9 ; 9"""
+output = """
+error: unexpected ';' at 3"""
+
+[[hidden]]
+input = """
+>=<=>"""
+output = """
+OP(>=) OP(<=) OP(>)"""

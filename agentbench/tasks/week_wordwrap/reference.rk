@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import string.StringBuilder
+
+func solve(input: string) -> string {
+    let newline = input.index_of("\n") ?? input.len()
+    let width = input[0..newline].trim().parse<usize>()!
+    if newline >= input.len() { return "" }
+    mut out: Vec<string> = Vec.new()
+    mut line = StringBuilder.new()
+    mut length: usize = 0
+    for word in input[newline + 1..input.len()].split_whitespace() {
+        if length == 0 {
+            line.push(word.to_string())
+            length = word.len()
+        } else if length + 1 + word.len() <= width {
+            line.push(" ")
+            line.push(word.to_string())
+            length += 1 + word.len()
+        } else {
+            out.push(line.build())
+            line = StringBuilder.new()
+            line.push(word.to_string())
+            length = word.len()
+        }
+    }
+    if length > 0 { out.push(line.build()) }
+    return out.join("\n")
+}

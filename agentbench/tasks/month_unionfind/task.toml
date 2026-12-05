@@ -1,0 +1,19 @@
+title = "Connected groups"
+horizon = "month"
+concepts = ["union-find", "maps"]
+issues = []
+
+prompt = """
+The input is a list of commands over named items (names have no whitespace).
+Blank lines are skipped.
+
+- `union a b` — put a and b in the same group (merging their groups); no
+  output. An item exists from the first `union` that names it.
+- `same a b` — output `yes` if a and b are in the same group, else `no`. An
+  item is always in the same group as itself, even if it doesn't exist yet.
+- `size a` — output the number of items in a's group; `1` for an item that
+  doesn't exist yet
+- `groups` — output the number of groups among existing items
+
+The tests have up to 50000 commands, so each must be close to constant time.
+"""

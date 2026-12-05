@@ -1,43 +1,24 @@
 title = "Evaluate reverse Polish notation"
 horizon = "week"
-concepts = ["enums", "match", "errors", "Vec"]
-issues = ["1001"]
-
-contract = """
-enum Token {
-    Number(value: i64)
-    Plus
-    Minus
-    Times
-}
-
-enum RpnError {
-    NotEnoughOperands
-    LeftoverOperands
-    Empty
-}
-
-RpnError implements Error {
-    func message(self) -> string
-}
-
-func eval_rpn(tokens: Vec<Token>) -> i64 or RpnError
-"""
+concepts = ["enums", "errors", "stacks"]
+issues = []
 
 prompt = """
-Evaluate a reverse-Polish expression: operands accumulate on a stack, and an
-operator pops two and pushes the result. `[3, 4, +]` is 7; `[5, 1, 2, +, *]` is
-15.
+Each line of the input is one reverse-Polish expression: integers and the
+operators `+`, `-` and `*`, separated by whitespace. Operands accumulate on a
+stack; an operator pops two and pushes the result. `3 4 +` is 7 and
+`5 1 2 + *` is 15. The operator takes the two most recent operands in the order
+they were pushed, so `5 3 -` is 2, not -2. An integer may have a leading `-`
+(`-3`); a lone `-` is the operator.
 
-The operator takes the two most recent operands in the order they were pushed,
-so `[5, 3, -]` is 2, not -2.
+Output one line per input line: the value, or one of these errors:
 
-Three ways it can fail, each with a fixed message:
+- `error: empty expression` — the line has no tokens
+- `error: not enough operands` — an operator found fewer than two values waiting
+- `error: leftover operands` — more than one value left at the end
+- `error: bad token: <token>` — a token that is neither an integer nor an
+  operator
 
-- an empty token list — "empty expression"
-- an operator with fewer than two operands waiting — "not enough operands"
-- more than one value left at the end — "leftover operands"
-
-Return the result or the error. Rask writes that as `i64 or RpnError`, with no
-wrapper types around either side.
+Report the first error met while reading left to right; `leftover operands` is
+only checked at the end. Values fit in a signed 64-bit integer.
 """

@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+func solve(input: string) -> string {
+    mut a: Vec<Vec<i64>> = Vec.new()
+    mut b: Vec<Vec<i64>> = Vec.new()
+    mut second = false
+    for line in input.split("\n") {
+        if line.trim().is_empty() {
+            second = true
+            continue
+        }
+        mut row: Vec<i64> = Vec.new()
+        for word in line.split_whitespace() {
+            row.push(word.parse<i64>()!)
+        }
+        if second { b.push(row) } else { a.push(row) }
+    }
+    let inner = b.len()
+    if a[0].len() != inner { return "error: shapes do not match" }
+    let cols = b[0].len()
+    mut out: Vec<string> = Vec.new()
+    for i in 0..a.len() {
+        mut cells: Vec<string> = Vec.new()
+        for j in 0..cols {
+            mut sum: i64 = 0
+            for k in 0..inner {
+                sum += a[i][k] * b[k][j]
+            }
+            cells.push("{sum}")
+        }
+        out.push(cells.join(" "))
+    }
+    return out.join("\n")
+}

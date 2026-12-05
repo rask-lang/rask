@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+struct Edge {
+    to: usize
+    weight: i64
+}
+
+struct Entry {
+    dist: i64
+    node: usize
+}
+
+// A binary min-heap on dist.
+struct MinHeap {
+    items: Vec<Entry>
+}
+
+extend MinHeap {
+    func push(mutate self, e: Entry) {
+        self.items.push(e)
+        mut i = self.items.len() - 1
+        while i > 0 {
+            let parent = (i - 1) / 2
+            if self.items[parent].dist <= self.items[i].dist { break }
+            self.items.swap(parent, i)
+            i = parent
+        }
+    }
+
+    func pop(mutate self) -> Entry? {
+        let n = self.items.len()
+        if n == 0 { return none }
+        self.items.swap(0, n - 1)
+        let top = self.items.pop()!
+        let size = n - 1
+        mut i: usize = 0
+        loop {
+            let left = 2 * i + 1
+            let right = left + 1
+            mut smallest = i
+            if left < size && self.items[left].dist < self.items[smallest].dist { smallest = left }
+            if right < size && self.items[right].dist < self.items[smallest].dist { smallest = right }
+            if smallest == i { break }
+            self.items.swap(i, smallest)
+            i = smallest
+        }
+        return top
+    }
+}
+
+// The part before the `---` line and the part after it.
+func sections(input: string) -> (Vec<string>, Vec<string>) {
+    let lines = input.split("\n").to_strings()
+    mut head: Vec<string> = Vec.new()
+    mut tail: Vec<string> = Vec.new()
+    mut seen = false
+    for line in lines {
+        if !seen && line == "---" {
+            seen = true
+        } else if seen {
+            tail.push(line)
+        } else {
+            head.push(line)
+        }
+    }
+    return (head, tail)
+}
+
+func solve(input: string) -> string {
+    let (lines, queries) = sections(input)
+    mut ids: Map<string, usize> = Map.new()
+    mut graph: Vec<Vec<Edge>> = Vec.new()
+    for line in lines {
+        let w = line.split_whitespace().to_strings()
+        if w.len() != 3 { continue }
+        for i in 0..2 {
+            if !ids.contains(w[i]) {
+                ids[w[i]] = graph.len()
+                graph.push(Vec.new())
+            }
+        }
+        graph[ids[w[0]]].push(Edge(to: ids[w[1]], weight: w[2].parse<i64>()!))
+    }
+    let unreached: i64 = -1
+    mut out: Vec<string> = Vec.new()
+    for line in queries {
+        let w = line.split_whitespace().to_strings()
+        if w.len() != 2 { continue }
+        if w[0] == w[1] {
+            out.push("0")
+            continue
+        }
+        let s = ids.get(w[0]) ?? {
+            out.push("unreachable")
+            continue
+        }
+        let t = ids.get(w[1]) ?? {
+            out.push("unreachable")
+            continue
+        }
+        mut dist: Vec<i64> = Vec.new()
+        for _ in 0..graph.len() { dist.push(unreached) }
+        dist[s] = 0
+        mut heap = MinHeap(items: Vec.new())
+        heap.push(Entry(dist: 0, node: s))
+        while heap.pop()? as e {
+            if e.dist > dist[e.node] { continue }
+            if e.node == t { break }
+            for edge in graph[e.node] {
+                let d = e.dist + edge.weight
+                if dist[edge.to] == unreached || d < dist[edge.to] {
+                    dist[edge.to] = d
+                    heap.push(Entry(dist: d, node: edge.to))
+                }
+            }
+        }
+        out.push(if dist[t] == unreached { "unreachable" } else { "{dist[t]}" })
+    }
+    return out.join("\n")
+}

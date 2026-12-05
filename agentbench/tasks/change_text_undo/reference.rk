@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A text buffer driven by command lines: insert, delete, show, len, undo, redo.
+// History is a stack of edits; each one carries what it needs to be reversed.
+enum Edit {
+    Insert(pos: usize, text: string)
+    Delete(pos: usize, text: string)
+}
+
+struct Buffer {
+    text: string
+    undo: Vec<Edit>
+    redo: Vec<Edit>
+}
+
+extend Buffer {
+    func new() -> Buffer {
+        return Buffer(text: "", undo: Vec.new(), redo: Vec.new())
+    }
+
+    func put(mutate self, pos: usize, text: string) {
+        let head = self.text[0..pos].to_string()
+        let tail = self.text[pos..self.text.len()].to_string()
+        self.text = "{head}{text}{tail}"
+    }
+
+    func cut(mutate self, pos: usize, n: usize) {
+        let head = self.text[0..pos].to_string()
+        let tail = self.text[pos + n..self.text.len()].to_string()
+        self.text = "{head}{tail}"
+    }
+
+    func apply(mutate self, edit: Edit) {
+        match edit {
+            Edit.Insert(pos, text) => self.put(pos, text),
+            Edit.Delete(pos, text) => self.cut(pos, text.len()),
+        }
+    }
+
+    func reverse(mutate self, edit: Edit) {
+        match edit {
+            Edit.Insert(pos, text) => self.cut(pos, text.len()),
+            Edit.Delete(pos, text) => self.put(pos, text),
+        }
+    }
+
+    func insert(mutate self, pos: usize, text: string) -> bool {
+        if pos > self.text.len() { return false }
+        self.put(pos, text)
+        self.undo.push(Edit.Insert(pos, text))
+        self.redo.clear()
+        return true
+    }
+
+    func delete(mutate self, pos: usize, n: usize) -> bool {
+        if pos + n > self.text.len() { return false }
+        let removed = self.text[pos..pos + n].to_string()
+        self.cut(pos, n)
+        self.undo.push(Edit.Delete(pos: pos, text: removed))
+        self.redo.clear()
+        return true
+    }
+
+    func undo_last(mutate self) -> bool {
+        if self.undo.pop()? as edit {
+            self.reverse(edit)
+            self.redo.push(edit)
+            return true
+        }
+        return false
+    }
+
+    func redo_last(mutate self) -> bool {
+        if self.redo.pop()? as edit {
+            self.apply(edit)
+            self.undo.push(edit)
+            return true
+        }
+        return false
+    }
+}
+
+// Splits off the first word; the rest keeps its spaces.
+func split_word(line: string) -> (string, string) {
+    if line.index_of(" ")? as i {
+        return (line[0..i].to_string(), line[i + 1..line.len()].to_string())
+    }
+    return (line, "")
+}
+
+func solve(input: string) -> string {
+    mut buf = Buffer.new()
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n").to_strings() {
+        if line.trim().is_empty() { continue }
+        let (cmd, rest) = split_word(line)
+        if cmd == "insert" {
+            let (pos_text, text) = split_word(rest)
+            let pos = pos_text.parse<usize>()!
+            if !buf.insert(pos, text) {
+                out.push("error: position {pos} out of range")
+            }
+        } else if cmd == "delete" {
+            let args = rest.split_whitespace().to_strings()
+            let pos = args[0].parse<usize>()!
+            let n = args[1].parse<usize>()!
+            if !buf.delete(pos, n) {
+                out.push("error: range {pos}+{n} out of range")
+            }
+        } else if cmd == "undo" {
+            if !buf.undo_last() { out.push("nothing to undo") }
+        } else if cmd == "redo" {
+            if !buf.redo_last() { out.push("nothing to redo") }
+        } else if cmd == "show" {
+            out.push("|{buf.text}|")
+        } else if cmd == "len" {
+            out.push("{buf.text.len()}")
+        }
+    }
+    return out.join("\n")
+}

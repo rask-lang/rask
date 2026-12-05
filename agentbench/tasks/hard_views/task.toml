@@ -1,0 +1,43 @@
+title = "Several views on one document, with undo"
+horizon = "month"
+concepts = ["sharing", "state", "edit"]
+issues = []
+
+
+prompt = """
+The program below is a one-line text editor driven by commands, one per line.
+It has one cursor, a position between characters from 0 to the text's length.
+
+- `type <text>` inserts everything after the first space at the cursor, and the
+  cursor ends up after it.
+- `back <n>` deletes up to n characters before the cursor.
+- `left <n>`, `right <n>`, `home` and `end` move the cursor, never past either end.
+- `show` prints the text with `|` at the cursor.
+
+Make the editor hold several views of the same text, each with its own cursor.
+
+- There is one view at the start, `main`, at position 0, and it is active.
+  Every command above acts through the active view.
+- `open <name>` adds a view at position 0 without switching to it (`error: view
+  <name> exists` if there is one).
+- `use <name>` makes it the active view (`error: no view <name>`).
+- `close <name>` removes it (`error: no view <name>`, or `error: <name> is
+  active`).
+- `views` prints `<name> <position>` for every view in name order, with ` *`
+  after the active one.
+
+An edit through one view moves the other views' cursors so they stay on the same
+text. Inserting k characters at position p moves every other cursor above p up
+by k; a cursor at exactly p stays. Deleting the characters from a to b moves
+every other cursor between a (exclusive) and b (inclusive) to a, and every cursor
+above b down by b - a.
+
+Add `undo`. It takes back the most recent edit not yet undone, from whichever
+view made it: a `type` or a `back` that deleted at least one character. Its text
+goes back to what it was, and the other cursors move by the rules above, as if
+the reverse edit had been made. The view that made the edit, if it is still
+open, gets back the cursor position it had just before that edit. With nothing
+left to undo it prints `error: nothing to undo`.
+
+Everything else behaves as before.
+"""

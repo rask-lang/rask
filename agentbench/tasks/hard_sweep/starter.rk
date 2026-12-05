@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Bank accounts driven by commands. After every move, the watch rules are
+// checked in the order they were added.
+
+struct Watch {
+    account: string
+    below: i64
+}
+
+struct Bank {
+    accounts: Map<string, i64>
+    watches: Vec<Watch>
+    out: Vec<string>
+}
+
+extend Bank {
+    func check(mutate self) {
+        for w in self.watches {
+            let balance = self.accounts[w.account]
+            if balance < w.below { self.out.push("alert {w.account} {balance}") }
+        }
+    }
+
+    func open(mutate self, account: string, amount: i64) {
+        if self.accounts.contains(account) {
+            self.out.push("error: {account} exists")
+            return
+        }
+        self.accounts[account] = amount
+    }
+
+    func transfer(mutate self, from: string, to: string, amount: i64) {
+        for name in [from, to] {
+            if !self.accounts.contains(name) {
+                self.out.push("error: no account {name}")
+                return
+            }
+        }
+        if self.accounts[from] < amount {
+            self.out.push("error: insufficient {from}")
+            return
+        }
+        self.accounts[from] -= amount
+        self.accounts[to] += amount
+        self.check()
+    }
+
+    func watch(mutate self, account: string, below: i64) {
+        if !self.accounts.contains(account) {
+            self.out.push("error: no account {account}")
+            return
+        }
+        self.watches.push(Watch(account: account, below: below))
+    }
+
+    func balance(mutate self, account: string) {
+        let b = self.accounts.get(account) ?? {
+            self.out.push("error: no account {account}")
+            return
+        }
+        self.out.push("{b}")
+    }
+
+    func list(mutate self) {
+        mut names = self.accounts.keys().to_vec()
+        if names.is_empty() {
+            self.out.push("(none)")
+            return
+        }
+        names.sort()
+        for name in names {
+            self.out.push("{name} {self.accounts[name]}")
+        }
+    }
+}
+
+func solve(input: string) -> string {
+    mut bank = Bank(accounts: Map.new(), watches: Vec.new(), out: Vec.new())
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        if w[0] == "open" {
+            bank.open(w[1], w[2].parse<i64>()!)
+        } else if w[0] == "move" {
+            bank.transfer(w[1], w[2], w[3].parse<i64>()!)
+        } else if w[0] == "watch" {
+            bank.watch(w[1], w[3].parse<i64>()!)
+        } else if w[0] == "balance" {
+            bank.balance(w[1])
+        } else if w[0] == "list" {
+            bank.list()
+        }
+    }
+    return bank.out.join("\n")
+}

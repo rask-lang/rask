@@ -1,0 +1,1077 @@
+[[visible]]
+input = """
+set A1 5
+set B1 =A1+3
+set C1 =B1+B1-A1
+get C1
+evals
+set A1 10
+get C1
+evals
+show
+"""
+output = """
+11
+2
+16
+4
+A1 = 10
+B1 = 13 (A1+3)
+C1 = 16 (B1+B1-A1)"""
+
+[[visible]]
+input = """
+set A1 =B1+1
+set B1 =C1
+set C1 =A1
+set C1 7
+get A1
+deps C1
+deps A1
+evals
+"""
+output = """
+error: cycle at C1
+8
+A1 B1
+(none)
+5"""
+
+[[visible]]
+input = """
+set A1 2
+set A2 =A1+A1
+set A3 =A2+A1
+clear A1
+show
+evals
+set A1 =A3
+set A1 1
+show
+evals
+"""
+output = """
+A2 = 0 (A1+A1)
+A3 = 0 (A2+A1)
+4
+error: cycle at A1
+A1 = 1
+A2 = 2 (A1+A1)
+A3 = 3 (A2+A1)
+6"""
+
+[[hidden]]
+input = """
+show
+evals
+deps A1
+get Z9
+"""
+output = """
+(empty)
+0
+(none)
+0"""
+
+[[hidden]]
+input = """
+set A1 =A1
+set A1 =1+A1
+show
+evals
+"""
+output = """
+error: cycle at A1
+error: cycle at A1
+(empty)
+0"""
+
+[[hidden]]
+input = """
+set B1 =A1
+set C1 =A1+B1
+set D1 =C1+B1+A1
+set A1 1
+evals
+get D1
+set A1 2
+evals
+get D1
+"""
+output = """
+6
+4
+9
+8"""
+
+[[hidden]]
+input = """
+set A1 =3
+set A2 =A1-10
+set A10 =A2+A2
+show
+evals
+clear A2
+show
+evals
+clear A2
+evals
+"""
+output = """
+A1 = 3 (3)
+A2 = -7 (A1-10)
+A10 = -14 (A2+A2)
+3
+A1 = 3 (3)
+A10 = 0 (A2+A2)
+4
+4"""
+
+[[hidden]]
+input = """
+set A1 1
+set B1 =A1
+set B1 =2
+set A1 9
+evals
+deps A1
+show
+"""
+output = """
+2
+(none)
+A1 = 9
+B1 = 2 (2)"""
+
+[[hidden]]
+input = """
+set A1 =B1
+set B1 =A1+1
+set B1 =C1
+set C1 4
+get A1
+evals
+set C1 =A1
+get C1
+deps B1
+"""
+output = """
+error: cycle at B1
+4
+5
+error: cycle at C1
+4
+A1"""
+
+[[hidden]]
+input = """
+set A3 12
+set C5 40
+get B2
+set A1 29
+set A1 =A1+A4-0
+get C4
+get D2
+set C5 43
+clear C2
+set B3 38
+show
+set D3 =B5-C1+8
+set D4 =8-A2
+set B1 =B1+D2
+set C3 =A1-B5
+get B1
+set A1 =D3
+set D4 =B4+D5
+set D2 =D3
+show
+evals
+clear D2
+set C2 =D3+D5
+deps B1
+clear B1
+evals
+deps B4
+set A3 -10
+evals
+set B4 11
+show
+evals
+"""
+output = """
+0
+error: cycle at A1
+0
+0
+A1 = 29
+A3 = 12
+B3 = 38
+C5 = 43
+error: cycle at B1
+0
+A1 = 8 (D3)
+A3 = 12
+B3 = 38
+C3 = 8 (A1-B5)
+C5 = 43
+D2 = 8 (D3)
+D3 = 8 (B5-C1+8)
+D4 = 0 (B4+D5)
+7
+(none)
+8
+D4
+8
+A1 = 8 (D3)
+A3 = -10
+B3 = 38
+B4 = 11
+C2 = 8 (D3+D5)
+C3 = 8 (A1-B5)
+C5 = 43
+D3 = 8 (B5-C1+8)
+D4 = 11 (B4+D5)
+9"""
+
+[[hidden]]
+input = """
+show
+set C2 1
+get B5
+set B2 =B1-6-8
+evals
+set C1 =D2+B1
+set B1 -3
+set C2 =B1-7-8
+set C5 =6
+set D2 =D1
+deps C2
+get C5
+evals
+set D3 =B3-2-9
+set D2 =D5+B5-D1
+get B2
+show
+set A2 14
+clear A4
+deps A5
+evals
+deps A2
+set A2 =B1
+set A4 -12
+set A1 27
+set B1 =A1+A2+3
+set D5 =A4+D1-C5
+deps D5
+get D1
+show
+get C1
+deps A1
+set A5 =C3-C1+C1
+get A5
+get B4
+set B1 1
+set B3 45
+evals
+show
+get A3
+show
+evals
+"""
+output = """
+(empty)
+0
+1
+(none)
+6
+8
+-17
+B1 = -3
+B2 = -17 (B1-6-8)
+C1 = -3 (D2+B1)
+C2 = -18 (B1-7-8)
+C5 = 6 (6)
+D2 = 0 (D5+B5-D1)
+D3 = -11 (B3-2-9)
+(none)
+11
+(none)
+error: cycle at B1
+C1 D2
+0
+A1 = 27
+A2 = -3 (B1)
+A4 = -12
+B1 = -3
+B2 = -17 (B1-6-8)
+C1 = -21 (D2+B1)
+C2 = -18 (B1-7-8)
+C5 = 6 (6)
+D2 = -18 (D5+B5-D1)
+D3 = -11 (B3-2-9)
+D5 = -18 (A4+D1-C5)
+-21
+(none)
+0
+0
+22
+A1 = 27
+A2 = 1 (B1)
+A4 = -12
+A5 = 0 (C3-C1+C1)
+B1 = 1
+B2 = -13 (B1-6-8)
+B3 = 45
+C1 = -17 (D2+B1)
+C2 = -14 (B1-7-8)
+C5 = 6 (6)
+D2 = -18 (D5+B5-D1)
+D3 = 34 (B3-2-9)
+D5 = -18 (A4+D1-C5)
+0
+A1 = 27
+A2 = 1 (B1)
+A4 = -12
+A5 = 0 (C3-C1+C1)
+B1 = 1
+B2 = -13 (B1-6-8)
+B3 = 45
+C1 = -17 (D2+B1)
+C2 = -14 (B1-7-8)
+C5 = 6 (6)
+D2 = -18 (D5+B5-D1)
+D3 = 34 (B3-2-9)
+D5 = -18 (A4+D1-C5)
+22"""
+
+[[hidden]]
+input = """
+set D3 -4
+set D5 =A3+D1
+set D1 49
+deps D1
+set A5 =D2
+set A3 0
+deps D4
+set A1 14
+set C3 =6+D4+A5
+set B2 13
+show
+deps B5
+set C3 =D4+B3-0
+show
+clear B2
+get D4
+set A4 =A4
+deps C4
+evals
+set C4 =D5
+set D4 =B4+A2
+set D3 -16
+show
+set B4 =C1
+show
+set D2 =D5-A4
+set B3 =B4-D3
+show
+set D5 -3
+set C1 39
+set C2 =D1-A2-0
+set D5 =B1-C2
+set C3 =0
+get A5
+set B3 =B3-C4-A4
+get B3
+set B1 =B2
+set B3 =B2
+deps D4
+set B4 23
+deps A3
+deps C2
+clear C4
+set B4 =C4-D4
+set A1 41
+show
+show
+clear B3
+set C5 46
+show
+show
+evals
+"""
+output = """
+D5
+(none)
+A1 = 14
+A3 = 0
+A5 = 0 (D2)
+B2 = 13
+C3 = 6 (6+D4+A5)
+D1 = 49
+D3 = -4
+D5 = 49 (A3+D1)
+(none)
+A1 = 14
+A3 = 0
+A5 = 0 (D2)
+B2 = 13
+C3 = 0 (D4+B3-0)
+D1 = 49
+D3 = -4
+D5 = 49 (A3+D1)
+0
+error: cycle at A4
+(none)
+6
+A1 = 14
+A3 = 0
+A5 = 0 (D2)
+C3 = 0 (D4+B3-0)
+C4 = 49 (D5)
+D1 = 49
+D3 = -16
+D4 = 0 (B4+A2)
+D5 = 49 (A3+D1)
+A1 = 14
+A3 = 0
+A5 = 0 (D2)
+B4 = 0 (C1)
+C3 = 0 (D4+B3-0)
+C4 = 49 (D5)
+D1 = 49
+D3 = -16
+D4 = 0 (B4+A2)
+D5 = 49 (A3+D1)
+A1 = 14
+A3 = 0
+A5 = 49 (D2)
+B3 = 16 (B4-D3)
+B4 = 0 (C1)
+C3 = 16 (D4+B3-0)
+C4 = 49 (D5)
+D1 = 49
+D2 = 49 (D5-A4)
+D3 = -16
+D4 = 0 (B4+A2)
+D5 = 49 (A3+D1)
+-49
+error: cycle at B3
+55
+(none)
+(none)
+A5 C4 D2 D5
+error: cycle at B4
+A1 = 41
+A3 = 0
+A5 = -49 (D2)
+B1 = 0 (B2)
+B3 = 0 (B2)
+B4 = 23
+C1 = 39
+C2 = 49 (D1-A2-0)
+C3 = 0 (0)
+D1 = 49
+D2 = -49 (D5-A4)
+D3 = -16
+D4 = 23 (B4+A2)
+D5 = -49 (B1-C2)
+A1 = 41
+A3 = 0
+A5 = -49 (D2)
+B1 = 0 (B2)
+B3 = 0 (B2)
+B4 = 23
+C1 = 39
+C2 = 49 (D1-A2-0)
+C3 = 0 (0)
+D1 = 49
+D2 = -49 (D5-A4)
+D3 = -16
+D4 = 23 (B4+A2)
+D5 = -49 (B1-C2)
+A1 = 41
+A3 = 0
+A5 = -49 (D2)
+B1 = 0 (B2)
+B4 = 23
+C1 = 39
+C2 = 49 (D1-A2-0)
+C3 = 0 (0)
+C5 = 46
+D1 = 49
+D2 = -49 (D5-A4)
+D3 = -16
+D4 = 23 (B4+A2)
+D5 = -49 (B1-C2)
+A1 = 41
+A3 = 0
+A5 = -49 (D2)
+B1 = 0 (B2)
+B4 = 23
+C1 = 39
+C2 = 49 (D1-A2-0)
+C3 = 0 (0)
+C5 = 46
+D1 = 49
+D2 = -49 (D5-A4)
+D3 = -16
+D4 = 23 (B4+A2)
+D5 = -49 (B1-C2)
+36"""
+
+[[hidden]]
+input = """
+set A4 30
+set A3 =D3
+deps A2
+set D3 26
+set B1 =A1
+deps B4
+set B5 17
+get C2
+set D5 23
+get D2
+set B3 40
+set D3 =B5+B5
+set D5 =B1+B4
+set C5 15
+set D1 =D1-B2-C5
+get C1
+get B2
+evals
+deps B3
+set D4 =D4+B1-A1
+get C1
+set B5 21
+show
+evals
+get A3
+set B2 =B4+B1
+set C5 =C2
+clear C5
+show
+evals
+set A2 1
+clear A5
+clear D3
+set B3 =1-4
+get B2
+set B3 =B3-C5
+deps D1
+set A2 12
+set D2 =6
+set A2 20
+clear D4
+set A2 =C4+D4
+set D1 =C4+B4-C3
+show
+set D5 -4
+deps B4
+get A2
+evals
+clear C3
+evals
+deps B2
+evals
+clear B4
+set C3 8
+clear B2
+set D5 22
+deps D3
+deps D1
+evals
+set A2 -6
+show
+evals
+"""
+output = """
+(none)
+(none)
+0
+0
+error: cycle at D1
+0
+0
+6
+(none)
+error: cycle at D4
+0
+A3 = 42 (D3)
+A4 = 30
+B1 = 0 (A1)
+B3 = 40
+B5 = 21
+C5 = 15
+D3 = 42 (B5+B5)
+D5 = 0 (B1+B4)
+8
+42
+A3 = 42 (D3)
+A4 = 30
+B1 = 0 (A1)
+B2 = 0 (B4+B1)
+B3 = 40
+B5 = 21
+D3 = 42 (B5+B5)
+D5 = 0 (B1+B4)
+10
+0
+error: cycle at B3
+(none)
+A2 = 0 (C4+D4)
+A3 = 0 (D3)
+A4 = 30
+B1 = 0 (A1)
+B2 = 0 (B4+B1)
+B3 = -3 (1-4)
+B5 = 21
+D1 = 0 (C4+B4-C3)
+D2 = 6 (6)
+D5 = 0 (B1+B4)
+B2 D1
+0
+15
+15
+(none)
+15
+A3
+(none)
+16
+A2 = -6
+A3 = 0 (D3)
+A4 = 30
+B1 = 0 (A1)
+B3 = -3 (1-4)
+B5 = 21
+C3 = 8
+D1 = -8 (C4+B4-C3)
+D2 = 6 (6)
+D5 = 22
+16"""
+
+[[hidden]]
+input = """
+get C2
+deps D2
+set C5 11
+get B1
+set D1 11
+set A4 =B2+B1+6
+clear C5
+set A1 -20
+set B2 1
+evals
+set B2 =3-B2-6
+set A5 13
+set B5 -20
+clear C1
+set C2 19
+set C1 =C1
+show
+show
+deps A1
+set C4 =A1+B1
+set B3 39
+set C2 =C5+C2+0
+set D5 =D5-D3
+set A3 =B5-2+A3
+set D5 24
+deps C5
+get A5
+set A2 43
+set B2 =9
+get C4
+set C4 27
+set C4 17
+set D5 1
+show
+show
+set B5 =A5-D3
+evals
+set B4 45
+deps D2
+set C2 =A2-5-B4
+show
+get D4
+evals
+set B4 =C5-D2
+set C2 =6-B1+7
+set B1 =7
+set C4 1
+clear D4
+set C4 =B4-A1
+get B1
+set B1 -15
+show
+set A5 -6
+set B1 =A2+C2
+clear B3
+get C2
+set C3 15
+evals
+get D3
+set A2 =A4-D2+D4
+set D4 =C5+D5+D1
+set A1 =A1-8
+set B3 =C3-B1
+get B5
+set C4 =B5
+set D1 =D5
+set A2 -3
+deps A1
+set D3 =D1+3
+get B5
+set D5 =D5+1
+set D3 =B5+A1+C2
+set D3 38
+get A4
+evals
+set C4 34
+clear D1
+evals
+set B2 =A3-A1
+clear D1
+show
+evals
+"""
+output = """
+0
+(none)
+0
+2
+error: cycle at B2
+error: cycle at C1
+A1 = -20
+A4 = 7 (B2+B1+6)
+A5 = 13
+B2 = 1
+B5 = -20
+C2 = 19
+D1 = 11
+A1 = -20
+A4 = 7 (B2+B1+6)
+A5 = 13
+B2 = 1
+B5 = -20
+C2 = 19
+D1 = 11
+(none)
+error: cycle at C2
+error: cycle at D5
+error: cycle at A3
+(none)
+13
+-20
+A1 = -20
+A2 = 43
+A4 = 15 (B2+B1+6)
+A5 = 13
+B2 = 9 (9)
+B3 = 39
+B5 = -20
+C2 = 19
+C4 = 17
+D1 = 11
+D5 = 1
+A1 = -20
+A2 = 43
+A4 = 15 (B2+B1+6)
+A5 = 13
+B2 = 9 (9)
+B3 = 39
+B5 = -20
+C2 = 19
+C4 = 17
+D1 = 11
+D5 = 1
+6
+(none)
+A1 = -20
+A2 = 43
+A4 = 15 (B2+B1+6)
+A5 = 13
+B2 = 9 (9)
+B3 = 39
+B4 = 45
+B5 = 13 (A5-D3)
+C2 = -7 (A2-5-B4)
+C4 = 17
+D1 = 11
+D5 = 1
+0
+7
+7
+A1 = -20
+A2 = 43
+A4 = 0 (B2+B1+6)
+A5 = 13
+B1 = -15
+B2 = 9 (9)
+B3 = 39
+B4 = 0 (C5-D2)
+B5 = 13 (A5-D3)
+C2 = 28 (6-B1+7)
+C4 = 20 (B4-A1)
+D1 = 11
+D5 = 1
+error: cycle at B1
+28
+17
+0
+error: cycle at A1
+-6
+(none)
+-10
+error: cycle at D5
+error: cycle at D3
+0
+30
+31
+A1 = -20
+A2 = -3
+A4 = 11 (B2+B1+6)
+A5 = -6
+B1 = -15
+B2 = 20 (A3-A1)
+B3 = 30 (C3-B1)
+B4 = 0 (C5-D2)
+B5 = -44 (A5-D3)
+C2 = 28 (6-B1+7)
+C3 = 15
+C4 = 34
+D3 = 38
+D4 = 1 (C5+D5+D1)
+D5 = 1
+33"""
+
+[[hidden]]
+input = """
+deps A3
+set B4 =D4
+deps C2
+set A1 =B2+C4
+set D3 13
+get D5
+get C4
+set A3 =4-A4
+set A2 5
+deps C2
+set B2 =D2-0-B3
+clear A3
+set D2 =B4
+set D1 8
+set B2 46
+set B1 -18
+get D3
+evals
+clear C2
+set C3 =D1-C4
+set C5 11
+deps A3
+evals
+set C3 =D1
+deps A3
+set B4 37
+set B1 =A4
+deps B2
+set C5 =4-6
+clear D1
+set C3 =C5-B1
+get B4
+set C3 =B1-4
+show
+set D4 -6
+get C2
+set D1 =B2-B4+C4
+set A4 =A5+B3
+set A4 -7
+set D1 39
+get A3
+get D3
+set A3 0
+clear B4
+evals
+set A1 =B2-7-C5
+get A3
+deps B5
+show
+set A2 =B4
+show
+set C2 =B3
+get D3
+get B1
+set A2 =3
+set A3 =A4
+set D1 -11
+set C2 46
+show
+set A5 =A5
+evals
+show
+get A5
+set B1 =8-D4
+evals
+set C3 =A5+D3+5
+set A5 29
+set A1 -15
+set A2 =A2
+set A2 =C4
+clear B5
+set A3 -13
+set C5 -5
+show
+set A1 34
+get B5
+set B3 =8
+set D4 -19
+set C1 =D5+C2-A4
+evals
+set A2 =A2-D1
+set D4 14
+set A5 33
+set B3 =D5-D2+D1
+set A2 =1
+clear A1
+set A4 =D1
+evals
+deps D1
+set C3 -1
+deps C5
+evals
+set B4 =C2-C2
+set C4 9
+evals
+set C4 -4
+deps A5
+set A2 =D1-5+9
+set A2 =D5
+set D2 44
+show
+evals
+"""
+output = """
+(none)
+(none)
+0
+0
+(none)
+13
+9
+(none)
+10
+(none)
+A1
+37
+A1 = 46 (B2+C4)
+A2 = 5
+B1 = 0 (A4)
+B2 = 46
+B4 = 37
+C3 = -4 (B1-4)
+C5 = -2 (4-6)
+D2 = 37 (B4)
+D3 = 13
+0
+0
+13
+24
+0
+(none)
+A1 = 41 (B2-7-C5)
+A2 = 5
+A3 = 0
+A4 = -7
+B1 = -7 (A4)
+B2 = 46
+C3 = -11 (B1-4)
+C5 = -2 (4-6)
+D1 = 39
+D2 = 0 (B4)
+D3 = 13
+D4 = -6
+A1 = 41 (B2-7-C5)
+A2 = 0 (B4)
+A3 = 0
+A4 = -7
+B1 = -7 (A4)
+B2 = 46
+C3 = -11 (B1-4)
+C5 = -2 (4-6)
+D1 = 39
+D2 = 0 (B4)
+D3 = 13
+D4 = -6
+13
+-7
+A1 = 41 (B2-7-C5)
+A2 = 3 (3)
+A3 = -7 (A4)
+A4 = -7
+B1 = -7 (A4)
+B2 = 46
+C2 = 46
+C3 = -11 (B1-4)
+C5 = -2 (4-6)
+D1 = -11
+D2 = 0 (B4)
+D3 = 13
+D4 = -6
+error: cycle at A5
+29
+A1 = 41 (B2-7-C5)
+A2 = 3 (3)
+A3 = -7 (A4)
+A4 = -7
+B1 = -7 (A4)
+B2 = 46
+C2 = 46
+C3 = -11 (B1-4)
+C5 = -2 (4-6)
+D1 = -11
+D2 = 0 (B4)
+D3 = 13
+D4 = -6
+0
+31
+error: cycle at A2
+A1 = -15
+A2 = 0 (C4)
+A3 = -13
+A4 = -7
+A5 = 29
+B1 = 14 (8-D4)
+B2 = 46
+C2 = 46
+C3 = 47 (A5+D3+5)
+C5 = -5
+D1 = -11
+D2 = 0 (B4)
+D3 = 13
+D4 = -6
+0
+37
+error: cycle at A2
+43
+A4 B3 C1
+(none)
+43
+46
+(none)
+A2 = 0 (D5)
+A3 = -13
+A4 = -11 (D1)
+A5 = 33
+B1 = -6 (8-D4)
+B2 = 46
+B3 = -55 (D5-D2+D1)
+B4 = 0 (C2-C2)
+C1 = 57 (D5+C2-A4)
+C2 = 46
+C3 = -1
+C4 = -4
+C5 = -5
+D1 = -11
+D2 = 44
+D3 = 13
+D4 = 14
+49"""

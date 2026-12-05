@@ -1,19 +1,17 @@
 title = "Grades and a histogram"
 horizon = "day"
-concepts = ["match", "guards", "Map", "Vec"]
+concepts = ["conditionals", "maps"]
 issues = []
 
-contract = """
-func grade(score: i32) -> string
-func histogram(scores: Vec<i32>) -> Map<string, i64>
-"""
-
 prompt = """
-Turn exam scores into letter grades.
+The input has one integer exam score per line. Output one letter grade per
+score, in order: `A` for 90 and up, `B` for 80-89, `C` for 70-79, `D` for 60-69,
+`F` below 60. A score above 100 or below 0 is `invalid`.
 
-`grade` maps a score to "A" (90 and up), "B" (80-89), "C" (70-79), "D" (60-69)
-or "F" (below 60). A score above 100 or below 0 is "invalid".
+After the grades, output one final line counting the letters, in the order
+A B C D F, as `letter=count` separated by single spaces. Letters nobody got are
+left out, and `invalid` is never counted. If no letter was given, the final line
+is empty.
 
-`histogram` counts how many scores fall in each letter. Letters nobody got are
-absent from the map rather than present with a zero.
+Blank lines are skipped.
 """
