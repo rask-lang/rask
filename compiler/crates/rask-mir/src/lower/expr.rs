@@ -2684,6 +2684,8 @@ impl<'a> MirLowerer<'a> {
     /// through memory: the bytes are copied into a slot of the target type, or
     /// the scalar is loaded straight out of the source's.
     ///
+    /// It reads its argument and hands nothing on.
+    ///
     /// The checker's size test runs on the generic body's types; this is where
     /// an instantiation gets judged, so the sizes are checked again here.
     fn lower_transmute(&mut self, value: MirOperand, from: MirType, to: MirType) -> Result<TypedOperand, LoweringError> {
@@ -2713,6 +2715,9 @@ impl<'a> MirLowerer<'a> {
             (true, false) => MirStmtKind::Assign { dst: result, rvalue: MirRValue::Deref(value) },
         };
         self.builder.push_stmt(MirStmt::dummy(stmt));
+        // The bits are copied and the source stays the owner: a target that
+        // would own them too is the program's undefined behaviour.
+        self.builder.note_copy_in(result);
         Ok((MirOperand::Local(result), to))
     }
 
@@ -6796,7 +6801,6 @@ impl<'a> MirLowerer<'a> {
         // named, which is the same trade `fallback::unknown_type` makes: a
         // missing answer reported beats a wrong one emitted.
 
-        crate::dispatch_trace::record(answered_by, &method);
 
         let qualified_name = prefix_of
             .map(|prefix| {
@@ -6807,14 +6811,21 @@ impl<'a> MirLowerer<'a> {
                 format!("{}_{}", base, dispatch_method)
             });
         let qualified_name = match qualified_name {
-            Some(name) => name,
+            Some(name) => {
+                crate::dispatch_trace::record(answered_by, &method);
+                name
+            }
             // Type-driven dispatch failed for a call the checker accepted
             // — an internal invariant violation, surfaced through the
             // MIR-lowering error path rather than a stray print.
             None => {
+                // A receiver of type `T` in a generic body's stand-in: the
+                // method is the bound's (`clone` on a `T: Clone`).
                 if let Some(done) = self.lower_bound_call(expr, &method, &all_args) {
+                    crate::dispatch_trace::record("2_type_param_bound", &method);
                     return Ok(done);
                 }
+                crate::dispatch_trace::record(answered_by, &method);
                 return Err(LoweringError::InvalidConstruct(format!(
                     "method `{}` on receiver of unresolved type — dispatch could \
                      not determine a stdlib type prefix",
@@ -11588,6 +11599,19 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// Block expression: lower each statement, last expression is the value.
+    /// A fresh linear value no variable holds yet owes a consume like a
+    /// named one (mem.linear/L1, conc.async/H1): a statement's value is
+    /// dropped as soon as it's made, a block's last value unless the block
+    /// hands it on. A bare name is a variable, owed where it was bound.
+    pub(super) fn note_unnamed_linear(&mut self, e: &Expr, value: &MirOperand) {
+        let (MirOperand::Local(l), Some(ty)) = (value, self.checked_type_of(e)) else { return };
+        if matches!(e.kind, ExprKind::Ident(_)) || self.builder.is_linear(*l) || !self.ctx.type_defs.is_linear_value(&ty) {
+            return;
+        }
+        let shown = self.ctx.type_defs.display_type_names(&ty).to_string();
+        self.builder.note_linear(*l, crate::Owed { discarded: Some(shown), ..Default::default() });
+    }
+
     pub(super) fn lower_block(&mut self, stmts: &[Stmt]) -> Result<TypedOperand, LoweringError> {
         let mut last_val = MirOperand::Constant(MirConst::Int(0));
         let mut last_ty = MirType::Void;
@@ -11615,6 +11639,7 @@ impl<'a> MirLowerer<'a> {
             if i == stmts.len() - 1 {
                 if let StmtKind::Expr(e) = &stmt.kind {
                     let (val, ty) = self.lower_expr(e)?;
+                    self.note_unnamed_linear(e, &val);
                     last_val = val;
                     last_ty = ty;
                     continue;

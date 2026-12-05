@@ -1908,6 +1908,15 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
+    /// What a linear variable `name` of type `ty` owes.
+    pub(super) fn owed(&self, ty: &Type, name: &str) -> crate::Owed {
+        crate::Owed {
+            consume: self.ctx.type_defs.consume_calls(ty, name),
+            opaque: self.ctx.type_defs.opaque_linear_shape(ty),
+            discarded: None,
+        }
+    }
+
     /// The linear bindings of a pattern over an owned scrutinee are owed
     /// themselves (mem.linear/L5).
     pub(super) fn note_linear_bindings(&mut self, bound: &[(String, Type)]) {
@@ -1916,7 +1925,7 @@ impl<'a> MirLowerer<'a> {
                 continue;
             }
             if let Some(&(local, _)) = self.locals.get(name) {
-                self.builder.note_linear(local, self.ctx.type_defs.consume_calls(ty, name));
+                self.builder.note_linear(local, self.owed(ty, name));
                 self.linear_bindings.insert(local, self.ctx.type_defs.display_type_names(ty).to_string());
                 let debts = self.field_debts(ty, 0);
                 self.note_field_debts(local, name, debts);

@@ -1962,6 +1962,44 @@ impl TypeTable {
         false
     }
 
+    /// Where a resource sits in `ty` when no field path reaches it, so the
+    /// whole value is owed: "a tuple", "a `Vec` element". None for a
+    /// resource itself and for a struct, whose fields are paths.
+    pub fn opaque_linear_shape(&self, ty: &Type) -> Option<String> {
+        if self.is_directly_resource(ty) {
+            return None;
+        }
+        let container = |base: &str| match base {
+            "Vec" => "a `Vec` element".to_string(),
+            "Map" => "a `Map` entry".to_string(),
+            "Set" => "a `Set` element".to_string(),
+            other => format!("a `{}` payload", other),
+        };
+        if ty.as_option().is_some() {
+            return Some("an optional".to_string());
+        }
+        let (id, generic) = match ty {
+            Type::Tuple(_) => return Some("a tuple".to_string()),
+            Type::UnresolvedGeneric { name, args } if !args.is_empty() => return Some(container(name)),
+            Type::Named(id) => (Some(*id), false),
+            Type::Generic { base, args } => (Some(*base), !args.is_empty()),
+            Type::UnresolvedNamed(name) => (self.get_type_id(name.trim()), false),
+            _ => (None, false),
+        };
+        let Some(id) = id else {
+            return Some("a type the checker does not recognise".to_string());
+        };
+        if generic {
+            return Some(container(&self.type_name(id)));
+        }
+        match self.get(id) {
+            Some(rask_types::TypeDef::Enum { .. }) => Some("an enum payload".to_string()),
+            Some(rask_types::TypeDef::Union { .. }) => Some("a union member".to_string()),
+            Some(rask_types::TypeDef::Struct { .. }) => None,
+            _ => Some("a type the checker does not recognise".to_string()),
+        }
+    }
+
     /// `ty` is a `@resource` struct itself, not something holding one. Its own
     /// `take self` methods are what consume it, so their bodies owe nothing.
     /// By id rather than by `Named`: a stdlib call's `File` can arrive as

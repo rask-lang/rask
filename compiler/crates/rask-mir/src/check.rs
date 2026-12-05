@@ -141,7 +141,8 @@ pub enum Finding {
     BoundMidChain { name: String, ty: String, at: Span, next_test: Span },
     /// A value the frame doesn't own handed on: a parameter without
     /// `take`, or a closure's capture.
-    GaveAwayBorrowed { name: String, at: Span, owner: Lender },
+    /// `to` is the callee's symbol when a call took it.
+    GaveAwayBorrowed { name: String, at: Span, owner: Lender, to: Option<String> },
     /// A value the frame doesn't own returned: its owner and the caller
     /// would both hold it.
     ReturnedBorrowed { name: String, at: Span, owner: Lender },
@@ -153,7 +154,10 @@ pub enum Finding {
     /// `Heap`, whose fix is `drop` rather than a consuming method.
     /// `on_try` when a failed `try` is what ends it, with where the value
     /// was acquired.
-    NotConsumed { name: String, at: Span, maybe: bool, heap: bool, on_try: Option<Span>, consume: Vec<String> },
+    /// `opaque` says where the resource sits when no field path reached it.
+    /// A bare statement made a linear value and nothing named it.
+    Discarded { ty: String, at: Span },
+    NotConsumed { name: String, at: Span, maybe: bool, heap: bool, on_try: Option<Span>, consume: Vec<String>, opaque: Option<String> },
     /// A statement that runs while `name` owes a consumption with no
     /// cleanup committed for it, and commits nothing itself: a panic in it
     /// would leak the value (mem.linear/L7). `ensure` when the statement is
@@ -525,7 +529,7 @@ impl Frame<'_> {
     }
 
     fn consume_of(&self, l: LocalId) -> Vec<String> {
-        self.func.linear_locals.get(&l).cloned().unwrap_or_default()
+        self.func.linear_locals.get(&l).map(|o| o.consume.clone()).unwrap_or_default()
     }
 
     fn cause_of(&self, l: LocalId) -> rask_check::MoveCause {
@@ -554,9 +558,9 @@ impl Frame<'_> {
     /// Hand `v` on at `at`. A parameter the caller only lent can't be; that
     /// is reported, and the value is taken as still there so its later reads
     /// aren't reported too.
-    fn give(&self, v: LocalId, at: Span, state: &mut State, report: &mut impl FnMut(Finding)) {
+    fn give(&self, v: LocalId, at: Span, to: Option<&str>, state: &mut State, report: &mut impl FnMut(Finding)) {
         if let Some(owner) = self.lender(v, true) {
-            report(Finding::GaveAwayBorrowed { name: self.name_of(v), at, owner });
+            report(Finding::GaveAwayBorrowed { name: self.name_of(v), at, owner, to: to.map(str::to_string) });
             return;
         }
         state.insert(v, Gone::Moved(at));
@@ -586,7 +590,10 @@ impl Frame<'_> {
     /// A new value written into linear variable `l` while it may still
     /// hold the old one, which would be thrown away unconsumed.
     fn overwrite(&self, l: LocalId, at: Span, state: &State, report: &mut impl FnMut(Finding)) {
-        if owes(state.get(&l).copied()) != Owes::No {
+        // An unnamed value left owing was dropped where it was made; `held`
+        // reports it there.
+        let unnamed = self.func.linear_locals.get(&l).is_some_and(|o| o.discarded.is_some());
+        if !unnamed && owes(state.get(&l).copied()) != Owes::No {
             report(Finding::Overwritten { name: self.name_of(l), at, consume: self.consume_of(l) });
         }
     }
@@ -609,9 +616,16 @@ impl Frame<'_> {
                 Owes::Some => true,
                 Owes::No => continue,
             };
+            if let Some(ty) = self.func.linear_locals.get(&l).and_then(|o| o.discarded.clone()) {
+                if let Some(made) = self.acquired_at(l) {
+                    report(Finding::Discarded { ty, at: made });
+                }
+                continue;
+            }
             let heap = self.func.locals.iter().any(|x| x.id == l && matches!(x.ty, MirType::Heap(_)));
             let on_try = on_try.then(|| self.acquired_at(l)).flatten();
-            report(Finding::NotConsumed { name: self.name_of(l), at, maybe, heap, on_try, consume: self.consume_of(l) });
+            let opaque = self.func.linear_locals.get(&l).and_then(|o| o.opaque.clone());
+            report(Finding::NotConsumed { name: self.name_of(l), at, maybe, heap, on_try, consume: self.consume_of(l), opaque });
         }
     }
 
@@ -1025,6 +1039,8 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
     }
     let mut ensures: Vec<Ensure> = Vec::new();
     let mut id_of: HashMap<(usize, usize), usize> = HashMap::new();
+    // The ensure whose body each cleanup block is part of.
+    let mut body_of: HashMap<usize, usize> = HashMap::new();
     for (bi, b) in func.blocks.iter().enumerate() {
         for (si, stmt) in b.statements.iter().enumerate() {
             let MirStmtKind::EnsurePush { cleanup_block } = &stmt.kind else { continue };
@@ -1041,6 +1057,7 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
             }
             let mut e = Ensure { at: stmt.span, used: Default::default(), consumed: Default::default() };
             for c in body.iter().filter_map(|c| index.get(c)) {
+                body_of.insert(*c, ensures.len());
                 let block = &func.blocks[*c];
                 for s in &block.statements {
                     e.consumed.extend(given(s));
@@ -1078,12 +1095,21 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
         }
         e.used.iter().any(|u| overlap(u, g)).then_some(EnsureNeeds::Reads)
     };
+    // The ensures registered when each one was: by the time its body runs,
+    // it and every later one have run, and these are what's left (LIFO).
+    let earlier: std::cell::RefCell<HashMap<usize, std::collections::BTreeSet<usize>>> = Default::default();
     let run = |bi: usize, state: &mut std::collections::BTreeSet<usize>, report: &mut dyn FnMut(usize, LocalId, EnsureNeeds, Span)| {
         let block = &func.blocks[bi];
+        if let Some(e) = body_of.get(&bi) {
+            let earlier = earlier.borrow();
+            state.retain(|x| earlier.get(e).is_some_and(|b| b.contains(x)));
+        }
         for (si, stmt) in block.statements.iter().enumerate() {
             match &stmt.kind {
                 MirStmtKind::EnsurePush { .. } => {
-                    state.insert(id_of[&(bi, si)]);
+                    let e = id_of[&(bi, si)];
+                    earlier.borrow_mut().entry(e).or_default().extend(state.iter().copied());
+                    state.insert(e);
                     continue;
                 }
                 MirStmtKind::EnsureHookPop { .. } => {
@@ -1503,6 +1529,7 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         Finding::EnsureMaybeConsumed { ensure_at: at, .. }
         | Finding::CommitDeferred { at, .. }
         | Finding::NotConsumed { at, .. }
+        | Finding::Discarded { at, .. }
         | Finding::Overwritten { at, .. }
         | Finding::CarriesLinear { at, .. }
         | Finding::CarriesUncloneable { at, .. }
@@ -1754,7 +1781,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                     read(l, stmt.span, state, report);
                 }
                 if let Some(v) = frame.op_variable(value) {
-                    frame.give(v, stmt.span, state, report);
+                    frame.give(v, stmt.span, None, state, report);
                 }
             }
             if frame.variable(p).is_some() && matches!(stmt.kind, MirStmtKind::Store { .. }) {
@@ -1767,7 +1794,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
             if uses::stmt_def(stmt).is_some_and(|d| frame.returned.contains(&d)) {
                 frame.give_back(p, stmt.span, state, report);
             } else {
-                frame.give(p, stmt.span, state, report);
+                frame.give(p, stmt.span, None, state, report);
             }
             if let Some(d) = uses::stmt_def(stmt) {
                 state.remove(&d);
@@ -1782,7 +1809,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                     read(l, stmt.span, state, report);
                 }
                 if let Some(v) = frame.op_variable(a).filter(|_| frame.gives(func, i)) {
-                    frame.give(v, stmt.span, state, report);
+                    frame.give(v, stmt.span, Some(&func.name), state, report);
                 }
             }
         } else {
@@ -1833,7 +1860,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
             } else if into_return {
                 frame.give_back(v, stmt.span, state, report);
             } else {
-                frame.give(v, stmt.span, state, report);
+                frame.give(v, stmt.span, None, state, report);
             }
         }
         match &stmt.kind {

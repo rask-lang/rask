@@ -274,6 +274,20 @@ pub struct Scope {
     pub end: Option<(BlockId, usize)>,
 }
 
+/// What a linear variable owes, for the message when it isn't paid.
+#[derive(Debug, Clone, Default)]
+pub struct Owed {
+    /// The calls that would consume it, spelled for the fix
+    /// (`conn.close()`, `drop(frame)`); empty when the type names none.
+    pub consume: Vec<String>,
+    /// Where the resource sits when no field path reaches it ("a tuple"),
+    /// so the whole variable is owed.
+    pub opaque: Option<String>,
+    /// The type, when a bare statement produced the value and nothing ever
+    /// named it: `spawn { ... }` with no `let`.
+    pub discarded: Option<String>,
+}
+
 /// MIR function
 #[derive(Debug, Clone)]
 pub struct MirFunction {
@@ -296,9 +310,7 @@ pub struct MirFunction {
     /// The variables whose value has to be consumed exactly once (a
     /// resource, a `Heap`, a container of them), from the checker's type.
     /// The ownership check reports one still held where the function ends.
-    /// Each comes with the calls that would consume it, spelled for the fix
-    /// (`conn.close()`, `drop(frame)`); empty when the type names none.
-    pub linear_locals: std::collections::BTreeMap<LocalId, Vec<String>>,
+    pub linear_locals: std::collections::BTreeMap<LocalId, Owed>,
     /// Temporaries holding `none`: a linear variable given one owes nothing.
     pub empty_values: std::collections::BTreeSet<LocalId>,
     /// Locals holding a field read that isn't Copy: a view of storage the
@@ -371,6 +383,9 @@ pub struct MirFunction {
     /// conc.sync/SH7). MIR types erase what a `Vec` holds, so lowering
     /// asks the checker's type.
     pub task_bound: std::collections::BTreeMap<LocalId, TaskBoundVar>,
+    /// The name the program declared: `close` for `Conn_close`. None for
+    /// a function lowering made itself. Messages name a callee by it.
+    pub source_name: Option<String>,
     /// The tasks spawned here that carry their captures: each works on its
     /// own copy of what it captured (conc.async/S4).
     pub carrying_tasks: Vec<CarryingTask>,

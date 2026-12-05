@@ -781,6 +781,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
             found
         })
         .collect();
+    // A callee as the program wrote it: `close`, not `Conn_close`.
+    let written: HashMap<&str, &str> =
+        functions.iter().filter_map(|f| Some((f.name.as_str(), f.source_name.as_deref()?))).collect();
+    let as_written = |callee: String| written.get(callee.as_str()).map_or(callee.clone(), |w| w.to_string());
     let convert = |f: rask_mir::check::Finding| {
             use rask_mir::check::{Finding, Lender};
             use rask_mir::ViewKind;
@@ -811,9 +815,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::LinearWildcardDiscard { position, type_name: p.ty }, p.at)
                 }
-                Finding::GaveAwayBorrowed { name, at, owner } => match owner {
+                Finding::GaveAwayBorrowed { name, at, owner, to } => match owner {
                     Lender::Param { declared_at, is_mutate, of_closure } => {
-                        (K::ConsumeBorrowedParam { name, declared_at, is_mutate, sink: None, of_closure }, at)
+                        let sink = to.and_then(|t| written.get(t.as_str()).map(|w| w.to_string()));
+                        (K::ConsumeBorrowedParam { name, declared_at, is_mutate, sink, of_closure }, at)
                     }
                     Lender::Capture { closure_at, ty, linear } => (
                         K::ConsumeBorrowedCapture { name, closure_at, ty: Some(ty).filter(|t| !t.is_empty()), linear },
@@ -885,10 +890,12 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::EnsureMaybeConsumed { name, ensure_at, consumed_at } => {
                     (K::EnsureMaybeConsumed { name, ensure_at, consumed_at }, ensure_at)
                 }
+                Finding::Discarded { ty, at } => (K::ResourceDiscardedAsStatement { type_name: ty }, at),
                 Finding::NotConsumed { name, at, heap: true, .. } => (K::OwnedNotConsumed { name }, at),
                 Finding::NotConsumed { name, at, on_try: Some(acquired_at), consume, .. } => {
                     (K::ResourceLeaksOnTry { name, acquired_at, consume }, at)
                 }
+                Finding::NotConsumed { name, at, opaque: Some(where_), .. } => (K::ResourceNotConsumedOpaque { name, where_ }, at),
                 Finding::NotConsumed { name, at, consume, .. } => (K::ResourceNotConsumed { name, consume }, at),
                 Finding::ViewReplaced { view, at } => (
                     K::ViewOutlivedReplace {
@@ -947,6 +954,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 }
                 Finding::HeldChanged { collection, form, held_at, operation, via, at } => {
                     let operation = operation.to_string();
+                    let via = via.map(as_written);
                     let kind = match form {
                         rask_mir::HoldForm::With => {
                             K::WithBlockStructuralMutation { collection, operation, via, binding_span: held_at }
@@ -980,7 +988,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     use rask_mir::check::views::Owner;
                     let (name, bound_at) = view.bound.unwrap_or((view.path.clone(), view.at));
                     let sink = match into {
-                        Owner::TakeArg(callee) => Some(callee),
+                        Owner::TakeArg(callee) => Some(as_written(callee)),
                         Owner::Variable(binding) => Some(binding),
                         _ => None,
                     };
@@ -1087,7 +1095,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                                 }
                             },
                         },
-                        Owner::TakeArg(callee) => Sink::TakeArg { callee },
+                        Owner::TakeArg(callee) => Sink::TakeArg { callee: as_written(callee) },
                         Owner::Closure => Sink::Closure,
                         Owner::WithValue(binding) => Sink::WithValue { binding },
                         Owner::Returned => Sink::Return,
@@ -1103,7 +1111,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     use rask_mir::check::PointerLoss as L;
                     let loss = match loss {
                         L::Resized { operation, via } => {
-                            rask_ownership::PointerLoss::Resized { operation: operation.to_string(), via }
+                            rask_ownership::PointerLoss::Resized { operation: operation.to_string(), via: via.map(as_written) }
                         }
                         L::Moved => rask_ownership::PointerLoss::Moved,
                         L::Replaced => rask_ownership::PointerLoss::Replaced,

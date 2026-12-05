@@ -326,6 +326,8 @@ pub enum MoveCause {
     Unique { type_name: String },
     /// A linear value: consumed exactly once (mem.linear/L1).
     Resource { type_name: String },
+    /// A `Heap<T>` box: consuming it frees the block (mem.heap).
+    HeapBox,
     /// Nothing to blame: a type parameter, a type not settled enough to say.
     Unknown,
 }
@@ -342,6 +344,9 @@ impl TypeTable {
         let type_name = format!("{}", self.display_type_names(ty));
         // Before size: a resource moves because it's linear, and blaming the
         // copy threshold suggested `.clone()` on a value that has none.
+        if ty.heap_payload().is_some() {
+            return MoveCause::HeapBox;
+        }
         if self.is_linear_value(ty) {
             return MoveCause::Resource { type_name };
         }

@@ -26,7 +26,6 @@ func open_file() -> File or OpenError {
 func drops_in_an_arm() {
     let result = open_file()
     // ERROR: the `File` arm drops the file without consuming it [E0816]
-    // ERROR: until the tree walk is deleted, `rask check` says never consumed [E0805]
     match result {
         File => {},
         OpenError as e => {},

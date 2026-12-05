@@ -648,7 +648,7 @@ impl ToDiagnostic for crate::OwnershipError {
                         ),
                         "read through the new name, or keep the edge in a `Link<T>?` field where the rack maintains it".to_string(),
                     ),
-                    MoveReason::Owned => (
+                    MoveReason::Owned | MoveReason::Type(rask_check::MoveCause::HeapBox) => (
                         format!(
                             "`{}` is a Heap box — it was consumed there, and its \
                              memory went with it",
@@ -681,7 +681,7 @@ impl ToDiagnostic for crate::OwnershipError {
                         "`{}` is @resource — moved on one branch but not the other",
                         type_name
                     ),
-                    MoveReason::Owned => format!(
+                    MoveReason::Owned | MoveReason::Type(rask_check::MoveCause::HeapBox) => format!(
                         "`{}` is a Heap box — consumed on one branch but not the other, \
                          and after the branches join the compiler has to assume it went",
                         name

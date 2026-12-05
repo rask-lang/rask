@@ -10186,54 +10186,6 @@ impl<'a> OwnershipChecker<'a> {
     /// consumption. (No container takes a linear value at all now —
     /// `mem.resource-types/RC1`–RC3 reject it at the type.)
 
-    /// Why the field walk can't reach a resource inside this type — `None` when it
-    /// can, i.e. the type is a plain struct with named fields. Every shape that
-    /// holds values without giving them a field path is listed, so a type matching
-    /// none of them is reported as unrecognised rather than joining the bucket in
-    /// silence.
-    fn opaque_resource_shape(&self, ty: &Type) -> Option<String> {
-        if ty.as_option().is_some() {
-            return Some("an optional".to_string());
-        }
-        if let Type::Tuple(_) = ty {
-            return Some("a tuple".to_string());
-        }
-        if let Type::UnresolvedGeneric { name, args } = ty {
-            if !args.is_empty() {
-                let base = name;
-                return Some(Self::container_shape(base));
-            }
-        }
-        let args = match ty {
-            Type::Generic { args, .. } => args.clone(),
-            _ => Vec::new(),
-        };
-        let Some(id) = self.named_type_id(ty) else {
-            return Some("a type the checker does not recognise".to_string());
-        };
-        let name = self.program.types.type_name(id);
-        let base = name.as_str().to_string();
-        if !args.is_empty() {
-            return Some(Self::container_shape(&base));
-        }
-        match self.program.types.get(id) {
-            Some(rask_types::TypeDef::Enum { .. }) => Some("an enum payload".to_string()),
-            Some(rask_types::TypeDef::Union { .. }) => Some("a union member".to_string()),
-            Some(rask_types::TypeDef::Struct { .. }) => None,
-            _ => Some("a type the checker does not recognise".to_string()),
-        }
-    }
-
-    fn container_shape(base: &str) -> String {
-        match base {
-            "Vec" => "a `Vec` element".to_string(),
-            "Map" => "a `Map` entry".to_string(),
-            "Set" => "a `Set` element".to_string(),
-            other => format!("a `{}` payload", other),
-        }
-    }
-
-    /// The type carries `@resource` itself, as opposed to merely containing one.
     fn is_directly_resource(&self, ty: &Type) -> bool {
         self.program.types.is_directly_resource(ty)
     }
@@ -11188,10 +11140,8 @@ impl<'a> OwnershipChecker<'a> {
             self.resource_field_debts.insert(name.to_string(), paths);
             return;
         }
-        if !self.is_directly_resource(ty) {
-            if let Some(shape) = self.opaque_resource_shape(ty) {
-                self.coarse_resources.insert(name.to_string(), shape);
-            }
+        if let Some(shape) = self.program.types.opaque_linear_shape(ty) {
+            self.coarse_resources.insert(name.to_string(), shape);
         }
     }
 

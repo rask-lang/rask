@@ -65,6 +65,7 @@ impl BlockBuilder {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
+            source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
             windows: Default::default(),
@@ -260,10 +261,9 @@ impl BlockBuilder {
         }
     }
 
-    /// `local` holds a value that has to be consumed exactly once, by one of
-    /// `consume`.
-    pub fn note_linear(&mut self, local: LocalId, consume: Vec<String>) {
-        self.function.linear_locals.insert(local, consume);
+    /// `local` holds a value that has to be consumed exactly once.
+    pub fn note_linear(&mut self, local: LocalId, owed: crate::Owed) {
+        self.function.linear_locals.insert(local, owed);
     }
 
     pub fn is_linear(&self, local: LocalId) -> bool {
@@ -359,6 +359,10 @@ impl BlockBuilder {
     }
 
     /// `local` is a variable declared `let`.
+    pub fn note_source_name(&mut self, name: String) {
+        self.function.source_name = Some(name);
+    }
+
     pub fn note_let(&mut self, local: LocalId) {
         self.function.let_locals.insert(local);
     }

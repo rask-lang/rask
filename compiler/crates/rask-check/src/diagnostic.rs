@@ -1847,6 +1847,7 @@ impl ToDiagnostic for crate::TypeError {
                     MoveCause::OwnsHeapMemory { .. } => format!("`{ty}` owns heap memory"),
                     MoveCause::Unique { .. } => format!("`{ty}` is @unique"),
                     MoveCause::Resource { .. } => format!("`{ty}` is a resource"),
+                    MoveCause::HeapBox => format!("`{ty}` is a Heap box"),
                     MoveCause::Unknown => format!("`{ty}` moves rather than copies"),
                 };
                 Diagnostic::error(format!("`[x; n]` repeats a `{ty}`, which isn't Copy"))

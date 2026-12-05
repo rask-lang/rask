@@ -63,33 +63,12 @@ pub struct CompilerConfig {
     /// The root package is a claims package, so it may declare claims
     /// (type.claims/CL2). Nothing else may.
     pub claims: bool,
-    /// Which checker gives the ownership verdict.
-    pub ownership: OwnershipCheck,
-}
-
-/// Which checker gives the ownership verdict while the check moves onto MIR
-/// (v0.8 part B, #2123).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum OwnershipCheck {
-    /// The syntax-tree walk in `rask-ownership`.
-    #[default]
-    Tree,
-    /// The check on MIR. The tree walk still runs, because lowering reads
-    /// what it works out, but its errors aren't reported, and every
-    /// non-generic function is lowered whether or not anything calls it.
-    Mir,
 }
 
 impl CompilerConfig {
     /// A config for `cfg` with no opt-in warnings turned on.
     pub fn new(cfg: CfgConfig) -> Self {
-        Self { cfg, warn: Vec::new(), claims: false, ownership: OwnershipCheck::Tree }
-    }
-
-    /// The ownership verdict comes from the MIR check.
-    pub fn with_mir_ownership(mut self) -> Self {
-        self.ownership = OwnershipCheck::Mir;
-        self
+        Self { cfg, warn: Vec::new(), claims: false }
     }
 
     /// For compiling a package's claims (type.claims).
@@ -738,9 +717,6 @@ fn check_loaded_scoped(
     // --- Ownership (non-blocking — accumulate and continue) ---
     let ownership_result =
         rask_ownership::check_ownership(&typed, &parse_result.decls, &stdlib_decls);
-    if config.ownership == OwnershipCheck::Tree {
-        diags.extend(ownership_result.errors.iter().map(|e| e.to_diagnostic()));
-    }
     if diags[round_start..].iter().any(|d| matches!(d.severity, Severity::Error)) {
         break (typed, ownership_result);
     }
@@ -803,6 +779,11 @@ fn check_loaded_scoped(
         diags.extend(comptime_diagnostics_for(&parse_result.decls, &typed, &config.cfg));
     }
 
+    // --- Ownership verdict, on MIR ---
+    if !diags.iter().any(|d| matches!(d.severity, Severity::Error)) {
+        diags.extend(ownership_diagnostics(&parse_result.decls, &typed, builtin_modules(&parse_result.decls), &config.cfg, &source_files));
+    }
+
     drop_stdlib_cascade(&mut diags);
     if diags.iter().any(|d| matches!(d.severity, Severity::Error)) {
         return PipelineOutput::fail_with_sources(diags, source_files);
@@ -855,10 +836,9 @@ fn mono_error_diagnostic(e: &rask_mono::MonomorphizeError) -> Diagnostic {
                  instead of a type argument",
             )
             .with_why(
-                "native code is one copy per set of type arguments, and here every \
-                 copy calls one with a bigger type, so there is no finite set to \
-                 compile [ctrl.comptime/CT68]. The interpreter runs it, because it \
-                 makes no copies",
+                "a generic is built and checked as one copy per set of type \
+                 arguments, and here every copy calls one with a bigger type, so \
+                 there is no finite set of copies [ctrl.comptime/CT68]",
             ),
         rask_mono::MonomorphizeError::ValueTooLarge { ty, bytes, span } => {
             rask_check::TypeError::ValueTooLarge { ty: ty.clone(), bytes: Some(*bytes), span: *span }
@@ -969,6 +949,68 @@ fn comptime_diagnostics_for(
     };
     diags.extend(fold_comptime(decls, typed, &mono, Some(cfg)).1);
     diags
+}
+
+/// The ownership check, run on MIR for every function the program declares:
+/// `main` and what it reaches, each function nothing calls, each `test` and
+/// `benchmark` block, and each generic body at its own type parameters
+/// (`Roots::Every`). A mistake in code nothing runs yet is still a mistake.
+///
+/// The program built for codegen is monomorphized from its real roots
+/// (`finalize_compile`), so nothing checked here only for the check's sake
+/// reaches the binary. Building this second one costs a few tenths of a
+/// second on the largest example.
+pub fn ownership_diagnostics(
+    decls: &[Decl],
+    typed: &TypedProgram,
+    package_modules: HashSet<String>,
+    cfg: &CfgConfig,
+    source_files: &[(PathBuf, String)],
+) -> Vec<Diagnostic> {
+    let mut decls = runners::with_every_entry(decls);
+    write_back_inferred_params(&mut decls, typed);
+    let mut stdlib = rask_stdlib::StubRegistry::compilable_decls();
+    typed.rewrite_checked_nodes(&mut stdlib);
+    decls.extend(stdlib);
+    // The verdict needs the program built; one that can't be built has no
+    // verdict, and saying nothing would pass it.
+    let mono = match rask_mono::monomorphize(typed, &decls, package_modules.clone(), rask_mono::Roots::Every) {
+        Ok(mono) => mono,
+        Err(e) => return vec![mono_error_diagnostic(&e)],
+    };
+    let (folded, _) = fold_comptime(&decls, typed, &mono, Some(cfg));
+    let sources = source_map(source_files);
+    let input = emit::BackEnd {
+        mono: &mono,
+        typed,
+        decls: &decls,
+        folded: &folded,
+        package_modules: &package_modules,
+        sources: &sources,
+    };
+    match emit::check_ownership(&input) {
+        Ok(found) => found,
+        Err(errors) => errors
+            .into_iter()
+            .map(|e| Diagnostic::error(format!("internal compiler error: {e}")).with_code("E0999"))
+            .collect(),
+    }
+}
+
+/// The stdlib modules `decls` import. Another package's members are reached
+/// through names already qualified, never through it.
+pub fn builtin_modules(decls: &[Decl]) -> HashSet<String> {
+    let mut modules = HashSet::new();
+    for decl in decls {
+        if let DeclKind::Import(import) = &decl.kind {
+            if let Some(first) = import.path.first() {
+                if rask_resolve::is_builtin_module(first) {
+                    modules.insert(first.clone());
+                }
+            }
+        }
+    }
+    modules
 }
 
 /// Check a multi-file package.
@@ -1335,9 +1377,6 @@ fn check_package_scoped(
         // --- Ownership (non-blocking) ---
         let ownership_result =
             rask_ownership::check_ownership(&typed, &pkg_ctx.all_decls, &stdlib_decls);
-        if config.ownership == OwnershipCheck::Tree {
-            diags.extend(ownership_result.errors.iter().map(|e| e.to_diagnostic()));
-        }
         if diags[round_start..].iter().any(|d| matches!(d.severity, Severity::Error)) {
             break (typed, ownership_result);
         }
@@ -1394,6 +1433,12 @@ fn check_package_scoped(
     // --- Comptime folds (CT1) and comptime tests (T11) ---
     if !diags.iter().any(|d| matches!(d.severity, Severity::Error)) {
         diags.extend(comptime_diagnostics_for(&pkg_ctx.all_decls, &typed, &config.cfg));
+    }
+
+    // --- Ownership verdict, on MIR ---
+    if !diags.iter().any(|d| matches!(d.severity, Severity::Error)) {
+        let modules = builtin_modules(&pkg_ctx.all_decls);
+        diags.extend(ownership_diagnostics(&pkg_ctx.all_decls, &typed, modules, &config.cfg, &source_files));
     }
 
     drop_stdlib_cascade(&mut diags);
@@ -1481,19 +1526,7 @@ pub fn compile_package_with(
     config: &CompilerConfig,
     transform: impl FnOnce(&mut Vec<Decl>, &TypedProgram),
 ) -> PipelineOutput<CompileResult> {
-    // The stdlib modules the program imports. Another package's members
-    // are reached through names already qualified, never through it.
-    let mut package_modules = HashSet::new();
-    for decl in &pkg_ctx.all_decls {
-        if let DeclKind::Import(import) = &decl.kind {
-            if let Some(first) = import.path.first() {
-                if rask_resolve::is_builtin_module(first) {
-                    package_modules.insert(first.clone());
-                }
-            }
-        }
-    }
-
+    let package_modules = builtin_modules(&pkg_ctx.all_decls);
     let check_output = check_package(pkg_ctx, config);
     finalize_compile(check_output, package_modules, config, transform)
 }
@@ -1580,10 +1613,7 @@ fn finalize_compile_inner(
     transform(&mut check.decls, &check.typed);
 
     // --- Monomorphize ---
-    let mono = rask_mono::monomorphize(&check.typed, &check.decls, package_modules.clone(), match config.ownership {
-        OwnershipCheck::Tree => rask_mono::Roots::Main,
-        OwnershipCheck::Mir => rask_mono::Roots::Every,
-    });
+    let mono = rask_mono::monomorphize(&check.typed, &check.decls, package_modules.clone(), rask_mono::Roots::Main);
     let mono = match mono {
         Ok(m) => m,
         Err(e) => {

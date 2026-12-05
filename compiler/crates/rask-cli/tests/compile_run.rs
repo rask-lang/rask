@@ -3061,17 +3061,17 @@ fn error_a_task_local_shared_cannot_be_sent() {
 }
 
 // ctrl.comptime/CT68: a generic that recurses at a bigger type stops at the
-// depth limit with the chain, instead of hanging the compiler (#1663). The
-// interpreter has nothing to instantiate and answers.
+// depth limit with the chain, instead of hanging the compiler (#1663). Both
+// backends: the ownership check runs on the built copies, so the interpreter
+// has no verdict for it either.
 #[test]
 fn polymorphic_recursion_stops_at_the_depth_limit() {
-    let (_stdout, stderr, code) = run_capture("--native", "polymorphic_recursion.rk");
-    assert_ne!(code, 0, "native has no finite set of copies to build: {stderr}");
-    assert!(stderr.contains("E0927"), "{stderr}");
-    assert!(stderr.contains("`nest<i64>` needs `nest<Vec<i64>>`"), "the chain starts readable: {stderr}");
-    let (stdout, stderr, code) = run_capture("--interp", "polymorphic_recursion.rk");
-    assert_eq!(code, 0, "{stderr}");
-    assert_eq!(stdout, "0\n");
+    for backend in ["--native", "--interp"] {
+        let (_stdout, stderr, code) = run_capture(backend, "polymorphic_recursion.rk");
+        assert_ne!(code, 0, "{backend}: there is no finite set of copies to build: {stderr}");
+        assert!(stderr.contains("E0927"), "{backend}: {stderr}");
+        assert!(stderr.contains("`nest<i64>` needs `nest<Vec<i64>>`"), "{backend}: the chain starts readable: {stderr}");
+    }
 }
 
 #[test]
@@ -5106,12 +5106,8 @@ fn a_task_bound_closure_is_refused_at_spawn() {
         assert_eq!(stdout, "15\n", "{mode}");
     }
     // A closure in a generic body captures a `T`, so it's decided per
-    // instantiation: `keep<i64>`'s crosses, `keep<Link<Node>>`'s doesn't. The
-    // same goes for a task block written in the generic body itself.
-    for (fixture, line) in [
-        ("spawn_generic_closure_with_link.rk", 27),
-        ("spawn_generic_block_with_link.rk", 13),
-    ] {
+    // instantiation: `keep<i64>`'s crosses, `keep<Link<Node>>`'s doesn't.
+    for (fixture, line) in [("spawn_generic_closure_with_link.rk", 27)] {
         for mode in ["--interp", "--native"] {
             let (stdout, stderr, code) = run_capture(mode, fixture);
             assert_ne!(code, 0, "{mode} {fixture}: the link spawn has to fail; stdout: {stdout}");
@@ -5122,6 +5118,14 @@ fn a_task_bound_closure_is_refused_at_spawn() {
             );
             assert!(stderr.contains(&format!("{fixture}:{line}:")), "{mode} {fixture}: {stderr}");
         }
+    }
+    // A task block written in the generic body itself is checked in each
+    // built copy, so `keep<Link<Node>>`'s is refused before anything runs.
+    for mode in ["--interp", "--native"] {
+        let (stdout, stderr, code) = run_capture(mode, "spawn_generic_block_with_link.rk");
+        assert_ne!(code, 0, "{mode}: the link spawn has to be refused; stdout: {stdout}");
+        assert!(stderr.contains("E0901") && stderr.contains("`x` holds a link"), "{mode}: {stderr}");
+        assert!(stderr.contains("spawn_generic_block_with_link.rk:14:"), "{mode}: {stderr}");
     }
     for mode in ["--interp", "--native"] {
         let (stdout, stderr, code) = run_capture(mode, "spawn_generic_closure_that_may_cross.rk");
@@ -6986,7 +6990,7 @@ trunc_inf inf
 // someone adds a guessing step back, the assert names it.
 #[test]
 fn method_dispatch_never_falls_back_to_guessing() {
-    const ALLOWED: &[&str] = &["0_checker_recorded", "1_synthetic_local"];
+    const ALLOWED: &[&str] = &["0_checker_recorded", "1_synthetic_local", "2_type_param_bound"];
     // Between them: primitives and floats, enums behind a `T or E`, a `.lock()`
     // guard receiver, a multi-parameter generic with an interface bound, a comptime
     // block, a slice receiver, and collections.
@@ -11128,10 +11132,10 @@ fn spawn_through_any_panics_without_its_block() {
 #[test]
 fn ownership_on_mir_finds_reads_after_a_move() {
     let out = Command::new(rask_binary())
-        .arg("ownership")
+        .arg("check")
         .arg(fixture("moves_on_mir.rk"))
         .output()
-        .expect("failed to run rask ownership");
+        .expect("failed to run rask check");
     let combined = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let mut sites = error_sites(&combined);
     sites.retain(|(_, c)| c.is_some());
@@ -11154,10 +11158,10 @@ fn ownership_on_mir_finds_reads_after_a_move() {
 #[test]
 fn ownership_on_mir_keeps_parameters_the_callers() {
     let out = Command::new(rask_binary())
-        .arg("ownership")
+        .arg("check")
         .arg(fixture("params_on_mir.rk"))
         .output()
-        .expect("failed to run rask ownership");
+        .expect("failed to run rask check");
     let combined = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let mut sites = error_sites(&combined);
     sites.retain(|(_, c)| c.is_some());
@@ -11177,10 +11181,10 @@ fn ownership_on_mir_keeps_parameters_the_callers() {
 #[test]
 fn ownership_on_mir_follows_fields_moved_out() {
     let out = Command::new(rask_binary())
-        .arg("ownership")
+        .arg("check")
         .arg(fixture("fields_on_mir.rk"))
         .output()
-        .expect("failed to run rask ownership");
+        .expect("failed to run rask check");
     let combined = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let mut sites = error_sites(&combined);
     sites.retain(|(_, c)| c.is_some());

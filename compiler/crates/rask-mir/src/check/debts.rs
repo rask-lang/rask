@@ -137,6 +137,7 @@ pub(super) fn unpaid(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Find
                 heap: false,
                 on_try: None,
                 consume: Vec::new(),
+                opaque: None,
             });
         }
     }

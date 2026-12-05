@@ -2144,10 +2144,11 @@ impl<'a> MirContext<'a> {
         }
     }
 
-    /// `declared_verdict` of the type the checker recorded for `node_id` in
-    /// the generic body, before the instance's arguments go in.
+    /// The type the checker recorded for `node_id` in the generic body,
+    /// before the instance's arguments go in, moves whatever they are. An
+    /// unbounded `T` doesn't: the body can't tell.
     pub fn declared_moves(&self, node_id: NodeId) -> bool {
-        self.node_types.global.get(&node_id).is_some_and(|t| self.declared_verdict(t) != rask_check::CopyVerdict::Copy)
+        self.node_types.global.get(&node_id).is_some_and(|t| self.declared_verdict(t) == rask_check::CopyVerdict::Move)
     }
 
     pub fn lookup_raw_type(&self, node_id: NodeId) -> Option<std::borrow::Cow<'a, Type>> {
@@ -5102,6 +5103,9 @@ impl<'a> MirLowerer<'a> {
         // Which names this body reassigns (see `reassigned_names`). Scanned once
         // here rather than tracked as lowering goes, because the question is
         // about statements the ensure hasn't reached yet.
+        if const_init.is_none() {
+            lowerer.builder.note_source_name(fn_decl.name.clone());
+        }
         lowerer.reassigned_names = Self::collect_reassigned(&fn_decl.body);
         lowerer.pointer_rebound = Self::collect_reassigned_apart_from_pointer_steps(&fn_decl.body);
         lowerer.ensure_read_names = Self::collect_ensure_reads(&fn_decl.body);
@@ -5175,7 +5179,7 @@ impl<'a> MirLowerer<'a> {
             let consumes_itself = param.name == "self"
                 && checked_param.as_ref().is_some_and(|t| ctx.type_defs.take_self_consumes(t));
             if param.is_take && !consumes_itself && linear {
-                let consume = checked_param.as_ref().map(|t| ctx.type_defs.consume_calls(t, &param.name)).unwrap_or_default();
+                let consume = checked_param.as_ref().map(|t| lowerer.owed(t, &param.name)).unwrap_or_default();
                 lowerer.builder.note_linear(local_id, consume);
                 let debts = checked_param.as_ref().map(|t| lowerer.field_debts(t, 0)).unwrap_or_default();
                 lowerer.note_field_debts(local_id, &param.name, debts);

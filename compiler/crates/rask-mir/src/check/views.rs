@@ -1224,7 +1224,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
             if let Some(v) = field.filter(|_| program.consumes_receiver(f) && keeps_arg(modes, f, 0)) {
                 let owner = frame.region(v).and_then(|r| super::lender(func, r.root, true));
                 if let Some(owner) = owner {
-                    found.push(Finding::GaveAwayBorrowed { name: func.views[&v].path.clone(), at: stmt.span, owner });
+                    found.push(Finding::GaveAwayBorrowed { name: func.views[&v].path.clone(), at: stmt.span, owner, to: Some(f.name.clone()) });
                 }
             }
         }

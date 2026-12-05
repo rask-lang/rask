@@ -711,7 +711,8 @@ impl<'a> MirLowerer<'a> {
     fn lower_stmt_kind(&mut self, stmt: &Stmt) -> Result<(), LoweringError> {
         match &stmt.kind {
             StmtKind::Expr(e) => {
-                self.lower_expr(e)?;
+                let (value, _) = self.lower_expr(e)?;
+                self.note_unnamed_linear(e, &value);
                 Ok(())
             }
 
@@ -2440,7 +2441,7 @@ impl<'a> MirLowerer<'a> {
         let linear = binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t));
         let local_box = binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.holds_local_box(t));
         let debts = binding_checked.as_ref().filter(|_| linear).map(|t| self.field_debts(t, 0)).unwrap_or_default();
-        let consume = binding_checked.as_ref().filter(|_| linear).map(|t| self.ctx.type_defs.consume_calls(t, name)).unwrap_or_default();
+        let consume = binding_checked.as_ref().filter(|_| linear).map(|t| self.owed(t, name)).unwrap_or_default();
         if let Some(ty) = binding_checked {
             self.meta_mut(name).checked_type = Some(ty);
         }

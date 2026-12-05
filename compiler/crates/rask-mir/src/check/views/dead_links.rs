@@ -7,8 +7,11 @@
 //! parameter as the one it names. It revokes every link this body can't
 //! vouch for (one read out of an edge or out of iteration), since that one
 //! may be a second name for the node. A delete of a link the body can't
-//! vouch for, or a `clear`, revokes every local link; a rack handed to a
-//! `deleting` parameter revokes the ones the body can't vouch for.
+//! vouch for, or a `clear`, revokes every local link. A rack handed to a
+//! `deleting` parameter revokes every one but a `take` link parameter: the
+//! callee picks its own nodes, and can reach any node in the rack, an
+//! `insert` this body made included (mem.racks/RK9). The `take` link was
+//! handed over, and stays this body's.
 //!
 //! ```text
 //! let b = rack.insert(…)
@@ -60,7 +63,15 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             .collect()
     };
     let every = || links.iter().map(|&l| (l, true)).collect::<Vec<_>>();
-    let unnamed = || links.iter().filter(|&&l| known.origin(l).is_none()).map(|&l| (l, true)).collect::<Vec<_>>();
+    // A `take` link parameter was handed over: the callee can't pick it.
+    let handed = |o: LocalId| func.params.iter().any(|p| p.id == o);
+    let unnamed = || {
+        links
+            .iter()
+            .filter(|&&l| !known.origin(l).is_some_and(handed))
+            .map(|&l| (l, true))
+            .collect::<Vec<_>>()
+    };
     // The links a statement kills, after it has read its operands.
     let kills = |stmt: &MirStmt| -> Vec<(LocalId, bool)> {
         if let MirStmtKind::ClosureCall { closure, .. } = &stmt.kind {
@@ -154,9 +165,8 @@ enum Deletes {
     Named(LocalId),
     /// Every node of a rack: `clear`.
     Every,
-    /// Nodes a call picks, through a `deleting` parameter: it can't reach
-    /// the ones this body knows by name, an `insert` it made or a `take` it
-    /// was handed, so only the links it can't vouch for die.
+    /// Nodes a call picks, through a `deleting` parameter: every link dies
+    /// but a `take` link this body was handed.
     Unnamed,
 }
 
