@@ -173,6 +173,10 @@ pub enum Finding {
     /// one variable, and the side at `at` writes it; `other_writes`: the
     /// side at `other_at` writes it too.
     SideConflict { name: String, at: Span, other_writes: bool, other_at: Span },
+    /// `name` reached at `at` while the closure `holder`, built at
+    /// `captured_at`, still holds it for writing; `second_closure` when what
+    /// reaches it is another closure that writes it too.
+    CaptureHeld { name: String, holder: String, captured_at: Span, second_closure: bool, at: Span },
     /// A task and the code beside it both name something only one thread
     /// may use: a `Local` box, or a function value nothing here can read
     /// (`function_value`), which may be the same closure on both sides.
@@ -1282,6 +1286,7 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         | Finding::HeldChanged { at, .. }
         | Finding::HeldGivenAway { at, .. }
         | Finding::SideConflict { at, .. }
+        | Finding::CaptureHeld { at, .. }
         | Finding::SideBound { at, .. }
         | Finding::TaskWriteLost { at, .. }
         | Finding::TaskCarriesLoan { at, .. }

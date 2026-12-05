@@ -593,11 +593,6 @@ pub struct OwnershipChecker<'a> {
     /// The body being checked is such a terminal: its callers hand it only
     /// items the chain owns (SEQ47), so it may keep its receiver's.
     keeps_own_items: bool,
-    /// MC2: closure bindings that hold a mutable capture, and what they hold.
-    /// `(binding, variables, where the closure was written, last statement that
-    /// mentions the binding)` — the record dies at that statement, so reading
-    /// the variable after the closure's last call is fine.
-    mutable_captures: Vec<MutableCapture>,
     /// Errors accumulated during analysis.
     errors: Vec<OwnershipError>,
 }
@@ -791,21 +786,6 @@ struct LentValue {
     place: Option<(String, Vec<String>, Option<u32>)>,
 }
 
-/// One live mutable capture: a closure binding and the variables its body writes.
-#[derive(Debug, Clone)]
-struct MutableCapture {
-    /// The name the closure is bound to.
-    holder: String,
-    /// Variables from the enclosing scope the body assigns to.
-    vars: Vec<String>,
-    /// Where the closure literal is.
-    span: Span,
-    /// Index of the last statement in the holder's block that mentions it.
-    dies_after: usize,
-    /// Which block's statement list `dies_after` counts in.
-    block: u32,
-}
-
 impl<'a> OwnershipChecker<'a> {
     pub fn new(program: &'a TypedProgram) -> Self {
         Self {
@@ -919,7 +899,6 @@ impl<'a> OwnershipChecker<'a> {
             generic_task_borrows: Vec::new(),
             header_type_params: Vec::new(),
             closure_writes_a_capture: HashSet::new(),
-            mutable_captures: Vec::new(),
             fn_take_params: HashMap::new(),
             fn_deleting_params: HashMap::new(),
             method_deleting: HashMap::new(),
@@ -1532,7 +1511,6 @@ impl<'a> OwnershipChecker<'a> {
         self.borrowed_handles.clear();
         self.named_fn_values.clear();
         self.fn_name_bindings.clear();
-        self.mutable_captures.clear();
         self.param_types.clear();
         self.identified_links.clear();
         self.coarse_resources.clear();
@@ -1835,17 +1813,11 @@ impl<'a> OwnershipChecker<'a> {
         let resources_on_entry: HashSet<String> = self.resource_bindings.clone();
         let watch_on_entry = self.ensure_watch.len();
 
-        // MC2 needs to know where each name is mentioned for the last time, so
-        // a mutable capture can stop being exclusive once the closure holding
-        // it is done. Cheaper here than during the walk: the whole list is in
-        // hand, and it is one pass.
-        let last_mention = Self::last_mentions(stmts);
         for (take, _) in field_reuse::refill_pairs(self, stmts) {
             self.refill_takes.insert(take);
         }
 
-        for (index, stmt) in stmts.iter().enumerate() {
-            self.check_mutable_capture_access(stmt);
+        for stmt in stmts {
             let owed_before = self.resource_bindings.len();
             let pending_before = self.commit_state();
             let errors_before = self.errors.len();
@@ -1870,16 +1842,11 @@ impl<'a> OwnershipChecker<'a> {
                 }
             }
             self.check_commit_window(&pending_before, errors_before, stmt);
-            // After the walk, not before: the closure's own body is where the
-            // write lives, and checking it against its own record would report
-            // every mutable capture as a conflict with itself.
-            self.register_mutable_capture(stmt, index, block_id, &last_mention);
             self.current_stmt += 1;
 
             // Release instant borrows at statement end
             self.release_instant_borrows(self.current_stmt - 1);
         }
-        self.mutable_captures.retain(|c| c.block != block_id);
 
         // Release persistent borrows at block end
         self.release_persistent_borrows(block_id);
@@ -4279,17 +4246,6 @@ impl<'a> OwnershipChecker<'a> {
                     if matches!(self.bindings.get(name), Some(BindingState::Moved { .. } | BindingState::MaybeMoved { .. })) {
                         let read = Expr { id: expr.id, span: expr.span, kind: ExprKind::Ident(name.clone()) };
                         self.check_expr(&read);
-                    }
-                }
-
-                // CB6: C calls a function pointer with only its own arguments,
-                // so there's nowhere for captures to come from.
-                if self.instance.is_none() && self.program.c_fn_pointers.contains(&expr.id) {
-                    if let Some(first) = captures.first() {
-                        self.errors.push(OwnershipError {
-                            kind: OwnershipErrorKind::CCallbackCaptures { captured: first.clone() },
-                            span: expr.span,
-                        });
                     }
                 }
 
@@ -9017,44 +8973,6 @@ impl<'a> OwnershipChecker<'a> {
         s
     }
 
-    // ---- MC2: a mutable capture is exclusive while it lasts ----
-    //
-    // `mem.closures/MC2` says that while a mutable capture exists, nothing else
-    // may reach the variable. Two closures writing one counter, or a read
-    // between two calls that change it, is the same aliasing bug the borrow
-    // rules exist to stop — and nothing checked it, so both compiled (#1087).
-    //
-    // The capture lasts until the closure's last use, not to the end of the
-    // block. MC4 is the reason: "caller sees mutations after the closure
-    // completes" is the whole point of a mutable capture, so a read after the
-    // last call has to stay legal.
-    //
-    // Only a closure bound to a name is tracked. One written inline —
-    // `v.each(|x| { total = total + x })` — dies at the semicolon, so there is
-    // never a second thing reaching the variable while it lives.
-
-    /// Every name any expression in this statement mentions.
-    fn names_in(stmt: &Stmt) -> HashSet<String> {
-        let mut out = HashSet::new();
-        rask_ast::visit::walk_stmt(stmt, &mut |e| {
-            if let ExprKind::Ident(name) = &e.kind {
-                out.insert(name.clone());
-            }
-        });
-        out
-    }
-
-    /// For each name, the last statement in this list that mentions it.
-    fn last_mentions(stmts: &[Stmt]) -> HashMap<String, usize> {
-        let mut out = HashMap::new();
-        for (index, stmt) in stmts.iter().enumerate() {
-            for name in Self::names_in(stmt) {
-                out.insert(name, index);
-            }
-        }
-        out
-    }
-
     /// The name at the root of an assignment target: `x`, `x.f`, `x[i].f`.
     fn assign_root(target: &Expr) -> Option<String> {
         match &target.kind {
@@ -9065,149 +8983,6 @@ impl<'a> OwnershipChecker<'a> {
             | ExprKind::DynamicField { object, .. } => Self::assign_root(object),
             _ => None,
         }
-    }
-
-    /// Names this statement list assigns to, including through the bodies that
-    /// hang off a statement rather than off a block expression.
-    fn assigned_in(stmts: &[Stmt], out: &mut Vec<String>) {
-        for stmt in stmts {
-            if let StmtKind::Assign { target, .. } = &stmt.kind {
-                if let Some(root) = Self::assign_root(target) {
-                    out.push(root);
-                }
-            }
-            match &stmt.kind {
-                StmtKind::While { body, .. }
-                | StmtKind::WhileLet { body, .. }
-                | StmtKind::Loop { body, .. }
-                | StmtKind::For { body, .. }
-                | StmtKind::ComptimeFor { body, .. }
-                | StmtKind::Comptime(body) => Self::assigned_in(body, out),
-                StmtKind::Ensure { body, else_handler } => {
-                    Self::assigned_in(body, out);
-                    if let Some((_, handler)) = else_handler {
-                        Self::assigned_in(handler, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// Which of a closure's captures its body writes.
-    ///
-    /// Intersecting with the captures is what makes the scan safe to keep
-    /// flat: a name the body declares itself is not a capture, so a local
-    /// `total` inside can't be mistaken for the outer one.
-    fn written_captures(&self, body: &Expr, captures: &[String]) -> Vec<String> {
-        let mut written: Vec<String> = Vec::new();
-        rask_ast::visit::walk_expr(body, &mut |e| match &e.kind {
-            // Every block expression anywhere below, so the assignments inside
-            // an `if` arm or a nested closure are seen too.
-            ExprKind::Block(stmts) => Self::assigned_in(stmts, &mut written),
-            // `v.push(1)` writes `v` as surely as `v[0] = 1` does, and
-            // `h.items.push(1)` writes `h`.
-            ExprKind::MethodCall { object, method, .. } => {
-                if self.is_mutate_self_method(object, method) {
-                    if let Some(root) = Self::assign_root(object) {
-                        written.push(root);
-                    }
-                }
-            }
-            _ => {}
-        });
-        captures
-            .iter()
-            .filter(|name| written.contains(name))
-            .cloned()
-            .collect()
-    }
-
-    /// The closure a `let`/`mut` statement binds, if it binds one that borrows
-    /// its captures. A carrying closure moved them instead, and a use of the
-    /// variable afterwards is already a use after move.
-    fn closure_binding<'s>(&self, stmt: &'s Stmt) -> Option<(&'s String, &'s Expr)> {
-        let (name, init) = match &stmt.kind {
-            StmtKind::Let { name, init, .. } | StmtKind::Mut { name, init, .. } => (name, init),
-            _ => return None,
-        };
-        if self.is_borrowing_closure(init) { Some((name, init)) } else { None }
-    }
-
-    /// MC2: report anything in this statement that reaches a variable a live
-    /// closure is holding.
-    fn check_mutable_capture_access(&mut self, stmt: &Stmt) {
-        let touched = Self::names_in(stmt);
-        // What a closure *this* statement binds would write, so the message can
-        // say "captured again" only when that is what happened — a second
-        // closure that merely reads the variable is still a conflict, but a
-        // different sentence.
-        let would_write = self.captures_a_statement_writes(stmt);
-
-        let mut hit: Vec<(String, String, Span, bool)> = Vec::new();
-        for capture in &self.mutable_captures {
-            for name in &capture.vars {
-                if touched.contains(name) {
-                    hit.push((
-                        name.clone(),
-                        capture.holder.clone(),
-                        capture.span,
-                        would_write.contains(name),
-                    ));
-                }
-            }
-        }
-        for (name, holder, captured_at, second_closure) in hit {
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::MutableCaptureConflict {
-                    name: name.clone(),
-                    holder: holder.clone(),
-                    captured_at,
-                    second_closure,
-                },
-                span: stmt.span,
-            });
-            // One report per conflict. The second access to the same variable
-            // is the same mistake, and a loop body would otherwise say it once
-            // per statement.
-            self.mutable_captures.retain(|c| c.holder != holder);
-        }
-    }
-
-    /// The captures a closure bound by this statement writes, if it binds one.
-    fn captures_a_statement_writes(&self, stmt: &Stmt) -> Vec<String> {
-        let Some((_, closure)) = self.closure_binding(stmt) else { return Vec::new() };
-        let ExprKind::Closure { params, body, .. } = &closure.kind else { return Vec::new() };
-        let param_names: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
-        let mut captures = Vec::new();
-        self.collect_free_vars(body, &param_names, &mut captures);
-        self.written_captures(body, &captures)
-    }
-
-    /// Record what a closure this statement binds holds, and retire the
-    /// records whose closure has now seen its last use.
-    fn register_mutable_capture(
-        &mut self,
-        stmt: &Stmt,
-        index: usize,
-        block_id: u32,
-        last_mention: &HashMap<String, usize>,
-    ) {
-        if let Some((holder, closure)) = self.closure_binding(stmt) {
-            let vars = self.captures_a_statement_writes(stmt);
-            if !vars.is_empty() {
-                self.mutable_captures.push(MutableCapture {
-                    holder: holder.clone(),
-                    vars,
-                    span: closure.span,
-                    dies_after: last_mention.get(holder).copied().unwrap_or(index),
-                    block: block_id,
-                });
-            }
-        }
-
-        self.mutable_captures
-            .retain(|c| !(c.block == block_id && c.dies_after <= index));
     }
 
     /// The calls that consume resource `name`, spelled for a fix: `drop(frame)`

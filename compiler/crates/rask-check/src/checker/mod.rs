@@ -1776,6 +1776,7 @@ pub fn typecheck(
     errors.extend(crate::size_fences::check(decls, &typed));
     errors.extend(crate::lent_items::check(decls, &typed));
     errors.extend(crate::repeat_copy::check(decls, &typed));
+    errors.extend(crate::c_callbacks::check(decls, &typed));
     typed.attach_derived(decls);
     (typed, errors)
 }

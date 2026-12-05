@@ -12,6 +12,7 @@ mod size_fences;
 mod bodies;
 pub mod lent_items;
 mod repeat_copy;
+mod c_callbacks;
 
 // The data this crate produces and reads, by the names the checker's modules
 // have always used for it.

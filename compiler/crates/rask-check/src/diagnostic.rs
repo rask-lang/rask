@@ -1822,6 +1822,14 @@ impl ToDiagnostic for crate::TypeError {
                     ))
             }
 
+            CCallbackCaptures { captured, span } => Diagnostic::error(format!(
+                "a closure handed to C as a function pointer can't capture `{captured}`"
+            ))
+            .with_code("E0936")
+            .with_primary(*span, format!("captures `{captured}`"))
+            .with_help("pass the state through the C API's context pointer, or capture nothing and reach it another way")
+            .with_why("C calls a function pointer with only its own arguments, so there's nowhere for a capture to come from [struct.c-interop/CB6]"),
+
             RepeatNotCopy { ty, cause, span } => {
                 use crate::MoveCause;
                 let because = match cause {

@@ -24,6 +24,7 @@ mod at_once;
 mod graph;
 pub use graph::Edges;
 mod tasks;
+mod exclusive;
 pub use at_once::AtOnce;
 
 use super::{keeps_arg, Finding, Modes};
@@ -1131,6 +1132,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     found.extend(tasks::bound_sides(&frame, program));
     found.extend(tasks::lost_writes(&frame, program));
     found.extend(tasks::carried_loans(&frame, program));
+    found.extend(exclusive::check(&frame, program));
     found.extend(at_once::check(&frame, program));
     found.extend(graph::check(&frame, program));
     found.extend(graph::deferred_holds_link(&frame));

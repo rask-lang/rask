@@ -487,7 +487,7 @@ impl Default for ErrorCodeRegistry {
                 "E0937" => ("value C's `...` can't take", Type,
                     "A C variadic function reads each argument after its fixed ones as whatever type its format string or protocol says, so only plain numbers, `bool` and raw pointers can go there. They're passed with C's default promotions: integers narrower than `int` widen to `int`, and `f32` to `f64`.",
                     "unsafe c.printf(fmt.as_ptr(), \"hi\")          // error: a string\nunsafe c.printf(fmt.as_ptr(), s.as_ptr())     // fix: a C string's pointer"),
-                "E0936" => ("capturing closure handed to C as a function pointer", Ownership,
+                "E0936" => ("capturing closure handed to C as a function pointer", Type,
                     "C calls a function pointer with only the arguments its signature lists, so a closure behind one has nowhere to find what it captured (struct.c-interop/CB6). A C API that hands a context pointer back to its callback (a `void *userdata` beside the function pointer) takes a capturing closure: the binding marks that pair with `@context`, and the closure travels as the context (CB3).",
                     "let k = 3\nunsafe c.call_cb(|a, b| a * k, 1, 2)   // error: captures `k`"),
                 "E0935" => ("Rask function handed to C as a function pointer", Type,

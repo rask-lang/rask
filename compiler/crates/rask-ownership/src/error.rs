@@ -55,13 +55,6 @@ pub enum OwnershipErrorKind {
         reason: MoveReason,
     },
 
-    /// struct.c-interop/CB6: a closure that captures, handed to C as a bare
-    /// function pointer. C calls the code with nowhere to find the captures.
-    #[error("a closure handed to C as a function pointer captures `{captured}`")]
-    CCallbackCaptures {
-        captured: String,
-    },
-
     /// conc.async/S5: a task that leaves its block names something it only
     /// borrows.
     #[error("a task that outlives this block reads `{name}`, which is only borrowed")]

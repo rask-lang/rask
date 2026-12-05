@@ -362,12 +362,10 @@ impl TypeTable {
         let (base, args) = match ty {
             Type::Named(id) => (*id, &[][..]),
             Type::Generic { base, args } => (*base, &args[..]),
-            Type::Result { .. } | Type::Union(_) => return MoveCause::OwnsHeapMemory { type_name },
-            Type::String | Type::Bytes => return MoveCause::Unknown,
-            _ => {
-                let size = self.copy_size(ty, is_param);
-                return if size > 16 { MoveCause::SizeExceedsThreshold { type_name, size } } else { MoveCause::Unknown };
-            }
+            Type::Tuple(parts) | Type::Union(parts) => return by_parts(parts.iter().all(is_copy)),
+            Type::Array { elem, .. } => return by_parts(is_copy(elem)),
+            Type::Result { ok, err } => return by_parts(is_copy(ok) && is_copy(err)),
+            _ => return MoveCause::Unknown,
         };
         // The compiler-provided generics have no fields to blame.
         if self.is_handle(base) {

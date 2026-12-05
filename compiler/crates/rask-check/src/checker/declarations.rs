@@ -2495,8 +2495,8 @@ impl TypeChecker {
 
     /// CB1: a named function handed to C as a function pointer is one C can
     /// call: an `extern "C"` function, with a body or from a header. A Rask
-    /// function's panics would unwind through C's frames. A closure is MIR's
-    /// to judge, since only it knows what the closure captured.
+    /// function's panics would unwind through C's frames. A closure is
+    /// `c_callbacks`' to judge.
     pub(super) fn check_c_fn_pointers(&mut self) {
         let nodes: Vec<(rask_ast::NodeId, Span)> = self.c_fn_pointers.iter().map(|(n, s)| (*n, *s)).collect();
         for (node, span) in nodes {

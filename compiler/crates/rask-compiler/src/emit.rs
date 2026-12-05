@@ -1050,6 +1050,9 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::SideBound { name, at, other, other_at, function_value } => {
                     (K::SideTaskBound { name, other, other_span: other_at, function_value }, at)
                 }
+                Finding::CaptureHeld { name, holder, captured_at, second_closure, at } => {
+                    (K::MutableCaptureConflict { name, holder, captured_at, second_closure }, at)
+                }
                 Finding::SideConflict { name, at, other_writes, other_at } => {
                     (K::SideConflict { name, other_writes, other_span: other_at }, at)
                 }

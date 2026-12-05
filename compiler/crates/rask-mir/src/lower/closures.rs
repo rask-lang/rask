@@ -268,8 +268,8 @@ impl<'a> MirLowerer<'a> {
     /// A function value where C wants a function pointer (CB1, CB2): the
     /// code address of an `extern "C"` function, or a closure that captures
     /// nothing, compiled as one. The checker has already refused a Rask
-    /// function; a closure that captures is refused here, since only this
-    /// pass knows what it captured.
+    /// function and a closure that captures (CB6), so the capture error
+    /// below is an invariant, not a user's error.
     pub(super) fn lower_c_fn_pointer(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
         match &expr.kind {
             rask_ast::expr::ExprKind::Ident(name) => {
