@@ -590,7 +590,6 @@ pub struct OwnershipChecker<'a> {
     yield_params: HashSet<String>,
     /// The sequence terminals that keep items, by host type and method,
     /// from the stdlib's `@keeps_items` and `@picks_item`.
-    item_terminals: HashMap<(String, String), Terminal>,
     /// The body being checked is such a terminal: its callers hand it only
     /// items the chain owns (SEQ47), so it may keep its receiver's.
     keeps_own_items: bool,
@@ -773,19 +772,6 @@ struct ViewPlace {
 
 /// A value a container lent out, carried from wherever the walk found it to
 /// the `return` that hands it on.
-/// Who a chain's items belong to (`chain_head`).
-#[derive(Debug)]
-enum ChainHead {
-    /// A `map` made them: the chain's own to give.
-    Owns,
-    /// Handed on from `head`. A collection still holds each item, so one
-    /// can be read where it sits; anything else lends each item for one
-    /// call.
-    Lends { head: String, collection: bool },
-    /// Nothing this walk can judge.
-    Unknown,
-}
-
 #[derive(Debug, Clone)]
 struct LentValue {
     /// `index.get(…)`, for the message.
@@ -938,360 +924,8 @@ impl<'a> OwnershipChecker<'a> {
             fn_deleting_params: HashMap::new(),
             method_deleting: HashMap::new(),
             yield_params: HashSet::new(),
-            item_terminals: HashMap::new(),
             keeps_own_items: false,
             errors: Vec::new(),
-        }
-    }
-
-    /// type.sequence/SEQ34, SEQ47: a terminal that keeps items keeps only
-    /// what the chain owns, or a Copy item it copies. `to_vec`, `to_map` and
-    /// `reduce` keep every item they're handed; `find`, `min`, `max` and their
-    /// `_by` and `_by_key` forms keep the one they answer with.
-    ///
-    /// A collection's items sit in the collection, so a picked one is the
-    /// element where it sits, a view like `get`'s (`picks_lent_item`). That
-    /// leaves the others: `to_vec` and friends over a collection's lent items,
-    /// and any keeping terminal over a sequence that makes its items or that
-    /// the frame can't see into. A yield lends its item for one call, so once
-    /// the walk moves on nothing holds it. Natively the compiler made these
-    /// work by cloning each item behind the program's back (#1415 was the
-    /// double free before that). A `map` in front is the copy written out.
-    fn check_terminal_keeps_owned_items(&mut self, expr: &Expr, object: &Expr, method: &str) {
-        let Some(terminal) = self.item_terminal(object, method) else { return };
-        let picks = terminal == Terminal::Picks;
-        if self.keeps_own_items && Self::rooted_at_self(self.chain_source(object)) {
-            return;
-        }
-        let ChainHead::Lends { head, collection } = self.chain_head(object) else { return };
-        if picks && collection {
-            return;
-        }
-        let Some(result) = self.node_ty(&expr.id) else { return };
-        // The item as the terminal sees it: a `T?` for the pickers and
-        // `reduce`, a `Vec<T>` for `to_vec`, and for `to_map` the key and
-        // the value, either of which may be the lent one.
-        let mut items: Vec<Type> = match self.type_name_of(result).as_deref() {
-            Some("Vec") => Self::vec_elem(result).into_iter().collect(),
-            Some("Map") => match result {
-                Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args
-                    .iter()
-                    .filter_map(|a| match a {
-                        rask_types::GenericArg::Type(t) => Some((**t).clone()),
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            },
-            _ => result.as_option().cloned().into_iter().collect(),
-        };
-        // `enumerate` builds its pair, so the pair is the chain's own; only
-        // the half it was lent has to copy. `v.enumerate().to_vec()` over
-        // strings is a `(u64, string)`: 24 bytes, not Copy, and nothing in it
-        // that isn't.
-        if Self::chain_has(object, "enumerate") {
-            items = items
-                .into_iter()
-                .map(|t| match &t {
-                    Type::Tuple(parts) if parts.len() == 2 => parts[1].clone(),
-                    _ => t,
-                })
-                .collect();
-        }
-        let Some(elem) = items.into_iter().find(|t| {
-            // Not settled: nothing to judge, and the checker reports it. An
-            // unbounded `T` moves (G1a).
-            self.copy_verdict_params_move(t) == CopyVerdict::Move
-                // A box is shared by count, the way a derived container
-                // shares its boxes: a second reference, not a deep clone.
-                && !Self::is_boxed_interface(t)
-        }) else {
-            return;
-        };
-        self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::KeepsLentItems {
-                terminal: method.to_string(),
-                elem: format!("{}", self.program.types.resolve_type_names(&elem)),
-                lender: head,
-                collection,
-            },
-            span: expr.span,
-        });
-    }
-
-    /// type.sequence/SEQ47 for `Vec.zip`: it borrows both vectors and builds
-    /// pairs that own what they hold, so each side has to be something a
-    /// copy can produce. For a vector of vectors nothing could: the pairs and
-    /// the source both held the same inner vectors and freed them twice
-    /// (#1652). The interpreter copies values and never noticed.
-    fn check_zip_items_copy(&mut self, expr: &Expr) {
-        let is_vec_zip = matches!(
-            self.program.call_targets.get(&expr.id),
-            Some(rask_check::Callee::Method { recv, method, .. })
-                if method == "zip"
-                    && rask_check::receiver_name(recv, &self.program.types).as_deref() == Some("Vec")
-        );
-        if !is_vec_zip {
-            return;
-        }
-        let Some(Type::Tuple(parts)) = self.node_ty(&expr.id).and_then(Self::vec_elem) else { return };
-        for elem in &parts {
-            if matches!(elem, Type::Var(_)) || self.is_copy(elem) || Self::is_boxed_interface(elem) {
-                continue;
-            }
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::ZipOfLentItems {
-                    elem: format!("{}", self.program.types.resolve_type_names(elem)),
-                },
-                span: expr.span,
-            });
-            return;
-        }
-    }
-
-    /// What `object.method(…)` does with the items it's handed, if it's a
-    /// terminal that keeps any. An array walks as a sequence.
-    fn item_terminal(&self, object: &Expr, method: &str) -> Option<Terminal> {
-        let ty = self.node_ty(&object.id)?;
-        let host = match ty {
-            Type::Array { .. } => "Sequence".to_string(),
-            other => self.type_name_of(other)?,
-        };
-        self.item_terminals.get(&(host, method.to_string())).copied()
-    }
-
-    /// `self`, or a place inside it (`self.entries`).
-    fn rooted_at_self(expr: &Expr) -> bool {
-        match &expr.kind {
-            ExprKind::Ident(n) => n == "self",
-            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => Self::rooted_at_self(object),
-            ExprKind::MethodCall { object, .. } => Self::rooted_at_self(object),
-            _ => false,
-        }
-    }
-
-    /// Adapters that hand on what they were given. `enumerate` hands on each
-    /// item too, paired with its index; `as_sequence` is the collection's own
-    /// chain head (SEQ49).
-    const LENDS: &'static [&'static str] =
-        &["filter", "take", "skip", "take_while", "skip_while", "enumerate", "as_sequence"];
-
-    /// Who the items of a chain belong to, read off its shape (SEQ34): walk
-    /// back through the adapters that hand on what they were given, and see
-    /// what's left.
-    fn chain_head(&self, expr: &Expr) -> ChainHead {
-        let cur = self.chain_source(expr);
-        if let ExprKind::MethodCall { object, method, args, .. } = &cur.kind {
-            // A `map` makes values for the chain, which are its own to give.
-            if matches!(method.as_str(), "map" | "filter_map") {
-                return ChainHead::Owns;
-            }
-            // `flat_map(f)` is `map(f).flatten()`: it yields what each
-            // sequence `f` makes yields, so it owns its items only when every
-            // one of those does. Classed as owning,
-            // `h.as_sequence().flat_map(|r| r.as_sequence()).find(p)` kept a
-            // row `h` still held and natively freed it twice.
-            if method == "flat_map" {
-                if args.first().is_some_and(|f| self.closure_makes_owners(&f.expr)) {
-                    return ChainHead::Owns;
-                }
-                let head = Self::call_text(cur).unwrap_or_else(|| "the sequence".to_string());
-                return ChainHead::Lends { head, collection: false };
-            }
-            // `chain` yields each half's items as that half hands them over:
-            // owned only when both halves own theirs. A lent item stays lent
-            // through the second yield, and nothing holds it where a pick
-            // could read it in place, so it isn't a collection's any more.
-            // Classed as unknowable, `a.as_sequence().chain(b.as_sequence())
-            // .find(p)` over vectors of vectors kept a lent row as the
-            // answer and natively freed it twice.
-            if method == "chain" {
-                let other = args.first().map(|a| self.chain_head(&a.expr));
-                return match (self.chain_head(object), other) {
-                    (ChainHead::Owns, Some(ChainHead::Owns)) => ChainHead::Owns,
-                    (ChainHead::Lends { head, .. }, _) | (_, Some(ChainHead::Lends { head, .. })) => {
-                        ChainHead::Lends { head, collection: false }
-                    }
-                    _ => ChainHead::Unknown,
-                };
-            }
-            if method == "flatten" {
-                // `Vec<Vec<T>>.flatten` yields `self[i][j]`: an element of a
-                // vector it walks, lent for one call (SEQ34).
-                if self.node_ty(&object.id).and_then(|t| self.type_name_of(t)).as_deref() == Some("Vec") {
-                    let head = Self::call_text(cur).unwrap_or_else(|| "the sequence".to_string());
-                    return ChainHead::Lends { head, collection: false };
-                }
-                // `Sequence<Sequence<U>>.flatten` yields what each inner
-                // sequence yields. Out of a `map(f)` (through any adapters
-                // that hand its sequences on) every inner sequence is one `f`
-                // made, so `f`'s results say who owns the items; any other
-                // inner sequence was handed to the chain and lends its items
-                // like every sequence does (SEQ34). Classed as unknowable,
-                // `g.map(|r| r.as_sequence()).flatten().find(p)` kept a row
-                // `g` still held and natively freed it twice.
-                if let ExprKind::MethodCall { method: m, args: margs, .. } = &self.chain_source(object).kind {
-                    if m == "map" && margs.first().is_some_and(|f| self.closure_makes_owners(&f.expr)) {
-                        return ChainHead::Owns;
-                    }
-                }
-                let head = Self::call_text(cur).unwrap_or_else(|| "the sequence".to_string());
-                return ChainHead::Lends { head, collection: false };
-            }
-        }
-        let Some(ty) = self.node_ty(&cur.id) else { return ChainHead::Unknown };
-        let is_vec = matches!(self.type_name_of(ty).as_deref(), Some("Vec"));
-        let is_array = matches!(ty, Type::Array { .. });
-        // A vector or array made for the chain (`load().find(p)`,
-        // `v.take_all()`, `[a, b]`) is nobody else's, so its elements are the
-        // chain's to give: a call's result is its caller's (mem.borrowing/S3),
-        // a literal is a temporary that owns what was put in it, and a lookup
-        // that lends answers an option, never a bare `Vec`. An `enumerate`
-        // pair is built around the element, and nothing moves it out first.
-        if (is_vec || is_array)
-            && matches!(
-                cur.kind,
-                ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Array(_)
-            )
-            && !Self::chain_has_before(expr, cur, "enumerate")
-        {
-            return ChainHead::Owns;
-        }
-        let head = Self::render_place(cur)
-            .or_else(|| Self::call_text(cur))
-            .unwrap_or_else(|| "the sequence".to_string());
-        // A vector or an array held in a place holds its elements where a
-        // pick can answer with one (mem.borrowing/B1). A map's pairs are made
-        // by the walk, so they lend like any sequence's items.
-        if is_vec || is_array {
-            return ChainHead::Lends { head, collection: Self::is_place(cur) };
-        }
-        if matches!(self.type_name_of(ty).as_deref(), Some("Map" | "Set" | "Sequence")) {
-            return ChainHead::Lends { head, collection: false };
-        }
-        ChainHead::Unknown
-    }
-
-    /// Whether every value the closure `f` can answer, its tail and each
-    /// `return`, owns the items it yields.
-    fn closure_makes_owners(&self, f: &Expr) -> bool {
-        let ExprKind::Closure { body, .. } = &f.kind else { return false };
-        let mut results = Vec::new();
-        Self::tail_values(body, &mut results);
-        rask_ast::visit::walk_expr_pruned(body, &mut |e| {
-            if matches!(e.kind, ExprKind::Closure { .. }) {
-                return false;
-            }
-            for st in Self::own_stmts(e) {
-                if let StmtKind::Return(Some(v)) = &st.kind {
-                    results.push(v);
-                }
-            }
-            true
-        });
-        !results.is_empty() && results.iter().all(|e| self.result_owns_items(e))
-    }
-
-    /// Whether the items of `e`, a value a closure answers, are its
-    /// receiver's. A collection answered is handed over whole, with what it
-    /// holds (mem.borrowing/S3); a sequence owns its items when its head does.
-    fn result_owns_items(&self, e: &Expr) -> bool {
-        match self.node_ty(&e.id) {
-            Some(Type::Array { .. }) => true,
-            Some(t) if self.type_name_of(t).as_deref() == Some("Vec") => true,
-            _ => matches!(self.chain_head(e), ChainHead::Owns),
-        }
-    }
-
-    /// The values `e` can finish with, through blocks and the arms of an
-    /// `if` or `match`. A block ending in a statement adds nothing: its exits
-    /// are its `return`s.
-    fn tail_values<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
-        match &e.kind {
-            ExprKind::Block(stmts) => {
-                if let Some(Stmt { kind: StmtKind::Expr(v), .. }) = stmts.last() {
-                    Self::tail_values(v, out);
-                }
-            }
-            ExprKind::If { then_branch, else_branch, .. } | ExprKind::IfLet { then_branch, else_branch, .. } => {
-                Self::tail_values(then_branch, out);
-                if let Some(e) = else_branch {
-                    Self::tail_values(e, out);
-                }
-            }
-            ExprKind::Match { arms, .. } => {
-                for arm in arms {
-                    Self::tail_values(&arm.body, out);
-                }
-            }
-            _ => out.push(e),
-        }
-    }
-
-    /// What a chain walks: `expr` with the adapters that hand on what they
-    /// were given peeled off.
-    fn chain_source<'e>(&self, expr: &'e Expr) -> &'e Expr {
-        let mut cur = expr;
-        while let ExprKind::MethodCall { object, method, .. } = &cur.kind {
-            let lends = Self::LENDS.contains(&method.as_str())
-                // A map's keys and values sit in the map.
-                || (matches!(method.as_str(), "keys" | "values")
-                    && self.node_ty(&object.id).and_then(|t| self.type_name_of(t)).as_deref() == Some("Map"));
-            if !lends {
-                break;
-            }
-            cur = object;
-        }
-        cur
-    }
-
-    /// `rows`, `self.rows` or `grid[i]`: storage that outlives the statement.
-    fn is_place(expr: &Expr) -> bool {
-        match &expr.kind {
-            ExprKind::Ident(_) => true,
-            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => Self::is_place(object),
-            _ => false,
-        }
-    }
-
-    /// Whether a chain passes through `adapter`.
-    /// Whether the adapters between `expr` and its source `cur` include
-    /// `adapter`.
-    fn chain_has_before(expr: &Expr, cur: &Expr, adapter: &str) -> bool {
-        let mut at = expr;
-        while !std::ptr::eq(at, cur) {
-            let ExprKind::MethodCall { object, method, .. } = &at.kind else { return false };
-            if method == adapter {
-                return true;
-            }
-            at = object;
-        }
-        false
-    }
-
-    fn chain_has(expr: &Expr, adapter: &str) -> bool {
-        let mut cur = expr;
-        while let ExprKind::MethodCall { object, method, .. } = &cur.kind {
-            if method == adapter {
-                return true;
-            }
-            cur = object;
-        }
-        false
-    }
-
-    /// `any Interface`.
-    fn is_boxed_interface(ty: &Type) -> bool {
-        matches!(ty, Type::InterfaceObject { .. })
-    }
-
-    /// `T` out of a `Vec<T>`.
-    fn vec_elem(ty: &Type) -> Option<Type> {
-        let args = match ty {
-            Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args,
-            _ => return None,
-        };
-        match args.first()? {
-            rask_types::GenericArg::Type(t) => Some((**t).clone()),
         }
     }
 
@@ -1361,16 +995,6 @@ impl<'a> OwnershipChecker<'a> {
             if let DeclKind::Impl(impl_decl) = &decl.kind {
                 let ty = impl_decl.target_ty.name().unwrap_or_default();
                 for m in &impl_decl.methods {
-                    let terminal = if rask_ast::attr::has(&m.attrs, "picks_item") {
-                        Some(Terminal::Picks)
-                    } else if rask_ast::attr::has(&m.attrs, "keeps_items") {
-                        Some(Terminal::KeepsAll)
-                    } else {
-                        None
-                    };
-                    if let Some(t) = terminal {
-                        self.item_terminals.insert((ty.clone(), m.name.clone()), t);
-                    }
                     self.method_params.insert(
                         (ty.clone(), m.name.clone()),
                         m.params.iter().map(|p| p.name.clone()).collect(),
@@ -3958,7 +3582,7 @@ impl<'a> OwnershipChecker<'a> {
                 for name in &binding_names {
                     self.parts.remove(name);
                 }
-                let lender = if *mutate || (self.keeps_own_items && Self::rooted_at_self(iter)) {
+                let lender = if *mutate || (self.keeps_own_items && rask_check::lent_items::rooted_at_self(iter)) {
                     None
                 } else {
                     self.loop_lender(iter)
@@ -4302,10 +3926,6 @@ impl<'a> OwnershipChecker<'a> {
                 self.check_taken_call(expr);
                 self.check_expr(object);
                 self.check_views_at_writing_call(expr);
-                self.check_terminal_keeps_owned_items(expr, object, method);
-                if method == "zip" && args.len() == 1 {
-                    self.check_zip_items_copy(expr);
-                }
                 self.note_link_into_container(object, method, args);
                 // #296/PM3: consume arguments bound to `take` parameters. T1: a
                 // channel `send` is one (`send(self, take value: T)`).
@@ -6602,25 +6222,10 @@ impl<'a> OwnershipChecker<'a> {
         self.lent_value_where(expr, &Self::element_not_copy)
     }
 
-    /// A terminal that answers with one of the items a collection lent it:
-    /// `find`, `min`, `max` and their `_by` and `_by_key` forms over a
-    /// vector held in a place, or over a chain of
-    /// adapters that only hand on what they were given. The answer is the
-    /// item where it sits, the same as `get`'s (type.sequence/SEQ34).
-    /// Answers with the collection that holds it.
-    ///
-    /// A `map` between the terminal and the source gives the chain items of
-    /// its own, which the terminal may hand on (SEQ47). Over anything else
-    /// that lends, nothing holds the item once the walk moves on, and
-    /// `check_terminal_keeps_owned_items` rejects the pick outright.
+    /// The collection a pick answers with an item of (`Chains::picks_lent_item`).
     fn picks_lent_item<'e>(&self, object: &'e Expr, method: &str) -> Option<&'e Expr> {
-        if self.item_terminal(object, method) != Some(Terminal::Picks) {
-            return None;
-        }
-        match self.chain_head(object) {
-            ChainHead::Lends { collection: true, .. } => Some(self.chain_source(object)),
-            _ => None,
-        }
+        let node_ty = |id: &rask_ast::NodeId| self.node_ty(id);
+        rask_check::lent_items::Chains { typed: self.program, node_ty: &node_ty }.picks_lent_item(object, method)
     }
 
     /// `lent_value`, asking `payload_ok` which payloads count.
@@ -10415,7 +10020,9 @@ impl<'a> OwnershipChecker<'a> {
     fn loop_lender(&self, iter: &Expr) -> Option<(String, bool)> {
         // `take_all()` behind `filter`/`take`/`skip` still hands the loop
         // each element it lets through.
-        if self.is_take_all(self.chain_source(iter)) {
+        let node_ty = |id: &rask_ast::NodeId| self.node_ty(id);
+        let chains = rask_check::lent_items::Chains { typed: self.program, node_ty: &node_ty };
+        if self.is_take_all(chains.chain_source(iter)) {
             return None;
         }
         // Whether the loop lends is the source's type's business, never
@@ -11979,15 +11586,6 @@ fn grow_carrying(carrying: &mut HashSet<rask_ast::NodeId>, result: &OwnershipRes
     let before = carrying.len();
     carrying.extend(result.consuming_tasks.iter().copied());
     carrying.len() != before
-}
-
-/// What a sequence terminal keeps of the items it's handed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Terminal {
-    /// Every one (`to_vec`, `reduce`).
-    KeepsAll,
-    /// The one it answers with (`find`, `max_by_key`).
-    Picks,
 }
 
 /// Run ownership analysis on a typed program.

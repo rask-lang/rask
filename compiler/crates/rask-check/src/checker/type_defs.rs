@@ -695,6 +695,9 @@ pub struct TypedProgram {
     /// path hands back the left operand unchanged — unwrapping it would throw
     /// away the layer the chain is still carrying.
     pub fallback_keeps_shape: std::collections::HashSet<NodeId>,
+    /// The terminals the stdlib and the program mark `@keeps_items` or
+    /// `@picks_item`, by receiver type name and method (type.sequence/SEQ47).
+    pub item_terminals: HashMap<(String, String), crate::lent_items::Terminal>,
     /// ER9: the value of each `return` that goes to the error side of the
     /// function's `T or E`. The checker picked the side by type when it
     /// accepted the return; the backends wrap by this instead of comparing

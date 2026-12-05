@@ -217,30 +217,6 @@ pub enum OwnershipErrorKind {
         sink: Option<String>,
     },
 
-    /// type.sequence/SEQ34, SEQ47: a terminal that keeps items (`to_vec`,
-    /// `to_map`, `reduce`, or a pick like `find` over a sequence that isn't
-    /// a collection) handed items that aren't Copy and that the chain only
-    /// lends. It owns nothing it could keep, and it doesn't deep-clone on its
-    /// own.
-    #[error("`{terminal}` has nothing it may keep — `{elem}` is lent, not owned")]
-    KeepsLentItems {
-        terminal: String,
-        /// The item type, as written for the reader.
-        elem: String,
-        /// What the items come from: `rows`, `vecs()`, `s`.
-        lender: String,
-        /// The lender is a collection, which still holds every item.
-        collection: bool,
-    },
-
-    /// type.sequence/SEQ47: `Vec.zip` over elements that aren't Copy. It
-    /// lends both vectors, so a pair has no element of its own to hold.
-    #[error("`zip` can't pair `{elem}` — both vectors only lend their elements")]
-    ZipOfLentItems {
-        /// The element type, as written for the reader.
-        elem: String,
-    },
-
     /// mem.linear/L1–L6 with mem.parameters/PM1: a parameter the caller only
     /// lent out can't be given away.
     ///

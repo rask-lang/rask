@@ -1407,6 +1407,7 @@ impl TypeChecker {
             error_wraps,
             pattern_targets,
             fallback_keeps_shape,
+            item_terminals: HashMap::new(),
             err_returns,
             // Ownership fills this in; the checker has no say in it.
             escaping_closures: std::collections::HashSet::new(),
@@ -1771,7 +1772,9 @@ pub fn typecheck(
     let (mut typed, mut errors) = checker.check_lenient_with_stdlib(&bodies, decls);
     errors.extend(crate::unused_results::unused_results(decls, &typed));
     errors.extend(crate::unused_results::unused_results(&bodies, &typed));
+    typed.item_terminals = crate::lent_items::item_terminals(&[stdlib_decls, decls]);
     errors.extend(crate::size_fences::check(decls, &typed));
+    errors.extend(crate::lent_items::check(decls, &typed));
     typed.attach_derived(decls);
     (typed, errors)
 }

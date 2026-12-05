@@ -21,9 +21,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rask_ast::decl::{Decl, DeclKind, FnDecl};
+use rask_ast::decl::{Decl, DeclKind};
 use rask_ast::expr::ExprKind;
-use rask_ast::stmt::Stmt;
 use rask_ast::Span;
 use rask_layout::no_params;
 use rask_types::{GenericArg, Type, TypeDef, TypeId};
@@ -86,7 +85,8 @@ fn instances(decls: &[Decl], typed: &TypedProgram) -> Vec<TypeError> {
     // binding does. One that still names a type parameter of the body it's
     // in (`Duo<Big>` inside `func first<Big>`) is no instantiation yet (#1815).
     let mut seen: Vec<(TypeId, Vec<GenericArg>)> = Vec::new();
-    for (bodies, params) in bodies_with_params(decls, typed) {
+    for body in crate::bodies::bodies(decls, typed) {
+        let (bodies, params) = (vec![body.stmts], body.params);
         // A called function's own type (`func(Duo<Big>) -> Big` for a
         // generic `first<Big>`) names the callee's parameters; the call's
         // arguments and result say what it was called with.
@@ -150,44 +150,6 @@ fn instances(decls: &[Decl], typed: &TypedProgram) -> Vec<TypeError> {
             field,
             span,
         });
-    }
-    out
-}
-
-/// Each body the declarations hold, with the type parameters in scope in it.
-fn bodies_with_params<'d>(decls: &'d [Decl], typed: &TypedProgram) -> Vec<(Vec<&'d [Stmt]>, Vec<String>)> {
-    let method = |f: &'d FnDecl, owner: Vec<String>| {
-        let mut params = owner;
-        params.extend(rask_ast::type_params::signature_type_param_names(f));
-        (vec![f.body.as_slice()], params)
-    };
-    let mut out = Vec::new();
-    for decl in decls {
-        match &decl.kind {
-            DeclKind::Fn(f) => out.push(method(f, Vec::new())),
-            DeclKind::Struct(s) => {
-                let owner: Vec<String> = s.type_params.iter().map(|p| p.name.clone()).collect();
-                out.extend(s.methods.iter().map(|m| method(m, owner.clone())));
-            }
-            DeclKind::Enum(e) => {
-                let owner: Vec<String> = e.type_params.iter().map(|p| p.name.clone()).collect();
-                out.extend(e.methods.iter().map(|m| method(m, owner.clone())));
-            }
-            DeclKind::Impl(i) => {
-                let mut owner = crate::header_type_params(i, &typed.types);
-                owner.extend(i.where_bounds.iter().map(|p| p.name.clone()));
-                out.extend(i.methods.iter().map(|m| method(m, owner.clone())));
-            }
-            // A default method: the interface's parameters and `Self`.
-            DeclKind::Interface(t) => {
-                let mut owner: Vec<String> = t.type_params.iter().map(|p| p.name.clone()).collect();
-                owner.push("Self".to_string());
-                out.extend(t.methods.iter().map(|m| method(m, owner.clone())));
-            }
-            DeclKind::Test(t) => out.push((vec![t.body.as_slice()], Vec::new())),
-            DeclKind::Benchmark(b) => out.push((vec![b.body.as_slice()], Vec::new())),
-            _ => {}
-        }
     }
     out
 }

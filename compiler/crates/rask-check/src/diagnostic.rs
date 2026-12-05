@@ -1782,6 +1782,46 @@ impl ToDiagnostic for crate::TypeError {
                 ))
             }
 
+            KeepsLentItems { terminal, elem, lender, collection, span } => {
+                let args = if terminal == "to_vec" || terminal == "to_map" { "()" } else { "(…)" };
+                let (label, why) = if *collection {
+                    (
+                        format!("every item still belongs to `{}`", lender),
+                        format!(
+                            "`{}` keeps the items it's handed, and these are `{}`'s, lent for the walk. It won't deep-clone a `{}` on your behalf: the allocation would be invisible [type.sequence/SEQ47]",
+                            terminal, lender, elem
+                        ),
+                    )
+                } else {
+                    (
+                        format!("`{}` lends each item for one call", lender),
+                        format!(
+                            "a sequence lends each item for one call, and once the walk moves on nothing holds it, so there is nothing left for `{}` to keep. Over a vector a picked item is the element where it sits; here nothing holds it. `{}` won't deep-clone a `{}` on your behalf: the allocation would be invisible [type.sequence/SEQ47, SEQ50]",
+                            terminal, terminal, elem
+                        ),
+                    )
+                };
+                Diagnostic::error(format!("`{}` has nothing it may keep — `{}` is lent, not owned", terminal, elem))
+                    .with_code("E0905")
+                    .with_primary(*span, label)
+                    .with_fix(format!(
+                        "clone where you mean it, and a `map` makes values the chain owns: `.map(|x| x.clone()).{}{}`",
+                        terminal, args
+                    ))
+                    .with_why(why)
+            }
+
+            ZipOfLentItems { elem, span } => {
+                Diagnostic::error(format!("`zip` can't pair `{}` — both vectors only lend their elements", elem))
+                    .with_code("E0924")
+                    .with_primary(*span, "the pairs would need elements of their own")
+                    .with_fix("pair by index and clone where you mean it: `for i in 0..a.len() { pairs.push((a[i].clone(), b[i])) }`")
+                    .with_why(format!(
+                        "`zip` borrows both vectors and builds pairs that own what they hold. A copy can give a pair its own Copy value, and a `{}` isn't one; `zip` won't deep-clone it on your behalf, because the allocation would be invisible [type.sequence/SEQ47]",
+                        elem
+                    ))
+            }
+
             SmallTypeTooBig { type_name, size, field, span } => {
                 let (label, fix) = match field {
                     Some((field, field_size)) => (

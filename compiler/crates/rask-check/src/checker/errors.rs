@@ -689,6 +689,30 @@ pub enum TypeError {
         other: String,
         span: Span,
     },
+    /// type.sequence/SEQ34, SEQ47: a terminal that keeps items (`to_vec`,
+    /// `to_map`, `reduce`, or a pick like `find` over a sequence that isn't
+    /// a collection) handed items that aren't Copy and that the chain only
+    /// lends. It owns nothing it could keep, and it doesn't deep-clone on its
+    /// own.
+    #[error("`{terminal}` has nothing it may keep — `{elem}` is lent, not owned")]
+    KeepsLentItems {
+        terminal: String,
+        /// The item type, as written for the reader.
+        elem: String,
+        /// What the items come from: `rows`, `vecs()`, `s`.
+        lender: String,
+        /// The lender is a collection, which still holds every item.
+        collection: bool,
+        span: Span,
+    },
+    /// type.sequence/SEQ47: `Vec.zip` over elements that aren't Copy. It
+    /// lends both vectors, so a pair has no element of its own to hold.
+    #[error("`zip` can't pair `{elem}` — both vectors only lend their elements")]
+    ZipOfLentItems {
+        /// The element type, as written for the reader.
+        elem: String,
+        span: Span,
+    },
     /// A `@small` struct over the 16-byte copy threshold (mem.value/SM2).
     #[error("`@small` type `{type_name}` outgrew the copy threshold")]
     SmallTypeTooBig {
@@ -2274,6 +2298,8 @@ impl TypeError {
             | MissingMutateMarker { .. }
             | OverlappingArgumentBorrow { .. }
             | SmallTypeTooBig { .. }
+            | KeepsLentItems { .. }
+            | ZipOfLentItems { .. }
             | SmallInstanceTooBig { .. }
             | WithNeedsElementOrBox { .. }
             | WithOverCall { .. }

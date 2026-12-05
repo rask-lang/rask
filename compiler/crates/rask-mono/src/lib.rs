@@ -1173,6 +1173,7 @@ mod tests {
             error_wraps: std::collections::HashMap::new(),
             pattern_targets: std::collections::HashMap::new(),
             fallback_keeps_shape: std::collections::HashSet::new(),
+            item_terminals: Default::default(),
             err_returns: std::collections::HashSet::new(),
             escaping_closures: std::collections::HashSet::new(),
             closure_captures: std::collections::HashMap::new(),
