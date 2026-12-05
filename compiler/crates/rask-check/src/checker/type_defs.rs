@@ -828,6 +828,10 @@ pub struct TypedProgram {
     /// `.clone()` on a wrapper a copy duplicates: the call is its receiver.
     /// Applied by `attach_derived`.
     pub copied_clones: std::collections::HashSet<NodeId>,
+    /// The receivers of those clones. With the call gone, each is read in
+    /// its place, and the read is a copy, not a view of the receiver's
+    /// storage: `p.big.clone()` on a `(i64, i64, i64)` (#1843).
+    pub copied_reads: std::collections::HashSet<NodeId>,
     /// A collection filling a `Sequence<E>` slot: value node → the node of
     /// the `as_sequence()` call `attach_derived` wraps it in (SEQ48).
     pub sequence_coercions: HashMap<NodeId, NodeId>,

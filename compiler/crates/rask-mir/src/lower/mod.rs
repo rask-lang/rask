@@ -573,6 +573,7 @@ impl<'a> MirContext<'a> {
             arm_widenings: &typed.arm_widenings,
             c_fn_pointers: &typed.c_fn_pointers,
             c_contexts: &typed.c_contexts,
+            copied_reads: &typed.copied_reads,
             c_macro_calls: &typed.c_macro_calls,
             try_chain_placement: &typed.try_chain_placement,
             inferred_fn_ret: &typed.inferred_fn_ret,
@@ -767,6 +768,10 @@ pub(crate) static EMPTY_C_CONTEXTS: std::sync::LazyLock<HashMap<String, rask_che
 pub(crate) static EMPTY_C_MACRO_CALLS: std::sync::LazyLock<HashMap<NodeId, rask_c_parse::cexpr::MacroCall>> =
     std::sync::LazyLock::new(HashMap::new);
 
+/// No `.clone()` turned into a copy.
+pub(crate) static EMPTY_COPIED_READS: std::sync::LazyLock<std::collections::HashSet<NodeId>> =
+    std::sync::LazyLock::new(std::collections::HashSet::new);
+
 /// No function value coerced to a C function pointer.
 pub(crate) static EMPTY_C_FN_POINTERS: std::sync::LazyLock<std::collections::HashSet<NodeId>> =
     std::sync::LazyLock::new(std::collections::HashSet::new);
@@ -823,6 +828,8 @@ pub struct MirContext<'a> {
     pub c_fn_pointers: &'a std::collections::HashSet<NodeId>,
     /// CB3: externs whose callback takes a closure through its context.
     pub c_contexts: &'a HashMap<String, rask_check::CContext>,
+    /// Field reads standing in for a `.clone()` that is a byte copy.
+    pub copied_reads: &'a std::collections::HashSet<NodeId>,
     /// struct.c-interop/PP4: each call of a C macro, as the checker typed it.
     pub c_macro_calls: &'a HashMap<rask_ast::NodeId, rask_c_parse::cexpr::MacroCall>,
     /// ER31a: `try` sites whose propagated error gets wrapped in a variant of
@@ -1252,6 +1259,7 @@ impl<'a> MirContext<'a> {
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &EMPTY_ESCAPING,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
+            copied_reads: &crate::lower::EMPTY_COPIED_READS,
             c_macro_calls: &crate::lower::EMPTY_C_MACRO_CALLS,
             error_wraps: &EMPTY_ERROR_WRAPS,
             fallback_keeps_shape: &EMPTY_COALESCE_SHAPE,
@@ -8484,6 +8492,7 @@ mod tests {
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &crate::lower::EMPTY_C_FN_POINTERS,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
+            copied_reads: &crate::lower::EMPTY_COPIED_READS,
             c_macro_calls: &crate::lower::EMPTY_C_MACRO_CALLS,
             error_wraps: &empty_error_wraps,
             fallback_keeps_shape: &empty_fallback_shape,
@@ -8595,6 +8604,7 @@ mod tests {
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &crate::lower::EMPTY_C_FN_POINTERS,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
+            copied_reads: &crate::lower::EMPTY_COPIED_READS,
             c_macro_calls: &crate::lower::EMPTY_C_MACRO_CALLS,
             error_wraps: &empty_error_wraps,
             fallback_keeps_shape: &empty_fallback_shape,
@@ -8713,6 +8723,7 @@ mod tests {
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &crate::lower::EMPTY_C_FN_POINTERS,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
+            copied_reads: &crate::lower::EMPTY_COPIED_READS,
             c_macro_calls: &crate::lower::EMPTY_C_MACRO_CALLS,
             error_wraps: &empty_error_wraps,
             fallback_keeps_shape: &empty_fallback_shape,

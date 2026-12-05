@@ -543,6 +543,7 @@ impl TypeChecker {
             }
             if Self::clones_by_copy(&ty) {
                 self.copied_clones.insert(call);
+                self.copied_reads.insert(recv);
                 continue;
             }
             let Some(name) = self.wrapper_fns(&ty).clone else { continue };

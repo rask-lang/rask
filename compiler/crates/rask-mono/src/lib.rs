@@ -1213,6 +1213,7 @@ mod tests {
             template_copies: HashMap::new(),
             wrapper_calls: std::collections::HashMap::new(),
             copied_clones: std::collections::HashSet::new(),
+            copied_reads: std::collections::HashSet::new(),
             sequence_coercions: std::collections::HashMap::new(),
             reads_as: Default::default(),
             filed_methods: Default::default(),

@@ -3250,6 +3250,11 @@ impl<'a> MirLowerer<'a> {
         if !self.ctx.declared_moves(expr.id) || self.ctx.is_copy(&ty) || self.ctx.type_defs.is_linear_value(&ty) || self.ctx.is_link_type(&ty) {
             return;
         }
+        // The receiver of a `.clone()` that is a byte copy stands in for the
+        // call: what it reads is a copy.
+        if self.ctx.copied_reads.contains(&expr.id) {
+            return;
+        }
         let (base, fields) = Self::peel_field_path(expr);
         let ty_text = self.ctx.type_defs.display_type_names(&ty).to_string();
         // A field of an element (`s.boxes[0].names`) is part of what the

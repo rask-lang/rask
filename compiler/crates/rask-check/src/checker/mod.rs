@@ -287,6 +287,7 @@ pub struct TypeChecker {
     /// `.clone()` calls on a wrapper a copy duplicates, `i64?`: the call is
     /// its receiver.
     pub(super) copied_clones: std::collections::HashSet<NodeId>,
+    pub(super) copied_reads: std::collections::HashSet<NodeId>,
     /// Each method call's argument nodes, in order. Method arguments are
     /// checked as types inside the solver; this is how a coercion decided
     /// there finds the expression it applies to.
@@ -766,6 +767,7 @@ impl TypeChecker {
             pending_wrapper_eq: Vec::new(),
             pending_wrapper_clone: Vec::new(),
             copied_clones: std::collections::HashSet::new(),
+            copied_reads: std::collections::HashSet::new(),
             wrapper_calls: HashMap::new(),
             method_call_args: HashMap::new(),
             sequence_coercions: HashMap::new(),
@@ -1466,6 +1468,7 @@ impl TypeChecker {
             template_copies: HashMap::new(),
             wrapper_calls: self.wrapper_calls,
             copied_clones: self.copied_clones,
+            copied_reads: self.copied_reads,
             sequence_coercions: self.sequence_coercions,
             reads_as: self.reads_as,
             filed_methods: self.filed_methods,
