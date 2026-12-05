@@ -5701,6 +5701,33 @@ impl<'a> MirLowerer<'a> {
     /// ```
     /// Lower `object.method(args)`. An ordered chain of dispatch attempts;
     /// the order is the dispatch precedence and is load-bearing.
+    /// mem.resources/RC5 in a generic copy: a method that drops or copies
+    /// elements, on a container whose elements here must be consumed. The
+    /// checker passed the generic body, where `T` is no resource.
+    fn note_element_loss(&mut self, expr: &Expr, method: &str) {
+        if !self.builder.instance_is_linear() {
+            return;
+        }
+        let Some(typed) = self.ctx.typed else { return };
+        let effect = typed.declared_effects(expr.id);
+        if !(effect.drops_elements || effect.copies_elements) {
+            return;
+        }
+        let Some(callee) = self.ctx.call_targets.get(&expr.id) else { return };
+        let rask_check::Callee::Method { recv: rask_types::Type::Generic { base, args }, .. } = &*callee else { return };
+        if !matches!(self.ctx.type_defs.type_name(*base).as_str(), "Vec" | "Map") {
+            return;
+        }
+        let holds = |a: &rask_types::GenericArg| matches!(a, rask_types::GenericArg::Type(t) if self.ctx.type_defs.holds_linear_value(t));
+        if args.iter().any(holds) {
+            self.builder.note_element_loss(crate::ElementLoss {
+                method: method.to_string(),
+                copies: effect.copies_elements,
+                at: expr.span,
+            });
+        }
+    }
+
     fn lower_method_call(
         &mut self,
         expr: &Expr,
@@ -5711,6 +5738,7 @@ impl<'a> MirLowerer<'a> {
     ) -> Result<TypedOperand, LoweringError> {
         let method = method.to_string();
         let method = &method;
+        self.note_element_loss(expr, method);
 
         // `io.IoError.NotFound("x")` — a payload-carrying variant reached
         // through the module that exports its enum, which is the spelling IM1

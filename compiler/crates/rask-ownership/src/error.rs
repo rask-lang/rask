@@ -747,12 +747,6 @@ pub enum OwnershipErrorKind {
         read_at: Span,
     },
 
-    /// mem.resources/RC5: `for x in v.take_all()` over elements that must be
-    /// consumed. The loop owns the drained vector, so leaving it early drops
-    /// what's left.
-    #[error("a `for` over `take_all()` drops what's left if it exits early")]
-    DrainLoopOverLinear,
-
     /// mem.resources/RC5 per instantiation: a generic body calls a method that
     /// drops or copies elements of a `Vec<T>`/`Map`, and this call makes `T`
     /// linear.

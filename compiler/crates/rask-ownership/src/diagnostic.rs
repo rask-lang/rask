@@ -446,14 +446,6 @@ impl ToDiagnostic for crate::OwnershipError {
                 .with_why("`take` empties the box, which is only sound on the last handle. A `Shared` is single-handle only when its value must be consumed, and the body is checked against each type it's called with [conc.sync/SH9]")
             }
 
-            DrainLoopOverLinear => Diagnostic::error(
-                "a `for` over `take_all()` would drop what's left if it exits early",
-            )
-            .with_code("E0844")
-            .with_primary(self.span, "the loop owns these, and a `break`, `return` or `try` leaves the rest")
-            .with_fix("drain with `while v.pop()? as x { … }`: an early exit leaves the rest in `v`, still owed")
-            .with_why("the elements must be consumed exactly once, and nothing consumes what a loop leaves behind [mem.resource-types/RC5]"),
-
             ElementLostInGenericInstance { chain, param, type_arg, method, copies, at } => {
                 let func = chain.last().map(String::as_str).unwrap_or("?");
                 let verb = if *copies { "copies" } else { "drops" };

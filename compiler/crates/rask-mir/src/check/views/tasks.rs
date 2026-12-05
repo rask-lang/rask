@@ -328,17 +328,28 @@ pub(super) fn carried_loans(frame: &Frame, program: &Program) -> Vec<Finding> {
     for task in &func.carrying_tasks {
         let body = frame.closure_fn.get(&task.closure).map(|c| c.0);
         for &(offset, src) in &task.sources {
-            let Some(lender) = loaner(func, src) else { continue };
+            let instance_ty = func
+                .declared_params
+                .iter()
+                .find(|d| d.local == src && d.declared == rask_check::CopyVerdict::Unknown && !taken(func, src))
+                .and_then(|d| d.moves_here.clone());
+            let Some(lender) = loaner(func, src).or(instance_ty.as_ref().map(|_| Loaner::Caller)) else { continue };
             let Some(name) = func.locals.iter().find(|l| l.id == src).and_then(|l| l.name.clone()) else { continue };
             let at = body
                 .and_then(|b| program.capture_uses.get(b))
                 .and_then(|u| u.get(&offset))
                 .copied()
                 .unwrap_or(task.at);
-            found.push(Finding::TaskCarriesLoan { name, at, lender });
+            found.push(Finding::TaskCarriesLoan { name, at, lender, instance_ty });
         }
     }
     found
+}
+
+/// `l` is a parameter declared `take`.
+fn taken(func: &MirFunction, l: LocalId) -> bool {
+    let i = func.params.iter().position(|p| p.id == l);
+    i.and_then(|i| func.param_modes.get(i)).is_some_and(|m| *m == rask_ast::ty::ParamMode::Take)
 }
 
 fn loaner(func: &MirFunction, l: LocalId) -> Option<Loaner> {

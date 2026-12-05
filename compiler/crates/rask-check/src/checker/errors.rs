@@ -394,6 +394,14 @@ pub enum TypeError {
     NonOptionalLink {
         span: Span,
     },
+    /// mem.resources/RC5: a `for` over a vector it owns (`v.take_all()`, a
+    /// call's result) whose elements must be consumed. Leaving the loop early
+    /// drops what's left.
+    #[error("a `for` over an owned `{container}` of linear elements drops what's left if it exits early")]
+    OwnedLoopOverLinear {
+        container: Type,
+        span: Span,
+    },
     /// mem.racks/RK14: a rack's node is a struct. Its edges are `Link<T>?`
     /// fields, and a scalar, a string or an enum has none for `delete` to null.
     #[error("`Rack<{node}>`: a rack's nodes have to be structs")]
@@ -2180,6 +2188,7 @@ impl TypeError {
             LinearElementLost { elem, .. } => *elem = f(elem),
             SharedCycle { payload, .. } => *payload = f(payload),
             RackNodeNotStruct { node, .. } => *node = f(node),
+            OwnedLoopOverLinear { container, .. } => *container = f(container),
             TransmuteNeedsTarget { from, .. } => *from = f(from),
             TransmuteSizeMismatch { from, to, .. } => {
                 *from = f(from);

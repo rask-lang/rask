@@ -219,7 +219,9 @@ pub enum Finding {
     TaskWriteLost { name: String, at: Span, spawn_at: Span },
     /// A task that leaves its block carries `name`, which this frame only
     /// borrows from `lender` (conc.async/S5).
-    TaskCarriesLoan { name: String, at: Span, lender: Loaner },
+    /// `instance_ty`: the body names a `T` that may be Copy, and this copy
+    /// of it makes `T` that type, which moves.
+    TaskCarriesLoan { name: String, at: Span, lender: Loaner, instance_ty: Option<String> },
     /// A task and the code beside it share a rack, and one side writes it.
     SharedGraphWrite { what: String, at: Span },
     /// A closure a `Staged` buffer keeps captured a link (E0963).

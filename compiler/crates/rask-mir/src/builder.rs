@@ -54,6 +54,7 @@ impl BlockBuilder {
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             field_debts: Default::default(),
+            instance: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -228,6 +229,23 @@ impl BlockBuilder {
         self.function.param_modes.push(mode);
         self.function.locals.push(local);
         id
+    }
+
+    /// This function is a copy of a generic body at some type arguments.
+    pub fn note_instance(&mut self, instance: crate::InstanceOf) {
+        self.function.instance = Some(instance);
+    }
+
+    /// This function is a copy of a generic body at a type that must be
+    /// consumed.
+    pub fn instance_is_linear(&self) -> bool {
+        self.function.instance.as_ref().is_some_and(|i| i.linear)
+    }
+
+    pub fn note_element_loss(&mut self, loss: crate::ElementLoss) {
+        if let Some(instance) = self.function.instance.as_mut() {
+            instance.element_losses.push(loss);
+        }
     }
 
     /// `local` holds a value that has to be consumed exactly once.

@@ -463,7 +463,7 @@ impl<'a> Monomorphizer<'a> {
             .values()
             .chain(mono.fn_table.values().copied())
             .filter_map(|d| match &d.kind {
-                DeclKind::Fn(f) if !f.body.is_empty() => Some(f.id),
+                DeclKind::Fn(f) if !f.body_lives_elsewhere() => Some(f.id),
                 _ => None,
             })
             .collect();
@@ -627,7 +627,7 @@ impl<'a> Monomorphizer<'a> {
         for decl in self.decls {
             let DeclKind::Fn(f) = &decl.kind else { continue };
             // Generic counts a parameter written without `<T>` (`value: T`).
-            if !f.body.is_empty() && rask_ast::type_params::signature_type_param_names(f).is_empty() {
+            if !f.body_lives_elsewhere() && rask_ast::type_params::signature_type_param_names(f).is_empty() {
                 self.enqueue_root(f.name.clone());
             }
         }
@@ -638,7 +638,7 @@ impl<'a> Monomorphizer<'a> {
             .iter()
             .filter(|(name, _)| !self.symbols.owners.contains_key(*name))
             .filter(|(_, d)| {
-                matches!(&d.kind, DeclKind::Fn(f) if !f.body.is_empty()
+                matches!(&d.kind, DeclKind::Fn(f) if !f.body_lives_elsewhere()
                     && rask_ast::type_params::signature_type_param_names(f).is_empty())
             })
             .map(|(name, _)| name.clone())
@@ -652,7 +652,7 @@ impl<'a> Monomorphizer<'a> {
     pub fn add_exported_roots(&mut self) {
         for decl in self.decls {
             let DeclKind::Fn(f) = &decl.kind else { continue };
-            if f.abi.as_deref() == Some("C") && !f.body.is_empty() && f.type_params.is_empty() {
+            if f.abi.as_deref() == Some("C") && !f.body_lives_elsewhere() && f.type_params.is_empty() {
                 self.enqueue_root(f.name.clone());
             }
         }

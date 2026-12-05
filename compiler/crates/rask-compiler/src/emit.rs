@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rask_ast::decl::{Decl, DeclKind};
+use rask_ast::Span;
 use rask_diagnostics::{Diagnostic, Severity};
 use rask_mir::{Folded, MirFunction};
 use rask_mono::MonoProgram;
@@ -748,11 +749,9 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
     let modes = rask_mir::check::modes_of(&functions);
     let program = rask_mir::check::views::Program::of(&functions, target, fields, &modes);
     let layouts = &input.mono.struct_layouts;
-    let mut seen = HashSet::new();
-    let mut sites = HashSet::new();
-    Ok(functions
+    let findings: Vec<Vec<rask_mir::check::Finding>> = functions
         .iter()
-        .flat_map(|f| {
+        .map(|f| {
             use rask_mir::check::{views::Owner, Finding};
             let mut found = rask_mir::check::check(f, &modes);
             found.extend(rask_mir::check::views::check(f, &modes, &program, target));
@@ -772,8 +771,8 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
             found.retain(|x| !matches!(x, Finding::NotConsumed { name, .. } if given.contains(name)));
             found
         })
-        .filter(|f| seen.insert(f.clone()))
-        .map(|f| {
+        .collect();
+    let convert = |f: rask_mir::check::Finding| {
             use rask_mir::check::{Finding, Lender};
             use rask_mir::ViewKind;
             use rask_ownership::OwnershipErrorKind as K;
@@ -1114,14 +1113,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 }
                 Finding::ArgsAtOnce { what, at } => (K::ParallelArgsConflict { what, other_span: at }, at),
                 Finding::TaskWriteLost { name, at, spawn_at } => (K::TaskWriteLost { name, spawn_span: spawn_at }, at),
-                Finding::TaskCarriesLoan { name, at, lender } => {
-                    let lender = match lender {
-                        rask_mir::check::Loaner::Caller => rask_ownership::Lender::Caller,
-                        rask_mir::check::Loaner::Loop(c) => rask_ownership::Lender::Loop(c),
-                        rask_mir::check::Loaner::With(c) => rask_ownership::Lender::With(c),
-                    };
-                    (K::TaskCapturesBorrow { name, lender }, at)
-                }
+                Finding::TaskCarriesLoan { name, at, lender, .. } => (K::TaskCapturesBorrow { name, lender: lender_of(lender) }, at),
                 Finding::SideBound { name, at, other, other_at, function_value } => {
                     (K::SideTaskBound { name, other, other_span: other_at, function_value }, at)
                 }
@@ -1170,10 +1162,128 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 },
             };
             (kind, span)
+    };
+
+    // A copy of a generic body was checked as the body, for any `T`. What
+    // only goes wrong at this copy's types (all of it, when a type argument
+    // must be consumed) is reported at the call that chose them, pointing
+    // into the body (type.generics/G6).
+    let index: HashMap<&str, usize> = functions.iter().enumerate().map(|(i, f)| (f.name.as_str(), i)).collect();
+    let calls = |i: usize| {
+        functions[i].blocks.iter().flat_map(|b| &b.statements).filter_map(|st| match &st.kind {
+            rask_mir::MirStmtKind::Call { func, .. } => index
+                .get(func.name.as_str())
+                .copied()
+                .filter(|&j| functions[j].instance.is_some())
+                .map(|j| (j, st.span)),
+            _ => None,
         })
-        // Instances of one generic body can word the same mistake with
-        // different types; the site and kind of mistake identify it.
-        .filter(|(kind, span)| sites.insert((std::mem::discriminant(kind), *span)))
+    };
+    let mut seen = HashSet::new();
+    let mut errors: Vec<(rask_ownership::OwnershipErrorKind, Span)> = Vec::new();
+    for (i, found) in findings.iter().enumerate() {
+        for f in found.iter().filter(|f| !blamed_on_caller(&functions[i], f)) {
+            if seen.insert(f.clone()) {
+                errors.push(convert(f.clone()));
+            }
+        }
+        if functions[i].instance.is_some() {
+            continue;
+        }
+        for (j, at) in calls(i) {
+            let mut path = vec![j];
+            blame_instance(j, &mut path, &findings, &functions, &calls, &mut |chain, blamed, inst| {
+                use rask_mir::check::Finding;
+                use rask_ownership::OwnershipErrorKind as K;
+                let kind = match blamed {
+                    Blamed::Element(loss) => K::ElementLostInGenericInstance {
+                        chain,
+                        param: inst.linear_param.as_ref().map(|p| p.0.clone()).unwrap_or_default(),
+                        type_arg: inst.linear_param.as_ref().map(|p| p.1.clone()).unwrap_or_default(),
+                        method: loss.method.clone(),
+                        copies: loss.copies,
+                        at: loss.at,
+                    },
+                    Blamed::Finding(Finding::TaskCarriesLoan { name, at, lender, instance_ty: Some(ty) }) => {
+                        K::TaskBorrowInGenericInstance {
+                            chain,
+                            name: name.clone(),
+                            lender: lender_of(lender.clone()),
+                            type_arg: ty.clone(),
+                            read_at: *at,
+                        }
+                    }
+                    Blamed::Finding(f) => {
+                        let (inner, inner_span) = convert(f.clone());
+                        K::LinearInGenericInstance {
+                            chain,
+                            type_args: inst.type_args.clone(),
+                            inner_span,
+                            inner: Box::new(inner),
+                        }
+                    }
+                };
+                errors.push((kind, at));
+            });
+        }
+    }
+    // Instances of one generic body can word the same mistake with
+    // different types; the site and kind of mistake identify it.
+    let mut sites = HashSet::new();
+    Ok(errors
+        .into_iter()
+        .filter(|(kind, span)| sites.insert((std::mem::discriminant(kind), *span, format!("{kind}"))))
         .map(|(kind, span)| rask_diagnostics::ToDiagnostic::to_diagnostic(&rask_ownership::OwnershipError { kind, span }))
         .collect())
+}
+
+/// What went wrong inside a generic instance.
+enum Blamed<'f> {
+    Finding(&'f rask_mir::check::Finding),
+    Element(&'f rask_mir::ElementLoss),
+}
+
+/// A mistake in a copy of a generic body that the caller's choice of types
+/// made: every one, when a type argument must be consumed.
+fn blamed_on_caller(f: &rask_mir::MirFunction, finding: &rask_mir::check::Finding) -> bool {
+    f.instance.as_ref().is_some_and(|i| i.linear)
+        || matches!(finding, rask_mir::check::Finding::TaskCarriesLoan { instance_ty: Some(_), .. })
+}
+
+fn lender_of(l: rask_mir::check::Loaner) -> rask_ownership::Lender {
+    match l {
+        rask_mir::check::Loaner::Caller => rask_ownership::Lender::Caller,
+        rask_mir::check::Loaner::Loop(c) => rask_ownership::Lender::Loop(c),
+        rask_mir::check::Loaner::With(c) => rask_ownership::Lender::With(c),
+    }
+}
+
+/// Each mistake the caller's types made in generic instance `j` and in the
+/// instances it calls, with the chain of generic functions from the outer
+/// call down to where it happens. `path` holds the instances being walked,
+/// so a recursive generic stops.
+fn blame_instance<'f, I: Iterator<Item = (usize, Span)>>(
+    j: usize,
+    path: &mut Vec<usize>,
+    findings: &'f [Vec<rask_mir::check::Finding>],
+    functions: &'f [rask_mir::MirFunction],
+    calls: &impl Fn(usize) -> I,
+    report: &mut impl FnMut(Vec<String>, Blamed<'f>, &'f rask_mir::InstanceOf),
+) {
+    let chain = |path: &[usize]| path.iter().filter_map(|&k| functions[k].instance.as_ref().map(|x| x.generic.clone())).collect::<Vec<_>>();
+    let Some(inst) = functions[j].instance.as_ref() else { return };
+    for f in findings[j].iter().filter(|f| blamed_on_caller(&functions[j], f)) {
+        report(chain(path), Blamed::Finding(f), inst);
+    }
+    for loss in &inst.element_losses {
+        report(chain(path), Blamed::Element(loss), inst);
+    }
+    for (k, _) in calls(j) {
+        if path.contains(&k) {
+            continue;
+        }
+        path.push(k);
+        blame_instance(k, path, findings, functions, calls, report);
+        path.pop();
+    }
 }

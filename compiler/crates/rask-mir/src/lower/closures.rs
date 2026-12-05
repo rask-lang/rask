@@ -505,6 +505,7 @@ impl<'a> MirLowerer<'a> {
                 deleting: false,
                 pointee: None,
                 lent_by: None,
+                moves_here: None,
             });
             closure_locals.insert(param.name.clone(), (param_id, local_ty));
             if param.is_mutate {
@@ -910,6 +911,7 @@ impl<'a> MirLowerer<'a> {
                 deleting: false,
                 pointee: None,
                 lent_by: Some((Self::held_name(iter_expr), iter_expr.span)),
+                moves_here: None,
             });
         }
 

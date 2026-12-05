@@ -154,6 +154,7 @@ mod tests {
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             field_debts: Default::default(),
+            instance: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),

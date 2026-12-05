@@ -3508,20 +3508,6 @@ impl<'a> OwnershipChecker<'a> {
             StmtKind::For { label, binding, mutate, iter, body, .. } => {
                 self.check_expr(iter);
                 self.note_quiet_loop(iter, body);
-                // RC5: the loop owns what `take_all` handed back, and an early
-                // exit drops the rest. Elements that must be consumed are
-                // drained with `while v.pop()? as x`, which leaves the rest in
-                // `v`.
-                if self.is_take_all(iter)
-                    && self
-                        .node_ty(&iter.id)
-                        .is_some_and(|t| self.program.types.is_linear_value(t))
-                {
-                    self.errors.push(OwnershipError {
-                        kind: OwnershipErrorKind::DrainLoopOverLinear,
-                        span: iter.span,
-                    });
-                }
                 let binding_names: Vec<String> = binding.names().iter().map(|s| s.to_string()).collect();
                 let saved_decls = self.enter_scope();
                 for name in &binding_names {

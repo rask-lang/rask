@@ -4973,6 +4973,22 @@ impl<'a> MirLowerer<'a> {
             expr_views: HashMap::new(),
             ptr_blocks: HashMap::new(),
         };
+        if let Some(mono) = qualified_name.and_then(|q| ctx.instance_bindings.get(q)).filter(|m| !m.type_args.is_empty()) {
+            let mut args: Vec<&rask_types::TypeBinding> = mono.type_args.iter().collect();
+            args.sort_by(|a, b| a.param.cmp(&b.param));
+            let shown = |t: &Type| ctx.type_defs.resolve_type_names(t).to_string();
+            let linear_param = args
+                .iter()
+                .find(|b| ctx.type_defs.holds_linear_value(&b.ty))
+                .map(|b| (b.param.clone(), shown(&b.ty)));
+            lowerer.builder.note_instance(crate::InstanceOf {
+                generic: fn_decl.name.clone(),
+                type_args: args.iter().map(|b| format!("{} = {}", b.param, shown(&b.ty))).collect::<Vec<_>>().join(", "),
+                linear: linear_param.is_some(),
+                linear_param,
+                element_losses: Vec::new(),
+            });
+        }
         // A stdlib method that hands back a view says so in its declaration;
         // an instance carries the declaration's fact under its own symbol.
         let declared = qualified_name.and_then(|q| ctx.instance_bindings.get(q)).map_or(fn_decl.name.as_str(), |m| m.declared.as_str());
@@ -5038,6 +5054,10 @@ impl<'a> MirLowerer<'a> {
                 .get(&fn_decl.id)
                 .and_then(|sig| sig.params.iter().find(|(n, _)| *n == param.name))
                 .map_or(rask_check::CopyVerdict::Unknown, |(_, t)| ctx.declared_verdict(t));
+            let moves_here = checked_param
+                .as_ref()
+                .filter(|t| declared == rask_check::CopyVerdict::Unknown && !ctx.type_defs.is_copy(t))
+                .map(|t| ctx.type_defs.resolve_type_names(t).to_string());
             lowerer.builder.declare_param(crate::DeclaredParam {
                 local: local_id,
                 at: param.name_span,
@@ -5047,6 +5067,7 @@ impl<'a> MirLowerer<'a> {
                 deleting: param.is_deleting,
                 pointee: scalar_mutate.then(|| param_ty.clone()),
                 lent_by: None,
+                moves_here,
             });
             let consumes_itself = param.name == "self"
                 && checked_param.as_ref().is_some_and(|t| ctx.type_defs.take_self_consumes(t));

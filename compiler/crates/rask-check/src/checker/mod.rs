@@ -631,6 +631,9 @@ pub struct TypeChecker {
     /// then. Checked after solving, once the element type is settled, for a
     /// method that would drop or copy an element that must be consumed.
     pub(super) pending_element_uses: Vec<(rask_ast::Span, Type, String)>,
+    /// `for` loops over a value rather than a place, with its type: the loop
+    /// owns it, so its elements mustn't need consuming.
+    pub(super) pending_owned_loops: Vec<(rask_ast::Span, Type)>,
     /// `@noreturn` bodies, with the function's name and where it ends, checked
     /// after solving for a path that reaches the end.
     pub(super) pending_noreturn_bodies: Vec<(String, Vec<rask_ast::stmt::Stmt>, rask_ast::Span)>,
@@ -862,6 +865,7 @@ impl TypeChecker {
             closure_return_expectations: HashMap::new(),
             pending_linear_containers: Vec::new(),
             pending_element_uses: Vec::new(),
+            pending_owned_loops: Vec::new(),
             pending_noreturn_bodies: Vec::new(),
             pending_shared_fields: Vec::new(),
 
@@ -1098,6 +1102,7 @@ impl TypeChecker {
         // concrete.
         self.validate_pending_linear_containers();
         self.validate_pending_element_uses();
+        self.validate_pending_owned_loops();
         for (function_name, body, span) in std::mem::take(&mut self.pending_noreturn_bodies) {
             if !self.has_explicit_return(&body) {
                 self.errors.push(TypeError::NoReturnFinishes { function_name, span });

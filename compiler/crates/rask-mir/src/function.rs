@@ -47,6 +47,32 @@ pub struct ChainBinding {
     pub next_test: rask_ast::Span,
 }
 
+/// Which generic body a function is a copy of, and at what types.
+#[derive(Debug, Clone)]
+pub struct InstanceOf {
+    /// The declaration's name, as the user wrote it.
+    pub generic: String,
+    /// `T = Conn`, for messages.
+    pub type_args: String,
+    /// Some type argument holds a value that must be consumed. The body
+    /// was checked for ordinary types; this copy can break it.
+    pub linear: bool,
+    /// The type parameter (with what it is here) holding that value.
+    pub linear_param: Option<(String, String)>,
+    /// Calls that drop or copy an element of a container whose elements
+    /// must be consumed here (mem.resources/RC5). The checker allows them in
+    /// the generic body, where `T` is no resource.
+    pub element_losses: Vec<ElementLoss>,
+}
+
+/// `v.clear()` (drops) or `v.get(i)` (copies) on a container of resources.
+#[derive(Debug, Clone)]
+pub struct ElementLoss {
+    pub method: String,
+    pub copies: bool,
+    pub at: rask_ast::Span,
+}
+
 /// One resource field a linear variable owes: `p.b` of a `Pair` holding
 /// two connections.
 #[derive(Debug, Clone)]
@@ -279,6 +305,10 @@ pub struct MirFunction {
     /// Linear variables that owe field by field: each resource inside a
     /// plain struct is its own debt, paid when that field is given away.
     pub field_debts: Vec<FieldDebt>,
+    /// The generic declaration and type arguments this function is a copy
+    /// of. A mistake found in a copy whose type arguments must be consumed
+    /// is reported at the call that chose them.
+    pub instance: Option<InstanceOf>,
     /// Block scopes, by id. Scope 0 is the body.
     pub scopes: Vec<Scope>,
     /// The scope each named variable was declared in. A variable ends with
@@ -447,4 +477,8 @@ pub struct DeclaredParam {
     /// written, lends it for one pass of the loop at the span, and takes it
     /// back after (type.sequence/SEQ34).
     pub lent_by: Option<(String, rask_ast::Span)>,
+    /// When `declared` is `Unknown`: the type this copy of the body gives it,
+    /// if that type moves. Something the body may do with any `T` can be
+    /// wrong for this one, and the call that chose it is told.
+    pub moves_here: Option<String>,
 }
