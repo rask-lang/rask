@@ -237,22 +237,6 @@ pub enum OwnershipErrorKind {
         maybe: bool,
     },
 
-    /// Conflicting access to a value (e.g., trying to write while someone is reading).
-    #[error("cannot {requested} `{name}` - it's already being {existing}")]
-    BorrowConflict {
-        name: String,
-        requested: AccessKind,
-        existing: AccessKind,
-        existing_span: Span,
-    },
-
-    /// Trying to change a value while it's being read elsewhere.
-    #[error("`{name}` cannot be changed while it's being read")]
-    MutateWhileBorrowed {
-        name: String,
-        borrow_span: Span,
-    },
-
     /// S5: `p.f` written over while `name`, a view of it, is still in scope.
     #[error("`{path}` written over while `{name}` views it")]
     ViewOutlivedReplace {
@@ -458,16 +442,6 @@ pub enum OwnershipErrorKind {
         /// Where the resource was acquired.
         acquired_at: Span,
         consume: Vec<String>,
-    },
-
-    /// A resource the closure body owns — a `take` parameter or a local it
-    /// acquired, or for a task block a capture — not consumed on every path
-    /// through the body.
-    #[error("resource `{name}` is not consumed on every path through the closure")]
-    ResourceNotConsumedInClosure {
-        name: String,
-        /// The body is a task block's (`spawn { … }`).
-        in_task: bool,
     },
 
     /// A closure that outlives its frame would carry a linear value into an
@@ -878,48 +852,6 @@ pub enum LinearDiscardPosition {
     },
     /// A type test with no binding on a `T or E`: `File => {}`.
     TypeTest { name: String },
-}
-
-/// User-friendly access kind for error messages.
-#[derive(Debug, Clone, Copy)]
-pub enum AccessKind {
-    Read,
-    Write,
-}
-
-impl AccessKind {
-    /// After "cannot …": `cannot write to `x``.
-    pub fn verb(self) -> &'static str {
-        match self {
-            AccessKind::Read => "read",
-            AccessKind::Write => "write to",
-        }
-    }
-
-    /// After "while it is being …": `while it is being written to`.
-    pub fn participle(self) -> &'static str {
-        match self {
-            AccessKind::Read => "read",
-            AccessKind::Write => "written to",
-        }
-    }
-
-    /// On a span label: `write access here`.
-    pub fn noun(self) -> &'static str {
-        match self {
-            AccessKind::Read => "read",
-            AccessKind::Write => "write",
-        }
-    }
-}
-
-/// The participle, which is what the enum's one Display used to give — and it
-/// was being dropped into three different grammatical slots, so "cannot written
-/// to `src`" reached users.
-impl std::fmt::Display for AccessKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.participle())
-    }
 }
 
 impl std::fmt::Display for OwnershipError {

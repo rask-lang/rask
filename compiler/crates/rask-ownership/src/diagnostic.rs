@@ -704,42 +704,6 @@ impl ToDiagnostic for crate::OwnershipError {
                     ))
             }
 
-            BorrowConflict {
-                name,
-                requested,
-                existing,
-                existing_span,
-            } => {
-                let fix_msg = match (requested.participle(), existing.participle()) {
-                    ("written to", "read") => {
-                        "finish reading before you write, or read from a `.clone()` so the write has the original to itself"
-                    }
-                    _ => "restructure the code to avoid conflicting access",
-                };
-                Diagnostic::error(format!(
-                    "cannot {} `{}` while it is being {}",
-                    requested.verb(), name, existing.participle()
-                ))
-                .with_code("E0801")
-                .with_primary(self.span, format!("{} access here", requested.noun()))
-                .with_secondary(*existing_span, format!("{} access here", existing.noun()))
-                .with_help(fix_msg)
-                .with_fix(fix_msg)
-                .with_why("concurrent read and write access to the same value would be a data race")
-            }
-
-            MutateWhileBorrowed { name, borrow_span } => {
-                Diagnostic::error(format!(
-                    "`{}` cannot be changed while it's being read",
-                    name
-                ))
-                .with_code("E0802")
-                .with_primary(self.span, "mutation occurs here")
-                .with_secondary(*borrow_span, "borrow is active here")
-                .with_help(format!("restructure so the borrow ends before mutating, or use `{}.clone()` to work on an independent copy", name))
-                .with_why("mutation during an active borrow could invalidate the borrow's view of the data")
-            }
-
             LocalSharedSent { name } => {
                 Diagnostic::error("this `Shared` is task-local and cannot be sent")
                     .with_code("E0346")
@@ -1129,28 +1093,6 @@ impl ToDiagnostic for crate::OwnershipError {
                     "a Heap value has one owner and must be consumed exactly once \
                      (mem.linear/L1) — nothing else frees it",
                 )
-            }
-
-            ResourceNotConsumedInClosure { name, in_task: true } => {
-                Diagnostic::error(format!(
-                    "resource `{}` is not consumed on every path through the task",
-                    name
-                ))
-                .with_code("E0810")
-                .with_primary(self.span, format!("this task captures `{}` and can end without consuming it", name))
-                .with_fix(format!("consume it in the task — `ensure {}.close()` at the top of the block", name))
-                .with_why("a task carries away what it captures, so the parent can't close it any more: the task owns it, and a resource is consumed exactly once [conc.async/S6, mem.linear/L1]")
-            }
-
-            ResourceNotConsumedInClosure { name, in_task: false } => {
-                Diagnostic::error(format!(
-                    "resource `{}` is not consumed on every path through the closure",
-                    name
-                ))
-                .with_code("E0810")
-                .with_primary(self.span, format!("closure body ends without consuming `{}`", name))
-                .with_fix(format!("ensure {}.close()", name))
-                .with_why("the closure owns it — a `take` parameter or something the body acquired — and a resource is consumed exactly once [mem.linear/L1]")
             }
 
             LinearCaptureCarried { name, ty } => {

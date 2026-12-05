@@ -35,19 +35,6 @@ pub(crate) type Path = Vec<String>;
 /// write to one counts as a write to all.
 pub(crate) const ELEM: &str = "[]";
 
-/// A root and its steps as written: `s.boxes[…].names`.
-pub(crate) fn render_steps(root: &str, steps: &[String]) -> String {
-    let mut out = root.to_string();
-    for step in steps {
-        if step == ELEM {
-            out.push_str("[…]");
-        } else {
-            out.push('.');
-            out.push_str(step);
-        }
-    }
-    out
-}
 
 /// What a function may do to one parameter.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
