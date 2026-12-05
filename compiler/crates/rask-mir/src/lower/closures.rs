@@ -547,6 +547,17 @@ impl<'a> MirLowerer<'a> {
             }
             closure_locals.insert(name.clone(), (local_id, ty.clone()));
         }
+        // A capture the closure takes is the closure's to consume: a task
+        // that only reads a `Conn` it carried away leaks it.
+        let taken_linear: Vec<(String, rask_types::Type)> = if capture_access == crate::CaptureAccess::Taken {
+            free_vars
+                .iter()
+                .filter_map(|(name, ..)| Some((name.clone(), self.meta(name)?.checked_type.clone()?)))
+                .filter(|(_, t)| self.part_owes(t))
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         // Lower the closure body using a temporary lowerer
         {
@@ -571,6 +582,9 @@ impl<'a> MirLowerer<'a> {
             // body's function (#2010).
             let saved_inline = self.inline_return_target.take();
             let saved_exits = self.seq_exits.take();
+            // Local ids restart in each function.
+            let saved_linear = std::mem::take(&mut self.linear_bindings);
+            self.note_linear_bindings(&taken_linear);
 
             // The tag read has to be emitted while the closure's own builder is
             // still installed, so it lands inside the closure body. An explicit
@@ -603,6 +617,7 @@ impl<'a> MirLowerer<'a> {
             self.in_test_body = saved_in_test;
             self.inline_return_target = saved_inline;
             self.seq_exits = saved_exits;
+            self.linear_bindings = saved_linear;
             self.restore_names(outer_param_names);
 
             let (body_val, _body_ty) = body_result?;

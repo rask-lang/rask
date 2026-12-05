@@ -4225,9 +4225,49 @@ impl<'a> MirLowerer<'a> {
                         .filter(|(_, f)| !explicit.contains(f.name.as_str()))
                         .map(|(i, f)| (i, self.ctx.type_to_mir(&f.ty), f.offset, f.size))
                         .collect();
-                    let (base_op, _) = self.lower_expr(spread_expr)?;
+                    // The fields the spread fills that aren't Copy move out
+                    // of the base (mem.ownership/O2), the same as if each were
+                    // listed: `Holder(n: 2, ..a)` takes `a`, and `..o.h` would
+                    // store parts `o` still owns.
+                    let checked = self.ctx.lookup_raw_type(expr.id).and_then(|t| self.struct_fields_of(&t)).unwrap_or_default();
+                    let moved_field = |this: &Self, name: &str| {
+                        !explicit.contains(name)
+                            && checked.iter().any(|(n, t)| n == name && !this.ctx.type_defs.is_copy(t))
+                    };
+                    let takes_owned = sl.fields.iter().any(|f| moved_field(self, &f.name));
+                    let (base_op, _) = if takes_owned {
+                        self.lower_literal_part(spread_expr, false)?
+                    } else {
+                        self.lower_expr(spread_expr)?
+                    };
+                    let viewed: Vec<(usize, String, rask_types::Type)> = if matches!(spread_expr.kind, ExprKind::Field { .. }) {
+                        checked
+                            .iter()
+                            .filter(|(n, _)| moved_field(self, n))
+                            .filter(|(_, t)| !self.ctx.type_defs.is_linear_value(t) && !self.ctx.is_link_type(t))
+                            .filter_map(|(n, t)| Some((sl.fields.iter().position(|f| &f.name == n)?, n.clone(), t.clone())))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                     for (idx, field_ty, offset, size) in missing {
                         let tmp = self.builder.alloc_temp(field_ty);
+                        if let Some((_, name, ty)) = viewed.iter().find(|(i, ..)| *i == idx) {
+                            let (base, fields) = Self::peel_field_path(spread_expr);
+                            if let Some(root) = base.name().filter(|n| self.locals.contains_key(*n)) {
+                                let path = std::iter::once(root).chain(fields).chain([name.as_str()]).collect::<Vec<_>>().join(".");
+                                let view = crate::View {
+                                    path,
+                                    root: root.to_string(),
+                                    ty: self.ctx.type_defs.resolve_type_names(ty).to_string(),
+                                    at: spread_expr.span,
+                                    bound: None,
+                                    mutable: false,
+                                    kind: crate::ViewKind::Field,
+                                };
+                                self.builder.note_view(tmp, view);
+                            }
+                        }
                         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                             dst: tmp,
                             rvalue: MirRValue::Field {
