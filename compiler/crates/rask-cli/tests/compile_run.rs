@@ -5160,7 +5160,6 @@ fn a_task_bound_closure_is_refused_at_spawn() {
         ("spawn_generic_tuple_header_closure.rk", 35),
         ("spawn_generic_nested_header_closure.rk", 34),
         ("spawn_generic_fn_value_apply.rk", 31),
-        ("spawn_generic_fn_value_map.rk", 16),
     ] {
         for mode in ["--interp", "--native"] {
             let (stdout, stderr, code) = run_capture(mode, file);
@@ -5172,6 +5171,15 @@ fn a_task_bound_closure_is_refused_at_spawn() {
             );
             assert!(stderr.contains(&format!("{file}:{line}:")), "{mode} {file}: {stderr}");
         }
+    }
+    // `Vec.map` runs `launch` at `Vec<Link<Node>>`, an instance the compiler
+    // checks like any other, so the closure carrying `x` is refused before
+    // anything runs.
+    for mode in ["--interp", "--native"] {
+        let (stdout, stderr, code) = run_capture(mode, "spawn_generic_fn_value_map.rk");
+        assert_ne!(code, 0, "{mode}: stdout: {stdout}");
+        assert!(stderr.contains("E0901") && stderr.contains("`x` holds a link"), "{mode}: {stderr}");
+        assert!(stderr.contains("spawn_generic_fn_value_map.rk:13:"), "{mode}: {stderr}");
     }
 }
 

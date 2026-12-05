@@ -139,6 +139,8 @@ pub struct Program {
     pub deleting: HashMap<String, Vec<bool>>,
     /// What calling each closure body deletes of what its caller holds.
     pub link_kills: HashMap<String, dead_links::Kill>,
+    /// Per function, which parameters' declared types hold a rack.
+    pub rack_params: HashMap<String, Vec<bool>>,
     pub view_captures: node_writes::ViewCaptures,
 }
 
@@ -155,6 +157,13 @@ impl Program {
             let returns = pointers::returns_of(&frames, &pointers::Known { stores: &stores, ..known });
             (stores, returns)
         };
+        let rack_params: HashMap<String, Vec<bool>> = fns
+            .iter()
+            .map(|f| {
+                let holds = |id| f.declared_params.iter().any(|d| d.local == id && d.holds_rack);
+                (f.name.clone(), f.params.iter().map(|p| holds(p.id)).collect())
+            })
+            .collect();
         let deleting: HashMap<String, Vec<bool>> = fns
             .iter()
             .map(|f| {
@@ -169,6 +178,7 @@ impl Program {
         Program {
             view_captures: node_writes::view_captures_of(fns),
             deleting,
+            rack_params,
             link_kills,
             pointer_returns,
             pointer_stores,

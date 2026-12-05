@@ -81,8 +81,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         } else {
             UnnamedDelete::Consumed(frame.name_of(link).unwrap_or_else(|| "the link".to_string()))
         };
-        for r in (0..args.len()).filter_map(arg) {
-            if ty(r).is_some_and(|t| program.edges.holds_rack(t)) {
+        let rack_param = |i: usize| program.rack_params.get(&f.name).is_some_and(|p| p.get(i) == Some(&true));
+        for (i, r) in (0..args.len()).filter_map(|i| arg(i).map(|r| (i, r))) {
+            if ty(r).is_some_and(|t| program.edges.holds_rack(t)) || rack_param(i) {
                 if let Some(param) = undeclared(r) {
                     report(param, how.clone());
                 }

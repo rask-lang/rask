@@ -149,13 +149,13 @@ func collision_system(mutate state: GameState) {
             let min_dist = e1.collider.radius + e2.collider.radius
 
             if dist < min_dist {
-                resolve_collision(mutate state, e1, e2)
+                resolve_collision(mutate state, mutate e1, mutate e2)
             }
         }
     }
 }
 
-func resolve_collision(mutate state: GameState, e1: Link<Entity>, e2: Link<Entity>) {
+func resolve_collision(mutate state: GameState, mutate e1: Link<Entity>, mutate e2: Link<Entity>) {
     let type1 = e1.entity_type
     let type2 = e2.entity_type
 

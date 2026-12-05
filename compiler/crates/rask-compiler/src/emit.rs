@@ -785,6 +785,63 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
     let written: HashMap<&str, &str> =
         functions.iter().filter_map(|f| Some((f.name.as_str(), f.source_name.as_deref()?))).collect();
     let as_written = |callee: String| written.get(callee.as_str()).map_or(callee.clone(), |w| w.to_string());
+    // Where a view was handed, in the words the ownership messages use.
+    let sink_of = |into: rask_mir::check::views::Owner| -> rask_ownership::Sink {
+        use rask_mir::check::views::{Owner, Wrapper};
+        use rask_ownership::Sink;
+        let field_name = |layout: u32, field: u32| {
+            let l = layouts.get(layout as usize);
+            let f = l.and_then(|l| l.fields.get(field as usize)).map(|f| f.name.clone()).unwrap_or_default();
+            // `Pair<U, T>` as the user writes it, not the
+            // layout's mangled `Pair$U$T`.
+            let shown = l.map(|l| match &l.key {
+                Some(k) => {
+                    let ty = if k.args.is_empty() {
+                        rask_types::Type::Named(k.id)
+                    } else {
+                        rask_types::Type::Generic {
+                            base: k.id,
+                            args: k.args.iter().map(|a| rask_types::GenericArg::Type(Box::new(a.clone()))).collect(),
+                        }
+                    };
+                    input.typed.types.resolve_type_names(&ty).to_string()
+                }
+                None => l.name.clone(),
+            });
+            (shown.unwrap_or_default(), f)
+        };
+        match into {
+            Owner::Variable(place) => Sink::Place { place: place.clone(), root: place },
+            Owner::Field { variable: Some(v), layout, field } => {
+                let (_, f) = field_name(layout, field);
+                Sink::Place { place: format!("{v}.{f}"), root: v }
+            }
+            Owner::Field { variable: None, layout, field } => {
+                let (ty, field) = field_name(layout, field);
+                Sink::StructField { ty, field }
+            }
+            Owner::Element => Sink::Element,
+            Owner::Payload(w) => Sink::Payload {
+                variant: match w {
+                    Wrapper::Some => "Some".to_string(),
+                    Wrapper::Ok => "Ok".to_string(),
+                    Wrapper::Err => "Err".to_string(),
+                    Wrapper::Variant { layout, tag } => {
+                        let e = input.mono.enum_layouts.get(layout as usize);
+                        let name = e.map(|e| e.name.clone()).unwrap_or_default();
+                        match e.zip(tag).and_then(|(e, t)| e.variants.iter().find(|v| v.tag == t)) {
+                            Some(v) => format!("{name}.{}", v.name),
+                            None => name,
+                        }
+                    }
+                },
+            },
+            Owner::TakeArg(callee) => Sink::TakeArg { callee: as_written(callee) },
+            Owner::Closure => Sink::Closure,
+            Owner::WithValue(binding) => Sink::WithValue { binding },
+            Owner::Returned => Sink::Return,
+        }
+    };
     let convert = |f: rask_mir::check::Finding| {
             use rask_mir::check::{Finding, Lender};
             use rask_mir::ViewKind;
@@ -1029,12 +1086,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             K::MutableElementView { binding, elem_ty: view.ty, call: view.path }
                         }
                         other => K::LentValueEscapes {
-                            into: match other {
-                                Owner::Closure => rask_ownership::Sink::Closure,
-                                Owner::Payload(_) => rask_ownership::Sink::Payload { variant: "Some".to_string() },
-                                Owner::WithValue(binding) => rask_ownership::Sink::WithValue { binding },
-                                _ => rask_ownership::Sink::Element,
-                            },
+                            into: sink_of(other),
                             call: view.path,
                             holder,
                             lender,
@@ -1046,60 +1098,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (kind, at)
                 }
                 Finding::ViewStored { view, into, at } => {
-                    use rask_mir::check::views::{Owner, Wrapper};
-                    use rask_ownership::Sink;
-                    let field_name = |layout: u32, field: u32| {
-                        let l = layouts.get(layout as usize);
-                        let f = l.and_then(|l| l.fields.get(field as usize)).map(|f| f.name.clone()).unwrap_or_default();
-                        // `Pair<U, T>` as the user writes it, not the
-                        // layout's mangled `Pair$U$T`.
-                        let shown = l.map(|l| match &l.key {
-                            Some(k) => {
-                                let ty = if k.args.is_empty() {
-                                    rask_types::Type::Named(k.id)
-                                } else {
-                                    rask_types::Type::Generic {
-                                        base: k.id,
-                                        args: k.args.iter().map(|a| rask_types::GenericArg::Type(Box::new(a.clone()))).collect(),
-                                    }
-                                };
-                                input.typed.types.resolve_type_names(&ty).to_string()
-                            }
-                            None => l.name.clone(),
-                        });
-                        (shown.unwrap_or_default(), f)
-                    };
-                    let into = match into {
-                        Owner::Variable(place) => Sink::Place { place: place.clone(), root: place },
-                        Owner::Field { variable: Some(v), layout, field } => {
-                            let (_, f) = field_name(layout, field);
-                            Sink::Place { place: format!("{v}.{f}"), root: v }
-                        }
-                        Owner::Field { variable: None, layout, field } => {
-                            let (ty, field) = field_name(layout, field);
-                            Sink::StructField { ty, field }
-                        }
-                        Owner::Element => Sink::Element,
-                        Owner::Payload(w) => Sink::Payload {
-                            variant: match w {
-                                Wrapper::Some => "Some".to_string(),
-                                Wrapper::Ok => "Ok".to_string(),
-                                Wrapper::Err => "Err".to_string(),
-                                Wrapper::Variant { layout, tag } => {
-                                    let e = input.mono.enum_layouts.get(layout as usize);
-                                    let name = e.map(|e| e.name.clone()).unwrap_or_default();
-                                    match e.zip(tag).and_then(|(e, t)| e.variants.iter().find(|v| v.tag == t)) {
-                                        Some(v) => format!("{name}.{}", v.name),
-                                        None => name,
-                                    }
-                                }
-                            },
-                        },
-                        Owner::TakeArg(callee) => Sink::TakeArg { callee: as_written(callee) },
-                        Owner::Closure => Sink::Closure,
-                        Owner::WithValue(binding) => Sink::WithValue { binding },
-                        Owner::Returned => Sink::Return,
-                    };
+                    let into = sink_of(into);
                     (
                         K::FieldViewStored { into, path: view.path, root: view.root, field_ty: view.ty, bound: view.bound },
                         at,

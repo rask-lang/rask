@@ -12,9 +12,9 @@ struct Wrap<T> {
     v: T
 }
 
-extend Wrap<Wrap<U>> {
+extend Wrap<Wrap<U>> where U: Cloneable {
     func inner_keep(self) -> func() -> i64 {
-        let u = self.v.v
+        let u = self.v.v.clone()
         return || {
             look(u)
             return 1

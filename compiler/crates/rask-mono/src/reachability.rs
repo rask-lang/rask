@@ -175,15 +175,12 @@ pub struct Monomorphizer<'a> {
 use crate::symbols::MethodOwner;
 
 /// The owner an `extend` header writes: `extend One<A, B>` gives `One` with
-/// `["A", "B"]`. `None` when the header carries no arguments.
+/// `["A", "B"]`, and `extend Wrap<Wrap<U>>` gives `Wrap` with `["U"]`, the
+/// names a call binds. `None` when the header carries no arguments.
 fn header_owner(target: &TypeExpr) -> Option<MethodOwner> {
     let mut params: Vec<String> = Vec::new();
     for arg in target.args() {
-        // A tuple argument binds each of its members, not itself.
-        match arg {
-            TypeExpr::Tuple(members) => params.extend(members.iter().map(|m| m.to_string())),
-            other => params.push(other.to_string()),
-        }
+        rask_check::header_pattern_names(&arg, &mut params);
     }
     if params.is_empty() || target.name().is_none() {
         return None;

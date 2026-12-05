@@ -685,6 +685,34 @@ impl<'a> MirContext<'a> {
         self.interfaces_method(vec![written], method)
     }
 
+    /// Whether the type parameter `param` of the body being lowered is bounded
+    /// by `interface`, directly or through a bound's super-interfaces.
+    pub fn param_bounded_by(&self, param: &str, interface: &str) -> bool {
+        let defs: &'a rask_check::TypeTable = self.type_defs;
+        let mut work: Vec<rask_ast::ty::TypeExpr> = self
+            .type_params
+            .iter()
+            .chain(self.owner_bounds)
+            .filter(|p| p.name == param)
+            .flat_map(|p| p.bounds.iter().map(|b| b.ty.clone()))
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(bound) = work.pop() {
+            let Some(id) = defs.interface_decl(&bound) else { continue };
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(rask_types::TypeDef::Interface { name, super_interfaces, .. }) = defs.get(id) else {
+                continue;
+            };
+            if name == interface {
+                return true;
+            }
+            work.extend(super_interfaces.iter().cloned());
+        }
+        false
+    }
+
     fn interfaces_method(&self, mut work: Vec<rask_ast::ty::TypeExpr>, method: &str) -> Option<(String, &'a rask_types::MethodSig)> {
         let defs: &'a rask_check::TypeTable = self.type_defs;
         let mut seen = std::collections::HashSet::new();
@@ -2142,6 +2170,18 @@ impl<'a> MirContext<'a> {
         }
     }
 
+    /// Whether a value of `ty` can be cloned. In a stand-in a bare type
+    /// parameter can when a bound says so: `Cloneable`, or one that makes it
+    /// Copy (all Copy types are Cloneable, mem.value).
+    pub fn cloneable(&self, ty: &Type) -> bool {
+        match ty {
+            Type::UnresolvedNamed(n) if self.stand_in && rask_ast::type_params::is_type_param_name(n) => {
+                self.copy_params.contains(n) || self.param_bounded_by(n, "Cloneable")
+            }
+            _ => rask_check::implements_interface(self.type_defs, ty, "Cloneable"),
+        }
+    }
+
     /// Which part of the Copy rule makes `ty` move, as `is_copy` sees it.
     pub fn move_cause_of(&self, ty: &Type) -> rask_check::MoveCause {
         if self.stand_in {
@@ -2154,9 +2194,14 @@ impl<'a> MirContext<'a> {
 
     /// The type the checker recorded for `node_id` in the generic body,
     /// before the instance's arguments go in, moves whatever they are. An
-    /// unbounded `T` doesn't: the body can't tell.
+    /// unbounded `T` is the stand-in's to judge, where it moves
+    /// (type.generics/G1a); an instance leaves it alone.
     pub fn declared_moves(&self, node_id: NodeId) -> bool {
-        self.node_types.global.get(&node_id).is_some_and(|t| self.declared_verdict(t) == rask_check::CopyVerdict::Move)
+        self.node_types.global.get(&node_id).is_some_and(|t| match self.declared_verdict(t) {
+            rask_check::CopyVerdict::Move => true,
+            rask_check::CopyVerdict::Unknown => self.stand_in,
+            rask_check::CopyVerdict::Copy => false,
+        })
     }
 
     pub fn lookup_raw_type(&self, node_id: NodeId) -> Option<std::borrow::Cow<'a, Type>> {
@@ -5180,6 +5225,7 @@ impl<'a> MirLowerer<'a> {
                 linear,
                 declared,
                 deleting: param.is_deleting,
+                holds_rack: checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_rack(t)),
                 pointee: scalar_mutate.then(|| param_ty.clone()),
                 lent_by: None,
                 moves_here,

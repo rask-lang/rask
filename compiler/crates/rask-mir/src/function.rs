@@ -518,6 +518,10 @@ pub struct DeclaredParam {
     /// Declared `deleting`: the function may delete rack nodes through it
     /// that the caller never named (analysis.fourth-option).
     pub deleting: bool,
+    /// Its declared type is or holds a rack, however deep: in a field, a
+    /// `Vec`'s elements or a type argument. MIR's `Vec` doesn't say what it
+    /// holds, so the checker's answer rides here.
+    pub holds_rack: bool,
     /// What a `mutate` parameter passed by pointer points at: its local is
     /// a `Ptr`, and this is the type the program wrote (`mutate s: Rack<T>`).
     pub pointee: Option<MirType>,

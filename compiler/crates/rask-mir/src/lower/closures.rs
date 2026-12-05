@@ -519,6 +519,7 @@ impl<'a> MirLowerer<'a> {
                 linear: false,
                 declared: rask_check::CopyVerdict::Move,
                 deleting: false,
+                holds_rack: false,
                 pointee: None,
                 lent_by: None,
                 moves_here: None,
@@ -558,7 +559,7 @@ impl<'a> MirLowerer<'a> {
                     linear: checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t)),
                     carried: access == crate::CaptureAccess::Owned,
                     cloneable: cap.lent
-                        || checked.as_ref().is_none_or(|t| rask_check::implements_interface(self.ctx.type_defs, t, "Cloneable")),
+                        || checked.as_ref().is_none_or(|t| self.ctx.cloneable(t)),
                     param: self.builder.borrowed_param(*outer_id),
                 });
             }
@@ -925,6 +926,7 @@ impl<'a> MirLowerer<'a> {
                 linear: false,
                 declared: rask_check::CopyVerdict::Unknown,
                 deleting: false,
+                holds_rack: false,
                 pointee: None,
                 lent_by: Some((Self::held_name(iter_expr), iter_expr.span)),
                 moves_here: None,

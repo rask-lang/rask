@@ -28,6 +28,41 @@ use crate::{LocalId, MirOperand, MirRValue, MirStmtKind, MirTerminatorKind, MirT
 /// carries `r`'s limit twice, once through `a` and once through `c`.
 type Limit = (LocalId, bool, Option<LocalId>);
 type Limits = BTreeMap<LocalId, BTreeSet<Limit>>;
+/// The racks moved into each value, on every path: a struct returned with
+/// its rack inside takes the rack along, so its links into that rack don't
+/// outlive it.
+type Carries = BTreeMap<LocalId, BTreeSet<LocalId>>;
+
+#[derive(Clone, Default)]
+struct State {
+    limits: Limits,
+    carries: Carries,
+}
+
+impl State {
+    /// Join `other` in: limits on any path, carried racks on every path.
+    /// Whether anything changed.
+    fn join(&mut self, other: &State) -> bool {
+        let mut changed = false;
+        for (k, v) in &other.limits {
+            let into = self.limits.entry(*k).or_default();
+            let before = into.len();
+            into.extend(v.iter().copied());
+            changed |= into.len() != before;
+        }
+        self.carries.retain(|k, v| {
+            let Some(o) = other.carries.get(k) else {
+                changed = true;
+                return false;
+            };
+            let before = v.len();
+            v.retain(|r| o.contains(r));
+            changed |= v.len() != before;
+            !v.is_empty()
+        });
+        changed
+    }
+}
 
 /// Can a value of this type point into a frame: a closure, a sequence (a
 /// closure too) or a link, bare or inside a tuple, optional or result.
@@ -123,6 +158,46 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
         _ => BTreeSet::new(),
     };
     let is_rack = |l: LocalId| matches!(ty_of(frame.place(l).root), Some(MirType::Container(crate::ContainerKind::Rack)));
+    // The racks a value holds once it's moved somewhere: the ones moved into
+    // it, and itself when it is a rack.
+    let carried = |carries: &Carries, l: LocalId| -> BTreeSet<LocalId> {
+        let mut s = carries.get(&l).cloned().unwrap_or_default();
+        if matches!(ty_of(l), Some(MirType::Container(crate::ContainerKind::Rack))) {
+            s.insert(l);
+        }
+        s
+    };
+    let carry = |state: &mut State, kind: &MirStmtKind| match kind {
+        MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } => {
+            let c = carried(&state.carries, *v);
+            if c.is_empty() { state.carries.remove(dst) } else { state.carries.insert(*dst, c) };
+        }
+        MirStmtKind::Assign { dst, .. } | MirStmtKind::BindPlace { dst, .. } | MirStmtKind::ClosureCreate { dst, .. } => {
+            state.carries.remove(dst);
+        }
+        MirStmtKind::Store { addr, value: MirOperand::Local(v), .. } => {
+            let c = carried(&state.carries, *v);
+            if !c.is_empty() {
+                state.carries.entry(frame.place(*addr).root).or_default().extend(c);
+            }
+        }
+        // `Org.from(people, tops)`: a value built from what the call kept
+        // holds the racks among it.
+        MirStmtKind::Call { dst: Some(d), func: callee, args } => {
+            let c: BTreeSet<_> = args
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| keeps_arg(modes, callee, *j))
+                .filter_map(|(_, a)| match a {
+                    MirOperand::Local(a) => Some(carried(&state.carries, *a)),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            if c.is_empty() { state.carries.remove(d) } else { state.carries.insert(*d, c) };
+        }
+        _ => {}
+    };
     // One statement's effect. A local given a whole new value loses what it
     // pointed at before; a part written or a value handed to a receiver adds.
     let step = |limits: &mut Limits, kind: &MirStmtKind| {
@@ -233,28 +308,20 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
 
     // What each block starts with, joined over its predecessors.
     let index: BTreeMap<crate::BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
-    let mut entry: Vec<Option<Limits>> = vec![None; func.blocks.len()];
-    entry[index[&func.entry_block]] = Some(Limits::new());
+    let mut entry: Vec<Option<State>> = vec![None; func.blocks.len()];
+    entry[index[&func.entry_block]] = Some(State::default());
     let mut work = vec![func.entry_block];
     while let Some(b) = work.pop() {
         let bi = index[&b];
         let mut state = entry[bi].clone().unwrap_or_default();
         for stmt in &func.blocks[bi].statements {
-            step(&mut state, &stmt.kind);
+            step(&mut state.limits, &stmt.kind);
+            carry(&mut state, &stmt.kind);
         }
         for s in crate::analysis::cfg::successors(&func.blocks[bi].terminator) {
             let Some(&si) = index.get(&s) else { continue };
             let changed = match &mut entry[si] {
-                Some(e) => {
-                    let mut grew = false;
-                    for (k, v) in &state {
-                        let into = e.entry(*k).or_default();
-                        let before = into.len();
-                        into.extend(v.iter().copied());
-                        grew |= into.len() != before;
-                    }
-                    grew
-                }
+                Some(e) => e.join(&state),
                 slot @ None => {
                     *slot = Some(state.clone());
                     true
@@ -294,7 +361,7 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
             if let Some((target, value)) = stored {
                 let outer = captured.contains(&target);
                 if named(target) || outer {
-                    for (limit, link, via) in of(&state, value) {
+                    for (limit, link, via) in of(&state.limits, value) {
                         let ends_first = if outer { dies(limit) } else { inside(scope_of(limit), scope_of(target)) };
                         let named_as = via.filter(|_| link).or_else(|| root(value)).filter(|r| *r != limit);
                         if !ends_first || !seen.insert((stmt.span.start, limit, named_as.filter(|_| link))) {
@@ -311,12 +378,14 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
                     }
                 }
             }
-            step(&mut state, &stmt.kind);
+            step(&mut state.limits, &stmt.kind);
+            carry(&mut state, &stmt.kind);
         }
         let MirTerminatorKind::Return { value: Some(MirOperand::Local(v)) } = &b.terminator.kind else { continue };
-        for (limit, link, via) in of(&state, *v) {
+        let leaves_with = carried(&state.carries, *v);
+        for (limit, link, via) in of(&state.limits, *v) {
             let value = via.filter(|_| link).or_else(|| root(*v)).filter(|r| *r != limit);
-            if !dies(limit) || !seen.insert((b.terminator.span.start, limit, value.filter(|_| link))) {
+            if !dies(limit) || leaves_with.contains(&limit) || !seen.insert((b.terminator.span.start, limit, value.filter(|_| link))) {
                 continue;
             }
             found.push(Finding::OutlivesLimit {

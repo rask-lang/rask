@@ -12,9 +12,9 @@ struct Box<T> {
     v: T
 }
 
-extend Box<T> {
+extend Box<T> where T: Cloneable {
     func keep(self) -> func() -> i64 {
-        let v = self.v
+        let v = self.v.clone()
         return || {
             look(v)
             return 1

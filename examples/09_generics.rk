@@ -22,7 +22,7 @@ extend Wrapper<T> {
         return Wrapper(value)
     }
 
-    func get(self) -> T where T: Cloneable {
+    func get<T: Cloneable>(self) -> T {
         return self.value.clone()
     }
 }
@@ -35,7 +35,7 @@ func swap(take pair: Pair<T, U>) -> Pair<U, T> {
 
 // Generic function that finds the larger of two values
 // Note: In real Rask, would need Comparable interface constraint
-func max_value(a: T, b: T, compare: func(T, T) -> bool) -> T where T: Copy {
+func max_value<T: Copy>(a: T, b: T, compare: func(T, T) -> bool) -> T {
     if compare(a, b) {
         return a
     }
