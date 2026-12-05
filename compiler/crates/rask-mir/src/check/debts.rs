@@ -107,7 +107,7 @@ pub(super) fn unpaid(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Find
         }
         // What the cleanups on the way out give away is paid too. Never
         // twice: an `ensure` whose value already went stands down at run
-        // time (mem.linear/C1), so its call only pays what is still owed.
+        // time (ctrl.ensure/C1), so its call only pays what is still owed.
         if let MirTerminatorKind::CleanupReturn { cleanup_chain, .. } = &block.terminator.kind {
             for &body in cleanup_chain {
                 for b in frame.reach(index, body) {
