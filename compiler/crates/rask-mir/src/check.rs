@@ -64,7 +64,7 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
         return Some(Lender::Const);
     }
     if let Some(c) = func.borrowed_captures.iter().find(|c| c.local == l) {
-        if let Some(d) = c.param {
+        if let Some(d) = c.param.clone() {
             return Some(Lender::Param { declared_at: d.at, is_mutate: false, of_closure: d.of_closure });
         }
         return Some(Lender::Capture { closure_at: c.closure_at, ty: c.ty.clone(), linear: c.linear });
@@ -75,7 +75,7 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
             .contains_key(&l)
             .then(|| Lender::LoopItem { collection: h.collection.clone(), loop_at: h.at });
     }
-    let d = *func.declared_params.iter().find(|d| d.local == l)?;
+    let d = func.declared_params.iter().find(|d| d.local == l)?.clone();
     // A borrowed param whose type isn't known to be Copy (a `T` with no Copy
     // bound counts, type.generics/G1a) can't be returned or handed to a
     // `take`: that would make a second owner (#2154).
@@ -208,6 +208,22 @@ pub enum Finding {
     PointerEscapes { pointee: String, into: PointerSink, at: Span },
     /// A write through a raw pointer into a place a block holds (E0931).
     PointerWriteUnderView { pointee: String, holder_span: Span, in_loop: bool, at: Span },
+    /// A delete that picks its own victims in a rack the caller handed over
+    /// without `deleting` (E0329).
+    UndeclaredDelete { param: String, how: UnnamedDelete, at: Span },
+}
+
+/// How a body deletes rack nodes its caller never named.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum UnnamedDelete {
+    /// A `delete` of a link this body can't vouch for.
+    Delete,
+    /// A `clear`.
+    Clear,
+    /// A link this body derived, handed to a call that consumes it.
+    Consumed(String),
+    /// The rack handed to a `deleting` parameter.
+    Forwarded(String),
 }
 
 /// How what a raw pointer points into went away (mem.unsafe/PT3).
@@ -389,7 +405,7 @@ impl Frame<'_> {
 
     /// `l` as a parameter the program wrote, with its mode.
     fn declared(&self, l: LocalId) -> Option<(crate::DeclaredParam, ParamMode)> {
-        let d = *self.func.declared_params.iter().find(|d| d.local == l)?;
+        let d = self.func.declared_params.iter().find(|d| d.local == l)?.clone();
         let i = self.func.params.iter().position(|p| p.id == l)?;
         Some((d, self.func.param_modes.get(i).copied().unwrap_or(ParamMode::Borrow)))
     }
@@ -1332,6 +1348,7 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         | Finding::PointerDangles { at, .. }
         | Finding::PointerEscapes { at, .. }
         | Finding::PointerWriteUnderView { at, .. }
+        | Finding::UndeclaredDelete { at, .. }
         | Finding::OutlivesLimit { at, .. } => (at.start, 0),
         Finding::ViewMutable { view } => (view.bound.as_ref().map_or(view.at, |b| b.1).start, 0),
     });

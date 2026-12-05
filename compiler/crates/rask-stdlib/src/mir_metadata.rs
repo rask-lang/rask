@@ -603,6 +603,18 @@ impl CallShape {
         self.effects.empties
     }
 
+    /// Does the call take elements out of its receiver (`pop`, a rack's
+    /// `delete`)?
+    pub fn shrinks(&self) -> bool {
+        self.effects.shrinks
+    }
+
+    /// Does the call put a node into a rack and hand back its link
+    /// (`Rack.insert`)?
+    pub fn places_node(&self) -> bool {
+        self.effects.places_node
+    }
+
     /// Is the declared answer a `Result` or an optional that mentions one of
     /// the type's own parameters? Its layout is whatever the call site's type
     /// made of them, so lowering reads the checker's type for the call rather

@@ -37,7 +37,7 @@ impl Edges {
         ty.as_link().is_some() || !link_slots(ty, &self.fields).is_empty()
     }
 
-    fn holds_rack(&self, ty: &MirType) -> bool {
+    pub(super) fn holds_rack(&self, ty: &MirType) -> bool {
         match ty {
             MirType::Container(ContainerKind::Rack) => true,
             MirType::Struct(id) => self.rack_holders.contains(&id.id),

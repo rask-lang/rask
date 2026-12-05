@@ -328,7 +328,7 @@ pub struct BorrowedCapture {
 }
 
 /// A parameter the program wrote.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclaredParam {
     pub local: LocalId,
     /// Where its name is written.
@@ -344,4 +344,10 @@ pub struct DeclaredParam {
     /// not the instance, so whether it moves depends on the caller (see
     /// `check::lender`).
     pub declared: rask_check::CopyVerdict,
+    /// Declared `deleting`: the function may delete rack nodes through it
+    /// that the caller never named (analysis.fourth-option).
+    pub deleting: bool,
+    /// What a `mutate` parameter passed by pointer points at: its local is
+    /// a `Ptr`, and this is the type the program wrote (`mutate s: Rack<T>`).
+    pub pointee: Option<MirType>,
 }

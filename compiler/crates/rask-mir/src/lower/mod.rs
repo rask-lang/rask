@@ -5029,7 +5029,15 @@ impl<'a> MirLowerer<'a> {
                 .get(&fn_decl.id)
                 .and_then(|sig| sig.params.iter().find(|(n, _)| *n == param.name))
                 .map_or(rask_check::CopyVerdict::Unknown, |(_, t)| ctx.declared_verdict(t));
-            lowerer.builder.declare_param(local_id, param.name_span, false, linear, declared);
+            lowerer.builder.declare_param(crate::DeclaredParam {
+                local: local_id,
+                at: param.name_span,
+                of_closure: false,
+                linear,
+                declared,
+                deleting: param.is_deleting,
+                pointee: scalar_mutate.then(|| param_ty.clone()),
+            });
             let consumes_itself = param.name == "self"
                 && checked_param.as_ref().is_some_and(|t| ctx.type_defs.take_self_consumes(t));
             if param.is_take && !consumes_itself && linear {

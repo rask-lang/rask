@@ -323,6 +323,11 @@ impl FunctionRef {
         Self::shaped(name, CallShape::no_receiver().probing())
     }
 
+    /// Does this call put a node into a rack and hand back its link?
+    pub fn places_node(&self) -> bool {
+        self.shape.is_some_and(|s| s.places_node())
+    }
+
     /// Does this call only look at its arguments' bytes?
     pub fn probes(&self) -> bool {
         self.shape.is_some_and(|s| s.probes())

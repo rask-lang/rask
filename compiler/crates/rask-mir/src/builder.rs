@@ -306,7 +306,7 @@ impl BlockBuilder {
     pub fn borrowed_param(&self, id: LocalId) -> Option<crate::DeclaredParam> {
         let i = self.function.params.iter().position(|p| p.id == id)?;
         (self.function.param_modes.get(i) == Some(&rask_ast::ty::ParamMode::Borrow))
-            .then(|| self.function.declared_params.iter().find(|d| d.local == id).copied())
+            .then(|| self.function.declared_params.iter().find(|d| d.local == id).cloned())
             .flatten()
     }
 
@@ -314,8 +314,8 @@ impl BlockBuilder {
         self.function.borrowed_captures.push(capture);
     }
 
-    pub fn declare_param(&mut self, local: LocalId, at: rask_ast::Span, of_closure: bool, linear: bool, declared: rask_check::CopyVerdict) {
-        self.function.declared_params.push(crate::function::DeclaredParam { local, at, of_closure, linear, declared });
+    pub fn declare_param(&mut self, param: crate::function::DeclaredParam) {
+        self.function.declared_params.push(param);
     }
 
     /// Is this local one of the function's parameters?

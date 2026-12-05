@@ -1058,6 +1058,16 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::PointerEscapes { pointee, into }, at)
                 }
+                Finding::UndeclaredDelete { param, how, at } => {
+                    use rask_mir::check::UnnamedDelete as D;
+                    let operation = match how {
+                        D::Delete => "`delete` here".to_string(),
+                        D::Clear => "`clear` here".to_string(),
+                        D::Consumed(link) => format!("handing `{link}` to something that consumes it"),
+                        D::Forwarded(rack) => format!("handing `{rack}` to a `deleting` parameter"),
+                    };
+                    (K::UndeclaredDelete { param, operation }, at)
+                }
                 Finding::PointerWriteUnderView { pointee, holder_span, in_loop, at } => {
                     (K::PointerWriteUnderView { pointee, holder_span, in_loop }, at)
                 }

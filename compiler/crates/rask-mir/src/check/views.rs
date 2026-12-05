@@ -25,6 +25,7 @@ mod graph;
 pub use graph::Edges;
 mod tasks;
 mod exclusive;
+mod deleting;
 mod pointers;
 pub use at_once::AtOnce;
 
@@ -132,6 +133,8 @@ pub struct Program {
     pub pointer_returns: pointers::PointerReturns,
     /// The parameters whose raw pointer each function writes a new one over.
     pub pointer_stores: pointers::PointerStores,
+    /// Per function, which parameters are declared `deleting`.
+    pub deleting: HashMap<String, Vec<bool>>,
 }
 
 impl Program {
@@ -148,6 +151,13 @@ impl Program {
             (stores, returns)
         };
         Program {
+            deleting: fns
+                .iter()
+                .map(|f| {
+                    let declared = |id| f.declared_params.iter().any(|d| d.local == id && d.deleting);
+                    (f.name.clone(), f.params.iter().map(|p| declared(p.id)).collect())
+                })
+                .collect(),
             pointer_returns,
             pointer_stores,
             replaces,
@@ -1159,6 +1169,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
         modes,
     };
     found.extend(pointers::check(&frame, &known, &program.capture_uses));
+    found.extend(deleting::check(&frame, program, modes));
     if func.views.is_empty() {
         return found;
     }
