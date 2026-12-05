@@ -5151,7 +5151,7 @@ fn a_task_bound_closure_is_refused_at_spawn() {
         ("spawn_generic_closure_empty_vec.rk", 25),
         ("spawn_generic_closure_none_link.rk", 31),
         ("spawn_generic_method_closure.rk", 34),
-        ("spawn_generic_tuple_header_closure.rk", 35),
+        ("spawn_generic_tuple_header_closure.rk", 36),
         ("spawn_generic_nested_header_closure.rk", 34),
         ("spawn_generic_fn_value_apply.rk", 31),
     ] {
