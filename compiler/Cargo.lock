@@ -1573,6 +1573,7 @@ dependencies = [
  "rask-fmt",
  "rask-lexer",
  "rask-manifest",
+ "rask-ownership",
  "rask-parser",
  "rask-resolve",
  "rask-stdlib",

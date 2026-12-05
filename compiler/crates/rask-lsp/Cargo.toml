@@ -22,6 +22,7 @@ rask-desugar = { path = "../rask-desugar" }
 rask-resolve = { path = "../rask-resolve" }
 rask-types = { path = "../rask-types" }
 rask-check = { path = "../rask-check" }
+rask-ownership = { path = "../rask-ownership" }
 rask-diagnostics = { path = "../rask-diagnostics" }
 rask-stdlib = { path = "../rask-stdlib" }
 rask-compiler = { path = "../rask-compiler" }

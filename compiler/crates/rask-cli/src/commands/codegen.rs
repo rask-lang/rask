@@ -174,7 +174,9 @@ pub fn cmd_mono(path: &str, format: Format) {
 pub fn cmd_mir(path: &str, format: Format, before_passes: bool) {
     let cfg = rask_comptime::CfgConfig::from_host("debug", vec![]);
     let functions = if before_passes {
-        let output = rask_compiler::compile_file(path, &crate::compiler_config(cfg));
+        // The tree walk's verdict would stop a program the MIR check is
+        // meant to look at.
+        let output = rask_compiler::compile_file(path, &crate::compiler_config(cfg).with_mir_ownership());
         let Some(result) = &output.result else {
             let sources = std::fs::read_to_string(path).map(|s| vec![(std::path::PathBuf::from(path), s)]).unwrap_or_default();
             crate::display_pipeline_output(&output, &sources, format);

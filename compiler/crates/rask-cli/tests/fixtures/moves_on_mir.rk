@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// The ownership check on MIR: `one` and `three` read
+// `rask ownership` checks these on MIR (v0.8 part B): `one` and `three` read
 // a variable after handing its value on, `two` after handing it on along
 // one branch, `four` after an `if` branch made it the `if`'s value. The
 // `fine` functions hand on only after the last read, refill what they gave

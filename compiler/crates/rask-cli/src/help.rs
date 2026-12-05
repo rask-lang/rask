@@ -65,6 +65,7 @@ pub fn print_usage() {
             ("lex", "<file>", "Print tokens"),
             ("parse", "<file>", "Print the AST"),
             ("resolve", "<file>", "Print resolved symbols"),
+            ("ownership", "<file | dir>", "Check ownership and borrowing"),
             ("comptime", "<file | dir>", "Evaluate comptime blocks"),
             ("mono", "<file>", "Dump monomorphized functions and layouts"),
             ("mir", "<file>", "Dump MIR"),
@@ -692,6 +693,23 @@ pub fn print_typecheck_help() {
     println!("  {}  Print the type table and expression types", output::arg("--verbose, -v"));
 }
 
+pub fn print_ownership_help() {
+    println!("{}", output::section_header("Ownership"));
+    println!();
+    println!("Check ownership on MIR, the check that replaces the syntax-tree one in");
+    println!("v0.8; `rask check` still runs the old one. Every non-generic function,");
+    println!("test and benchmark is checked, called or not.");
+    println!("Accepts a single file or a directory.");
+    println!();
+    println!("{}: {} {} {}", "Usage".yellow(),
+        output::command("rask"),
+        output::command("ownership"),
+        output::arg("<file.rk | dir>"));
+    println!();
+    println!("{}", output::section_header("Options:"));
+    println!("  {}  Output ownership errors as structured JSON", output::arg("--json"));
+}
+
 pub fn print_comptime_help() {
     println!("{}", output::section_header("Comptime"));
     println!();
@@ -758,7 +776,7 @@ pub fn print_mir_help() {
     println!("{}", output::section_header("Options:"));
     println!("  {}  Output MIR as structured JSON", output::arg("--json"));
     println!("  {}  Each function as lowering made it, before any pass:", output::arg("--before-passes"));
-    println!("                   what the ownership check reads");
+    println!("                   what `rask ownership` checks");
 }
 
 pub fn print_init_help() {

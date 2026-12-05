@@ -117,6 +117,51 @@ fn typecheck_single(path: &str, format: Format, multi: bool, verbose: bool) {
     }
 }
 
+/// The ownership check on MIR (v0.8 part B, #2123), in place of the
+/// syntax-tree walk's verdict. Exits 1 when it finds anything.
+pub fn cmd_ownership(path: &str, format: Format) {
+    let cfg = rask_comptime::CfgConfig::from_host("debug", vec![]);
+    let mut failed = 0;
+    for file in &resolve_rk_targets(path) {
+        let config = crate::compiler_config(cfg.clone()).with_mir_ownership();
+        // `test` and `benchmark` blocks are bodies like any function's, and
+        // only become functions when a runner is built: add them here.
+        let mut output = rask_compiler::compile_file_with(file, &config, |decls, _| {
+            *decls = rask_compiler::runners::with_every_entry(decls);
+        });
+        if let Some(result) = &output.result {
+            match rask_compiler::emit::check_ownership(&rask_compiler::emit::BackEnd::of(result)) {
+                Ok(found) => output.diagnostics.extend(found),
+                Err(errors) => {
+                    for e in &errors {
+                        eprintln!("{}: {}", output::error_label(), e);
+                    }
+                    failed += 1;
+                    continue;
+                }
+            }
+        }
+        let sources = if output.source_files.is_empty() {
+            std::fs::read_to_string(file).map(|s| vec![(std::path::PathBuf::from(file), s)]).unwrap_or_default()
+        } else {
+            output.source_files.clone()
+        };
+        crate::display_pipeline_output(&output, &sources, format);
+        if output.result.is_none() || output.diagnostics.iter().any(|d| matches!(d.severity, rask_diagnostics::Severity::Error)) {
+            failed += 1;
+        }
+    }
+    if failed > 0 {
+        if format == Format::Human {
+            eprintln!("{}", output::banner_fail("Ownership", failed));
+        }
+        process::exit(1);
+    }
+    if format == Format::Human {
+        println!("{}", output::banner_ok("Ownership"));
+    }
+}
+
 pub fn cmd_comptime(path: &str, format: Format) {
     let p = Path::new(path);
     let files: Vec<String> = if p.is_dir() {

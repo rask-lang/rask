@@ -120,7 +120,7 @@ After stage 6, the pipeline forks:
   dependency resolution, and profile support.
 
 Each stage also has a CLI command for inspection: `rask lex`, `rask parse`,
-`rask resolve`, `rask check`, `rask mono`, `rask mir`.
+`rask resolve`, `rask check`, `rask ownership`, `rask mono`, `rask mir`.
 
 ## Deep dives
 

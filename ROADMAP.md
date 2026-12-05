@@ -127,10 +127,9 @@ to concrete layouts today. The check then reads the same moves the free pass
 reads, so the two can't disagree, and a move in a `catch` arm or a match guard
 is just a move. The syntax-tree walk in `rask-ownership` is deleted.
 *Number:* programs in `tests/suite` and `tests/compile_errors` where the MIR
-check gives the verdict the fixture expects. Baseline 2026-12-04, with only the
-move rule ported: **1081 of 1170** (suite 1078 of 1078, compile_errors 3 of 92;
-29 of 422 ownership markers answered). 2026-12-05: **1230 of 1230**, and
-`rask check` gives the MIR verdict.
+check gives the verdict the fixture expects (`tests/mir_ownership_count.py`).
+Baseline 2026-12-04, with only the move rule ported: **1081 of 1170** (suite
+1078 of 1078, compile_errors 3 of 92; 29 of 422 ownership markers answered).
 
 **C. Comptime and `rask run` execute MIR.** Folds in #1556. `rask-miri` is a
 2,000-line sketch with no memory model; whether this part runs MIR over real
