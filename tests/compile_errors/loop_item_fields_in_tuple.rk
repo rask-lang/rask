@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Fields of a `for` item copied into a tuple, picked by an `if`: each field
+// would have two owners, the tuple and the element still in `pairs` (E0909).
+// Once compiled and freed both (#1538).
+
+func pick(pairs: Vec<Pair>, fwd: bool) -> i64 {
+    for pair in pairs {
+        // ERROR: each field is still in `pairs` [E0909]
+        let (a, b) = if fwd { (pair.before, pair.after) } else { (pair.after, pair.before) }
+        return 1
+    }
+    return 0
+}
+
+func main() {
+    mut ps = Vec<Pair>.new()
+    ps.push(Pair(before: Val(items: Vec.new()), after: Val(items: Vec.new())))
+    println("{pick(ps, true)}")
+}
+
+struct Pair {
+    before: Val
+    after: Val
+}
+
+struct Val {
+    items: Vec<i64>
+}
