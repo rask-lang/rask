@@ -725,6 +725,16 @@ pub fn bind_header_pattern(
     }
 }
 
+/// The names `bind_header_pattern` binds for `pattern`, in the order it
+/// binds them: `Wrap<U>` gives `U`, `(K, V)` gives `K` and `V`.
+pub fn header_pattern_names(pattern: &TypeExpr, out: &mut Vec<String>) {
+    match pattern {
+        TypeExpr::Tuple(parts) => parts.iter().for_each(|p| header_pattern_names(p, out)),
+        TypeExpr::Named { args, .. } if !args.is_empty() => args.iter().for_each(|p| header_pattern_names(p, out)),
+        _ => out.push(pattern.to_string()),
+    }
+}
+
 /// Every header argument against the receiver's type arguments. `None` unless
 /// each one lines up, so a name is never left bound to the wrong thing.
 pub fn bind_header_patterns(

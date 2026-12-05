@@ -10,7 +10,7 @@ func main() {}
 
 interface Unwrap {
     type Out
-    func get(self) -> Self.Out
+    func get(take self) -> Self.Out
 }
 
 struct Cell1<T> {
@@ -19,7 +19,7 @@ struct Cell1<T> {
 
 Cell1<T> implements Unwrap {
     type Out = T
-    func get(self) -> T {
+    func get(take self) -> T {
         return self.v
     }
 }
@@ -31,27 +31,27 @@ struct Boxed<T> {
 
 Boxed<U> implements Unwrap {
     type Out = U
-    func get(self) -> U {
+    func get(take self) -> U {
         return self.inner
     }
 }
 
 interface Wrapped {
     type Me = Self
-    func me(self) -> Self.Me
+    func me(take self) -> Self.Me
 }
 
 Cell1<T> implements Wrapped {
-    func me(self) -> Cell1<T> {
+    func me(take self) -> Cell1<T> {
         return self
     }
 }
 
-func first<H: Unwrap>(h: H) -> H.Out {
+func first<H: Unwrap>(take h: H) -> H.Out {
     return h.get()
 }
 
-func itself<W: Wrapped>(w: W) -> W.Me {
+func itself<W: Wrapped>(take w: W) -> W.Me {
     return w.me()
 }
 

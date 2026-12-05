@@ -103,6 +103,9 @@ pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer)] = &[
     // different element afterwards (mem.borrowing/W2)
     ("reorders", ArgForm::Exprs, Writer::Stdlib),
     ("drops_elements", ArgForm::Exprs, Writer::Stdlib),
+    // Leaves its receiver with no elements (`clear`): nothing it held
+    // before is in it afterwards
+    ("empties", ArgForm::Exprs, Writer::Stdlib),
     ("copies_elements", ArgForm::Exprs, Writer::Stdlib),
     // A sequence terminal that keeps the items it's handed (`to_vec`,
     // `reduce`), or the one it answers with (`find`, `max_by_key`). Callers
@@ -123,6 +126,9 @@ pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer)] = &[
     ("by_shape", ArgForm::Exprs, Writer::Stdlib),
     // The call runs its closure argument to completion and keeps nothing of it
     ("eager_callback", ArgForm::Exprs, Writer::Stdlib),
+    // The call keeps its closure argument to run later, when something else
+    // applies it: the closure may not capture a link (mem.racks/RK20)
+    ("deferred_callback", ArgForm::Exprs, Writer::Stdlib),
     ("blocks", ArgForm::Exprs, Writer::Stdlib),
     ("prints", ArgForm::Exprs, Writer::Stdlib),
     ("ambient", ArgForm::Exprs, Writer::StdlibOrExtern),

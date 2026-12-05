@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a name used after `discard` released its value (mem.ownership/D1)
+//
+// A second `discard` freed nothing twice; a read after one read freed memory.
+
+func main() {
+    let items = Vec.from([1])
+    discard items
+    // ERROR: it's already gone [E0811]
+    discard items
+
+    let names = Vec.from(["a"])
+    discard names
+    // ERROR: `names` was discarded above [E0811]
+    println("{names.len()}")
+
+    // FIX
+    let kept = Vec.from([2])
+    println("{kept.len()}")
+    discard kept
+}

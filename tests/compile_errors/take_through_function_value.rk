@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A call through a function value passes its arguments the way a direct
+// call would (type.functions/FT1): a `take` parameter moves the argument,
+// so the caller can't read it after (#1478).
+
+func consume(take p: Vec<i64>) -> u64 {
+    return p.len()
+}
+
+func main() {
+    let take_it: func(take Vec<i64>) -> u64 = consume
+    let v: Vec<i64> = [1, 2]
+    println("{take_it(v)}")
+    // ERROR: `v` went to a `take` parameter through the value [E0800]
+    println("{v.len()}")
+
+    // FIX
+    let w: Vec<i64> = [3]
+    println("{take_it(w.clone())} {w.len()}")
+}

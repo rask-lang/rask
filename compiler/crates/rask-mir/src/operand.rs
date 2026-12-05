@@ -289,6 +289,18 @@ impl FunctionRef {
         Self { name, is_extern: false, elidable_clone: false, points_into_args: false, c_macro: None, runtime, shape, abi: Default::default() }
     }
 
+    /// A call the checker bound to a function with a body in Rask, the
+    /// program's or the stdlib's. A bodiless stdlib declaration under the
+    /// same symbol is a builtin whose name the program reused (`drop`,
+    /// `skip`), so its shape isn't this function's; the passes ask the body.
+    pub fn rask_body(name: String) -> Self {
+        let mut f = Self::internal(name);
+        if rask_stdlib::mir_metadata::lookup(&f.name).is_some_and(|m| m.bodiless) {
+            f.shape = None;
+        }
+        f
+    }
+
     /// Extern "C" call.
     pub fn extern_c(name: String) -> Self {
         Self { name, is_extern: true, elidable_clone: false, points_into_args: false, c_macro: None, runtime: false, shape: None, abi: Default::default() }
@@ -299,6 +311,38 @@ impl FunctionRef {
         let f = Self::internal(name);
         debug_assert!(f.runtime, "`{}` isn't declared in rask_runtime.h", f.name);
         f
+    }
+
+    /// This call, writing a link and recording the edge with its rack.
+    pub fn storing_link(self) -> Self {
+        let shape = self.shape.unwrap_or_else(CallShape::no_receiver).storing_link();
+        Self { shape: Some(shape), ..self }
+    }
+
+    /// This call, writing through the raw pointer it is handed first.
+    pub fn writing_pointee(self) -> Self {
+        let shape = self.shape.unwrap_or_else(CallShape::no_receiver).writing_pointee();
+        Self { shape: Some(shape), ..self }
+    }
+
+    /// Does this call write through the raw pointer it is handed first?
+    pub fn writes_pointee(&self) -> bool {
+        self.shape.is_some_and(|s| s.writes_pointee())
+    }
+
+    /// A runtime check reading its arguments' bytes, using none of them.
+    pub fn probing(name: impl Into<String>) -> Self {
+        Self::shaped(name, CallShape::no_receiver().probing())
+    }
+
+    /// Does this call put a node into a rack and hand back its link?
+    pub fn places_node(&self) -> bool {
+        self.shape.is_some_and(|s| s.places_node())
+    }
+
+    /// Does this call only look at its arguments' bytes?
+    pub fn probes(&self) -> bool {
+        self.shape.is_some_and(|s| s.probes())
     }
 
     /// This call, handing back a view into its receiver.
@@ -337,6 +381,17 @@ impl FunctionRef {
     /// something fresh.
     pub fn borrowing(name: impl Into<String>) -> Self {
         Self::shaped(name, CallShape::borrows_receiver())
+    }
+
+    /// A copy of the receiver that points wherever the receiver did
+    /// (a closure's clone shares its limits, mem.closures/CV2).
+    pub fn copying(name: impl Into<String>) -> Self {
+        Self::shaped(name, CallShape::copying())
+    }
+
+    /// Does the call hand back a copy of its receiver?
+    pub fn copies_receiver(&self) -> bool {
+        self.shape.is_some_and(|s| s.copies_receiver())
     }
 
     /// A free or a release: the call is the receiver's last use.

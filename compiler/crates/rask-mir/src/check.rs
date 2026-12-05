@@ -6,23 +6,31 @@
 //! are still the program's variables and every statement still has the span
 //! of the code it came from.
 //!
-//! So far it answers one question: is a variable read after its value was
-//! handed on? A value is handed on where it goes somewhere that keeps it: a
-//! `take` parameter, another variable, a field of an aggregate, the
-//! function's result. A value that is Copy never is; lowering lists the
-//! variables that aren't (`MirFunction::moving_locals`).
+//! The questions it answers so far:
+//! - Is a variable read after its value was handed on? A value is handed on
+//!   where it goes somewhere that keeps it: a `take` parameter, another
+//!   variable, a field of an aggregate, the function's result. A value that
+//!   is Copy never is; lowering lists the variables that aren't
+//!   (`MirFunction::moving_locals`).
+//! - Is a parameter the caller only lent handed on?
+//! - Is a `mutate` parameter handed on and still empty when the function
+//!   returns?
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rask_ast::ty::ParamMode;
 use rask_ast::Span;
 
 use crate::analysis::{cfg, uses};
 use crate::operand::BinOp;
+mod debts;
+pub mod lost_writes;
+pub mod views;
+
 use crate::{BlockId, LocalId, MirFunction, MirOperand, MirRValue, MirStmtKind, MirTerminatorKind, MirType};
 
 /// A variable read after its value was handed on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UseAfterMove {
     pub name: String,
     /// Where it was read.
@@ -31,6 +39,280 @@ pub struct UseAfterMove {
     pub moved: Span,
     /// Handed on along some paths into the read, not all.
     pub maybe: bool,
+    /// Why its type moves rather than copies.
+    pub cause: rask_check::MoveCause,
+}
+
+/// Who owns a value the frame only reads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Lender {
+    /// The caller, through a parameter without `take` declared at
+    /// `declared_at`.
+    Param { declared_at: Span, is_mutate: bool, of_closure: bool },
+    /// The frame that built the closure at `closure_at`: the value is one
+    /// of its captures.
+    Capture { closure_at: Span, ty: String, linear: bool },
+    /// No frame: the value is a module const's, which every function reads.
+    Const,
+    /// The loop at `loop_at`: the value is its item, an element
+    /// `collection` still owns.
+    LoopItem { collection: String, loop_at: Span },
+    /// The sequence loop at `loop_at`: the value is its item, which
+    /// `source` lends for one pass of the body.
+    SequenceItem { source: String, loop_at: Span },
+    /// The caller, through `from`, a parameter without `take`: the value is
+    /// a part the pattern at `matched_at` read out of it.
+    Part { from: String, matched_at: Span, declared_at: Span, of_closure: bool },
+}
+
+/// Who owns `l` when `func` only reads it. See `Frame::lender`.
+pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option<Lender> {
+    if func.const_locals.contains(&l) {
+        return Some(Lender::Const);
+    }
+    if let Some(c) = func.borrowed_captures.iter().find(|c| c.local == l) {
+        if let Some(d) = c.param.clone() {
+            return Some(Lender::Param { declared_at: d.at, is_mutate: false, of_closure: d.of_closure });
+        }
+        return Some(Lender::Capture { closure_at: c.closure_at, ty: c.ty.clone(), linear: c.linear });
+    }
+    if let Some(h) = func.holds.iter().find(|h| h.item == Some(l)) {
+        return func
+            .moving_locals
+            .contains_key(&l)
+            .then(|| Lender::LoopItem { collection: h.collection.clone(), loop_at: h.at });
+    }
+    if let Some(p) = func.parts.iter().find(|p| p.local == l) {
+        if !func.moving_locals.contains_key(&l) {
+            return None;
+        }
+        let root = func.params.iter().position(|q| q.id == p.root);
+        if root.and_then(|i| func.param_modes.get(i)) != Some(&ParamMode::Borrow) {
+            return None;
+        }
+        let d = func.declared_params.iter().find(|d| d.local == p.root)?;
+        return Some(Lender::Part { from: p.from.clone(), matched_at: p.at, declared_at: d.at, of_closure: d.of_closure });
+    }
+    let d = func.declared_params.iter().find(|d| d.local == l)?.clone();
+    if let Some((source, loop_at)) = d.lent_by {
+        return func.moving_locals.contains_key(&l).then_some(Lender::SequenceItem { source, loop_at });
+    }
+    // A borrowed param whose type isn't known to be Copy (a `T` with no Copy
+    // bound counts, type.generics/G1a) can't be returned or handed to a
+    // `take`: that would make a second owner (#2154).
+    if !handing_on && d.declared == rask_check::CopyVerdict::Copy {
+        return None;
+    }
+    let i = func.params.iter().position(|p| p.id == l)?;
+    let mode = func.param_modes.get(i).copied().unwrap_or(ParamMode::Borrow);
+    let lent = match mode {
+        ParamMode::Borrow => true,
+        ParamMode::Mutate => !handing_on || d.linear,
+        ParamMode::Take => false,
+    };
+    lent.then_some(Lender::Param { declared_at: d.at, is_mutate: mode == ParamMode::Mutate, of_closure: d.of_closure })
+}
+
+/// Who a borrowed value belongs to, for a task that would carry it off.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Loaner {
+    /// A parameter the caller lent.
+    Caller,
+    /// A `for` item; the collection that still owns it, as written.
+    Loop(String),
+    /// A `with … as` binding; the collection it sits in.
+    With(String),
+}
+
+/// One thing the check found wrong.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Finding {
+    UseAfterMove(UseAfterMove),
+    /// Read after `discard` released it.
+    UseAfterDiscard { name: String, used: Span, discarded: Span },
+    /// A `Heap` freed by `drop` straight out of a field of `root`, which
+    /// still releases it: freed twice.
+    DropOfOwnedField { path: String, root: String, ty: String, at: Span },
+    /// A pattern over a value this frame owns matched a linear part and
+    /// named nothing for it.
+    DroppedPart(crate::DroppedPart),
+    /// A resource bound by a test with another test after it in an `&&`
+    /// chain: where that test fails, nothing can consume it.
+    BoundMidChain { name: String, ty: String, at: Span, next_test: Span },
+    /// A value the frame doesn't own handed on: a parameter without
+    /// `take`, or a closure's capture.
+    /// `to` is the callee's symbol when a call took it.
+    GaveAwayBorrowed { name: String, at: Span, owner: Lender, to: Option<String> },
+    /// A value the frame doesn't own returned: its owner and the caller
+    /// would both hold it.
+    ReturnedBorrowed { name: String, at: Span, owner: Lender },
+    /// A `mutate` parameter handed on and not given a new value before a
+    /// return, so the caller gets its variable back empty.
+    MutateLeftEmpty { name: String, consumed_at: Span, declared_at: Span, maybe: bool },
+    /// A value that has to be consumed still held where the function ends,
+    /// along every path (`maybe` false) or some. `heap` when it is a
+    /// `Heap`, whose fix is `drop` rather than a consuming method.
+    /// `on_try` when a failed `try` is what ends it, with where the value
+    /// was acquired.
+    /// `opaque` says where the resource sits when no field path reached it.
+    /// A bare statement made a linear value and nothing named it.
+    Discarded { ty: String, at: Span },
+    NotConsumed { name: String, at: Span, maybe: bool, heap: bool, on_try: Option<Span>, consume: Vec<String>, opaque: Option<String> },
+    /// A statement that runs while `name` owes a consumption with no
+    /// cleanup committed for it, and commits nothing itself: a panic in it
+    /// would leak the value (mem.linear/L7). `ensure` when the statement is
+    /// an `ensure` whose body consumes none of what is owed.
+    CommitDeferred { name: String, at: Span, acquired_at: Span, ensure: bool, consume: Vec<String> },
+    /// An `ensure` whose consumes were given away on some paths before the
+    /// scope ends: it is cancelled on those and runs on the rest.
+    EnsureMaybeConsumed { name: String, ensure_at: Span, consumed_at: Span },
+    /// A closure that outlives its frame carries away `name`, which has to
+    /// be consumed: its body can't give a capture away, so nothing could.
+    CarriesLinear { name: String, ty: String, at: Span },
+    /// A closure that outlives its frame carries `name`, which can't be
+    /// cloned, so neither can the closure.
+    CarriesUncloneable { name: String, ty: String, at: Span },
+    /// A value that has to be consumed written over while still held.
+    Overwritten { name: String, at: Span, consume: Vec<String> },
+    /// A field written over, or emptied, at `at` while a view of it is
+    /// still read afterwards.
+    ViewReplaced { view: crate::View, at: Span },
+    /// A field view handed to something that keeps it.
+    ViewStored { view: crate::View, into: views::Owner, at: Span },
+    /// What holds a box view's box given away or written over
+    /// (`operation`) while the view's block runs: the variable, and the
+    /// field written when a store names one (layout, field).
+    BoxHolderChanged { view: crate::View, holder: String, field: Option<(u32, u32)>, operation: &'static str, at: Span },
+    /// A variable an `ensure` still needs given away at `at` while the
+    /// ensure is owed (ctrl.ensure/C6).
+    EnsureNeedsMoved { name: String, needs: EnsureNeeds, ensure_at: Span, at: Span },
+    /// A field moved out into `name` (`let name = p.f`) read, or the value
+    /// around it read, at `at` before its refill.
+    TakenFieldRead { path: String, name: Option<String>, taken_at: Span, at: Span },
+    /// A view into a parameter the caller still owns, returned.
+    /// An element a container lends, handed to the caller.
+    LentReturned { view: crate::View, at: Span },
+    /// An element a container lends, bound with `mut`.
+    ViewMutable { view: crate::View },
+    ViewReturned { view: crate::View, at: Span, owner: Lender },
+    /// A collection a `with` block or loop holds a place in, resized,
+    /// reordered or replaced (`operation`) inside it, by the call `via`
+    /// when its body does it.
+    /// The element a `with` or `for mutate` binds where it sits, handed to
+    /// something that keeps it: the collection still owns it.
+    /// A value limited to `limit`'s life outlives it: returned, or stored
+    /// `into` a variable that lives longer. The value is a closure or
+    /// sequence pointing at it, or a link (`link`) into it as a rack;
+    /// `carried`: the value holds links rather than being one.
+    OutlivesLimit { value: Option<String>, limit: String, into: Option<String>, link: bool, carried: bool, at: Span },
+    /// A task that borrows its frame and the code before its join touch
+    /// one variable, and the side at `at` writes it; `other_writes`: the
+    /// side at `other_at` writes it too.
+    SideConflict { name: String, at: Span, other_writes: bool, other_at: Span },
+    /// `name` reached at `at` while the closure `holder`, built at
+    /// `captured_at`, still holds it for writing; `second_closure` when what
+    /// reaches it is another closure that writes it too.
+    CaptureHeld { name: String, holder: String, captured_at: Span, second_closure: bool, at: Span },
+    /// A task and the code beside it both name something only one thread
+    /// may use: a `Local` box, or a function value nothing here can read
+    /// (`function_value`), which may be the same closure on both sides.
+    SideBound { name: String, at: Span, other: String, other_at: Span, function_value: bool },
+    /// A call hands a callee two arguments it runs at once, and they race.
+    ArgsAtOnce { what: String, at: Span },
+    /// A task writes its own copy of a capture and nothing reads it back.
+    TaskWriteLost { name: String, at: Span, spawn_at: Span },
+    /// A task that leaves its block carries `name`, which this frame only
+    /// borrows from `lender` (conc.async/S5).
+    /// `instance_ty`: the body names a `T` that may be Copy, and this copy
+    /// of it makes `T` that type, which moves.
+    TaskCarriesLoan { name: String, at: Span, lender: Loaner, instance_ty: Option<String> },
+    /// A task and the code beside it share a rack, and one side writes it.
+    SharedGraphWrite { what: String, at: Span },
+    /// A closure a `Staged` buffer keeps captured a link (E0963).
+    StagedFnHoldsLink { at: Span },
+    HeldGivenAway { item: String, collection: String, form: crate::HoldForm, held_at: Span, at: Span },
+    HeldChanged {
+        collection: String,
+        form: crate::HoldForm,
+        held_at: Span,
+        operation: &'static str,
+        via: Option<String>,
+        at: Span,
+    },
+    /// A raw pointer used after what it points into changed (E0929).
+    PointerDangles { name: String, pointee: String, loss: PointerLoss, lost_at: Span, at: Span },
+    /// A raw pointer into this frame leaving for somewhere that outlives
+    /// it (E0930).
+    PointerEscapes { pointee: String, into: PointerSink, at: Span },
+    /// A write through a raw pointer into a place a block holds (E0931).
+    PointerWriteUnderView { pointee: String, holder_span: Span, in_loop: bool, at: Span },
+    /// A delete that picks its own victims in a rack the caller handed over
+    /// without `deleting` (E0329).
+    UndeclaredDelete { param: String, how: UnnamedDelete, at: Span },
+    /// A delete that can free the node a block holds a place in (E0928).
+    HeldNodeDeleted { collection: String, link: String, holder_span: Span, in_loop: bool, at: Span },
+    /// A link read at `used` after a delete at `deleted_at` freed, or may
+    /// have freed, its node (`maybe` when only some paths delete it).
+    /// `revoked` when the delete didn't name it: it may be a second name
+    /// for the node deleted, or every node went.
+    LinkDeleted { name: String, used: Span, deleted_at: Span, maybe: bool, revoked: bool },
+    /// A node written through `link` with no write granted: the rack it
+    /// lives in is only readable here (`rack`), or the link arrived as a
+    /// view with no writable rack beside it.
+    NodeWriteNeedsWritableRack { link: String, rack: Option<String>, lent_as: Option<String>, of_closure: bool, at: Span },
+    /// A task that carries its captures takes `name`, which holds a link or
+    /// a `Local` box, with it; `at` is where its block, or a closure it
+    /// calls, first uses it.
+    TaskBoundSent { name: String, var: crate::TaskBoundVar, at: Span },
+}
+
+/// How a body deletes rack nodes its caller never named.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum UnnamedDelete {
+    /// A `delete` of a link this body can't vouch for.
+    Delete,
+    /// A `clear`.
+    Clear,
+    /// A link this body derived, handed to a call that consumes it.
+    Consumed(String),
+    /// The rack handed to a `deleting` parameter.
+    Forwarded(String),
+}
+
+/// How what a raw pointer points into went away (mem.unsafe/PT3).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PointerLoss {
+    /// It changed size, so its buffer may have moved: `push`, or a call that
+    /// resizes it through a `mutate` parameter (`via` names that call).
+    Resized { operation: &'static str, via: Option<String> },
+    Moved,
+    /// An assignment replaced it, freeing what it held.
+    Replaced,
+    OutOfScope,
+}
+
+/// Where a raw pointer into this frame was going (mem.unsafe/PT2).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PointerSink {
+    Return,
+    /// A place the caller can see, through this parameter.
+    Place(String),
+    /// A task, as this capture.
+    Task(String),
+}
+
+/// Whether a call to `func` keeps argument `i`.
+pub(crate) fn keeps_arg(modes: &Modes, func: &crate::FunctionRef, i: usize) -> bool {
+    if func.shape.is_some() {
+        if i == 0 && func.consumes_receiver() {
+            return true;
+        }
+        if i == 0 && func.borrows_receiver() {
+            return false;
+        }
+        return func.gives(i);
+    }
+    modes.get(&func.name).is_some_and(|m| m.get(i) == Some(&ParamMode::Take))
 }
 
 /// Each function's declared parameter modes, by name: what a call hands on.
@@ -44,40 +326,103 @@ pub fn modes_of(fns: &[MirFunction]) -> Modes {
 enum Gone {
     /// Handed on along every path here.
     Moved(Span),
-    /// Handed on along some paths here.
+    /// Handed on along some paths here, holding its value along others.
     Maybe(Span),
+    /// Handed on along some paths here and owing nothing along the rest:
+    /// reading it is wrong, but nothing is left to consume.
+    MaybePaid(Span),
+    /// Owes nothing along every path here, and reading it is fine: its
+    /// `let` is still ahead, or a part of it went on (`close(w.conn)`), or
+    /// its variant was tested (`match s`, `maybe? as c`), which hands the
+    /// payload to the arm.
+    Settled,
+    /// Settled along some paths here, holding its value along the rest.
+    MaybeSettled,
+}
+
+/// Whether a variable still owes its value along the paths reaching a point.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owes {
+    No,
+    Some,
+    All,
 }
 
 impl Gone {
-    fn at(self) -> Span {
+    /// Where the value was handed on, for one that was.
+    fn moved_at(self) -> Option<Span> {
         match self {
-            Gone::Moved(s) | Gone::Maybe(s) => s,
+            Gone::Moved(s) | Gone::Maybe(s) | Gone::MaybePaid(s) => Some(s),
+            Gone::Settled | Gone::MaybeSettled => None,
         }
     }
+
+    /// Whether it was handed on along only some paths.
+    fn maybe_moved(self) -> bool {
+        matches!(self, Gone::Maybe(_) | Gone::MaybePaid(_))
+    }
+
+    /// The state from where it went (span, along every path?) and what it owes.
+    fn from_parts(moved: Option<(Span, bool)>, owes: Owes) -> Option<Gone> {
+        match (moved, owes) {
+            (None, Owes::All) => None,
+            (None, Owes::No) => Some(Gone::Settled),
+            (None, Owes::Some) => Some(Gone::MaybeSettled),
+            (Some((s, true)), _) => Some(Gone::Moved(s)),
+            (Some((s, false)), Owes::No) => Some(Gone::MaybePaid(s)),
+            (Some((s, false)), _) => Some(Gone::Maybe(s)),
+        }
+    }
+}
+
+fn parts(g: Option<Gone>) -> (Option<(Span, bool)>, Owes) {
+    match g {
+        None => (None, Owes::All),
+        Some(Gone::Moved(s)) => (Some((s, true)), Owes::No),
+        Some(Gone::Maybe(s)) => (Some((s, false)), Owes::Some),
+        Some(Gone::MaybePaid(s)) => (Some((s, false)), Owes::No),
+        Some(Gone::Settled) => (None, Owes::No),
+        Some(Gone::MaybeSettled) => (None, Owes::Some),
+    }
+}
+
+fn owes(g: Option<Gone>) -> Owes {
+    parts(g).1
 }
 
 /// Which variables are empty at a point. A variable not listed holds its value.
 type State = BTreeMap<LocalId, Gone>;
 
+/// A variable and the field indices down to a part of it.
+type Place = (LocalId, Vec<u32>);
+
+/// A variable's state where two paths meet; `None` holds its value. Where
+/// it went and what it owes meet separately, so a value consumed on one
+/// path and not yet declared on the other owes nothing.
+fn meet(a: Option<Gone>, b: Option<Gone>) -> Option<Gone> {
+    let (ma, oa) = parts(a);
+    let (mb, ob) = parts(b);
+    let moved = match (ma, mb) {
+        (None, None) => None,
+        (Some((s, x)), Some((_, y))) => Some((s, x && y)),
+        (Some((s, _)), None) | (None, Some((s, _))) => Some((s, false)),
+    };
+    let owes = if oa == ob { oa } else { Owes::Some };
+    Gone::from_parts(moved, owes)
+}
+
 fn join(into: &mut State, from: &State) -> bool {
+    let keys: std::collections::BTreeSet<LocalId> = into.keys().chain(from.keys()).copied().collect();
     let mut changed = false;
-    for (l, g) in into.iter_mut() {
-        if !from.contains_key(l) && matches!(g, Gone::Moved(_)) {
-            *g = Gone::Maybe(g.at());
+    for l in keys {
+        let was = into.get(&l).copied();
+        let now = meet(was, from.get(&l).copied());
+        if now != was {
             changed = true;
-        }
-    }
-    for (l, g) in from {
-        match into.get(l).copied() {
-            None => {
-                into.insert(*l, Gone::Maybe(g.at()));
-                changed = true;
-            }
-            Some(Gone::Moved(at)) if matches!(g, Gone::Maybe(_)) => {
-                into.insert(*l, Gone::Maybe(at));
-                changed = true;
-            }
-            _ => {}
+            match now {
+                Some(g) => into.insert(l, g),
+                None => into.remove(&l),
+            };
         }
     }
     changed
@@ -91,12 +436,277 @@ struct Frame<'a> {
     root: HashMap<LocalId, LocalId>,
     /// Temporaries assigned more than once: an `if` or `match` result.
     joins: std::collections::HashSet<LocalId>,
+    /// `a = p + 0` on a parameter reached by pointer: `a` is its slot.
+    slot_of: HashMap<LocalId, LocalId>,
+    /// `t = v.k`, a field or payload read out of a linear variable `v`,
+    /// mapped to `v`; a part of a part maps to the same `v`.
+    part_of: HashMap<LocalId, LocalId>,
+    /// The address of a part of a linear variable (`a = v + 8`), mapped to
+    /// that variable: taking the part out through it (`let (a, b) = t`)
+    /// hands the part on.
+    part_at: HashMap<LocalId, LocalId>,
+    /// A temporary read out of a variable by field projections, mapped to
+    /// that variable and the field indices down to it, so giving away
+    /// `p.a` is told apart from `p.b`.
+    path_of: HashMap<LocalId, Place>,
+    /// Unnamed temporaries whose value the function returns: the returned local,
+    /// what is copied or wrapped into it, and the payload stored into a
+    /// returned `T or E` built in place. Handing a value into one is returning it.
+    returned: std::collections::HashSet<LocalId>,
 }
 
 impl Frame<'_> {
+    /// Who owns `l` when this frame only reads it: a parameter without
+    /// `take` (behind `mutate`, only a linear one can't be handed on, and
+    /// `handing_on` says which use this is), or a closure's capture.
+    fn lender(&self, l: LocalId, handing_on: bool) -> Option<Lender> {
+        lender(self.func, l, handing_on)
+    }
+
+    /// `l` as a parameter the program wrote, with its mode.
+    fn declared(&self, l: LocalId) -> Option<(crate::DeclaredParam, ParamMode)> {
+        let d = self.func.declared_params.iter().find(|d| d.local == l)?.clone();
+        let i = self.func.params.iter().position(|p| p.id == l)?;
+        Some((d, self.func.param_modes.get(i).copied().unwrap_or(ParamMode::Borrow)))
+    }
+
+    /// A `mutate` parameter that is passed as a pointer to the caller's
+    /// slot (one that isn't an aggregate): reading it loads through the
+    /// pointer, and giving it a new value stores through it.
+    fn by_pointer(&self, l: LocalId) -> bool {
+        matches!(self.declared(l), Some((_, ParamMode::Mutate)))
+            && self.func.params.iter().any(|p| p.id == l && p.ty == MirType::Ptr)
+    }
+
+    /// The parameter whose slot `l` addresses, when it is one.
+    fn slot(&self, l: LocalId) -> Option<LocalId> {
+        if self.by_pointer(l) {
+            return Some(l);
+        }
+        self.slot_of.get(&l).copied()
+    }
+
+    /// A by-pointer parameter the statement takes the value out of: the
+    /// slot handed to `rask_field_take`, which leaves it empty.
+    fn takes_slot(&self, kind: &MirStmtKind) -> Option<LocalId> {
+        match kind {
+            MirStmtKind::Call { func, args, dst } if func.name == crate::runtime_ops::FIELD_TAKE => {
+                // A closure reaches a capture it borrows through its
+                // address, so taking the whole value out of that address
+                // gives the capture away.
+                let a = args.first().and_then(uses::operand_local)?;
+                let p = self.slot(a).or_else(|| {
+                    self.variable(a).filter(|v| self.func.borrowed_captures.iter().any(|c| c.local == *v))
+                })?;
+                // An aggregate parameter's slot is its first field too; the
+                // take is of the whole only when it comes back as the
+                // parameter's own type.
+                if !self.by_pointer(p) {
+                    let ty = |l: LocalId| self.func.locals.iter().chain(&self.func.params).find(|x| x.id == l).map(|x| &x.ty);
+                    if dst.is_none_or(|d| ty(d) != ty(p)) {
+                        return None;
+                    }
+                }
+                self.variable(p)
+            }
+            _ => None,
+        }
+    }
+
+    /// A by-pointer parameter the statement writes a whole new value into,
+    /// or releases what its slot holds just before that write.
+    fn writes_slot(&self, kind: &MirStmtKind) -> Option<LocalId> {
+        match kind {
+            MirStmtKind::Store { addr, offset: 0, .. } | MirStmtKind::ReleaseSlot { addr, offset: 0, .. } => {
+                self.slot(*addr)
+            }
+            _ => None,
+        }
+    }
+
+    fn name_of(&self, l: LocalId) -> String {
+        self.func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone()).unwrap_or_default()
+    }
+
+    fn consume_of(&self, l: LocalId) -> Vec<String> {
+        self.func.linear_locals.get(&l).map(|o| o.consume.clone()).unwrap_or_default()
+    }
+
+    fn cause_of(&self, l: LocalId) -> rask_check::MoveCause {
+        self.func.moving_locals.get(&l).cloned().unwrap_or(rask_check::MoveCause::Unknown)
+    }
+
+    /// A temporary that is built, handed to closure calls and dropped, never
+    /// kept: what it holds is passed on, not given away.
+    fn only_passed_on(&self, t: LocalId) -> bool {
+        if self.func.locals.iter().any(|x| x.id == t && x.name.is_some()) {
+            return false;
+        }
+        self.func.blocks.iter().all(|b| {
+            !uses::terminator_uses(&b.terminator).contains(&t)
+                && b.statements.iter().all(|s| match &s.kind {
+                    MirStmtKind::ClosureCall { .. }
+                    | MirStmtKind::Drop { .. }
+                    | MirStmtKind::ZeroAggregate { .. }
+                    | MirStmtKind::UnwindArm { .. } => true,
+                    MirStmtKind::Store { addr, .. } if *addr == t => true,
+                    _ => !uses::stmt_uses(s).contains(&t),
+                })
+        })
+    }
+
+    /// Hand `v` on at `at`. A parameter the caller only lent can't be; that
+    /// is reported, and the value is taken as still there so its later reads
+    /// aren't reported too.
+    fn give(&self, v: LocalId, at: Span, to: Option<&str>, state: &mut State, report: &mut impl FnMut(Finding)) {
+        if let Some(owner) = self.lender(v, true) {
+            report(Finding::GaveAwayBorrowed { name: self.name_of(v), at, owner, to: to.map(str::to_string) });
+            return;
+        }
+        state.insert(v, Gone::Moved(at));
+    }
+
+    /// A store into `addr` hands the value back to the caller: `addr` is a
+    /// returned `T?` or `T or E` built in place. A struct literal holding
+    /// the value is giving it away into the struct instead.
+    fn returns_payload(&self, addr: LocalId) -> bool {
+        self.returned.contains(&addr)
+            && self
+                .func
+                .locals
+                .iter()
+                .any(|x| x.id == addr && matches!(x.ty, MirType::Option(_) | MirType::Result { .. }))
+    }
+
+    /// Return `v`. A parameter the caller still owns can't be returned.
+    fn give_back(&self, v: LocalId, at: Span, state: &mut State, report: &mut impl FnMut(Finding)) {
+        if let Some(owner) = self.lender(v, false) {
+            report(Finding::ReturnedBorrowed { name: self.name_of(v), at, owner });
+            return;
+        }
+        state.insert(v, Gone::Moved(at));
+    }
+
+    /// A new value written into linear variable `l` while it may still
+    /// hold the old one, which would be thrown away unconsumed.
+    fn overwrite(&self, l: LocalId, at: Span, state: &State, report: &mut impl FnMut(Finding)) {
+        // An unnamed value left owing was dropped where it was made; `held`
+        // reports it there.
+        let unnamed = self.func.linear_locals.get(&l).is_some_and(|o| o.discarded.is_some());
+        if !unnamed && owes(state.get(&l).copied()) != Owes::No {
+            report(Finding::Overwritten { name: self.name_of(l), at, consume: self.consume_of(l) });
+        }
+    }
+
+    /// At a return: each linear variable still holding its value.
+    fn held(&self, block: BlockId, at: Span, state: &State, report: &mut impl FnMut(Finding)) {
+        let on_try = self.func.try_exits.contains(&block);
+
+        for &l in self.func.linear_locals.keys() {
+            // Reported once, where it was bound.
+            if self.func.chain_bindings.iter().any(|b| b.local == l) {
+                continue;
+            }
+            // Owed field by field: `debts::unpaid` reports each one.
+            if self.func.field_debts.iter().any(|d| d.owner == l) {
+                continue;
+            }
+            let maybe = match owes(state.get(&l).copied()) {
+                Owes::All => false,
+                Owes::Some => true,
+                Owes::No => continue,
+            };
+            if let Some(ty) = self.func.linear_locals.get(&l).and_then(|o| o.discarded.clone()) {
+                if let Some(made) = self.acquired_at(l) {
+                    report(Finding::Discarded { ty, at: made });
+                }
+                continue;
+            }
+            let heap = self.func.locals.iter().any(|x| x.id == l && matches!(x.ty, MirType::Heap(_)));
+            let on_try = on_try.then(|| self.acquired_at(l)).flatten();
+            let opaque = self.func.linear_locals.get(&l).and_then(|o| o.opaque.clone());
+            report(Finding::NotConsumed { name: self.name_of(l), at, maybe, heap, on_try, consume: self.consume_of(l), opaque });
+        }
+    }
+
+    /// Where linear variable `l` first gets its value.
+    fn acquired_at(&self, l: LocalId) -> Option<Span> {
+        self.func.blocks.iter().flat_map(|b| &b.statements).find(|s| uses::stmt_def(s) == Some(l)).map(|s| s.span)
+    }
+
+    /// At a return: each `mutate` parameter that is still empty.
+    fn left_empty(&self, state: &State, report: &mut impl FnMut(Finding)) {
+        for d in &self.func.declared_params {
+            if !matches!(self.declared(d.local), Some((_, ParamMode::Mutate))) {
+                continue;
+            }
+            if let Some(g) = state.get(&d.local) {
+                let Some(consumed_at) = g.moved_at() else { continue };
+                report(Finding::MutateLeftEmpty {
+                    name: self.name_of(d.local),
+                    consumed_at,
+                    declared_at: d.at,
+                    maybe: g.maybe_moved(),
+                });
+            }
+        }
+    }
+
     fn variable(&self, l: LocalId) -> Option<LocalId> {
         let r = self.root.get(&l).copied().unwrap_or(l);
-        self.func.moving_locals.contains(&r).then_some(r)
+        self.func.moving_locals.contains_key(&r).then_some(r)
+    }
+
+    /// `l` as a linear variable, through the temporaries that hold it.
+    fn linear(&self, l: LocalId) -> Option<LocalId> {
+        let r = self.root.get(&l).copied().unwrap_or(l);
+        self.func.linear_locals.contains_key(&r).then_some(r)
+    }
+
+    /// A part of a linear variable went on, or its variant was tested: it
+    /// owes nothing more along this path.
+    fn settle(&self, v: LocalId, state: &mut State) {
+        let (moved, _) = parts(state.get(&v).copied());
+        if let Some(g) = Gone::from_parts(moved, Owes::No) {
+            state.insert(v, g);
+        }
+    }
+
+    /// Settle the linear variable `op` is a part of, if it is one.
+    fn settle_part(&self, op: &MirOperand, state: &mut State) {
+        if let Some(v) = uses::operand_local(op).and_then(|l| self.part_of.get(&l)) {
+            self.settle(*v, state);
+        }
+    }
+
+    /// Whether `l`'s bytes could hold a value that must be consumed. A
+    /// number or a string can't, so reading one out of a resource hands
+    /// nothing on.
+    fn can_hold_linear(&self, l: LocalId) -> bool {
+        self.func.locals.iter().find(|x| x.id == l).is_some_and(|x| {
+            !matches!(
+                x.ty,
+                MirType::Bool
+                    | MirType::I8
+                    | MirType::I16
+                    | MirType::I32
+                    | MirType::I64
+                    | MirType::I128
+                    | MirType::U8
+                    | MirType::U16
+                    | MirType::U32
+                    | MirType::U64
+                    | MirType::U128
+                    | MirType::F32
+                    | MirType::F64
+                    | MirType::Char
+                    | MirType::Void
+                    | MirType::Buffer
+                    | MirType::Ptr
+                    | MirType::RawPtr
+                    | MirType::FuncPtr(_)
+            )
+        })
     }
 
     fn op_variable(&self, op: &MirOperand) -> Option<LocalId> {
@@ -104,24 +714,26 @@ impl Frame<'_> {
     }
 
     /// Whether assigning a variable to `l` hands it on: `l` is a program
-    /// variable or an `if`/`match` result.
+    /// variable, an `if`/`match` result, or a literal part moved in place.
     fn keeps(&self, l: LocalId) -> bool {
         self.joins.contains(&l)
+            || self.func.taking_temps.contains(&l)
             || self.func.locals.iter().any(|x| x.id == l && x.name.is_some())
     }
 
     /// Whether the call keeps argument `i`.
     fn gives(&self, func: &crate::FunctionRef, i: usize) -> bool {
-        if func.shape.is_some() {
-            if i == 0 && func.consumes_receiver() {
-                return true;
-            }
-            if i == 0 && func.borrows_receiver() {
-                return false;
-            }
-            return func.gives(i);
-        }
-        self.modes.get(&func.name).is_some_and(|m| m.get(i) == Some(&ParamMode::Take))
+        keeps_arg(self.modes, func, i)
+    }
+
+    /// The linear variables a call hands a part of on: `w.conn.close()`.
+    fn parts_given(&self, kind: &MirStmtKind) -> Vec<LocalId> {
+        let MirStmtKind::Call { func, args, .. } = kind else { return Vec::new() };
+        args.iter()
+            .enumerate()
+            .filter(|(i, _)| self.gives(func, *i))
+            .filter_map(|(_, a)| uses::operand_local(a).and_then(|l| self.part_of.get(&l).copied()))
+            .collect()
     }
 
     /// The variables one statement hands on.
@@ -136,18 +748,33 @@ impl Frame<'_> {
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } if self.keeps(*dst) => {
                 self.op_variable(op).filter(|v| v != dst).into_iter().collect()
             }
+            MirStmtKind::ClosureCall { args, modes, .. } => args
+                .iter()
+                .zip(modes)
+                .filter(|(_, m)| **m == ParamMode::Take)
+                .filter_map(|(a, _)| self.op_variable(a))
+                .collect(),
             MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => {
                 self.variable(*interface_object).into_iter().collect()
+            }
+            MirStmtKind::Assign { dst, .. } | MirStmtKind::Store { addr: dst, .. } if self.func.copies_in.contains(dst) => {
+                Vec::new()
             }
             MirStmtKind::Assign { rvalue: MirRValue::WrapSome(op), .. } => self.op_variable(op).into_iter().collect(),
             MirStmtKind::Store { value, .. } => self.op_variable(value).into_iter().collect(),
             // A closure that keeps its own copy of a capture (`own`, `spawn`,
             // one that escapes) takes it; the free pass reads the same flags.
-            MirStmtKind::ClosureCreate { captures, .. } => captures
-                .iter()
-                .filter(|c| !c.by_ref && c.owns.is_some() && !c.lent)
-                .filter_map(|c| self.variable(c.local_id))
-                .collect(),
+            // A task carrying off what this frame only borrows is reported
+            // as that (`views::tasks::carried_loans`).
+            MirStmtKind::ClosureCreate { dst, captures, .. } => {
+                let task = self.func.carrying_tasks.iter().any(|t| t.closure == *dst);
+                captures
+                    .iter()
+                    .filter(|c| !c.by_ref && c.owns.is_some() && !c.lent)
+                    .filter(|c| !(task && self.lender(c.local_id, true).is_some()))
+                    .filter_map(|c| self.variable(c.local_id))
+                    .collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -177,9 +804,23 @@ impl Frame<'_> {
     }
 
     fn reach(&self, index: &HashMap<BlockId, usize>, from: BlockId) -> std::collections::HashSet<BlockId> {
+        self.reach_short_of(index, from, None)
+    }
+
+    /// `reach`, not going on past `stop`: inside a loop, everything after a
+    /// branch leads back round to it.
+    fn reach_short_of(
+        &self,
+        index: &HashMap<BlockId, usize>,
+        from: BlockId,
+        stop: Option<BlockId>,
+    ) -> std::collections::HashSet<BlockId> {
         let mut seen = std::collections::HashSet::from([from]);
         let mut stack = vec![from];
         while let Some(b) = stack.pop() {
+            if Some(b) == stop {
+                continue;
+            }
             let Some(&bi) = index.get(&b) else { continue };
             for s in cfg::successors(&self.func.blocks[bi].terminator) {
                 if seen.insert(s) {
@@ -188,6 +829,119 @@ impl Frame<'_> {
             }
         }
         seen
+    }
+
+    /// The state once a `cleanup_return` has run its `ensure` bodies, in
+    /// chain order. Each body ends in `unreachable`, the code generator
+    /// running the next one after it, so the walk over the graph sees each
+    /// body on its own; whether anything is left owed at the return depends
+    /// on all of them having run. A body whose consumes are already gone
+    /// was cancelled and doesn't run.
+    ///
+    /// A body whose consumes are gone on some paths only is cancelled on
+    /// those and runs on the rest, so whether the value is consumed twice
+    /// depends on the path (ctrl.ensure/C4).
+    fn after_cleanups(&self, chain: &[BlockId], state: &State, report: &mut dyn FnMut(Finding)) -> State {
+        let index: HashMap<BlockId, usize> = self.func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+        let mut now = state.clone();
+        for &body in chain {
+            if !index.contains_key(&body) {
+                continue;
+            }
+            let blocks = self.reach(&index, body);
+            let consumed: Vec<LocalId> = blocks
+                .iter()
+                .filter_map(|b| index.get(b))
+                .flat_map(|&bi| self.func.blocks[bi].statements.iter().flat_map(|s| self.moves(&s.kind)))
+                .collect();
+            let partly: Vec<(LocalId, Span)> = consumed
+                .iter()
+                .filter_map(|v| match now.get(v) {
+                    Some(Gone::Maybe(at) | Gone::MaybePaid(at)) => Some((*v, *at)),
+                    _ => None,
+                })
+                .collect();
+            if !partly.is_empty() {
+                let ensure_at = self.ensure_push_at(body);
+                for (v, consumed_at) in partly {
+                    report(Finding::EnsureMaybeConsumed { name: self.name_of(v), ensure_at, consumed_at });
+                }
+                for v in consumed {
+                    now.insert(v, Gone::Settled);
+                }
+                continue;
+            }
+            if self.consumes_gone(&index, &blocks, &now) {
+                continue;
+            }
+            let mut entry: HashMap<BlockId, State> = HashMap::from([(body, now.clone())]);
+            let mut work = vec![body];
+            let mut end: Option<State> = None;
+            while let Some(b) = work.pop() {
+                let Some(&bi) = index.get(&b) else { continue };
+                let mut st = entry[&b].clone();
+                let quiet: &mut dyn FnMut(Finding) = &mut |_| {};
+                run_block(self, bi, &mut st, &mut { quiet });
+                // Here the body's consumes are known held, so its question
+                // whether they were already consumed answers no.
+                let next = match self.asks_consumed(bi) {
+                    Some((_, held)) => vec![held],
+                    None => cfg::successors(&self.func.blocks[bi].terminator),
+                };
+                if next.is_empty() {
+                    match &mut end {
+                        Some(e) => {
+                            join(e, &st);
+                        }
+                        None => end = Some(st.clone()),
+                    }
+                }
+                for n in next {
+                    let changed = match entry.get_mut(&n) {
+                        Some(e) => join(e, &st),
+                        None => {
+                            entry.insert(n, st.clone());
+                            true
+                        }
+                    };
+                    if changed && !work.contains(&n) {
+                        work.push(n);
+                    }
+                }
+            }
+            if let Some(e) = end {
+                now = e;
+            }
+        }
+        now
+    }
+
+    /// A block ending in `if rask_resource_is_consumed(flag)`, the question
+    /// an `ensure` body asks before it runs: the side taken when the value
+    /// was already consumed, and the side that runs the body.
+    fn asks_consumed(&self, bi: usize) -> Option<(BlockId, BlockId)> {
+        let block = &self.func.blocks[bi];
+        let MirTerminatorKind::Branch { cond: MirOperand::Local(c), then_block, else_block } = &block.terminator.kind else {
+            return None;
+        };
+        block
+            .statements
+            .iter()
+            .any(|s| {
+                matches!(&s.kind, MirStmtKind::Call { dst: Some(d), func, .. }
+                    if d == c && func.name == crate::RESOURCE_IS_CONSUMED)
+            })
+            .then_some((*then_block, *else_block))
+    }
+
+    /// Where the `ensure` whose body starts at `body` was written.
+    fn ensure_push_at(&self, body: BlockId) -> Span {
+        self.func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .find(|s| matches!(s.kind, MirStmtKind::EnsurePush { cleanup_block } if cleanup_block == body))
+            .map_or(Span::new(0, 0), |s| s.span)
     }
 
     /// Whether any variable the `blocks` hand on is already gone.
@@ -211,16 +965,14 @@ impl Frame<'_> {
         let block = &self.func.blocks[bi];
         match &block.terminator.kind {
             MirTerminatorKind::CleanupReturn { .. } => self.consumes_gone(index, &self.reach(index, to), state),
-            MirTerminatorKind::Branch { cond: MirOperand::Local(c), then_block, else_block } if to == *else_block => {
-                let asks_flag = block.statements.iter().any(|s| {
-                    matches!(&s.kind, MirStmtKind::Call { dst: Some(d), func, .. }
-                        if d == c && func.name == crate::RESOURCE_IS_CONSUMED)
-                });
-                if !asks_flag {
+            MirTerminatorKind::Branch { .. } => {
+                let Some((then_block, else_block)) = self.asks_consumed(bi) else { return false };
+                if to != else_block {
                     return false;
                 }
-                let skip = self.reach(index, *then_block);
-                let body = self.reach(index, to).into_iter().filter(|b| !skip.contains(b)).collect();
+                let here = Some(block.id);
+                let skip = self.reach_short_of(index, then_block, here);
+                let body = self.reach_short_of(index, to, here).into_iter().filter(|b| !skip.contains(b)).collect();
                 self.consumes_gone(index, &body, state)
             }
             _ => false,
@@ -228,11 +980,296 @@ impl Frame<'_> {
     }
 }
 
-/// Variables read after their value was handed on, in one function.
-pub fn use_after_move(func: &MirFunction, modes: &Modes) -> Vec<UseAfterMove> {
-    if func.moving_locals.is_empty() || func.blocks.is_empty() {
+/// Why an `ensure` still needs a variable given away while it's owed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum EnsureNeeds {
+    /// The cleanup reads or writes it.
+    Reads,
+    /// It is part of this variable, which the cleanup consumes.
+    PartOf(String),
+    /// The cleanup also consumes this other variable, which cancelling
+    /// would leave alone.
+    AlsoCleans(String),
+}
+
+/// Variables given away while an `ensure` that needs them is owed. Giving
+/// away what the cleanup consumes cancels it (ctrl.ensure/C6); anything
+/// else it reads has to be there when it runs, and cancelling a cleanup
+/// that consumes two things would leave the other one unclosed.
+///
+/// An ensure is owed from its `ensure_push` to the `ensure_hook_pop` that
+/// opens its body, inline at the scope's end or behind a `cleanup_return`.
+fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> {
+    let func = frame.func;
+    let opens_body = |b: BlockId| {
+        index.get(&b).is_some_and(|&bi| {
+            matches!(func.blocks[bi].statements.first().map(|s| &s.kind), Some(MirStmtKind::EnsureHookPop { .. }))
+        })
+    };
+    let var = |l: LocalId| frame.variable(l).or_else(|| frame.linear(l));
+    let path_of = &frame.path_of;
+    let place = |l: LocalId| path_of.get(&l).cloned().or_else(|| var(l).map(|v| (v, Vec::new())));
+    // What a statement gives away.
+    let given = |stmt: &crate::MirStmt| -> Vec<Place> {
+        // A part handed to a call is that part, not the whole it was read
+        // out of.
+        let parts: Vec<Place> = match &stmt.kind {
+            MirStmtKind::Call { func: callee, args, .. } => args
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| frame.gives(callee, *i))
+                .filter_map(|(_, a)| uses::operand_local(a).and_then(|l| path_of.get(&l).cloned()))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut out: Vec<Place> = frame
+            .moves(&stmt.kind)
+            .into_iter()
+            .filter(|v| !parts.iter().any(|p| p.0 == *v))
+            .map(|v| (v, Vec::new()))
+            .collect();
+        out.extend(parts);
+        out.dedup();
+        out
+    };
+    struct Ensure {
+        at: Span,
+        used: std::collections::BTreeSet<Place>,
+        consumed: std::collections::BTreeSet<Place>,
+    }
+    let mut ensures: Vec<Ensure> = Vec::new();
+    let mut id_of: HashMap<(usize, usize), usize> = HashMap::new();
+    // The ensure whose body each cleanup block is part of.
+    let mut body_of: HashMap<usize, usize> = HashMap::new();
+    for (bi, b) in func.blocks.iter().enumerate() {
+        for (si, stmt) in b.statements.iter().enumerate() {
+            let MirStmtKind::EnsurePush { cleanup_block } = &stmt.kind else { continue };
+            // The body, not the outer bodies a `cleanup_return` chains on to.
+            let mut body = std::collections::HashSet::from([*cleanup_block]);
+            let mut stack = vec![*cleanup_block];
+            while let Some(c) = stack.pop() {
+                let Some(&ci) = index.get(&c) else { continue };
+                for s in cfg::successors(&func.blocks[ci].terminator) {
+                    if !opens_body(s) && body.insert(s) {
+                        stack.push(s);
+                    }
+                }
+            }
+            let mut e = Ensure { at: stmt.span, used: Default::default(), consumed: Default::default() };
+            for c in body.iter().filter_map(|c| index.get(c)) {
+                body_of.insert(*c, ensures.len());
+                let block = &func.blocks[*c];
+                for s in &block.statements {
+                    e.consumed.extend(given(s));
+                    // Reading a part out names the part, which its later
+                    // uses stand for; it doesn't read the whole. The hook
+                    // pop's `kept` only says what the cleanup may touch.
+                    if matches!(&s.kind, MirStmtKind::Assign { dst, .. } if path_of.contains_key(dst))
+                        || matches!(s.kind, MirStmtKind::EnsureHookPop { .. })
+                    {
+                        continue;
+                    }
+                    e.used.extend(uses::stmt_uses(s).into_iter().chain(uses::stmt_def(s)).filter_map(place));
+                }
+                e.used.extend(uses::terminator_uses(&block.terminator).into_iter().filter_map(place));
+            }
+            id_of.insert((bi, si), ensures.len());
+            ensures.push(e);
+        }
+    }
+    if ensures.is_empty() {
         return Vec::new();
     }
+    let name = |l: LocalId| func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone()).unwrap_or_default();
+    let within = |outer: &[u32], inner: &[u32]| inner.starts_with(outer);
+    let overlap = |a: &Place, b: &Place| a.0 == b.0 && (within(&a.1, &b.1) || within(&b.1, &a.1));
+    let judge = |e: &Ensure, g: &Place| -> Option<EnsureNeeds> {
+        // Part of something the cleanup consumes whole.
+        if e.consumed.iter().any(|c| c.0 == g.0 && within(&c.1, &g.1) && c.1 != g.1) {
+            return Some(EnsureNeeds::PartOf(name(g.0)));
+        }
+        // What the cleanup consumes: giving it away cancels the cleanup,
+        // unless that would leave something else it consumes alone.
+        if e.consumed.iter().any(|c| c.0 == g.0 && within(&g.1, &c.1)) {
+            return e.consumed.iter().find(|o| !overlap(o, g)).map(|o| EnsureNeeds::AlsoCleans(name(o.0)));
+        }
+        e.used.iter().any(|u| overlap(u, g)).then_some(EnsureNeeds::Reads)
+    };
+    // The ensures registered when each one was: by the time its body runs,
+    // it and every later one have run, and these are what's left (LIFO).
+    let earlier: std::cell::RefCell<HashMap<usize, std::collections::BTreeSet<usize>>> = Default::default();
+    let run = |bi: usize, state: &mut std::collections::BTreeSet<usize>, report: &mut dyn FnMut(usize, LocalId, EnsureNeeds, Span)| {
+        let block = &func.blocks[bi];
+        if let Some(e) = body_of.get(&bi) {
+            let earlier = earlier.borrow();
+            state.retain(|x| earlier.get(e).is_some_and(|b| b.contains(x)));
+        }
+        for (si, stmt) in block.statements.iter().enumerate() {
+            match &stmt.kind {
+                MirStmtKind::EnsurePush { .. } => {
+                    let e = id_of[&(bi, si)];
+                    earlier.borrow_mut().entry(e).or_default().extend(state.iter().copied());
+                    state.insert(e);
+                    continue;
+                }
+                MirStmtKind::EnsureHookPop { .. } => {
+                    if let Some(&last) = state.iter().next_back() {
+                        state.remove(&last);
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            for g in given(stmt) {
+                for &e in state.iter() {
+                    if let Some(n) = judge(&ensures[e], &g) {
+                        report(e, g.0, n, stmt.span);
+                    }
+                }
+            }
+        }
+        if let MirTerminatorKind::Return { value: Some(op) } | MirTerminatorKind::CleanupReturn { value: Some(op), .. } =
+            &block.terminator.kind
+        {
+            let g = uses::operand_local(op)
+                .and_then(|l| path_of.get(&l).cloned())
+                .or_else(|| frame.op_variable(op).map(|v| (v, Vec::new())));
+            if let Some(g) = g {
+                for &e in state.iter() {
+                    if let Some(n) = judge(&ensures[e], &g) {
+                        report(e, g.0, n, block.terminator.span);
+                    }
+                }
+            }
+        }
+    };
+    let mut entry: Vec<Option<std::collections::BTreeSet<usize>>> = vec![None; func.blocks.len()];
+    entry[index[&func.entry_block]] = Some(Default::default());
+    let mut work = vec![func.entry_block];
+    while let Some(b) = work.pop() {
+        let bi = index[&b];
+        let mut state = entry[bi].clone().unwrap_or_default();
+        run(bi, &mut state, &mut |_, _, _, _| {});
+        for s in cfg::successors(&func.blocks[bi].terminator) {
+            let Some(&si) = index.get(&s) else { continue };
+            let changed = match &mut entry[si] {
+                Some(e) => {
+                    let before = e.len();
+                    e.extend(state.iter().copied());
+                    e.len() != before
+                }
+                slot @ None => {
+                    *slot = Some(state.clone());
+                    true
+                }
+            };
+            if changed && !work.contains(&s) {
+                work.push(s);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for (bi, e) in entry.iter().enumerate() {
+        let Some(e) = e else { continue };
+        let mut state = e.clone();
+        run(bi, &mut state, &mut |e, v, needs, at| {
+            let f = Finding::EnsureNeedsMoved { name: name(v), needs, ensure_at: ensures[e].at, at };
+            if !found.contains(&f) {
+                found.push(f);
+            }
+        });
+    }
+    found
+}
+
+/// What the check finds wrong in one function.
+pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
+    let name = |l: LocalId| func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone()).unwrap_or_default();
+    let carried: Vec<Finding> = func
+        .borrowed_captures
+        .iter()
+        .filter(|c| c.carried)
+        .filter_map(|c| {
+            let (name, ty, at) = (name(c.local), c.ty.clone(), c.closure_at);
+            if c.linear {
+                Some(Finding::CarriesLinear { name, ty, at })
+            } else if !c.cloneable {
+                Some(Finding::CarriesUncloneable { name, ty, at })
+            } else {
+                None
+            }
+        })
+        .collect();
+    let mut found: Vec<Finding> = check_moves(func, modes)
+        .into_iter()
+        .map(|f| match f {
+            Finding::UseAfterMove(u) if !u.maybe && func.discards.contains(&u.moved) => {
+                Finding::UseAfterDiscard { name: u.name, used: u.used, discarded: u.moved }
+            }
+            f => f,
+        })
+        .collect();
+    found.extend(carried);
+    found.extend(owned_field_drops(func));
+    found.extend(func.dropped_parts.iter().cloned().map(Finding::DroppedPart));
+    found.extend(func.chain_bindings.iter().map(|b| Finding::BoundMidChain {
+        name: name(b.local),
+        ty: b.ty.clone(),
+        at: b.at,
+        next_test: b.next_test,
+    }));
+    found
+}
+
+/// `drop` given a block read straight out of a field (`drop(h.inner)`):
+/// the aggregate around it still releases it. A field moved into a
+/// variable first (`let p = h.inner`) is the variable's to drop.
+fn owned_field_drops(func: &MirFunction) -> Vec<Finding> {
+    if func.hand_drops.is_empty() {
+        return Vec::new();
+    }
+    let named = |l: LocalId| func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone());
+    let def = |l: LocalId| {
+        func.blocks.iter().flat_map(|b| &b.statements).find_map(|s| match &s.kind {
+            MirStmtKind::Assign { dst, rvalue } if *dst == l => Some(rvalue),
+            _ => None,
+        })
+    };
+    // The variable a temporary's value was read out of, and whether a
+    // field projection was on the way.
+    let source = |mut l: LocalId| {
+        let mut projected = false;
+        loop {
+            if let Some(n) = named(l) {
+                return Some((n, projected));
+            }
+            match def(l)? {
+                MirRValue::Use(MirOperand::Local(x)) => l = *x,
+                MirRValue::Field { base: MirOperand::Local(b), .. } => {
+                    projected = true;
+                    l = *b;
+                }
+                _ => return None,
+            }
+        }
+    };
+    func.hand_drops
+        .iter()
+        .filter_map(|d| {
+            let (root, true) = source(d.block)? else { return None };
+            Some(Finding::DropOfOwnedField {
+                path: d.path.clone().unwrap_or_else(|| root.clone()),
+                root,
+                ty: d.ty.clone(),
+                at: d.at,
+            })
+        })
+        .collect()
+}
+
+/// What the move check knows of one function: which temporaries stand for
+/// which variables, and which assignments hand a value on.
+fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
     // How often each local is assigned. A temporary assigned once holds
     // the value it was given; one assigned on each branch of an `if` or
     // `match` is where the branches leave the expression's value, so what
@@ -246,7 +1283,9 @@ pub fn use_after_move(func: &MirFunction, modes: &Modes) -> Vec<UseAfterMove> {
     let joins: std::collections::HashSet<LocalId> =
         defs.iter().filter(|(_, n)| **n > 1).map(|(l, _)| *l).collect();
     let mut root = HashMap::new();
-    let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some()) || joins.contains(&l);
+    let named = |l: LocalId| {
+        func.locals.iter().any(|x| x.id == l && x.name.is_some()) || joins.contains(&l) || func.taking_temps.contains(&l)
+    };
     loop {
         let mut grew = false;
         for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
@@ -259,7 +1298,7 @@ pub fn use_after_move(func: &MirFunction, modes: &Modes) -> Vec<UseAfterMove> {
                 _ => continue,
             };
             let r = root.get(&src).copied().unwrap_or(src);
-            if func.moving_locals.contains(&r) {
+            if func.moving_locals.contains_key(&r) {
                 root.insert(*dst, r);
                 grew = true;
             }
@@ -268,11 +1307,156 @@ pub fn use_after_move(func: &MirFunction, modes: &Modes) -> Vec<UseAfterMove> {
             break;
         }
     }
-    let frame = Frame { func, modes, root, joins };
+    let mut frame = Frame {
+        func,
+        modes,
+        root,
+        joins,
+        slot_of: HashMap::new(),
+        part_of: HashMap::new(),
+        part_at: HashMap::new(),
+        path_of: HashMap::new(),
+        returned: Default::default(),
+    };
+    // `let es = match v { T(es) => es, … }; return es`: once the value has
+    // a name, the `let` is where it changes hands, not the return.
+    let has_name = |l: &LocalId| func.locals.iter().any(|x| x.id == *l && x.name.is_some());
+    for b in &func.blocks {
+        if let MirTerminatorKind::Return { value: Some(MirOperand::Local(l)) } = &b.terminator.kind {
+            if !has_name(l) {
+                frame.returned.insert(*l);
+            }
+        }
+    }
+    loop {
+        let mut grew = false;
+        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+            let src = match &stmt.kind {
+                MirStmtKind::Assign {
+                    dst,
+                    rvalue: MirRValue::Use(MirOperand::Local(s)) | MirRValue::WrapSome(MirOperand::Local(s)),
+                } if frame.returned.contains(dst) => *s,
+                MirStmtKind::Store { addr, value: MirOperand::Local(s), .. }
+                    if frame.returns_payload(*addr) =>
+                {
+                    *s
+                }
+                _ => continue,
+            };
+            if (!frame.keeps(src) || frame.joins.contains(&src)) && !has_name(&src) {
+                grew |= frame.returned.insert(src);
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    // A load through a by-pointer parameter (`t = p.0`) is that parameter's
+    // value, and `a = p + 0` is its slot.
+    for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+        let MirStmtKind::Assign { dst, rvalue } = &stmt.kind else { continue };
+        match rvalue {
+            MirRValue::Field { base: MirOperand::Local(p), byte_offset: Some(0), .. } if frame.by_pointer(*p) => {
+                frame.root.insert(*dst, *p);
+            }
+            MirRValue::BinaryOp {
+                op: BinOp::Add,
+                left: MirOperand::Local(p),
+                right: MirOperand::Constant(crate::MirConst::Int(0)),
+            } if matches!(frame.declared(*p), Some((_, ParamMode::Mutate))) => {
+                frame.slot_of.insert(*dst, *p);
+            }
+            _ => {}
+        }
+    }
+    loop {
+        let mut grew = false;
+        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+            // A temporary copy of a part (`_3 = _2` ahead of `return _3`) is
+            // that part still; a named one settles where it's bound.
+            let (dst, b) = match &stmt.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(b), .. } } => (dst, b),
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(b)) }
+                    if frame.part_of.contains_key(b) && !frame.keeps(*dst) =>
+                {
+                    (dst, b)
+                }
+                _ => continue,
+            };
+            if frame.part_of.contains_key(dst) {
+                continue;
+            }
+            let whole = frame.part_of.get(b).copied().or_else(|| frame.linear(*b));
+            if let Some(v) = whole.filter(|_| frame.can_hold_linear(*dst)) {
+                frame.part_of.insert(*dst, v);
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
 
+    for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+        if let MirStmtKind::Assign {
+            dst,
+            rvalue: MirRValue::BinaryOp { op: crate::operand::BinOp::Add, left: MirOperand::Local(b), .. },
+        } = &stmt.kind
+        {
+            if let Some(v) = frame.part_of.get(b).copied().or_else(|| frame.linear(*b)) {
+                frame.part_at.insert(*dst, v);
+            }
+        }
+    }
+
+    let var = |frame: &Frame, l: LocalId| frame.variable(l).or_else(|| frame.linear(l));
+    loop {
+        let mut grew = false;
+        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+            let MirStmtKind::Assign { dst, rvalue } = &stmt.kind else { continue };
+            if frame.path_of.contains_key(dst) {
+                continue;
+            }
+            let place = match rvalue {
+                MirRValue::Field { base: MirOperand::Local(b), field_index, .. } => {
+                    frame.path_of.get(b).cloned().or_else(|| var(&frame, *b).map(|v| (v, Vec::new()))).map(
+                        |(v, mut path)| {
+                            path.push(*field_index);
+                            (v, path)
+                        },
+                    )
+                }
+                // `return self.item` reads the field into one temporary and
+                // copies it to another: both hold the same part.
+                MirRValue::Use(MirOperand::Local(b)) if !frame.keeps(*dst) => frame.path_of.get(b).cloned(),
+                _ => None,
+            };
+            if let Some(place) = place {
+                frame.path_of.insert(*dst, place);
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+
+    frame
+}
+
+fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
+    if (func.moving_locals.is_empty() && func.linear_locals.is_empty()) || func.blocks.is_empty() {
+        return Vec::new();
+    }
+    let frame = move_frame(func, modes);
     let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
     let mut entry: Vec<Option<State>> = vec![None; func.blocks.len()];
-    entry[index[&func.entry_block]] = Some(State::new());
+    // A linear variable is empty until its `let`, so a path that never
+    // reaches the `let` owes nothing.
+    let params: std::collections::HashSet<LocalId> = func.params.iter().map(|p| p.id).collect();
+    entry[index[&func.entry_block]] = Some(
+        func.linear_locals.keys().filter(|l| !params.contains(l)).map(|l| (*l, Gone::Settled)).collect(),
+    );
     let mut work = vec![func.entry_block];
     while let Some(b) = work.pop() {
         let bi = index[&b];
@@ -296,38 +1480,284 @@ pub fn use_after_move(func: &MirFunction, modes: &Modes) -> Vec<UseAfterMove> {
         }
     }
 
-    let mut found: Vec<UseAfterMove> = Vec::new();
+    let mut found: Vec<Finding> = ensure_needs(&frame, &index);
     for (bi, e) in entry.iter().enumerate() {
         let Some(e) = e else { continue };
         let mut state = e.clone();
-        run_block(&frame, bi, &mut state, &mut |u| {
-            if !found.iter().any(|f| f.name == u.name && f.moved == u.moved) {
-                found.push(u);
+        run_block(&frame, bi, &mut state, &mut |f| {
+            let dup = found.iter().any(|g| match (g, &f) {
+                (Finding::UseAfterMove(a), Finding::UseAfterMove(b)) => a.name == b.name && a.moved == b.moved,
+                (Finding::MutateLeftEmpty { consumed_at: a, .. }, Finding::MutateLeftEmpty { consumed_at: b, .. }) => a == b,
+                _ => *g == f,
+            });
+            if !dup {
+                found.push(f);
             }
         });
     }
-    found.sort_by_key(|f| (f.used.start, f.moved.start));
+    found.extend(commit_windows(&frame, &index, &entry));
+    found.extend(debts::unpaid(&frame, &index));
+    // `let b = make_body(w)` before `ensure w.destroy()` puts `w`'s cleanup
+    // after `b`'s, so it runs first and `b`'s reads a destroyed `w`. That is
+    // the window's mistake, said there once.
+    let deferred: Vec<String> = found
+        .iter()
+        .filter_map(|f| match f {
+            Finding::CommitDeferred { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    found.retain(|f| !matches!(f, Finding::EnsureNeedsMoved { name, .. } if deferred.contains(name)));
+    // The cleanup reading what was given away under it is the same mistake
+    // as the give-away, said once.
+    let under_ensure: Vec<(String, Span)> = found
+        .iter()
+        .filter_map(|f| match f {
+            Finding::EnsureNeedsMoved { name, at, .. } => Some((name.clone(), *at)),
+            _ => None,
+        })
+        .collect();
+    found.retain(|f| !matches!(f, Finding::UseAfterMove(u) if under_ensure.iter().any(|(n, at)| *n == u.name && *at == u.moved)));
+    found.sort_by_key(|f| match f {
+        Finding::UseAfterMove(u) => (u.used.start, u.moved.start),
+        Finding::UseAfterDiscard { used, discarded, .. } => (used.start, discarded.start),
+        Finding::DropOfOwnedField { at, .. } => (at.start, at.end),
+        Finding::DroppedPart(p) => (p.at.start, p.at.end),
+        Finding::BoundMidChain { at, .. } => (at.start, at.end),
+        Finding::GaveAwayBorrowed { at, .. } | Finding::ReturnedBorrowed { at, .. } => (at.start, 0),
+        Finding::MutateLeftEmpty { consumed_at, .. } => (consumed_at.start, 0),
+        Finding::EnsureMaybeConsumed { ensure_at: at, .. }
+        | Finding::CommitDeferred { at, .. }
+        | Finding::NotConsumed { at, .. }
+        | Finding::Discarded { at, .. }
+        | Finding::Overwritten { at, .. }
+        | Finding::CarriesLinear { at, .. }
+        | Finding::CarriesUncloneable { at, .. }
+        | Finding::ViewReplaced { at, .. }
+        | Finding::ViewStored { at, .. }
+        | Finding::BoxHolderChanged { at, .. }
+        | Finding::TakenFieldRead { at, .. }
+        | Finding::EnsureNeedsMoved { at, .. }
+        | Finding::ViewReturned { at, .. }
+        | Finding::LentReturned { at, .. }
+        | Finding::HeldChanged { at, .. }
+        | Finding::HeldGivenAway { at, .. }
+        | Finding::SideConflict { at, .. }
+        | Finding::CaptureHeld { at, .. }
+        | Finding::SideBound { at, .. }
+        | Finding::TaskWriteLost { at, .. }
+        | Finding::TaskCarriesLoan { at, .. }
+        | Finding::ArgsAtOnce { at, .. }
+        | Finding::SharedGraphWrite { at, .. }
+        | Finding::StagedFnHoldsLink { at }
+        | Finding::PointerDangles { at, .. }
+        | Finding::PointerEscapes { at, .. }
+        | Finding::PointerWriteUnderView { at, .. }
+        | Finding::UndeclaredDelete { at, .. }
+        | Finding::HeldNodeDeleted { at, .. }
+        | Finding::LinkDeleted { used: at, .. }
+        | Finding::NodeWriteNeedsWritableRack { at, .. }
+        | Finding::TaskBoundSent { at, .. }
+        | Finding::OutlivesLimit { at, .. } => (at.start, 0),
+        Finding::ViewMutable { view } => (view.bound.as_ref().map_or(view.at, |b| b.1).start, 0),
+    });
     found
 }
 
-fn run_block(frame: &Frame, bi: usize, state: &mut State, report: &mut impl FnMut(UseAfterMove)) {
-    let block = &frame.func.blocks[bi];
-    let name_of = |l: LocalId| {
-        frame.func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone()).unwrap_or_default()
-    };
-    let mut read = |l: LocalId, at: Span, state: &State| {
-        if let Some(v) = frame.variable(l) {
-            if let Some(g) = state.get(&v) {
-                report(UseAfterMove {
-                    name: name_of(v),
-                    used: at,
-                    moved: g.at(),
-                    maybe: matches!(g, Gone::Maybe(_)),
-                });
+/// mem.linear/L7: nothing may stand between acquiring a linear value and
+/// committing its cleanup.
+///
+/// ```text
+/// let file = try File.open(path)
+/// let limit = config.read_limit()   // panics here and `file` is gone
+/// ensure file.close()
+/// ```
+///
+/// A panic runs no destructor, so the statement after an acquisition has
+/// to commit it: consume it, refill it, or `ensure` a body that consumes
+/// it. One commitment per statement is enough, which lets `let (a, b) =
+/// pair()` take two statements to ensure both.
+///
+/// Leaving the scope isn't standing in the window; the leak check owns
+/// those paths, and a failing `try` in the statement is its exit too.
+fn commit_windows(frame: &Frame, index: &HashMap<BlockId, usize>, entry: &[Option<State>]) -> Vec<Finding> {
+    let func = frame.func;
+    if func.windows.is_empty() || func.linear_locals.is_empty() {
+        return Vec::new();
+    }
+    // `let h = spawn { … }` copies the spawn's result into `h`, so the
+    // handle a borrowing task is noted on is the temporary; follow copies.
+    let mut borrowing: HashSet<LocalId> = func.borrowing_tasks.iter().map(|t| t.handle).collect();
+    loop {
+        let before = borrowing.len();
+        for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            if let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(src)) } = &stmt.kind {
+                if borrowing.contains(src) {
+                    borrowing.insert(*dst);
+                }
+            }
+        }
+        if borrowing.len() == before {
+            break;
+        }
+    }
+    // What each `ensure` commits: the variables its body consumes.
+    let mut commits: HashMap<(usize, usize), Vec<LocalId>> = HashMap::new();
+    for (bi, b) in func.blocks.iter().enumerate() {
+        for (si, stmt) in b.statements.iter().enumerate() {
+            let MirStmtKind::EnsurePush { cleanup_block } = &stmt.kind else { continue };
+            let consumed = frame
+                .reach(index, *cleanup_block)
+                .iter()
+                .filter_map(|c| index.get(c))
+                .flat_map(|&ci| {
+                    func.blocks[ci].statements.iter().flat_map(|s| {
+                        let mut gone = frame.moves(&s.kind);
+                        gone.extend(frame.parts_given(&s.kind));
+                        gone
+                    })
+                })
+                .collect();
+            commits.insert((bi, si), consumed);
+        }
+    }
+    // Which variables have a committed cleanup on every path to a block.
+    type Covered = std::collections::BTreeSet<LocalId>;
+    let gen = |bi: usize, upto: usize, into: &mut Covered| {
+        for si in 0..upto.min(func.blocks[bi].statements.len()) {
+            if let Some(vs) = commits.get(&(bi, si)) {
+                into.extend(vs.iter().copied());
             }
         }
     };
-    for stmt in &block.statements {
+    let mut cover: Vec<Option<Covered>> = vec![None; func.blocks.len()];
+    cover[index[&func.entry_block]] = Some(Covered::new());
+    let mut work = vec![index[&func.entry_block]];
+    while let Some(bi) = work.pop() {
+        let mut out = cover[bi].clone().unwrap_or_default();
+        gen(bi, usize::MAX, &mut out);
+        for s in cfg::successors(&func.blocks[bi].terminator) {
+            let Some(&si) = index.get(&s) else { continue };
+            let changed = match &mut cover[si] {
+                Some(c) => {
+                    let before = c.len();
+                    c.retain(|v| out.contains(v));
+                    c.len() != before
+                }
+                slot @ None => {
+                    *slot = Some(out.clone());
+                    true
+                }
+            };
+            if changed && !work.contains(&si) {
+                work.push(si);
+            }
+        }
+    }
+    // What is owed and uncommitted at a point; `None` where nothing reaches.
+    let pending = |at: &crate::Position| -> Option<Vec<LocalId>> {
+        let bi = *index.get(&at.block)?;
+        let mut state = entry[bi].clone()?;
+        run_block_upto(frame, bi, Some(at.index), &mut state, &mut |_| {});
+        let mut covered = cover[bi].clone().unwrap_or_default();
+        gen(bi, at.index, &mut covered);
+        Some(
+            func.linear_locals
+                .keys()
+                .copied()
+                .filter(|l| owes(state.get(l).copied()) != Owes::No && !covered.contains(l))
+                .filter(|l| func.locals.iter().chain(&func.params).any(|x| x.id == *l && x.name.is_some()))
+                .collect(),
+        )
+    };
+    let mut reported = std::collections::HashSet::new();
+    let mut found = Vec::new();
+    for w in &func.windows {
+        if w.kind == crate::WindowKind::Leaves {
+            continue;
+        }
+        let Some(before) = pending(&w.start) else { continue };
+        if before.is_empty() {
+            continue;
+        }
+        // The blocks the statement made, beside the one it started in.
+        let made: Vec<usize> = (w.start.blocks..w.end.blocks)
+            .filter_map(|id| index.get(&BlockId(id)).copied())
+            .collect();
+        // A `try` in the statement that leaves with one of them still open
+        // already said it, with the better message. One that leaves after
+        // it was consumed (`try responder.respond(…)` inside an `if`) says
+        // nothing about the other paths.
+        let leaks_on_try = made.iter().filter(|&&bi| func.try_exits.contains(&func.blocks[bi].id)).any(|&bi| {
+            entry[bi].clone().is_some_and(|mut state| {
+                run_block(frame, bi, &mut state, &mut |_| {});
+                before.iter().any(|l| owes(state.get(l).copied()) != Owes::No)
+            })
+        });
+        if leaks_on_try {
+            continue;
+        }
+        let Some(after) = pending(&w.end) else { continue };
+        let start_bi = index[&w.start.block];
+        let end_bi = index.get(&w.end.block).copied();
+        let tail = |bi: usize| {
+            let b = &func.blocks[bi];
+            let from = if bi == start_bi { w.start.index } else { 0 };
+            let to = if Some(bi) == end_bi { w.end.index } else { b.statements.len() };
+            b.statements.get(from..to.max(from)).unwrap_or(&[])
+        };
+        let refilled = std::iter::once(start_bi)
+            .chain(made.iter().copied())
+            .flat_map(tail)
+            .filter_map(uses::stmt_def)
+            .any(|d| before.contains(&d));
+        if refilled || before.iter().any(|l| !after.contains(l)) {
+            continue;
+        }
+        for &l in &before {
+            let name = frame.name_of(l);
+            // A `take self` method is where its receiver is consumed, so it
+            // has no window to commit in; the leak check covers the end.
+            if name == "self" {
+                continue;
+            }
+            // A task borrowing this frame needs no `ensure`: a panic before
+            // its join waits for it already (conc.async/S5).
+            if borrowing.contains(&l) {
+                continue;
+            }
+            if !reported.insert(l) {
+                continue;
+            }
+            let acquired_at = frame.acquired_at(l).unwrap_or(w.at);
+            let consume = frame.consume_of(l);
+            found.push(Finding::CommitDeferred { name, at: w.at, acquired_at, ensure: w.kind == crate::WindowKind::Ensure, consume });
+        }
+    }
+    found
+}
+
+fn run_block(frame: &Frame, bi: usize, state: &mut State, report: &mut impl FnMut(Finding)) {
+    run_block_upto(frame, bi, None, state, report)
+}
+
+/// `run_block`, stopping before statement `upto` when given one.
+fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut State, report: &mut impl FnMut(Finding)) {
+    let block = &frame.func.blocks[bi];
+    let read = |l: LocalId, at: Span, state: &State, report: &mut dyn FnMut(Finding)| {
+        if let Some(v) = frame.variable(l) {
+            if let Some(moved) = state.get(&v).and_then(|g| g.moved_at()) {
+                report(Finding::UseAfterMove(UseAfterMove {
+                    name: frame.name_of(v),
+                    used: at,
+                    moved,
+                    maybe: state.get(&v).is_some_and(|g| g.maybe_moved()),
+                    cause: frame.cause_of(v),
+                }));
+            }
+        }
+    };
+    for stmt in block.statements.iter().take(upto.unwrap_or(usize::MAX)) {
         // Clearing a variable's storage starts writing a whole new value
         // into it (`a = b` on an aggregate): a fresh definition, not a read.
         if let MirStmtKind::ZeroAggregate { local } = &stmt.kind {
@@ -336,8 +1766,39 @@ fn run_block(frame: &Frame, bi: usize, state: &mut State, report: &mut impl FnMu
                 continue;
             }
         }
-        // Dropping the panic hook only forgets the addresses it held.
-        if frame.takes_address(&stmt.kind) || matches!(stmt.kind, MirStmtKind::EnsureHookPop { .. }) {
+        // Dropping the panic hook only forgets the addresses it held; a
+        // probe looks at bytes without using them.
+        if frame.takes_address(&stmt.kind)
+            || matches!(&stmt.kind, MirStmtKind::EnsureHookPop { .. })
+            || matches!(&stmt.kind, MirStmtKind::Call { func, .. } if func.probes())
+        {
+            continue;
+        }
+        // Writing a new value into a by-pointer parameter's slot fills it.
+        if let Some(p) = frame.writes_slot(&stmt.kind) {
+            if let MirStmtKind::Store { value, .. } = &stmt.kind {
+                if let Some(l) = uses::operand_local(value) {
+                    read(l, stmt.span, state, report);
+                }
+                if let Some(v) = frame.op_variable(value) {
+                    frame.give(v, stmt.span, None, state, report);
+                }
+            }
+            if frame.variable(p).is_some() && matches!(stmt.kind, MirStmtKind::Store { .. }) {
+                state.remove(&p);
+            }
+            continue;
+        }
+        if let Some(p) = frame.takes_slot(&stmt.kind) {
+            read(p, stmt.span, state, report);
+            if uses::stmt_def(stmt).is_some_and(|d| frame.returned.contains(&d)) {
+                frame.give_back(p, stmt.span, state, report);
+            } else {
+                frame.give(p, stmt.span, None, state, report);
+            }
+            if let Some(d) = uses::stmt_def(stmt) {
+                state.remove(&d);
+            }
             continue;
         }
         // Arguments go left to right, so `both(v, v)` reads `v` after the
@@ -345,37 +1806,139 @@ fn run_block(frame: &Frame, bi: usize, state: &mut State, report: &mut impl FnMu
         if let MirStmtKind::Call { func, args, .. } = &stmt.kind {
             for (i, a) in args.iter().enumerate() {
                 if let Some(l) = uses::operand_local(a) {
-                    read(l, stmt.span, state);
+                    read(l, stmt.span, state, report);
                 }
                 if let Some(v) = frame.op_variable(a).filter(|_| frame.gives(func, i)) {
-                    state.insert(v, Gone::Moved(stmt.span));
+                    frame.give(v, stmt.span, Some(&func.name), state, report);
                 }
             }
         } else {
             for l in uses::stmt_uses(stmt) {
-                read(l, stmt.span, state);
+                read(l, stmt.span, state, report);
             }
         }
         if let MirStmtKind::Assign { rvalue: MirRValue::Ref(l), .. } = &stmt.kind {
-            read(*l, stmt.span, state);
+            read(*l, stmt.span, state, report);
         }
-        for v in frame.moves(&stmt.kind) {
-            state.insert(v, Gone::Moved(stmt.span));
+        let into_return = match &stmt.kind {
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(_) | MirRValue::WrapSome(_) } => {
+                frame.returned.contains(dst)
+            }
+            MirStmtKind::Store { addr, .. } => frame.returns_payload(*addr),
+            _ => false,
+        };
+        let mut moved = frame.moves(&stmt.kind);
+        if let MirStmtKind::Drop { local } = &stmt.kind {
+            if frame.func.discards.contains(&stmt.span) {
+                moved.extend(frame.variable(*local));
+            }
+        }
+        for (i, &v) in moved.iter().enumerate() {
+            // Handed on twice by one statement, `both(v, v)`: the second
+            // gets a value the first already took.
+            if moved[..i].contains(&v) && frame.declared(v).is_none_or(|(_, m)| m == ParamMode::Take) {
+                report(Finding::UseAfterMove(UseAfterMove {
+                    name: frame.name_of(v),
+                    used: stmt.span,
+                    moved: stmt.span,
+                    maybe: false,
+                    cause: frame.cause_of(v),
+                }));
+                continue;
+            }
+            // A yield lends what it's handed for one call, and a closure may
+            // own a sequence item (the body then takes it, `callee_keeps`):
+            // neither keeps an item the sequence only lent.
+            let passes_on = match &stmt.kind {
+                MirStmtKind::ClosureCall { .. } | MirStmtKind::ClosureCreate { .. } => true,
+                // `yield((i, x))`: the tuple holding the item only goes to calls.
+                MirStmtKind::Store { addr, .. } => frame.only_passed_on(*addr),
+                _ => false,
+            };
+            if passes_on && matches!(frame.lender(v, true), Some(Lender::SequenceItem { .. })) {
+                state.insert(v, Gone::Moved(stmt.span));
+            } else if into_return {
+                frame.give_back(v, stmt.span, state, report);
+            } else {
+                frame.give(v, stmt.span, None, state, report);
+            }
+        }
+        match &stmt.kind {
+            MirStmtKind::Assign { rvalue: MirRValue::EnumTag { value: MirOperand::Local(l) }, .. } => {
+                if let Some(v) = frame.linear(*l).or_else(|| frame.part_of.get(l).copied()) {
+                    frame.settle(v, state);
+                }
+            }
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base, .. } } if frame.keeps(*dst) => {
+                frame.settle_part(base, state);
+            }
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } if frame.keeps(*dst) => frame.settle_part(op, state),
+            MirStmtKind::Call { func, args, dst: Some(d) }
+                if func.name == crate::runtime_ops::FIELD_TAKE && frame.can_hold_linear(*d) =>
+            {
+                let at = args.first().and_then(uses::operand_local);
+                if let Some(v) = at.and_then(|a| frame.part_at.get(&a)) {
+                    frame.settle(*v, state);
+                }
+            }
+            MirStmtKind::Call { func, args, .. } => {
+                for (i, a) in args.iter().enumerate() {
+                    if frame.gives(func, i) {
+                        frame.settle_part(a, state);
+                    }
+                }
+            }
+            MirStmtKind::ClosureCall { args, modes, .. } => {
+                for (a, m) in args.iter().zip(modes) {
+                    if *m == ParamMode::Take {
+                        frame.settle_part(a, state);
+                    }
+                }
+            }
+            MirStmtKind::Store { value, .. } => frame.settle_part(value, state),
+            _ => {}
         }
         if let Some(d) = uses::stmt_def(stmt) {
-            if frame.func.moving_locals.contains(&d) {
+            if frame.func.linear_locals.contains_key(&d) {
+                frame.overwrite(d, stmt.span, state, report);
+            }
+            if frame.func.moving_locals.contains_key(&d) || frame.func.linear_locals.contains_key(&d) {
                 state.remove(&d);
+            }
+            // `none`, or a niche optional's sentinel, holds nothing to consume.
+            let empty = match &stmt.kind {
+                MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(t)), .. } => {
+                    frame.func.empty_values.contains(t)
+                }
+                MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Constant(_)), .. } => true,
+                _ => false,
+            };
+            if empty && frame.func.linear_locals.contains_key(&d) {
+                state.insert(d, Gone::Settled);
             }
         }
     }
-    for l in uses::terminator_uses(&block.terminator) {
-        read(l, block.terminator.span, state);
+    if upto.is_some() {
+        return;
     }
-    if let MirTerminatorKind::Return { value: Some(op) } | MirTerminatorKind::CleanupReturn { value: Some(op), .. } =
-        &block.terminator.kind
-    {
-        if let Some(v) = frame.op_variable(op) {
-            state.insert(v, Gone::Moved(block.terminator.span));
+    for l in uses::terminator_uses(&block.terminator) {
+        read(l, block.terminator.span, state, report);
+    }
+    if let MirTerminatorKind::Return { value } | MirTerminatorKind::CleanupReturn { value, .. } = &block.terminator.kind {
+        if let Some(v) = value.as_ref().and_then(|op| frame.op_variable(op)) {
+            frame.give_back(v, block.terminator.span, state, report);
         }
+        if let Some(op) = value {
+            frame.settle_part(op, state);
+        }
+        frame.left_empty(state, report);
+    }
+    match &block.terminator.kind {
+        MirTerminatorKind::Return { .. } => frame.held(block.id, block.terminator.span, state, report),
+        MirTerminatorKind::CleanupReturn { cleanup_chain, .. } => {
+            let after = frame.after_cleanups(cleanup_chain, state, report);
+            frame.held(block.id, block.terminator.span, &after, report);
+        }
+        _ => {}
     }
 }

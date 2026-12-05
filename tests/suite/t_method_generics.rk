@@ -19,10 +19,10 @@ struct Pair2 { a: i64, b: i64 }
 struct Util { seed: i64 }
 
 extend Util {
-    func echo<E>(self, e: E) -> E { return e }
+    func echo<E>(self, take e: E) -> E { return e }
     func both<A, B>(self, take a: A, take b: B) -> (A, B) { return (a, b) }
     func describe<T: Named>(self, x: T) -> string { return x.label() }
-    func uses_field<E>(self, e: E) -> E {
+    func uses_field<E>(self, take e: E) -> E {
         if self.seed > 0 { return e }
         return e
     }
@@ -31,8 +31,8 @@ extend Util {
 struct Holder<T> { item: T }
 
 extend Holder<T> {
-    func mine(self) -> T { return self.item }
-    func other<U>(self, u: U) -> U { return u }
+    func mine(self) -> T where T: Cloneable { return self.item.clone() }
+    func other<U>(self, take u: U) -> U { return u }
 }
 
 func main() {}

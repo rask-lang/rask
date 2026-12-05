@@ -589,6 +589,7 @@ impl<'a> MirLowerer<'a> {
         }
         let result_local = self.fresh_aggregate(option_ty.clone());
         self.store_wrapper_tag(result_local, &option_ty, rask_mono::runtime_abi::RASK_TAG_ABSENT);
+        self.builder.note_empty(result_local);
         Ok((MirOperand::Local(result_local), option_ty))
     }
 
@@ -866,6 +867,7 @@ impl<'a> MirLowerer<'a> {
                     method_name: "message".to_string(),
                     vtable_offset: crate::vtable_layout::method_offset(idx),
                     args: Vec::new(),
+                    mutated: Vec::new(),
                     takes_receiver: self
                         .ctx
                         .interface_take_self
@@ -971,7 +973,7 @@ impl<'a> MirLowerer<'a> {
             .map(|vt| vt.name.clone())
             .ok_or_else(|| LoweringError::InvalidConstruct(format!(
                 "no vtable was made for boxing `{}` as `any {}`",
-                concrete.map(|t| self.ctx.type_defs.resolve_type_names(t).to_string()).unwrap_or_else(|| "?".into()),
+                concrete.map(|t| self.ctx.type_defs.display_type_names(t).to_string()).unwrap_or_else(|| "?".into()),
                 interface_name,
             )))?;
         // A layout names itself; a buffer doesn't say whether it's a string or
@@ -1244,6 +1246,9 @@ impl<'a> MirLowerer<'a> {
             release,
         });
         if offset == 0 {
+            // The element itself crosses the call: a `take self` method on it
+            // would take what the container still holds (mem.borrowing/S3).
+            self.note_element_view(root, &MirOperand::Local(ptr));
             return Some((MirOperand::Local(ptr), place_ty));
         }
         let at = self.builder.alloc_temp(MirType::Ptr);
@@ -1274,7 +1279,12 @@ impl<'a> MirLowerer<'a> {
                 return None;
             }
         }
-        let rask_types::Type::Fn { params, ret } = &*self.ctx.lookup_raw_type(func.id)? else {
+        self.fn_type_sig(func.id)
+    }
+
+    /// The signature the checker's function type at `node` spells out.
+    fn fn_type_sig(&self, node: rask_ast::NodeId) -> Option<super::FuncSig> {
+        let rask_types::Type::Fn { params, ret } = &*self.ctx.lookup_raw_type(node)? else {
             return None;
         };
         let mut scalar_mutate_params = Vec::with_capacity(params.len());
@@ -1336,8 +1346,21 @@ impl<'a> MirLowerer<'a> {
             .and_then(|s| s.param_tys.get(param))
             .and_then(|o| o.as_ref())
             .map(|t| self.ctx.type_to_mir(t));
+        let borrowed = smut.is_none() && !agg_mut && sig.is_some_and(|s| !s.takes.contains(&param));
         Ok(match declared {
-            Some(dst_ty) => self.coerce_arg(op, mir_ty, &dst_ty),
+            Some(dst_ty) => {
+                let before = match &op {
+                    MirOperand::Local(l) => Some(*l),
+                    _ => None,
+                };
+                let coerced = self.coerce_arg(op, mir_ty, &dst_ty);
+                if let MirOperand::Local(w) = &coerced.0 {
+                    if borrowed && before != Some(*w) {
+                        self.builder.note_copy_in(*w);
+                    }
+                }
+                coerced
+            }
             None => (op, mir_ty),
         })
     }
@@ -1521,6 +1544,7 @@ impl<'a> MirLowerer<'a> {
         self.builder.set_span(parent_span);
         let (op, ty) = lowered?;
         self.mark_consumed_by(expr);
+        self.note_element_view(expr, &op);
         // `panic(…)`, `std.exit(…)`: control never comes back. Code after it
         // (a `catch` arm's value flowing to the merge) goes in a block nothing
         // reaches, so no pass reads it as a path that runs. Without this,
@@ -1691,9 +1715,15 @@ impl<'a> MirLowerer<'a> {
                 self.lower_field_move_out(expr)
             }
             ExprKind::Field { .. } | ExprKind::Index { .. } if self.through_pointer(expr) => {
-                self.read_pointer_place(expr)
+                let read = self.read_pointer_place(expr)?;
+                self.note_field_view(expr, &read.0);
+                Ok(read)
             }
-            ExprKind::Field { object, field } => self.lower_field(expr, object, field),
+            ExprKind::Field { object, field } => {
+                let read = self.lower_field(expr, object, field)?;
+                self.note_field_view(expr, &read.0);
+                Ok(read)
+            }
 
             // Dynamic field access: value.(expr) — CT49 resolves this to a
             // direct field access once `expr` is comptime-known. See
@@ -2398,6 +2428,9 @@ impl<'a> MirLowerer<'a> {
             // the scalar through it (writes store through it; see stmt.rs).
             if let Some(sty) = self.meta(name).and_then(|m| m.scalar_through_ptr.clone()) {
                 if let Some((id, _)) = self.locals.get(name).cloned() {
+                    if let Some(cause) = self.ctx.move_cause(expr.id) {
+                        self.builder.note_moving(id, cause);
+                    }
                     // A container `mutate` parameter given away whole: the
                     // slot holds its handle, and the caller's unwinding frees
                     // what the slot holds. Taken, the handle goes to a local
@@ -2439,8 +2472,8 @@ impl<'a> MirLowerer<'a> {
                 }
             }
             if let Some((id, ty)) = self.locals.get(name).cloned() {
-                if self.ctx.lookup_raw_type(expr.id).is_some_and(|t| !self.ctx.type_defs.is_copy(&t)) {
-                    self.builder.note_moving(id);
+                if let Some(cause) = self.ctx.move_cause(expr.id) {
+                    self.builder.note_moving(id, cause);
                 }
                 // A variable the body reaches by address, given away: a `for`
                 // body over a sequence moving one of the loop's variables. The
@@ -2454,7 +2487,7 @@ impl<'a> MirLowerer<'a> {
                 // leaked one.
                 if self.addressed_locals.contains(&id)
                     && self.ctx.moving_reads.contains(&expr.id)
-                    && self.ctx.lookup_raw_type(expr.id).is_some_and(|t| !self.ctx.type_defs.is_copy(&t))
+                    && self.ctx.lookup_raw_type(expr.id).is_some_and(|t| !self.ctx.is_copy(&t))
                 {
                     return Ok((MirOperand::Local(self.take_through_address(id, &ty)), ty));
                 }
@@ -2658,6 +2691,8 @@ impl<'a> MirLowerer<'a> {
     /// through memory: the bytes are copied into a slot of the target type, or
     /// the scalar is loaded straight out of the source's.
     ///
+    /// It reads its argument and hands nothing on.
+    ///
     /// The checker's size test runs on the generic body's types; this is where
     /// an instantiation gets judged, so the sizes are checked again here.
     fn lower_transmute(&mut self, value: MirOperand, from: MirType, to: MirType) -> Result<TypedOperand, LoweringError> {
@@ -2687,6 +2722,9 @@ impl<'a> MirLowerer<'a> {
             (true, false) => MirStmtKind::Assign { dst: result, rvalue: MirRValue::Deref(value) },
         };
         self.builder.push_stmt(MirStmt::dummy(stmt));
+        // The bits are copied and the source stays the owner: a target that
+        // would own them too is the program's undefined behaviour.
+        self.builder.note_copy_in(result);
         Ok((MirOperand::Local(result), to))
     }
 
@@ -2711,8 +2749,18 @@ impl<'a> MirLowerer<'a> {
             // (`mutate`) and which wrapper layers each parameter declares.
             // A function value has no declaration to read, so its type is the
             // signature: the modes are part of it (type.functions/FT1).
-            let callee_sig: Option<super::FuncSig> =
-                self.value_call_sig(func).or_else(|| self.callee_sig(expr.id).cloned());
+            // A stand-in calls generics at its own type parameters, and no
+            // copy of the callee is lowered under that symbol: the checker's
+            // type for the callee is its signature, modes and all.
+            let stand_in_sig: Option<super::FuncSig> = (self.ctx.stand_in
+                && func.name().is_some_and(|n| !self.name_holds_a_value(n))
+                && self.callee_sig(expr.id).is_none())
+            .then(|| self.fn_type_sig(func.id))
+            .flatten();
+            let callee_sig: Option<super::FuncSig> = self
+                .value_call_sig(func)
+                .or_else(|| self.callee_sig(expr.id).cloned())
+                .or_else(|| stand_in_sig.clone());
             let callee_params: Vec<Option<Type>> = callee_sig
                 .as_ref()
                 .map(|s| s.param_tys.clone())
@@ -2903,12 +2951,20 @@ impl<'a> MirLowerer<'a> {
                     MirType::Heap(payload) => Some(payload.as_ref().clone()),
                     _ => None,
                 });
-                // A field never reaches here: the aggregate's release owns
-                // what its field holds, so `drop(h.inner)` is E0880 and the
-                // check stops before MIR (#1202).
                 if let (Some(payload), Some(op)) = (heap_payload, arg_operands.first().cloned())
                 {
                     let block = self.as_local(op);
+                    // The check rejects a block that came out of a field: the
+                    // aggregate's release owns it (#1202).
+                    if let Some(e) = arg_expr {
+                        let (root, fields) = Self::peel_field_path(e);
+                        let path = root
+                            .name()
+                            .filter(|_| !fields.is_empty())
+                            .map(|r| std::iter::once(r).chain(fields).collect::<Vec<_>>().join("."));
+                        let ty = self.ctx.lookup_raw_type(e.id).map(|t| self.ctx.type_defs.display_type_names(&t).to_string()).unwrap_or_default();
+                        self.builder.note_hand_drop(crate::HandDrop { block, path, ty, at: e.span });
+                    }
                     // One handle in the block — a vector, a map, a closure,
                     // a box — is freed by name; `rask_mono::drop_names` is
                     // the same table codegen releases a *field* by, which
@@ -3011,6 +3067,7 @@ impl<'a> MirLowerer<'a> {
                 Some(call) => c_macro_result(call, self.ctx.target()),
                 None => self
                     .signature(&func_name)
+                    .or(stand_in_sig.as_ref())
                     .map(|s| s.ret_ty.clone())
                     .unwrap_or_else(|| crate::fallback::unknown_type("lower/expr:1156")),
             };
@@ -3023,9 +3080,17 @@ impl<'a> MirLowerer<'a> {
             };
             let mut func_ref = if self.ctx.extern_funcs.contains(&func_name) {
                 FunctionRef::extern_c(func_name)
+            } else if self.ctx.calls_rask_body(expr.id) {
+                FunctionRef::rask_body(func_name)
             } else {
                 FunctionRef::internal(func_name)
             };
+            if let Some(sig) = stand_in_sig {
+                func_ref.shape = Some(rask_stdlib::mir_metadata::CallShape::of_modes(
+                    rask_stdlib::mir_metadata::Receiver::Absent,
+                    &sig.takes,
+                ));
+            }
             func_ref.c_macro = c_macro.map(Box::new);
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(result_local),
@@ -3126,6 +3191,11 @@ impl<'a> MirLowerer<'a> {
                 MirOperand::Constant(MirConst::Int(size as i64)),
             ],
         }));
+        let (root, fields) = Self::peel_field_path(expr);
+        if let Some(root) = root.name() {
+            let path = std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".");
+            self.builder.note_field_move(dst, crate::FieldMove { path, at: expr.span });
+        }
         Ok((MirOperand::Local(dst), fty))
     }
 
@@ -3144,7 +3214,7 @@ impl<'a> MirLowerer<'a> {
         let moves = self
             .ctx
             .lookup_raw_type(expr.id)
-            .is_some_and(|t| !self.ctx.type_defs.is_copy(&t));
+            .is_some_and(|t| !self.ctx.is_copy(&t));
         if !moves {
             return self.lower_expr(expr);
         }
@@ -3164,6 +3234,129 @@ impl<'a> MirLowerer<'a> {
             args: vec![block, MirOperand::Constant(MirConst::Int(size as i64))],
         }));
         Ok((MirOperand::Local(dst), payload))
+    }
+
+    /// `expr` is a field read that landed in temporary `op`: when the
+    /// field isn't Copy, the temporary is a view of it (mem.borrowing/S1),
+    /// which the ownership check follows.
+    fn note_field_view(&mut self, expr: &Expr, op: &MirOperand) {
+        let MirOperand::Local(t) = op else { return };
+        if !matches!(expr.kind, ExprKind::Field { .. }) || !self.builder.is_temp(*t) {
+            return;
+        }
+        let Some(ty) = self.ctx.lookup_raw_type(expr.id) else { return };
+        // A linear field moves out with what it owes, and a link copies. A
+        // field of type `T` is judged by the generic body, which can't tell.
+        if !self.ctx.declared_moves(expr.id) || self.ctx.is_copy(&ty) || self.ctx.type_defs.is_linear_value(&ty) || self.ctx.is_link_type(&ty) {
+            return;
+        }
+        let (base, fields) = Self::peel_field_path(expr);
+        let ty_text = self.ctx.type_defs.display_type_names(&ty).to_string();
+        // A field of an element (`s.boxes[0].names`) is part of what the
+        // container lends: an element view of its own.
+        let element = self.viewing_local(base).and_then(|v| self.builder.view(v)).filter(|v| matches!(v.kind, crate::ViewKind::Element { .. })).cloned();
+        if let Some(mut view) = element {
+            {
+                view.path = std::iter::once(view.path.as_str()).chain(fields).collect::<Vec<_>>().join(".");
+                view.ty = ty_text;
+                view.at = expr.span;
+                view.bound = None;
+                view.mutable = false;
+                self.builder.note_view(*t, view);
+                self.expr_views.insert(expr.id, *t);
+            }
+            return;
+        }
+        // `IoError.Eof` names a variant, not a variable's field.
+        let Some(root) = base.name().filter(|n| self.locals.contains_key(*n)) else { return };
+        let path = std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".");
+        let view = crate::View {
+            path,
+            root: root.to_string(),
+            ty: ty_text,
+            at: expr.span,
+            bound: None,
+            mutable: false,
+            kind: crate::ViewKind::Field,
+        };
+        self.builder.note_view(*t, view);
+        self.expr_views.insert(expr.id, *t);
+    }
+
+    /// `rows[i]`, `rows.get(i)`: a lookup whose call hands back what the
+    /// container still holds. `rows.get(i)!` and `m.get(k) ?? d` are that
+    /// view unwrapped, or one side of a choice.
+    /// The local holding what `expr` views: the temp it lowered to, or the
+    /// variable it names.
+    pub(super) fn viewing_local(&self, expr: &Expr) -> Option<crate::LocalId> {
+        if let Some(t) = self.expr_views.get(&expr.id) {
+            return Some(*t);
+        }
+        let ExprKind::Ident(name) = &expr.kind else { return None };
+        self.locals.get(name).map(|(l, _)| *l).filter(|l| self.builder.view(*l).is_some())
+    }
+
+    fn note_element_view(&mut self, expr: &Expr, op: &MirOperand) {
+        let MirOperand::Local(t) = op else { return };
+        if !self.builder.is_temp(*t) {
+            return;
+        }
+        let (object, call) = match &expr.kind {
+            ExprKind::Unwrap { expr: inner, .. } | ExprKind::NullCoalesce { value: inner, .. } => {
+                if let Some(view) = self.viewing_local(inner).and_then(|v| self.builder.view(v)).cloned() {
+                    self.builder.note_view(*t, view);
+                    self.expr_views.insert(expr.id, *t);
+                }
+                return;
+            }
+            ExprKind::Index { object, .. } => (object, None),
+            ExprKind::MethodCall { object, method, .. } => (object, Some(method)),
+            _ => return,
+        };
+        if !self.builder.reads_in_place(*t) {
+            return;
+        }
+        let Some(ty) = self.ctx.lookup_raw_type(expr.id) else { return };
+        // An index reads the element itself, so `names[0]` on a `Vec<string?>`
+        // is a `string?`, which moves. A lending method wraps the element in a
+        // fresh `T?`, and only the element inside is lent.
+        let elem = if call.is_some() { ty.as_option().unwrap_or(&ty) } else { &ty };
+        if self.ctx.is_copy(elem) || self.ctx.type_defs.is_linear_value(elem) || self.ctx.is_link_type(elem) {
+            return;
+        }
+        // `rows.skip(1).min_by_key(…)`: adapters that hand on what they were
+        // given leave the pick an element of the collection they walk;
+        // `enumerate` pairs it with its index.
+        let object = match self.try_parse_iter_chain(object) {
+            Some(chain) if call.is_some() && !chain.adapters.iter().any(|a| matches!(a, super::IterAdapter::Map { .. })) => {
+                chain.source
+            }
+            _ => object,
+        };
+        let (base, fields) = Self::peel_field_path(object);
+        let Some(root) = base.name().filter(|n| self.locals.contains_key(*n)) else { return };
+        let holder = std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".");
+        let path = match call {
+            Some(m) => format!("{holder}.{m}(…)"),
+            None => format!("{holder}[…]"),
+        };
+        let defs = &self.ctx.type_defs;
+        let lender = match self.ctx.lookup_raw_type(object.id).as_deref() {
+            Some(Type::Named(id) | Type::Generic { base: id, .. }) => defs.written_name(&defs.type_name(*id)).to_string(),
+            Some(other) => defs.display_type_names(other).to_string(),
+            None => String::new(),
+        };
+        let view = crate::View {
+            path,
+            root: root.to_string(),
+            ty: defs.display_type_names(elem).to_string(),
+            at: expr.span,
+            bound: None,
+            mutable: false,
+            kind: crate::ViewKind::Element { holder, lender },
+        };
+        self.builder.note_view(*t, view);
+        self.expr_views.insert(expr.id, *t);
     }
 
     fn lower_field(&mut self, expr: &Expr, object: &Expr, field: &str) -> Result<TypedOperand, LoweringError> {
@@ -3723,7 +3916,7 @@ impl<'a> MirLowerer<'a> {
             let mut lowered = Vec::new();
             let mut elem_ty = MirType::I32;
             for (i, elem) in elems.iter().enumerate() {
-                let (elem_op, ty) = self.lower_expr(elem)?;
+                let (elem_op, ty) = self.lower_literal_part(elem, i + 1 == elems.len())?;
                 if i == 0 {
                     elem_ty = ty.clone();
                 }
@@ -3768,11 +3961,35 @@ impl<'a> MirLowerer<'a> {
             Ok((MirOperand::Local(result_local), array_ty))
         }
 
+    /// One element of a tuple or list literal. Each element moves in as it
+    /// is read (mem.ownership/O2), but the literal is stored only once all
+    /// of them are evaluated. A variable is moved into a temporary on the
+    /// spot, so a later element that reads it (`(c, c.len())`) reads a moved
+    /// value, as it would in a struct literal.
+    pub(super) fn lower_literal_part(&mut self, elem: &Expr, last: bool) -> Result<TypedOperand, LoweringError> {
+        let (op, ty) = self.lower_expr(elem)?;
+        let moves = !last
+            && matches!(elem.kind, ExprKind::Ident(_))
+            && self.ctx.lookup_raw_type(elem.id).is_some_and(|t| !self.ctx.is_copy(&t));
+        match op {
+            MirOperand::Local(l) if moves => {
+                let tmp = self.builder.alloc_temp(ty.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: tmp,
+                    rvalue: MirRValue::Use(MirOperand::Local(l)),
+                }));
+                self.builder.note_taking_temp(tmp);
+                Ok((MirOperand::Local(tmp), ty))
+            }
+            op => Ok((op, ty)),
+        }
+    }
+
     fn lower_tuple(&mut self, expr: &Expr, elems: &[Expr]) -> Result<TypedOperand, LoweringError> {
             let mut elem_types = Vec::new();
             let mut lowered_elems = Vec::new();
-            for elem in elems.iter() {
-                let (elem_op, elem_ty) = self.lower_expr(elem)?;
+            for (i, elem) in elems.iter().enumerate() {
+                let (elem_op, elem_ty) = self.lower_literal_part(elem, i + 1 == elems.len())?;
                 lowered_elems.push(elem_op);
                 elem_types.push(elem_ty);
             }
@@ -4051,9 +4268,49 @@ impl<'a> MirLowerer<'a> {
                         .filter(|(_, f)| !explicit.contains(f.name.as_str()))
                         .map(|(i, f)| (i, self.ctx.type_to_mir(&f.ty), f.offset, f.size))
                         .collect();
-                    let (base_op, _) = self.lower_expr(spread_expr)?;
+                    // The fields the spread fills that aren't Copy move out
+                    // of the base (mem.ownership/O2), the same as if each were
+                    // listed: `Holder(n: 2, ..a)` takes `a`, and `..o.h` would
+                    // store parts `o` still owns.
+                    let checked = self.ctx.lookup_raw_type(expr.id).and_then(|t| self.struct_fields_of(&t)).unwrap_or_default();
+                    let moved_field = |this: &Self, name: &str| {
+                        !explicit.contains(name)
+                            && checked.iter().any(|(n, t)| n == name && !this.ctx.is_copy(t))
+                    };
+                    let takes_owned = sl.fields.iter().any(|f| moved_field(self, &f.name));
+                    let (base_op, _) = if takes_owned {
+                        self.lower_literal_part(spread_expr, false)?
+                    } else {
+                        self.lower_expr(spread_expr)?
+                    };
+                    let viewed: Vec<(usize, String, rask_types::Type)> = if matches!(spread_expr.kind, ExprKind::Field { .. }) {
+                        checked
+                            .iter()
+                            .filter(|(n, _)| moved_field(self, n))
+                            .filter(|(_, t)| !self.ctx.type_defs.is_linear_value(t) && !self.ctx.is_link_type(t))
+                            .filter_map(|(n, t)| Some((sl.fields.iter().position(|f| &f.name == n)?, n.clone(), t.clone())))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                     for (idx, field_ty, offset, size) in missing {
                         let tmp = self.builder.alloc_temp(field_ty);
+                        if let Some((_, name, ty)) = viewed.iter().find(|(i, ..)| *i == idx) {
+                            let (base, fields) = Self::peel_field_path(spread_expr);
+                            if let Some(root) = base.name().filter(|n| self.locals.contains_key(*n)) {
+                                let path = std::iter::once(root).chain(fields).chain([name.as_str()]).collect::<Vec<_>>().join(".");
+                                let view = crate::View {
+                                    path,
+                                    root: root.to_string(),
+                                    ty: self.ctx.type_defs.display_type_names(ty).to_string(),
+                                    at: spread_expr.span,
+                                    bound: None,
+                                    mutable: false,
+                                    kind: crate::ViewKind::Field,
+                                };
+                                self.builder.note_view(tmp, view);
+                            }
+                        }
                         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                             dst: tmp,
                             rvalue: MirRValue::Field {
@@ -4238,7 +4495,7 @@ impl<'a> MirLowerer<'a> {
             self.restore_names(outer);
             let result_slot = self.match_result_slot(is_stmt);
             if self.builder.current_block_unterminated() {
-                self.assign_arm_result(result_slot, then_val);
+                self.assign_arm_result(result_slot, then_val, then_branch.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
             }
 
@@ -4264,11 +4521,11 @@ impl<'a> MirLowerer<'a> {
                     }
                 }
                 if self.builder.current_block_unterminated() {
-                    self.assign_arm_result(result_slot, else_val);
+                    self.assign_arm_result(result_slot, else_val, else_expr.span);
                 }
             } else if self.builder.current_block_unterminated() {
                 // No else branch — initialize to default zero value
-                self.assign_arm_result(result_slot, MirOperand::Constant(MirConst::Int(0)));
+                self.assign_arm_result(result_slot, MirOperand::Constant(MirConst::Int(0)), expr.span);
             }
             if self.builder.current_block_unterminated() {
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
@@ -4615,6 +4872,9 @@ impl<'a> MirLowerer<'a> {
 
     fn lower_take(&mut self, expr: &Expr, place: &Expr) -> Result<TypedOperand, LoweringError> {
             let (val, ty) = self.lower_expr(place)?;
+            if let (ExprKind::Field { .. }, MirOperand::Local(l)) = (&place.kind, &val) {
+                self.builder.note_taking_temp(*l);
+            }
             let niche = self.option_niche(place, &ty);
             let is_niche = niche.is_some();
             let payload_ty = match &ty {
@@ -5053,7 +5313,7 @@ impl<'a> MirLowerer<'a> {
                             } else {
                                 strategy.with_syms(method == "write")
                             };
-                            return self.lower_box_with_block(object, &binding.name, body, &syms);
+                            return self.lower_box_with_block(object, binding, method != "staged", body, &syms);
                         }
                     }
                 }
@@ -5063,6 +5323,7 @@ impl<'a> MirLowerer<'a> {
             // A `with v[i]` / `with m[k]` binding names the element where it
             // sits, so a write through it is a write to the element.
             let mut placed: Vec<PlacedElement> = Vec::new();
+            let mut holds = Vec::new();
             for binding in bindings {
                 // Reached through a field (`self.items[0]`) just as much as by
                 // bare name.
@@ -5097,6 +5358,9 @@ impl<'a> MirLowerer<'a> {
                 match (element, array_element) {
                     (Some((collection, at, map, elem_ty)), _) => {
                         let local = self.builder.alloc_local(binding.name.clone(), elem_ty.clone());
+                        if let MirOperand::Local(c) = &collection {
+                            holds.push((*c, Self::held_name(&binding.source), binding.source.span, (local, binding.name.clone())));
+                        }
                         self.locals.insert(binding.name.clone(), (local, elem_ty));
                         let slot = self.bind_element_in_place(local, collection.clone(), at.clone(), map);
                         placed.push(PlacedElement { collection, at, by_slot: map, slot });
@@ -5121,7 +5385,25 @@ impl<'a> MirLowerer<'a> {
                 }
             }
             self.emit_with_alias_check(&placed);
-            self.lower_block(body)
+            let holds: Vec<usize> = holds
+                .into_iter()
+                .map(|(c, name, at, b)| self.builder.open_hold(c, None, name, crate::HoldForm::With, at, Some(b), None))
+                .collect();
+            let value = self.lower_block(body);
+            for h in holds {
+                self.builder.close_hold(h);
+            }
+            let value = value?;
+            if let (MirOperand::Local(l), Some(rask_ast::stmt::StmtKind::Expr(tail))) =
+                (&value.0, body.last().map(|s| &s.kind))
+            {
+                self.builder.note_with_value(crate::WithValue {
+                    value: *l,
+                    bindings: bindings.iter().map(|b| b.name.clone()).collect(),
+                    at: tail.span,
+                });
+            }
+            Ok(value)
         }
 
     /// Two bindings of one `with` that name the same element would be two
@@ -5453,6 +5735,80 @@ impl<'a> MirLowerer<'a> {
     /// ```
     /// Lower `object.method(args)`. An ordered chain of dispatch attempts;
     /// the order is the dispatch precedence and is load-bearing.
+    /// mem.resources/RC5 in a generic copy: a method that drops or copies
+    /// elements, on a container whose elements here must be consumed. The
+    /// checker passed the generic body, where `T` is no resource.
+    fn note_element_loss(&mut self, expr: &Expr, method: &str) {
+        if !self.builder.instance_is_linear() {
+            return;
+        }
+        let Some(typed) = self.ctx.typed else { return };
+        let effect = typed.declared_effects(expr.id);
+        if !(effect.drops_elements || effect.copies_elements) {
+            return;
+        }
+        let Some(callee) = self.ctx.call_targets.get(&expr.id) else { return };
+        let rask_check::Callee::Method { recv: rask_types::Type::Generic { base, args }, .. } = &*callee else { return };
+        if !matches!(self.ctx.type_defs.type_name(*base).as_str(), "Vec" | "Map") {
+            return;
+        }
+        let holds = |a: &rask_types::GenericArg| matches!(a, rask_types::GenericArg::Type(t) if self.ctx.type_defs.holds_linear_value(t));
+        if args.iter().any(holds) {
+            self.builder.note_element_loss(crate::ElementLoss {
+                method: method.to_string(),
+                copies: effect.copies_elements,
+                at: expr.span,
+            });
+        }
+    }
+
+    /// A stand-in's call through a bound on its own type parameter
+    /// (`x.name()` with `T: Named`). There is no body to name, so the call is
+    /// opaque, and what it does with its arguments comes from the interface's
+    /// declaration: `take self` consumes `x`, a `take` parameter is kept.
+    /// Nothing compiles a stand-in, so the symbol is never emitted.
+    fn lower_bound_call(&mut self, expr: &Expr, method: &str, args: &[MirOperand]) -> Option<(MirOperand, MirType)> {
+        use rask_stdlib::mir_metadata::{CallShape, Receiver};
+        if !self.ctx.stand_in {
+            return None;
+        }
+        let target = self.ctx.call_targets.get(&expr.id)?;
+        let rask_check::Callee::Method { recv: Type::UnresolvedNamed(param), .. } = &*target else {
+            return None;
+        };
+        // An operator's method carries its right operand's type (`mul$T`);
+        // the interface declares it bare.
+        let method = method.split('$').next().unwrap_or(method);
+        let (interface, sig) = self.ctx.bound_method(param, method).or_else(|| {
+            // A method the compiler provides for every type needs no bound.
+            EVERY_TYPE_INTERFACES
+                .iter()
+                .filter(|i| rask_check::interface_requires(i, method))
+                .find_map(|i| self.ctx.interface_method(i, method))
+        })?;
+        let receiver = match sig.self_param {
+            rask_types::SelfParam::Take => Receiver::Consumed,
+            rask_types::SelfParam::None => Receiver::Absent,
+            rask_types::SelfParam::Value | rask_types::SelfParam::Mutate => Receiver::Borrowed,
+        };
+        let first = usize::from(receiver != Receiver::Absent);
+        let given: Vec<usize> = sig
+            .params
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, mode))| *mode == rask_ast::ty::ParamMode::Take)
+            .map(|(i, _)| i + first)
+            .collect();
+        let ret_ty = self.ctx.lookup_node_type(expr.id)?;
+        let dst = self.builder.alloc_temp(ret_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(dst),
+            func: FunctionRef::shaped(format!("{interface}_{method}"), CallShape::of_modes(receiver, &given)),
+            args: args.to_vec(),
+        }));
+        Some((MirOperand::Local(dst), ret_ty))
+    }
+
     fn lower_method_call(
         &mut self,
         expr: &Expr,
@@ -5463,6 +5819,10 @@ impl<'a> MirLowerer<'a> {
     ) -> Result<TypedOperand, LoweringError> {
         let method = method.to_string();
         let method = &method;
+        self.note_element_loss(expr, method);
+        if let Some(param) = self.ctx.typed.and_then(|t| t.generic_shared_takes.get(&expr.id)) {
+            self.builder.note_generic_take(param, expr.span);
+        }
 
         // `io.IoError.NotFound("x")` — a payload-carrying variant reached
         // through the module that exports its enum, which is the spelling IM1
@@ -5599,30 +5959,24 @@ impl<'a> MirLowerer<'a> {
         } else {
             None
         };
-        let (obj_op, obj_ty) = match (elem_receiver, placed_receiver) {
-            (Some(r), _) | (None, Some(r)) => r,
-            (None, None) => self.lower_expr(object)?,
-        };
-
-
         // A `take self` method on a handle held in a field consumes it: `w.tx.close()`
         // drops the end. The struct still has the word in its slot and gives a
-        // handle back when it goes, so the end would be dropped twice. Empty the
-        // slot; releasing a null handle does nothing.
-        if matches!(obj_ty, MirType::Container(crate::types::ContainerKind::Handle(_)))
+        // handle back when it goes, so the end would be dropped twice. The
+        // field is moved out instead, leaving the slot empty; releasing a null
+        // handle does nothing.
+        let taken_handle = elem_receiver.is_none()
+            && placed_receiver.is_none()
             && matches!(object.kind, ExprKind::Field { .. })
             && self.call_takes_receiver(expr)
-        {
-            if let Some((base, offset, _, fsize)) = self.lower_place_chain(object) {
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
-                    addr: base,
-                    offset,
-                    value: MirOperand::Constant(MirConst::Int(0)),
-                    store_size: fsize,
-                    field: None,
-                }));
-            }
-        }
+            && matches!(
+                self.ctx.lookup_raw_type(object.id).map(|t| self.ctx.type_to_mir(&t)),
+                Some(MirType::Container(crate::types::ContainerKind::Handle(_)))
+            );
+        let (obj_op, obj_ty) = match (elem_receiver, placed_receiver) {
+            (Some(r), _) | (None, Some(r)) => r,
+            (None, None) if taken_handle => self.lower_field_move_out(object)?,
+            (None, None) => self.lower_expr(object)?,
+        };
 
         if let Some(r) = self.try_lower_raw_ptr_method(object, method, args, &obj_op, &obj_ty)? {
             return Ok(r);
@@ -6389,7 +6743,7 @@ impl<'a> MirLowerer<'a> {
             let cloned = self.builder.alloc_temp(obj_ty.clone());
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(cloned),
-                func: FunctionRef::borrowing("rask_closure_clone"),
+                func: FunctionRef::copying("rask_closure_clone"),
                 args: vec![obj_op.clone()],
             }));
             return Ok((MirOperand::Local(cloned), obj_ty));
@@ -6454,7 +6808,6 @@ impl<'a> MirLowerer<'a> {
         // named, which is the same trade `fallback::unknown_type` makes: a
         // missing answer reported beats a wrong one emitted.
 
-        crate::dispatch_trace::record(answered_by, &method);
 
         let qualified_name = prefix_of
             .map(|prefix| {
@@ -6465,15 +6818,27 @@ impl<'a> MirLowerer<'a> {
                 format!("{}_{}", base, dispatch_method)
             });
         let qualified_name = match qualified_name {
-            Some(name) => name,
+            Some(name) => {
+                crate::dispatch_trace::record(answered_by, &method);
+                name
+            }
             // Type-driven dispatch failed for a call the checker accepted
             // — an internal invariant violation, surfaced through the
             // MIR-lowering error path rather than a stray print.
-            None => return Err(LoweringError::InvalidConstruct(format!(
-                "method `{}` on receiver of unresolved type — dispatch could \
-                 not determine a stdlib type prefix",
-                method
-            ))),
+            None => {
+                // A receiver of type `T` in a generic body's stand-in: the
+                // method is the bound's (`clone` on a `T: Clone`).
+                if let Some(done) = self.lower_bound_call(expr, &method, &all_args) {
+                    crate::dispatch_trace::record("2_type_param_bound", &method);
+                    return Ok(done);
+                }
+                crate::dispatch_trace::record(answered_by, &method);
+                return Err(LoweringError::InvalidConstruct(format!(
+                    "method `{}` on receiver of unresolved type — dispatch could \
+                     not determine a stdlib type prefix",
+                    method
+                )));
+            }
         };
 
         // A method with its own type parameters was monomorphized per call, so
@@ -6815,11 +7180,7 @@ impl<'a> MirLowerer<'a> {
         // something fresh, as the interface it comes from says.
         if func.shape.is_none()
             && self.signature(&final_name).is_none()
-            && [
-                "Equal", "Comparable", "Hashable", "Cloneable", "Displayable", "Debug",
-            ]
-            .iter()
-            .any(|i| rask_check::interface_requires(i, &method))
+            && EVERY_TYPE_INTERFACES.iter().any(|i| rask_check::interface_requires(i, &method))
         {
             func.shape = Some(rask_stdlib::mir_metadata::CallShape::borrows_receiver());
         }
@@ -6841,7 +7202,7 @@ impl<'a> MirLowerer<'a> {
         if let Some((func, args)) = container_edge {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: None,
-                func: FunctionRef::runtime(func.to_string()),
+                func: FunctionRef::runtime(func.to_string()).storing_link(),
                 args,
             }));
         }
@@ -7658,7 +8019,7 @@ impl<'a> MirLowerer<'a> {
         }
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: None,
-            func: FunctionRef::reading("ptr_check"),
+            func: FunctionRef::probing("ptr_check"),
             args,
         }));
     }
@@ -7838,7 +8199,7 @@ impl<'a> MirLowerer<'a> {
                 let result_local = self.builder.alloc_temp(ret_ty.clone());
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(result_local),
-                    func: if matches!(entry.map(|e| e.sig), Some(rask_stdlib::PtrSig::Write)) { FunctionRef::keeping(func_name, &[1]) } else { FunctionRef::reading(func_name) },
+                    func: if matches!(entry.map(|e| e.sig), Some(rask_stdlib::PtrSig::Write)) { FunctionRef::keeping(func_name, &[1]).writing_pointee() } else { FunctionRef::reading(func_name) },
                     args: all_args,
                 }));
                 if ret_ty == MirType::RawPtr {
@@ -8734,7 +9095,7 @@ impl<'a> MirLowerer<'a> {
             Some((_, leaf)) => MirType::Option(Box::new(leaf.clone())),
             None => val_ty.clone(),
         };
-        self.retain_pattern_copies(pattern, scrutinee, &retained_ty);
+        self.pattern_bound(pattern, scrutinee, &retained_ty);
     }
 
     /// `bind_tested_pattern` for a value that isn't an expression. Retaining
@@ -10925,6 +11286,10 @@ impl<'a> MirLowerer<'a> {
                         method_name: method.clone(),
                         vtable_offset,
                         args: arg_operands,
+                        mutated: args.iter().map(|a| matches!(
+                            a.mode,
+                            rask_ast::expr::ArgMode::Mutate | rask_ast::expr::ArgMode::Deleting
+                        )).collect(),
                         takes_receiver: self
                             .ctx
                             .interface_take_self
@@ -10958,6 +11323,7 @@ impl<'a> MirLowerer<'a> {
     ) -> Result<TypedOperand, LoweringError> {
         // The condition's bindings reach the then-branch and no further.
         let saved_locals = self.locals.clone();
+        self.builder.open_scope();
         let then_block = self.builder.create_block();
         let else_block = self.builder.create_block();
         let merge_block = self.builder.create_block();
@@ -10981,6 +11347,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         // Else branch
+        self.builder.close_scope();
         self.locals = saved_locals;
         self.builder.switch_to_block(else_block);
         if let Some(else_expr) = else_branch {
@@ -11016,10 +11383,12 @@ impl<'a> MirLowerer<'a> {
         jumps: impl FnOnce(&mut Self, crate::BlockId, crate::BlockId) -> Result<(), LoweringError>,
     ) -> Result<TypedOperand, LoweringError> {
         let saved_locals = self.locals.clone();
+        self.builder.open_scope();
         let yes = self.builder.create_block();
         let no = self.builder.create_block();
         let merge_block = self.builder.create_block();
         jumps(self, yes, no)?;
+        self.builder.close_scope();
         self.locals = saved_locals;
 
         let result_local = self.builder.alloc_temp(MirType::Bool);
@@ -11092,17 +11461,31 @@ impl<'a> MirLowerer<'a> {
     ) -> Result<(), LoweringError> {
         let rhs_block = self.builder.create_block();
         if matches!(op, BinOp::And) {
+            let before = self.locals.clone();
             self.lower_cond_to(left, rhs_block, on_false)?;
+            // A resource bound on the left leaks where `right` fails: the
+            // chain's else can't see it, so nothing could consume it.
+            for (local, _) in self.locals.values() {
+                if before.values().any(|(l, _)| l == local) {
+                    continue;
+                }
+                if let Some(ty) = self.linear_bindings.get(local) {
+                    let ty = ty.clone();
+                    self.builder.note_chain_binding(crate::ChainBinding { local: *local, ty, at: left.span, next_test: right.span });
+                }
+            }
             self.builder.switch_to_block(rhs_block);
             return self.lower_cond_to(right, on_true, on_false);
         }
         // No binding crosses `||`: the right side runs where the left failed,
         // and the branch can't tell which side held.
         let saved_locals = self.locals.clone();
+        self.builder.open_scope();
         self.lower_cond_to(left, on_true, rhs_block)?;
         self.locals = saved_locals.clone();
         self.builder.switch_to_block(rhs_block);
         self.lower_cond_to(right, on_true, on_false)?;
+        self.builder.close_scope();
         self.locals = saved_locals;
         Ok(())
     }
@@ -11140,6 +11523,28 @@ impl<'a> MirLowerer<'a> {
         self.builder.switch_to_block(bind_block);
         let payload_ty = self.presence_payload_type(inner, &scrutinee_ty);
         self.bind_presence_payload(name, inner, &val, &payload_ty, is_niche);
+        self.note_parts_named(inner, &[name.to_string()], inner.span);
+        if let Some(Type::Result { ok, .. }) = self.ctx.lookup_raw_type(inner.id).as_deref() {
+            if self.owns_scrutinee(inner) {
+                self.note_linear_bindings(&[(name.to_string(), (**ok).clone())]);
+            }
+        }
+        if let Some((bound, _)) = self.locals.get(name).cloned() {
+            self.carry_view(bound, name, &val, inner.span);
+            // `s.next? as n` reads the box where `s` keeps it. A bare
+            // `o? as v` moves `o`'s box to `v` instead: a wrapper is not an
+            // aggregate, and only a box view's own optional is still held.
+            let held = match &inner.kind {
+                ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Unary { op: UnaryOp::Deref, .. } => true,
+                ExprKind::Ident(n) => self.locals.get(n).is_some_and(|(l, _)| self.builder.is_box_view(*l)),
+                _ => false,
+            };
+            if held && matches!(payload_ty, MirType::Heap(_)) {
+                let ty = self.ctx.lookup_raw_type(inner.id).map(std::borrow::Cow::into_owned);
+                let payload = ty.as_ref().and_then(|t| t.as_option()).cloned();
+                self.note_box_binding(bound, name, inner, payload.as_ref());
+            }
+        }
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: on_true }));
         Ok(())
     }
@@ -11219,6 +11624,19 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// Block expression: lower each statement, last expression is the value.
+    /// A fresh linear value no variable holds yet owes a consume like a
+    /// named one (mem.linear/L1, conc.async/H1): a statement's value is
+    /// dropped as soon as it's made, a block's last value unless the block
+    /// hands it on. A bare name is a variable, owed where it was bound.
+    pub(super) fn note_unnamed_linear(&mut self, e: &Expr, value: &MirOperand) {
+        let (MirOperand::Local(l), Some(ty)) = (value, self.checked_type_of(e)) else { return };
+        if matches!(e.kind, ExprKind::Ident(_)) || self.builder.is_linear(*l) || !self.ctx.type_defs.is_linear_value(&ty) {
+            return;
+        }
+        let shown = self.ctx.type_defs.display_type_names(&ty).to_string();
+        self.builder.note_linear(*l, crate::Owed { discarded: Some(shown), ..Default::default() });
+    }
+
     pub(super) fn lower_block(&mut self, stmts: &[Stmt]) -> Result<TypedOperand, LoweringError> {
         let mut last_val = MirOperand::Constant(MirConst::Int(0));
         let mut last_ty = MirType::Void;
@@ -11231,6 +11649,7 @@ impl<'a> MirLowerer<'a> {
         // block ended, so a later `b.(w)` read the inner name — the interpreter
         // said `spent`, native said `limit`, and nothing complained.
         let saved_locals = self.locals.clone();
+        self.builder.open_scope();
         let saved_comptime_strings = self.comptime_strings.clone();
         // ctrl.ensure/EN1: an `ensure` runs when its *enclosing block* exits,
         // not when the function does. Loop bodies did this already (they lower
@@ -11245,6 +11664,7 @@ impl<'a> MirLowerer<'a> {
             if i == stmts.len() - 1 {
                 if let StmtKind::Expr(e) = &stmt.kind {
                     let (val, ty) = self.lower_expr(e)?;
+                    self.note_unnamed_linear(e, &val);
                     last_val = val;
                     last_ty = ty;
                     continue;
@@ -11260,6 +11680,7 @@ impl<'a> MirLowerer<'a> {
             self.emit_scope_cleanup(ensure_depth);
         }
         self.ensure_stack.truncate(ensure_depth);
+        self.builder.close_scope();
         self.locals = saved_locals;
         self.comptime_strings = saved_comptime_strings;
         Ok((last_val, last_ty))
@@ -11335,3 +11756,7 @@ enum ElemBorrow {
     /// A `mutate self` receiver: as `Aggregate`, but a container is its handle.
     Receiver,
 }
+
+/// Interfaces the compiler provides for every type: their methods (`clone`,
+/// `hash`, `eq`, `compare`, `to_string`, `debug`) can be called on any value.
+const EVERY_TYPE_INTERFACES: [&str; 6] = ["Equal", "Comparable", "Hashable", "Cloneable", "Displayable", "Debug"];

@@ -229,7 +229,7 @@ Signature positions: function parameters, return types, struct fields, enum payl
 <!-- test: skip -->
 ```rask
 // Single letter: type parameter, no <T> declaration needed
-func swap(a: T, b: T) -> (T, T) { return (b, a) }
+func swap(take a: T, take b: T) -> (T, T) { return (b, a) }
 
 // Longer unknown names error where the typo is...
 func load(c: Confg) -> i32 { }

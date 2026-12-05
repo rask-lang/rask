@@ -606,7 +606,6 @@ pub struct OwnershipChecker<'a> {
     yield_params: HashSet<String>,
     /// The sequence terminals that keep items, by host type and method,
     /// from the stdlib's `@keeps_items` and `@picks_item`.
-    item_terminals: HashMap<(String, String), Terminal>,
     /// The body being checked is such a terminal: its callers hand it only
     /// items the chain owns (SEQ47), so it may keep its receiver's.
     keeps_own_items: bool,
@@ -789,19 +788,6 @@ struct ViewPlace {
 
 /// A value a container lent out, carried from wherever the walk found it to
 /// the `return` that hands it on.
-/// Who a chain's items belong to (`chain_head`).
-#[derive(Debug)]
-enum ChainHead {
-    /// A `map` made them: the chain's own to give.
-    Owns,
-    /// Handed on from `head`. A collection still holds each item, so one
-    /// can be read where it sits; anything else lends each item for one
-    /// call.
-    Lends { head: String, collection: bool },
-    /// Nothing this walk can judge.
-    Unknown,
-}
-
 #[derive(Debug, Clone)]
 struct LentValue {
     /// `index.get(…)`, for the message.
@@ -956,360 +942,8 @@ impl<'a> OwnershipChecker<'a> {
             fn_deleting_params: HashMap::new(),
             method_deleting: HashMap::new(),
             yield_params: HashSet::new(),
-            item_terminals: HashMap::new(),
             keeps_own_items: false,
             errors: Vec::new(),
-        }
-    }
-
-    /// type.sequence/SEQ34, SEQ47: a terminal that keeps items keeps only
-    /// what the chain owns, or a Copy item it copies. `to_vec`, `to_map` and
-    /// `reduce` keep every item they're handed; `find`, `min`, `max` and their
-    /// `_by` and `_by_key` forms keep the one they answer with.
-    ///
-    /// A collection's items sit in the collection, so a picked one is the
-    /// element where it sits, a view like `get`'s (`picks_lent_item`). That
-    /// leaves the others: `to_vec` and friends over a collection's lent items,
-    /// and any keeping terminal over a sequence that makes its items or that
-    /// the frame can't see into. A yield lends its item for one call, so once
-    /// the walk moves on nothing holds it. Natively the compiler made these
-    /// work by cloning each item behind the program's back (#1415 was the
-    /// double free before that). A `map` in front is the copy written out.
-    fn check_terminal_keeps_owned_items(&mut self, expr: &Expr, object: &Expr, method: &str) {
-        let Some(terminal) = self.item_terminal(object, method) else { return };
-        let picks = terminal == Terminal::Picks;
-        if self.keeps_own_items && Self::rooted_at_self(self.chain_source(object)) {
-            return;
-        }
-        let ChainHead::Lends { head, collection } = self.chain_head(object) else { return };
-        if picks && collection {
-            return;
-        }
-        let Some(result) = self.node_ty(&expr.id) else { return };
-        // The item as the terminal sees it: a `T?` for the pickers and
-        // `reduce`, a `Vec<T>` for `to_vec`, and for `to_map` the key and
-        // the value, either of which may be the lent one.
-        let mut items: Vec<Type> = match self.type_name_of(result).as_deref() {
-            Some("Vec") => Self::vec_elem(result).into_iter().collect(),
-            Some("Map") => match result {
-                Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args
-                    .iter()
-                    .filter_map(|a| match a {
-                        rask_types::GenericArg::Type(t) => Some((**t).clone()),
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            },
-            _ => result.as_option().cloned().into_iter().collect(),
-        };
-        // `enumerate` builds its pair, so the pair is the chain's own; only
-        // the half it was lent has to copy. `v.enumerate().to_vec()` over
-        // strings is a `(u64, string)`: 24 bytes, not Copy, and nothing in it
-        // that isn't.
-        if Self::chain_has(object, "enumerate") {
-            items = items
-                .into_iter()
-                .map(|t| match &t {
-                    Type::Tuple(parts) if parts.len() == 2 => parts[1].clone(),
-                    _ => t,
-                })
-                .collect();
-        }
-        let Some(elem) = items.into_iter().find(|t| {
-            // Not settled: nothing to judge, and the checker reports it. An
-            // unbounded `T` moves (G1a).
-            self.copy_verdict_params_move(t) == CopyVerdict::Move
-                // A box is shared by count, the way a derived container
-                // shares its boxes: a second reference, not a deep clone.
-                && !Self::is_boxed_interface(t)
-        }) else {
-            return;
-        };
-        self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::KeepsLentItems {
-                terminal: method.to_string(),
-                elem: format!("{}", self.program.types.resolve_type_names(&elem)),
-                lender: head,
-                collection,
-            },
-            span: expr.span,
-        });
-    }
-
-    /// type.sequence/SEQ47 for `Vec.zip`: it borrows both vectors and builds
-    /// pairs that own what they hold, so each side has to be something a
-    /// copy can produce. For a vector of vectors nothing could: the pairs and
-    /// the source both held the same inner vectors and freed them twice
-    /// (#1652). The interpreter copies values and never noticed.
-    fn check_zip_items_copy(&mut self, expr: &Expr) {
-        let is_vec_zip = matches!(
-            self.program.call_targets.get(&expr.id),
-            Some(rask_check::Callee::Method { recv, method, .. })
-                if method == "zip"
-                    && rask_check::receiver_name(recv, &self.program.types).as_deref() == Some("Vec")
-        );
-        if !is_vec_zip {
-            return;
-        }
-        let Some(Type::Tuple(parts)) = self.node_ty(&expr.id).and_then(Self::vec_elem) else { return };
-        for elem in &parts {
-            if matches!(elem, Type::Var(_)) || self.is_copy(elem) || Self::is_boxed_interface(elem) {
-                continue;
-            }
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::ZipOfLentItems {
-                    elem: format!("{}", self.program.types.resolve_type_names(elem)),
-                },
-                span: expr.span,
-            });
-            return;
-        }
-    }
-
-    /// What `object.method(…)` does with the items it's handed, if it's a
-    /// terminal that keeps any. An array walks as a sequence.
-    fn item_terminal(&self, object: &Expr, method: &str) -> Option<Terminal> {
-        let ty = self.node_ty(&object.id)?;
-        let host = match ty {
-            Type::Array { .. } => "Sequence".to_string(),
-            other => self.type_name_of(other)?,
-        };
-        self.item_terminals.get(&(host, method.to_string())).copied()
-    }
-
-    /// `self`, or a place inside it (`self.entries`).
-    fn rooted_at_self(expr: &Expr) -> bool {
-        match &expr.kind {
-            ExprKind::Ident(n) => n == "self",
-            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => Self::rooted_at_self(object),
-            ExprKind::MethodCall { object, .. } => Self::rooted_at_self(object),
-            _ => false,
-        }
-    }
-
-    /// Adapters that hand on what they were given. `enumerate` hands on each
-    /// item too, paired with its index; `as_sequence` is the collection's own
-    /// chain head (SEQ49).
-    const LENDS: &'static [&'static str] =
-        &["filter", "take", "skip", "take_while", "skip_while", "enumerate", "as_sequence"];
-
-    /// Who the items of a chain belong to, read off its shape (SEQ34): walk
-    /// back through the adapters that hand on what they were given, and see
-    /// what's left.
-    fn chain_head(&self, expr: &Expr) -> ChainHead {
-        let cur = self.chain_source(expr);
-        if let ExprKind::MethodCall { object, method, args, .. } = &cur.kind {
-            // A `map` makes values for the chain, which are its own to give.
-            if matches!(method.as_str(), "map" | "filter_map") {
-                return ChainHead::Owns;
-            }
-            // `flat_map(f)` is `map(f).flatten()`: it yields what each
-            // sequence `f` makes yields, so it owns its items only when every
-            // one of those does. Classed as owning,
-            // `h.as_sequence().flat_map(|r| r.as_sequence()).find(p)` kept a
-            // row `h` still held and natively freed it twice.
-            if method == "flat_map" {
-                if args.first().is_some_and(|f| self.closure_makes_owners(&f.expr)) {
-                    return ChainHead::Owns;
-                }
-                let head = Self::call_text(cur).unwrap_or_else(|| "the sequence".to_string());
-                return ChainHead::Lends { head, collection: false };
-            }
-            // `chain` yields each half's items as that half hands them over:
-            // owned only when both halves own theirs. A lent item stays lent
-            // through the second yield, and nothing holds it where a pick
-            // could read it in place, so it isn't a collection's any more.
-            // Classed as unknowable, `a.as_sequence().chain(b.as_sequence())
-            // .find(p)` over vectors of vectors kept a lent row as the
-            // answer and natively freed it twice.
-            if method == "chain" {
-                let other = args.first().map(|a| self.chain_head(&a.expr));
-                return match (self.chain_head(object), other) {
-                    (ChainHead::Owns, Some(ChainHead::Owns)) => ChainHead::Owns,
-                    (ChainHead::Lends { head, .. }, _) | (_, Some(ChainHead::Lends { head, .. })) => {
-                        ChainHead::Lends { head, collection: false }
-                    }
-                    _ => ChainHead::Unknown,
-                };
-            }
-            if method == "flatten" {
-                // `Vec<Vec<T>>.flatten` yields `self[i][j]`: an element of a
-                // vector it walks, lent for one call (SEQ34).
-                if self.node_ty(&object.id).and_then(|t| self.type_name_of(t)).as_deref() == Some("Vec") {
-                    let head = Self::call_text(cur).unwrap_or_else(|| "the sequence".to_string());
-                    return ChainHead::Lends { head, collection: false };
-                }
-                // `Sequence<Sequence<U>>.flatten` yields what each inner
-                // sequence yields. Out of a `map(f)` (through any adapters
-                // that hand its sequences on) every inner sequence is one `f`
-                // made, so `f`'s results say who owns the items; any other
-                // inner sequence was handed to the chain and lends its items
-                // like every sequence does (SEQ34). Classed as unknowable,
-                // `g.map(|r| r.as_sequence()).flatten().find(p)` kept a row
-                // `g` still held and natively freed it twice.
-                if let ExprKind::MethodCall { method: m, args: margs, .. } = &self.chain_source(object).kind {
-                    if m == "map" && margs.first().is_some_and(|f| self.closure_makes_owners(&f.expr)) {
-                        return ChainHead::Owns;
-                    }
-                }
-                let head = Self::call_text(cur).unwrap_or_else(|| "the sequence".to_string());
-                return ChainHead::Lends { head, collection: false };
-            }
-        }
-        let Some(ty) = self.node_ty(&cur.id) else { return ChainHead::Unknown };
-        let is_vec = matches!(self.type_name_of(ty).as_deref(), Some("Vec"));
-        let is_array = matches!(ty, Type::Array { .. });
-        // A vector or array made for the chain (`load().find(p)`,
-        // `v.take_all()`, `[a, b]`) is nobody else's, so its elements are the
-        // chain's to give: a call's result is its caller's (mem.borrowing/S3),
-        // a literal is a temporary that owns what was put in it, and a lookup
-        // that lends answers an option, never a bare `Vec`. An `enumerate`
-        // pair is built around the element, and nothing moves it out first.
-        if (is_vec || is_array)
-            && matches!(
-                cur.kind,
-                ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Array(_)
-            )
-            && !Self::chain_has_before(expr, cur, "enumerate")
-        {
-            return ChainHead::Owns;
-        }
-        let head = Self::render_place(cur)
-            .or_else(|| Self::call_text(cur))
-            .unwrap_or_else(|| "the sequence".to_string());
-        // A vector or an array held in a place holds its elements where a
-        // pick can answer with one (mem.borrowing/B1). A map's pairs are made
-        // by the walk, so they lend like any sequence's items.
-        if is_vec || is_array {
-            return ChainHead::Lends { head, collection: Self::is_place(cur) };
-        }
-        if matches!(self.type_name_of(ty).as_deref(), Some("Map" | "Set" | "Sequence")) {
-            return ChainHead::Lends { head, collection: false };
-        }
-        ChainHead::Unknown
-    }
-
-    /// Whether every value the closure `f` can answer, its tail and each
-    /// `return`, owns the items it yields.
-    fn closure_makes_owners(&self, f: &Expr) -> bool {
-        let ExprKind::Closure { body, .. } = &f.kind else { return false };
-        let mut results = Vec::new();
-        Self::tail_values(body, &mut results);
-        rask_ast::visit::walk_expr_pruned(body, &mut |e| {
-            if matches!(e.kind, ExprKind::Closure { .. }) {
-                return false;
-            }
-            for st in Self::own_stmts(e) {
-                if let StmtKind::Return(Some(v)) = &st.kind {
-                    results.push(v);
-                }
-            }
-            true
-        });
-        !results.is_empty() && results.iter().all(|e| self.result_owns_items(e))
-    }
-
-    /// Whether the items of `e`, a value a closure answers, are its
-    /// receiver's. A collection answered is handed over whole, with what it
-    /// holds (mem.borrowing/S3); a sequence owns its items when its head does.
-    fn result_owns_items(&self, e: &Expr) -> bool {
-        match self.node_ty(&e.id) {
-            Some(Type::Array { .. }) => true,
-            Some(t) if self.type_name_of(t).as_deref() == Some("Vec") => true,
-            _ => matches!(self.chain_head(e), ChainHead::Owns),
-        }
-    }
-
-    /// The values `e` can finish with, through blocks and the arms of an
-    /// `if` or `match`. A block ending in a statement adds nothing: its exits
-    /// are its `return`s.
-    fn tail_values<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
-        match &e.kind {
-            ExprKind::Block(stmts) => {
-                if let Some(Stmt { kind: StmtKind::Expr(v), .. }) = stmts.last() {
-                    Self::tail_values(v, out);
-                }
-            }
-            ExprKind::If { then_branch, else_branch, .. } | ExprKind::IfLet { then_branch, else_branch, .. } => {
-                Self::tail_values(then_branch, out);
-                if let Some(e) = else_branch {
-                    Self::tail_values(e, out);
-                }
-            }
-            ExprKind::Match { arms, .. } => {
-                for arm in arms {
-                    Self::tail_values(&arm.body, out);
-                }
-            }
-            _ => out.push(e),
-        }
-    }
-
-    /// What a chain walks: `expr` with the adapters that hand on what they
-    /// were given peeled off.
-    fn chain_source<'e>(&self, expr: &'e Expr) -> &'e Expr {
-        let mut cur = expr;
-        while let ExprKind::MethodCall { object, method, .. } = &cur.kind {
-            let lends = Self::LENDS.contains(&method.as_str())
-                // A map's keys and values sit in the map.
-                || (matches!(method.as_str(), "keys" | "values")
-                    && self.node_ty(&object.id).and_then(|t| self.type_name_of(t)).as_deref() == Some("Map"));
-            if !lends {
-                break;
-            }
-            cur = object;
-        }
-        cur
-    }
-
-    /// `rows`, `self.rows` or `grid[i]`: storage that outlives the statement.
-    fn is_place(expr: &Expr) -> bool {
-        match &expr.kind {
-            ExprKind::Ident(_) => true,
-            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => Self::is_place(object),
-            _ => false,
-        }
-    }
-
-    /// Whether a chain passes through `adapter`.
-    /// Whether the adapters between `expr` and its source `cur` include
-    /// `adapter`.
-    fn chain_has_before(expr: &Expr, cur: &Expr, adapter: &str) -> bool {
-        let mut at = expr;
-        while !std::ptr::eq(at, cur) {
-            let ExprKind::MethodCall { object, method, .. } = &at.kind else { return false };
-            if method == adapter {
-                return true;
-            }
-            at = object;
-        }
-        false
-    }
-
-    fn chain_has(expr: &Expr, adapter: &str) -> bool {
-        let mut cur = expr;
-        while let ExprKind::MethodCall { object, method, .. } = &cur.kind {
-            if method == adapter {
-                return true;
-            }
-            cur = object;
-        }
-        false
-    }
-
-    /// `any Interface`.
-    fn is_boxed_interface(ty: &Type) -> bool {
-        matches!(ty, Type::InterfaceObject { .. })
-    }
-
-    /// `T` out of a `Vec<T>`.
-    fn vec_elem(ty: &Type) -> Option<Type> {
-        let args = match ty {
-            Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args,
-            _ => return None,
-        };
-        match args.first()? {
-            rask_types::GenericArg::Type(t) => Some((**t).clone()),
         }
     }
 
@@ -1391,16 +1025,6 @@ impl<'a> OwnershipChecker<'a> {
             if let DeclKind::Impl(impl_decl) = &decl.kind {
                 let ty = impl_decl.target_ty.name().unwrap_or_default();
                 for m in &impl_decl.methods {
-                    let terminal = if rask_ast::attr::has(&m.attrs, "picks_item") {
-                        Some(Terminal::Picks)
-                    } else if rask_ast::attr::has(&m.attrs, "keeps_items") {
-                        Some(Terminal::KeepsAll)
-                    } else {
-                        None
-                    };
-                    if let Some(t) = terminal {
-                        self.item_terminals.insert((ty.clone(), m.name.clone()), t);
-                    }
                     self.method_params.insert(
                         (ty.clone(), m.name.clone()),
                         m.params.iter().map(|p| p.name.clone()).collect(),
@@ -1446,8 +1070,6 @@ impl<'a> OwnershipChecker<'a> {
         for decl in decls {
             self.check_decl(decl);
         }
-        self.check_size_fences(decls);
-        self.check_generic_size_fences(decls);
         self.check_linear_instantiations(decls);
         self.check_generic_takes(decls);
         self.check_generic_task_borrows(decls);
@@ -1467,219 +1089,6 @@ impl<'a> OwnershipChecker<'a> {
             quiet_loops: self.quiet_loops,
             ensure_cancels: self.ensure_cancels,
             ensure_subjects: self.ensure_subjects,
-        }
-    }
-
-    /// SM1/SM2: a `@small` type asserts it stays within the copy threshold.
-    ///
-    /// The annotation buys one thing — the error lands *here* rather than at
-    /// every use site. Adding a field that pushes a struct past 16 bytes flips
-    /// every assignment from copy to move (VS1/VS6), and those errors surface
-    /// wherever the type is passed, with only the `MoveReason` note connecting
-    /// them back to a field nobody was looking at.
-    ///
-    /// Nothing else changes: `@small` never raises the threshold and never
-    /// makes a type copy that otherwise wouldn't. It's an assertion about
-    /// layout, so the check is a size comparison and nothing more (SM1).
-    fn check_size_fences(&mut self, decls: &[Decl]) {
-        for decl in decls {
-            let DeclKind::Struct(s) = &decl.kind else { continue };
-            if !s.attrs.iter().any(|a| a.is("small")) {
-                continue;
-            }
-            let Some(type_id) = self.program.types.get_type_id(&s.name) else { continue };
-            let ty = rask_types::Type::Named(type_id);
-            // A declaration, outside any function: no parameters in scope.
-            let size = self.program.types.copy_size(&ty, &rask_check::no_params);
-            if size <= 16 {
-                continue;
-            }
-            // Name the field that took it over: in memory order, the first
-            // one whose end crosses 16 is the one a reader would delete or
-            // shrink. More useful than the total alone, which says the type is
-            // too big without saying where to look.
-            let offending_field = self
-                .program
-                .types
-                .first_field_past(&ty, 16, &rask_check::no_params)
-                .map(|f| (f.name, f.size as usize));
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::SmallTypeTooBig {
-                    type_name: s.name.clone(),
-                    size,
-                    offending_field,
-                },
-                span: decl.span,
-            });
-        }
-    }
-
-    /// SM3: a `@small` generic type has to fit at *every* instantiation.
-    ///
-    /// The annotation is read at the definition, but it's a promise about the
-    /// concrete types callers plug in. `@small struct Pair<T>` is 16 bytes at
-    /// `Pair<i64>` and 32 at `Pair<string>` — the same source text, one of
-    /// which quietly breaks the promise. Checking only the declaration would
-    /// pass both, which is the worst of the two: the annotation says "cheap to
-    /// copy" and the reader has no way to tell it isn't.
-    ///
-    /// So every instantiation the program actually mentions gets sized with
-    /// its type arguments substituted in. The error lands on the declaration
-    /// rather than the use site, because that's where the promise was made and
-    /// where either fix goes — narrow what the type holds, or drop `@small`.
-    /// Each body the declarations run, with the type parameters in scope in
-    /// it: the rules `check_fn` uses.
-    fn bodies_with_params<'d>(&self, decls: &'d [Decl]) -> Vec<(Vec<&'d [Stmt]>, Vec<String>)> {
-        let method = |f: &'d FnDecl, owner: Vec<String>| {
-            let mut params = owner;
-            params.extend(rask_ast::type_params::signature_type_param_names(f));
-            (vec![f.body.as_slice()], params)
-        };
-        let mut out = Vec::new();
-        for decl in decls {
-            match &decl.kind {
-                DeclKind::Fn(f) => out.push(method(f, Vec::new())),
-                DeclKind::Struct(s) => {
-                    let owner: Vec<String> = s.type_params.iter().map(|p| p.name.clone()).collect();
-                    out.extend(s.methods.iter().map(|m| method(m, owner.clone())));
-                }
-                DeclKind::Enum(e) => {
-                    let owner: Vec<String> = e.type_params.iter().map(|p| p.name.clone()).collect();
-                    out.extend(e.methods.iter().map(|m| method(m, owner.clone())));
-                }
-                DeclKind::Impl(i) => {
-                    let mut owner = rask_check::header_type_params(i, &self.program.types);
-                    owner.extend(i.where_bounds.iter().map(|p| p.name.clone()));
-                    out.extend(i.methods.iter().map(|m| method(m, owner.clone())));
-                }
-                // A default method: the interface's parameters and `Self`.
-                DeclKind::Interface(t) => {
-                    let mut owner: Vec<String> = t.type_params.iter().map(|p| p.name.clone()).collect();
-                    owner.push("Self".to_string());
-                    out.extend(t.methods.iter().map(|m| method(m, owner.clone())));
-                }
-                DeclKind::Test(t) => out.push((vec![t.body.as_slice()], Vec::new())),
-                DeclKind::Benchmark(b) => out.push((vec![b.body.as_slice()], Vec::new())),
-                _ => {}
-            }
-        }
-        out
-    }
-
-    fn check_generic_size_fences(&mut self, decls: &[Decl]) {
-        // Only generic structs carrying the fence. Concrete ones already went
-        // through check_size_fences.
-        let mut fenced: HashMap<String, Span> = HashMap::new();
-        for decl in decls {
-            let DeclKind::Struct(s) = &decl.kind else { continue };
-            if s.type_params.is_empty() || !s.attrs.iter().any(|a| a.is("small")) {
-                continue;
-            }
-            fenced.insert(s.name.clone(), decl.span);
-        }
-        if fenced.is_empty() {
-            return;
-        }
-
-        // Every generic type the program mentions, from the types the checker
-        // settled on. Nested ones count too — `Vec<Pair<string>>` instantiates
-        // `Pair<string>` just as much as a bare binding does. One that still
-        // names a type parameter of the body it's in (`Duo<Big>` inside
-        // `func first<Big>`) is no instantiation yet, and its instances at
-        // concrete arguments exist only once the body is instantiated, which
-        // this pass doesn't see (#1815).
-        let mut instances: Vec<(rask_types::TypeId, Vec<rask_types::GenericArg>)> = Vec::new();
-        for (bodies, params) in self.bodies_with_params(decls) {
-            let mut found = Vec::new();
-            // A called function's own type (`func(Duo<Big>) -> Big` for a
-            // generic `first<Big>`) names the callee's parameters, not an
-            // instantiation; the call's arguments and result say what it was
-            // called with.
-            let mut callees = HashSet::new();
-            for stmt in bodies.iter().copied().flatten() {
-                rask_ast::visit::walk_stmt(stmt, &mut |e| {
-                    if let ExprKind::Call { func, .. } = &e.kind {
-                        callees.insert(func.id);
-                    }
-                });
-            }
-            for stmt in bodies.into_iter().flatten() {
-                rask_ast::visit::walk_stmt(stmt, &mut |e| {
-                    if callees.contains(&e.id) {
-                        return;
-                    }
-                    if let Some(ty) = self.program.node_types.get(&e.id) {
-                        collect_generic_instances(ty, &mut found);
-                    }
-                });
-            }
-            instances.extend(found.into_iter().filter(|(_, args)| {
-                !args.iter().any(|a| matches!(a, rask_types::GenericArg::Type(t) if mentions_param(t, &params)))
-            }));
-        }
-        for decl in decls {
-            if let DeclKind::Const(c) = &decl.kind {
-                rask_ast::visit::walk_expr(&c.init, &mut |e| {
-                    if let Some(ty) = self.program.node_types.get(&e.id) {
-                        collect_generic_instances(ty, &mut instances);
-                    }
-                });
-            }
-        }
-
-        let mut reported: HashSet<String> = HashSet::new();
-        for (base, args) in instances {
-            let Some(rask_types::TypeDef::Struct { name, type_params, fields, .. }) =
-                self.program.types.get(base)
-            else {
-                continue;
-            };
-            let (name, type_params, fields) =
-                (name.clone(), type_params.clone(), fields.clone());
-            let Some(decl_span) = fenced.get(&name).copied() else { continue };
-            if type_params.len() != args.len() {
-                continue;
-            }
-
-            let full = Type::Generic { base, args: args.clone() };
-            let rendered = format!("{}", self.program.types.resolve_type_names(&full));
-            if !reported.insert(rendered.clone()) {
-                continue;
-            }
-
-            let subst: HashMap<&str, &Type> = type_params
-                .iter()
-                .zip(args.iter())
-                .filter_map(|(p, a)| match a {
-                    rask_types::GenericArg::Type(t) => Some((p.as_str(), t.as_ref())),
-                })
-                .collect();
-
-            let total = self.program.types.copy_size(&full, &rask_check::no_params);
-            if total <= 16 {
-                continue;
-            }
-            let offender = self.program.types.first_field_past(&full, 16, &rask_check::no_params).map(|f| {
-                let concrete = fields
-                    .iter()
-                    .find(|(n, _)| *n == f.name)
-                    .map(|(_, t)| substitute_params(t, &subst));
-                let ty_text = match concrete {
-                    Some(t) => format!("{}", self.program.types.resolve_type_names(&t)),
-                    None => f.ty.to_string(),
-                };
-                (f.name, f.size as usize, ty_text)
-            });
-
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::SmallInstantiationTooBig {
-                    type_name: rendered,
-                    base_name: name.as_str().to_string(),
-                    size: total,
-                    offending_field: offender,
-                },
-                span: decl_span,
-            });
         }
     }
 
@@ -2546,6 +1955,7 @@ impl<'a> OwnershipChecker<'a> {
                     kind: OwnershipErrorKind::ScopeLimitedClosureEscapes {
                         name: name.clone(),
                         points_at: at.map(|(t, _)| t),
+                        returned: false,
                     },
                 });
             }
@@ -2886,7 +2296,7 @@ impl<'a> OwnershipChecker<'a> {
         // Reported here, so the block exit doesn't report it again.
         self.scope_limited_closures.remove(&name);
         self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::ScopeLimitedClosureEscapes { name, points_at },
+            kind: OwnershipErrorKind::ScopeLimitedClosureEscapes { name, points_at, returned: false },
             span: expr.span,
         });
         true
@@ -3414,7 +2824,7 @@ impl<'a> OwnershipChecker<'a> {
             self.errors.push(OwnershipError {
                 kind: OwnershipErrorKind::TakenFieldRead {
                     path: format!("{}.{}", r, f.join(".")),
-                    name,
+                    name: Some(name),
                     taken_at: at,
                 },
                 span: expr.span,
@@ -4149,20 +3559,6 @@ impl<'a> OwnershipChecker<'a> {
             StmtKind::For { label, binding, mutate, iter, body, .. } => {
                 self.check_expr(iter);
                 self.note_quiet_loop(iter, body);
-                // RC5: the loop owns what `take_all` handed back, and an early
-                // exit drops the rest. Elements that must be consumed are
-                // drained with `while v.pop()? as x`, which leaves the rest in
-                // `v`.
-                if self.is_take_all(iter)
-                    && self
-                        .node_ty(&iter.id)
-                        .is_some_and(|t| self.program.types.is_linear_value(t))
-                {
-                    self.errors.push(OwnershipError {
-                        kind: OwnershipErrorKind::DrainLoopOverLinear,
-                        span: iter.span,
-                    });
-                }
                 let binding_names: Vec<String> = binding.names().iter().map(|s| s.to_string()).collect();
                 let saved_decls = self.enter_scope();
                 for name in &binding_names {
@@ -4223,7 +3619,7 @@ impl<'a> OwnershipChecker<'a> {
                 for name in &binding_names {
                     self.parts.remove(name);
                 }
-                let lender = if *mutate || (self.keeps_own_items && Self::rooted_at_self(iter)) {
+                let lender = if *mutate || (self.keeps_own_items && rask_check::lent_items::rooted_at_self(iter)) {
                     None
                 } else {
                     self.loop_lender(iter)
@@ -4569,10 +3965,6 @@ impl<'a> OwnershipChecker<'a> {
                 self.check_expr(object);
                 self.check_views_at_writing_call(expr);
                 self.check_view_lent_for_writing(expr);
-                self.check_terminal_keeps_owned_items(expr, object, method);
-                if method == "zip" && args.len() == 1 {
-                    self.check_zip_items_copy(expr);
-                }
                 self.note_link_into_container(object, method, args);
                 // #296/PM3: consume arguments bound to `take` parameters. T1: a
                 // channel `send` is one (`send(self, take value: T)`).
@@ -4855,24 +4247,6 @@ impl<'a> OwnershipChecker<'a> {
             ExprKind::ArrayRepeat { value, count } => {
                 self.check_expr(value);
                 self.check_expr(count);
-                // mem.value/VS11: every slot gets a copy of the one value, so
-                // the value has to be Copy. A `Vec` repeated three times was
-                // one buffer with three owners, freed three times (#2050). A
-                // generic body is judged once with its unbounded parameters
-                // moving; its instances add nothing.
-                if self.instance.is_none() {
-                    if let Some(ty) = self.node_ty(&value.id).cloned() {
-                        if self.copy_verdict_params_move(&ty) == CopyVerdict::Move {
-                            self.errors.push(OwnershipError {
-                                kind: OwnershipErrorKind::RepeatNotCopy {
-                                    ty: self.program.types.resolve_type_names(&ty).to_string(),
-                                    reason: self.move_reason(&ty),
-                                },
-                                span: value.span,
-                            });
-                        }
-                    }
-                }
             }
             ExprKind::Tuple(_) => {
                 self.check_and_consume_parts(expr);
@@ -4944,17 +4318,6 @@ impl<'a> OwnershipChecker<'a> {
                     if matches!(self.bindings.get(name), Some(BindingState::Moved { .. } | BindingState::MaybeMoved { .. })) {
                         let read = Expr { id: expr.id, span: expr.span, kind: ExprKind::Ident(name.clone()) };
                         self.check_expr(&read);
-                    }
-                }
-
-                // CB6: C calls a function pointer with only its own arguments,
-                // so there's nowhere for captures to come from.
-                if self.instance.is_none() && self.program.c_fn_pointers.contains(&expr.id) {
-                    if let Some(first) = captures.first() {
-                        self.errors.push(OwnershipError {
-                            kind: OwnershipErrorKind::CCallbackCaptures { captured: first.clone() },
-                            span: expr.span,
-                        });
                     }
                 }
 
@@ -7034,25 +6397,10 @@ impl<'a> OwnershipChecker<'a> {
         self.lent_value_where(expr, &Self::element_not_copy)
     }
 
-    /// A terminal that answers with one of the items a collection lent it:
-    /// `find`, `min`, `max` and their `_by` and `_by_key` forms over a
-    /// vector held in a place, or over a chain of
-    /// adapters that only hand on what they were given. The answer is the
-    /// item where it sits, the same as `get`'s (type.sequence/SEQ34).
-    /// Answers with the collection that holds it.
-    ///
-    /// A `map` between the terminal and the source gives the chain items of
-    /// its own, which the terminal may hand on (SEQ47). Over anything else
-    /// that lends, nothing holds the item once the walk moves on, and
-    /// `check_terminal_keeps_owned_items` rejects the pick outright.
+    /// The collection a pick answers with an item of (`Chains::picks_lent_item`).
     fn picks_lent_item<'e>(&self, object: &'e Expr, method: &str) -> Option<&'e Expr> {
-        if self.item_terminal(object, method) != Some(Terminal::Picks) {
-            return None;
-        }
-        match self.chain_head(object) {
-            ChainHead::Lends { collection: true, .. } => Some(self.chain_source(object)),
-            _ => None,
-        }
+        let node_ty = |id: &rask_ast::NodeId| self.node_ty(id);
+        rask_check::lent_items::Chains { typed: self.program, node_ty: &node_ty }.picks_lent_item(object, method)
     }
 
     /// `lent_value`, asking `payload_ok` which payloads count.
@@ -7500,7 +6848,7 @@ impl<'a> OwnershipChecker<'a> {
                         path: view.path,
                         root: view.root,
                         of_closure,
-                        field_ty: view.field_ty,
+                        field_ty: Some(view.field_ty),
                         declared_at,
                         is_mutate,
                     },
@@ -7555,7 +6903,7 @@ impl<'a> OwnershipChecker<'a> {
         self.errors.push(OwnershipError {
             kind: OwnershipErrorKind::BorrowedFieldEscapes {
                 path,
-                field_ty: self.resource_type_display(&ty),
+                field_ty: Some(self.resource_type_display(&ty)),
                 declared_at,
                 is_mutate,
                 of_closure: self.closure_params.contains(&root),
@@ -7932,7 +7280,7 @@ impl<'a> OwnershipChecker<'a> {
     fn move_reason_for_at(&self, name: &str, at: Span) -> MoveReason {
         match self.binding_types.get(name) {
             Some(ty) => self.move_reason_at(name, ty, at),
-            None => MoveReason::Unknown,
+            None => MoveReason::Type(rask_check::MoveCause::Unknown),
         }
     }
 
@@ -7942,95 +7290,11 @@ impl<'a> OwnershipChecker<'a> {
         if self.is_link_type(ty) {
             return MoveReason::LinkDeleted;
         }
-        let type_name = format!("{}", self.program.types.display_type_names(ty));
-        // Before size: a resource moves because it's linear, and blaming the
-        // copy threshold suggested `.clone()` on a value that has none.
-        if self.type_is_resource(ty) {
-            return MoveReason::Resource { type_name };
-        }
-        match ty {
-            // String and bytes are Copy (S1) — this branch shouldn't be reached
-            Type::String | Type::Bytes => MoveReason::Unknown,
-            Type::Generic { base, args } => {
-                let base_name = self.program.types.type_name(*base);
-                // The compiler-native generics have no fields to blame — same
-                // gap `is_copy` has to work around for the same reason.
-                if self.program.types.is_handle(*base) {
-                    if matches!(base_name.as_str(), "Vec" | "Map") {
-                        MoveReason::OwnsHeapMemory { type_name }
-                    } else {
-                        MoveReason::Unknown
-                    }
-                } else if let Some(def) = self.program.types.get(*base) {
-                    match def {
-                        rask_types::TypeDef::Struct { type_params, fields, is_unique, .. } => {
-                            if *is_unique {
-                                return MoveReason::Unique { type_name };
-                            }
-                            let subst = rask_check::TypeTable::generic_field_subst(type_params, args);
-                            let all_fields_copy = fields.iter()
-                                .all(|(_, t)| self.is_copy(&rask_check::TypeTable::substitute_generic_field(t, &subst)));
-                            if all_fields_copy {
-                                MoveReason::SizeExceedsThreshold { type_name, size: self.program.types.copy_size(ty, &|n| self.names_type_param(n)) }
-                            } else {
-                                MoveReason::OwnsHeapMemory { type_name }
-                            }
-                        }
-                        rask_types::TypeDef::Enum { type_params, variants, .. } => {
-                            let subst = rask_check::TypeTable::generic_field_subst(type_params, args);
-                            let all_copy = variants.iter().all(|(_, data)| data.iter()
-                                .all(|t| self.is_copy(&rask_check::TypeTable::substitute_generic_field(t, &subst))));
-                            if all_copy {
-                                MoveReason::SizeExceedsThreshold { type_name, size: self.program.types.copy_size(ty, &|n| self.names_type_param(n)) }
-                            } else {
-                                MoveReason::OwnsHeapMemory { type_name }
-                            }
-                        }
-                        _ => MoveReason::Unknown,
-                    }
-                } else {
-                    MoveReason::Unknown
-                }
-            }
-            Type::Named(type_id) => {
-                if let Some(def) = self.program.types.get(*type_id) {
-                    match def {
-                        rask_types::TypeDef::Struct { fields, is_unique, .. } => {
-                            // U1: @unique types report as Unique, not size/heap
-                            if *is_unique {
-                                return MoveReason::Unique { type_name };
-                            }
-                            let all_fields_copy = fields.iter().all(|(_, t)| self.is_copy(t));
-                            if all_fields_copy {
-                                MoveReason::SizeExceedsThreshold { type_name, size: self.program.types.copy_size(ty, &|n| self.names_type_param(n)) }
-                            } else {
-                                MoveReason::OwnsHeapMemory { type_name }
-                            }
-                        }
-                        rask_types::TypeDef::Enum { variants, .. } => {
-                            let all_copy = variants.iter().all(|(_, data)| data.iter().all(|t| self.is_copy(t)));
-                            if all_copy {
-                                MoveReason::SizeExceedsThreshold { type_name, size: self.program.types.copy_size(ty, &|n| self.names_type_param(n)) }
-                            } else {
-                                MoveReason::OwnsHeapMemory { type_name }
-                            }
-                        }
-                        _ => MoveReason::Unknown,
-                    }
-                } else {
-                    MoveReason::Unknown
-                }
-            }
-            Type::Result { .. } | Type::Union(_) => MoveReason::OwnsHeapMemory { type_name },
-            _ => {
-                let size = self.program.types.copy_size(ty, &|n| self.names_type_param(n));
-                if size > 16 {
-                    MoveReason::SizeExceedsThreshold { type_name, size }
-                } else {
-                    MoveReason::Unknown
-                }
-            }
-        }
+        MoveReason::Type(self.program.types.move_cause(
+            ty,
+            &|n| self.names_type_param(n),
+            &|n| self.copy_params.contains(n),
+        ))
     }
 
 
@@ -8045,7 +7309,7 @@ impl<'a> OwnershipChecker<'a> {
         if let Some(ty) = self.binding_types.get(name) {
             self.move_reason(ty)
         } else {
-            MoveReason::Unknown
+            MoveReason::Type(rask_check::MoveCause::Unknown)
         }
     }
 
@@ -10139,53 +9403,16 @@ impl<'a> OwnershipChecker<'a> {
             .retain(|c| !(c.block == block_id && c.dies_after <= index));
     }
 
-    /// The calls that consume resource `name`, spelled for a fix: `drop(frame)`
-    /// for a `Heap` box, else each public `take self` method in declaration
-    /// order, with `…` standing in for any arguments (`responder.respond(…)`).
-    ///
-    /// All of them rather than one: a `Transaction` has `commit` and
-    /// `rollback`, nothing in its declaration says which is the cleanup, and
-    /// naming the wrong one in an `ensure` commits half-done work on every
-    /// error exit. Private helpers (`Process.finish`) are left out.
+    /// The calls that consume resource `name`, spelled for a fix
+    /// (`TypeTable::consume_calls`).
     fn consume_calls(&self, name: &str) -> Vec<String> {
         if self.owned_bindings.contains(name) {
             return vec![format!("drop({})", name)];
         }
-        let Some(id) = self.binding_types.get(name).and_then(|t| self.named_type_id(t)) else {
-            return Vec::new();
-        };
-        let methods = match self.program.types.get(id) {
-            Some(rask_types::TypeDef::Struct { methods, .. } | rask_types::TypeDef::Enum { methods, .. }) => methods,
-            _ => return Vec::new(),
-        };
-        // A method from a narrower `extend` doesn't apply: `extend Vec<u8>`'s
-        // `freeze` isn't a way to consume a `Vec<Conn>`.
-        let args: Vec<String> = match self.binding_types.get(name) {
-            Some(Type::Generic { args, .. }) => args
-                .iter()
-                .map(|a| match a {
-                    rask_types::GenericArg::Type(t) => {
-                        format!("{}", self.program.types.resolve_type_names(t))
-                    }
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        let applies = |m: &&rask_types::MethodSig| {
-            m.owner_patterns.iter().zip(&args).all(|(pat, arg)| {
-                let pat = pat.to_string();
-                is_type_param_name(&pat) || pat == *arg
-            })
-        };
-        methods
-            .iter()
-            .filter(|m| m.self_param == rask_types::SelfParam::Take && m.is_public)
-            .filter(applies)
-            .map(|m| {
-                let args = if m.params.is_empty() { "" } else { "…" };
-                format!("{}.{}({})", name, m.name, args)
-            })
-            .collect()
+        match self.binding_types.get(name) {
+            Some(ty) => self.program.types.consume_calls(ty, name),
+            None => Vec::new(),
+        }
     }
 
     /// Check if a method call uses `take self`.
@@ -10628,6 +9855,7 @@ impl<'a> OwnershipChecker<'a> {
                             .map(|(t, _)| t)
                             .or_else(|| self.closure_points_at.get(&arg.id))
                             .cloned(),
+                        returned: false,
                     },
                     span: arg.span,
                 });
@@ -10866,7 +10094,9 @@ impl<'a> OwnershipChecker<'a> {
     fn loop_lender(&self, iter: &Expr) -> Option<(String, bool)> {
         // `take_all()` behind `filter`/`take`/`skip` still hands the loop
         // each element it lets through.
-        if self.is_take_all(self.chain_source(iter)) {
+        let node_ty = |id: &rask_ast::NodeId| self.node_ty(id);
+        let chains = rask_check::lent_items::Chains { typed: self.program, node_ty: &node_ty };
+        if self.is_take_all(chains.chain_source(iter)) {
             return None;
         }
         // Whether the loop lends is the source's type's business, never
@@ -11194,62 +10424,8 @@ impl<'a> OwnershipChecker<'a> {
     /// consumption. (No container takes a linear value at all now —
     /// `mem.resource-types/RC1`–RC3 reject it at the type.)
 
-    /// Why the field walk can't reach a resource inside this type — `None` when it
-    /// can, i.e. the type is a plain struct with named fields. Every shape that
-    /// holds values without giving them a field path is listed, so a type matching
-    /// none of them is reported as unrecognised rather than joining the bucket in
-    /// silence.
-    fn opaque_resource_shape(&self, ty: &Type) -> Option<String> {
-        if ty.as_option().is_some() {
-            return Some("an optional".to_string());
-        }
-        if let Type::Tuple(_) = ty {
-            return Some("a tuple".to_string());
-        }
-        if let Type::UnresolvedGeneric { name, args } = ty {
-            if !args.is_empty() {
-                let base = name;
-                return Some(Self::container_shape(base));
-            }
-        }
-        let args = match ty {
-            Type::Generic { args, .. } => args.clone(),
-            _ => Vec::new(),
-        };
-        let Some(id) = self.named_type_id(ty) else {
-            return Some("a type the checker does not recognise".to_string());
-        };
-        let name = self.program.types.type_name(id);
-        let base = name.as_str().to_string();
-        if !args.is_empty() {
-            return Some(Self::container_shape(&base));
-        }
-        match self.program.types.get(id) {
-            Some(rask_types::TypeDef::Enum { .. }) => Some("an enum payload".to_string()),
-            Some(rask_types::TypeDef::Union { .. }) => Some("a union member".to_string()),
-            Some(rask_types::TypeDef::Struct { .. }) => None,
-            _ => Some("a type the checker does not recognise".to_string()),
-        }
-    }
-
-    fn container_shape(base: &str) -> String {
-        match base {
-            "Vec" => "a `Vec` element".to_string(),
-            "Map" => "a `Map` entry".to_string(),
-            "Set" => "a `Set` element".to_string(),
-            other => format!("a `{}` payload", other),
-        }
-    }
-
-    /// The type carries `@resource` itself, as opposed to merely containing one.
     fn is_directly_resource(&self, ty: &Type) -> bool {
-        // By id, not by matching `Named`: the checker hands some types down by
-        // name, and a stdlib call's `File` arrives as `UnresolvedNamed("File")`.
-        let Some(id) = self.named_type_id(ty) else { return false };
-        matches!(
-            self.program.types.get(id),
-            Some(rask_types::TypeDef::Struct { is_resource: true, .. })
-        )
+        self.program.types.is_directly_resource(ty)
     }
 
     fn type_is_resource(&self, ty: &Type) -> bool {
@@ -12202,10 +11378,8 @@ impl<'a> OwnershipChecker<'a> {
             self.resource_field_debts.insert(name.to_string(), paths);
             return;
         }
-        if !self.is_directly_resource(ty) {
-            if let Some(shape) = self.opaque_resource_shape(ty) {
-                self.coarse_resources.insert(name.to_string(), shape);
-            }
+        if let Some(shape) = self.program.types.opaque_linear_shape(ty) {
+            self.coarse_resources.insert(name.to_string(), shape);
         }
     }
 
@@ -12438,15 +11612,6 @@ fn grow_carrying(carrying: &mut HashSet<rask_ast::NodeId>, result: &OwnershipRes
     carrying.len() != before
 }
 
-/// What a sequence terminal keeps of the items it's handed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Terminal {
-    /// Every one (`to_vec`, `reduce`).
-    KeepsAll,
-    /// The one it answers with (`find`, `max_by_key`).
-    Picks,
-}
-
 /// Run ownership analysis on a typed program.
 ///
 /// `stdlib_decls` are the stdlib's declarations
@@ -12582,102 +11747,6 @@ fn render_subst(subst: &HashMap<String, Type>, program: &TypedProgram) -> String
         .map(|(p, t)| format!("{} = {}", p, program.types.resolve_type_names(t)))
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-/// Every `Name<Args…>` reachable inside a type, including nested ones.
-/// Does `ty` name one of `params`?
-fn mentions_param(ty: &Type, params: &[String]) -> bool {
-    use rask_types::GenericArg;
-    let go = |t: &Type| mentions_param(t, params);
-    let args = |args: &[GenericArg]| args.iter().any(|a| matches!(a, GenericArg::Type(t) if go(t)));
-    match ty {
-        Type::UnresolvedNamed(name) => params.iter().any(|p| p == name),
-        Type::Generic { args: a, .. } | Type::UnresolvedGeneric { args: a, .. } => args(a),
-        Type::Result { ok, err } => go(ok) || go(err),
-        Type::Array { elem, .. } | Type::RawPtr(elem) | Type::SimdVector { elem, .. } => go(elem),
-        Type::Tuple(elems) | Type::Union(elems) => elems.iter().any(go),
-        Type::Fn { params: ps, ret } => ps.iter().any(|p| go(&p.ty)) || go(ret),
-        _ => false,
-    }
-}
-
-fn collect_generic_instances(
-    ty: &Type,
-    out: &mut Vec<(rask_types::TypeId, Vec<rask_types::GenericArg>)>,
-) {
-    use rask_types::GenericArg;
-    match ty {
-        Type::Generic { base, args } => {
-            out.push((*base, args.clone()));
-            for a in args {
-                if let GenericArg::Type(t) = a {
-                    collect_generic_instances(t, out);
-                }
-            }
-        }
-        Type::UnresolvedGeneric { args, .. } => {
-            for a in args {
-                if let GenericArg::Type(t) = a {
-                    collect_generic_instances(t, out);
-                }
-            }
-        }
-        Type::Result { ok, err } => {
-            collect_generic_instances(ok, out);
-            collect_generic_instances(err, out);
-        }
-        Type::Array { elem, .. } => collect_generic_instances(elem, out),
-        Type::RawPtr(inner) => collect_generic_instances(inner, out),
-        Type::Tuple(elems) | Type::Union(elems) => {
-            for e in elems {
-                collect_generic_instances(e, out);
-            }
-        }
-        Type::Fn { params, ret } => {
-            for p in params {
-                collect_generic_instances(&p.ty, out);
-            }
-            collect_generic_instances(ret, out);
-        }
-        _ => {}
-    }
-}
-
-/// Replace a generic struct's type parameters with the instantiation's
-/// arguments. Parameters reach here as `UnresolvedNamed("T")` — the checker
-/// never resolves them to a TypeId because there's nothing to resolve to.
-fn substitute_params(ty: &Type, subst: &HashMap<&str, &Type>) -> Type {
-    use rask_types::GenericArg;
-    match ty {
-        Type::UnresolvedNamed(name) => match subst.get(name.as_str()) {
-            Some(t) => (*t).clone(),
-            None => ty.clone(),
-        },
-        Type::Result { ok, err } => Type::Result {
-            ok: Box::new(substitute_params(ok, subst)),
-            err: Box::new(substitute_params(err, subst)),
-        },
-        Type::Array { elem, len } => Type::Array {
-            elem: Box::new(substitute_params(elem, subst)),
-            len: len.map(|t| substitute_params(t, subst)),
-        },
-        Type::RawPtr(inner) => Type::RawPtr(Box::new(substitute_params(inner, subst))),
-        Type::Tuple(elems) => {
-            Type::Tuple(elems.iter().map(|e| substitute_params(e, subst)).collect())
-        }
-        Type::Generic { base, args } => Type::Generic {
-            base: *base,
-            args: args
-                .iter()
-                .map(|a| match a {
-                    GenericArg::Type(t) => {
-                        GenericArg::Type(Box::new(substitute_params(t, subst)))
-                    }
-                })
-                .collect(),
-        },
-        _ => ty.clone(),
-    }
 }
 
 /// A parameter declared as `Link<T>`.

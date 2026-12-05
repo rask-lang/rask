@@ -4,6 +4,290 @@
 
 use crate::{MirStmt, MirTerminator, MirType};
 
+/// A field moved out ahead of its refill (`MirFunction::field_moves`).
+#[derive(Debug, Clone)]
+pub struct FieldMove {
+    /// The field as written: `p.names`.
+    pub path: String,
+    pub at: rask_ast::Span,
+}
+
+/// A linear part a pattern matched without naming it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DroppedPart {
+    pub position: DropPosition,
+    /// The part's type, for messages.
+    pub ty: String,
+    pub at: rask_ast::Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DropPosition {
+    /// `_` over the whole value, or over a tuple element.
+    Whole,
+    /// `_` in a variant's or struct's field, or a field a `..` leaves out.
+    Field { constructor: String, field: Option<String>, index: Option<usize> },
+    /// A variant tested by its bare name: `Open` against `Open(Conn)`.
+    Unnamed { variant: String, index: usize, arity: usize },
+    /// A type test with no binding on a `T or E`: `File => {}`.
+    TypeTest { name: String },
+}
+
+/// A resource bound by a test that has another test after it in an `&&`
+/// chain. Where the later test fails, the else can't see the name, so
+/// nothing could consume what it holds.
+#[derive(Debug, Clone)]
+pub struct ChainBinding {
+    pub local: LocalId,
+    /// The binding's type, for messages.
+    pub ty: String,
+    /// The test that bound it.
+    pub at: rask_ast::Span,
+    /// The test right after it.
+    pub next_test: rask_ast::Span,
+}
+
+/// Which generic body a function is a copy of, and at what types.
+#[derive(Debug, Clone)]
+pub struct InstanceOf {
+    /// The declaration's name, as the user wrote it.
+    pub generic: String,
+    /// `T = Conn`, for messages.
+    pub type_args: String,
+    /// Some type argument holds a value that must be consumed. The body
+    /// was checked for ordinary types; this copy can break it.
+    pub linear: bool,
+    /// The type parameter (with what it is here) holding that value.
+    pub linear_param: Option<(String, String)>,
+    /// Calls that drop or copy an element of a container whose elements
+    /// must be consumed here (mem.resources/RC5). The checker allows them in
+    /// the generic body, where `T` is no resource.
+    pub element_losses: Vec<ElementLoss>,
+    /// Type parameters that are not values consumed exactly once here, with
+    /// what they are.
+    pub plain_params: Vec<(String, String)>,
+    /// `take` on a `Shared<T>` where `T` is one of `plain_params`
+    /// (conc.sync/SH9): it empties a box other handles may still read.
+    pub plain_takes: Vec<PlainTake>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PlainTake {
+    pub param: String,
+    pub type_arg: String,
+    pub at: rask_ast::Span,
+}
+
+/// `v.clear()` (drops) or `v.get(i)` (copies) on a container of resources.
+#[derive(Debug, Clone)]
+pub struct ElementLoss {
+    pub method: String,
+    pub copies: bool,
+    pub at: rask_ast::Span,
+}
+
+/// One resource field a linear variable owes: `p.b` of a `Pair` holding
+/// two connections.
+#[derive(Debug, Clone)]
+pub struct FieldDebt {
+    pub owner: LocalId,
+    /// Field indices from the variable down to the resource.
+    pub path: Vec<u32>,
+    /// The path as written, for messages: `p.b`.
+    pub shown: String,
+}
+
+/// A `Heap` freed by `drop`.
+#[derive(Debug, Clone)]
+pub struct HandDrop {
+    pub block: LocalId,
+    /// The argument as written, when it is a field path: `n.held.inner`.
+    pub path: Option<String>,
+    /// The argument's type, for messages.
+    pub ty: String,
+    pub at: rask_ast::Span,
+}
+
+/// A value read in place that isn't Copy: storage something else still
+/// holds, as the program wrote the read.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct View {
+    /// `src.items`, `rows[…]`, `m.get(…)`.
+    pub path: String,
+    /// `src`, `rows`: the variable that holds it.
+    pub root: String,
+    /// The value's type, for messages.
+    pub ty: String,
+    /// The read.
+    pub at: rask_ast::Span,
+    /// `let tmp = src.items`: the name and where it was bound.
+    pub bound: Option<(String, rask_ast::Span)>,
+    /// Bound with `mut`.
+    pub mutable: bool,
+    pub kind: ViewKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ViewKind {
+    /// A struct's field (mem.borrowing/S1).
+    Field,
+    /// An element a container lends (`rows[i]`, `m.get(k)`, mem.borrowing/S3).
+    /// `holder` is the container as written, `lender` its type, for messages.
+    Element { holder: String, lender: String },
+    /// A box read back out of the aggregate that holds it (`s.next? as n`,
+    /// `Cons(_, rest)`, mem.heap/HP3). The aggregate's release frees it, so
+    /// the name borrows it until its block ends.
+    Box,
+}
+
+/// `let found = with rows[0] as r { r.tags.get(0) }`: the local the block's
+/// value lands in, the bindings it outlives, and the value as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithValue {
+    pub value: LocalId,
+    pub bindings: Vec<String>,
+    pub at: rask_ast::Span,
+}
+
+/// `match s { Full(c) => … }`: `c` is read out of `s`'s storage. With `s`
+/// only lent, `c` is on the same loan, and giving it away or returning it
+/// would make a second owner (#1425).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    pub local: LocalId,
+    /// The variable whose storage the pattern read: `s` for `s.val[0]`.
+    pub root: LocalId,
+    /// That variable as written, for messages.
+    pub from: String,
+    /// The pattern.
+    pub at: rask_ast::Span,
+}
+
+/// What holds a place inside a collection's buffer for a stretch of code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HoldForm {
+    /// `with v[i] as x { ... }`
+    With,
+    /// `for x in v { ... }`
+    For,
+    /// `for mutate x in v { ... }`
+    ForMutate,
+}
+
+/// A task that borrows its frame: it runs beside the statements between its
+/// spawn and the one statement that takes its handle, the join
+/// (conc.async/B2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BorrowingTask {
+    /// What the spawn returns. The join is the first statement after the
+    /// spawn handed it, or a copy of it.
+    pub handle: LocalId,
+    /// The task's block, a closure that captures by reference.
+    pub closure: LocalId,
+    pub at: rask_ast::Span,
+}
+
+/// A point in a function being lowered: before statement `index` of
+/// `block`, with `blocks` blocks made so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Position {
+    pub block: BlockId,
+    pub index: usize,
+    pub blocks: u32,
+}
+
+/// The MIR one source statement became: from `start` up to `end`, plus
+/// every block made in between.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StmtWindow {
+    pub start: Position,
+    pub end: Position,
+    pub at: rask_ast::Span,
+    pub kind: WindowKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowKind {
+    Plain,
+    /// An `ensure`, which registers a cleanup.
+    Ensure,
+    /// A `return`, `break` or `continue`, which leaves the scope.
+    Leaves,
+}
+
+/// Why a captured variable may not go to another task.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TaskBoundVar {
+    pub reason: rask_check::TaskBound,
+    /// The checker's type, as written, for the message.
+    pub ty: String,
+    /// A link on its own, or an optional one.
+    pub bare_link: bool,
+}
+
+/// A task spawned with copies of its captures: its block outlives the
+/// frame, so nothing it writes to a capture reaches the frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CarryingTask {
+    /// The task's block, a closure that carries its captures.
+    pub closure: LocalId,
+    pub at: rask_ast::Span,
+    /// Each capture that isn't Copy, by its offset in the environment, and
+    /// the local the frame named. A clone or a take out of a place may
+    /// stand in for that local in the closure's captures.
+    pub sources: Vec<(u32, LocalId)>,
+}
+
+/// A `with` block or a loop that holds a place inside a collection, so the
+/// collection may not be resized or replaced until it ends (mem.borrowing/W2,
+/// ctrl.loops/LP8, LP14).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hold {
+    /// The collection, or the local its address or value was read into.
+    pub source: LocalId,
+    /// The bytes of `source` the collection sits in, when it is a field of
+    /// it: offset and length.
+    pub part: Option<(u32, u32)>,
+    /// The collection as written, for messages.
+    pub collection: String,
+    pub form: HoldForm,
+    /// The binding (`with`) or the loop header.
+    pub at: rask_ast::Span,
+    /// The name bound to the element where it sits, when there is one
+    /// (`with v[0] as x`, `for mutate x in v`): the collection still owns it.
+    pub binding: Option<(LocalId, String)>,
+    /// `for x in v`: the binding, a copy of an element `v` still owns, so
+    /// the body may read it but not carry it off.
+    pub item: Option<LocalId>,
+    /// The statements of the body, by block and position.
+    pub body: Vec<(BlockId, usize)>,
+}
+
+/// A block scope: the variables declared in it end with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scope {
+    /// The enclosing scope.
+    pub parent: u32,
+    /// Where the scope's normal path ends: the block and the number of its
+    /// statements before the end. A `break` or `return` out of it leaves
+    /// elsewhere.
+    pub end: Option<(BlockId, usize)>,
+}
+
+/// What a linear variable owes, for the message when it isn't paid.
+#[derive(Debug, Clone, Default)]
+pub struct Owed {
+    /// The calls that would consume it, spelled for the fix
+    /// (`conn.close()`, `drop(frame)`); empty when the type names none.
+    pub consume: Vec<String>,
+    /// Where the resource sits when no field path reaches it ("a tuple"),
+    /// so the whole variable is owed.
+    pub opaque: Option<String>,
+    /// The type, when a bare statement produced the value and nothing ever
+    /// named it: `spawn { ... }` with no `let`.
+    pub discarded: Option<String>,
+}
+
 /// MIR function
 #[derive(Debug, Clone)]
 pub struct MirFunction {
@@ -11,8 +295,109 @@ pub struct MirFunction {
     /// The variables whose values move rather than copy: their type isn't
     /// Copy, so handing one on leaves the name empty. Filled where lowering
     /// reads a variable by name, so a variable nothing reads isn't listed.
-    /// The ownership check reads it (v0.8 part B).
-    pub moving_locals: std::collections::BTreeSet<LocalId>,
+    /// The ownership check reads it (v0.8 part B), with why each type
+    /// moves for the message.
+    pub moving_locals: std::collections::BTreeMap<LocalId, rask_check::MoveCause>,
+    /// The parameters written in the source, with where each is declared.
+    /// A parameter lowering adds itself (a closure's environment, a
+    /// wrapper's forwarded argument) isn't listed; the ownership check
+    /// judges only these.
+    pub declared_params: Vec<DeclaredParam>,
+    /// A closure body's captures that the frame which built the closure
+    /// still owns: everything but a task block's. The body may read them
+    /// but not give them away (mem.closures/CM4).
+    pub borrowed_captures: Vec<BorrowedCapture>,
+    /// The variables whose value has to be consumed exactly once (a
+    /// resource, a `Heap`, a container of them), from the checker's type.
+    /// The ownership check reports one still held where the function ends.
+    pub linear_locals: std::collections::BTreeMap<LocalId, Owed>,
+    /// Temporaries holding `none`: a linear variable given one owes nothing.
+    pub empty_values: std::collections::BTreeSet<LocalId>,
+    /// Locals holding a field read that isn't Copy: a view of storage the
+    /// struct still holds (mem.borrowing/S1). The temporary the read lands
+    /// in, and a `let` bound straight to one.
+    pub views: std::collections::BTreeMap<LocalId, View>,
+    /// The values `with` blocks end in, which outlive the block's bindings.
+    pub with_values: Vec<WithValue>,
+    /// The `with` blocks and loops holding a place in a collection.
+    pub holds: Vec<Hold>,
+    /// Names a pattern bound out of another variable's storage.
+    pub parts: Vec<Part>,
+    /// Where `discard x` released a value: the span of the `Drop` lowering
+    /// emitted for it. Reading the value after is reading a discarded one.
+    pub discards: Vec<rask_ast::Span>,
+    /// Where `drop(x)` freed a `Heap` by hand: the block it freed, and the
+    /// argument as written when it is a field path (`h.inner`), for messages.
+    pub hand_drops: Vec<HandDrop>,
+    /// Where a pattern over a value this frame owns matched a linear part
+    /// and named nothing for it: the part is dropped.
+    pub dropped_parts: Vec<DroppedPart>,
+    /// Resources bound mid-chain; each leaks where a later test fails.
+    pub chain_bindings: Vec<ChainBinding>,
+    /// Temporaries that take a variable's value where they are assigned,
+    /// like a named variable would: a tuple or list element moved in as it
+    /// is read, ahead of the store that builds the literal, or the field
+    /// `take self.link` reads before it leaves `none` behind.
+    pub taking_temps: std::collections::BTreeSet<LocalId>,
+    /// Linear variables that owe field by field: each resource inside a
+    /// plain struct is its own debt, paid when that field is given away.
+    pub field_debts: Vec<FieldDebt>,
+    /// The generic declaration and type arguments this function is a copy
+    /// of. A mistake found in a copy whose type arguments must be consumed
+    /// is reported at the call that chose them.
+    pub instance: Option<InstanceOf>,
+    /// Block scopes, by id. Scope 0 is the body.
+    pub scopes: Vec<Scope>,
+    /// The scope each named variable was declared in. A variable ends with
+    /// its scope; one missing here lives as long as the body.
+    pub local_scopes: std::collections::BTreeMap<LocalId, u32>,
+    /// For each box view (`ViewKind::Box`), the statements its block runs
+    /// after the binding, by block and position: while they run, what holds
+    /// the box may not be given away or written over.
+    pub box_scopes: std::collections::BTreeMap<LocalId, Vec<(BlockId, usize)>>,
+    /// Field reads that move the value out ahead of a refill (`let old =
+    /// p.f` before `p.f = …`, mem.parameters/PM7), by the local the take
+    /// lands in. Until the refill the field is empty: nothing may read it.
+    pub field_moves: std::collections::BTreeMap<LocalId, FieldMove>,
+    /// Locals holding a module const's value. Every function reads the
+    /// same const, so none owns it: giving one away is refused
+    /// (mem.ownership/O11).
+    pub const_locals: std::collections::BTreeSet<LocalId>,
+    /// Temporaries whose building hands nothing on: one that wraps an
+    /// argument into the `T?` a borrowed parameter declares (`greet(ada)`
+    /// for `p: Profile?`), which the callee only reads, and an enum
+    /// `.clone()`'s shallow copy, whose references are taken right after.
+    pub copies_in: std::collections::BTreeSet<LocalId>,
+    /// Tasks that borrow this frame (conc.async/S5), each with the code
+    /// that runs beside it up to its join.
+    pub borrowing_tasks: Vec<BorrowingTask>,
+    /// Locals holding a `Local` box, or a value with one inside. MIR types
+    /// erase the strategy, so lowering says which (conc.async/B3: a task
+    /// and the code beside it may not both name one).
+    pub local_boxes: std::collections::BTreeSet<LocalId>,
+    /// Variables declared `let`. A rack held by one is read-only: writing
+    /// one of its nodes through a link needs `mut` (mem.racks).
+    pub let_locals: std::collections::BTreeSet<LocalId>,
+    /// Variables a closure captures that may not go to another task: a
+    /// link or a `Local` box, however deep (mem.ownership/T2,
+    /// conc.sync/SH7). MIR types erase what a `Vec` holds, so lowering
+    /// asks the checker's type.
+    pub task_bound: std::collections::BTreeMap<LocalId, TaskBoundVar>,
+    /// The name the program declared: `close` for `Conn_close`. None for
+    /// a function lowering made itself. Messages name a callee by it.
+    pub source_name: Option<String>,
+    /// The tasks spawned here that carry their captures: each works on its
+    /// own copy of what it captured (conc.async/S4).
+    pub carrying_tasks: Vec<CarryingTask>,
+    /// Blocks that return because a `try` failed and no handler caught it:
+    /// the error leaves the function there.
+    pub try_exits: std::collections::BTreeSet<BlockId>,
+    /// Each source statement's stretch of MIR, outside `ensure` bodies, in
+    /// the order lowering finished them.
+    pub windows: Vec<StmtWindow>,
+    /// The parameter a stdlib method's declaration says its result points
+    /// into (`Vec.max_by_key` hands back an element of `self`).
+    pub lends_from: Option<usize>,
     pub params: Vec<MirLocal>,
     pub ret_ty: MirType,
     pub locals: Vec<MirLocal>,
@@ -90,3 +475,62 @@ pub struct BlockId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LocalId(pub u32);
+
+/// A capture a closure body reads but doesn't own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BorrowedCapture {
+    pub local: LocalId,
+    /// Where the closure is.
+    pub closure_at: rask_ast::Span,
+    /// Its type as written, for messages.
+    pub ty: String,
+    /// Its value has to be consumed exactly once, so a copy is no way out.
+    pub linear: bool,
+    /// The closure outlives its frame, so the value moved into its
+    /// environment (mem.closures/CM2).
+    pub carried: bool,
+    /// A clone of the closure can clone it: a carried capture that can't
+    /// be cloned makes the closure value uncloneable (mem.closures/CV4).
+    /// True for a lent parameter's, which the environment only points at.
+    pub cloneable: bool,
+    /// The enclosing function's parameter without `take`, when that is
+    /// what was captured: its caller owns it, whoever runs the closure.
+    pub param: Option<DeclaredParam>,
+}
+
+/// A parameter the program wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredParam {
+    pub local: LocalId,
+    /// Where its name is written.
+    pub at: rask_ast::Span,
+    /// A closure's parameter, written between the pipes.
+    pub of_closure: bool,
+    /// Its value has to be consumed exactly once. Behind `mutate` that
+    /// makes it a loan: nothing could be put back that the caller could
+    /// consume, so it can't be handed on.
+    pub linear: bool,
+    /// Whether its type as the function declares it is Copy. `Unknown` for
+    /// a type parameter without a `Copy` bound: the generic body is judged,
+    /// not the instance, so whether it moves depends on the caller (see
+    /// `check::lender`).
+    pub declared: rask_check::CopyVerdict,
+    /// Declared `deleting`: the function may delete rack nodes through it
+    /// that the caller never named (analysis.fourth-option).
+    pub deleting: bool,
+    /// Its declared type is or holds a rack, however deep: in a field, a
+    /// `Vec`'s elements or a type argument. MIR's `Vec` doesn't say what it
+    /// holds, so the checker's answer rides here.
+    pub holds_rack: bool,
+    /// What a `mutate` parameter passed by pointer points at: its local is
+    /// a `Ptr`, and this is the type the program wrote (`mutate s: Rack<T>`).
+    pub pointee: Option<MirType>,
+    /// A sequence loop's item, as its body's parameter: the sequence, as
+    /// written, lends it for one pass of the loop at the span, and takes it
+    /// back after (type.sequence/SEQ34).
+    pub lent_by: Option<(String, rask_ast::Span)>,
+    /// When `declared` is `Unknown`: the type this copy of the body gives it,
+    /// if that type moves. Something the body may do with any `T` can be
+    /// wrong for this one, and the call that chose it is told.
+    pub moves_here: Option<String>,
+}

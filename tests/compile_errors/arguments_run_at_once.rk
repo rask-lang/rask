@@ -34,7 +34,7 @@ func apply2(r: func(func(), func()), a: func()) {
 }
 
 func aliased(f: func()) {
-    let g = f
+    let g = f.clone()
     let h = ThreadPool.spawn(requires_pool: false) { g() }
     f()
     h.join()!

@@ -49,8 +49,8 @@ extend Holder<T> {
     }
 
     // Two hops, both with their own parameter, to pin that it isn't one level.
-    public func mapped_twice(self, f: func(T) -> U) -> Sequence<U> {
-        return self.walk().map(f).map(|u| u)
+    public func mapped_twice(self, f: func(T) -> U) -> Sequence<U> where U: Cloneable {
+        return self.walk().map(f).map(|u| u.clone())
     }
 }
 

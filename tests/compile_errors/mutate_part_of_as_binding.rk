@@ -32,6 +32,13 @@ func part_of_param(pair: (string, i64)) {
     bump(mutate pair.1)
 }
 
+struct Player { health: i32, score: i32 }
+
+func bad_heal(p: Player) {
+    // ERROR: cannot mutate parameter `p` — read-only by default [E0321]
+    p.health += 10
+}
+
 // Fine: the part of a `mut` binding is written in place.
 func part_of_mut() -> i64 {
     mut pair = ("a", 1)

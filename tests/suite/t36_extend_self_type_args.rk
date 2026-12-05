@@ -25,8 +25,9 @@ struct Pair<A, B> {
 
 // The parameters sit directly under the brackets — the case that always worked.
 extend Pair<A, B> {
-    public func swapped(self) -> Pair<B, A> {
-        return Pair<B, A>(first: self.second, second: self.first)
+    public func swapped(take self) -> Pair<B, A> {
+        let Pair(first, second) = self
+        return Pair<B, A>(first: second, second: first)
     }
 }
 

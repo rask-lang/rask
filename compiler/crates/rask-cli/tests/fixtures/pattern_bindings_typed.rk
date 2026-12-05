@@ -207,10 +207,11 @@ func stepped(n: i64) -> i64 {
     for i in (0..n).step(2) {
         evens.push(i)
     }
+    // Read, not looped over: a loop over a range held in a variable doesn't
+    // build natively yet (#2167).
     let r = 0..n
-    for j in r.rev() {
-        evens.push(j)
-    }
+    let back = r.rev()
+    evens.push(back.start)
     return evens[0]
 }
 

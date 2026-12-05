@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // A function value's type carries each parameter's mode (type.functions/FT1).
 // A function only fits a type with its own modes, and a call through the
-// value passes its arguments the way a direct call would (#1478).
+// value passes its arguments the way a direct call would (#1478). A `take`
+// argument moving through a value is in take_through_function_value.rk:
+// ownership is checked once types are.
 
 func stash(take p: Vec<i64>) -> Vec<i64> {
     return p
@@ -37,12 +39,6 @@ func modes_differ() {
 }
 
 func calls_through_values() {
-    let take_it: func(take Vec<i64>) -> u64 = consume
-    let v: Vec<i64> = [1, 2]
-    println("{take_it(v)}")
-    // ERROR: `v` went to a `take` parameter through the value [E0800]
-    println("{v.len()}")
-
     let grow_it = grow
     mut w: Vec<i64> = [1]
     // ERROR: the `mutate` marker is required through a value too [E0373]

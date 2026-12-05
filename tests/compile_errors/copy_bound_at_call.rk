@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `T: Copy` is checked at the call (type.generics/G1a): a `Vec` is never
+// Copy, so it can't be the `T`. Nor a `Shared`: it's a counted reference,
+// and copying its bits would take no reference.
+
+import sync.Shared
+
+struct Wrapper<T> {
+    value: T
+}
+
+func wrap<T: Copy>(value: T) -> Wrapper<T> {
+    return Wrapper(value)
+}
+
+func not_copy() {
+    let v: Vec<i64> = [1]
+    // ERROR: `Vec<i64>` isn't Copy, and `wrap` needs `T: Copy` [E0333]
+    let w = wrap(v)
+    println(w.value.len())
+}
+
+func shared_isnt_copy() {
+    // ERROR: `Shared<i64, Readers>` isn't Copy [E0333]
+    let w = wrap(Shared.new(2))
+    println("{w.value.read()}")
+}
+
+func main() {}

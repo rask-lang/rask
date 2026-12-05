@@ -48,7 +48,7 @@ func wrapped(x: f32) -> f32 or Oops {
     return x
 }
 
-func same<T>(x: T) -> T {
+func same<T: Copy>(x: T) -> T {
     return x
 }
 

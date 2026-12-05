@@ -2505,6 +2505,9 @@ impl<'a> MirLowerer<'a> {
             self.pick_winner(setup, found, found_pos, enumerated)
         };
         self.fill_present(answer, value);
+        if !takes {
+            self.builder.note_lent_answer(answer);
+        }
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: done_block }));
         self.builder.switch_to_block(done_block);
         Ok((MirOperand::Local(answer), opt_ty))

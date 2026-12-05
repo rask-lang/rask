@@ -128,7 +128,6 @@ rask lex file.rk        # Token stream
 rask parse file.rk      # AST (debug-printed declarations)
 rask resolve file.rk    # Symbol table + resolution map
 rask check file.rk      # Type assignments + type definitions
-rask ownership file.rk  # Ownership/borrow verification
 rask mono file.rk       # Monomorphized functions + memory layouts
 rask mir file.rk        # MIR control-flow graphs
 ```

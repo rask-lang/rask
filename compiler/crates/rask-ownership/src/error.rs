@@ -14,14 +14,8 @@ pub struct OwnershipError {
 /// Why a value was moved instead of copied.
 #[derive(Debug, Clone)]
 pub enum MoveReason {
-    /// Type exceeds the 16-byte copy threshold.
-    SizeExceedsThreshold { type_name: String, size: usize },
-    /// Type owns heap memory (String, Vec, Map).
-    OwnsHeapMemory { type_name: String },
-    /// Type is marked @unique.
-    Unique { type_name: String },
-    /// Type is marked @resource.
-    Resource { type_name: String },
+    /// The type itself moves: its size, heap memory, `@unique`, `@resource`.
+    Type(rask_check::MoveCause),
     /// A `Link<T>` whose node was deleted. Not a move at all: the pointer stayed
     /// put and the thing it pointed at was freed, so every name for it is dead.
     /// The move checker is only the mechanism that proves it (analysis.fourth-option).
@@ -38,8 +32,6 @@ pub enum MoveReason {
     /// The binding holds an `Owned` box — `own` allocated it and something has
     /// already consumed it, so a second use is a second free (mem.linear/L3).
     Owned,
-    /// Unknown or generic type.
-    Unknown,
 }
 
 /// The kind of ownership error.
@@ -63,26 +55,12 @@ pub enum OwnershipErrorKind {
         reason: MoveReason,
     },
 
-    /// struct.c-interop/CB6: a closure that captures, handed to C as a bare
-    /// function pointer. C calls the code with nowhere to find the captures.
-    #[error("a closure handed to C as a function pointer captures `{captured}`")]
-    CCallbackCaptures {
-        captured: String,
-    },
-
     /// conc.async/S5: a task that leaves its block names something it only
     /// borrows.
     #[error("a task that outlives this block reads `{name}`, which is only borrowed")]
     TaskCapturesBorrow {
         name: String,
         lender: Lender,
-    },
-
-    /// mem.value/VS11: `[x; n]` copies `x` into every slot, and `x` moves.
-    #[error("`[x; n]` repeats a `{ty}`, which isn't Copy")]
-    RepeatNotCopy {
-        ty: String,
-        reason: MoveReason,
     },
 
     /// mem.closures/CV4: a carrying closure holds a value that can't be
@@ -125,7 +103,8 @@ pub enum OwnershipErrorKind {
         path: String,
         /// The parameter the path starts at.
         root: String,
-        field_ty: String,
+        /// The value's type, when the checker that found it knows it.
+        field_ty: Option<String>,
         /// Where the parameter is declared, to point at and suggest `take` on.
         declared_at: Span,
         is_mutate: bool,
@@ -216,30 +195,6 @@ pub enum OwnershipErrorKind {
         sink: Option<String>,
     },
 
-    /// type.sequence/SEQ34, SEQ47: a terminal that keeps items (`to_vec`,
-    /// `to_map`, `reduce`, or a pick like `find` over a sequence that isn't
-    /// a collection) handed items that aren't Copy and that the chain only
-    /// lends. It owns nothing it could keep, and it doesn't deep-clone on its
-    /// own.
-    #[error("`{terminal}` has nothing it may keep — `{elem}` is lent, not owned")]
-    KeepsLentItems {
-        terminal: String,
-        /// The item type, as written for the reader.
-        elem: String,
-        /// What the items come from: `rows`, `vecs()`, `s`.
-        lender: String,
-        /// The lender is a collection, which still holds every item.
-        collection: bool,
-    },
-
-    /// type.sequence/SEQ47: `Vec.zip` over elements that aren't Copy. It
-    /// lends both vectors, so a pair has no element of its own to hold.
-    #[error("`zip` can't pair `{elem}` — both vectors only lend their elements")]
-    ZipOfLentItems {
-        /// The element type, as written for the reader.
-        elem: String,
-    },
-
     /// mem.linear/L1–L6 with mem.parameters/PM1: a parameter the caller only
     /// lent out can't be given away.
     ///
@@ -282,37 +237,6 @@ pub enum OwnershipErrorKind {
         maybe: bool,
     },
 
-    /// SM2: a `@small` type grew past the 16-byte copy threshold.
-    ///
-    /// The break belongs at the annotation, not at the call sites: adding a
-    /// field that pushes a struct over the threshold flips every assignment
-    /// from copy to move, and those errors land wherever the type is *used*,
-    /// with only the `MoveReason` note connecting them back.
-    #[error("`@small` type `{type_name}` outgrew the copy threshold — {size} bytes, limit is 16")]
-    SmallTypeTooBig {
-        type_name: String,
-        size: usize,
-        /// The field that took it over, with its own size, for the message.
-        offending_field: Option<(String, usize)>,
-    },
-
-    /// SM3: one instantiation of a `@small` generic type doesn't fit.
-    ///
-    /// The fence is a promise about every instantiation, not just the ones the
-    /// author had in mind. `@small struct Pair<T>` is 16 bytes at `Pair<i64>`
-    /// and 32 at `Pair<string>` — the second one silently breaks the promise
-    /// callers were reading off the annotation.
-    #[error("`@small` type `{type_name}` outgrew the copy threshold at this instantiation — {size} bytes, limit is 16")]
-    SmallInstantiationTooBig {
-        /// The instantiation as written, e.g. `Pair<string>`.
-        type_name: String,
-        /// The bare generic name, for the fix line.
-        base_name: String,
-        size: usize,
-        /// The field that took it over, with its own size and its type.
-        offending_field: Option<(String, usize, String)>,
-    },
-
     /// Conflicting access to a value (e.g., trying to write while someone is reading).
     #[error("cannot {requested} `{name}` - it's already being {existing}")]
     BorrowConflict {
@@ -341,12 +265,13 @@ pub enum OwnershipErrorKind {
         element: bool,
     },
 
-    /// `let name = p.f` moved the field out, and this reads it (or the value
-    /// around it) before the refill puts one back.
-    #[error("`{path}` read while `{name}` has it")]
+    /// `let name = p.f` moved the field out, or a `take self` call on it
+    /// did (no `name` then), and this reads it (or the value around it)
+    /// before a refill puts one back.
+    #[error("`{path}` read after it was moved out")]
     TakenFieldRead {
         path: String,
-        name: String,
+        name: Option<String>,
         /// The read that moved it out.
         taken_at: Span,
     },
@@ -759,6 +684,8 @@ pub enum OwnershipErrorKind {
     ScopeLimitedClosureEscapes {
         name: String,
         points_at: Option<String>,
+        /// It escapes by a `return`, past every variable of the frame.
+        returned: bool,
     },
 
     /// A spawned task writes a capture nothing reads back. The task works on a
@@ -825,12 +752,6 @@ pub enum OwnershipErrorKind {
         type_arg: String,
         read_at: Span,
     },
-
-    /// mem.resources/RC5: `for x in v.take_all()` over elements that must be
-    /// consumed. The loop owns the drained vector, so leaving it early drops
-    /// what's left.
-    #[error("a `for` over `take_all()` drops what's left if it exits early")]
-    DrainLoopOverLinear,
 
     /// mem.resources/RC5 per instantiation: a generic body calls a method that
     /// drops or copies elements of a `Vec<T>`/`Map`, and this call makes `T`
@@ -955,6 +876,8 @@ pub enum LinearDiscardPosition {
         index: usize,
         arity: usize,
     },
+    /// A type test with no binding on a `T or E`: `File => {}`.
+    TypeTest { name: String },
 }
 
 /// User-friendly access kind for error messages.

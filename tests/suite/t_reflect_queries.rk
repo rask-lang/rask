@@ -56,12 +56,12 @@ struct Holder<T> {
 }
 
 extend Holder<T> {
-    public func get(self) -> T {
-        return self.item
+    public func get(self) -> T where T: Cloneable {
+        return self.item.clone()
     }
 }
 
-extend Holder<T> where T: Comparable {
+extend Holder<T> where T: Comparable + Copy {
     public func larger(self, other: T) -> T {
         if self.item > other {
             return self.item
@@ -170,7 +170,7 @@ test "std.reflect/methods on a generic type substitutes the argument" {
 }
 
 test "std.reflect/methods drops a where-block the argument doesn't meet" {
-    // `larger` lives in `extend Holder<T> where T: Comparable`.
+    // `larger` lives in `extend Holder<T> where T: Comparable + Copy`.
     assert reflect.has_method<Holder<i64>>("larger")
     assert !reflect.has_method<Holder<Point?>>("larger")
 }

@@ -25,7 +25,7 @@ struct Pair<A, B> {
     public b: B
 }
 
-func first<T>(h: Holder<T>) -> T {
+func first<T>(take h: Holder<T>) -> T {
     return h.v
 }
 

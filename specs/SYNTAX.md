@@ -592,8 +592,9 @@ for w in widgets { w.draw() }    // Dynamic dispatch
 Single uppercase letters in type position are automatically type parameters:
 
 ```rask
-// T is automatically a type parameter (no <T> declaration needed)
-func identity(x: T) -> T {
+// T is automatically a type parameter (no <T> declaration needed).
+// `take`: a T might be a moving type, so giving it back needs ownership.
+func identity(take x: T) -> T {
     return x
 }
 
@@ -605,7 +606,7 @@ struct Pair {
 
 **Same name = same type:**
 ```rask
-func swap(a: T, b: T) -> (T, T) {
+func swap(take a: T, take b: T) -> (T, T) {
     return (b, a)  // Both T must be the same type
 }
 ```

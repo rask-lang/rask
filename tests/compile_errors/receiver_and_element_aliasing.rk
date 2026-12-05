@@ -36,3 +36,17 @@ func main() {
     both(mutate v[0], mutate v[1])
     b.absorb(b.clone())
 }
+
+// A write to one field beside a read of the whole object: the callee holds
+// both at once.
+struct Player { health: i32, score: i32 }
+
+func field_and_whole(mutate a: i32, b: Player) -> i32 {
+    return b.score
+}
+
+func overlapping_borrow() {
+    mut p = Player(health: 50, score: 10)
+    // ERROR: cannot borrow `p` while `p.health` is mutably borrowed [E0870]
+    let n = field_and_whole(mutate p.health, p)
+}

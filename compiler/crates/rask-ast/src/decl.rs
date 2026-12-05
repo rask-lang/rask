@@ -240,10 +240,12 @@ impl FnDecl {
             shrinks: has("shrinks"),
             reorders: has("reorders"),
             drops_elements: has("drops_elements"),
+            empties: has("empties"),
             copies_elements: has("copies_elements"),
             moves_out: has("moves_out"),
             places_node: has("places_node"),
             eager_callback: has("eager_callback"),
+            deferred_callback: has("deferred_callback"),
             blocks: has("blocks"),
             prints: has("prints"),
             ambient: has("ambient"),
@@ -282,6 +284,9 @@ pub struct DeclaredEffects {
     /// Refused on a container whose elements must be consumed
     /// (mem.resources/RC5).
     pub drops_elements: bool,
+    /// Leaves the receiver empty (`clear`, not `remove_where`): whatever it
+    /// held before, it holds none of afterwards.
+    pub empties: bool,
     /// Hands out a copy of an element (`get`, `first`, `clone`). Refused on
     /// a container whose elements must be consumed: a copy would be a second
     /// owner (RC5).
@@ -300,6 +305,11 @@ pub struct DeclaredEffects {
     /// has no body to read has to be assumed to keep it, as a lazy adapter
     /// does, so the caller releases nothing it passed.
     pub eager_callback: bool,
+    /// Keeps the closure it is handed and runs it later, when the receiver is
+    /// applied (`Staged.relink`). Other deletes may run first, so the closure
+    /// may not capture a link or a `Local` box of its own: the links it gets
+    /// as arguments are the ones checked alive (mem.racks/RK20, E0963).
+    pub deferred_callback: bool,
     /// Can park the thread until something outside it happens: a syscall,
     /// `sleep`, a channel op, a `join`.
     pub blocks: bool,
@@ -316,6 +326,27 @@ pub struct DeclaredEffects {
     pub acquires: bool,
     /// An atomic operation that only writes: the release half and nothing else.
     pub releases: bool,
+}
+
+impl DeclaredEffects {
+    /// Says nothing: what an operation lowering makes up starts from.
+    pub const NONE: Self = Self {
+        grows: false,
+        shrinks: false,
+        reorders: false,
+        drops_elements: false,
+        empties: false,
+        copies_elements: false,
+        moves_out: false,
+        places_node: false,
+        eager_callback: false,
+        deferred_callback: false,
+        blocks: false,
+        prints: false,
+        ambient: false,
+        acquires: false,
+        releases: false,
+    };
 }
 
 impl DeclaredEffects {

@@ -22,8 +22,8 @@ struct Wrapper<T> {
 }
 
 extend Wrapper {
-    func get(self) -> T {
-        return self.value
+    func get(self) -> T where T: Cloneable {
+        return self.value.clone()
     }
 
     // A method mentioning a type parameter of its *own* — the #887 shape, where
@@ -36,7 +36,7 @@ extend Wrapper {
 }
 
 // The free-function form, which works — the control.
-func get_free<T>(w: Wrapper<T>) -> T {
+func get_free<T: Copy>(w: Wrapper<T>) -> T {
     return w.value
 }
 

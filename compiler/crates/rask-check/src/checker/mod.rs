@@ -47,7 +47,7 @@ pub use inference::{TypeConstraint, InferenceContext};
 pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, MapKeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch};
 pub use parse_type::resolve_type_expr;
 
-pub use generics::{bind_header_pattern, bind_header_patterns};
+pub use generics::{bind_header_pattern, bind_header_patterns, header_pattern_names};
 pub use declarations::header_type_params;
 
 use borrow::ActiveBorrow;
@@ -631,6 +631,9 @@ pub struct TypeChecker {
     /// then. Checked after solving, once the element type is settled, for a
     /// method that would drop or copy an element that must be consumed.
     pub(super) pending_element_uses: Vec<(rask_ast::Span, Type, String)>,
+    /// `for` loops over a value rather than a place, with its type: the loop
+    /// owns it, so its elements mustn't need consuming.
+    pub(super) pending_owned_loops: Vec<(rask_ast::Span, Type)>,
     /// `@noreturn` bodies, with the function's name and where it ends, checked
     /// after solving for a path that reaches the end.
     pub(super) pending_noreturn_bodies: Vec<(String, Vec<rask_ast::stmt::Stmt>, rask_ast::Span)>,
@@ -664,7 +667,8 @@ pub struct TypeChecker {
     pub(super) pending_catch_void_checks: Vec<(Type, rask_ast::Span)>,
     /// conc.sync/SH9: payloads of `Shared.take()` calls, checked for
     /// linearity once `Shared.new(5)` has defaulted its literal.
-    pub(super) pending_shared_takes: Vec<(Type, rask_ast::Span)>,
+    pub(super) pending_shared_takes: Vec<(Type, Option<NodeId>, rask_ast::Span)>,
+    pub(super) generic_shared_takes: HashMap<NodeId, String>,
     /// Method call arguments written `E.V`: the call's node, the argument's
     /// node, the variant and its span. Asked once every call has resolved,
     /// against `order_calls` (mem.atomics/AT6).
@@ -862,6 +866,7 @@ impl TypeChecker {
             closure_return_expectations: HashMap::new(),
             pending_linear_containers: Vec::new(),
             pending_element_uses: Vec::new(),
+            pending_owned_loops: Vec::new(),
             pending_noreturn_bodies: Vec::new(),
             pending_shared_fields: Vec::new(),
 
@@ -872,6 +877,7 @@ impl TypeChecker {
             pending_result_validations: Vec::new(),
             pending_catch_void_checks: Vec::new(),
             pending_shared_takes: Vec::new(),
+            generic_shared_takes: HashMap::new(),
             pending_atomic_orders: Vec::new(),
             order_calls: HashMap::new(),
         }
@@ -1098,6 +1104,7 @@ impl TypeChecker {
         // concrete.
         self.validate_pending_linear_containers();
         self.validate_pending_element_uses();
+        self.validate_pending_owned_loops();
         for (function_name, body, span) in std::mem::take(&mut self.pending_noreturn_bodies) {
             if !self.has_explicit_return(&body) {
                 self.errors.push(TypeError::NoReturnFinishes { function_name, span });
@@ -1407,7 +1414,9 @@ impl TypeChecker {
             error_wraps,
             pattern_targets,
             fallback_keeps_shape,
+            item_terminals: HashMap::new(),
             err_returns,
+            generic_shared_takes: std::mem::take(&mut self.generic_shared_takes),
             // Ownership fills this in; the checker has no say in it.
             escaping_closures: std::collections::HashSet::new(),
             closure_captures: HashMap::new(),
@@ -1771,6 +1780,11 @@ pub fn typecheck(
     let (mut typed, mut errors) = checker.check_lenient_with_stdlib(&bodies, decls);
     errors.extend(crate::unused_results::unused_results(decls, &typed));
     errors.extend(crate::unused_results::unused_results(&bodies, &typed));
+    typed.item_terminals = crate::lent_items::item_terminals(&[stdlib_decls, decls]);
+    errors.extend(crate::size_fences::check(decls, &typed));
+    errors.extend(crate::lent_items::check(decls, &typed));
+    errors.extend(crate::repeat_copy::check(decls, &typed));
+    errors.extend(crate::c_callbacks::check(decls, &typed));
     typed.attach_derived(decls);
     (typed, errors)
 }

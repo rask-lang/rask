@@ -268,8 +268,8 @@ impl<'a> MirLowerer<'a> {
     /// A function value where C wants a function pointer (CB1, CB2): the
     /// code address of an `extern "C"` function, or a closure that captures
     /// nothing, compiled as one. The checker has already refused a Rask
-    /// function; a closure that captures is refused here, since only this
-    /// pass knows what it captured.
+    /// function and a closure that captures (CB6), so the capture error
+    /// below is an invariant, not a user's error.
     pub(super) fn lower_c_fn_pointer(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
         match &expr.kind {
             rask_ast::expr::ExprKind::Ident(name) => {
@@ -344,6 +344,22 @@ impl<'a> MirLowerer<'a> {
         let for_spawn = task != TaskRole::NotTask;
         // 1. Collect free variables (captures from enclosing scope)
         let free_vars = self.collect_free_vars(body, params);
+        for (name, outer, ty, _) in &free_vars {
+            // The checker's type where the body reads it: every binding form
+            // has one there, a tuple pattern's names included.
+            let mut first = None;
+            rask_ast::visit::walk_expr_pruned(body, &mut |e| {
+                if first.is_none() && matches!(&e.kind, rask_ast::expr::ExprKind::Ident(n) if n == name) {
+                    first = Some(e.id);
+                }
+                first.is_none()
+            });
+            let Some(checked) = first.and_then(|id| self.ctx.lookup_raw_type(id)).map(std::borrow::Cow::into_owned) else { continue };
+            let Some(reason) = self.ctx.type_defs.task_bound(&checked) else { continue };
+            let bare_link = ty.as_link().is_some() || matches!(ty, MirType::Option(inner) if inner.as_link().is_some());
+            let ty = self.ctx.type_defs.display_type_names(&checked).to_string();
+            self.builder.note_task_bound(*outer, crate::TaskBoundVar { reason, ty, bare_link });
+        }
 
         // 2. Generate unique name for the closure function
         let closure_name = self.next_closure_name();
@@ -387,7 +403,7 @@ impl<'a> MirLowerer<'a> {
             crate::CaptureAccess::Borrowed
         };
         let mut captures = crate::stmt::lay_out_captures(
-            free_vars.iter().map(|(_, id, ty, copy)| (*id, ty.clone(), by_ref, *copy)),
+            free_vars.iter().map(|(_, id, ty, moves)| (*id, ty.clone(), by_ref, moves.is_none())),
             self.ctx.target(),
         );
         // CM3: a carried capture that is a lent parameter of this frame is the
@@ -413,6 +429,13 @@ impl<'a> MirLowerer<'a> {
             } else {
                 None
             };
+        }
+        // A capture carried in by value moves the variable into the closure,
+        // which the ownership check reads as a move like any other.
+        for (cap, (.., moves)) in captures.iter().zip(free_vars.iter()) {
+            if let (false, Some(cause), false, Some(_)) = (cap.by_ref, moves, cap.lent, &cap.owns) {
+                self.builder.note_moving(cap.local_id, cause.clone());
+            }
         }
 
         // 4. Synthesize a MIR function for the closure body.
@@ -489,6 +512,18 @@ impl<'a> MirLowerer<'a> {
             let (scalar_mutate, _) = super::mutate_param_passing(mode, &param.name, &param_ty);
             let local_ty = if scalar_mutate.is_some() { MirType::Ptr } else { param_ty.clone() };
             let param_id = closure_builder.add_param(param.name.clone(), local_ty.clone(), mode);
+            closure_builder.declare_param(crate::DeclaredParam {
+                local: param_id,
+                at: param.name_span,
+                of_closure: true,
+                linear: false,
+                declared: rask_check::CopyVerdict::Move,
+                deleting: false,
+                holds_rack: false,
+                pointee: None,
+                lent_by: None,
+                moves_here: None,
+            });
             closure_locals.insert(param.name.clone(), (param_id, local_ty));
             if param.is_mutate {
                 self.meta_mut(&param.name).assigns_through = true;
@@ -499,9 +534,12 @@ impl<'a> MirLowerer<'a> {
 
         // Emit LoadCapture for each free variable
         let mut addressed_locals = std::collections::HashSet::new();
-        for (i, (name, _outer_id, ty, _)) in free_vars.iter().enumerate() {
+        for (i, (name, outer_id, ty, _)) in free_vars.iter().enumerate() {
             let cap = &captures[i];
             let local_id = closure_builder.alloc_local(name.clone(), ty.clone());
+            if self.meta(name).and_then(|m| m.checked_type.as_ref()).is_some_and(|t| self.ctx.type_defs.holds_local_box(t)) {
+                closure_builder.note_local_box(local_id);
+            }
             let access = capture_access;
             if access.is_addressed() {
                 addressed_locals.insert(local_id);
@@ -512,8 +550,32 @@ impl<'a> MirLowerer<'a> {
                 offset: cap.offset,
                 access,
             }));
+            if access != crate::CaptureAccess::Taken {
+                let checked = self.meta(name).and_then(|m| m.checked_type.clone());
+                closure_builder.borrow_capture(crate::BorrowedCapture {
+                    local: local_id,
+                    closure_at: body.span,
+                    ty: checked.as_ref().map(|t| self.ctx.type_defs.display_type_names(t).to_string()).unwrap_or_default(),
+                    linear: checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t)),
+                    carried: access == crate::CaptureAccess::Owned,
+                    cloneable: cap.lent
+                        || checked.as_ref().is_none_or(|t| self.ctx.cloneable(t)),
+                    param: self.builder.borrowed_param(*outer_id),
+                });
+            }
             closure_locals.insert(name.clone(), (local_id, ty.clone()));
         }
+        // A capture the closure takes is the closure's to consume: a task
+        // that only reads a `Conn` it carried away leaks it.
+        let taken_linear: Vec<(String, rask_types::Type)> = if capture_access == crate::CaptureAccess::Taken {
+            free_vars
+                .iter()
+                .filter_map(|(name, ..)| Some((name.clone(), self.meta(name)?.checked_type.clone()?)))
+                .filter(|(_, t)| self.part_owes(t))
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         // Lower the closure body using a temporary lowerer
         {
@@ -538,6 +600,9 @@ impl<'a> MirLowerer<'a> {
             // body's function (#2010).
             let saved_inline = self.inline_return_target.take();
             let saved_exits = self.seq_exits.take();
+            // Local ids restart in each function.
+            let saved_linear = std::mem::take(&mut self.linear_bindings);
+            self.note_linear_bindings(&taken_linear);
 
             // The tag read has to be emitted while the closure's own builder is
             // still installed, so it lands inside the closure body. An explicit
@@ -570,15 +635,15 @@ impl<'a> MirLowerer<'a> {
             self.in_test_body = saved_in_test;
             self.inline_return_target = saved_inline;
             self.seq_exits = saved_exits;
+            self.linear_bindings = saved_linear;
             self.restore_names(outer_param_names);
 
             let (body_val, _body_ty) = body_result?;
 
             if closure_builder.current_block_unterminated() {
                 let ret_value = if closure_ret == MirType::Void { None } else { Some(body_val) };
-                closure_builder.terminate(MirTerminator::dummy(MirTerminatorKind::Return {
-                    value: ret_value,
-                }));
+                // The body is what's returned, so the return is at the body.
+                closure_builder.terminate(MirTerminator::new(MirTerminatorKind::Return { value: ret_value }, body.span));
             }
         }
 
@@ -631,12 +696,18 @@ impl<'a> MirLowerer<'a> {
         // point at the caller's, since SL4 keeps the caller's alive as long;
         // nothing bounds a task's life that way.
         let mut captures = captures;
+        // What a carrying task names, before clones and takes stand in for
+        // it: the check asks whether each is this frame's to carry.
+        if task == TaskRole::Carrying {
+            self.task_sources =
+                captures.iter().filter(|c| !c.by_ref && !c.copy).map(|c| (c.offset, c.local_id)).collect();
+        }
         for cap in captures.iter_mut().filter(|c| for_spawn && c.lent && !c.by_ref) {
             let Some(ty @ MirType::FuncPtr(_)) = self.builder.local_type(cap.local_id) else { continue };
             let copy = self.builder.alloc_temp(ty.clone());
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(copy),
-                func: crate::FunctionRef::borrowing("rask_closure_clone"),
+                func: crate::FunctionRef::copying("rask_closure_clone"),
                 args: vec![MirOperand::Local(cap.local_id)],
             }));
             cap.local_id = copy;
@@ -715,6 +786,26 @@ impl<'a> MirLowerer<'a> {
     /// Writing through a capture is exactly what #1038 unblocked, and so is the
     /// ordinary accumulating body — `for x in seq { total = total + x }` reaches
     /// `total` because the yield closure borrows it.
+    /// `for k in m.keys()`: a sequence a method makes off a place walks that
+    /// place as it goes (type.sequence), so the body, lowered as the yield
+    /// function, holds it. The place is the yield's capture of its root.
+    fn sequence_hold(&mut self, iter_expr: &Expr) -> Option<usize> {
+        let rask_ast::expr::ExprKind::MethodCall { object, .. } = &iter_expr.kind else { return None };
+        let mut place = object.as_ref();
+        while let rask_ast::expr::ExprKind::Index { object, .. } = &place.kind {
+            place = object;
+        }
+        let (base, fields) = Self::peel_field_path(place);
+        let (local, ty) = self.locals.get(base.name()?)?.clone();
+        let part = if fields.is_empty() {
+            None
+        } else {
+            let (off, len, _) = self.field_path_offset_ty(&ty, &fields)?;
+            Some((off, len))
+        };
+        Some(self.builder.open_hold(local, part, Self::held_name(object), crate::HoldForm::For, object.span, None, None))
+    }
+
     pub(super) fn lower_for_sequence(
         &mut self,
         label: Option<&str>,
@@ -722,6 +813,7 @@ impl<'a> MirLowerer<'a> {
         iter_expr: &Expr,
         body: &[Stmt],
         elem_ty: MirType,
+        mutate: bool,
     ) -> Result<(), LoweringError> {
         use rask_ast::stmt::ForBinding;
 
@@ -779,23 +871,23 @@ impl<'a> MirLowerer<'a> {
             ForBinding::Tuple(_) => format!("__seq_item_{}", self.closure_counter),
         };
         // The body's free variables, minus whatever the binding introduces.
-        let mut free_vars: Vec<(String, LocalId, MirType, bool)> = self
+        let mut free_vars: Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)> = self
             .collect_free_vars_block(body)
             .into_iter()
             .filter(|(name, _, _, _)| !names.contains(name))
             .collect();
         // The two the loop just made are captured like any other local, so a
         // `return` in the body writes the enclosing frame's storage.
-        free_vars.push((format!("__flag_{closure_name}"), ret_flag, MirType::I64, true));
+        free_vars.push((format!("__flag_{closure_name}"), ret_flag, MirType::I64, None));
         if let Some(v) = ret_value {
-            free_vars.push((format!("__value_{closure_name}"), v, outer_ret.clone(), false));
+            free_vars.push((format!("__value_{closure_name}"), v, outer_ret.clone(), Some(rask_check::MoveCause::Unknown)));
         }
 
         // A scope-limited closure borrows (mem.closures/MC1). The sequence
         // only calls it, so it never outlives this frame — see
         // `transform::addr_taken` for why that matters.
         let captures = crate::stmt::lay_out_captures(
-            free_vars.iter().map(|(_, id, ty, copy)| (*id, ty.clone(), true, *copy)),
+            free_vars.iter().map(|(_, id, ty, moves)| (*id, ty.clone(), true, moves.is_none())),
             self.ctx.target(),
         );
 
@@ -823,6 +915,23 @@ impl<'a> MirLowerer<'a> {
                 | MirType::Result { .. } | MirType::Array { .. }
         ) && self.ctx.mir_owns_only_counted(&elem_ty, 0);
         let item_param = yb.add_param(param_name.clone(), elem_ty.clone(), rask_ast::ty::ParamMode::Borrow);
+        // The body may not keep the item, unless the loop walks the receiver
+        // of a terminal that keeps its own items (`to_vec` over `self`).
+        let lends = !mutate && !(self.keeps_own_items && rask_check::lent_items::rooted_at_self(iter_expr));
+        if lends && matches!(binding, ForBinding::Single(_)) {
+            yb.declare_param(crate::DeclaredParam {
+                local: item_param,
+                at: iter_expr.span,
+                of_closure: true,
+                linear: false,
+                declared: rask_check::CopyVerdict::Unknown,
+                deleting: false,
+                holds_rack: false,
+                pointee: None,
+                lent_by: Some((Self::held_name(iter_expr), iter_expr.span)),
+                moves_here: None,
+            });
+        }
 
         let mut yield_locals = std::collections::HashMap::new();
         if matches!(binding, ForBinding::Single(_)) {
@@ -912,11 +1021,15 @@ impl<'a> MirLowerer<'a> {
                 }
             }
 
+            let hold = self.sequence_hold(iter_expr);
             for stmt in body {
                 if let Err(e) = self.lower_stmt(stmt) {
                     body_result = Err(e);
                     break;
                 }
+            }
+            if let Some(h) = hold {
+                self.builder.close_hold(h);
             }
             // Fell off the end of the body: another item, please (SEQ3).
             if self.builder.current_block_unterminated() {
@@ -1042,6 +1155,7 @@ impl<'a> MirLowerer<'a> {
         let (task, _) = self.lower_closure_expecting(
             params, ret_ty.as_ref(), block, !borrows, &[], Some(body.id), role,
         )?;
+        let task_value = task.clone();
         let boxes_result = self.spawn_result_boxed;
         let entry = match target {
             rask_ast::expr::SpawnTarget::Green => crate::TASK_ENTRIES[0],
@@ -1078,6 +1192,12 @@ impl<'a> MirLowerer<'a> {
         // until the join: what it points at stays alive while the handle is.
         if borrows {
             self.builder.mark_points_into_args(handle);
+            if let MirOperand::Local(closure) = task_value {
+                self.builder.note_borrowing_task(handle, closure, expr.span);
+            }
+        } else if let MirOperand::Local(closure) = task_value {
+            let sources = std::mem::take(&mut self.task_sources);
+            self.builder.note_carrying_task(closure, expr.span, sources);
         }
         Ok((MirOperand::Local(handle), handle_ty))
     }
@@ -1153,7 +1273,7 @@ impl<'a> MirLowerer<'a> {
     pub(super) fn collect_free_vars_block(
         &self,
         body: &[Stmt],
-    ) -> Vec<(String, LocalId, MirType, bool)> {
+    ) -> Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)> {
         let mut free = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let bound = std::collections::HashSet::new();

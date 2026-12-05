@@ -51,14 +51,6 @@ impl ToDiagnostic for crate::OwnershipError {
         use crate::EnsureHold;
 
         match &self.kind {
-            CCallbackCaptures { captured } => Diagnostic::error(format!(
-                "a closure handed to C as a function pointer can't capture `{captured}`"
-            ))
-            .with_code("E0936")
-            .with_primary(self.span, format!("captures `{captured}`"))
-            .with_help("pass the state through the C API's context pointer, or capture nothing and reach it another way")
-            .with_why("C calls a function pointer with only its own arguments, so there's nowhere for a capture to come from [struct.c-interop/CB6]"),
-
             CarriesUncloneable { captured, ty } => Diagnostic::error(format!(
                 "this closure carries `{captured}`, and `{ty}` can't be cloned"
             ))
@@ -113,24 +105,6 @@ impl ToDiagnostic for crate::OwnershipError {
                     "take it in `{func}` (`take {name}: …`) so the task owns it, or join the task in the block that spawns it, or bound the parameter `Copy`"
                 ))
                 .with_why("a task whose handle leaves the block that spawned it carries what it names. A Copy value is copied in; anything else would be freed twice, and a generic body is asked for each type it's called with [conc.async/S5, type.generics/G6]")
-            }
-
-            RepeatNotCopy { ty, reason } => {
-                use crate::MoveReason;
-                let because = match reason {
-                    MoveReason::SizeExceedsThreshold { size, .. } => {
-                        format!("`{ty}` is {size} bytes, over the 16-byte copy threshold")
-                    }
-                    MoveReason::OwnsHeapMemory { .. } => format!("`{ty}` owns heap memory"),
-                    MoveReason::Unique { .. } => format!("`{ty}` is @unique"),
-                    MoveReason::Resource { .. } => format!("`{ty}` is a resource"),
-                    _ => format!("`{ty}` moves rather than copies"),
-                };
-                Diagnostic::error(format!("`[x; n]` repeats a `{ty}`, which isn't Copy"))
-                    .with_code("E0979")
-                    .with_primary(self.span, because)
-                    .with_help("build each element on its own: push them into a `Vec` in a loop")
-                    .with_why("every slot of `[x; n]` gets a copy of the same `x`, and a value that moves would end up with n owners [mem.value/VS11]")
             }
 
             UseAfterMove { name, moved_at, reason }
@@ -311,7 +285,10 @@ impl ToDiagnostic for crate::OwnershipError {
                     path
                 ))
                 .with_code("E0872")
-                .with_primary(self.span, format!("`{}` isn't Copy, so this is a view, not a copy", field_ty))
+                .with_primary(self.span, match field_ty {
+                    Some(t) => format!("`{}` isn't Copy, so this is a view, not a copy", t),
+                    None => "this isn't Copy, so it is a view, not a copy".to_string(),
+                })
                 .with_secondary(*declared_at, format!("`{}` is a {} — the caller keeps it", root, mode))
                 .with_fix(fix)
                 .with_why(
@@ -469,14 +446,6 @@ impl ToDiagnostic for crate::OwnershipError {
                 .with_why("`take` empties the box, which is only sound on the last handle. A `Shared` is single-handle only when its value must be consumed, and the body is checked against each type it's called with [conc.sync/SH9]")
             }
 
-            DrainLoopOverLinear => Diagnostic::error(
-                "a `for` over `take_all()` would drop what's left if it exits early",
-            )
-            .with_code("E0844")
-            .with_primary(self.span, "the loop owns these, and a `break`, `return` or `try` leaves the rest")
-            .with_fix("drain with `while v.pop()? as x { … }`: an early exit leaves the rest in `v`, still owed")
-            .with_why("the elements must be consumed exactly once, and nothing consumes what a loop leaves behind [mem.resource-types/RC5]"),
-
             ElementLostInGenericInstance { chain, param, type_arg, method, copies, at } => {
                 let func = chain.last().map(String::as_str).unwrap_or("?");
                 let verb = if *copies { "copies" } else { "drops" };
@@ -529,57 +498,16 @@ impl ToDiagnostic for crate::OwnershipError {
                 .with_why("a generic body is checked again for each type it's called with, and a linear value must be consumed exactly once. Fine for an ordinary `T`, this body isn't for that one [mem.linear/L1, L2, type.generics/G6]")
             }
 
-            SmallInstantiationTooBig { type_name, base_name, size, offending_field } => {
-                let label = match offending_field {
-                    Some((field, field_size, field_ty)) => format!(
-                        "{} bytes at `{}` — `{}` is a `{}` there, {} of them",
-                        size, type_name, field, field_ty, field_size
-                    ),
-                    None => format!("{} bytes at `{}`, and the limit is 16", size, type_name),
-                };
-                Diagnostic::error(format!(
-                    "`@small` type `{}` outgrew the copy threshold at `{}`",
-                    base_name, type_name
-                ))
-                .with_code("E0375")
-                .with_primary(self.span, label)
-                .with_fix(format!(
-                    "don't instantiate `{}` with a type that big — or drop `@small`, \
-                     since the fence can't hold for every type argument",
-                    base_name
-                ))
-                .with_why("`@small` is read at the definition but it's a promise about every instantiation. The same source text is 16 bytes at one type argument and 32 at another, and only the second one breaks the promise — so the check runs per instantiation, like any other generic bound [mem.value/SM3, type.generics/G2]")
+            TakenFieldRead { path, name: None, taken_at } => {
+                Diagnostic::error(format!("`{}` read after a call took it", path))
+                    .with_code("E0959")
+                    .with_primary(self.span, format!("`{}` is empty until it's refilled", path))
+                    .with_secondary(*taken_at, "moved out here by a `take self` call".to_string())
+                    .with_fix(format!("refill it first (`{p} = …`), or call the method on `{p}.clone()`", p = path))
+                    .with_why("a `take self` method called on a field moves the field out: the struct holds nothing there until the field is written again [mem.parameters/PM7]".to_string())
             }
 
-            SmallTypeTooBig { type_name, size, offending_field } => {
-                let label = match offending_field {
-                    Some((field, field_size)) => format!(
-                        "{} bytes — `{}` is the {}-byte field that took it over 16",
-                        size, field, field_size
-                    ),
-                    None => format!("{} bytes, and the limit is 16", size),
-                };
-                let fix = match offending_field {
-                    Some((field, _)) => format!(
-                        "shrink or move out `{}` — or drop `@small` and let the \
-                         move errors at the call sites stand",
-                        field
-                    ),
-                    None => "shrink the type — or drop `@small` and let the move \
-                             errors at the call sites stand"
-                        .to_string(),
-                };
-                Diagnostic::error(format!(
-                    "`@small` type `{}` outgrew the copy threshold",
-                    type_name
-                ))
-                .with_code("E0374")
-                .with_primary(self.span, label)
-                .with_fix(fix)
-                .with_why("`@small` asserts one thing: the type stays within the 16-byte copy threshold (mem.value/SM1). It buys the *location* of the error — without it, growing past 16 bytes flips every assignment from copy to move and those errors land wherever the type is used, with only the move note pointing back at a field nobody was looking at [mem.value/SM2, VS1, VS6]")
-            }
-
-            TakenFieldRead { path, name, taken_at } => {
+            TakenFieldRead { path, name: Some(name), taken_at } => {
                 Diagnostic::error(format!("`{}` read while `{}` has it", path, name))
                     .with_code("E0959")
                     .with_primary(self.span, format!("`{}` is empty until it's refilled", path))
@@ -645,46 +573,6 @@ impl ToDiagnostic for crate::OwnershipError {
                     )
             }
 
-            KeepsLentItems { terminal, elem, lender, collection } => {
-                let args = if terminal == "to_vec" || terminal == "to_map" { "()" } else { "(…)" };
-                let (label, why) = if *collection {
-                    (
-                        format!("every item still belongs to `{}`", lender),
-                        format!(
-                            "`{}` keeps the items it's handed, and these are `{}`'s, lent for the walk. It won't deep-clone a `{}` on your behalf: the allocation would be invisible [type.sequence/SEQ47]",
-                            terminal, lender, elem
-                        ),
-                    )
-                } else {
-                    (
-                        format!("`{}` lends each item for one call", lender),
-                        format!(
-                            "a sequence lends each item for one call, and once the walk moves on nothing holds it, so there is nothing left for `{}` to keep. Over a vector a picked item is the element where it sits; here nothing holds it. `{}` won't deep-clone a `{}` on your behalf: the allocation would be invisible [type.sequence/SEQ47, SEQ50]",
-                            terminal, terminal, elem
-                        ),
-                    )
-                };
-                Diagnostic::error(format!("`{}` has nothing it may keep — `{}` is lent, not owned", terminal, elem))
-                    .with_code("E0905")
-                    .with_primary(self.span, label)
-                    .with_fix(format!(
-                        "clone where you mean it, and a `map` makes values the chain owns: `.map(|x| x.clone()).{}{}`",
-                        terminal, args
-                    ))
-                    .with_why(why)
-            }
-
-            ZipOfLentItems { elem } => {
-                Diagnostic::error(format!("`zip` can't pair `{}` — both vectors only lend their elements", elem))
-                    .with_code("E0924")
-                    .with_primary(self.span, "the pairs would need elements of their own")
-                    .with_fix("pair by index and clone where you mean it: `for i in 0..a.len() { pairs.push((a[i].clone(), b[i])) }`")
-                    .with_why(format!(
-                        "`zip` borrows both vectors and builds pairs that own what they hold. A copy can give a pair its own Copy value, and a `{}` isn't one; `zip` won't deep-clone it on your behalf, because the allocation would be invisible [type.sequence/SEQ47]",
-                        elem
-                    ))
-            }
-
             ConsumeBorrowedParam { name, declared_at, is_mutate, sink, of_closure } => {
                 let how = if *is_mutate { "`mutate` parameter" } else { "borrowed parameter" };
                 let label = match sink {
@@ -714,7 +602,7 @@ impl ToDiagnostic for crate::OwnershipError {
             UseAfterMove { name, moved_at, reason } => {
                 use crate::MoveReason;
                 let (note, help) = match reason {
-                    MoveReason::SizeExceedsThreshold { type_name, size } => (
+                    MoveReason::Type(rask_check::MoveCause::SizeExceedsThreshold { type_name, size }) => (
                         format!(
                             "`{}` is {} bytes (copy threshold is 16) — assignment moves instead of copying",
                             type_name, size
@@ -724,7 +612,7 @@ impl ToDiagnostic for crate::OwnershipError {
                             name
                         ),
                     ),
-                    MoveReason::OwnsHeapMemory { type_name } => (
+                    MoveReason::Type(rask_check::MoveCause::OwnsHeapMemory { type_name }) => (
                         format!(
                             "`{}` owns heap memory — assignment moves instead of copying",
                             type_name
@@ -734,14 +622,14 @@ impl ToDiagnostic for crate::OwnershipError {
                             name
                         ),
                     ),
-                    MoveReason::Unique { type_name } => (
+                    MoveReason::Type(rask_check::MoveCause::Unique { type_name }) => (
                         format!("`{}` is @unique — implicit copy is disabled", type_name),
                         format!(
                             "add `{}.clone()` if the type supports it",
                             name
                         ),
                     ),
-                    MoveReason::Resource { type_name } => (
+                    MoveReason::Type(rask_check::MoveCause::Resource { type_name }) => (
                         format!(
                             "`{}` is a resource: it's consumed exactly once, and it can't be copied or cloned",
                             type_name
@@ -760,7 +648,7 @@ impl ToDiagnostic for crate::OwnershipError {
                         ),
                         "read through the new name, or keep the edge in a `Link<T>?` field where the rack maintains it".to_string(),
                     ),
-                    MoveReason::Owned => (
+                    MoveReason::Owned | MoveReason::Type(rask_check::MoveCause::HeapBox) => (
                         format!(
                             "`{}` is a Heap box — it was consumed there, and its \
                              memory went with it",
@@ -770,7 +658,7 @@ impl ToDiagnostic for crate::OwnershipError {
                          value into a second box"
                             .to_string(),
                     ),
-                    MoveReason::Unknown => (
+                    MoveReason::Type(rask_check::MoveCause::Unknown) => (
                         format!("`{}` was moved — assignment transfers ownership", name),
                         format!(
                             "add `{}.clone()` if you need a separate copy",
@@ -789,11 +677,11 @@ impl ToDiagnostic for crate::OwnershipError {
             UseAfterMaybeMove { name, moved_at, reason } => {
                 use crate::MoveReason;
                 let note = match reason {
-                    MoveReason::Resource { type_name } => format!(
+                    MoveReason::Type(rask_check::MoveCause::Resource { type_name }) => format!(
                         "`{}` is @resource — moved on one branch but not the other",
                         type_name
                     ),
-                    MoveReason::Owned => format!(
+                    MoveReason::Owned | MoveReason::Type(rask_check::MoveCause::HeapBox) => format!(
                         "`{}` is a Heap box — consumed on one branch but not the other, \
                          and after the branches join the compiler has to assume it went",
                         name
@@ -867,10 +755,12 @@ impl ToDiagnostic for crate::OwnershipError {
                     )
             }
             ParallelArgsConflict { what, other_span } => {
-                Diagnostic::error("these arguments may run at the same time, and they race".to_string())
+                let d = Diagnostic::error("these arguments may run at the same time, and they race".to_string())
                     .with_code("E0964")
-                    .with_primary(self.span, what.clone())
-                    .with_secondary(*other_span, "may run while this one does")
+                    .with_primary(self.span, what.clone());
+                // One span for the whole call when the arguments have none.
+                let d = if *other_span == self.span { d } else { d.with_secondary(*other_span, "may run while this one does") };
+                d
                     .with_fix(
                         "pass closures that touch different variables, or one that only \
                          reads; a counter both need can be an `Atomic`",
@@ -934,8 +824,8 @@ impl ToDiagnostic for crate::OwnershipError {
             SideTaskBound { name, other, other_span, function_value: true } => {
                 Diagnostic::error("a task and the code beside it call function values that may be the same closure".to_string())
                     .with_code("E0961")
-                    .with_primary(self.span, format!("`{}` is used here", name))
-                    .with_secondary(*other_span, format!("and `{}` here, maybe at the same time", other))
+                    .with_primary(self.span, side_label(name, "a function value is used here", "", " is used here"))
+                    .with_secondary(*other_span, side_label(other, "and one here, maybe at the same time", "and ", " here, maybe at the same time"))
                     .with_fix(
                         "call them on one side, or take them as parameters, so each call \
                          of this function is checked for what it passes",
@@ -949,8 +839,8 @@ impl ToDiagnostic for crate::OwnershipError {
             SideTaskBound { name, other, other_span, .. } => {
                 Diagnostic::error("a task and the code beside it both name a value that has to stay on one thread".to_string())
                     .with_code("E0961")
-                    .with_primary(self.span, format!("`{}` is used here", name))
-                    .with_secondary(*other_span, format!("and `{}` here, maybe at the same time", other))
+                    .with_primary(self.span, side_label(name, "used here", "", " is used here"))
+                    .with_secondary(*other_span, side_label(other, "and here, maybe at the same time", "and ", " here, maybe at the same time"))
                     .with_fix(
                         "use the `Local` box, or the function value, on one side only; a \
                          box both sides need can be `Shared.new(…)`, which locks",
@@ -1544,7 +1434,16 @@ impl ToDiagnostic for crate::OwnershipError {
                     .with_why("`discard` explicitly drops a value and invalidates its binding — using it afterwards is an error")
             }
 
-            ScopeLimitedClosureEscapes { name, points_at: Some(local) } => {
+            ScopeLimitedClosureEscapes { name, points_at: Some(local), returned: true } => {
+                let shown = if name == "<closure>" { "the returned value".to_string() } else { format!("`{name}`") };
+                Diagnostic::error(format!("{shown} points at `{local}`, which dies when this function returns"))
+                    .with_code("E0862")
+                    .with_primary(self.span, format!("this hands back a closure that still reads `{local}`"))
+                    .with_fix(format!("take `{local}` as a parameter so it outlives the call, or return a value that holds its own data"))
+                    .with_why("a closure or sequence over a borrowed value lives only as long as that value (SL4), and the limit goes wherever the closure goes, inside a tuple or a struct too (SL5)")
+            }
+
+            ScopeLimitedClosureEscapes { name, points_at: Some(local), returned: false } => {
                 let shown = if name == "<closure>" { "this closure".to_string() } else { format!("the closure in `{name}`") };
                 Diagnostic::error(format!("{shown} outlives `{local}`, which it points at"))
                     .with_code("E0862")
@@ -1553,7 +1452,7 @@ impl ToDiagnostic for crate::OwnershipError {
                     .with_why("a closure that stays in its frame reads its captures where they live rather than copying them, so it can't outlive any of them (MC3). A Copy value is no exception")
             }
 
-            ScopeLimitedClosureEscapes { name, points_at: None } => {
+            ScopeLimitedClosureEscapes { name, points_at: None, .. } => {
                 Diagnostic::error(format!(
                     "closure `{}` captures scoped borrow and cannot escape",
                     name
@@ -1607,7 +1506,7 @@ impl ToDiagnostic for crate::OwnershipError {
                         "changed size, so its storage may have moved".to_string(),
                         match via {
                             Some(callee) => format!("`{}` can resize `{}` here", callee, pointee),
-                            None => format!("`{}` here can move `{}`'s storage", operation, pointee),
+                            None => format!("this can {} `{}`, which may move its storage", operation, pointee),
                         },
                         format!("take the pointer again after the change: `{} = unsafe {}.as_ptr()`", name, pointee),
                     ),
@@ -1737,10 +1636,20 @@ impl ToDiagnostic for crate::OwnershipError {
                     .with_why("linear values must be consumed exactly once — a payload nobody names would leak [ER42/ER43]")
             }
 
+            LinearWildcardDiscard { position: crate::LinearDiscardPosition::TypeTest { name }, type_name } => {
+                Diagnostic::error(format!("this arm would silently drop the linear `{}` it matches", type_name))
+                    .with_code("E0816")
+                    .with_primary(self.span, "a type test with no binding leaves the value unnamed")
+                    .with_help(format!("name the value and consume it: `{} as v`", name))
+                    .with_why("linear values must be consumed exactly once — a value nobody names would leak [ER42/ER43]")
+            }
+
             LinearWildcardDiscard { position, type_name } => {
                 use crate::LinearDiscardPosition;
                 let (label, help) = match position {
-                    LinearDiscardPosition::Unnamed { .. } => unreachable!("handled above"),
+                    LinearDiscardPosition::Unnamed { .. } | LinearDiscardPosition::TypeTest { .. } => {
+                        unreachable!("handled above")
+                    }
                     LinearDiscardPosition::Scrutinee => (
                         format!("`_` would silently drop linear value of type `{}`", type_name),
                         "name the value with `name` (or `Type as name`) and consume it on every arm".to_string(),
@@ -1788,5 +1697,14 @@ fn either(calls: &[String], prefix: &str) -> String {
         Some((last, [])) => last.clone(),
         Some((last, rest)) => format!("{} or {}", rest.join(", "), last),
         None => String::new(),
+    }
+}
+
+/// A label naming one side of a B3 conflict: `` `box` is used here``, or
+/// `unnamed` when the value has no name to show.
+fn side_label(name: &str, unnamed: &str, before: &str, after: &str) -> String {
+    match name {
+        "" => unnamed.to_string(),
+        _ => format!("{before}`{name}`{after}"),
     }
 }

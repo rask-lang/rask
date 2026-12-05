@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A generic body is checked once at its own type parameters, nobody calling
+// it. A call through a bound does what the interface declares: `take self`
+// consumes the receiver, a `take` parameter keeps the argument (#2165).
+
+interface Sink {
+    func close(take self)
+    func put(self, take v: Vec<i64>)
+    func name(self) -> string
+}
+
+func twice<T: Sink>(take s: T) {
+    s.close()
+    // ERROR: `close` took `s` [E0800]
+    s.close()
+}
+
+func reuse<T: Sink>(s: T) {
+    let v: Vec<i64> = [1]
+    s.put(v)
+    // ERROR: `put` kept `v` [E0800]
+    println("{v.len()}")
+}
+
+// A bound call before the double move used to hide it.
+func moves_twice<T: Sink>(take x: T) {
+    let n = x.name()
+    let a = x
+    // ERROR: `x` moved into `a` [E0800]
+    let b = x
+}
+
+// Fine: `put` borrows `s`, then `close` takes it.
+func fine<T: Sink>(take s: T) {
+    s.put([1])
+    s.close()
+}
+
+func main() {}

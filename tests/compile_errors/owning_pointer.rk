@@ -2,7 +2,8 @@
 // A struct whose raw pointer owns what it points at is a `@resource`
 // (mem.unsafe/UT4). It can't be duplicated, it must be released once, and the
 // compiler ties the pointers it hands out to it: they die when its block ends
-// or when it moves its storage. A struct without `@resource` is a view, and
+// or when it moves its storage. (That it can't be cloned is
+// `resource_pointer_clone.rk`.) A struct without `@resource` is a view, and
 // copies and clones as an address.
 
 extern "C" func malloc(size: u64) -> *u8
@@ -44,12 +45,6 @@ struct Span {
     stride: i64
 }
 
-func duplicated() {
-    let a = Arena.new(8)
-    ensure a.free()
-    let b = a.clone()            // ERROR: E0917
-}
-
 func outlives_the_arena() -> u8 {
     let spare: Vec<u8> = [0]
     mut keep = unsafe spare.as_ptr()
@@ -80,7 +75,6 @@ func views() {
 }
 
 func main() {
-    duplicated()
     println(outlives_the_arena())
     used_after_grow()
     views()

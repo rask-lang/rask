@@ -1297,6 +1297,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("parameters are read-only by default — add `mutate` to indicate the function modifies this value")
             }
 
+            OwnedLoopOverLinear { container, span } => Diagnostic::error(
+                "a `for` over a vector it owns would drop what's left if it exits early",
+            )
+            .with_code("E0844")
+            .with_primary(*span, format!("the loop owns this `{}`, and a `break`, `return` or `try` leaves the rest", container))
+            .with_fix("drain with `while v.pop()? as x { … }`: an early exit leaves the rest in `v`, still owed")
+            .with_why("the elements must be consumed exactly once, and nothing consumes what a loop leaves behind [mem.resource-types/RC5]"),
+
             RackNodeNotStruct { node, span } => {
                 Diagnostic::error(format!("`Rack<{}>`: a rack's nodes have to be structs", node))
                     .with_code("E0326")
@@ -1809,6 +1817,110 @@ impl ToDiagnostic for crate::TypeError {
                      [mem.borrowing/W1, W5]",
                     receiver_ty, call
                 ))
+            }
+
+            KeepsLentItems { terminal, elem, lender, collection, span } => {
+                let args = if terminal == "to_vec" || terminal == "to_map" { "()" } else { "(…)" };
+                let (label, why) = if *collection {
+                    (
+                        format!("every item still belongs to `{}`", lender),
+                        format!(
+                            "`{}` keeps the items it's handed, and these are `{}`'s, lent for the walk. It won't deep-clone a `{}` on your behalf: the allocation would be invisible [type.sequence/SEQ47]",
+                            terminal, lender, elem
+                        ),
+                    )
+                } else {
+                    (
+                        format!("`{}` lends each item for one call", lender),
+                        format!(
+                            "a sequence lends each item for one call, and once the walk moves on nothing holds it, so there is nothing left for `{}` to keep. Over a vector a picked item is the element where it sits; here nothing holds it. `{}` won't deep-clone a `{}` on your behalf: the allocation would be invisible [type.sequence/SEQ47, SEQ50]",
+                            terminal, terminal, elem
+                        ),
+                    )
+                };
+                Diagnostic::error(format!("`{}` has nothing it may keep — `{}` is lent, not owned", terminal, elem))
+                    .with_code("E0905")
+                    .with_primary(*span, label)
+                    .with_fix(format!(
+                        "clone where you mean it, and a `map` makes values the chain owns: `.map(|x| x.clone()).{}{}`",
+                        terminal, args
+                    ))
+                    .with_why(why)
+            }
+
+            ZipOfLentItems { elem, span } => {
+                Diagnostic::error(format!("`zip` can't pair `{}` — both vectors only lend their elements", elem))
+                    .with_code("E0924")
+                    .with_primary(*span, "the pairs would need elements of their own")
+                    .with_fix("pair by index and clone where you mean it: `for i in 0..a.len() { pairs.push((a[i].clone(), b[i])) }`")
+                    .with_why(format!(
+                        "`zip` borrows both vectors and builds pairs that own what they hold. A copy can give a pair its own Copy value, and a `{}` isn't one; `zip` won't deep-clone it on your behalf, because the allocation would be invisible [type.sequence/SEQ47]",
+                        elem
+                    ))
+            }
+
+            CCallbackCaptures { captured, span } => Diagnostic::error(format!(
+                "a closure handed to C as a function pointer can't capture `{captured}`"
+            ))
+            .with_code("E0936")
+            .with_primary(*span, format!("captures `{captured}`"))
+            .with_help("pass the state through the C API's context pointer, or capture nothing and reach it another way")
+            .with_why("C calls a function pointer with only its own arguments, so there's nowhere for a capture to come from [struct.c-interop/CB6]"),
+
+            RepeatNotCopy { ty, cause, span } => {
+                use crate::MoveCause;
+                let because = match cause {
+                    MoveCause::SizeExceedsThreshold { size, .. } => {
+                        format!("`{ty}` is {size} bytes, over the 16-byte copy threshold")
+                    }
+                    MoveCause::OwnsHeapMemory { .. } => format!("`{ty}` owns heap memory"),
+                    MoveCause::Unique { .. } => format!("`{ty}` is @unique"),
+                    MoveCause::Resource { .. } => format!("`{ty}` is a resource"),
+                    MoveCause::HeapBox => format!("`{ty}` is a Heap box"),
+                    MoveCause::Unknown => format!("`{ty}` moves rather than copies"),
+                };
+                Diagnostic::error(format!("`[x; n]` repeats a `{ty}`, which isn't Copy"))
+                    .with_code("E0979")
+                    .with_primary(*span, because)
+                    .with_help("build each element on its own: push them into a `Vec` in a loop")
+                    .with_why("every slot of `[x; n]` gets a copy of the same `x`, and a value that moves would end up with n owners [mem.value/VS11]")
+            }
+
+            SmallTypeTooBig { type_name, size, field, span } => {
+                let (label, fix) = match field {
+                    Some((field, field_size)) => (
+                        format!("{} bytes — `{}` is the {}-byte field that took it over 16", size, field, field_size),
+                        format!("shrink or move out `{}` — or drop `@small` and let the move errors at the call sites stand", field),
+                    ),
+                    None => (
+                        format!("{} bytes, and the limit is 16", size),
+                        "shrink the type — or drop `@small` and let the move errors at the call sites stand".to_string(),
+                    ),
+                };
+                Diagnostic::error(format!("`@small` type `{}` outgrew the copy threshold", type_name))
+                    .with_code("E0374")
+                    .with_primary(*span, label)
+                    .with_fix(fix)
+                    .with_why("`@small` asserts one thing: the type stays within the 16-byte copy threshold (mem.value/SM1). It buys the *location* of the error — without it, growing past 16 bytes flips every assignment from copy to move and those errors land wherever the type is used, with only the move note pointing back at a field nobody was looking at [mem.value/SM2, VS1, VS6]")
+            }
+
+            SmallInstanceTooBig { type_name, base_name, size, field, span } => {
+                let label = match field {
+                    Some((field, field_size, field_ty)) => format!(
+                        "{} bytes at `{}` — `{}` is a `{}` there, {} of them",
+                        size, type_name, field, field_ty, field_size
+                    ),
+                    None => format!("{} bytes at `{}`, and the limit is 16", size, type_name),
+                };
+                Diagnostic::error(format!("`@small` type `{}` outgrew the copy threshold at `{}`", base_name, type_name))
+                    .with_code("E0375")
+                    .with_primary(*span, label)
+                    .with_fix(format!(
+                        "don't instantiate `{}` with a type that big — or drop `@small`, \
+                         since the fence can't hold for every type argument",
+                        base_name
+                    ))
+                    .with_why("`@small` is read at the definition but it's a promise about every instantiation. The same source text is 16 bytes at one type argument and 32 at another, and only the second one breaks the promise — so the check runs per instantiation, like any other generic bound [mem.value/SM3, type.generics/G2]")
             }
 
             OverlappingArgumentBorrow { callee, written, other, span } => {

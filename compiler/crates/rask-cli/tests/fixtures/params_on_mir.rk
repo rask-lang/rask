@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// What the ownership check on MIR says about parameters (v0.8 part B, #2123).
+import string.StringBuilder
+
+struct Bag {
+    items: Vec<i64>
+}
+
+func eat(take b: Bag) -> usize {
+    return b.items.len()
+}
+
+// A parameter without `take` is the caller's: it can't be handed on.
+func relay(b: Bag) -> usize {
+    return eat(b)
+}
+
+// Nor returned.
+func echo(b: Bag) -> Bag {
+    return b
+}
+
+// `take` makes it this function's.
+func fine_take(take b: Bag) -> usize {
+    return eat(b)
+}
+
+// A `mutate` parameter handed on has to be given a new value before the
+// function returns.
+func drain(mutate b: StringBuilder) -> string {
+    return b.build()
+}
+
+func fine_refill(mutate b: StringBuilder) -> string {
+    let s = b.build()
+    b = StringBuilder.new()
+    return s
+}
+
+// A closure's parameter is borrowed the same way.
+func closure() -> usize {
+    let f = |b: Bag| eat(b)
+    return f(Bag(items: Vec.new()))
+}
+
+func main() {
+    println("{fine_take(Bag(items: Vec.new()))} {closure()}")
+}
