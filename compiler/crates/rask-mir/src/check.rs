@@ -129,6 +129,9 @@ pub enum Finding {
     UseAfterMove(UseAfterMove),
     /// Read after `discard` released it.
     UseAfterDiscard { name: String, used: Span, discarded: Span },
+    /// A `Heap` freed by `drop` straight out of a field of `root`, which
+    /// still releases it: freed twice.
+    DropOfOwnedField { path: String, root: String, ty: String, at: Span },
     /// A value the frame doesn't own handed on: a parameter without
     /// `take`, or a closure's capture.
     GaveAwayBorrowed { name: String, at: Span, owner: Lender },
@@ -1165,7 +1168,54 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         })
         .collect();
     found.extend(carried);
+    found.extend(owned_field_drops(func));
     found
+}
+
+/// `drop` given a block read straight out of a field (`drop(h.inner)`):
+/// the aggregate around it still releases it. A field moved into a
+/// variable first (`let p = h.inner`) is the variable's to drop.
+fn owned_field_drops(func: &MirFunction) -> Vec<Finding> {
+    if func.hand_drops.is_empty() {
+        return Vec::new();
+    }
+    let named = |l: LocalId| func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone());
+    let def = |l: LocalId| {
+        func.blocks.iter().flat_map(|b| &b.statements).find_map(|s| match &s.kind {
+            MirStmtKind::Assign { dst, rvalue } if *dst == l => Some(rvalue),
+            _ => None,
+        })
+    };
+    // The variable a temporary's value was read out of, and whether a
+    // field projection was on the way.
+    let source = |mut l: LocalId| {
+        let mut projected = false;
+        loop {
+            if let Some(n) = named(l) {
+                return Some((n, projected));
+            }
+            match def(l)? {
+                MirRValue::Use(MirOperand::Local(x)) => l = *x,
+                MirRValue::Field { base: MirOperand::Local(b), .. } => {
+                    projected = true;
+                    l = *b;
+                }
+                _ => return None,
+            }
+        }
+    };
+    func.hand_drops
+        .iter()
+        .filter_map(|d| {
+            let (root, true) = source(d.block)? else { return None };
+            Some(Finding::DropOfOwnedField {
+                path: d.path.clone().unwrap_or_else(|| root.clone()),
+                root,
+                ty: d.ty.clone(),
+                at: d.at,
+            })
+        })
+        .collect()
 }
 
 /// What the move check knows of one function: which temporaries stand for
@@ -1377,6 +1427,7 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
     found.sort_by_key(|f| match f {
         Finding::UseAfterMove(u) => (u.used.start, u.moved.start),
         Finding::UseAfterDiscard { used, discarded, .. } => (used.start, discarded.start),
+        Finding::DropOfOwnedField { at, .. } => (at.start, at.end),
         Finding::GaveAwayBorrowed { at, .. } | Finding::ReturnedBorrowed { at, .. } => (at.start, 0),
         Finding::MutateLeftEmpty { consumed_at, .. } => (consumed_at.start, 0),
         Finding::EnsureMaybeConsumed { ensure_at: at, .. }

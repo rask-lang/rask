@@ -49,6 +49,7 @@ impl BlockBuilder {
             holds: Default::default(),
             parts: Default::default(),
             discards: Default::default(),
+            hand_drops: Default::default(),
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -238,6 +239,10 @@ impl BlockBuilder {
     /// A pattern bound `part.local` out of `part.root`'s storage.
     pub fn note_part(&mut self, part: crate::Part) {
         self.function.parts.push(part);
+    }
+
+    pub fn note_hand_drop(&mut self, drop: crate::HandDrop) {
+        self.function.hand_drops.push(drop);
     }
 
     pub fn note_discard(&mut self, at: rask_ast::Span) {

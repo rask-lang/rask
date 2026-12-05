@@ -2917,12 +2917,20 @@ impl<'a> MirLowerer<'a> {
                     MirType::Heap(payload) => Some(payload.as_ref().clone()),
                     _ => None,
                 });
-                // A field never reaches here: the aggregate's release owns
-                // what its field holds, so `drop(h.inner)` is E0880 and the
-                // check stops before MIR (#1202).
                 if let (Some(payload), Some(op)) = (heap_payload, arg_operands.first().cloned())
                 {
                     let block = self.as_local(op);
+                    // The check rejects a block that came out of a field: the
+                    // aggregate's release owns it (#1202).
+                    if let Some(e) = arg_expr {
+                        let (root, fields) = Self::peel_field_path(e);
+                        let path = root
+                            .name()
+                            .filter(|_| !fields.is_empty())
+                            .map(|r| std::iter::once(r).chain(fields).collect::<Vec<_>>().join("."));
+                        let ty = self.ctx.lookup_raw_type(e.id).map(|t| self.ctx.type_defs.resolve_type_names(&t).to_string()).unwrap_or_default();
+                        self.builder.note_hand_drop(crate::HandDrop { block, path, ty, at: e.span });
+                    }
                     // One handle in the block — a vector, a map, a closure,
                     // a box — is freed by name; `rask_mono::drop_names` is
                     // the same table codegen releases a *field* by, which

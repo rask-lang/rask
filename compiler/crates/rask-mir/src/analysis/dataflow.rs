@@ -312,6 +312,7 @@ mod tests {
             holds: Default::default(),
             parts: Default::default(),
             discards: Default::default(),
+            hand_drops: Default::default(),
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),

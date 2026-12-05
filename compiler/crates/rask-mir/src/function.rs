@@ -12,6 +12,17 @@ pub struct FieldMove {
     pub at: rask_ast::Span,
 }
 
+/// A `Heap` freed by `drop`.
+#[derive(Debug, Clone)]
+pub struct HandDrop {
+    pub block: LocalId,
+    /// The argument as written, when it is a field path: `n.held.inner`.
+    pub path: Option<String>,
+    /// The argument's type, for messages.
+    pub ty: String,
+    pub at: rask_ast::Span,
+}
+
 /// A value read in place that isn't Copy: storage something else still
 /// holds, as the program wrote the read.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -206,6 +217,9 @@ pub struct MirFunction {
     /// Where `discard x` released a value: the span of the `Drop` lowering
     /// emitted for it. Reading the value after is reading a discarded one.
     pub discards: Vec<rask_ast::Span>,
+    /// Where `drop(x)` freed a `Heap` by hand: the block it freed, and the
+    /// argument as written when it is a field path (`h.inner`), for messages.
+    pub hand_drops: Vec<HandDrop>,
     /// Block scopes, by id. Scope 0 is the body.
     pub scopes: Vec<Scope>,
     /// The scope each named variable was declared in. A variable ends with
