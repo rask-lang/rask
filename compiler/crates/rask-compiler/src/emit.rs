@@ -138,7 +138,7 @@ fn lower_then<R>(
         if entry.replaces_main() && mono_fn.name == "main" {
             continue;
         }
-        if mono_fn.is_stand_in() && !stand_ins {
+        if mono_fn.stand_in && !stand_ins {
             continue;
         }
         // An empty-body stdlib stub (e.g. fs_write_bytes) is answered by the C
@@ -158,7 +158,7 @@ fn lower_then<R>(
             // body at an abstract `T` (`comptime for`, reflection, a value
             // whose type depends on `T` in ways lowering can't size). Such a
             // body is checked only at the instances callers make.
-            Err(_) if mono_fn.is_stand_in() => {}
+            Err(_) if mono_fn.stand_in => {}
             Err(e) => errors.push(format!("MIR lowering '{}': {}", mono_fn.name, e)),
         }
     }

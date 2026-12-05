@@ -1279,7 +1279,12 @@ impl<'a> MirLowerer<'a> {
                 return None;
             }
         }
-        let rask_types::Type::Fn { params, ret } = &*self.ctx.lookup_raw_type(func.id)? else {
+        self.fn_type_sig(func.id)
+    }
+
+    /// The signature the checker's function type at `node` spells out.
+    fn fn_type_sig(&self, node: rask_ast::NodeId) -> Option<super::FuncSig> {
+        let rask_types::Type::Fn { params, ret } = &*self.ctx.lookup_raw_type(node)? else {
             return None;
         };
         let mut scalar_mutate_params = Vec::with_capacity(params.len());
@@ -2732,8 +2737,18 @@ impl<'a> MirLowerer<'a> {
             // (`mutate`) and which wrapper layers each parameter declares.
             // A function value has no declaration to read, so its type is the
             // signature: the modes are part of it (type.functions/FT1).
-            let callee_sig: Option<super::FuncSig> =
-                self.value_call_sig(func).or_else(|| self.callee_sig(expr.id).cloned());
+            // A stand-in calls generics at its own type parameters, and no
+            // copy of the callee is lowered under that symbol: the checker's
+            // type for the callee is its signature, modes and all.
+            let stand_in_sig: Option<super::FuncSig> = (self.ctx.stand_in
+                && func.name().is_some_and(|n| !self.name_holds_a_value(n))
+                && self.callee_sig(expr.id).is_none())
+            .then(|| self.fn_type_sig(func.id))
+            .flatten();
+            let callee_sig: Option<super::FuncSig> = self
+                .value_call_sig(func)
+                .or_else(|| self.callee_sig(expr.id).cloned())
+                .or_else(|| stand_in_sig.clone());
             let callee_params: Vec<Option<Type>> = callee_sig
                 .as_ref()
                 .map(|s| s.param_tys.clone())
@@ -3033,6 +3048,7 @@ impl<'a> MirLowerer<'a> {
                 Some(call) => c_macro_result(call, self.ctx.target()),
                 None => self
                     .signature(&func_name)
+                    .or(stand_in_sig.as_ref())
                     .map(|s| s.ret_ty.clone())
                     .unwrap_or_else(|| crate::fallback::unknown_type("lower/expr:1156")),
             };
@@ -3048,6 +3064,12 @@ impl<'a> MirLowerer<'a> {
             } else {
                 FunctionRef::internal(func_name)
             };
+            if let Some(sig) = stand_in_sig {
+                func_ref.shape = Some(rask_stdlib::mir_metadata::CallShape::of_modes(
+                    rask_stdlib::mir_metadata::Receiver::Absent,
+                    &sig.takes,
+                ));
+            }
             func_ref.c_macro = c_macro.map(Box::new);
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(result_local),

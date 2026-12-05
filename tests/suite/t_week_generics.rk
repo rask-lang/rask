@@ -47,8 +47,8 @@ Line implements Sized2 {
 }
 
 extend Wrapper {
-    func get(self) -> T {
-        return self.value
+    func get(self) -> T where T: Cloneable {
+        return self.value.clone()
     }
 
 }

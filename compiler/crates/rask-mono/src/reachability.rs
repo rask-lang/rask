@@ -29,6 +29,9 @@ struct WorkItem {
     type_args: Vec<TypeBinding>,
     /// How many generic instantiations in a row demanded this one (CT68).
     depth: usize,
+    /// A copy at the declaration's own type parameters, for checking only
+    /// (`add_generic_stand_ins`).
+    stand_in: bool,
 }
 
 use rask_types::INSTANTIATION_LIMIT;
@@ -185,7 +188,7 @@ fn header_owner(target: &TypeExpr) -> Option<MethodOwner> {
     if params.is_empty() || target.name().is_none() {
         return None;
     }
-    Some(MethodOwner { params, template: target.clone() })
+    Some(MethodOwner { params, template: target.clone(), bounds: Vec::new() })
 }
 
 /// Methods declared directly by a type declaration or an `extend` block.
@@ -263,13 +266,20 @@ fn register_method(
                     params.iter().map(TypeExpr::named).collect(),
                 ),
                 params: params.clone(),
+                bounds: Vec::new(),
             })
     });
     // The owner's bare name, generic or not: a per-receiver copy in `run`
     // replaces it with the instantiated type, and the template itself is laid
     // out by the shared layout that name finds.
     let method = with_self_type(method, &TypeExpr::named(type_name.as_str()));
-    if let Some(owner) = owner {
+    if let Some(mut owner) = owner {
+        owner.bounds = match &parent_decl.kind {
+            DeclKind::Impl(i) => i.where_bounds.clone(),
+            DeclKind::Struct(s) => s.type_params.clone(),
+            DeclKind::Enum(e) => e.type_params.clone(),
+            _ => Vec::new(),
+        };
         method_owners.insert(qualified.clone(), owner);
     }
     let wrapped = Decl {
@@ -649,12 +659,12 @@ impl<'a> Monomorphizer<'a> {
         }
     }
 
-    /// Every generic top-level function the program declares, at its own
+    /// Every generic function and method the program declares, at its own
     /// type parameters: a stand-in copy, for checking only. A type
     /// parameter moves unless bounded `Copy` (type.generics/G1a), so the body
     /// is checked once as written, whatever its callers pick and whether or
     /// not anything calls it. Code generation skips stand-ins
-    /// (`MonoFunction::is_stand_in`).
+    /// (`MonoFunction::stand_in`).
     pub fn add_generic_stand_ins(&mut self) {
         for decl in self.decls {
             let DeclKind::Fn(f) = &decl.kind else { continue };
@@ -668,10 +678,46 @@ impl<'a> Monomorphizer<'a> {
             {
                 continue;
             }
-            let args: Vec<TypeBinding> =
-                params.iter().map(|p| TypeBinding::new(p.clone(), Type::UnresolvedNamed(p.clone()))).collect();
-            self.enqueue(f.name.clone(), args);
+            self.enqueue_stand_in(f.name.clone(), &params);
         }
+        // A method binds its owner's parameters first (`Box<T>` in
+        // `extend Box<T>`), then its own, the order `method_call` uses.
+        let mut methods: Vec<(String, Vec<String>)> = self
+            .method_table
+            .iter()
+            .filter_map(|(name, d)| {
+                let DeclKind::Fn(f) = &d.kind else { return None };
+                if f.body_lives_elsewhere()
+                    || f.type_params.iter().any(|tp| tp.is_comptime)
+                    || rask_stdlib::is_stdlib_span(d.span)
+                {
+                    return None;
+                }
+                let owner = self.symbols.owners.get(name).map(|o| o.params.clone()).unwrap_or_default();
+                let own = rask_ast::type_params::signature_type_param_names(f);
+                let params: Vec<String> =
+                    owner.iter().cloned().chain(own.into_iter().filter(|p| !owner.contains(p))).collect();
+                (!params.is_empty()).then(|| (name.clone(), params))
+            })
+            .collect();
+        methods.sort();
+        for (name, params) in methods {
+            self.enqueue_stand_in(name, &params);
+        }
+    }
+
+    /// The stand-in's symbol carries a suffix of its own: its arguments are
+    /// parameter names, and `Duo<Output>` at a parameter called `Output`
+    /// mangles the same as `Duo` at the stdlib's `Output` struct.
+    fn enqueue_stand_in(&mut self, name: String, params: &[String]) {
+        let type_args: Vec<TypeBinding> =
+            params.iter().map(|p| TypeBinding::new(p.clone(), Type::UnresolvedNamed(p.clone()))).collect();
+        let key = format!("{}{}", mangle_name(&name, &type_args, self.typed.map(|t| &t.types)), crate::STAND_IN_SUFFIX);
+        if self.seen.contains_key(&key) {
+            return;
+        }
+        self.seen.insert(key, false);
+        self.queue.push_back(WorkItem { name, type_args, depth: 0, stand_in: true });
     }
 
     pub fn add_exported_roots(&mut self) {
@@ -741,14 +787,17 @@ impl<'a> Monomorphizer<'a> {
             if self.too_deep.is_some() {
                 break;
             }
-            let key = mangle_name(&item.name, &item.type_args, self.typed.map(|t| &t.types));
+            let mut key = mangle_name(&item.name, &item.type_args, self.typed.map(|t| &t.types));
+            if item.stand_in {
+                key.push_str(crate::STAND_IN_SUFFIX);
+            }
             if let Some(visited) = self.seen.get(&key) {
                 if *visited {
                     continue;
                 }
             }
             self.seen.insert(key.clone(), true);
-            self.current = Some((key, item.depth));
+            self.current = Some((key.clone(), item.depth));
             self.records = crate::InstanceCalls::default();
             self.in_instance = !item.type_args.is_empty();
             self.instance_args = item.type_args.clone();
@@ -778,7 +827,7 @@ impl<'a> Monomorphizer<'a> {
             // are at types it doesn't know (`load(w, i)` inside a `comptime
             // for` has no `T` yet), and the generics it calls get stand-ins
             // of their own.
-            if let (DeclKind::Fn(fn_decl), false) = (&concrete.kind, crate::is_stand_in(&item.type_args)) {
+            if let (DeclKind::Fn(fn_decl), false) = (&concrete.kind, item.stand_in) {
                 self.in_test_body = fn_decl.attrs.iter().any(|a| a.is("test_body"));
                 for stmt in &fn_decl.body {
                     self.visit_stmt(stmt);
@@ -786,14 +835,15 @@ impl<'a> Monomorphizer<'a> {
                 self.in_test_body = false;
             }
 
-            let mangled = mangle_name(&item.name, &item.type_args, self.typed.map(|t| &t.types));
             self.results.push(MonoFunction {
-                name: mangled,
+                name: key,
                 declared: item.name.clone(),
                 type_args: item.type_args,
                 projections,
                 calls: std::mem::take(&mut self.records),
                 body: concrete,
+                stand_in: item.stand_in,
+                owner_bounds: self.symbols.owners.get(&item.name).map(|o| o.bounds.clone()).unwrap_or_default(),
             });
         }
     }
@@ -1377,7 +1427,7 @@ impl<'a> Monomorphizer<'a> {
             return;
         }
         self.seen.insert(key, false);
-        self.queue.push_back(WorkItem { name, type_args, depth });
+        self.queue.push_back(WorkItem { name, type_args, depth, stand_in: false });
     }
 
     // --- AST visitors: find calls, enqueue discovered functions ---

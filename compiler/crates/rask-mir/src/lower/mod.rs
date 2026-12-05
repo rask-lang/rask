@@ -549,6 +549,7 @@ impl<'a> MirContext<'a> {
             stand_in: false,
             copy_params: Default::default(),
             type_params: &[],
+            owner_bounds: &[],
             operator_targets: NodeMap::of(&records.operator_targets),
             error_wraps: &records.error_wraps,
             fallback_keeps_shape: &records.fallback_keeps_shape,
@@ -638,20 +639,19 @@ impl<'a> MirContext<'a> {
     /// body's nodes before the checker's do.
     pub fn enter_instance(&mut self, f: &'a rask_mono::MonoFunction) {
         self.instance_args = Some((&f.type_args, &f.projections));
-        self.stand_in = f.is_stand_in();
+        self.stand_in = f.stand_in;
         self.type_params = match &f.body.kind {
             rask_ast::decl::DeclKind::Fn(d) => &d.type_params,
             _ => &[],
         };
-        self.copy_params = match &f.body.kind {
-            rask_ast::decl::DeclKind::Fn(d) => d
-                .type_params
-                .iter()
-                .filter(|p| p.bounds.iter().any(|b| b.ty.name().is_some_and(|n| rask_check::bound_implies_copy(&n))))
-                .map(|p| p.name.clone())
-                .collect(),
-            _ => Default::default(),
-        };
+        self.owner_bounds = &f.owner_bounds;
+        self.copy_params = self
+            .owner_bounds
+            .iter()
+            .chain(self.type_params)
+            .filter(|p| p.bounds.iter().any(|b| b.ty.name().is_some_and(|n| rask_check::bound_implies_copy(&n))))
+            .map(|p| p.name.clone())
+            .collect();
         let inst = match self.typed {
             Some(typed) if !f.type_args.is_empty() => Some(rask_mono::Instance::new(&f.type_args, &f.projections, typed)),
             _ => None,
@@ -668,8 +668,14 @@ impl<'a> MirContext<'a> {
     /// bounds (or their super-interfaces) to declare it, with the interface's
     /// name.
     pub fn bound_method(&self, param: &str, method: &str) -> Option<(String, &'a rask_types::MethodSig)> {
-        let tp = self.type_params.iter().find(|p| p.name == param)?;
-        self.interfaces_method(tp.bounds.iter().map(|b| b.ty.clone()).collect(), method)
+        let bounds = self
+            .type_params
+            .iter()
+            .chain(self.owner_bounds)
+            .filter(|p| p.name == param)
+            .flat_map(|p| p.bounds.iter().map(|b| b.ty.clone()))
+            .collect();
+        self.interfaces_method(bounds, method)
     }
 
     /// `method` as the interface named `interface` (or a super-interface)
@@ -855,13 +861,16 @@ pub struct MirContext<'a> {
     /// what its own type parameters stand for in a type its body writes.
     pub instance_args: Option<(&'a [rask_types::TypeBinding], &'a HashMap<(String, String), Type>)>,
     /// The instance being lowered is a stand-in: its type arguments are its
-    /// own type parameters (`MonoFunction::is_stand_in`).
+    /// own type parameters (`MonoFunction::stand_in`).
     pub stand_in: bool,
     /// The instance's type parameters bounded by `Copy`.
     pub copy_params: std::collections::HashSet<String>,
     /// The type parameters the function being lowered declares, with their
     /// bounds: what a stand-in's call through a bound reads its modes from.
     pub type_params: &'a [rask_ast::decl::TypeParam],
+    /// What a generic owner promises about its parameters, for a method
+    /// (`MonoFunction::owner_bounds`). Read beside `type_params`.
+    pub owner_bounds: &'a [rask_ast::decl::TypeParam],
     /// OR1: operator calls the checker resolved to a conformance.
     ///
     /// `a * b` is a machine instruction on some pairs and a call on others, and
@@ -1232,6 +1241,7 @@ impl<'a> MirContext<'a> {
             stand_in: false,
             copy_params: Default::default(),
             type_params: &[],
+            owner_bounds: &[],
             operator_targets: NodeMap::of(&EMPTY_OPERATOR_TARGETS),
             resource_types: &EMPTY_RESOURCE_TYPES,
             nominal_underlying: &EMPTY_NOMINAL,
@@ -8440,6 +8450,7 @@ mod tests {
             stand_in: false,
             copy_params: Default::default(),
             type_params: &[],
+            owner_bounds: &[],
             operator_targets: NodeMap::of(&empty_operator_targets),
             resource_types: &empty_resource_types,
             nominal_underlying: &empty_nominal,
@@ -8550,6 +8561,7 @@ mod tests {
             stand_in: false,
             copy_params: Default::default(),
             type_params: &[],
+            owner_bounds: &[],
             operator_targets: NodeMap::of(&empty_operator_targets),
             resource_types: &empty_resource_types,
             nominal_underlying: &empty_nominal,
@@ -8667,6 +8679,7 @@ mod tests {
             stand_in: false,
             copy_params: Default::default(),
             type_params: &[],
+            owner_bounds: &[],
             operator_targets: NodeMap::of(&empty_operator_targets),
             resource_types: &empty_resource_types,
             nominal_underlying: &empty_nominal,

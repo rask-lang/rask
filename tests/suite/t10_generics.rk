@@ -6,8 +6,8 @@ struct Box<T> {
 }
 
 extend Box<T> {
-    func get(self) -> T {
-        return self.value
+    func get(self) -> T where T: Cloneable {
+        return self.value.clone()
     }
 }
 
@@ -19,7 +19,8 @@ struct Pair<A, B> {
 extend Pair<A, B> {
     // take self: moves fields out, caller loses the original
     func swap(take self) -> Pair<B, A> {
-        return Pair(first: self.second, second: self.first)
+        let Pair(first, second) = self
+        return Pair(first: second, second: first)
     }
 }
 

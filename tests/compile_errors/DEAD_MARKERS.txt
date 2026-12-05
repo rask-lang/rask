@@ -65,3 +65,10 @@ arguments_run_at_once.rk 1
 # generic only at the instances callers make; the MIR check (`rask ownership`)
 # answers both markers. The entry goes when the tree walk is deleted.
 bound_call_in_generic_body.rk 2
+#
+# Workaround (#2123): `generic_method_bodies.rk` checks a method of a generic
+# type that nobody calls. `rask check` still takes the tree walk's verdict,
+# which checks a generic only at the instances callers make; the MIR check
+# (`rask ownership`) answers the marker. The entry goes when the tree walk is
+# deleted.
+generic_method_bodies.rk 1

@@ -185,19 +185,17 @@ pub struct MonoFunction {
     /// `MonoProgram::map_key_fns`.
     pub calls: InstanceCalls,
     pub body: Decl,
+    /// A copy at the declaration's own type parameters rather than at
+    /// types: a generic body checked as written (`Roots::Every`). Nothing
+    /// runs it.
+    pub stand_in: bool,
+    /// For a method of a generic type, the bounds its owner puts on the
+    /// owner's parameters (`extend Ring<U> where U: Copy`).
+    pub owner_bounds: Vec<rask_ast::decl::TypeParam>,
 }
 
-impl MonoFunction {
-    /// A copy at a type parameter rather than a type: a generic body
-    /// checked as written (`Roots::Every`). Nothing runs it.
-    pub fn is_stand_in(&self) -> bool {
-        is_stand_in(&self.type_args)
-    }
-}
-
-fn is_stand_in(type_args: &[TypeBinding]) -> bool {
-    type_args.iter().any(|b| b.ty.mentions_type_param(&rask_ast::type_params::is_type_param_name))
-}
+/// Ends a stand-in's symbol, so it never meets a real instance's.
+pub(crate) const STAND_IN_SUFFIX: &str = "$stand_in";
 
 /// The type names a field's layout waits on.
 ///

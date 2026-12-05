@@ -22,8 +22,8 @@ extend Wrapper<T> {
         return Wrapper(value)
     }
 
-    func get(self) -> T {
-        return self.value
+    func get(self) -> T where T: Cloneable {
+        return self.value.clone()
     }
 }
 

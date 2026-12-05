@@ -8,19 +8,19 @@
 struct Holder<T> { public item: T }
 
 extend Holder<T> {
-    func get(self) -> T {
-        return self.item
+    func get(self) -> T where T: Cloneable {
+        return self.item.clone()
     }
 }
 
 struct Pair<A, B> { public left: A, public right: B }
 
 extend Pair<A, B> {
-    func first(self) -> A {
-        return self.left
+    func first(self) -> A where A: Cloneable {
+        return self.left.clone()
     }
-    func second(self) -> B {
-        return self.right
+    func second(self) -> B where B: Cloneable {
+        return self.right.clone()
     }
 }
 
