@@ -5742,7 +5742,16 @@ impl<'a> MirLowerer<'a> {
         let rask_check::Callee::Method { recv: Type::UnresolvedNamed(param), .. } = &*target else {
             return None;
         };
-        let (interface, sig) = self.ctx.bound_method(param, method)?;
+        // An operator's method carries its right operand's type (`mul$T`);
+        // the interface declares it bare.
+        let method = method.split('$').next().unwrap_or(method);
+        let (interface, sig) = self.ctx.bound_method(param, method).or_else(|| {
+            // A method the compiler provides for every type needs no bound.
+            EVERY_TYPE_INTERFACES
+                .iter()
+                .filter(|i| rask_check::interface_requires(i, method))
+                .find_map(|i| self.ctx.interface_method(i, method))
+        })?;
         let receiver = match sig.self_param {
             rask_types::SelfParam::Take => Receiver::Consumed,
             rask_types::SelfParam::None => Receiver::Absent,
@@ -7131,11 +7140,7 @@ impl<'a> MirLowerer<'a> {
         // something fresh, as the interface it comes from says.
         if func.shape.is_none()
             && self.signature(&final_name).is_none()
-            && [
-                "Equal", "Comparable", "Hashable", "Cloneable", "Displayable", "Debug",
-            ]
-            .iter()
-            .any(|i| rask_check::interface_requires(i, &method))
+            && EVERY_TYPE_INTERFACES.iter().any(|i| rask_check::interface_requires(i, &method))
         {
             func.shape = Some(rask_stdlib::mir_metadata::CallShape::borrows_receiver());
         }
@@ -11679,3 +11684,7 @@ enum ElemBorrow {
     /// A `mutate self` receiver: as `Aggregate`, but a container is its handle.
     Receiver,
 }
+
+/// Interfaces the compiler provides for every type: their methods (`clone`,
+/// `hash`, `eq`, `compare`, `to_string`, `debug`) can be called on any value.
+const EVERY_TYPE_INTERFACES: [&str; 6] = ["Equal", "Comparable", "Hashable", "Cloneable", "Displayable", "Debug"];

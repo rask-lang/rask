@@ -669,7 +669,17 @@ impl<'a> MirContext<'a> {
     /// name.
     pub fn bound_method(&self, param: &str, method: &str) -> Option<(String, &'a rask_types::MethodSig)> {
         let tp = self.type_params.iter().find(|p| p.name == param)?;
-        let mut work: Vec<rask_ast::ty::TypeExpr> = tp.bounds.iter().map(|b| b.ty.clone()).collect();
+        self.interfaces_method(tp.bounds.iter().map(|b| b.ty.clone()).collect(), method)
+    }
+
+    /// `method` as the interface named `interface` (or a super-interface)
+    /// declares it.
+    pub fn interface_method(&self, interface: &str, method: &str) -> Option<(String, &'a rask_types::MethodSig)> {
+        let written = rask_ast::ty::TypeExpr::named(interface);
+        self.interfaces_method(vec![written], method)
+    }
+
+    fn interfaces_method(&self, mut work: Vec<rask_ast::ty::TypeExpr>, method: &str) -> Option<(String, &'a rask_types::MethodSig)> {
         let defs: &'a rask_check::TypeTable = self.type_defs;
         let mut seen = std::collections::HashSet::new();
         while let Some(bound) = work.pop() {
@@ -2085,7 +2095,10 @@ impl<'a> MirContext<'a> {
         let found = self.node_types.get(&node_id);
         crate::fallback::record_lookup(found.as_deref());
         let ty = found?;
-        if crate::fallback::type_is_open(&ty) || type_names_a_parameter(&ty).is_some() {
+        // A guess at a parameter's layout would be wrong code, except in a
+        // stand-in: nothing compiles it, and its own parameters are the types
+        // its locals have.
+        if crate::fallback::type_is_open(&ty) || (type_names_a_parameter(&ty).is_some() && !self.stand_in) {
             return None;
         }
         Some(self.type_to_mir(&ty))

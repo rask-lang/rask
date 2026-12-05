@@ -155,9 +155,9 @@ fn lower_then<R>(
         ) {
             Ok(fns) => functions.extend(fns),
             // WORKAROUND (#2165): lowering can't yet build every generic
-            // body at an abstract `T` (calls through a bound, `comptime for`,
-            // reflection). Such a body is checked only at the instances
-            // callers make.
+            // body at an abstract `T` (`comptime for`, reflection, a value
+            // whose type depends on `T` in ways lowering can't size). Such a
+            // body is checked only at the instances callers make.
             Err(_) if mono_fn.is_stand_in() => {}
             Err(e) => errors.push(format!("MIR lowering '{}': {}", mono_fn.name, e)),
         }
