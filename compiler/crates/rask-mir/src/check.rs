@@ -951,32 +951,50 @@ impl Frame<'_> {
         })
     }
 
-    /// Whether the edge into an `ensure` body is never taken: what the body
-    /// consumes was already given away, which cancels it
-    /// (`ctrl.ensure/C6`). Consumed on only some paths is `C4`'s error, not
-    /// a read after a move, so that edge isn't followed either.
+    /// Whether the edge from block `bi` to `to` is never taken because of
+    /// what an `ensure` body consumes. Into the body: what it consumes was
+    /// already given away, which cancels it (`ctrl.ensure/C6`). Consumed on
+    /// only some paths is `C4`'s error, not a read after a move, so that edge
+    /// isn't followed either. Past the body: what it consumes is all still
+    /// held, so the runtime flag can only say "not consumed yet".
     ///
     /// A body is entered two ways. An early exit's `cleanup_return` jumps to
     /// it, and the body ends in `unreachable`. The end of the scope runs a
     /// copy of it in line, behind `if rask_resource_is_consumed(flag)` when
     /// lowering gave the ensure a flag: the body is what the `else` side
     /// reaches and the `then` side doesn't.
-    fn cancelled(&self, index: &HashMap<BlockId, usize>, bi: usize, to: BlockId, state: &State) -> bool {
+    ///
+    /// Without the second rule, `continue` past `ensure client.detach()` in
+    /// a loop whose other path joins `client` followed the "already
+    /// consumed" side too, where nothing detaches, and reported `client`
+    /// still owed when the next round's `let client` wrote over it.
+    fn never_taken(&self, index: &HashMap<BlockId, usize>, bi: usize, to: BlockId, state: &State) -> bool {
         let block = &self.func.blocks[bi];
         match &block.terminator.kind {
             MirTerminatorKind::CleanupReturn { .. } => self.consumes_gone(index, &self.reach(index, to), state),
             MirTerminatorKind::Branch { .. } => {
                 let Some((then_block, else_block)) = self.asks_consumed(bi) else { return false };
-                if to != else_block {
-                    return false;
-                }
                 let here = Some(block.id);
                 let skip = self.reach_short_of(index, then_block, here);
-                let body = self.reach_short_of(index, to, here).into_iter().filter(|b| !skip.contains(b)).collect();
-                self.consumes_gone(index, &body, state)
+                let body: std::collections::HashSet<BlockId> =
+                    self.reach_short_of(index, else_block, here).into_iter().filter(|b| !skip.contains(b)).collect();
+                if to == else_block {
+                    self.consumes_gone(index, &body, state)
+                } else if to == then_block {
+                    self.consumes_any(index, &body) && !self.consumes_gone(index, &body, state)
+                } else {
+                    false
+                }
             }
             _ => false,
         }
+    }
+
+    /// Whether the `blocks` hand on any variable at all.
+    fn consumes_any(&self, index: &HashMap<BlockId, usize>, blocks: &std::collections::HashSet<BlockId>) -> bool {
+        blocks.iter().filter_map(|b| index.get(b)).any(|&bi| {
+            self.func.blocks[bi].statements.iter().any(|s| !self.moves(&s.kind).is_empty())
+        })
     }
 }
 
@@ -1464,7 +1482,7 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         run_block(&frame, bi, &mut state, &mut |_| {});
         for s in cfg::successors(&func.blocks[bi].terminator) {
             let Some(&si) = index.get(&s) else { continue };
-            if frame.cancelled(&index, bi, s, &state) {
+            if frame.never_taken(&index, bi, s, &state) {
                 continue;
             }
             let changed = match &mut entry[si] {
