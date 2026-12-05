@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A runtime handle (`Vec`, `Map`, `File`) has no fields, so a struct literal of
+// one builds nothing (#2112). The checker used to accept `Map<string, i64>()`;
+// native then failed in MIR lowering and the interpreter at the first method
+// call. `.new()` or another of the type's functions makes one.
+
+import fs
+
+func main() {
+    mut counts = Map<string, i64>()   // ERROR: Map literal [E0418]
+    mut xs = Vec<i64>()               // ERROR: Vec literal [E0418]
+    let f = fs.File()                 // ERROR: File literal [E0418]
+    mut ok = Map<string, i64>.new()
+    ok["a"] = 1
+}

@@ -1,0 +1,506 @@
+[[visible]]
+input = """
+insert 0 hello
+insert 5  world
+show
+undo
+show
+redo
+show
+"""
+output = """
+|hello world|
+|hello|
+|hello world|"""
+
+[[visible]]
+input = """
+insert 0 abcdef
+delete 1 3
+show
+undo
+show
+undo
+show
+undo
+"""
+output = """
+|aef|
+|abcdef|
+||
+nothing to undo"""
+
+[[visible]]
+input = """
+insert 0 one
+undo
+insert 0 two
+redo
+show
+len
+"""
+output = """
+nothing to redo
+|two|
+3"""
+
+[[hidden]]
+input = """
+undo
+redo
+show
+len
+"""
+output = """
+nothing to undo
+nothing to redo
+||
+0"""
+
+[[hidden]]
+input = """
+insert 0 abc
+delete 0 3
+show
+undo
+show
+redo
+show
+redo
+"""
+output = """
+||
+|abc|
+||
+nothing to redo"""
+
+[[hidden]]
+input = """
+insert 2 x
+insert 0 ab
+insert 3 y
+insert 2 c
+show
+undo
+undo
+show
+redo
+show
+"""
+output = """
+error: position 2 out of range
+error: position 3 out of range
+|abc|
+||
+|ab|"""
+
+[[hidden]]
+input = """
+insert 0 abc
+undo
+undo
+redo
+redo
+redo
+show
+"""
+output = """
+nothing to undo
+nothing to redo
+nothing to redo
+|abc|"""
+
+[[hidden]]
+input = """
+insert 0 abcdef
+undo
+delete 1 9
+redo
+show
+"""
+output = """
+error: range 1+9 out of range
+|abcdef|"""
+
+[[hidden]]
+input = """
+insert 0 abcdef
+delete 2 2
+undo
+insert 6 !
+redo
+show
+undo
+undo
+undo
+undo
+show
+"""
+output = """
+nothing to redo
+|abcdef!|
+nothing to undo
+nothing to undo
+||"""
+
+[[hidden]]
+input = """
+insert 0 a b
+insert 1  mid
+delete 0 1
+show
+undo
+undo
+undo
+show
+redo
+redo
+redo
+redo
+show
+len
+"""
+output = """
+| mid b|
+||
+nothing to redo
+| mid b|
+6"""
+
+[[hidden]]
+input = """
+insert 0 abc
+delete 1 1
+delete 0 1
+undo
+insert 1 Z
+undo
+undo
+show
+redo
+show
+"""
+output = """
+|abc|
+|ac|"""
+
+[[hidden]]
+input = """
+insert 0  z
+insert 1 42
+show
+insert 3 42
+undo
+show
+redo
+insert 4 bc
+len
+insert 8 a
+len
+delete 3 4
+redo
+undo
+show
+len
+undo
+delete 3 4
+len
+len
+delete 0 2
+undo
+redo
+insert 2 42
+undo
+len
+insert 1 42
+undo
+insert 1 42
+redo
+delete 2 1
+delete 2 1
+show
+undo
+delete 1 1
+delete 1 4
+undo
+insert 0 x y
+undo
+show
+insert 2 ab cd ef
+len
+redo
+undo
+redo
+delete 8 2
+undo
+undo
+delete 0 4
+show
+undo
+insert 3 the  end
+delete 0 3
+delete 0 2
+undo
+undo
+insert 8  z
+insert 1 bc
+show
+delete 8 2
+"""
+output = """
+| 42z|
+| 42z|
+8
+9
+nothing to redo
+| 424bc2za|
+9
+4
+4
+2
+nothing to redo
+|24|
+error: range 1+4 out of range
+|24z|
+11
+nothing to redo
+error: range 0+4 out of range
+|24z|
+|2bc42the   zendz|"""
+
+[[hidden]]
+input = """
+len
+len
+insert 0  z
+insert 0 hello
+len
+undo
+show
+show
+undo
+delete 0 3
+len
+show
+delete 0 4
+delete 0 2
+insert 1 hello
+insert 0 ab cd ef
+show
+redo
+len
+show
+show
+delete 7 2
+len
+delete 7 2
+delete 7 3
+redo
+delete 7 3
+undo
+len
+redo
+delete 3 3
+show
+show
+show
+undo
+show
+delete 4 4
+delete 1 4
+undo
+len
+undo
+insert 0 x y
+len
+insert 0  z
+undo
+redo
+len
+show
+insert 1 a
+delete 5 1
+insert 1 a
+insert 0 a
+redo
+insert 2 hello
+undo
+insert 3 hello
+len
+insert 10 bc
+insert 4 ab cd ef
+undo
+undo
+insert 6 hello
+delete 7 1
+redo
+delete 3 1
+delete 13 2
+undo
+show
+delete 5 2
+show
+delete 4 4
+redo
+redo
+len
+redo
+insert 2 bc
+delete 3 1
+len
+insert 4 bc
+undo
+"""
+output = """
+0
+0
+7
+| z|
+| z|
+error: range 0+3 out of range
+0
+||
+error: range 0+4 out of range
+error: range 0+2 out of range
+error: position 1 out of range
+|ab cd ef|
+nothing to redo
+8
+|ab cd ef|
+|ab cd ef|
+error: range 7+2 out of range
+8
+error: range 7+2 out of range
+error: range 7+3 out of range
+nothing to redo
+error: range 7+3 out of range
+0
+|ab ef|
+|ab ef|
+|ab ef|
+|ab cd ef|
+error: range 1+4 out of range
+8
+3
+5
+| zx y|
+nothing to redo
+12
+nothing to redo
+|a aelhlloloazx |
+|a aelloloazx |
+nothing to redo
+nothing to redo
+9
+nothing to redo
+10"""
+
+[[hidden]]
+input = """
+insert 0 ab cd ef
+undo
+insert 1  z
+undo
+insert 0 42
+undo
+insert 0 a
+redo
+insert 0  z
+show
+show
+insert 3 42
+delete 4 4
+len
+insert 0 hello
+delete 4 4
+show
+show
+delete 3 3
+undo
+delete 1 3
+redo
+len
+show
+len
+redo
+insert 0 x y
+undo
+len
+insert 3 ab cd ef
+insert 6 hello
+insert 13 bc
+insert 1 42
+redo
+delete 8 2
+len
+delete 2 1
+undo
+insert 13  z
+undo
+insert 10 the  end
+delete 4 4
+delete 16 4
+undo
+undo
+undo
+undo
+len
+undo
+delete 7 3
+delete 4 3
+undo
+insert 10 a
+delete 4 1
+undo
+delete 11 3
+undo
+insert 1 a
+len
+insert 10 hello
+delete 10 3
+show
+insert 3 a
+len
+redo
+insert 20  z
+insert 13 bc
+insert 10 x y
+delete 5 1
+delete 20 2
+show
+delete 7 1
+insert 10 hello
+show
+delete 26 1
+show
+delete 4 4
+insert 8 ab cd ef
+delete 13 3
+delete 13 1
+"""
+output = """
+error: position 1 out of range
+nothing to undo
+nothing to redo
+| za|
+| za|
+error: range 4+4 out of range
+5
+|hell42|
+|hell42|
+nothing to redo
+3
+|h42|
+3
+nothing to redo
+3
+nothing to redo
+18
+20
+17
+|ha42ab hoclodabc ef|
+20
+nothing to redo
+|ha4a2b hox yclobcdabef z|
+|ha4a2b ox helloyclobcdabef z|
+|ha4a2b ox helloyclobcdabefz|"""

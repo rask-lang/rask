@@ -1,27 +1,21 @@
 title = "An inventory with missing fields"
 horizon = "week"
-concepts = ["optionals", "??", "is as", "Map"]
+concepts = ["optionals", "structs", "strings"]
 issues = []
 
-contract = """
-struct Item { name: string, sku: string?, price_cents: i64 }
-
-func find(items: Vec<Item>, name: string) -> Item?
-func sku_or_unknown(items: Vec<Item>, name: string) -> string
-func price_of(items: Vec<Item>, name: string) -> i64
-func labelled(items: Vec<Item>) -> Vec<string>
-"""
-
 prompt = """
-An inventory where the SKU is optional.
+The input is an inventory, a line holding exactly `---`, then queries.
 
-`find` returns the first item with that name, or the absent value. `sku_or_unknown`
-returns the item's SKU, falling back to "unknown" when the item is missing or has
-no SKU. `price_of` returns the price, or -1 when there's no such item.
-`labelled` returns one string per item: "name (sku)" when there's a SKU, just
-"name" when there isn't.
+Each inventory line is `name | sku | price`, with whitespace around each field
+to be trimmed. The SKU may be empty, meaning the item has none. The price is an
+integer number of cents. Names can repeat; a lookup by name always means the
+first item with that name.
 
-Watch out for one thing: a `?` test in Rask does not narrow the value the way a
-smart cast would in Kotlin or TypeScript. Bind with `x? as v`, or use the `??`
-fallback.
+Queries, one per line, each producing one line of output:
+
+- `sku <name>` — the item's SKU, or `unknown` if there's no such item or it has
+  no SKU
+- `price <name>` — the price, or `-1` if there's no such item
+- `labels` — every item in order, as `name (sku)` or just `name` when it has no
+  SKU, joined by `, `
 """

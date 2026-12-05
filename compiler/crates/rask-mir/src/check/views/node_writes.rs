@@ -22,8 +22,8 @@ use std::collections::HashMap;
 use rask_ast::ty::ParamMode;
 
 use super::{Frame, Program};
-use crate::check::Finding;
-use crate::{LocalId, MirOperand, MirRValue, MirStmtKind, MirType};
+use crate::check::{Finding, Modes};
+use crate::{LocalId, MirFunction, MirOperand, MirRValue, MirStmtKind, MirType};
 
 /// Where a link's node was reached from.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,7 +33,108 @@ enum Root {
     Unknown,
 }
 
-pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
+/// A link nobody lent for writing: the parameter it came in as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct View {
+    pub param: String,
+    /// The parameter is a closure's, written between the pipes.
+    pub of_closure: bool,
+}
+
+/// Each closure body's captures that hold a view, by offset in the
+/// environment. A closure made inside another closure can capture the outer
+/// one's link parameter, so this settles from the outside in.
+pub type ViewCaptures = HashMap<String, HashMap<u32, View>>;
+
+pub(super) fn view_captures_of(fns: &[MirFunction]) -> ViewCaptures {
+    let mut caps = ViewCaptures::new();
+    for _ in 0..8 {
+        let mut grew = false;
+        for f in fns.iter().filter(|f| !f.blocks.is_empty()) {
+            let views = views_of(f, &caps);
+            if views.is_empty() {
+                continue;
+            }
+            for stmt in f.blocks.iter().flat_map(|b| &b.statements) {
+                let MirStmtKind::ClosureCreate { func_name, captures, .. } = &stmt.kind else { continue };
+                for c in captures {
+                    if let Some(v) = views.get(&c.local_id) {
+                        let slot = caps.entry(func_name.clone()).or_default();
+                        if !slot.contains_key(&c.offset) {
+                            slot.insert(c.offset, v.clone());
+                            grew = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    caps
+}
+
+/// The locals holding a view (mem.parameters/PM10): a link parameter
+/// declared without `mutate` or `deleting`, a closure's included, whatever
+/// else is in scope, and every copy of one or link reached from one. Asked
+/// of the variable, not the point in the body: `p = o` anywhere makes every
+/// write through `p` a write through the view, since a loop can run the
+/// writes above it after it.
+fn views_of(func: &MirFunction, caps: &ViewCaptures) -> HashMap<LocalId, View> {
+    let mut views: HashMap<LocalId, View> = HashMap::new();
+    for (i, p) in func.params.iter().enumerate() {
+        // A sequence loop's item is lent by the loop, not by a caller.
+        let Some(d) = func.declared_params.iter().find(|d| d.local == p.id && d.lent_by.is_none()) else { continue };
+        let writable = func.param_modes.get(i) == Some(&ParamMode::Mutate) || d.deleting;
+        if writable || p.ty.as_link().is_none() {
+            continue;
+        }
+        let Some(name) = p.name.clone() else { continue };
+        views.insert(p.id, View { param: name, of_closure: d.of_closure });
+    }
+    let held = caps.get(&func.name);
+    let mut flows: Vec<(LocalId, LocalId)> = Vec::new();
+    for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+        match &stmt.kind {
+            MirStmtKind::LoadCapture { dst, offset, .. } => {
+                if let Some(v) = held.and_then(|h| h.get(offset)) {
+                    views.insert(*dst, v.clone());
+                }
+            }
+            MirStmtKind::Assign { dst, rvalue } => {
+                if let Some(from) = followed(rvalue) {
+                    flows.push((from, *dst));
+                }
+            }
+            MirStmtKind::Call { dst: Some(dst), args, .. } if func.local_ty(*dst).is_some_and(|t| t.as_link().is_some()) => {
+                if let Some(MirOperand::Local(from)) = args.first() {
+                    flows.push((*from, *dst));
+                }
+            }
+            _ => {}
+        }
+    }
+    if views.is_empty() {
+        return views;
+    }
+    loop {
+        let mut grew = false;
+        for (from, to) in &flows {
+            if !views.contains_key(to) {
+                if let Some(v) = views.get(from).cloned() {
+                    views.insert(*to, v);
+                    grew = true;
+                }
+            }
+        }
+        if !grew {
+            return views;
+        }
+    }
+}
+
+pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
     let is_link = |l: LocalId| func.local_ty(l).is_some_and(|t| t.as_link().is_some());
     if !func.locals.iter().chain(&func.params).any(|l| l.ty.as_link().is_some()) {
@@ -49,12 +150,16 @@ pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
         func.param_modes.get(i) == Some(&ParamMode::Mutate) || declared(i).is_some_and(|d| d.deleting)
     };
     let holds_rack = |t: &MirType| program.edges.holds_rack(t);
-    let rack_granted =
-        (0..func.params.len()).any(|i| declared(i).is_some() && writable(i) && param_ty(i).is_some_and(holds_rack));
+    let views = views_of(func, &program.view_captures);
 
     let mut defs: HashMap<LocalId, Vec<Option<LocalId>>> = HashMap::new();
+    let mut addr_of: HashMap<LocalId, LocalId> = HashMap::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         let (dst, from) = match &stmt.kind {
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(l) } => {
+                addr_of.insert(*dst, *l);
+                continue;
+            }
             MirStmtKind::Assign { dst, rvalue } => (*dst, followed(rvalue)),
             // A call that answers a link got it from what it was handed:
             // `insert` from its rack, an element read from the list
@@ -89,28 +194,59 @@ pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
         }
         (Root::Unknown, name)
     };
+    let through_view = |l: LocalId, link: String, at| {
+        let v = &views[&l];
+        Finding::NodeWriteNeedsWritableRack {
+            lent_as: (v.param != link).then(|| v.param.clone()),
+            of_closure: v.of_closure,
+            link,
+            rack: None,
+            at,
+        }
+    };
 
     let mut found = Vec::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
-        let MirStmtKind::Store { addr, .. } = &stmt.kind else { continue };
-        if !is_link(*addr) {
-            continue;
-        }
-        let (root, name) = trace(*addr);
-        let Some(link) = name else { continue };
-        let rack = match root {
-            Root::Param(i) if declared(i).is_none() || writable(i) => continue,
-            Root::Param(i) => match param_ty(i) {
-                Some(t) if holds_rack(t) => func.params[i].name.clone(),
-                Some(t) if t.as_link().is_some() && !rack_granted => None,
-                _ => continue,
-            },
-            Root::Local(l) if func.let_locals.contains(&l) && func.local_ty(l).is_some_and(holds_rack) => {
-                frame.name_of(l)
+        match &stmt.kind {
+            MirStmtKind::Store { addr, .. } if is_link(*addr) => {
+                let (root, name) = trace(*addr);
+                let Some(link) = name else { continue };
+                if views.contains_key(addr) {
+                    found.push(through_view(*addr, link, stmt.span));
+                    continue;
+                }
+                let rack = match root {
+                    Root::Param(i) if declared(i).is_none() || writable(i) => continue,
+                    Root::Param(i) => match param_ty(i) {
+                        Some(t) if holds_rack(t) => func.params[i].name.clone(),
+                        _ => continue,
+                    },
+                    Root::Local(l) if func.let_locals.contains(&l) && func.local_ty(l).is_some_and(holds_rack) => {
+                        frame.name_of(l)
+                    }
+                    Root::Local(_) | Root::Unknown => continue,
+                };
+                found.push(Finding::NodeWriteNeedsWritableRack { link, rack, lent_as: None, of_closure: false, at: stmt.span });
             }
-            Root::Local(_) | Root::Unknown => continue,
-        };
-        found.push(Finding::NodeWriteNeedsWritableRack { link, rack, at: stmt.span });
+            // Lending a view as `mutate` or `deleting` (`heal(mutate p)`, or
+            // a `mutate self` method called on it) is the same write.
+            MirStmtKind::Call { func: callee, args, .. } => {
+                let callee_modes = modes.get(&callee.name);
+                let deleting = program.deleting.get(&callee.name);
+                for (i, a) in args.iter().enumerate() {
+                    let MirOperand::Local(a) = a else { continue };
+                    let Some(&l) = addr_of.get(a) else { continue };
+                    let lends = callee_modes.and_then(|m| m.get(i)) == Some(&ParamMode::Mutate)
+                        || deleting.and_then(|d| d.get(i)).copied().unwrap_or(false);
+                    if !lends || !is_link(l) || !views.contains_key(&l) {
+                        continue;
+                    }
+                    let Some(link) = frame.name_of(l) else { continue };
+                    found.push(through_view(l, link, stmt.span));
+                }
+            }
+            _ => {}
+        }
     }
     found
 }

@@ -234,7 +234,7 @@ fn build_cache() -> MetadataCache {
         }
     }
 
-    // Top-level functions (println, print, etc. are builtins — skip them)
+    // Top-level functions: the builtins and each module's free functions.
     for func in reg.functions() {
         let ret_cat = ret_category(&func.ret_ty, &func.type_params);
         method_metas.push(StdlibMethodMeta {
@@ -252,7 +252,7 @@ fn build_cache() -> MetadataCache {
             param_types: func.params.iter().map(|(_, t)| t.clone()).collect(),
             payload_args: payload_args(&func.params, false, &func.type_params),
             runtime_args: None,
-            bodiless: false,
+            bodiless: func.native.is_some(),
         });
     }
 

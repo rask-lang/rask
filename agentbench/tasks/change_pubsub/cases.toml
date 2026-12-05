@@ -1,0 +1,517 @@
+[[visible]]
+input = """
+subscribe news ann
+subscribe sport ann
+subscribe news bob
+publish news a
+publish sport b
+read ann
+read bob
+read ann
+"""
+output = """
+delivered 2
+delivered 1
+news:a sport:b
+news:a
+(none)"""
+
+[[visible]]
+input = """
+subscribe news ann
+subscribe news bob
+unsubscribe news ann
+publish news x
+read ann
+read bob
+subscribers news
+"""
+output = """
+delivered 1
+(none)
+news:x
+bob"""
+
+[[visible]]
+input = """
+subscribe t ann
+subscribe t ann
+read zed
+publish u m
+subscribers u
+unsubscribe u ann
+"""
+output = """
+error: ann already subscribed to t
+error: unknown zed
+delivered 0
+(none)
+error: ann is not subscribed to u"""
+
+[[hidden]]
+input = """
+read ann
+subscribers news
+publish news a
+unsubscribe news ann
+"""
+output = """
+error: unknown ann
+(none)
+delivered 0
+error: ann is not subscribed to news"""
+
+[[hidden]]
+input = """
+subscribe a x
+subscribe b x
+subscribe c x
+publish c 1
+publish a 2
+publish b 3
+publish c 4
+read x
+read x
+"""
+output = """
+delivered 1
+delivered 1
+delivered 1
+delivered 1
+c:1 a:2 b:3 c:4
+(none)"""
+
+[[hidden]]
+input = """
+subscribe news ann
+publish news a
+unsubscribe news ann
+publish news b
+read ann
+subscribe news ann
+publish news c
+read ann
+"""
+output = """
+delivered 1
+delivered 0
+news:a
+delivered 1
+news:c"""
+
+[[hidden]]
+input = """
+subscribe t a
+subscribe t b
+subscribe t c
+unsubscribe t a
+subscribe t a
+subscribers t
+publish t m
+read a
+read c
+"""
+output = """
+b c a
+delivered 3
+t:m
+t:m"""
+
+[[hidden]]
+input = """
+subscribe t a
+subscribe u a
+unsubscribe t a
+unsubscribe t a
+publish t 1
+publish u 2
+read a
+subscribers t
+subscribers u
+"""
+output = """
+error: a is not subscribed to t
+delivered 0
+delivered 1
+u:2
+(none)
+a"""
+
+[[hidden]]
+input = """
+subscribe t a
+subscribe t b
+publish t 1
+read a
+publish t 2
+read b
+read a
+read b
+"""
+output = """
+delivered 2
+t:1
+delivered 2
+t:1 t:2
+t:2
+(none)"""
+
+[[hidden]]
+input = """
+subscribe news ann
+subscribe news bob
+subscribe sport bob
+publish news 1
+publish sport 2
+publish news 3
+read bob
+read ann
+unsubscribe news bob
+publish news 4
+read bob
+read ann
+"""
+output = """
+delivered 2
+delivered 1
+delivered 2
+news:1 sport:2 news:3
+news:1 news:3
+delivered 1
+(none)
+news:4"""
+
+[[hidden]]
+input = """
+subscribe t a
+unsubscribe t a
+subscribers t
+read a
+publish t x
+read a
+"""
+output = """
+(none)
+(none)
+delivered 0
+(none)"""
+
+[[hidden]]
+input = """
+subscribe t a
+subscribe t b
+unsubscribe t b
+unsubscribe t zed
+unsubscribe nope a
+read b
+read zed
+"""
+output = """
+error: zed is not subscribed to t
+error: a is not subscribed to nope
+(none)
+error: unknown zed"""
+
+[[hidden]]
+input = """
+subscribe news cy
+subscribe sport di
+publish news m1
+subscribe news di
+publish news m2
+publish sport m3
+read bob
+publish news m4
+subscribers news
+subscribe tech ann
+subscribers sport
+publish sport m5
+read bob
+read di
+publish sport m6
+subscribe news di
+subscribers news
+publish tech m7
+subscribers news
+subscribe tech cy
+subscribe sport di
+publish tech m8
+subscribe sport di
+read di
+publish news m9
+publish tech m10
+read di
+publish sport m11
+publish tech m12
+read cy
+subscribe tech ann
+read di
+unsubscribe tech ann
+publish sport m13
+read di
+publish news m14
+publish news m15
+read bob
+publish sport m16
+subscribers tech
+read ann
+read bob
+"""
+output = """
+delivered 1
+delivered 2
+delivered 1
+error: unknown bob
+delivered 2
+cy di
+di
+delivered 1
+error: unknown bob
+news:m2 sport:m3 news:m4 sport:m5
+delivered 1
+error: di already subscribed to news
+cy di
+delivered 1
+cy di
+error: di already subscribed to sport
+delivered 2
+error: di already subscribed to sport
+sport:m6
+delivered 2
+delivered 2
+news:m9
+delivered 1
+delivered 2
+news:m1 news:m2 news:m4 tech:m8 news:m9 tech:m10 tech:m12
+error: ann already subscribed to tech
+sport:m11
+delivered 1
+sport:m13
+delivered 2
+delivered 2
+error: unknown bob
+delivered 1
+cy
+tech:m7 tech:m8 tech:m10 tech:m12
+error: unknown bob"""
+
+[[hidden]]
+input = """
+subscribers news
+subscribe sport bob
+read cy
+subscribe news ann
+publish news m1
+subscribers tech
+publish tech m2
+read cy
+publish sport m3
+publish news m4
+read cy
+publish sport m5
+subscribers sport
+read bob
+publish news m6
+subscribe news cy
+subscribe tech cy
+subscribers tech
+publish sport m7
+read cy
+read cy
+unsubscribe sport bob
+subscribers sport
+read di
+publish news m8
+publish sport m9
+publish sport m10
+publish sport m11
+read di
+unsubscribe tech di
+publish news m12
+subscribers tech
+read cy
+read di
+unsubscribe tech di
+unsubscribe news di
+publish tech m13
+publish news m14
+read cy
+read bob
+subscribers news
+subscribe tech ann
+subscribe news ann
+read bob
+read bob
+read ann
+publish tech m15
+read ann
+unsubscribe news bob
+publish news m16
+read ann
+read bob
+"""
+output = """
+(none)
+error: unknown cy
+delivered 1
+(none)
+delivered 0
+error: unknown cy
+delivered 1
+delivered 1
+error: unknown cy
+delivered 1
+bob
+sport:m3 sport:m5
+delivered 1
+cy
+delivered 1
+(none)
+(none)
+(none)
+error: unknown di
+delivered 2
+delivered 0
+delivered 0
+delivered 0
+error: unknown di
+error: di is not subscribed to tech
+delivered 2
+cy
+news:m8 news:m12
+error: unknown di
+error: di is not subscribed to tech
+error: di is not subscribed to news
+delivered 1
+delivered 2
+tech:m13 news:m14
+sport:m7
+ann cy
+error: ann already subscribed to news
+(none)
+(none)
+news:m1 news:m4 news:m6 news:m8 news:m12 news:m14
+delivered 2
+tech:m15
+error: bob is not subscribed to news
+delivered 2
+news:m16
+(none)"""
+
+[[hidden]]
+input = """
+subscribe tech bob
+unsubscribe tech di
+publish news m1
+publish sport m2
+subscribe news bob
+subscribers sport
+publish tech m3
+publish tech m4
+read bob
+publish tech m5
+publish news m6
+publish news m7
+subscribe tech ann
+unsubscribe news cy
+publish tech m8
+subscribers sport
+read di
+publish tech m9
+publish news m10
+read ann
+subscribe sport bob
+subscribe tech di
+read cy
+publish sport m11
+publish tech m12
+publish tech m13
+subscribe sport ann
+read bob
+publish sport m14
+subscribers tech
+publish tech m15
+publish tech m16
+read cy
+subscribe news di
+read di
+subscribe news di
+read ann
+subscribe sport ann
+subscribe tech ann
+unsubscribe tech cy
+publish sport m17
+publish news m18
+unsubscribe news ann
+publish news m19
+subscribers sport
+subscribe sport bob
+publish sport m20
+unsubscribe news di
+unsubscribe tech di
+publish tech m21
+publish news m22
+publish tech m23
+subscribe tech bob
+subscribers sport
+subscribers tech
+unsubscribe sport ann
+read cy
+subscribe tech bob
+subscribe tech cy
+publish tech m24
+read ann
+read bob
+"""
+output = """
+error: di is not subscribed to tech
+delivered 0
+delivered 0
+(none)
+delivered 1
+delivered 1
+tech:m3 tech:m4
+delivered 1
+delivered 1
+delivered 1
+error: cy is not subscribed to news
+delivered 2
+(none)
+error: unknown di
+delivered 2
+delivered 1
+tech:m8 tech:m9
+error: unknown cy
+delivered 1
+delivered 3
+delivered 3
+tech:m5 news:m6 news:m7 tech:m8 tech:m9 news:m10 sport:m11 tech:m12 tech:m13
+delivered 2
+bob ann di
+delivered 3
+delivered 3
+error: unknown cy
+tech:m12 tech:m13 tech:m15 tech:m16
+error: di already subscribed to news
+tech:m12 tech:m13 sport:m14 tech:m15 tech:m16
+error: ann already subscribed to sport
+error: ann already subscribed to tech
+error: cy is not subscribed to tech
+delivered 2
+delivered 2
+error: ann is not subscribed to news
+delivered 2
+bob ann
+error: bob already subscribed to sport
+delivered 2
+delivered 2
+delivered 1
+delivered 2
+error: bob already subscribed to tech
+bob ann
+bob ann
+error: unknown cy
+error: bob already subscribed to tech
+delivered 3
+sport:m17 sport:m20 tech:m21 tech:m23 tech:m24
+sport:m14 tech:m15 tech:m16 sport:m17 news:m18 news:m19 sport:m20 tech:m21 news:m22 tech:m23 tech:m24"""

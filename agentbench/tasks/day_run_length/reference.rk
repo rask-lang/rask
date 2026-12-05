@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import string.StringBuilder
+
+func encode(text: string) -> string {
+    let chars = text.chars().to_vec()
+    mut sb = StringBuilder.new()
+    mut i: usize = 0
+    while i < chars.len() {
+        mut j = i
+        while j < chars.len() && chars[j] == chars[i] { j += 1 }
+        sb.push("{j - i}")
+        sb.push_char(chars[i])
+        i = j
+    }
+    return sb.build()
+}
+
+func decode(text: string) -> string {
+    mut sb = StringBuilder.new()
+    mut count: usize = 0
+    for c in text.chars() {
+        if c.is_ascii_digit() {
+            count = count * 10 + (c as u32 - '0' as u32) as usize
+        } else {
+            for _ in 0..count { sb.push_char(c) }
+            count = 0
+        }
+    }
+    return sb.build()
+}
+
+func solve(input: string) -> string {
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n") {
+        if line.is_empty() { continue }
+        let space = line.index_of(" ") ?? line.len()
+        let command = line[0..space].to_string()
+        let text = if space < line.len() { line[space + 1..line.len()].to_string() } else { "" }
+        out.push(if command == "encode" { encode(text) } else { decode(text) })
+    }
+    return out.join("\n")
+}

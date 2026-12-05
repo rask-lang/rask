@@ -1,0 +1,40 @@
+title = "Lock targets in an arena battle"
+horizon = "month"
+concepts = ["state", "edit", "structs"]
+issues = []
+
+
+prompt = """
+The program below runs a battle on a line. Before the `---` line, each line is a
+unit: `<name> <team> <x> <hp> <attack> <range>`. After it come commands: `tick
+<n>` runs n rounds, and `status` prints every living unit in input order.
+
+In a round, each living unit in input order finds the nearest living enemy (a
+unit on another team; on equal distance, the one earlier in the input). If that
+enemy is within range (distance at most `range`) the unit hits it, taking
+`attack` off its hp; otherwise the unit steps one toward it. A unit whose hp drops
+to 0 or below stops acting at once. When the round ends, every such unit, in
+input order, prints `<name> falls` and leaves the battle.
+
+Make three changes.
+
+1. Targets stick. A unit keeps the enemy it last chose for as long as that enemy
+   is alive (hp above 0), even when another enemy comes nearer. Only when it has
+   no target, or its target is no longer alive, does it choose the nearest
+   living enemy, which becomes its target. A target that falls is forgotten.
+
+2. Thorns. A unit line may carry a seventh number, `thorns` (0 when absent).
+   Whenever a unit hits an enemy whose thorns is above 0, the attacker loses that
+   many hp, also when the hit drops the enemy. An attacker that drops to 0 or
+   below this way stops acting and falls at the end of the round like any other.
+
+3. A new command `focus <team> <name>` makes every living unit on `<team>` take
+   the unit `<name>` as its target. If no living unit has that name, print
+   `error: no unit <name>`; if it is on `<team>` itself, print `error: <name> is
+   on team <team>`. Either way nothing changes.
+
+`status` now prints `<name> hp=<hp> x=<x> target=<target>`, with `-` when the
+unit has no target. Once nobody is left it prints `(nobody)`.
+
+Everything else behaves as before.
+"""

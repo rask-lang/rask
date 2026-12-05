@@ -1,0 +1,26 @@
+title = "Give a key-value store a capacity"
+horizon = "week"
+concepts = ["state", "maps", "edit"]
+issues = []
+
+
+prompt = """
+The program below is a key-value store driven by command lines, one per line.
+Add a capacity and least-recently-used eviction.
+
+A new command `cap <n>` (n is at least 1) sets the capacity. Before the first
+`cap` the store is unbounded. Whenever the store holds more than `cap` keys,
+the least recently used key is evicted, repeatedly, until it fits, and each
+eviction prints `evict <key>`. That applies when `cap` lowers the capacity below
+the current size, and after a `set` that adds a new key. Raising the capacity
+evicts nothing.
+
+A key counts as used when it is set (new or existing) or read by a `get` that
+finds it. A `get` of a missing key, `del`, `size` and `keys` don't change
+recency. Setting an existing key never evicts anything.
+
+A new command `order` prints the keys from least to most recently used,
+separated by single spaces, or `(empty)` when there are none.
+
+Everything else behaves as before.
+"""

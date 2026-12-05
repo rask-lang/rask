@@ -105,8 +105,8 @@ func remove(mutate list: List, take n: Link<Node>) {
 // Picks its own nodes, so it says so — and the call revokes the caller's links.
 func delete_subtree(deleting scene: Scene, take n: Link<SceneNode>) {
     let kids = n.children.clone()
+    scene.nodes.delete(n)       // first: the calls below revoke `n`
     for c in kids { delete_subtree(deleting scene, c) }
-    scene.nodes.delete(n)
 }
 ```
 

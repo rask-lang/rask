@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+func solve(input: string) -> string {
+    mut ids: Map<string, usize> = Map.new()
+    mut names: Vec<string> = Vec.new()
+    mut edges: Set<string> = Set.new()
+    mut after: Vec<Vec<usize>> = Vec.new()
+    mut waiting: Vec<i64> = Vec.new()
+    for line in input.split("\n") {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        mut ends: Vec<string> = Vec.new()
+        ends.push(w[0])
+        if w.len() == 3 { ends.push(w[2]) }
+        for name in ends {
+            if !ids.contains(name) {
+                ids[name] = names.len()
+                names.push(name)
+                after.push(Vec.new())
+                waiting.push(0)
+            }
+        }
+        if w.len() == 3 && edges.insert("{w[0]} {w[2]}") {
+            after[ids[w[0]]].push(ids[w[2]])
+            waiting[ids[w[2]]] += 1
+        }
+    }
+    let n = names.len()
+    mut placed: Vec<bool> = Vec.new()
+    for _ in 0..n { placed.push(false) }
+    mut order: Vec<string> = Vec.new()
+    loop {
+        // The smallest free name. The graphs are small, so a scan is fine.
+        mut pick: usize? = none
+        for i in 0..n {
+            if placed[i] || waiting[i] != 0 { continue }
+            if pick? as p {
+                if names[i] < names[p] { pick = i }
+            } else {
+                pick = i
+            }
+        }
+        let u = pick ?? break
+        placed[u] = true
+        order.push(names[u])
+        for v in after[u] { waiting[v] -= 1 }
+    }
+    if order.len() < n {
+        mut stuck: Vec<string> = Vec.new()
+        for i in 0..n {
+            if !placed[i] { stuck.push(names[i]) }
+        }
+        stuck.sort()
+        return "cycle: {stuck.join(" ")}"
+    }
+    return order.join("\n")
+}

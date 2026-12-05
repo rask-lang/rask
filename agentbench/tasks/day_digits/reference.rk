@@ -1,26 +1,24 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-func digit_sum(n: i64) -> i64 {
-    mut rest = if n < 0 { -n } else { n }
-    mut total: i64 = 0
-    while rest > 0 {
-        total = total + rest % 10
-        rest = rest / 10
+func solve(input: string) -> string {
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n") {
+        let text = line.trim().to_string()
+        if text.is_empty() { continue }
+        let n = text.parse<i64>()!
+        let negative = n < 0
+        mut rest = if negative { 0 - n } else { n }
+        let magnitude = rest
+        mut sum: i64 = 0
+        mut reversed: i64 = 0
+        while rest > 0 {
+            let digit = rest % 10
+            sum += digit
+            reversed = reversed * 10 + digit
+            rest = rest / 10
+        }
+        let signed = if negative { 0 - reversed } else { reversed }
+        let palindrome = !negative && reversed == magnitude
+        out.push("{sum} {signed} {if palindrome { "yes" } else { "no" }}")
     }
-    return total
-}
-
-func reverse_digits(n: i64) -> i64 {
-    let negative = n < 0
-    mut rest = if negative { -n } else { n }
-    mut out: i64 = 0
-    while rest > 0 {
-        out = out * 10 + rest % 10
-        rest = rest / 10
-    }
-    return if negative { -out } else { out }
-}
-
-func is_palindrome(n: i64) -> bool {
-    if n < 0 { return false }
-    return reverse_digits(n) == n
+    return out.join("\n")
 }

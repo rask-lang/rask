@@ -1,0 +1,14 @@
+title = "Collatz sequences"
+horizon = "day"
+concepts = ["integers", "loops"]
+issues = []
+
+prompt = """
+The input has one positive integer per line. For each one, repeatedly apply the
+Collatz step — halve an even number, replace an odd one with 3n + 1 — until it
+reaches 1. Output two numbers per line, separated by a space: how many steps
+that took, and the largest value seen along the way (including the start).
+
+1 takes 0 steps and peaks at 1. Blank lines are skipped. The peaks fit in a
+signed 64-bit integer.
+"""

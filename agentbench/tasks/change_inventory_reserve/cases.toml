@@ -1,0 +1,509 @@
+[[visible]]
+input = """
+stock bolt 10
+stock nut 4
+reserve a bolt 6
+count bolt
+take bolt 5
+take bolt 4
+report
+"""
+output = """
+4
+error: only 4 bolt available
+bolt 6 (6 reserved)
+nut 4"""
+
+[[visible]]
+input = """
+stock gear 5
+reserve x gear 5
+reserve x gear 1
+reserve y gear 1
+release x
+count gear
+release x
+collect y
+"""
+output = """
+error: duplicate reservation x
+error: only 0 gear available
+5
+error: unknown reservation x
+error: unknown reservation y"""
+
+[[visible]]
+input = """
+stock bolt 8
+reserve a bolt 3
+reserve b bolt 4
+collect a
+report
+count bolt
+reserve c bolt 2
+collect b
+report
+"""
+output = """
+bolt 5 (4 reserved)
+1
+error: only 1 bolt available
+bolt 1"""
+
+[[hidden]]
+input = """
+report
+count x
+take x 1
+reserve a x 1
+release a
+collect a
+"""
+output = """
+(empty)
+error: unknown x
+error: unknown x
+error: unknown x
+error: unknown reservation a
+error: unknown reservation a"""
+
+[[hidden]]
+input = """
+stock bolt 5
+reserve a bolt 5
+count bolt
+take bolt 1
+stock bolt 2
+take bolt 2
+count bolt
+report
+"""
+output = """
+0
+error: only 0 bolt available
+0
+bolt 5 (5 reserved)"""
+
+[[hidden]]
+input = """
+stock bolt 5
+reserve a bolt 2
+release a
+reserve a bolt 5
+report
+collect a
+report
+collect a
+"""
+output = """
+bolt 5 (5 reserved)
+bolt 0
+error: unknown reservation a"""
+
+[[hidden]]
+input = """
+stock bolt 5
+stock nut 5
+reserve a bolt 1
+reserve b nut 2
+reserve c bolt 4
+report
+count bolt
+count nut
+"""
+output = """
+bolt 5 (5 reserved)
+nut 5 (2 reserved)
+0
+3"""
+
+[[hidden]]
+input = """
+stock bolt 5
+reserve a bolt 6
+reserve a bolt 1
+reserve a nut 1
+reserve b nut 1
+report
+"""
+output = """
+error: only 5 bolt available
+error: duplicate reservation a
+error: unknown nut
+bolt 5 (1 reserved)"""
+
+[[hidden]]
+input = """
+stock bolt 3
+reserve a bolt 1
+reserve a bolt 9
+reserve a zzz 1
+count bolt
+release a
+count bolt
+"""
+output = """
+error: duplicate reservation a
+error: duplicate reservation a
+2
+3"""
+
+[[hidden]]
+input = """
+stock bolt 10
+reserve a bolt 3
+reserve b bolt 3
+collect a
+collect b
+report
+stock bolt 1
+report
+"""
+output = """
+bolt 4
+bolt 5"""
+
+[[hidden]]
+input = """
+stock nut 2
+reserve a nut 2
+take nut 1
+collect a
+count nut
+report
+take nut 1
+"""
+output = """
+error: only 0 nut available
+0
+nut 0
+error: only 0 nut available"""
+
+[[hidden]]
+input = """
+stock bolt 4
+reserve a bolt 4
+collect a
+reserve a bolt 1
+stock bolt 1
+reserve a bolt 1
+report
+release a
+report
+"""
+output = """
+error: only 0 bolt available
+bolt 1 (1 reserved)
+bolt 1"""
+
+[[hidden]]
+input = """
+stock bolt 9
+stock nut 16
+collect r1
+stock bolt 13
+reserve r1 bolt 8
+take bolt 10
+report
+report
+stock bolt 18
+stock nut 7
+report
+count gear
+take nut 8
+release r2
+take bolt 8
+report
+report
+reserve r2 gear 11
+stock gear 10
+stock nut 17
+report
+reserve r3 gear 4
+reserve r4 gear 8
+report
+release r5
+report
+reserve r5 gear 7
+reserve r6 bolt 6
+release r6
+count gear
+reserve r7 nut 11
+release r3
+release r7
+reserve r8 gear 1
+reserve r9 nut 10
+release r7
+collect r3
+release r1
+count gear
+report
+report
+"""
+output = """
+error: unknown reservation r1
+bolt 12 (8 reserved)
+nut 16
+bolt 12 (8 reserved)
+nut 16
+bolt 30 (8 reserved)
+nut 23
+error: unknown gear
+error: unknown reservation r2
+bolt 22 (8 reserved)
+nut 15
+bolt 22 (8 reserved)
+nut 15
+error: unknown gear
+bolt 22 (8 reserved)
+gear 10
+nut 32
+error: only 6 gear available
+bolt 22 (8 reserved)
+gear 10 (4 reserved)
+nut 32
+error: unknown reservation r5
+bolt 22 (8 reserved)
+gear 10 (4 reserved)
+nut 32
+error: only 6 gear available
+6
+error: unknown reservation r7
+error: unknown reservation r3
+9
+bolt 22
+gear 10 (1 reserved)
+nut 32 (10 reserved)
+bolt 22
+gear 10 (1 reserved)
+nut 32 (10 reserved)"""
+
+[[hidden]]
+input = """
+report
+report
+stock bolt 12
+report
+count gear
+report
+take bolt 10
+stock gear 6
+report
+collect r1
+release r1
+release r1
+report
+reserve r1 nut 7
+reserve r2 gear 3
+release r1
+take bolt 6
+stock gear 17
+reserve r3 gear 11
+release r4
+count gear
+release r3
+count nut
+reserve r4 nut 3
+report
+reserve r5 gear 8
+collect r2
+reserve r6 nut 9
+release r7
+reserve r7 nut 8
+reserve r8 gear 9
+count nut
+collect r6
+report
+report
+report
+collect r8
+reserve r9 gear 9
+release r9
+collect r10
+reserve r10 gear 4
+reserve r11 nut 11
+collect r2
+count nut
+count bolt
+report
+stock gear 2
+take bolt 11
+report
+stock gear 5
+report
+"""
+output = """
+(empty)
+(empty)
+bolt 12
+error: unknown gear
+bolt 12
+bolt 2
+gear 6
+error: unknown reservation r1
+error: unknown reservation r1
+error: unknown reservation r1
+bolt 2
+gear 6
+error: unknown nut
+error: unknown reservation r1
+error: only 2 bolt available
+error: unknown reservation r4
+9
+error: unknown nut
+error: unknown nut
+bolt 2
+gear 23 (3 reserved)
+error: unknown nut
+error: unknown reservation r7
+error: unknown nut
+error: unknown nut
+error: unknown reservation r6
+bolt 2
+gear 20 (17 reserved)
+bolt 2
+gear 20 (17 reserved)
+bolt 2
+gear 20 (17 reserved)
+error: only 3 gear available
+error: unknown reservation r9
+error: unknown reservation r10
+error: only 3 gear available
+error: unknown nut
+error: unknown reservation r2
+error: unknown nut
+2
+bolt 2
+gear 11 (8 reserved)
+error: only 2 bolt available
+bolt 2
+gear 13 (8 reserved)
+bolt 2
+gear 18 (8 reserved)"""
+
+[[hidden]]
+input = """
+take gear 3
+reserve r1 gear 8
+collect r1
+collect r2
+take bolt 4
+report
+reserve r2 gear 8
+reserve r3 bolt 4
+collect r4
+count gear
+count bolt
+count gear
+stock bolt 9
+reserve r4 gear 7
+count nut
+reserve r5 gear 8
+report
+stock nut 4
+stock nut 7
+take gear 7
+count nut
+reserve r6 nut 10
+reserve r7 gear 7
+release r6
+collect r1
+report
+report
+collect r3
+collect r6
+report
+report
+release r4
+collect r5
+take bolt 8
+report
+report
+stock bolt 14
+report
+stock nut 14
+report
+stock gear 2
+reserve r8 gear 6
+release r5
+release r1
+reserve r9 bolt 2
+release r1
+report
+report
+take nut 3
+collect r6
+reserve r10 bolt 7
+reserve r11 gear 7
+collect r10
+collect r2
+collect r9
+take gear 4
+report
+reserve r12 nut 9
+reserve r13 nut 1
+count gear
+report
+"""
+output = """
+error: unknown gear
+error: unknown gear
+error: unknown reservation r1
+error: unknown reservation r2
+error: unknown bolt
+(empty)
+error: unknown gear
+error: unknown bolt
+error: unknown reservation r4
+error: unknown gear
+error: unknown bolt
+error: unknown gear
+error: unknown gear
+error: unknown nut
+error: unknown gear
+bolt 9
+error: unknown gear
+11
+error: unknown gear
+error: unknown reservation r1
+bolt 9
+nut 11
+bolt 9
+nut 11
+error: unknown reservation r3
+error: unknown reservation r6
+bolt 9
+nut 11
+bolt 9
+nut 11
+error: unknown reservation r4
+error: unknown reservation r5
+bolt 1
+nut 11
+bolt 1
+nut 11
+bolt 15
+nut 11
+bolt 15
+nut 25
+error: only 2 gear available
+error: unknown reservation r5
+error: unknown reservation r1
+error: unknown reservation r1
+bolt 15 (2 reserved)
+gear 2
+nut 25
+bolt 15 (2 reserved)
+gear 2
+nut 25
+error: unknown reservation r6
+error: only 2 gear available
+error: unknown reservation r2
+error: only 2 gear available
+bolt 6
+gear 2
+nut 22
+2
+bolt 6
+gear 2
+nut 22 (10 reserved)"""

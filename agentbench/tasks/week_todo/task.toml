@@ -1,0 +1,21 @@
+title = "A todo list"
+horizon = "week"
+concepts = ["structs", "vectors", "parsing"]
+issues = []
+
+prompt = """
+The input is a list of commands, one per line, against a todo list that starts
+empty. Blank lines are skipped.
+
+- `add <text>` — add an item with the rest of the line as its text; items get
+  ids 1, 2, 3, … in order, and an id is never reused. Output `added <id>`.
+- `done <id>` — mark the item done; no output
+- `remove <id>` — delete the item; no output
+- `list`, `list open`, `list done` — output every item, only the not-done
+  ones, or only the done ones, in the order they were added, one per line as
+  `<id> [ ] <text>` or `<id> [x] <text>`. If none match, output `(nothing)`.
+
+`done` or `remove` of an id that doesn't exist (never added, already removed, or
+not a number) outputs `error: no item <what was given>`. Marking a done item
+done again is fine.
+"""

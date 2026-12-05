@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A small spreadsheet. A cell holds a number or a formula: cells and integers
+// joined by `+` and `-`. A formula's value is stored and worked out again only
+// when something it reads changes.
+
+struct Term {
+    sign: i64
+    cell: string        // empty when the term is a number
+    number: i64
+}
+
+// `A1+3-B2` → +A1, +3, -B2.
+func parse_terms(expr: string) -> Vec<Term> {
+    mut terms: Vec<Term> = Vec.new()
+    mut sign: i64 = 1
+    mut body = ""
+    for c in expr.chars() {
+        if c == '+' || c == '-' {
+            if !body.is_empty() { terms.push(make_term(sign, body)) }
+            body = ""
+            sign = if c == '-' { -1 } else { 1 }
+        } else {
+            body = "{body}{c}"
+        }
+    }
+    if !body.is_empty() { terms.push(make_term(sign, body)) }
+    return terms
+}
+
+func make_term(sign: i64, body: string) -> Term {
+    let n = body.parse<i64>() catch _ => return Term(sign: sign, cell: body, number: 0)
+    return Term(sign: sign, cell: "", number: n)
+}
+
+// Column first, then row as a number: A2 < A10 < B1.
+func cell_key(cell: string) -> i64 {
+    let column = cell.byte_at(0)!.to<i64>()!
+    let row = cell[1..].parse<i64>()!
+    return column * 1000 + row
+}
+
+struct Cell {
+    number: i64
+    formula: string     // empty for a plain number
+    terms: Vec<Term>
+    refs: Vec<string>
+}
+
+struct Sheet {
+    cells: Map<string, Cell>
+    values: Map<string, i64>
+    readers: Map<string, Set<string>>   // cell → formulas that read it
+    evals: i64
+}
+
+extend Sheet {
+    func value(self, cell: string) -> i64 {
+        return self.values.get(cell) ?? 0
+    }
+
+    func is_formula(self, cell: string) -> bool {
+        let c = self.cells.get(cell) ?? return false
+        return !c.formula.is_empty()
+    }
+
+    // Does `start` read `goal`, directly or through other formulas?
+    func reaches(self, start: string, goal: string) -> bool {
+        mut seen: Set<string> = Set.new()
+        mut stack: Vec<string> = Vec.new()
+        stack.push(start)
+        while stack.pop()? as c {
+            if c == goal { return true }
+            if !seen.insert(c) { continue }
+            let cell = self.cells.get(c) ?? continue
+            for r in cell.refs { stack.push(r) }
+        }
+        return false
+    }
+
+    // Every formula that reads `cell`, directly or through other formulas.
+    func dependents(self, cell: string) -> Set<string> {
+        mut seen: Set<string> = Set.new()
+        mut stack: Vec<string> = Vec.new()
+        stack.push(cell)
+        while stack.pop()? as c {
+            let rs = self.readers.get(c) ?? continue
+            for d in rs.to_vec() {
+                if seen.insert(d) { stack.push(d) }
+            }
+        }
+        return seen
+    }
+
+    // Puts `cell` after every cell in `pending` it reads.
+    func visit(self, cell: string, pending: Set<string>, mutate done: Set<string>, mutate order: Vec<string>) {
+        if !done.insert(cell) { return }
+        let c = self.cells.get(cell) ?? return
+        for r in c.refs {
+            if pending.contains(r) { self.visit(r, pending, done, order) }
+        }
+        order.push(cell)
+    }
+
+    func evaluate(mutate self, cell: string) {
+        let c = self.cells.get(cell) ?? return
+        self.evals += 1
+        mut total: i64 = 0
+        for t in c.terms {
+            if t.cell.is_empty() {
+                total += t.sign * t.number
+            } else {
+                total += t.sign * self.value(t.cell)
+            }
+        }
+        self.values[cell] = total
+    }
+
+    // `cell` changed: work out it and everything that reads it, once each.
+    func recompute(mutate self, cell: string) {
+        mut pending = self.dependents(cell)
+        if self.is_formula(cell) { let _ = pending.insert(cell) }
+        mut names = pending.to_vec()
+        names.sort_by_key(|n| cell_key(n))
+        mut done: Set<string> = Set.new()
+        mut order: Vec<string> = Vec.new()
+        for n in names { self.visit(n, pending, done, order) }
+        for n in order { self.evaluate(n) }
+    }
+
+    func unlink(mutate self, cell: string) {
+        let c = self.cells.get(cell) ?? return
+        for r in c.refs {
+            if self.readers.contains(r) { let _ = self.readers[r].remove(cell) }
+        }
+    }
+
+    func set(mutate self, cell: string, text: string) -> string? {
+        if text.starts_with("=") {
+            let formula = text[1..].to_string()
+            let terms = parse_terms(formula)
+            mut refs: Vec<string> = Vec.new()
+            for t in terms {
+                if !t.cell.is_empty() { refs.push(t.cell) }
+            }
+            for r in refs {
+                if self.reaches(r, cell) { return "error: cycle at {cell}" }
+            }
+            self.unlink(cell)
+            for r in refs {
+                if !self.readers.contains(r) { self.readers[r] = Set.new() }
+                let _ = self.readers[r].insert(cell)
+            }
+            self.cells[cell] = Cell(number: 0, formula: formula, terms: terms, refs: refs)
+        } else {
+            self.unlink(cell)
+            let n = text.parse<i64>()!
+            self.cells[cell] = Cell(number: n, formula: "", terms: Vec.new(), refs: Vec.new())
+            self.values[cell] = n
+        }
+        self.recompute(cell)
+        return none
+    }
+
+    func clear(mutate self, cell: string) {
+        if !self.cells.contains(cell) { return }
+        self.unlink(cell)
+        let _ = self.cells.remove(cell)
+        let _ = self.values.remove(cell)
+        self.recompute(cell)
+    }
+
+    func deps(self, cell: string) -> string {
+        mut names = self.dependents(cell).to_vec()
+        if names.is_empty() { return "(none)" }
+        names.sort_by_key(|n| cell_key(n))
+        return names.join(" ")
+    }
+
+    func show(self) -> Vec<string> {
+        mut names = self.cells.keys().to_vec()
+        names.sort_by_key(|n| cell_key(n))
+        mut out: Vec<string> = Vec.new()
+        if names.is_empty() {
+            out.push("(empty)")
+            return out
+        }
+        for name in names {
+            let c = self.cells[name]
+            if c.formula.is_empty() {
+                out.push("{name} = {self.value(name)}")
+            } else {
+                out.push("{name} = {self.value(name)} ({c.formula})")
+            }
+        }
+        return out
+    }
+}
+
+func solve(input: string) -> string {
+    mut sheet = Sheet(cells: Map.new(), values: Map.new(), readers: Map.new(), evals: 0)
+    mut out: Vec<string> = Vec.new()
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        if w[0] == "set" {
+            if sheet.set(w[1], w[2])? as e { out.push(e) }
+        } else if w[0] == "clear" {
+            sheet.clear(w[1])
+        } else if w[0] == "get" {
+            out.push("{sheet.value(w[1])}")
+        } else if w[0] == "show" {
+            for l in sheet.show() { out.push(l) }
+        } else if w[0] == "deps" {
+            out.push(sheet.deps(w[1]))
+        } else if w[0] == "evals" {
+            out.push("{sheet.evals}")
+        }
+    }
+    return out.join("\n")
+}

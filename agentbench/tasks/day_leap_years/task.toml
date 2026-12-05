@@ -1,0 +1,12 @@
+title = "Leap years"
+horizon = "day"
+concepts = ["integers", "conditionals"]
+issues = []
+
+prompt = """
+The input has one year per line (a positive integer in the Gregorian calendar).
+For each, output `leap` or `common`.
+
+A year is a leap year when it is divisible by 4, except that a year divisible
+by 100 is not, except that a year divisible by 400 is. Blank lines are skipped.
+"""

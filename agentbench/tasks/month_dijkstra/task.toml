@@ -1,0 +1,20 @@
+title = "Cheapest route"
+horizon = "month"
+concepts = ["graphs", "priority queues"]
+issues = []
+
+prompt = """
+The input is a directed graph with weights, a line holding exactly `---`, then
+queries.
+
+Each graph line is `<from> <to> <weight>` with a non-negative integer weight;
+lines without exactly three fields are skipped. There may be several edges
+between the same two nodes.
+
+Each query line is `<from> <to>`. Output the smallest total weight of a path
+from one to the other, or `unreachable`. A node reaches itself at cost 0, even
+when it appears in no edge. Totals fit in a signed 64-bit integer.
+
+The graphs in the tests have up to 2000 nodes and 10000 edges, and up to 20
+queries.
+"""

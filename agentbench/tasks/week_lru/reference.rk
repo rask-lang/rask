@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Recency is a Vec of keys, least recent first. The tests are small, so a
+// linear scan to move a key is fine.
+func touch(mutate order: Vec<string>, key: string) {
+    for i in 0..order.len() {
+        if order[i] == key {
+            order.remove(i)
+            break
+        }
+    }
+    order.push(key)
+}
+
+func solve(input: string) -> string {
+    let lines = input.split("\n").to_strings()
+    let capacity = lines[0].trim().parse<usize>()!
+    mut values: Map<string, string> = Map.new()
+    mut order: Vec<string> = Vec.new()
+    mut out: Vec<string> = Vec.new()
+    for i in 1..lines.len() {
+        let w = lines[i].split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        if w[0] == "put" {
+            values[w[1]] = w[2]
+            touch(mutate order, w[1])
+            if order.len() > capacity {
+                let old = order.remove(0)
+                values.remove(old)
+                out.push("evict {old}")
+            }
+        } else if w[0] == "get" {
+            if values.get(w[1])? as v {
+                touch(mutate order, w[1])
+                out.push(v)
+            } else {
+                out.push("miss")
+            }
+        } else if w[0] == "keys" {
+            if order.is_empty() {
+                out.push("(empty)")
+            } else {
+                mut keys = order.clone()
+                keys.reverse()
+                out.push(keys.join(" "))
+            }
+        }
+    }
+    return out.join("\n")
+}

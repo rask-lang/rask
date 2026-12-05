@@ -1,0 +1,13 @@
+title = "Anagram pairs"
+horizon = "day"
+concepts = ["strings", "sorting"]
+issues = []
+
+prompt = """
+Each non-blank line of the input holds two phrases separated by one comma. For
+each line output `yes` if the phrases are anagrams of each other, otherwise
+`no`.
+
+Only the ASCII letters count, and case doesn't matter: spaces, digits and
+punctuation are ignored. Two phrases with no letters at all are anagrams.
+"""

@@ -226,6 +226,7 @@ impl<'a> MirLowerer<'a> {
         scrutinee_op: MirOperand,
         scrutinee_ty: MirType,
         arms: &[rask_ast::expr::MatchArm],
+        is_stmt: bool,
     ) -> Result<TypedOperand, LoweringError> {
         use rask_ast::expr::PatternKind;
 
@@ -238,7 +239,7 @@ impl<'a> MirLowerer<'a> {
         let no_match = self.no_arm_matched_block();
         let merge_block = self.builder.create_block();
         let mut result_ty = MirType::Void;
-        let result_local = self.builder.alloc_temp(MirType::I64);
+        let result_local = self.match_result_slot(is_stmt);
 
         for (i, arm) in arms.iter().enumerate() {
             let next = self.builder.create_block();
@@ -319,10 +320,7 @@ impl<'a> MirLowerer<'a> {
                 result_ty = arm_ty;
             }
             if self.builder.current_block_unterminated() {
-                self.builder.push_stmt(MirStmt::new(MirStmtKind::Assign {
-                    dst: result_local,
-                    rvalue: MirRValue::Use(body_val),
-                }, arm.body.span));
+                self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
                 }));
@@ -332,14 +330,7 @@ impl<'a> MirLowerer<'a> {
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: no_match }));
 
         self.builder.switch_to_block(merge_block);
-        // The local was allocated before any arm was lowered, so its type
-        // started as a placeholder word. Now that the arms have reported one,
-        // give it the real one: assigning an f64 into an `i64` local converts
-        // rather than reinterprets, so a `match` used as an expression handed
-        // back its float arms truncated — `match n { 1 => 2.5, _ => 0.0 }` was
-        // 2 (#973).
-        self.builder.set_local_type(result_local, result_ty.clone());
-        Ok((MirOperand::Local(result_local), result_ty))
+        Ok(self.match_result(result_local, result_ty))
     }
 
     /// Match expression lowering (spec L2).
@@ -347,13 +338,14 @@ impl<'a> MirLowerer<'a> {
         &mut self,
         scrutinee: &Expr,
         arms: &[rask_ast::expr::MatchArm],
+        is_stmt: bool,
     ) -> Result<TypedOperand, LoweringError> {
         use rask_ast::expr::PatternKind;
 
         // Tuple pattern matching
         let has_tuple_patterns = arms.iter().any(|a| matches!(&a.pattern.kind, PatternKind::Tuple(_)));
         if has_tuple_patterns {
-            return self.lower_tuple_match(scrutinee, arms);
+            return self.lower_tuple_match(scrutinee, arms, is_stmt);
         }
 
         // Range patterns can't be a switch case — fall back to an if-chain.
@@ -365,7 +357,7 @@ impl<'a> MirLowerer<'a> {
         if has_range {
             let (scrutinee_op, scrutinee_ty) = self.lower_expr(scrutinee)?;
             let (scrutinee_op, scrutinee_ty) = self.peel_heap_value(scrutinee_op, scrutinee_ty);
-            return self.lower_scalar_chain_match(scrutinee_op, scrutinee_ty, arms);
+            return self.lower_scalar_chain_match(scrutinee_op, scrutinee_ty, arms, is_stmt);
         }
 
         let niche = self.niche_sentinel_of_expr(scrutinee);
@@ -382,7 +374,7 @@ impl<'a> MirLowerer<'a> {
             || self.ctx.lookup_raw_type(scrutinee.id)
                 .map_or(false, |ty| matches!(&*ty, rask_types::Type::String));
         if is_string_match {
-            return self.lower_string_match(scrutinee_op, arms);
+            return self.lower_string_match(scrutinee_op, arms, is_stmt);
         }
 
         // A flat `T? or E` wears two tags, and an arm naming a union member
@@ -394,7 +386,7 @@ impl<'a> MirLowerer<'a> {
                     .any(|p| self.deep_result_path(p, &scrutinee_ty).is_some())
             });
         if Self::is_flat_two_layer(&scrutinee_ty) || reaches_past_side {
-            return self.lower_result_chain_match(scrutinee, scrutinee_op, scrutinee_ty, arms);
+            return self.lower_result_chain_match(scrutinee, scrutinee_op, scrutinee_ty, arms, is_stmt);
         }
 
         // A `match` on a plain struct: the arms name fields, not variants, so
@@ -405,7 +397,7 @@ impl<'a> MirLowerer<'a> {
         if matches!(scrutinee_ty, MirType::Struct(_))
             && arms.iter().any(|a| matches!(&a.pattern.kind, PatternKind::Struct { .. }))
         {
-            return self.lower_struct_match(scrutinee, scrutinee_op, scrutinee_ty, arms);
+            return self.lower_struct_match(scrutinee, scrutinee_op, scrutinee_ty, arms, is_stmt);
         }
 
         let is_enum = matches!(scrutinee_ty, MirType::Enum(_));
@@ -591,7 +583,7 @@ impl<'a> MirLowerer<'a> {
         // from `from` down the way the first switch did: the first of them
         // whose tag it has, else the first catch-all, else no arm.
         let mut result_ty = MirType::Void;
-        let result_local = self.builder.alloc_temp(MirType::I64);
+        let result_local = self.match_result_slot(is_stmt);
         // The checker's type of the scrutinee: a generic enum's payload
         // declared as a type parameter has only a placeholder in the
         // shared layout, so its type comes from here (#871).
@@ -717,10 +709,7 @@ impl<'a> MirLowerer<'a> {
             }
 
             if self.builder.current_block_unterminated() {
-                self.builder.push_stmt(MirStmt::new(MirStmtKind::Assign {
-                    dst: result_local,
-                    rvalue: MirRValue::Use(body_val),
-                }, arm.body.span));
+                self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
                 }));
@@ -728,15 +717,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         self.builder.switch_to_block(merge_block);
-        // The local was allocated before any arm was lowered, so its type
-        // started as a placeholder word. Now that the arms have reported one,
-        // give it the real one: assigning an f64 into an `i64` local converts
-        // rather than reinterprets, so a `match` used as an expression handed
-        // back its float arms truncated — `match n { 1 => 2.5, _ => 0.0 }` was
-        // 2 (#973). Nothing narrows it back, so `if/else` was right and `match`
-        // was not.
-        self.builder.set_local_type(result_local, result_ty.clone());
-        Ok((MirOperand::Local(result_local), result_ty))
+        Ok(self.match_result(result_local, result_ty))
     }
 
     /// Read the payloads one row's variant pattern names out of the matched
@@ -1034,12 +1015,13 @@ impl<'a> MirLowerer<'a> {
         &mut self,
         scrutinee_op: MirOperand,
         arms: &[rask_ast::expr::MatchArm],
+        is_stmt: bool,
     ) -> Result<TypedOperand, LoweringError> {
         use rask_ast::expr::PatternKind;
 
         let merge_block = self.builder.create_block();
         let no_match = self.no_arm_matched_block();
-        let result_local = self.builder.alloc_temp(MirType::I64);
+        let result_local = self.match_result_slot(is_stmt);
         let mut result_ty = MirType::Void;
 
         // Arms are tried in order, each a test and then its guard; either
@@ -1105,10 +1087,7 @@ impl<'a> MirLowerer<'a> {
                 result_ty = arm_ty;
             }
             if self.builder.current_block_unterminated() {
-                self.builder.push_stmt(MirStmt::new(MirStmtKind::Assign {
-                    dst: result_local,
-                    rvalue: MirRValue::Use(body_val),
-                }, arm.body.span));
+                self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
             }
             if next_arm != no_match {
@@ -1117,15 +1096,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         self.builder.switch_to_block(merge_block);
-        // The local was allocated before any arm was lowered, so its type
-        // started as a placeholder word. Now that the arms have reported one,
-        // give it the real one: assigning an f64 into an `i64` local converts
-        // rather than reinterprets, so a `match` used as an expression handed
-        // back its float arms truncated — `match n { 1 => 2.5, _ => 0.0 }` was
-        // 2 (#973). Nothing narrows it back, so `if/else` was right and `match`
-        // was not.
-        self.builder.set_local_type(result_local, result_ty.clone());
-        Ok((MirOperand::Local(result_local), result_ty))
+        Ok(self.match_result(result_local, result_ty))
     }
 
     /// Lower match with tuple patterns.
@@ -1133,6 +1104,7 @@ impl<'a> MirLowerer<'a> {
         &mut self,
         scrutinee: &Expr,
         arms: &[rask_ast::expr::MatchArm],
+        is_stmt: bool,
     ) -> Result<TypedOperand, LoweringError> {
         use rask_ast::expr::{Pattern, PatternKind};
 
@@ -1186,7 +1158,7 @@ impl<'a> MirLowerer<'a> {
         };
 
         let merge_block = self.builder.create_block();
-        let result_local = self.builder.alloc_temp(MirType::I64);
+        let result_local = self.match_result_slot(is_stmt);
         let mut result_ty = MirType::Void;
 
         // One row per alternative of each arm's or-pattern, `(A | B, C)` being
@@ -1322,24 +1294,13 @@ impl<'a> MirLowerer<'a> {
             if i == 0 { result_ty = arm_ty; }
 
             if self.builder.current_block_unterminated() {
-                self.builder.push_stmt(MirStmt::new(MirStmtKind::Assign {
-                    dst: result_local,
-                    rvalue: MirRValue::Use(body_val),
-                }, arm.body.span));
+                self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
             }
         }
 
         self.builder.switch_to_block(merge_block);
-        // The local was allocated before any arm was lowered, so its type
-        // started as a placeholder word. Now that the arms have reported one,
-        // give it the real one: assigning an f64 into an `i64` local converts
-        // rather than reinterprets, so a `match` used as an expression handed
-        // back its float arms truncated — `match n { 1 => 2.5, _ => 0.0 }` was
-        // 2 (#973). Nothing narrows it back, so `if/else` was right and `match`
-        // was not.
-        self.builder.set_local_type(result_local, result_ty.clone());
-        Ok((MirOperand::Local(result_local), result_ty))
+        Ok(self.match_result(result_local, result_ty))
     }
 
     /// Chain lowering for scalar (int/char) matches that include range patterns.
@@ -1356,13 +1317,14 @@ impl<'a> MirLowerer<'a> {
         scrutinee_op: MirOperand,
         scrutinee_ty: MirType,
         arms: &[rask_ast::expr::MatchArm],
+        is_stmt: bool,
     ) -> Result<TypedOperand, LoweringError> {
         use rask_ast::expr::PatternKind;
 
         let merge_block = self.builder.create_block();
         let arm_body_blocks: Vec<BlockId> =
             arms.iter().map(|_| self.builder.create_block()).collect();
-        let result_local = self.builder.alloc_temp(MirType::I64);
+        let result_local = self.match_result_slot(is_stmt);
         let mut result_ty = MirType::Void;
 
         let no_match = self.no_arm_matched_block();
@@ -1438,10 +1400,7 @@ impl<'a> MirLowerer<'a> {
             }
 
             if self.builder.current_block_unterminated() {
-                self.builder.push_stmt(MirStmt::new(MirStmtKind::Assign {
-                    dst: result_local,
-                    rvalue: MirRValue::Use(body_val),
-                }, arm.body.span));
+                self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
                 }));
@@ -1453,15 +1412,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         self.builder.switch_to_block(merge_block);
-        // The local was allocated before any arm was lowered, so its type
-        // started as a placeholder word. Now that the arms have reported one,
-        // give it the real one: assigning an f64 into an `i64` local converts
-        // rather than reinterprets, so a `match` used as an expression handed
-        // back its float arms truncated — `match n { 1 => 2.5, _ => 0.0 }` was
-        // 2 (#973). Nothing narrows it back, so `if/else` was right and `match`
-        // was not.
-        self.builder.set_local_type(result_local, result_ty.clone());
-        Ok((MirOperand::Local(result_local), result_ty))
+        Ok(self.match_result(result_local, result_ty))
     }
 
     /// Test each field of a struct pattern that can fail, in order, branching
@@ -1561,12 +1512,13 @@ impl<'a> MirLowerer<'a> {
         scrutinee_op: MirOperand,
         scrutinee_ty: MirType,
         arms: &[rask_ast::expr::MatchArm],
+        is_stmt: bool,
     ) -> Result<TypedOperand, LoweringError> {
         use rask_ast::expr::PatternKind;
 
         let merge_block = self.builder.create_block();
         let arm_body_blocks: Vec<BlockId> = arms.iter().map(|_| self.builder.create_block()).collect();
-        let result_local = self.builder.alloc_temp(MirType::I64);
+        let result_local = self.match_result_slot(is_stmt);
         let mut result_ty = MirType::Void;
 
         let no_match = self.no_arm_matched_block();
@@ -1636,10 +1588,7 @@ impl<'a> MirLowerer<'a> {
             if i == 0 { result_ty = arm_ty; }
 
             if self.builder.current_block_unterminated() {
-                self.builder.push_stmt(MirStmt::new(MirStmtKind::Assign {
-                    dst: result_local,
-                    rvalue: MirRValue::Use(body_val),
-                }, arm.body.span));
+                self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
                 }));
@@ -1651,15 +1600,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         self.builder.switch_to_block(merge_block);
-        // The local was allocated before any arm was lowered, so its type
-        // started as a placeholder word. Now that the arms have reported one,
-        // give it the real one: assigning an f64 into an `i64` local converts
-        // rather than reinterprets, so a `match` used as an expression handed
-        // back its float arms truncated — `match n { 1 => 2.5, _ => 0.0 }` was
-        // 2 (#973). Nothing narrows it back, so `if/else` was right and `match`
-        // was not.
-        self.builder.set_local_type(result_local, result_ty.clone());
-        Ok((MirOperand::Local(result_local), result_ty))
+        Ok(self.match_result(result_local, result_ty))
     }
 
     /// Emit a boolean test for a non-Or pattern and branch accordingly.
@@ -2242,6 +2183,37 @@ impl<'a> MirLowerer<'a> {
                 .map(|(n, t)| (n.clone(), rask_check::TypeTable::substitute_generic_field(t, &subst)))
                 .collect(),
         )
+    }
+
+    /// Where a `match`'s arms leave their value. A `match` the checker typed
+    /// as unit throws its value away, so its arms needn't agree and nothing
+    /// gathers them: one slot typed by the first arm got a `string` from one
+    /// arm and a struct from the next.
+    pub(super) fn match_result_slot(&mut self, is_stmt: bool) -> Option<crate::LocalId> {
+        (!is_stmt).then(|| self.builder.alloc_temp(MirType::I64))
+    }
+
+    pub(super) fn assign_arm_result(&mut self, slot: Option<crate::LocalId>, value: MirOperand, at: rask_ast::Span) {
+        if let Some(dst) = slot {
+            self.builder.push_stmt(MirStmt::new(MirStmtKind::Assign {
+                dst,
+                rvalue: MirRValue::Use(value),
+            }, at));
+        }
+    }
+
+    // The slot was allocated before any arm was lowered, so its type started
+    // as a placeholder word. Now that the arms have reported one, give it the
+    // real one: assigning an f64 into an `i64` local converts rather than
+    // reinterprets, so `match n { 1 => 2.5, _ => 0.0 }` was 2 (#973).
+    pub(super) fn match_result(&mut self, slot: Option<crate::LocalId>, ty: MirType) -> TypedOperand {
+        match slot {
+            Some(local) => {
+                self.builder.set_local_type(local, ty.clone());
+                (MirOperand::Local(local), ty)
+            }
+            None => (MirOperand::Constant(MirConst::Int(0)), MirType::Void),
+        }
     }
 }
 

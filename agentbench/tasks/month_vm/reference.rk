@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+func is_int(text: string) -> bool {
+    let digits = if text.starts_with("-") { text[1..text.len()].to_string() } else { text }
+    if digits.is_empty() { return false }
+    for c in digits.chars() {
+        if !c.is_ascii_digit() { return false }
+    }
+    return true
+}
+
+func value(word: string, registers: Map<string, i64>) -> i64 {
+    if is_int(word) { return word.parse<i64>()! }
+    return registers.get(word) ?? 0
+}
+
+func solve(input: string) -> string {
+    let program = input.split("\n").map(|line| line.split_whitespace().to_strings()).to_vec()
+    mut registers: Map<string, i64> = Map.new()
+    mut out: Vec<string> = Vec.new()
+    mut pc: i64 = 0
+    mut steps = 0
+    let size = program.len().to<i64>()!
+    while pc >= 0 && pc < size {
+        steps += 1
+        if steps > 100000 {
+            out.push("error: step limit")
+            break
+        }
+        let line = pc + 1
+        let ins = program[pc.to<usize>()!].clone()
+        if ins.is_empty() || ins[0].starts_with(";") {
+            pc += 1
+            continue
+        }
+        let op = ins[0]
+        if op == "set" {
+            registers[ins[1]] = value(ins[2], registers)
+        } else if op == "add" || op == "sub" || op == "mul" {
+            let left = registers.get(ins[1]) ?? 0
+            let right = value(ins[2], registers)
+            registers[ins[1]] = if op == "add" { left + right } else if op == "sub" { left - right } else { left * right }
+        } else if op == "div" {
+            let divisor = value(ins[2], registers)
+            if divisor == 0 {
+                out.push("error: division by zero at line {line}")
+                break
+            }
+            registers[ins[1]] = (registers.get(ins[1]) ?? 0) / divisor
+        } else if op == "jnz" {
+            if value(ins[1], registers) != 0 {
+                pc += value(ins[2], registers)
+                continue
+            }
+        } else if op == "print" {
+            out.push("{value(ins[1], registers)}")
+        } else {
+            out.push("error: unknown instruction at line {line}")
+            break
+        }
+        pc += 1
+    }
+    return out.join("\n")
+}

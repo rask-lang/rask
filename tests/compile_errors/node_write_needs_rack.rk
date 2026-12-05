@@ -45,6 +45,89 @@ func read_only_field(scene: Scene) {
     }
 }
 
+// A method on the struct that holds the rack, with a plain `self`.
+extend Scene {
+    func read_only_self(self) {
+        for e in self.nodes.nodes() {
+            e.health = 4        // ERROR: `self` is only readable [E0378]
+        }
+    }
+}
+
+// A plain link parameter is a view even beside a writable rack. The rack
+// beside it doesn't say the caller lent this node for writing.
+extend Scene {
+    func poke(mutate self, other: Link<Entity>) {
+        other.health = 99       // ERROR: `other` is a view [E0378]
+    }
+
+    func through_closure(mutate self) {
+        let f = |e: Link<Entity>| { e.health = 42 }  // ERROR: `e` is a view [E0378]
+        for e in self.nodes.nodes() { f(e) }
+    }
+
+    // Captured by an inner closure, the outer one's parameter is still a view.
+    func through_nested_closure(mutate self) {
+        let f = |e: Link<Entity>| {
+            let g = || { e.health = 43 }            // ERROR: `e` is a view [E0378]
+            g()
+        }
+        for e in self.nodes.nodes() { f(e) }
+    }
+
+    // Copying a view under any name is still the same view.
+    func copied_same_name(mutate self, other: Link<Entity>) {
+        let other = other
+        other.health = 8            // ERROR: `other` is a view [E0378]
+    }
+
+    func copied_new_name(mutate self, other: Link<Entity>) {
+        mut p = other
+        p.health = 9                // ERROR: `p` is a view [E0378]
+    }
+
+    // Nor can a copy be handed on as a writer.
+    func copied_then_lent(mutate self, other: Link<Entity>) {
+        let p = other
+        heal(mutate p)              // ERROR: `p` is a copy of `other` [E0378]
+    }
+
+    func copied_same_name_then_lent(mutate self, other: Link<Entity>) {
+        let other = other
+        heal(mutate other)          // ERROR: still the view [E0378]
+    }
+
+    // A view assigned later taints the writes before it too: the loop runs
+    // them again after the assignment.
+    func assigned_in_loop(mutate self, other: Link<Entity>) {
+        mut p = self.nodes.insert(Entity(health: 1, damage: 0, target: none))
+        for _ in 0..2 {
+            p.health = 11           // ERROR: `p` may be a copy of `other` [E0378]
+            p = other
+        }
+    }
+
+    func copied_in_closure(mutate self) {
+        let f = |e: Link<Entity>| {
+            let e = e
+            e.health = 10           // ERROR: `e` is a view [E0378]
+        }
+        for e in self.nodes.nodes() { f(e) }
+    }
+
+    // A binding that reuses the parameter's name is a new link: this `other`
+    // comes from the writable rack, so writing it is fine.
+    func shadowed(mutate self, other: Link<Entity>) {
+        for other in self.nodes.nodes() {
+            other.health = 7
+        }
+    }
+}
+
+func heal(mutate e: Link<Entity>) {
+    e.health = 100
+}
+
 // No rack in scope at all: the link arrived alone.
 func no_store_at_all(e: Link<Entity>) {
     e.health = 2                // ERROR: nothing granted this write [E0378]

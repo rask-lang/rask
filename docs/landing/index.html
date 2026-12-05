@@ -5,9 +5,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Rask — a language where references can't be stored</title>
-<meta name="description" content="Rask is a systems language betting that if references can't be stored, lifetime annotations stop being necessary. No GC, no lifetime annotations, deterministic cleanup.">
+<meta name="description" content="Rask is a systems language with no garbage collector and no lifetime annotations. One rule makes it work: references can't be stored.">
 <meta property="og:title" content="Rask">
-<meta property="og:description" content="A systems language betting that if references can't be stored, lifetime annotations stop being necessary.">
+<meta property="og:description" content="A systems language with no garbage collector and no lifetime annotations. One rule makes it work: references can't be stored.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://rask-lang.dev/">
 <link rel="icon" type="image/png" href="/book/assets/rask32.png">
@@ -39,12 +39,13 @@
     <div>
         <span class="pill">runs real programs, nothing is stable yet</span>
         <h1>No garbage collector. No lifetime annotations.</h1>
-        <p>Rask is a systems language that buys both by taking something away. You can borrow a value for a call or an expression, but you can&rsquo;t keep the borrow: not in a struct field, not as a return value. Nothing outlives what it points at. Keeping track of that is the entire job of the <code>'a</code> that spreads through a Rust signature, so Rask has no equivalent and no need for one.</p>
-        <p>Whether that&rsquo;s pleasant to write is the open question. I think it is, which is a sample size of one.</p>
+        <p>Rask is a systems language with one rule: you can&rsquo;t store a reference. Borrow a value for a call or an expression, but not in a struct field and not as a return value. Nothing outlives what it points at, so there are no lifetimes to write.</p>
+        <p class="install-cmd"><code>curl -fsSL https://rask-lang.dev/install.sh | sh</code></p>
         <div class="actions">
-            <a class="btn solid" href="/book/">Read the book</a>
+            <a class="btn solid" href="/book/learn/">Take the tour</a>
+            <a class="btn outline" href="/book/">Read the book</a>
         </div>
-        <p class="install">or <a href="/book/getting-started/installation.html">install it</a>: <code>curl -fsSL https://rask-lang.dev/install.sh | sh</code></p>
+        <p class="install">Linux x86-64 and macOS on Apple silicon. <a href="/book/getting-started/installation.html">Other ways to install</a>.</p>
     </div>
 
     <div>
@@ -54,25 +55,17 @@
 </div>
 
 <section class="page">
-    <h2>Why another language</h2>
+    <h2>Why</h2>
 
     <div class="prose">
-        <p>There is a way of writing Rust that people call pragmatic. Keep lifetimes out of your structs. Use indices instead of references. Clone when it isn&rsquo;t hot. Reach for <code>Rc&lt;RefCell&lt;T&gt;&gt;</code> when you have to.</p>
-        <p>It works. It is also a set of rules the compiler doesn&rsquo;t know about, that every codebase rediscovers and half-follows. C++ has the same shape: RAII, smart pointers, the Core Guidelines. A whole discipline to get memory safety out of a language that won&rsquo;t hand it to you, and no way to check that anyone kept it.</p>
-        <p class="claim">When the advice is &ldquo;don&rsquo;t use the feature&rdquo;, the feature is the problem.</p>
-        <p>That is the bet Rask is making, and it could be wrong. If you want a language to ship something in this year, use Rust or Go.</p>
+        <p>Careful Rust already avoids lifetimes: no references in structs, indices instead, clone when it isn&rsquo;t hot. The compiler doesn&rsquo;t know that rule, so every codebase half-follows it.</p>
+        <p class="claim">Rask makes it the rule.</p>
     </div>
-</section>
-
-<section class="page">
-    <h2>The rule everything follows from</h2>
-    <p class="lede prose"><strong>A reference can&rsquo;t be stored.</strong></p>
 
     <div class="idea">
         <div>
-            <p>So Rask doesn&rsquo;t have it. You can borrow a value for a call or an expression. You cannot put the borrow in a struct field, and you cannot return it.</p>
-            <p>It is a real restriction: a struct that wants to point at something has to own it, or hold a <code>Link</code> into a <code>Rack</code>. What it buys is that nothing spreads. One <code>&amp;'a str</code> in a Rust struct field puts <code>'a</code> on that struct, then on every struct that holds it, on the traits it implements, and on every function that hands one back. Rask has no <code>'a</code> to propagate, so none of that happens.</p>
-            <p>The other rules are consequences: values move, files get closed exactly once, graphs live in a rack.</p>
+            <p>One <code>&amp;'a str</code> in a Rust struct field puts <code>'a</code> on that struct, on every struct that holds it, and on every function that hands one back. Rask has no <code>'a</code> to spread.</p>
+            <p>A signature marks only the exceptions: <code>mutate</code> when the call changes its argument, <code>take</code> when it keeps it. No mark means it only looks.</p>
         </div>
         <figure class="window runnable">
             <figcaption><span>borrow.rk</span></figcaption>
@@ -99,12 +92,6 @@ func main() {
         </figure>
     </div>
 
-</section>
-
-<section class="page">
-    <h2>What you get</h2>
-    <p class="lede prose">A signature you read once and know what the call does to its arguments: whether it takes them, changes them, or only looks.</p>
-
     <div class="ledger">
         <div class="get">
             <h3>You get</h3>
@@ -127,7 +114,7 @@ func main() {
         </div>
     </div>
 
-    <p class="prose">Raw pointers are behind <code>unsafe</code>, same as in Rust, and they are there for talking to C. What neither language gives you is a hand-built pointer graph in safe code: in Rask that shape lives in a <code>Rack</code> and you pay an indirection to reach through a <code>Link</code>. C and C++ hand you the pointers with no ceremony at all, and if that is the trade you want, they are the honest answer.</p>
+    <p class="prose">Raw pointers are behind <code>unsafe</code>, same as in Rust, for talking to C. If you want a hand-built pointer graph with no ceremony at all, C and C++ are the honest answer.</p>
 </section>
 
 <section class="page">
@@ -139,7 +126,7 @@ func main() {
 </section>
 
 <section class="page">
-    <h2>Where it actually stands</h2>
+    <h2>Status</h2>
 
     <div class="status-grid">
         <div>
@@ -172,16 +159,7 @@ func main() {
         </div>
     </div>
 
-</section>
-
-<section class="page">
-    <h2>Should you learn it?</h2>
-
-    <div class="prose">
-        <p>Not yet.</p>
-        <p>It&rsquo;s a solo project, the ecosystem is what you see in this repository, and breaking changes land whenever a design turns out wrong.</p>
-        <p>Ideas and complaints are both welcome on <a href="https://github.com/rask-lang/rask/issues">GitHub issues</a>, and the <a href="/blog/">blog</a> has the longer argument.</p>
-    </div>
+    <p class="prose">Don&rsquo;t ship on it yet. If you need a language this year, use Rust or Go. Ideas and complaints are both welcome on <a href="https://github.com/rask-lang/rask/issues">GitHub issues</a>, and the <a href="/blog/">blog</a> has the longer argument.</p>
 </section>
 
 </main>

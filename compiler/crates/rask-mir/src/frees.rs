@@ -648,9 +648,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         } else if frame.mutates(fref, i) {
                             // An aggregate is passed by its address: the
                             // callee may move out of the slot and refill it.
-                            if let Some(id) = uses::operand_local(arg).filter(|a| frame.tracked(a)) {
-                                ev.push(Event::WriteThrough(id));
-                            }
+                            mutated_through(arg, &ref_of, &frame, &mut ev);
                             // A counted one by `&s`: the callee releases what
                             // the slot held and stores a string with a
                             // reference of its own, which is the frame's now.
@@ -688,9 +686,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         } else if frame.closure_mutates(&name, *closure, i, args.len()) {
                             // The body may write a new value through the
                             // argument's address.
-                            if let Some(id) = uses::operand_local(arg).filter(|a| frame.tracked(a)) {
-                                ev.push(Event::WriteThrough(id));
-                            }
+                            mutated_through(arg, &ref_of, &frame, &mut ev);
                         }
                     }
                     if let Some(d) = dst.filter(|d| frame.named(d)) {
@@ -778,6 +774,9 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 }
                 MirStmtKind::ReleaseSlot { addr, .. } => {
                     let root = ref_of.get(addr).copied().unwrap_or(*addr);
+                    if frame.tracked(&root) {
+                        ev.push(Event::Rewrite(root));
+                    }
                     if frame.tracked(&root) && frame.by_address(&root) {
                         ev.push(Event::WriteThrough(root));
                     }
@@ -935,6 +934,16 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             break;
         }
         parts.extend(found);
+    }
+    // A rewrite splits a part from its struct only where the part has bytes
+    // of its own: a copy, or a field loaded out. A field read by address is
+    // the struct's own bytes, so writing through it writes the struct.
+    let copy_dsts: HashSet<LocalId> = copies.iter().map(|(dst, _)| *dst).collect();
+    for ev in all_events.iter_mut().flatten() {
+        ev.retain(|e| match e {
+            Event::Rewrite(n) => parts.get(n).is_some_and(|p| copy_dsts.contains(n) || !p.by_address),
+            _ => true,
+        });
     }
     let mut names: BTreeSet<LocalId> = frame.kinds.keys().copied().collect();
     names.extend(ref_of.values().copied());
@@ -1326,6 +1335,22 @@ pub(crate) fn zero_stores(addr: LocalId, offset: u32, size: u32) -> Vec<MirStmt>
         }
     }
     out
+}
+
+/// A `mutate` argument: the callee may release what the slot holds and store
+/// a new value. Passed as an address into a name (`swap(mutate w.items)`),
+/// the write lands in that name's slot, the same as a field store there.
+fn mutated_through(arg: &MirOperand, ref_of: &HashMap<LocalId, LocalId>, frame: &Frame, ev: &mut Vec<Event>) {
+    let Some(a) = uses::operand_local(arg) else { return };
+    if frame.tracked(&a) {
+        ev.push(Event::Rewrite(a));
+        ev.push(Event::WriteThrough(a));
+    } else if let Some(root) = ref_of.get(&a).copied().filter(|r| frame.tracked(r)) {
+        ev.push(Event::Rewrite(root));
+        if frame.by_address(&root) {
+            ev.push(Event::WriteThrough(root));
+        }
+    }
 }
 
 /// What a call's result is to the frame: a value of its own, or a view into

@@ -1,0 +1,193 @@
+[[visible]]
+input = """
+ada;ada@x.org;36
+bob;bob@x;20
+cy;cy@y.com;abc"""
+output = """
+line 1: ok ada
+line 2: bad email
+line 3: bad age
+accepted 1
+bad email: 1
+bad age: 1"""
+
+[[visible]]
+input = """
+a;a@b.c;12
+b;b@b.c;121
+c;c@b.c;13"""
+output = """
+line 1: age out of range
+line 2: age out of range
+line 3: ok c
+accepted 1
+age out of range: 2"""
+
+[[visible]]
+input = """
+x;X@Y.io;30
+y;x@y.io;31
+
+z;;40"""
+output = """
+line 1: ok x
+line 2: duplicate email
+line 4: missing field
+accepted 1
+missing field: 1
+duplicate email: 1"""
+
+[[hidden]]
+input = """
+"""
+output = """
+accepted 0"""
+
+[[hidden]]
+input = """
+a;a@@b.c;20
+b;@b.c;20
+c;c@.bc;20
+d;d@bc.;20
+e;e@b.c;20"""
+output = """
+line 1: bad email
+line 2: bad email
+line 3: bad email
+line 4: bad email
+line 5: ok e
+accepted 1
+bad email: 4"""
+
+[[hidden]]
+input = """
+a;a@b.c;20;extra
+b;b@c.d"""
+output = """
+line 1: missing field
+line 2: missing field
+accepted 0
+missing field: 2"""
+
+[[hidden]]
+input = """
+  p  ;  p@q.rs  ;  50  
+   
+q;p@q.rs;50"""
+output = """
+line 1: ok p
+line 3: duplicate email
+accepted 1
+duplicate email: 1"""
+
+[[hidden]]
+input = """
+a;a@b.c;-5
+b;b@b.c;+20
+c;c@b.c;0020
+d;d@b.c;2.5"""
+output = """
+line 1: age out of range
+line 2: bad age
+line 3: ok c
+line 4: bad age
+accepted 1
+bad age: 2
+age out of range: 1"""
+
+[[hidden]]
+input = """
+a;ÄÖ@b.c;20
+b;äö@b.c;20"""
+output = """
+line 1: ok a
+line 2: ok b
+accepted 2"""
+
+[[hidden]]
+input = """
+u0;v1@ex.com;x
+u1;v8@ex;33
+u2;v7@ex.com;x
+u3;u1@ex.com;x
+u4;u8@EX.COM;x
+u5;u3@ex.com;94
+u6;w3@EX.COM;x
+u7;w4@EX.COM;80
+u8;v2@EX.COM;x
+u9;w2@ex.com;x
+u10;w8@ex.com;29
+u11;u6@ex.com;x
+u12;w5@ex.com;x
+u13;w4@ex;x
+u14;u1@EX.COM;x
+u15;u5@EX.COM;36
+u16;v2@ex;8
+u17;w6@ex;5
+u18;u0@ex.com;x
+u19;w1@ex;x
+u20;v3@ex.com;x
+u21;v8@ex.com;x
+u22;u1@ex.com;43
+u23;v1@ex;42
+u24;v5@EX.COM;106
+u25;w6@ex.com;x
+u26;v6@ex;x
+u27;u0@EX.COM;x
+u28;w6@ex.com;42
+u29;v8@EX.COM;29
+u30;w7@ex;69
+u31;v6@ex.com;x
+u32;u0@ex.com;x
+u33;u6@EX.COM;x
+u34;w8@EX.COM;x
+u35;v1@ex.com;x
+u36;v0@EX.COM;x
+u37;v5@ex;x
+u38;v5@ex.com;99
+u39;v7@EX.COM;x"""
+output = """
+line 1: bad age
+line 2: bad email
+line 3: bad age
+line 4: bad age
+line 5: bad age
+line 6: ok u5
+line 7: bad age
+line 8: ok u7
+line 9: bad age
+line 10: bad age
+line 11: ok u10
+line 12: bad age
+line 13: bad age
+line 14: bad email
+line 15: bad age
+line 16: ok u15
+line 17: bad email
+line 18: bad email
+line 19: bad age
+line 20: bad email
+line 21: bad age
+line 22: bad age
+line 23: ok u22
+line 24: bad email
+line 25: ok u24
+line 26: bad age
+line 27: bad email
+line 28: bad age
+line 29: ok u28
+line 30: ok u29
+line 31: bad email
+line 32: bad age
+line 33: bad age
+line 34: bad age
+line 35: bad age
+line 36: bad age
+line 37: bad age
+line 38: bad email
+line 39: duplicate email
+line 40: bad age
+accepted 8
+bad email: 9
+bad age: 22
+duplicate email: 1"""

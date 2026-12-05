@@ -1,0 +1,21 @@
+title = "Query a JSON document"
+horizon = "month"
+concepts = ["parsing", "enums", "recursion"]
+issues = []
+
+prompt = """
+The input is a JSON document, a line holding exactly `---`, then queries.
+
+The document uses this subset of JSON: objects, arrays, strings, integers
+(optional `-`, no fraction or exponent), `true`, `false` and `null`, with any
+whitespace between tokens. Strings use only the escapes `\\\"` and `\\\\`. Object
+keys are unique. If the document isn't valid by these rules, output only
+`error: invalid document`.
+
+Each query is `$` followed by zero or more steps: `.key` (key is an ASCII letter
+or `_`, then letters, digits or `_`) selects an object member, and `[n]` (n a
+non-negative decimal integer) selects an array element. Output one line per
+non-blank query: the selected value as compact JSON — no whitespace outside
+strings, object members in the document's order, strings with `\"` and `\\`
+escaped — or `not found` if a step doesn't apply.
+"""

@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `mutate` parameter whose type holds a rack behind a type argument lends
+// that rack for writing, the same as a bare `mutate r: Rack<T>`.
+import memory.Link
+import memory.Rack
+
+struct Node {
+    id: i32
+}
+
+struct Wrap<T> {
+    inner: T
+}
+
+func bump_vec(mutate rs: Vec<Rack<Node>>) {
+    for n in rs[0].nodes() {
+        n.id += 10
+    }
+}
+
+func bump_wrap(mutate w: Wrap<Rack<Node>>) {
+    for n in w.inner.nodes() {
+        n.id += 100
+    }
+}
+
+test "nodes behind a type argument are writable through a mutate parameter" {
+    mut rs: Vec<Rack<Node>> = Vec.new()
+    rs.push(Rack.new())
+    let a = rs[0].insert(Node(id: 1))
+    bump_vec(mutate rs)
+    assert a.id == 11
+    mut w = Wrap(inner: Rack.new())
+    let b = w.inner.insert(Node(id: 2))
+    bump_wrap(mutate w)
+    assert b.id == 102
+}

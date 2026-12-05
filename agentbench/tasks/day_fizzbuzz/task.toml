@@ -1,19 +1,16 @@
-title = "FizzBuzz as a list of strings"
+title = "FizzBuzz"
 horizon = "day"
-concepts = ["loops", "conditionals", "interpolation", "Vec"]
+concepts = ["loops", "conditionals"]
 issues = []
 
-contract = """
-func fizzbuzz(n: i32) -> Vec<string>
-"""
-
 prompt = """
-Return the FizzBuzz sequence for 1 through n inclusive, as a Vec of strings.
+The input is a single non-negative integer n. Output the FizzBuzz sequence for 1
+through n inclusive, one entry per line:
 
-- a multiple of 3 is "Fizz"
-- a multiple of 5 is "Buzz"
-- a multiple of both is "FizzBuzz"
-- anything else is the number itself, written out
+- a multiple of 3 is `Fizz`
+- a multiple of 5 is `Buzz`
+- a multiple of both is `FizzBuzz`
+- anything else is the number itself
 
-`fizzbuzz(0)` returns an empty Vec.
+When n is 0 the output is empty.
 """

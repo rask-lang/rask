@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+func check_line(line: string) -> string {
+    mut open: Vec<char> = Vec.new()
+    mut columns: Vec<usize> = Vec.new()
+    mut column: usize = 0
+    for c in line.chars() {
+        column += 1
+        if c == '(' || c == '[' || c == '{' {
+            open.push(c)
+            columns.push(column)
+            continue
+        }
+        // Workaround for #2138: written as a second `if` rather than an
+        // `else if`, which the checker rejects when the branch ends in pop().
+        if c == ')' || c == ']' || c == '}' {
+            let wanted = if c == ')' { '(' } else if c == ']' { '[' } else { '{' }
+            if open.is_empty() || open[open.len() - 1] != wanted {
+                return "unexpected {c} at {column}"
+            }
+            open.pop()
+            columns.pop()
+        }
+    }
+    if open.last()? as c {
+        return "unclosed {c} at {columns[columns.len() - 1]}"
+    }
+    return "ok"
+}
+
+func solve(input: string) -> string {
+    mut out: Vec<string> = Vec.new()
+    for line in input.lines() {
+        out.push(check_line(line.to_string()))
+    }
+    return out.join("\n")
+}

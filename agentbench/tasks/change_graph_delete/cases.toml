@@ -1,0 +1,705 @@
+[[visible]]
+input = """
+node a
+node b
+node c
+node d
+edge a b
+edge a c
+edge b d
+edge c d
+edge d a
+delete b
+out a
+in d
+count
+path a d
+"""
+output = """
+c
+c
+3 nodes 3 edges
+a > c > d"""
+
+[[visible]]
+input = """
+node a
+node b
+node c
+node d
+edge a b
+edge a c
+edge b d
+edge c d
+edge d a
+path a d
+delete c
+path a d
+delete b
+path a d
+out a
+"""
+output = """
+a > b > d
+a > b > d
+no path
+(none)"""
+
+[[visible]]
+input = """
+node a
+node b
+node c
+node d
+edge a b
+edge a c
+edge b d
+edge c d
+edge d a
+delete a
+node a
+out d
+in a
+out a
+count
+"""
+output = """
+(none)
+(none)
+(none)
+4 nodes 2 edges"""
+
+[[hidden]]
+input = """
+count
+out x
+in x
+delete x
+path x y
+"""
+output = """
+0 nodes 0 edges
+error: unknown x
+error: unknown x
+error: unknown x
+error: unknown x"""
+
+[[hidden]]
+input = """
+node a
+node b
+node c
+node d
+edge a b
+edge a c
+edge b d
+edge c d
+edge d a
+edge a a
+edge a a
+out a
+in a
+delete a
+count
+in d
+"""
+output = """
+b c a
+a d
+3 nodes 2 edges
+b c"""
+
+[[hidden]]
+input = """
+node a
+node b
+node c
+node d
+edge a b
+edge a c
+edge b d
+edge c d
+edge d a
+delete d
+in d
+out b
+out c
+count
+edge b c
+out b
+"""
+output = """
+error: unknown d
+(none)
+(none)
+3 nodes 2 edges
+c"""
+
+[[hidden]]
+input = """
+node a
+node b
+node c
+node d
+edge a b
+edge a c
+edge b d
+edge c d
+edge d a
+edge a d
+edge a b
+out a
+delete b
+out a
+node b
+edge a b
+out a
+in b
+"""
+output = """
+b c d
+c d
+c d b
+a"""
+
+[[hidden]]
+input = """
+node a
+node b
+node c
+node d
+edge a b
+edge a c
+edge b d
+edge c d
+edge d a
+delete a
+delete a
+path a b
+path b a
+path b d
+in b
+"""
+output = """
+error: unknown a
+error: unknown a
+error: unknown a
+b > d
+(none)"""
+
+[[hidden]]
+input = """
+node a
+node b
+node c
+node d
+edge a b
+edge a c
+edge b d
+edge c d
+edge d a
+node e
+edge d e
+edge e a
+delete d
+path a e
+path e a
+in a
+in e
+count
+"""
+output = """
+no path
+e > a
+e
+(none)
+4 nodes 3 edges"""
+
+[[hidden]]
+input = """
+node a
+node b
+node c
+node d
+edge a b
+edge a c
+edge b d
+edge c d
+edge d a
+delete b
+delete c
+delete d
+delete a
+count
+node a
+in a
+out a
+"""
+output = """
+0 nodes 0 edges
+(none)
+(none)"""
+
+[[hidden]]
+input = """
+node p
+node q
+edge p q
+edge q p
+delete p
+node p
+edge q p
+in q
+in p
+out q
+out p
+path q p
+path p q
+"""
+output = """
+(none)
+q
+p
+(none)
+q > p
+no path"""
+
+[[hidden]]
+input = """
+node a
+node b
+node c
+edge a b
+edge b c
+edge a c
+path a c
+delete c
+node c
+edge b c
+path a c
+in c
+"""
+output = """
+a > c
+a > b > c
+b"""
+
+[[hidden]]
+input = """
+node b
+edge h h
+edge g d
+node a
+count
+edge j a
+out e
+in d
+path b f
+node a
+path a g
+out g
+in i
+edge h h
+path f d
+out h
+count
+count
+edge i b
+node e
+node f
+count
+count
+edge g i
+delete d
+edge j h
+delete i
+edge a h
+edge g g
+out f
+edge f b
+edge i b
+in i
+delete f
+edge a h
+node j
+path g c
+node d
+count
+in i
+count
+"""
+output = """
+error: unknown h
+error: unknown g
+2 nodes 0 edges
+error: unknown j
+error: unknown e
+error: unknown d
+error: unknown f
+error: duplicate a
+error: unknown g
+error: unknown g
+error: unknown i
+error: unknown h
+error: unknown f
+error: unknown h
+2 nodes 0 edges
+2 nodes 0 edges
+error: unknown i
+4 nodes 0 edges
+4 nodes 0 edges
+error: unknown g
+error: unknown d
+error: unknown j
+error: unknown i
+error: unknown h
+error: unknown g
+(none)
+error: unknown i
+error: unknown i
+error: unknown h
+error: unknown g
+5 nodes 0 edges
+error: unknown i
+5 nodes 0 edges"""
+
+[[hidden]]
+input = """
+count
+count
+node b
+edge c e
+edge d j
+node c
+count
+path i f
+edge h i
+edge a a
+edge f g
+edge i c
+path d d
+node f
+node i
+edge i i
+node h
+delete i
+count
+in j
+edge h c
+count
+edge h i
+edge e h
+edge f h
+count
+edge j i
+in h
+out f
+delete c
+delete j
+edge h e
+edge i i
+edge j j
+edge d h
+edge j b
+delete f
+in d
+count
+node j
+out e
+path b i
+node e
+edge d a
+edge a a
+edge c d
+out b
+node b
+node a
+edge c c
+count
+"""
+output = """
+0 nodes 0 edges
+0 nodes 0 edges
+error: unknown c
+error: unknown d
+2 nodes 0 edges
+error: unknown i
+error: unknown h
+error: unknown a
+error: unknown f
+error: unknown i
+error: unknown d
+4 nodes 0 edges
+error: unknown j
+4 nodes 1 edges
+error: unknown i
+error: unknown e
+4 nodes 2 edges
+error: unknown j
+f
+h
+error: unknown j
+error: unknown e
+error: unknown i
+error: unknown j
+error: unknown d
+error: unknown j
+error: unknown d
+2 nodes 0 edges
+error: unknown e
+error: unknown i
+error: unknown d
+error: unknown a
+error: unknown c
+(none)
+error: duplicate b
+error: unknown c
+5 nodes 0 edges"""
+
+[[hidden]]
+input = """
+edge i c
+edge j h
+path b j
+node h
+edge d d
+count
+edge i h
+edge c d
+path i g
+in b
+node j
+node a
+delete e
+edge g g
+edge j h
+count
+node f
+node c
+edge e g
+in e
+edge g j
+edge j g
+path f a
+delete j
+out c
+out f
+count
+count
+path d j
+edge b b
+edge h b
+edge b g
+count
+node g
+in b
+node j
+in g
+out f
+path e i
+edge a e
+node b
+path a d
+count
+edge e c
+out f
+edge c g
+edge i g
+path j i
+node i
+edge d e
+edge e i
+edge f a
+delete j
+edge g j
+path c a
+path f h
+edge f j
+out h
+node a
+count
+count
+"""
+output = """
+error: unknown i
+error: unknown j
+error: unknown b
+error: unknown d
+1 nodes 0 edges
+error: unknown i
+error: unknown c
+error: unknown i
+error: unknown b
+error: unknown e
+error: unknown g
+3 nodes 1 edges
+error: unknown e
+error: unknown e
+error: unknown g
+error: unknown g
+no path
+(none)
+(none)
+4 nodes 0 edges
+4 nodes 0 edges
+error: unknown d
+error: unknown b
+error: unknown b
+error: unknown b
+4 nodes 0 edges
+error: unknown b
+(none)
+(none)
+error: unknown e
+error: unknown e
+error: unknown d
+7 nodes 0 edges
+error: unknown e
+(none)
+error: unknown i
+error: unknown i
+error: unknown d
+error: unknown e
+error: unknown j
+no path
+no path
+error: unknown j
+(none)
+error: duplicate a
+7 nodes 2 edges
+7 nodes 2 edges"""
+
+[[hidden]]
+input = """
+edge b g
+edge b b
+node i
+count
+delete a
+edge i f
+edge c b
+edge a e
+delete d
+node e
+path f b
+delete f
+out i
+edge d h
+edge i e
+node e
+path e i
+node g
+path g h
+node e
+edge a b
+node e
+edge h f
+node d
+node d
+path h e
+node g
+in f
+path d f
+node a
+out e
+in j
+delete b
+edge c e
+edge a f
+out e
+in f
+node e
+edge c g
+delete j
+out b
+edge d h
+edge e g
+path c f
+path f a
+edge f f
+count
+path h d
+edge d b
+node a
+in j
+out c
+path i h
+path f a
+node i
+edge g d
+edge d h
+edge a d
+edge d g
+delete h
+node a
+edge d i
+edge d g
+delete c
+edge f j
+edge j g
+count
+out a
+edge b g
+edge j c
+count
+"""
+output = """
+error: unknown b
+error: unknown b
+1 nodes 0 edges
+error: unknown a
+error: unknown f
+error: unknown c
+error: unknown a
+error: unknown d
+error: unknown f
+error: unknown f
+(none)
+error: unknown d
+error: duplicate e
+no path
+error: unknown h
+error: duplicate e
+error: unknown a
+error: duplicate e
+error: unknown h
+error: duplicate d
+error: unknown h
+error: duplicate g
+error: unknown f
+error: unknown f
+(none)
+error: unknown j
+error: unknown b
+error: unknown c
+error: unknown f
+(none)
+error: unknown f
+error: duplicate e
+error: unknown c
+error: unknown j
+error: unknown b
+error: unknown h
+error: unknown c
+error: unknown f
+error: unknown f
+5 nodes 2 edges
+error: unknown h
+error: unknown b
+error: duplicate a
+error: unknown j
+error: unknown c
+error: unknown h
+error: unknown f
+error: duplicate i
+error: unknown h
+error: unknown h
+error: duplicate a
+error: unknown c
+error: unknown f
+error: unknown j
+5 nodes 6 edges
+d
+error: unknown b
+error: unknown j
+5 nodes 6 edges"""

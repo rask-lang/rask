@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+struct Row {
+    label: string
+    value: i64
+}
+
+func solve(input: string) -> string {
+    mut rows: Vec<Row> = Vec.new()
+    for line in input.split("\n") {
+        if line.trim().is_empty() { continue }
+        let space = line.last_index_of(" ")!
+        rows.push(Row(label: line[0..space].trim().to_string(), value: line[space + 1..line.len()].trim().parse<i64>()!))
+    }
+    mut width: usize = 0
+    mut max: i64 = 0
+    for r in rows {
+        if r.label.len() > width { width = r.label.len() }
+        if r.value > max { max = r.value }
+    }
+    mut out: Vec<string> = Vec.new()
+    for r in rows {
+        let hashes = if max == 0 { 0 } else { (r.value * 20 + max / 2) / max }
+        let pad = " ".repeat(width - r.label.len())
+        let bar = "#".repeat(hashes.to<usize>()!)
+        out.push("{r.label}{pad} | {bar} {r.value}")
+    }
+    return out.join("\n")
+}

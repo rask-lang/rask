@@ -1,0 +1,15 @@
+title = "Spreadsheet column names"
+horizon = "week"
+concepts = ["integers", "strings"]
+issues = []
+
+prompt = """
+Spreadsheet columns are named A, B, …, Z, AA, AB, …, AZ, BA, … ZZ, AAA, and so
+on: column 1 is A, 26 is Z, 27 is AA, 702 is ZZ, 703 is AAA.
+
+Each non-blank line of the input is either a positive decimal number, which you
+convert to its column name, or a name made only of uppercase ASCII letters,
+which you convert to its number. Output one line per input line. Anything else
+(0, lowercase, mixed letters and digits) outputs `error`. Numbers and results
+fit in a signed 64-bit integer.
+"""

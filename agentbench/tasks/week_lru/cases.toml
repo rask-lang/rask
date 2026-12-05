@@ -1,0 +1,353 @@
+[[visible]]
+input = """
+2
+put a 1
+put b 2
+get a
+put c 3
+get b
+keys"""
+output = """
+1
+evict b
+miss
+c a"""
+
+[[visible]]
+input = """
+1
+put x 1
+put x 2
+get x"""
+output = """
+2"""
+
+[[visible]]
+input = """
+3
+keys
+get z"""
+output = """
+(empty)
+miss"""
+
+[[hidden]]
+input = """
+1
+put a 1
+put b 2
+put c 3
+keys"""
+output = """
+evict a
+evict b
+c"""
+
+[[hidden]]
+input = """
+2
+put a 1
+put b 2
+put a 3
+put c 4
+keys
+get a"""
+output = """
+evict b
+c a
+3"""
+
+[[hidden]]
+input = """
+3
+put a 1
+put b 2
+put c 3
+get a
+get b
+put d 4
+keys"""
+output = """
+1
+2
+evict c
+d b a"""
+
+[[hidden]]
+input = """
+4
+put k4 v8
+put k3 v8
+get k7
+get k1
+get k6
+put k0 v1
+keys
+get k7
+keys
+get k1
+put k5 v27
+keys
+put k4 v87
+put k5 v13
+get k2
+keys
+get k1
+get k2
+keys
+put k5 v55
+get k2
+get k6
+keys
+keys
+get k5
+put k6 v64
+get k7
+get k3
+keys
+keys
+get k0
+get k7
+put k4 v94
+put k7 v70
+put k2 v96
+put k3 v23
+get k4
+keys
+get k5
+get k0
+keys
+keys
+put k7 v96
+keys
+put k1 v19
+get k0
+get k1
+put k2 v78
+put k7 v62
+keys
+get k6
+keys
+keys
+put k3 v23
+get k2
+keys
+put k5 v39
+keys
+put k5 v39
+get k4
+get k6
+put k7 v17
+put k5 v65
+get k1
+keys
+get k7
+keys
+get k1
+keys
+get k4
+put k0 v86
+keys
+get k6
+keys
+put k1 v58
+put k5 v2
+get k2
+get k2
+put k5 v61
+put k0 v50
+get k1
+keys
+put k3 v63
+put k6 v12
+keys
+get k1
+get k0
+get k1
+put k6 v68
+put k4 v64
+keys
+put k4 v37
+get k6
+put k0 v27
+put k1 v58
+get k2
+put k1 v52
+put k2 v14
+get k0
+keys
+get k6
+keys
+get k6
+keys
+get k4
+put k4 v28
+get k6
+put k6 v42
+put k0 v39
+get k5
+keys
+get k5
+keys
+keys
+put k1 v0
+get k5
+get k0
+keys
+put k5 v6
+get k4
+get k1
+put k1 v10
+get k0
+keys
+put k4 v7
+keys
+keys
+keys
+keys
+get k1
+keys
+get k7
+keys
+get k1
+put k4 v88
+keys
+get k2
+get k0
+get k7
+keys
+keys
+get k0
+get k5
+get k7
+get k6
+put k1 v89
+keys
+get k1
+get k3
+get k2"""
+output = """
+miss
+miss
+miss
+k0 k3 k4
+miss
+k0 k3 k4
+miss
+k5 k0 k3 k4
+miss
+k5 k4 k0 k3
+miss
+miss
+k5 k4 k0 k3
+miss
+miss
+k5 k4 k0 k3
+k5 k4 k0 k3
+v55
+evict k3
+miss
+miss
+k6 k5 k4 k0
+k6 k5 k4 k0
+v1
+miss
+evict k5
+evict k6
+evict k0
+v94
+k4 k3 k2 k7
+miss
+miss
+k4 k3 k2 k7
+k4 k3 k2 k7
+k7 k4 k3 k2
+evict k2
+miss
+v19
+evict k3
+k7 k2 k1 k4
+miss
+k7 k2 k1 k4
+k7 k2 k1 k4
+evict k4
+v78
+k2 k3 k7 k1
+evict k1
+k5 k2 k3 k7
+miss
+miss
+miss
+k5 k7 k2 k3
+v17
+k7 k5 k2 k3
+miss
+k7 k5 k2 k3
+miss
+evict k3
+k0 k7 k5 k2
+miss
+k0 k7 k5 k2
+evict k2
+miss
+miss
+v58
+k1 k0 k5 k7
+evict k7
+evict k5
+k6 k3 k1 k0
+v58
+v50
+v58
+evict k3
+k4 k6 k1 k0
+v68
+miss
+evict k4
+v27
+k0 k2 k1 k6
+v68
+k6 k0 k2 k1
+v68
+k6 k0 k2 k1
+miss
+evict k1
+v68
+miss
+k0 k6 k4 k2
+miss
+k0 k6 k4 k2
+k0 k6 k4 k2
+evict k2
+miss
+v39
+k0 k1 k6 k4
+evict k4
+miss
+v0
+v39
+k0 k1 k5 k6
+evict k6
+k4 k0 k1 k5
+k4 k0 k1 k5
+k4 k0 k1 k5
+k4 k0 k1 k5
+v10
+k1 k4 k0 k5
+miss
+k1 k4 k0 k5
+v10
+k4 k1 k0 k5
+miss
+v39
+miss
+k0 k4 k1 k5
+k0 k4 k1 k5
+v39
+v6
+miss
+miss
+k1 k5 k0 k4
+v89
+miss
+miss"""

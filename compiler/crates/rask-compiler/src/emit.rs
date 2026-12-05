@@ -1141,7 +1141,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     rask_check::TaskBound::LocalBox => (K::LocalSharedSent { name }, at),
                     _ => (K::LinkSent { name, ty: var.ty, bare_link: var.bare_link }, at),
                 },
-                Finding::NodeWriteNeedsWritableRack { link, rack, at } => (K::NodeWriteNeedsWritableRack { link, rack }, at),
+                Finding::NodeWriteNeedsWritableRack { link, rack, lent_as, of_closure, at } => (K::NodeWriteNeedsWritableRack { link, rack, of_closure, lent_as }, at),
                 Finding::HeldNodeDeleted { collection, link, holder_span, in_loop, at } => {
                     (K::HeldNodeDeleted { collection, link, holder_span, in_loop }, at)
                 }

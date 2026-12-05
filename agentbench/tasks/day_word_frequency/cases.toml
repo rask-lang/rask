@@ -1,0 +1,72 @@
+[[visible]]
+input = """
+2
+the cat and the hat"""
+output = """
+the 2
+and 1"""
+
+[[visible]]
+input = """
+3
+b a c b a"""
+output = """
+a 2
+b 2
+c 1"""
+
+[[visible]]
+input = """
+5
+"""
+output = """
+"""
+
+[[hidden]]
+input = """
+1
+Zeta zeta ALPHA alpha"""
+output = """
+alpha 2"""
+
+[[hidden]]
+input = """
+10
+one	two  two
+three three three"""
+output = """
+three 3
+two 2
+one 1"""
+
+[[hidden]]
+input = """
+0
+a a a"""
+output = """
+"""
+
+[[hidden]]
+input = """
+2
+end. end end, END."""
+output = """
+end. 2
+end 1"""
+
+[[hidden]]
+input = """
+4
+Red Red blue blue GREEN blue Red cyan Red cyan red red blue cyan GREEN GREEN red red GREEN GREEN blue GREEN Red GREEN cyan blue GREEN cyan GREEN blue red cyan blue green Red red cyan red green blue green GREEN green cyan cyan cyan red green cyan cyan Red blue green cyan Red blue GREEN cyan blue GREEN cyan green green red green green green GREEN green red cyan Red green blue blue red green cyan Red blue Red Red blue green GREEN Red Red GREEN GREEN GREEN red cyan GREEN Red cyan cyan cyan cyan red cyan GREEN cyan red green red green cyan green red blue Red red red red Red green Red red blue Red red red green Red cyan green GREEN blue blue Red blue cyan red red cyan cyan cyan cyan blue red green red GREEN blue GREEN blue cyan GREEN green Red red green Red blue green GREEN Red red Red blue GREEN red GREEN blue Red blue green blue green Red Red Red blue GREEN green Red green green cyan GREEN green green Red cyan blue GREEN red red blue cyan blue green GREEN Red blue cyan GREEN blue blue red"""
+output = """
+green 64
+red 64
+blue 36
+cyan 36"""
+
+[[hidden]]
+input = """
+3
+   """
+output = """
+"""

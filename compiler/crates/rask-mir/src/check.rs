@@ -259,7 +259,7 @@ pub enum Finding {
     /// A node written through `link` with no write granted: the rack it
     /// lives in is only readable here (`rack`), or the link arrived as a
     /// view with no writable rack beside it.
-    NodeWriteNeedsWritableRack { link: String, rack: Option<String>, at: Span },
+    NodeWriteNeedsWritableRack { link: String, rack: Option<String>, lent_as: Option<String>, of_closure: bool, at: Span },
     /// A task that carries its captures takes `name`, which holds a link or
     /// a `Local` box, with it; `at` is where its block, or a closure it
     /// calls, first uses it.

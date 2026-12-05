@@ -1,0 +1,21 @@
+title = "Shortest path in a graph"
+horizon = "month"
+concepts = ["graphs", "queues", "maps"]
+issues = []
+
+prompt = """
+The input is an undirected graph, a line holding exactly `---`, then queries.
+
+Each graph line is an edge `<a> <b>` between two named nodes (names have no
+whitespace). Lines that don't hold exactly two names are skipped. An edge from a
+node to itself is allowed and changes nothing.
+
+Each query line is `<from> <to>`. Output the shortest path as
+`<length> <node> <node> …`, where length counts edges, or `no path` (also when
+either node isn't in the graph — except that a node always reaches itself with
+`0 <node>`).
+
+Among several shortest paths, pick the one breadth-first search finds when it
+expands nodes level by level, visits each node's neighbours in byte order of
+their names, and records a node's predecessor the first time it is reached.
+"""

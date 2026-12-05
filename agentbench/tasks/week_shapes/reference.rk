@@ -1,61 +1,63 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-interface Shape {
-    func area(self) -> f64
-    func name(self) -> string
+enum Shape {
+    Circle(radius: f64)
+    Rectangle(width: f64, height: f64)
+    Triangle(base: f64, height: f64)
 }
 
-struct Circle { radius: f64 }
-
-struct Rectangle { width: f64, height: f64 }
-
-struct Triangle { base: f64, height: f64 }
-
-Circle implements Shape {
+extend Shape {
     func area(self) -> f64 {
-        return 3.14159 * self.radius * self.radius
-    }
-    func name(self) -> string {
-        return "circle"
-    }
-}
-
-Rectangle implements Shape {
-    func area(self) -> f64 {
-        return self.width * self.height
-    }
-    func name(self) -> string {
-        return "rectangle"
-    }
-}
-
-Triangle implements Shape {
-    func area(self) -> f64 {
-        return self.base * self.height / 2.0
-    }
-    func name(self) -> string {
-        return "triangle"
-    }
-}
-
-func total_area(shapes: Vec<any Shape>) -> f64 {
-    mut total = 0.0
-    for shape in shapes {
-        total = total + shape.area()
-    }
-    return total
-}
-
-func largest(shapes: Vec<any Shape>) -> string {
-    mut best = ""
-    mut best_area = 0.0
-    mut first = true
-    for shape in shapes {
-        let area = shape.area()
-        if first || area > best_area {
-            best = shape.name()
-            best_area = area
-            first = false
+        return match self {
+            Shape.Circle(radius) => 3.14159 * radius * radius,
+            Shape.Rectangle(width, height) => width * height,
+            Shape.Triangle(base, height) => 0.5 * base * height,
         }
     }
-    return best
+
+    func kind(self) -> string {
+        return match self {
+            Shape.Circle => "circle",
+            Shape.Rectangle => "rectangle",
+            Shape.Triangle => "triangle",
+        }
+    }
+}
+
+func solve(input: string) -> string {
+    mut shapes: Vec<Shape> = Vec.new()
+    for line in input.split("\n") {
+        let words = line.split_whitespace().to_strings()
+        if words.is_empty() { continue }
+        let a = words[1].parse<f64>()!
+        if words[0] == "circle" {
+            shapes.push(Shape.Circle(radius: a))
+        } else {
+            let b = words[2].parse<f64>()!
+            if words[0] == "rectangle" {
+                shapes.push(Shape.Rectangle(width: a, height: b))
+            } else {
+                shapes.push(Shape.Triangle(base: a, height: b))
+            }
+        }
+    }
+    mut out: Vec<string> = Vec.new()
+    mut total = 0.0
+    mut largest: usize? = none
+    mut largest_area = 0.0
+    for i in 0..shapes.len() {
+        let area = shapes[i].area()
+        out.push("{shapes[i].kind()} {area:.2}")
+        total += area
+        if largest == none || area > largest_area {
+            largest = i
+            largest_area = area
+        }
+    }
+    out.push("total {total:.2}")
+    if largest? as i {
+        out.push("largest {shapes[i].kind()}")
+    } else {
+        out.push("largest none")
+    }
+    return out.join("\n")
 }

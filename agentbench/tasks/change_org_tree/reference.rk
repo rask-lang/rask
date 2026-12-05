@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An org chart driven by command lines: hire, show, team, move, chain.
+// People live in a rack. A link to the boss makes the path to the top a walk
+// up, and each person's reports are links too, so a move edits two lists and
+// one link instead of rebuilding a tree. Top-level people report to a hidden
+// person named `-`, which keeps "no boss" from being a case of its own.
+import memory.Rack
+import memory.Link
+
+struct Person {
+    name: string
+    boss: Link<Person>?
+    reports: Vec<Link<Person>>
+}
+
+struct Org {
+    people: Rack<Person>
+    by_name: Map<string, Link<Person>>
+}
+
+func remove_named(mutate links: Vec<Link<Person>>, name: string) {
+    for i in 0..links.len() {
+        if links[i].name == name {
+            links.remove(i)
+            break
+        }
+    }
+}
+
+func headcount(p: Link<Person>) -> usize {
+    mut total = p.reports.len()
+    for r in p.reports {
+        total += headcount(r)
+    }
+    return total
+}
+
+func render(links: Vec<Link<Person>>, depth: usize, mutate out: Vec<string>) {
+    let indent = " ".repeat(depth * 2)
+    for p in links {
+        out.push("{indent}{p.name}")
+        render(p.reports, depth + 1, mutate out)
+    }
+}
+
+extend Org {
+    func new() -> Org {
+        mut people = Rack<Person>.new()
+        mut by_name: Map<string, Link<Person>> = Map.new()
+        let top = people.insert(Person(name: "-", boss: none, reports: Vec.new()))
+        by_name["-"] = top
+        return Org(people: people, by_name: by_name)
+    }
+
+    // True when `name` is `root` or somewhere below it.
+    func is_within(self, name: string, root: Link<Person>) -> bool {
+        mut at: Link<Person>? = self.by_name.get(name)
+        while at? as p {
+            if p.name == root.name { return true }
+            at = p.boss
+        }
+        return false
+    }
+
+    func chain(self, name: string) -> string? {
+        mut at: Link<Person>? = self.by_name.get(name)
+        if at is none { return none }
+        mut names: Vec<string> = Vec.new()
+        while at? as p {
+            if p.name != "-" { names.push(p.name) }
+            at = p.boss
+        }
+        return names.join(" > ")
+    }
+
+    func team_size(self, name: string) -> usize? {
+        if self.by_name.get(name)? as p {
+            return headcount(p)
+        }
+        return none
+    }
+}
+
+// Free functions rather than methods: `mutate self` can't write a node through
+// a rack field today, while `mutate org: Org` can.
+func hire(mutate org: Org, name: string, boss: string) -> string? {
+    if org.by_name.contains(name) { return "error: duplicate {name}" }
+    let above = org.by_name.get(boss) ?? return "error: unknown boss {boss}"
+    let person = org.people.insert(Person(name: name, boss: above, reports: Vec.new()))
+    above.reports.push(person)
+    org.by_name[name] = person
+    return none
+}
+
+func move_to(mutate org: Org, name: string, boss: string) -> string? {
+    let person = org.by_name.get(name) ?? return "error: unknown {name}"
+    let above = org.by_name.get(boss) ?? return "error: unknown boss {boss}"
+    if org.is_within(boss, person) { return "error: cycle" }
+    if person.boss? as old {
+        remove_named(mutate old.reports, name)
+    }
+    person.boss = above
+    above.reports.push(person)
+    return none
+}
+
+func solve(input: string) -> string {
+    mut org = Org.new()
+    mut out: Vec<string> = Vec.new()
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        if w[0] == "hire" {
+            if hire(mutate org, w[1], w[2])? as err { out.push(err) }
+        } else if w[0] == "show" {
+            let top = org.by_name["-"]
+            if top.reports.is_empty() {
+                out.push("(empty)")
+            } else {
+                render(top.reports, 0, mutate out)
+            }
+        } else if w[0] == "team" {
+            if org.team_size(w[1])? as n {
+                out.push("{n}")
+            } else {
+                out.push("error: unknown {w[1]}")
+            }
+        } else if w[0] == "move" {
+            if move_to(mutate org, w[1], w[2])? as err { out.push(err) }
+        } else if w[0] == "chain" {
+            out.push(org.chain(w[1]) ?? "error: unknown {w[1]}")
+        }
+    }
+    return out.join("\n")
+}

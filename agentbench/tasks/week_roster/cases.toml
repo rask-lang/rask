@@ -1,0 +1,140 @@
+[[visible]]
+input = """
+ada,36,London
+bob,25,Paris
+cy,36,Oslo
+dee,19,London
+eve,25,Paris
+---
+by_age
+city London
+average
+oldest"""
+output = """
+dee bob eve ada cy
+ada dee
+28.20
+ada"""
+
+[[visible]]
+input = """
+ada,36,London
+bob,25,Paris
+cy,36,Oslo
+dee,19,London
+eve,25,Paris
+---
+city Rome"""
+output = """
+"""
+
+[[visible]]
+input = """
+---
+average
+oldest
+by_age"""
+output = """
+0.00
+none
+"""
+
+[[hidden]]
+input = """
+ada,36,London
+bob,25,Paris
+cy,36,Oslo
+dee,19,London
+eve,25,Paris
+---
+city Paris
+by_age
+by_age"""
+output = """
+bob eve
+dee bob eve ada cy
+dee bob eve ada cy"""
+
+[[hidden]]
+input = """
+solo,0,Nowhere
+---
+average
+oldest
+by_age"""
+output = """
+0.00
+solo
+solo"""
+
+[[hidden]]
+input = """
+p0,1,C
+p1,4,B
+p2,3,C
+p3,4,A
+p4,1,C
+p5,1,B
+p6,1,B
+p7,6,A
+p8,0,C
+p9,0,A
+p10,3,A
+p11,7,B
+p12,6,B
+p13,1,C
+p14,3,C
+p15,4,B
+p16,1,B
+p17,5,A
+p18,6,A
+p19,2,A
+p20,1,A
+p21,0,B
+p22,7,A
+p23,8,A
+p24,7,C
+p25,3,C
+p26,2,B
+p27,6,A
+p28,6,B
+p29,3,A
+p30,4,C
+p31,4,A
+p32,3,A
+p33,6,C
+p34,9,A
+p35,0,A
+p36,3,B
+p37,4,A
+p38,9,B
+p39,4,B
+---
+by_age
+city A
+city B
+average
+oldest"""
+output = """
+p8 p9 p21 p35 p0 p4 p5 p6 p13 p16 p20 p19 p26 p2 p10 p14 p25 p29 p32 p36 p1 p3 p15 p30 p31 p37 p39 p17 p7 p12 p18 p27 p28 p33 p11 p22 p24 p23 p34 p38
+p3 p7 p9 p10 p17 p18 p19 p20 p22 p23 p27 p29 p31 p32 p34 p35 p37
+p1 p5 p6 p11 p12 p15 p16 p21 p26 p28 p36 p38 p39
+3.70
+p34"""
+
+[[hidden]]
+input = """
+ x , 3 , New York 
+---
+city New York"""
+output = """
+x"""
+
+[[hidden]]
+input = """
+a,1,X
+b,2,X
+---
+average"""
+output = """
+1.50"""

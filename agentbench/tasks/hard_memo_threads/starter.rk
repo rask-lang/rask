@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Prices items from a recipe book. A base item's price comes from `lookup`; a
+// recipe costs 1 plus its parts. Every price worked out is remembered.
+import time
+import time.Duration
+
+// Stands in for a remote call: every lookup takes about 100ms.
+func lookup(name: string) -> i64 {
+    time.sleep(Duration.millis(100))!
+    mut total: i64 = 0
+    for b in name.bytes() { total += b.to<i64>()! }
+    return total * 7 % 90 + 10
+}
+
+struct Recipe {
+    base: bool
+    parts: Vec<string>
+}
+
+struct Book {
+    recipes: Map<string, Recipe>
+    prices: Map<string, i64>
+    lookups: i64
+}
+
+extend Book {
+    func parse(lines: Vec<string>) -> Book {
+        mut recipes: Map<string, Recipe> = Map.new()
+        for line in lines {
+            let w = line.split_whitespace().to_strings()
+            if w.is_empty() { continue }
+            mut parts: Vec<string> = Vec.new()
+            for i in 2..w.len() { parts.push(w[i]) }
+            recipes[w[0]] = Recipe(base: w[1] == "base", parts: parts)
+        }
+        return Book(recipes: recipes, prices: Map.new(), lookups: 0)
+    }
+
+    func price(mutate self, item: string) -> i64 {
+        if self.prices.get(item)? as known { return known }
+        let recipe = self.recipes[item].clone()
+        mut total: i64 = 0
+        if recipe.base {
+            self.lookups += 1
+            total = lookup(item)
+        } else {
+            total = 1
+            for part in recipe.parts { total += self.price(part) }
+        }
+        self.prices[item] = total
+        return total
+    }
+}
+
+func solve(input: string) -> string {
+    mut head: Vec<string> = Vec.new()
+    mut queries: Vec<string> = Vec.new()
+    mut seen_divider = false
+    for line in input.lines() {
+        if line.trim() == "---" {
+            seen_divider = true
+        } else if seen_divider {
+            queries.push(line.trim().to_string())
+        } else {
+            head.push(line.to_string())
+        }
+    }
+    mut book = Book.parse(head)
+    mut out: Vec<string> = Vec.new()
+    for q in queries {
+        if q.is_empty() { continue }
+        if book.recipes.contains(q) {
+            out.push("{q} {book.price(q)}")
+        } else {
+            out.push("{q} unknown")
+        }
+    }
+    out.push("lookups {book.lookups}")
+    return out.join("\n")
+}

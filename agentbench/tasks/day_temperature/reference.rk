@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-func to_fahrenheit(celsius: f64) -> f64 {
-    return celsius * 9.0 / 5.0 + 32.0
-}
-
-func table(start: i32, stop: i32, step: i32) -> Vec<f64> {
-    mut out: Vec<f64> = Vec.new()
-    if step <= 0 { return out }
+func solve(input: string) -> string {
+    let parts = input.split_whitespace().to_strings()
+    let start = parts[0].parse<i64>()!
+    let stop = parts[1].parse<i64>()!
+    let step = parts[2].parse<i64>()!
+    mut out: Vec<string> = Vec.new()
+    if step <= 0 { return "" }
     mut c = start
     while c <= stop {
-        out.push(to_fahrenheit(c.to<f64>()!))
-        c = c + step
+        let f = c.round<f64>() * 9.0 / 5.0 + 32.0
+        out.push("{c} {f:.1}")
+        c += step
     }
-    return out
+    return out.join("\n")
 }

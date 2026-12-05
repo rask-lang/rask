@@ -1,0 +1,42 @@
+title = "Cache spreadsheet values and catch cycles"
+horizon = "month"
+concepts = ["state", "graphs", "edit"]
+issues = []
+
+
+prompt = """
+The program below is a small spreadsheet driven by commands, one per line. A
+cell is a letter and a number from 1 to 99 (`A1`, `C12`).
+
+- `set <cell> <value>`: `<value>` is an integer, or `=` and a formula: cells and
+  non-negative integers joined by `+` and `-` with no spaces (`=A1+B2-3`). An
+  empty cell reads as 0.
+- `clear <cell>` empties the cell.
+- `get <cell>` prints its value.
+- `show` prints every non-empty cell in column then row order (`A2` before
+  `A10` before `B1`): `<cell> = <value>`, plus ` (<formula>)` for a formula,
+  without the `=`. With no cells it prints `(empty)`.
+
+Today a formula is worked out from scratch every time something reads it, and
+an input that makes a formula read itself, directly or through other formulas,
+never ends. Make three changes.
+
+1. Cycles. A `set` that would make a cell read itself, directly or through
+   other formulas, prints `error: cycle at <cell>` and leaves the cell as it
+   was.
+
+2. Cached values. A formula is worked out when it is set and when something it
+   reads changes, and `get` and `show` read the stored value. After a `set` or
+   a `clear` of a cell, that cell (when it now holds a formula) and every
+   formula that reads it, directly or through other formulas, is worked out
+   again exactly once, each one after every cell it reads is up to date.
+   Nothing else is. A new command `evals` prints how many times any formula
+   has been worked out since the start. `set` with a plain integer, `clear`, a
+   rejected `set` and `clear` of an empty cell work out no formula themselves.
+
+3. A new command `deps <cell>` prints every cell whose formula reads `<cell>`,
+   directly or through other formulas, in `show` order, separated by single
+   spaces, or `(none)` when there are none. `<cell>` may be empty.
+
+Everything else behaves as before.
+"""

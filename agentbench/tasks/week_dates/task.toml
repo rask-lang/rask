@@ -1,0 +1,22 @@
+title = "Calendar arithmetic"
+horizon = "week"
+concepts = ["integers", "validation"]
+issues = []
+
+prompt = """
+Each non-blank line of the input is a query on dates written `YYYY-MM-DD`
+(exactly four, two and two digits) in the proleptic Gregorian calendar, years
+0001 through 9999:
+
+- `weekday <date>` — output the day of the week in English, capitalized
+  (`Monday` … `Sunday`)
+- `between <date1> <date2>` — output the number of days from date1 to date2,
+  negative when date2 is earlier
+
+A date that doesn't exist (`2023-02-29`, `2024-13-01`) or isn't written in that
+shape outputs `invalid date: <text>` instead; for `between`, report the first
+invalid one. Leap years follow the Gregorian rule: divisible by 4, except
+centuries, except centuries divisible by 400.
+
+You may not use a date library.
+"""

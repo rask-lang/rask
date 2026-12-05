@@ -1,0 +1,19 @@
+title = "A maze with keys and doors"
+horizon = "month"
+concepts = ["bfs", "bit sets", "2d arrays"]
+issues = []
+
+prompt = """
+The input is a maze, one row per line. Rows may differ in length; treat missing
+cells at the end of a short row as walls. Empty lines are ignored.
+
+- `#` wall, `.` floor
+- `S` the start (exactly one), `E` an exit (at least one)
+- `a` to `f` keys, `A` to `F` doors
+
+Each step moves one cell up, down, left or right, never off the grid or into a
+wall. Stepping onto a key picks it up for good. A door can be entered only while
+holding its key (`a` opens `A`, and so on). `S`, `E` and keys are floor.
+
+Output the fewest steps from `S` to any `E`, or `-1` if no exit can be reached.
+"""

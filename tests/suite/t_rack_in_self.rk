@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A method on a struct that holds a rack writes that rack's nodes when it
+// takes `mutate self`, the same as a `mutate` parameter of the struct's type.
+//
+// The permission check asked the parameter's written type whether it holds a
+// rack. `self` has no written type, so every `mutate self` method was told
+// "`self` is only readable here" when it wrote a node.
+
+import memory.Rack
+import memory.Link
+
+func main() {}
+
+struct Unit {
+    name: string
+    team: string
+    hp: i64
+    target: Link<Unit>?
+}
+
+struct Battle {
+    units: Rack<Unit>
+}
+
+extend Battle {
+    func add(mutate self, name: string, team: string) -> Link<Unit> {
+        return self.units.insert(Unit(name: name, team: team, hp: 10, target: none))
+    }
+
+    // Writes every node it walks.
+    func focus(mutate self, team: string, target: Link<Unit>) {
+        for u in self.units.nodes() {
+            if u.team == team { u.target = target }
+        }
+    }
+
+    // Writes across an edge.
+    func strike(mutate self) {
+        for u in self.units.nodes() {
+            if u.target? as t { t.hp -= 3 }
+        }
+    }
+}
+
+test "a mutate self method writes nodes in its own rack" {
+    mut b = Battle(units: Rack.new())
+    let a1 = b.add("a1", "a")
+    let a2 = b.add("a2", "a")
+    let z = b.add("z", "b")
+    b.focus("a", z)
+    b.strike()
+    assert z.hp == 4
+    assert a1.hp == 10
+    assert a2.target? as t && t.name == "z"
+}

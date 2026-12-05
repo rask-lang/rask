@@ -1,0 +1,150 @@
+[[visible]]
+input = """
+name,score
+ada,90
+bob,85
+cy,90"""
+output = """
+rows 3
+total 265
+best ada 90"""
+
+[[visible]]
+input = """
+name,score
+"""
+output = """
+rows 0
+total 0
+best none"""
+
+[[visible]]
+input = """
+name,score
+x,1,2
+y,abc
+ z , -4 """
+output = """
+rows 1
+total -4
+best z -4"""
+
+[[hidden]]
+input = """
+name,score
+
+
+ann,3"""
+output = """
+rows 1
+total 3
+best ann 3"""
+
+[[hidden]]
+input = """
+name,score
+a,-1
+b,-2"""
+output = """
+rows 2
+total -3
+best a -1"""
+
+[[hidden]]
+input = """
+header only"""
+output = """
+rows 0
+total 0
+best none"""
+
+[[hidden]]
+input = """
+name,score
+a,1.5
+b,+2
+c,2-
+d,--3
+e,"""
+output = """
+rows 0
+total 0
+best none"""
+
+[[hidden]]
+input = """
+name,score
+p0,15
+p1,43
+p2,99
+p3,19
+p4,15
+p5,30
+p6,50
+p7,-52
+p8,-53
+p9,31
+p10,21
+p11,61
+p12,57
+p13,-53
+p14,-76
+p15,14
+p16,-23
+p17,-64
+p18,-77
+p19,37
+p20,77
+p21,62
+p22,-90
+p23,52
+p24,1
+p25,15
+p26,67
+p27,89
+p28,57
+p29,66
+p30,-60
+p31,59
+p32,-97
+p33,35
+p34,-84
+p35,-85
+p36,-91
+p37,-52
+p38,-39
+p39,53
+p40,-93
+p41,99
+p42,18
+p43,-17
+p44,12
+p45,51
+p46,-50
+p47,32
+p48,-41
+p49,63
+p50,-25
+p51,27
+p52,-99
+p53,69
+p54,-79
+p55,17
+p56,67
+p57,-29
+p58,4
+p59,41"""
+output = """
+rows 60
+total 196
+best p2 99"""
+
+[[hidden]]
+input = """
+name,score
+,5
+q,7"""
+output = """
+rows 2
+total 12
+best q 7"""

@@ -289,6 +289,18 @@ impl FunctionRef {
         Self { name, is_extern: false, elidable_clone: false, points_into_args: false, c_macro: None, runtime, shape, abi: Default::default() }
     }
 
+    /// A call the checker bound to a function with a body in Rask, the
+    /// program's or the stdlib's. A bodiless stdlib declaration under the
+    /// same symbol is a builtin whose name the program reused (`drop`,
+    /// `skip`), so its shape isn't this function's; the passes ask the body.
+    pub fn rask_body(name: String) -> Self {
+        let mut f = Self::internal(name);
+        if rask_stdlib::mir_metadata::lookup(&f.name).is_some_and(|m| m.bodiless) {
+            f.shape = None;
+        }
+        f
+    }
+
     /// Extern "C" call.
     pub fn extern_c(name: String) -> Self {
         Self { name, is_extern: true, elidable_clone: false, points_into_args: false, c_macro: None, runtime: false, shape: None, abi: Default::default() }

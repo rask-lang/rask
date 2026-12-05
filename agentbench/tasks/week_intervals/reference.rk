@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+struct Interval {
+    start: i64
+    end: i64
+}
+
+func solve(input: string) -> string {
+    mut all: Vec<Interval> = Vec.new()
+    for line in input.split("\n") {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        let a = w[0].parse<i64>()!
+        let b = w[1].parse<i64>()!
+        all.push(Interval(start: if a < b { a } else { b }, end: if a < b { b } else { a }))
+    }
+    all.sort_by(|x, y| if x.start != y.start { x.start.compare(y.start) } else { x.end.compare(y.end) })
+    mut merged: Vec<Interval> = Vec.new()
+    for iv in all {
+        let n = merged.len()
+        if n > 0 && iv.start <= merged[n - 1].end {
+            if iv.end > merged[n - 1].end { merged[n - 1].end = iv.end }
+        } else {
+            merged.push(iv)
+        }
+    }
+    return merged.map(|iv| "{iv.start} {iv.end}").to_vec().join("\n")
+}

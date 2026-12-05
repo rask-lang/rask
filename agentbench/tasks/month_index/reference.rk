@@ -1,41 +1,82 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-func build_index(documents: Vec<string>) -> Map<string, Vec<i64>> {
-    mut index: Map<string, Vec<i64>> = Map.new()
-    mut doc: i64 = 0
-    for text in documents {
-        for raw in text.split_whitespace().to_strings() {
-            let word = raw.to_lowercase()
-            mut postings = index.get_clone(word) ?? Vec.new()
-            if postings.len() == 0 || postings[postings.len() - 1] != doc {
-                postings.push(doc)
-                index.insert(word, postings)
-            }
+import string.StringBuilder
+
+// The part before the `---` line and the part after it.
+func sections(input: string) -> (Vec<string>, Vec<string>) {
+    let lines = input.split("\n").to_strings()
+    mut head: Vec<string> = Vec.new()
+    mut tail: Vec<string> = Vec.new()
+    mut seen = false
+    for line in lines {
+        if !seen && line == "---" {
+            seen = true
+        } else if seen {
+            tail.push(line)
+        } else {
+            head.push(line)
         }
-        doc = doc + 1
     }
-    return index
+    return (head, tail)
 }
 
-func lookup(index: Map<string, Vec<i64>>, word: string) -> Vec<i64> {
-    return index.get_clone(word) ?? Vec.new()
-}
-
-func documents_with_all(index: Map<string, Vec<i64>>, words: Vec<string>) -> Vec<i64> {
-    mut out: Vec<i64> = Vec.new()
-    if words.len() == 0 { return out }
-    let first = lookup(index, words[0])
-    for doc in first {
-        mut everywhere = true
-        for word in words {
-            let postings = lookup(index, word)
-            mut here = false
-            for other in postings {
-                if other == doc { here = true }
-            }
-            if !here { everywhere = false }
+func words(text: string) -> Vec<string> {
+    mut out: Vec<string> = Vec.new()
+    mut sb = StringBuilder.new()
+    mut length = 0
+    for raw in text.chars() {
+        let c = raw.to_ascii_lowercase()
+        if (c >= 'a' && c <= 'z') || c.is_ascii_digit() {
+            sb.push_char(c)
+            length += 1
+        } else if length > 0 {
+            out.push(sb.build())
+            sb = StringBuilder.new()
+            length = 0
         }
-        if everywhere { out.push(doc) }
     }
-    out.sort()
+    if length > 0 { out.push(sb.build()) }
     return out
+}
+
+func solve(input: string) -> string {
+    let (docs, queries) = sections(input)
+    mut index: Map<string, Set<string>> = Map.new()
+    for line in docs {
+        if line.trim().is_empty() { continue }
+        let colon = line.index_of(":") ?? line.len()
+        let id = line[0..colon].trim().to_string()
+        let text = if colon < line.len() { line[colon + 1..line.len()].to_string() } else { "" }
+        for w in words(text) {
+            if !index.contains(w) { index[w] = Set.new() }
+            index[w].insert(id)
+        }
+    }
+    mut out: Vec<string> = Vec.new()
+    for query in queries {
+        if query.trim().is_empty() { continue }
+        mut hits: Set<string> = Set.new()
+        for alternative in query.split("|") {
+            let terms = alternative.split_whitespace().map(|t| t.to_lowercase()).to_vec()
+            if terms.is_empty() { continue }
+            let first = index.get(terms[0]) ?? continue
+            for id in first.to_vec() {
+                mut everywhere = true
+                for t in terms {
+                    let ids = index.get(t) ?? {
+                        everywhere = false
+                        break
+                    }
+                    if !ids.contains(id) {
+                        everywhere = false
+                        break
+                    }
+                }
+                if everywhere { hits.insert(id) }
+            }
+        }
+        mut ids = hits.to_vec()
+        ids.sort()
+        out.push(if ids.is_empty() { "none" } else { ids.join(" ") })
+    }
+    return out.join("\n")
 }

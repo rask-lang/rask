@@ -65,7 +65,16 @@ impl TypeChecker {
 
     /// A block whose value fills a slot of a known type: the tail is checked
     /// against it, the way a bare expression in that slot would be.
+    /// A block whose value is discarded: its last expression is a statement.
+    pub(super) fn check_block_body_as_stmt(&mut self, body: &[Stmt]) -> Type {
+        self.check_block_tail(body, None, true)
+    }
+
     pub(super) fn check_block_body_expecting(&mut self, body: &[Stmt], expected: Option<&Type>) -> Type {
+        self.check_block_tail(body, expected, false)
+    }
+
+    fn check_block_tail(&mut self, body: &[Stmt], expected: Option<&Type>, as_stmt: bool) -> Type {
         let value_stmt_idx = match body.last() {
             Some(last) if matches!(last.kind, StmtKind::Expr(_)) => Some(body.len() - 1),
             _ => None,
@@ -82,6 +91,7 @@ impl TypeChecker {
                 StmtKind::Expr(e) => {
                     let ty = match expected {
                         Some(want) => self.infer_expr_expecting(e, want),
+                        None if as_stmt => self.infer_stmt_expr(e),
                         None => self.infer_expr(e),
                     };
                     self.check_bare_sync_access(e);
@@ -578,7 +588,11 @@ impl TypeChecker {
             &mut self.binding_reach,
             super::BindingReach::Nowhere(super::DeadBinding::NotACondition),
         );
-        let ty = self.infer_expr_kind(expr, reach);
+        // Statement position belongs to this expression alone. Taken here so
+        // no operand or argument inherits it: `out.push(if b { "1" } else
+        // { "0" })` as a statement once typed its argument `void`.
+        let is_stmt = std::mem::take(&mut self.in_stmt_expr);
+        let ty = self.infer_expr_kind(expr, reach, is_stmt);
         self.node_types.insert(expr.id, ty.clone());
         self.note_node_origin(expr);
         ty
@@ -600,7 +614,22 @@ impl TypeChecker {
         }
     }
 
-    fn infer_expr_kind(&mut self, expr: &Expr, reach: super::BindingReach) -> Type {
+    /// Infer `expr` in statement position: its value is discarded. A
+    /// statement's branches are statements too, so an `if`/`match` hands this
+    /// down to its arms and a block to its last expression. Without that, an
+    /// `else if` without `else` was checked as the outer `else`'s value (CF7)
+    /// and `} else { m.remove(k) }` had to agree with the other branches.
+    pub(super) fn infer_stmt_expr(&mut self, expr: &Expr) -> Type {
+        self.in_stmt_expr = true;
+        self.infer_expr(expr)
+    }
+
+    /// A branch of an `if` or `match`: a statement when the whole is one.
+    fn infer_branch(&mut self, expr: &Expr, is_stmt: bool) -> Type {
+        if is_stmt { self.infer_stmt_expr(expr) } else { self.infer_expr(expr) }
+    }
+
+    fn infer_expr_kind(&mut self, expr: &Expr, reach: super::BindingReach, is_stmt: bool) -> Type {
         let ty = match &expr.kind {
             // Literals
             ExprKind::Int(value, suffix) => {
@@ -861,14 +890,7 @@ impl TypeChecker {
                 }
             }
 
-            // `in_stmt_expr` describes the *call's* position, not its
-            // arguments'. It used to reach them, so in `out.push(if b: "1" else:
-            // "0")` — a bare expression statement — the argument's `if` decided
-            // it was in statement position and answered `void`. The same
-            // expression in `let s = out.push(…)` was fine, because a `let`
-            // never sets the flag.
             ExprKind::Call { func, args } => {
-                self.in_stmt_expr = false;
                 self.check_call(expr.id, func, args, expr.span)
             }
 
@@ -878,7 +900,6 @@ impl TypeChecker {
                 args,
                 type_args,
             } => {
-                self.in_stmt_expr = false;
                 let ty = self
                     .check_method_call(expr.id, object, method, args, type_args.as_deref(), expr.span);
                 if method == "eq" && args.len() == 1 && self.operator_calls.contains(&expr.id) {
@@ -1023,22 +1044,17 @@ impl TypeChecker {
                 then_branch,
                 else_branch,
             } => {
-                // Capture and clear the statement-position flag so it doesn't
-                // leak into nested expressions (e.g. const x = if ... { ... }).
-                let is_stmt = self.in_stmt_expr;
-                self.in_stmt_expr = false;
-
                 // The condition's bindings reach the then-branch and no
                 // further: the else runs when a test failed.
                 self.push_scope();
                 let cond_ty = self.infer_cond(cond, super::BindingReach::Onward);
                 self.ctx
                     .add_constraint(TypeConstraint::Equal(Type::Bool, cond_ty, expr.span));
-                let then_ty = self.infer_expr(then_branch);
+                let then_ty = self.infer_branch(then_branch, is_stmt);
                 self.pop_scope();
 
                 if let Some(else_branch) = else_branch {
-                    let else_ty = self.infer_expr(else_branch);
+                    let else_ty = self.infer_branch(else_branch, is_stmt);
                     let resolved_then = self.ctx.apply(&then_ty);
                     let resolved_else = self.ctx.apply(&else_ty);
                     // Never coerces to any type (CF32) — don't constrain
@@ -1094,7 +1110,7 @@ impl TypeChecker {
                         self.define_local_bound(name, ty, super::BoundFrom::Payload);
                     }
                 }
-                let then_ty = self.infer_expr(then_branch);
+                let then_ty = self.infer_branch(then_branch, is_stmt);
                 self.pop_scope();
                 if let Some(else_branch) = else_branch {
                     // ER22: `else as e` binds what the test ruled out — the
@@ -1112,15 +1128,21 @@ impl TypeChecker {
                             span: expr.span,
                         });
                     }
-                    let else_ty = self.infer_expr(else_branch);
+                    let else_ty = self.infer_branch(else_branch, is_stmt);
                     if else_binding.is_some() {
                         self.pop_scope();
                     }
-                    self.ctx.add_constraint(TypeConstraint::Equal(
-                        then_ty.clone(),
-                        else_ty,
-                        expr.span,
-                    ));
+                    if !is_stmt {
+                        self.ctx.add_constraint(TypeConstraint::Equal(
+                            then_ty.clone(),
+                            else_ty,
+                            expr.span,
+                        ));
+                    }
+                }
+                // A statement's value is discarded, with or without an else.
+                if is_stmt {
+                    return Type::Unit;
                 }
                 then_ty
             }
@@ -1145,9 +1167,6 @@ impl TypeChecker {
             }
 
             ExprKind::Match { scrutinee, arms } => {
-                let is_stmt = self.in_stmt_expr;
-                self.in_stmt_expr = false;
-
                 let scrutinee_ty = self.infer_expr(scrutinee);
                 let mut arm_types: Vec<(Type, rask_ast::NodeId)> = Vec::new();
                 let mut every_arm_diverges = !arms.is_empty();
@@ -1183,7 +1202,7 @@ impl TypeChecker {
                             expr.span,
                         ));
                     }
-                    let arm_ty = self.infer_expr(&arm.body);
+                    let arm_ty = self.infer_branch(&arm.body, is_stmt);
                     self.pop_scope();
                     let resolved_arm_ty = self.ctx.apply(&arm_ty);
                     // In statement position, arm types don't need to agree.
@@ -1211,7 +1230,11 @@ impl TypeChecker {
 
             ExprKind::Block(stmts) => {
                 self.push_scope();
-                let result = self.check_block_body(stmts);
+                let result = if is_stmt {
+                    self.check_block_body_as_stmt(stmts)
+                } else {
+                    self.check_block_body(stmts)
+                };
                 self.pop_scope();
                 result
             }
@@ -1266,6 +1289,25 @@ impl TypeChecker {
                     .split_once('.')
                     .and_then(|(module, member)| self.types.module_type_id(module, member));
                 if let Some(ty) = module_type.map(Type::Named).or_else(|| self.types.lookup(base_name)) {
+                    // A runtime handle (`Vec`, `Map`, `File`) has no fields:
+                    // its storage is the runtime's, so a literal builds
+                    // nothing either backend can use (#2112).
+                    if let Type::Named(type_id) = &ty {
+                        if let Some(def) = self.types.get(*type_id) {
+                            if def.runtime_handle().is_some() && !rask_stdlib::is_stdlib_span(expr.span) {
+                                let has_new = matches!(def, TypeDef::Struct { methods, .. }
+                                    if methods.iter().any(|m| m.name == "new" && m.self_param == rask_types::SelfParam::None));
+                                self.errors.push(TypeError::HandleLiteral {
+                                    ty: base_name.to_string(),
+                                    written_args: type_args.iter().map(|t| t.to_string()).collect(),
+                                    has_new,
+                                    span: expr.span,
+                                });
+                                for f in fields { self.infer_expr(&f.value); }
+                                return Type::Error;
+                            }
+                        }
+                    }
                     // UN1: a union is built from its one live member.
                     if let Type::Named(type_id) = &ty {
                         if let Some(TypeDef::Union { fields: members, .. }) = self.types.get(*type_id) {
@@ -3140,10 +3182,19 @@ impl TypeChecker {
                 return target;
             }
 
+            // `skip`, `drop` and `expect_fail` aren't reserved, so a program's
+            // own function can take the name; then the call is to that function.
+            let builtin = callee.map_or(true, |sym| {
+                matches!(
+                    self.resolved.symbols.get(sym).map(|s| &s.kind),
+                    Some(rask_resolve::SymbolKind::BuiltinFunction { .. })
+                )
+            });
+
             // mem.owned/OW3: `drop(p)` consumes one `Owned` and frees its value.
             // It takes whatever `own` produced — `Owned<T>` erases to `T` here
             // (OW5), so there is no type to check against; the arity is.
-            if name == "drop" && args.len() != 1 {
+            if builtin && name == "drop" && args.len() != 1 {
                 self.errors.push(TypeError::ArityMismatch {
                     expected: 1,
                     found: args.len(),
@@ -3151,7 +3202,7 @@ impl TypeChecker {
                 });
             }
 
-            if self.is_builtin_function(name) {
+            if builtin && self.is_builtin_function(name) {
                 // CALL6 holds for a builtin too: the call reaches the symbol the
                 // resolver bound, and leaving it unrecorded made `println` look
                 // uncalled to anything reading targets (#1600).
@@ -4426,14 +4477,21 @@ impl TypeChecker {
                 && (Self::resolved_by_name(base_name)
                     || rask_stdlib::StubRegistry::load().get_type(base_name).is_some())
             {
-                // A generic stdlib type declared in Rask (`Set<T>`) is a
-                // receiver like a program type's. The types `resolve_method`
+                // A stdlib type declared in Rask (`Set<T>`, `StringBuilder`)
+                // is a receiver like a program type's, pinned here, where the
+                // code was written. Left as a bare name, the method resolved
+                // later, outside the stdlib's scope, and a stdlib template
+                // copied into a program that declares its own `StringBuilder`
+                // called the program's (#2145). The types `resolve_method`
                 // answers by name keep the bare spelling it matches on.
                 let declared = self
                     .types
                     .get_type_id(base_name)
                     .filter(|_| !Self::resolved_by_name(base_name))
-                    .and_then(|id| self.static_receiver(id, base_name, type_args, object.span));
+                    .map(|id| {
+                        self.static_receiver(id, base_name, type_args, object.span)
+                            .unwrap_or(Type::Named(id))
+                    });
                 let obj_ty = if let Some(receiver) = declared {
                     receiver
                 } else if type_args.is_empty() {

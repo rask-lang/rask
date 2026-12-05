@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A one-line text editor with several views of the same text, each with its
+// own cursor, and undo.
+
+// One edit, enough to take it back: `s` went in at `at` (or came out of it),
+// made through `view`, whose cursor was at `before` just before.
+struct Edit {
+    insert: bool
+    at: usize
+    s: string
+    view: string
+    before: usize
+}
+
+struct Editor {
+    text: string
+    views: Map<string, usize>
+    active: string
+    history: Vec<Edit>
+}
+
+extend Editor {
+    func cursor(self) -> usize {
+        return self.views[self.active]
+    }
+
+    func move_to(mutate self, p: usize) {
+        self.views[self.active] = p
+    }
+
+    // k characters went in at `at`: cursors above it move up. `skip` is left alone.
+    func shift_insert(mutate self, at: usize, k: usize, skip: string) {
+        for name in self.views.keys().to_vec() {
+            if name != skip && self.views[name] > at { self.views[name] += k }
+        }
+    }
+
+    // [a, b) came out: cursors inside it go to a, cursors above it move down.
+    func shift_delete(mutate self, a: usize, b: usize, skip: string) {
+        for name in self.views.keys().to_vec() {
+            if name == skip { continue }
+            let p = self.views[name]
+            if p > a && p <= b {
+                self.views[name] = a
+            } else if p > b {
+                self.views[name] = p - (b - a)
+            }
+        }
+    }
+
+    func insert_at(mutate self, at: usize, s: string) {
+        self.text = "{self.text[0..at]}{s}{self.text[at..]}"
+    }
+
+    func delete_range(mutate self, a: usize, b: usize) {
+        self.text = "{self.text[0..a]}{self.text[b..]}"
+    }
+
+    func type_text(mutate self, s: string) {
+        let at = self.cursor()
+        self.history.push(Edit(insert: true, at: at, s: s, view: self.active, before: at))
+        self.insert_at(at, s)
+        self.move_to(at + s.len())
+        let me = self.active
+        self.shift_insert(at, s.len(), me)
+    }
+
+    func back(mutate self, n: usize) {
+        let b = self.cursor()
+        let count = if n < b { n } else { b }
+        if count == 0 { return }
+        let a = b - count
+        self.history.push(Edit(insert: false, at: a, s: self.text[a..b].to_string(), view: self.active, before: b))
+        self.delete_range(a, b)
+        self.move_to(a)
+        let me = self.active
+        self.shift_delete(a, b, me)
+    }
+
+    func undo(mutate self) -> string? {
+        let e = self.history.pop() ?? return "error: nothing to undo"
+        // A closed view has no cursor to restore, so every open one shifts.
+        let open = self.views.contains(e.view)
+        let skip = if open { e.view } else { "" }
+        if e.insert {
+            self.delete_range(e.at, e.at + e.s.len())
+            self.shift_delete(e.at, e.at + e.s.len(), skip)
+        } else {
+            self.insert_at(e.at, e.s)
+            self.shift_insert(e.at, e.s.len(), skip)
+        }
+        if open { self.views[e.view] = e.before }
+        return none
+    }
+
+    func show(self) -> string {
+        let c = self.cursor()
+        return "{self.text[0..c]}|{self.text[c..]}"
+    }
+
+    func open(mutate self, name: string) -> string? {
+        if self.views.contains(name) { return "error: view {name} exists" }
+        self.views[name] = 0
+        return none
+    }
+
+    func use_view(mutate self, name: string) -> string? {
+        if !self.views.contains(name) { return "error: no view {name}" }
+        self.active = name
+        return none
+    }
+
+    func close(mutate self, name: string) -> string? {
+        if !self.views.contains(name) { return "error: no view {name}" }
+        if name == self.active { return "error: {name} is active" }
+        let _ = self.views.remove(name)
+        return none
+    }
+
+    func list(self) -> Vec<string> {
+        mut names = self.views.keys().to_vec()
+        names.sort()
+        mut out: Vec<string> = Vec.new()
+        for name in names {
+            let mark = if name == self.active { " *" } else { "" }
+            out.push("{name} {self.views[name]}{mark}")
+        }
+        return out
+    }
+}
+
+func solve(input: string) -> string {
+    mut views: Map<string, usize> = Map.new()
+    views["main"] = 0
+    mut editor = Editor(text: "", views: views, active: "main", history: Vec.new())
+    mut out: Vec<string> = Vec.new()
+    for line in input.lines() {
+        let space = line.index_of(" ") ?? line.len()
+        let command = line[0..space].to_string()
+        let rest = if space < line.len() { line[space + 1..].to_string() } else { "" }
+        mut error: string? = none
+        if command == "type" {
+            editor.type_text(rest)
+        } else if command == "back" {
+            editor.back(rest.parse<usize>()!)
+        } else if command == "left" {
+            let c = editor.cursor()
+            let n = rest.parse<usize>()!
+            editor.move_to(if n < c { c - n } else { 0 })
+        } else if command == "right" {
+            let c = editor.cursor() + rest.parse<usize>()!
+            editor.move_to(if c < editor.text.len() { c } else { editor.text.len() })
+        } else if command == "home" {
+            editor.move_to(0)
+        } else if command == "end" {
+            editor.move_to(editor.text.len())
+        } else if command == "show" {
+            out.push(editor.show())
+        } else if command == "open" {
+            error = editor.open(rest)
+        } else if command == "use" {
+            error = editor.use_view(rest)
+        } else if command == "close" {
+            error = editor.close(rest)
+        } else if command == "views" {
+            for l in editor.list() { out.push(l) }
+        } else if command == "undo" {
+            error = editor.undo()
+        }
+        if error? as e { out.push(e) }
+    }
+    return out.join("\n")
+}

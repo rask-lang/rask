@@ -1,24 +1,25 @@
-title = "Read a small CSV"
+title = "Read a forgiving CSV"
 horizon = "week"
-concepts = ["strings", "structs", "Vec", "parsing"]
+concepts = ["strings", "parsing", "structs"]
 issues = []
 
-contract = """
-struct Row { name: string, score: i64 }
-
-func parse_csv(text: string) -> Vec<Row>
-func total(rows: Vec<Row>) -> i64
-func best(rows: Vec<Row>) -> string
-"""
-
 prompt = """
-Read a two-column CSV: a header line `name,score`, then one row per line.
+The input is a two-column CSV. The first line is a header and is always
+skipped. Every other line is `name,score`.
 
-`parse_csv` returns the rows. Skip the header, skip blank lines, and skip any
-line that doesn't have exactly two comma-separated fields or whose score isn't
-an integer — this is a forgiving reader, not a validating one. Trim whitespace
-around both fields.
+Read it forgivingly: skip blank lines, lines that don't split into exactly two
+comma-separated fields, and lines whose score (after trimming whitespace) isn't
+a decimal integer with an optional leading `-`. Trim whitespace around both
+fields.
 
-`total` sums the scores. `best` returns the name with the highest score, or the
-empty string when there are no rows; ties go to the first row.
+Output three lines:
+
+```
+rows <how many rows were kept>
+total <sum of their scores>
+best <name> <score>
+```
+
+`best` is the row with the highest score; on a tie, the earliest row wins. With
+no rows kept, the last line is `best none`.
 """

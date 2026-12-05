@@ -295,7 +295,7 @@ tests/book_gate.sh
 tests/spellings_gate.sh        # every MIR-minted call states what it does
 tests/stdlib_coverage_gate.sh  # what stdlib specs promise against what exists and runs
 tests/fmt_roundtrip_gate.sh    # catches `rask fmt` breaking a file — it did, twice
-tests/agentbench_gate.sh       # nineteen more ordinary programs, no model called
+tests/agentbench_gate.sh       # fifty more ordinary programs, no model called
 tests/clang_gate.sh            # the C runtime, under a second compiler
 rask test-specs specs/
 cd compiler && cargo test --release --workspace

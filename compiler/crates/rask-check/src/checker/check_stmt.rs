@@ -96,10 +96,7 @@ impl TypeChecker {
     pub(super) fn check_stmt(&mut self, stmt: &Stmt) {
         match &stmt.kind {
             StmtKind::Expr(expr) => {
-                let was = self.in_stmt_expr;
-                self.in_stmt_expr = true;
-                self.infer_expr(expr);
-                self.in_stmt_expr = was;
+                self.infer_stmt_expr(expr);
                 // E5: Bare sync access without chaining is a compile error
                 self.check_bare_sync_access(expr);
                 // ESAD Phase 1: Clear borrows at statement end (semicolon)

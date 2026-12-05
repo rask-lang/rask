@@ -1,0 +1,805 @@
+[[visible]]
+input = """
+type hello
+open side
+use side
+end
+use main
+home
+type >>
+show
+views
+"""
+output = """
+>>|hello
+main 2 *
+side 7"""
+
+[[visible]]
+input = """
+type abcdef
+open b
+use b
+right 4
+use main
+left 3
+back 2
+views
+undo
+views
+show
+"""
+output = """
+b 2
+main 1 *
+b 4
+main 3 *
+abc|def"""
+
+[[visible]]
+input = """
+type one
+open x
+use x
+type two-
+use main
+type !
+undo
+undo
+show
+views
+undo
+close main
+close x
+"""
+output = """
+one|
+main 3 *
+x 0
+error: main is active"""
+
+[[hidden]]
+input = """
+show
+views
+undo
+back 3
+undo
+"""
+output = """
+|
+main 0 *
+error: nothing to undo
+error: nothing to undo"""
+
+[[hidden]]
+input = """
+type abc
+back 5
+show
+undo
+show
+undo
+show
+undo
+"""
+output = """
+|
+abc|
+|
+error: nothing to undo"""
+
+[[hidden]]
+input = """
+type abc
+open b
+use b
+right 3
+use main
+home
+left 1
+type xy
+views
+undo
+views
+show
+"""
+output = """
+b 5
+main 2 *
+b 3
+main 0 *
+|abc"""
+
+[[hidden]]
+input = """
+type abcdef
+open b
+open c
+use b
+right 2
+use c
+right 5
+use main
+back 3
+views
+undo
+views
+show
+"""
+output = """
+b 2
+c 3
+main 3 *
+b 2
+c 3
+main 6 *
+abcdef|"""
+
+[[hidden]]
+input = """
+type abc
+open b
+use b
+end
+type def
+use main
+close b
+end
+undo
+views
+show
+undo
+show
+"""
+output = """
+main 3 *
+abc|
+|"""
+
+[[hidden]]
+input = """
+open main
+use zed
+close zed
+close main
+open a
+open a
+use a
+close main
+views
+"""
+output = """
+error: view main exists
+error: no view zed
+error: no view zed
+error: main is active
+error: view a exists
+a 0 *"""
+
+[[hidden]]
+input = """
+type cde
+back 3
+show
+open top
+show
+type ab
+views
+left 3
+back 1
+use main
+views
+type ab
+close main
+views
+left 3
+undo
+use top
+views
+use right
+back 1
+show
+views
+views
+home
+type  hi
+type rust
+views
+views
+open top
+open left
+show
+views
+"""
+output = """
+|
+|
+main 2 *
+top 0
+main 0 *
+top 0
+error: main is active
+main 2 *
+top 0
+main 0
+top 0 *
+error: no view right
+|ab
+main 0
+top 0 *
+main 0
+top 0 *
+main 0
+top 7 *
+main 0
+top 7 *
+error: view top exists
+ hirust|ab
+left 0
+main 0
+top 7 *"""
+
+[[hidden]]
+input = """
+views
+views
+type cde
+left 2
+back 1
+use left
+views
+close right
+use top
+open main
+show
+right 3
+home
+use left
+back 1
+left 4
+open left
+views
+open top
+undo
+views
+show
+show
+right 1
+views
+right 4
+back 2
+views
+open right
+undo
+open top
+right 3
+close right
+show
+show
+show
+use top
+back 3
+back 1
+open right
+show
+views
+"""
+output = """
+main 0 *
+main 0 *
+error: no view left
+main 0 *
+error: no view right
+error: no view top
+error: view main exists
+|de
+error: no view left
+left 0
+main 0 *
+left 0
+main 1 *
+top 0
+c|de
+c|de
+left 0
+main 2 *
+top 0
+left 0
+main 1 *
+top 0
+error: view top exists
+cde|
+cde|
+cde|
+|cde
+left 0
+main 3
+right 0
+top 0 *"""
+
+[[hidden]]
+input = """
+back 1
+right 4
+type ab
+views
+open left
+type mno
+use top
+left 1
+close top
+undo
+undo
+type ab
+back 0
+show
+back 3
+undo
+views
+right 1
+show
+type x
+open right
+views
+end
+end
+use top
+use right
+undo
+views
+show
+views
+undo
+type rust
+views
+views
+use left
+close right
+back 0
+open top
+type cde
+home
+type k
+show
+show
+type ab
+right 4
+views
+views
+open main
+back 0
+type ab
+show
+views
+"""
+output = """
+main 2 *
+error: no view top
+error: no view top
+ab|
+left 0
+main 2 *
+ab|
+left 0
+main 3 *
+right 0
+error: no view top
+left 0
+main 2
+right 0 *
+|ab
+left 0
+main 2
+right 0 *
+left 0
+main 0
+right 4 *
+left 0
+main 0
+right 4 *
+k|cderust
+k|cderust
+left 7 *
+main 0
+top 0
+left 7 *
+main 0
+top 0
+error: view main exists
+kabcderab|ust
+left 9 *
+main 0
+top 0"""
+
+[[hidden]]
+input = """
+back 0
+undo
+open main
+type k
+use right
+show
+show
+back 2
+back 1
+show
+back 0
+show
+show
+show
+type  hi
+back 2
+type rust
+undo
+open left
+back 2
+type  hi
+type  hi
+use right
+show
+open top
+end
+home
+back 2
+show
+type ab
+open right
+open top
+undo
+type f g
+type f g
+close top
+back 2
+end
+close left
+views
+type ab
+undo
+back 1
+type x
+back 0
+type cde
+views
+views
+undo
+views
+type  hi
+left 3
+show
+show
+undo
+type f g
+views
+back 2
+left 2
+use right
+show
+views
+"""
+output = """
+error: nothing to undo
+error: view main exists
+error: no view right
+k|
+k|
+|
+|
+|
+|
+error: no view right
+ hi hi|
+| hi hi
+error: view top exists
+main 10 *
+right 0
+main 13 *
+right 0
+main 13 *
+right 0
+main 10 *
+right 0
+f gf hi hx| hi
+f gf hi hx| hi
+main 13 *
+right 0
+|f gf hi hxf
+main 9
+right 0 *"""
+
+[[hidden]]
+input = """
+close right
+show
+views
+undo
+views
+type mno
+show
+back 0
+views
+type mno
+show
+left 4
+back 1
+home
+views
+show
+type cde
+type mno
+type ab
+views
+type f g
+views
+type x
+back 1
+use left
+type f g
+views
+views
+back 2
+home
+back 2
+back 0
+use right
+type rust
+show
+open right
+type mno
+undo
+type ab
+views
+right 0
+use top
+left 3
+type x
+close left
+type f g
+views
+views
+right 4
+back 3
+type rust
+show
+type cde
+type rust
+views
+left 2
+undo
+back 0
+close right
+views
+type ab
+type k
+type rust
+show
+open top
+type ab
+show
+left 1
+views
+use left
+close top
+type k
+left 3
+back 3
+views
+close left
+views
+open top
+undo
+back 2
+show
+views
+"""
+output = """
+error: no view right
+|
+main 0 *
+error: nothing to undo
+main 0 *
+mno|
+main 3 *
+mnomno|
+main 0 *
+|momno
+main 8 *
+main 11 *
+error: no view left
+main 14 *
+main 14 *
+error: no view right
+rust|cdemnoabf gfmomno
+main 6 *
+right 0
+error: no view top
+error: no view left
+main 7 *
+right 0
+main 7 *
+right 0
+rusxf gtrust|demnoabf gfmomno
+main 19 *
+right 0
+main 15 *
+rusxf gtrustcdeabkrust|demnoabf gfmomno
+rusxf gtrustcdeabkrustab|demnoabf gfmomno
+main 23 *
+top 0
+error: no view left
+main 18 *
+error: no view left
+main 18 *
+rusxf gtrustcdeabkr|takbdemnoabf gfmomno
+main 19 *
+top 0"""
+
+[[hidden]]
+input = """
+show
+show
+open right
+type x
+undo
+open right
+back 0
+back 1
+undo
+home
+type  hi
+undo
+use main
+show
+left 2
+show
+show
+open main
+undo
+undo
+show
+type ab
+use left
+show
+views
+open left
+open main
+close left
+use right
+left 0
+open left
+type  hi
+back 1
+left 1
+use main
+type x
+type rust
+use right
+right 2
+type mno
+type k
+use top
+type mno
+back 0
+views
+undo
+views
+open top
+show
+open top
+back 3
+views
+type  hi
+open left
+type cde
+back 2
+type mno
+right 3
+views
+end
+back 3
+close top
+type k
+open top
+left 4
+right 2
+close top
+undo
+type  hi
+use top
+views
+type cde
+undo
+right 4
+type f g
+type  hi
+use top
+show
+show
+use main
+open main
+left 1
+use left
+type cde
+undo
+type mno
+open main
+close left
+use main
+type  hi
+views
+views
+open main
+show
+type f g
+views
+open top
+open right
+open main
+show
+show
+views
+"""
+output = """
+|
+|
+error: view right exists
+error: nothing to undo
+|
+|
+|
+error: view main exists
+error: nothing to undo
+error: nothing to undo
+|
+error: no view left
+ab|
+main 2 *
+right 0
+error: view main exists
+error: no view top
+left 0
+main 16
+right 10 *
+left 0
+main 13
+right 7 *
+ hamnok|bxrust
+error: view top exists
+left 0
+main 10
+right 4 *
+top 0
+error: view left exists
+left 0
+main 17
+right 14 *
+top 0
+error: no view top
+left 0
+main 14
+right 17 *
+error: no view top
+ ham hicmnobxr hif g hi|
+ ham hicmnobxr hif g hi|
+error: view main exists
+error: view main exists
+error: left is active
+left 3
+main 19 *
+right 29
+left 3
+main 19 *
+right 29
+error: view main exists
+mno ham hicmnobx hi|r hif g hi
+left 3
+main 22 *
+right 32
+error: view right exists
+error: view main exists
+mno ham hicmnobx hif g|r hif g hi
+mno ham hicmnobx hif g|r hif g hi
+left 3
+main 22 *
+right 32
+top 0"""

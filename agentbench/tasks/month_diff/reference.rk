@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// The part before the `---` line and the part after it.
+func sections(input: string) -> (Vec<string>, Vec<string>) {
+    let lines = input.lines().to_strings()
+    mut head: Vec<string> = Vec.new()
+    mut tail: Vec<string> = Vec.new()
+    mut seen = false
+    for line in lines {
+        if !seen && line == "---" {
+            seen = true
+        } else if seen {
+            tail.push(line)
+        } else {
+            head.push(line)
+        }
+    }
+    return (head, tail)
+}
+
+func solve(input: string) -> string {
+    let (old_part, new_part) = sections(input)
+    let a = old_part
+    let b = new_part
+    let n = a.len()
+    let m = b.len()
+    let width = m + 1
+    // lcs[i * width + j] = longest common subsequence of a[i..] and b[j..].
+    mut lcs: Vec<i64> = Vec.new()
+    for _ in 0..(n + 1) * width { lcs.push(0) }
+    mut i = n
+    while i > 0 {
+        i -= 1
+        mut j = m
+        while j > 0 {
+            j -= 1
+            if a[i] == b[j] {
+                lcs[i * width + j] = lcs[(i + 1) * width + j + 1] + 1
+            } else {
+                let down = lcs[(i + 1) * width + j]
+                let right = lcs[i * width + j + 1]
+                lcs[i * width + j] = if down >= right { down } else { right }
+            }
+        }
+    }
+    mut out: Vec<string> = Vec.new()
+    i = 0
+    mut j: usize = 0
+    while i < n || j < m {
+        if i < n && j < m && a[i] == b[j] {
+            out.push("  {a[i]}")
+            i += 1
+            j += 1
+        } else if i < n && (j == m || lcs[(i + 1) * width + j] >= lcs[i * width + j + 1]) {
+            out.push("- {a[i]}")
+            i += 1
+        } else {
+            out.push("+ {b[j]}")
+            j += 1
+        }
+    }
+    return out.join("\n")
+}

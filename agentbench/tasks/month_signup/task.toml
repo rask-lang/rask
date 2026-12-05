@@ -1,0 +1,26 @@
+title = "Validate signup records"
+horizon = "month"
+concepts = ["error unions", "validation", "strings"]
+issues = []
+
+prompt = """
+Each line of the input is a signup record `name;email;age`. Line numbers count
+every line from 1, blank lines included, but blank lines (empty or only
+whitespace) are otherwise skipped. Trim whitespace around each field.
+
+Check each record and stop at the first problem, in this order:
+
+1. `missing field` — not exactly three fields, or any field empty after
+   trimming
+2. `bad email` — the email must have exactly one `@`, something before it, and
+   after it a domain that contains a `.` but doesn't start or end with one
+3. `bad age` — the age isn't a decimal integer (optional leading `-`, then
+   ASCII digits)
+4. `age out of range` — under 13 or over 120
+5. `duplicate email` — an earlier accepted record has the same email,
+   comparing case-insensitively (ASCII)
+
+Output `line <n>: ok <name>` or `line <n>: <problem>` per record, then
+`accepted <count>`, then one line `<problem>: <count>` for each problem that
+occurred at least once, in the order listed above.
+"""

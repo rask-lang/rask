@@ -1070,6 +1070,14 @@ impl<'a> MirContext<'a> {
             .or_else(|| self.symbols.native(&callee, self.type_defs))
     }
 
+    /// Whether the checker bound this call to a function with a body in
+    /// Rask: a native has no symbol in `free_call` or `method_call`.
+    pub fn calls_rask_body(&self, call: NodeId) -> bool {
+        let (Some(callee), Some(typed)) = (self.call_targets.get(&call), self.typed) else { return false };
+        self.symbols.free_call(&callee, Vec::new(), typed).is_some()
+            || self.symbols.method_call(&callee, Vec::new(), self.type_defs).is_some()
+    }
+
     /// The function a name used as a value refers to, at this instance: the
     /// copy for the type arguments recorded at the name.
     pub fn function_value(&self, name_node: NodeId) -> Option<String> {

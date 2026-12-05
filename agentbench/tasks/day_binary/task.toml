@@ -1,0 +1,14 @@
+title = "Binary and hex"
+horizon = "day"
+concepts = ["integers", "strings"]
+issues = []
+
+prompt = """
+The input has one integer per line. For each, output its binary and its
+lowercase hexadecimal form, separated by a space, with no prefix and no leading
+zeros. Zero is `0 0`. A negative number is its magnitude with a leading `-` in
+both forms: -10 is `-1010 -a`.
+
+Every number fits in a signed 64-bit integer but may be as small as -2^63 + 1.
+Blank lines are skipped.
+"""

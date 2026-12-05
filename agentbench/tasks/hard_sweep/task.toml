@@ -1,0 +1,39 @@
+title = "Sweep rules that move money"
+horizon = "month"
+concepts = ["state", "sharing", "edit"]
+issues = []
+
+
+prompt = """
+The program below keeps bank accounts, driven by commands, one per line.
+
+- `open <account> <amount>` opens an account (`error: <account> exists` if it
+  already does).
+- `move <from> <to> <amount>` moves money. It prints `error: no account <name>`
+  for the first of the two that doesn't exist, or `error: insufficient <from>`
+  when `<from>` holds less than `<amount>`, and then does nothing.
+- `watch <account> below <n>` adds a rule.
+- `balance <account>` prints the balance, `list` prints `<account> <balance>`
+  for every account in name order, or `(none)`.
+
+After every move that succeeds, the rules are checked in the order they were
+added: a watch rule whose account now holds less than `n` prints `alert
+<account> <balance>`.
+
+Add a second kind of rule, `sweep <account> above <n> to <dest>`. It prints
+`error: no account <name>` for the first of the two that doesn't exist, or
+`error: sweep to self` when they are the same, and is then not added.
+
+When a sweep rule is checked and its account holds more than `n`, it moves the
+excess (balance minus `n`) to `<dest>` and prints `sweep <account> <excess>
+<dest>`. That move is a successful move like any other: the rules are checked
+again, from the first, and that whole check finishes before the check that fired
+the sweep goes on to its next rule. Every rule is checked against the balances
+at the moment its turn comes.
+
+Sweeps can chase each other forever. If one command causes more than 20 sweeps,
+it is a loop: the command then has no effect at all, every balance stays as it
+was before it, and its only output is `error: sweep loop`.
+
+Everything else behaves as before.
+"""

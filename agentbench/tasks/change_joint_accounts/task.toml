@@ -1,0 +1,34 @@
+title = "Let members share an account"
+horizon = "week"
+concepts = ["sharing", "state", "edit"]
+issues = []
+
+
+prompt = """
+The program below is a small bank driven by command lines. `join <name>` opens
+an account for a member, `deposit <name> <amount>` and `withdraw <name> <amount>`
+change a balance, `transfer <from> <to> <amount>` moves money, `balance <name>`
+prints `<name>: <balance>`, and `report` prints one `<name> <balance>` line per
+member in name order, then `total <sum>`. Mistakes print an error line and
+change nothing: `error: duplicate <name>` when joining twice, `error: unknown
+<name>` for a name that has not joined (a transfer checks the sender first),
+and `error: insufficient funds`.
+
+Add joint accounts.
+
+`share <a> <b>` makes `a` and `b` hold one account together. Their two balances
+are added into it, and anyone who already shared an account with either of them
+joins it too. From then on a deposit, withdrawal or transfer by any holder
+changes the balance every holder sees. Sharing with someone you already share
+with does nothing, and `share a a` does nothing. `share` checks `a` first and
+then `b` for `error: unknown <name>`.
+
+`holders <name>` prints everyone who holds the same account as `name`, in name
+order, separated by single spaces (just the name when it is held alone). An
+unknown name prints `error: unknown <name>`.
+
+`report` still prints one line per member, but `total` counts each shared
+account once, not once per holder.
+
+Everything else behaves as before.
+"""

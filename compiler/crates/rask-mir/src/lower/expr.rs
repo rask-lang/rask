@@ -1682,10 +1682,16 @@ impl<'a> MirLowerer<'a> {
                 cond,
                 then_branch,
                 else_branch,
-            } => self.lower_if(cond, then_branch, else_branch.as_deref()),
+            } => {
+                let is_stmt = self.discards_value(expr);
+                self.lower_if(cond, then_branch, else_branch.as_deref(), is_stmt)
+            }
 
             // Match expression (spec L2)
-            ExprKind::Match { scrutinee, arms } => self.lower_match(scrutinee, arms),
+            ExprKind::Match { scrutinee, arms } => {
+                let is_stmt = self.discards_value(expr);
+                self.lower_match(scrutinee, arms, is_stmt)
+            }
 
             // Block expression
             ExprKind::Block(stmts) => self.lower_block(stmts),
@@ -1752,8 +1758,9 @@ impl<'a> MirLowerer<'a> {
             }
 
             // If-let (if expr is Pattern { then } else { else })
-            ExprKind::IfLet { expr, pattern, then_branch, else_branch, else_binding } => {
-                self.lower_if_let(expr, pattern, then_branch, else_branch.as_deref(), else_binding.as_deref())
+            ExprKind::IfLet { expr: tested, pattern, then_branch, else_branch, else_binding } => {
+                let is_stmt = self.discards_value(expr);
+                self.lower_if_let(tested, pattern, then_branch, else_branch.as_deref(), else_binding.as_deref(), is_stmt)
             }
 
             // Pattern test (expr is Pattern) — evaluates to bool
@@ -2791,11 +2798,18 @@ impl<'a> MirLowerer<'a> {
             let named_function = func.name().filter(|name| {
                 self.locals.contains_key(*name) || !self.name_holds_a_value(name)
             });
+            // A builtin is a name with no Rask body behind it. `skip`, `drop`
+            // and `expect_fail` aren't reserved, so a program's own function
+            // can take the name, and then it's that function that runs.
+            let mut builtin = false;
             let func_name = match named_function {
                 Some(name) => {
                     // What the checker resolved, at this instance; the written
                     // name only for what has no body in Rask (a builtin).
-                    self.ctx.call_symbol(expr.id).unwrap_or_else(|| name.to_string())
+                    self.ctx.call_symbol(expr.id).unwrap_or_else(|| {
+                        builtin = true;
+                        name.to_string()
+                    })
                 }
                 _ => {
                     let callee_ty = self.ctx.lookup_raw_type(func.id).ok_or_else(|| LoweringError::no_checked_type("callee"))?;
@@ -2845,7 +2859,7 @@ impl<'a> MirLowerer<'a> {
                 return Ok((MirOperand::Local(result_local), ret_ty));
             }
 
-            if func_name == "transmute" {
+            if builtin && func_name == "transmute" {
                 let (Some(value), Some(from)) = (arg_operands.into_iter().next(), arg_mir_types.into_iter().next()) else {
                     return Err(LoweringError::InvalidConstruct("`transmute` takes one value".to_string()));
                 };
@@ -2865,7 +2879,7 @@ impl<'a> MirLowerer<'a> {
             // stack address aborts the process, and refusing here would reject
             // shapes linearity should be judging instead.
             // todo()/unreachable() — desugar to panic() with descriptive message
-            if func_name == "todo" || func_name == "unreachable" {
+            if builtin && (func_name == "todo" || func_name == "unreachable") {
                 let prefix = if func_name == "todo" {
                     "not yet implemented"
                 } else {
@@ -2891,7 +2905,7 @@ impl<'a> MirLowerer<'a> {
 
 
             // skip("reason") — set skip flag then unwind via rask_test_skip
-            if func_name == "skip" {
+            if builtin && func_name == "skip" {
                 let msg_op = arg_operands.first().cloned()
                     .unwrap_or_else(|| MirOperand::Constant(MirConst::String("skipped".to_string())));
                 let result_local = self.builder.alloc_temp(MirType::I64);
@@ -2907,7 +2921,7 @@ impl<'a> MirLowerer<'a> {
             }
 
             // expect_fail() — mark test as expecting failure (returns, not noreturn)
-            if func_name == "expect_fail" {
+            if builtin && func_name == "expect_fail" {
                 let result_local = self.builder.alloc_temp(MirType::I64);
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(result_local),
@@ -2931,7 +2945,7 @@ impl<'a> MirLowerer<'a> {
             // aggregate spread across it, and a container handle sitting at
             // its start. A closure is neither and is released by the frame
             // that built it — a second release there is a double free.
-            if func_name == "drop" {
+            if builtin && func_name == "drop" {
                 let arg_expr = args.first().map(|a| &a.expr);
                 let heap_payload = arg_mir_types.first().and_then(|t| match t {
                     MirType::Heap(payload) => Some(payload.as_ref().clone()),
@@ -3066,6 +3080,8 @@ impl<'a> MirLowerer<'a> {
             };
             let mut func_ref = if self.ctx.extern_funcs.contains(&func_name) {
                 FunctionRef::extern_c(func_name)
+            } else if self.ctx.calls_rask_body(expr.id) {
+                FunctionRef::rask_body(func_name)
             } else {
                 FunctionRef::internal(func_name)
             };
@@ -4418,7 +4434,7 @@ impl<'a> MirLowerer<'a> {
         Ok(())
     }
 
-    fn lower_if_let(&mut self, expr: &Expr, pattern: &Pattern, then_branch: &Expr, else_branch: Option<&Expr>, else_binding: Option<&str>) -> Result<TypedOperand, LoweringError> {
+    fn lower_if_let(&mut self, expr: &Expr, pattern: &Pattern, then_branch: &Expr, else_branch: Option<&Expr>, else_binding: Option<&str>, is_stmt: bool) -> Result<TypedOperand, LoweringError> {
             // `if s is Circle(r) | Square(r)`: the condition lowering tests each
             // alternative and merges what they bind, so this is a plain `if` on
             // that condition. The checker gives an or-pattern no `else as`.
@@ -4428,7 +4444,7 @@ impl<'a> MirLowerer<'a> {
                     kind: ExprKind::IsPattern { expr: Box::new(expr.clone()), pattern: pattern.clone() },
                     span: expr.span,
                 };
-                return self.lower_if(&cond, then_branch, else_branch);
+                return self.lower_if(&cond, then_branch, else_branch, is_stmt);
             }
             let (val, val_ty) = self.lower_expr(expr)?;
 
@@ -4445,7 +4461,7 @@ impl<'a> MirLowerer<'a> {
                     rask_ast::expr::MatchArm { pattern: pattern.clone(), guard: None, body: Box::new(then_branch.clone()) },
                     rask_ast::expr::MatchArm { pattern: Pattern::new(rask_ast::NodeId::DUMMY, PatternKind::Wildcard, rask_ast::Span::new(0, 0)), guard: None, body: Box::new(otherwise) },
                 ];
-                return self.lower_struct_match(expr, val, val_ty, &arms);
+                return self.lower_struct_match(expr, val, val_ty, &arms, is_stmt);
             }
             let niche = self.option_niche(expr, &val_ty);
             let is_niche = niche.is_some();
@@ -4477,12 +4493,9 @@ impl<'a> MirLowerer<'a> {
             self.bind_tested_pattern(&test, pattern, expr, val.clone(), bind_ty, is_niche, &val_ty);
             let (then_val, then_ty) = self.lower_expr(then_branch)?;
             self.restore_names(outer);
-            let result_local = self.builder.alloc_temp(then_ty.clone());
+            let result_slot = self.match_result_slot(is_stmt);
             if self.builder.current_block_unterminated() {
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                    dst: result_local,
-                    rvalue: MirRValue::Use(then_val),
-                }));
+                self.assign_arm_result(result_slot, then_val, then_branch.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
             }
 
@@ -4508,24 +4521,18 @@ impl<'a> MirLowerer<'a> {
                     }
                 }
                 if self.builder.current_block_unterminated() {
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                        dst: result_local,
-                        rvalue: MirRValue::Use(else_val),
-                    }));
+                    self.assign_arm_result(result_slot, else_val, else_expr.span);
                 }
             } else if self.builder.current_block_unterminated() {
                 // No else branch — initialize to default zero value
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                    dst: result_local,
-                    rvalue: MirRValue::Use(MirOperand::Constant(MirConst::Int(0))),
-                }));
+                self.assign_arm_result(result_slot, MirOperand::Constant(MirConst::Int(0)), expr.span);
             }
             if self.builder.current_block_unterminated() {
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
             }
 
             self.builder.switch_to_block(merge_block);
-            Ok((MirOperand::Local(result_local), then_ty))
+            Ok(self.match_result(result_slot, then_ty))
         }
 
     /// ER22: what `else as e` holds after `if val is <pattern>` missed — the
@@ -11297,11 +11304,22 @@ impl<'a> MirLowerer<'a> {
         Ok(None)
     }
 
+    /// The checker typed this `if` or `match` as unit: its value is thrown
+    /// away, so its branches needn't agree and nothing gathers them.
+    pub(super) fn discards_value(&self, expr: &Expr) -> bool {
+        matches!(self.checked_type_of(expr), Some(rask_types::Type::Unit))
+    }
+
+    /// `is_stmt`: the checker typed the `if` as unit, so each branch's value
+    /// is thrown away and the branches needn't agree (`views.remove(k)` in one,
+    /// `names.pop()` in another). Gathering them into one result anyway
+    /// assigned a `string?` into a `usize?` slot.
     fn lower_if(
         &mut self,
         cond: &Expr,
         then_branch: &Expr,
         else_branch: Option<&Expr>,
+        is_stmt: bool,
     ) -> Result<TypedOperand, LoweringError> {
         // The condition's bindings reach the then-branch and no further.
         let saved_locals = self.locals.clone();
@@ -11314,13 +11332,15 @@ impl<'a> MirLowerer<'a> {
         // Then branch
         self.builder.switch_to_block(then_block);
         let (then_val, then_ty) = self.lower_expr(then_branch)?;
-        let result_local = self.builder.alloc_temp(then_ty.clone());
+        let result_local = (!is_stmt).then(|| self.builder.alloc_temp(then_ty.clone()));
         // Only add merge-goto if the branch didn't already terminate (e.g. return)
         if self.builder.current_block_unterminated() {
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                dst: result_local,
-                rvalue: MirRValue::Use(then_val),
-            }));
+            if let Some(dst) = result_local {
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst,
+                    rvalue: MirRValue::Use(then_val),
+                }));
+            }
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                 target: merge_block,
             }));
@@ -11333,10 +11353,12 @@ impl<'a> MirLowerer<'a> {
         if let Some(else_expr) = else_branch {
             let (else_val, _) = self.lower_expr(else_expr)?;
             if self.builder.current_block_unterminated() {
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                    dst: result_local,
-                    rvalue: MirRValue::Use(else_val),
-                }));
+                if let Some(dst) = result_local {
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                        dst,
+                        rvalue: MirRValue::Use(else_val),
+                    }));
+                }
             }
         }
         if self.builder.current_block_unterminated() {
@@ -11347,7 +11369,10 @@ impl<'a> MirLowerer<'a> {
 
         self.builder.switch_to_block(merge_block);
 
-        Ok((MirOperand::Local(result_local), then_ty))
+        match result_local {
+            Some(local) => Ok((MirOperand::Local(local), then_ty)),
+            None => Ok((MirOperand::Constant(MirConst::Int(0)), MirType::Void)),
+        }
     }
 
     /// A condition used as a value: its jumps, landing on a bool. The

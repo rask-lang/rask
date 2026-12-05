@@ -477,8 +477,8 @@ jobs:
       if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
       run: tests/prototypes_gate.sh
 
-    # The agent benchmark's reference solutions, as a differential test over
-    # nineteen more ordinary programs. Calls no model and spends nothing — the
+    # The agent benchmark's Rask reference solutions, as a differential test over
+    # fifty more ordinary programs. Calls no model and spends nothing — the
     # paid adapters aren't reachable from the gate. A reference that goes red
     # means the task is measuring the compiler instead of the model, so the
     # scores stop meaning anything until it is fixed or quarantined against an

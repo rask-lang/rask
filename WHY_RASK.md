@@ -34,7 +34,7 @@ Most of Rust's complexity comes from one feature: storable references. Once a re
 
 Remove storable references, and the entire lifetime system becomes unnecessary.
 
-In Rask, references are temporary. You can borrow a value for an expression or a `with` block, but you can't store that borrow anywhere. For complex data structures — graphs, caches, entity systems — you use handles: validated indices into typed pools, with generation counters that catch stale access.
+In Rask, references are temporary. You can borrow a value for an expression or a `with` block, but you can't store that borrow anywhere. Graphs, caches and entity systems get the one stored reference there is: a `Rack<T>` owns the nodes, and a struct field may hold a `Link<T>` into it. Deleting a node sets every link pointing at it to `none` before the delete returns, so there is never a stale one to catch.
 
 Here's what that looks like in practice. A Rust function that processes borrowed data:
 
@@ -59,7 +59,7 @@ func process_entries(entries: Vec<Entry>, filter: string) -> Vec<string> {
 }
 ```
 
-No `'a`. No lifetime bounds. No `.clone()` either — `string` is an immutable, refcounted Copy type (16 bytes). It copies like an integer. The compiler elides the atomic refcount operations in ~70-80% of cases, so the runtime cost is near-zero.
+No `'a`. No lifetime bounds. No `.clone()` either — `string` is an immutable, refcounted Copy type (16 bytes). It copies like an integer.
 
 This approach is called *mutable value semantics* (MVS) — ban aliasing instead of banning mutation. [Hylo](https://www.hylo-lang.org/) pioneered the formal model. Rask builds on it with practical extensions for problems that pure MVS hits at scale.
 
@@ -74,15 +74,17 @@ Most of Rask is assembled from existing ideas. I'm not claiming otherwise.
 - Simplicity as a design goal — Go
 - Compile-time execution (`comptime`) — Zig
 - Value semantics as the foundation — Hylo
-- Generational references as a concept — Vale
 - Deferred cleanup (`ensure`) — Swift's `defer`, Go's `defer`
 - Result types and error propagation — Rust, ML family
+- `extend` blocks and `T?` — Kotlin
+- Build scripts as real code — Jai
+- Bit-level pattern matching — Erlang
 
 **What Rask combines differently:**
 - **Block-scoped references as the entire model** — not a restriction layered on top, but the foundation everything else builds on
 - **Two-tier borrowing** — fixed-layout sources (struct fields, arrays) keep references to block end; growable sources (Vec, Map) release at the semicolon. The rule is simple: "can it reallocate?"
 - **`with` blocks** — scoped mutable access with full control flow. `break`, `return`, and `try` propagate naturally because `with` is a real block, not a closure. Single-expression access works inline: `shared.read().timeout` holds the lock for just the expression
-- **Immutable refcounted strings** — `string` is Copy (16 bytes), immutable, atomically refcounted. Copies like a primitive. The compiler elides refcount ops in most cases (`comp.string-refcount-elision`). Go's string ergonomics without GC
+- **Immutable refcounted strings** — `string` is Copy (16 bytes), immutable, atomically refcounted. Copies like a primitive. Go's string ergonomics without GC
 - **Context clauses** — `using Allocator` threads an arena or fixed-buffer allocator through a call tree without putting it in every signature. Graphs don't need one: permission to write a node travels with the `Link<T>` itself
 - **Custom allocators** — `Arena`, `FixedBuffer`, scoped blocks (`using Arena.scoped(1MB) { ... }`). Data can't escape the arena scope — compiler-enforced, no lifetime annotations. Global allocator is zero-sized and the default
 - **Errors without wrappers** — `T or E` is a builtin sum type. You return bare values, the compiler picks the branch by type. No `Ok(x)` / `Err(e)`. Every `E` must implement `Error`. `@message` generates the method from variant templates. `catch e => return wrap(e)` chains transformation with leaving; every exit is written where it happens. See below
@@ -173,7 +175,7 @@ Rask is more pragmatic. I hit problems that pure MVS doesn't solve and built ext
 - **Racks and links for graphs and cycles.** Hylo doesn't have a built-in answer for self-referential structures. Entity-component systems, dependency graphs, caches with cross-references — all of them need one. A `Rack<T>` owns the nodes; a `Link<T>` is a stored reference to one, and deleting a node nulls every edge pointing at it before the delete returns, so there is no stale link to check for.
 - **`with` blocks with control flow.** Hylo uses subscripts (similar to computed properties) for scoped access. These are closures underneath, which means you can't `return` from the enclosing function, `break` from a loop, or `try` an error inside them. Rask's `with` is a real lexical block — all control flow works.
 - **Context clauses.** An allocator that every layer needs, and that no layer's signature is about, is threaded with `using Allocator` — implicit where it's noise, explicit where it matters (public API boundaries).
-- **Custom allocators.** Arena, FixedBuffer, and scoped allocation blocks — all using the same `using` context mechanism as pools. Compiler-enforced scope restriction replaces lifetime annotations. Hylo doesn't specify custom allocator support.
+- **Custom allocators.** Arena, FixedBuffer, and scoped allocation blocks, all through `using Allocator`. Compiler-enforced scope restriction replaces lifetime annotations. Hylo doesn't specify custom allocator support.
 - **Concurrency model.** Green tasks, channels, must-use handles, thread pools. Hylo doesn't specify a concurrency story yet.
 
 Hylo may well end up being the better language. It has stronger theoretical backing. Rask's bet is that the practical extensions matter more than formal elegance for building real software — and that you can only discover the right extensions by trying to build real programs.
@@ -194,9 +196,9 @@ This is a narrow audience. Most developers don't need a new language. If Go or p
 
 **OS kernel and driver developers.** You need raw pointer manipulation, memory-mapped I/O, and control over every allocation. Rask has `unsafe` blocks but isn't optimized for code that's 50% unsafe.
 
-**Nanosecond-budget hot paths.** Reading through a link is free — a pointer hop, same as any field. Writing an *edge* isn't quite: it costs ~2.6 ns against ~2.9 ns for a raw pointer store, because the rack records the incoming edge so it can null it on delete. For audio engines, HFT, or inner loops rewiring many entities per frame, that's a real number to know about.
+**Nanosecond-budget hot paths.** Reading through a link is free — a pointer hop, same as any field. Writing an *edge* isn't quite: the rack records the incoming edge so it can null it on delete. For audio engines, HFT, or inner loops rewiring many entities per frame, that's a cost to know about.
 
-**Anyone who needs production-ready today.** Rask is in design phase. The interpreter runs programs. There's no optimizing compiler. Don't build your startup on this.
+**Anyone who needs production-ready today.** The compiler runs real programs, but it still frees memory wrongly in known cases and nothing is stable. Don't build your startup on this.
 
 **People who like Rust's borrow checker.** It's genuinely more powerful than what Rask offers. If lifetimes and `'a` annotations feel like useful documentation to you rather than overhead, Rust is the better choice. Rask trades expressiveness for simplicity — that's not universally better.
 
@@ -219,7 +221,7 @@ db.insert(id, user_copy)
 
 This is deliberate. For types above the copy threshold, `.clone()` marks a decision: you're choosing to duplicate data rather than transfer ownership. Even when the clone is cheap (a struct of Copy fields is just a memcpy + refcount bumps), the explicit call keeps the cost visible. The 16-byte threshold matches register-passable size on most ABIs — below that, copies are genuinely free.
 
-Clone calls concentrate at collection API boundaries, roughly 1-2% of lines. With Copy strings, everyday code rarely needs them.
+Clone calls concentrate at collection API boundaries. With Copy strings, everyday code rarely needs them.
 
 ### Graphs live in a rack
 
@@ -235,7 +237,7 @@ struct TreeNode {
 
 What you give up is deciding where the nodes live. What you get is that `delete` sets every `Link<TreeNode>?` pointing at the deleted node to `none` before it returns — so following a live link is an ordinary pointer hop with nothing to validate, and a dangling one never exists to be followed.
 
-The bill arrives on edge *writes*: assigning a link into a field writes the target too, so the rack knows who points at whom. Measured at ~2.6 ns against ~2.9 ns for a raw pointer store.
+The bill arrives on edge *writes*: assigning a link into a field writes the target too, so the rack knows who points at whom.
 
 ### No zero-copy returns
 
@@ -273,18 +275,18 @@ The Rask version is always the simple case. In Rust, you get the simple version 
 
 ### Copy strings
 
-`string` is immutable, refcounted, and Copy (16 bytes). It copies like an integer — no `.clone()`, no GC, no COW hidden costs. The compiler elides atomic refcount operations in ~70-80% of cases.
+`string` is immutable, refcounted, and Copy (16 bytes). It copies like an integer — no `.clone()`, no GC, no COW hidden costs.
 
 ```rask
 let name = user.name        // just copies — 16 bytes, like copying two pointers
 let greeting = "hello {name}"
 ```
 
-Go gives you this with garbage collection. Rask gives you this with deterministic cleanup and near-zero overhead.
+Go gives you this with garbage collection. Rask gives you this with deterministic cleanup.
 
 ### Custom allocators
 
-Arena-scoped memory, fixed-buffer allocation for embedded, request-scoped scratch space — all using the same `using` context mechanism as pools. No Zig-style parameter threading, no lifetime annotations.
+Arena-scoped memory, fixed-buffer allocation for embedded, request-scoped scratch space, all through `using Allocator`. No Zig-style parameter threading, no lifetime annotations.
 
 ```rask
 func handle_request(req: Request) -> Response {
@@ -415,9 +417,7 @@ These compound. The Rask version has less noise on every line, and `ensure` is a
 
 ## Status
 
-Design phase. Working interpreter. All five validation programs exist as source; three run in the interpreter (grep clone, game loop, text editor). The HTTP server and sensor processor exercise concurrency and resource types — the areas with the most unresolved design questions. No optimizing compiler; handle overhead and string refcount elision are estimated, not measured.
-
-The question being answered right now is whether the approach is viable — not whether the implementation is ready.
+The compiler and the interpreter both run real programs. Not memory-safe yet: the design is, but natively compiled code still leaks or frees twice in known cases. What works today is on the [front page](https://rask-lang.dev/), and the [issue tracker](https://github.com/rask-lang/rask/issues) has the rest.
 
 **Dig deeper:**
 - [CORE_DESIGN.md](specs/CORE_DESIGN.md) — full design rationale

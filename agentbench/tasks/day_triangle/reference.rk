@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+func solve(input: string) -> string {
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n") {
+        if line.trim().is_empty() { continue }
+        mut sides: Vec<i64> = Vec.new()
+        for word in line.split_whitespace() {
+            sides.push(word.parse<i64>()!)
+        }
+        sides.sort()
+        let a = sides[0]
+        let b = sides[1]
+        let c = sides[2]
+        if a <= 0 || a + b <= c {
+            out.push("invalid")
+        } else if a == c {
+            out.push("equilateral")
+        } else if a == b || b == c {
+            out.push("isosceles")
+        } else {
+            out.push("scalene")
+        }
+    }
+    return out.join("\n")
+}

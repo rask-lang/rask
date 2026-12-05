@@ -367,6 +367,12 @@ pub enum OwnershipErrorKind {
         /// The rack, when this body can name it. `None` when the link came in as
         /// a parameter and no writable rack parameter came with it.
         rack: Option<String>,
+        /// The link is a closure's parameter, which `for_each` and friends
+        /// can't hand over as `mutate`.
+        of_closure: bool,
+        /// The parameter the view was lent as, when `link` is a copy of it
+        /// (`let p = o`).
+        lent_as: Option<String>,
     },
 
     /// analysis.fourth-option: an unnamed delete through a parameter that didn't

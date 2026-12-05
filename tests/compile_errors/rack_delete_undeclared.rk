@@ -68,6 +68,53 @@ func wipe_declared(deleting g: Graph) {
     g.nodes.clear()
 }
 
+// Not fine: the rack sits inside a `Vec` or a generic struct, and the call
+// still hands it over. Only the field's own type was asked, and `Vec<Rack<T>>`
+// isn't `Rack<T>`, so the delete went unnoticed and the caller's link dangled.
+struct Wrap<T> { inner: T }
+
+struct Hoard {
+    racks: Vec<Rack<Node>>
+    w: Wrap<Rack<Node>>
+}
+
+func drop_in_vec(mutate rs: Vec<Rack<Node>>, take n: Link<Node>) {
+    rs[0].delete(n)
+}
+
+func drop_in_wrap(mutate w: Wrap<Rack<Node>>, take n: Link<Node>) {
+    w.inner.delete(n)
+}
+
+func via_vec(mutate h: Hoard) {
+    for n in h.racks[0].nodes() {
+        drop_in_vec(mutate h.racks, n)   // ERROR: E0329 — declare `deleting h`
+        return
+    }
+}
+
+func via_wrap(mutate h: Hoard) {
+    for n in h.w.inner.nodes() {
+        drop_in_wrap(mutate h.w, n)      // ERROR: E0329 — declare `deleting h`
+        return
+    }
+}
+
+// The parameter's own type holds the rack, behind a type argument.
+func vec_param(mutate rs: Vec<Rack<Node>>) {
+    for n in rs[0].nodes() {
+        drop_in_vec(mutate rs, n)        // ERROR: E0329 — declare `deleting rs`
+        return
+    }
+}
+
+func wrap_param(mutate w: Wrap<Rack<Node>>) {
+    for n in w.inner.nodes() {
+        drop_in_wrap(mutate w, n)        // ERROR: E0329 — declare `deleting w`
+        return
+    }
+}
+
 func main() {
     mut g = Graph(nodes: Rack.new())
     let a = g.nodes.insert(Node(id: 1, peer: none))

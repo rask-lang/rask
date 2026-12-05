@@ -1,0 +1,106 @@
+[[visible]]
+input = """
+10
+the quick brown fox jumps"""
+output = """
+the quick
+brown fox
+jumps"""
+
+[[visible]]
+input = """
+5
+abcdefgh ij"""
+output = """
+abcdefgh
+ij"""
+
+[[visible]]
+input = """
+20
+"""
+output = """
+"""
+
+[[hidden]]
+input = """
+1
+a b c"""
+output = """
+a
+b
+c"""
+
+[[hidden]]
+input = """
+3
+abc abc"""
+output = """
+abc
+abc"""
+
+[[hidden]]
+input = """
+4
+abc abc"""
+output = """
+abc
+abc"""
+
+[[hidden]]
+input = """
+15
+the quick brown fox jumps over the lazy dog and keeps running until the sun goes down behind the hills"""
+output = """
+the quick brown
+fox jumps over
+the lazy dog
+and keeps
+running until
+the sun goes
+down behind the
+hills"""
+
+[[hidden]]
+input = """
+40
+the
+  quick
+  brown
+  fox
+  jumps
+  over
+  the
+  lazy
+  dog
+  and
+  keeps
+  running
+  until
+  the
+  sun
+  goes
+  down
+  behind
+  the
+  hills"""
+output = """
+the quick brown fox jumps over the lazy
+dog and keeps running until the sun goes
+down behind the hills"""
+
+[[hidden]]
+input = """
+8
+   lead and trail   """
+output = """
+lead and
+trail"""
+
+[[hidden]]
+input = """
+100
+the quick brown fox jumps over the lazy dog and keeps running until the sun goes down behind the hills"""
+output = """
+the quick brown fox jumps over the lazy dog and keeps running until the sun goes down behind the
+hills"""

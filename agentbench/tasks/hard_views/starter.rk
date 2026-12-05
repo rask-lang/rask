@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A one-line text editor with one cursor, driven by commands.
+
+struct Editor {
+    text: string
+    cursor: usize
+}
+
+extend Editor {
+    func type_text(mutate self, s: string) {
+        let at = self.cursor
+        self.text = "{self.text[0..at]}{s}{self.text[at..]}"
+        self.cursor = at + s.len()
+    }
+
+    func back(mutate self, n: usize) {
+        let count = if n < self.cursor { n } else { self.cursor }
+        let a = self.cursor - count
+        self.text = "{self.text[0..a]}{self.text[self.cursor..]}"
+        self.cursor = a
+    }
+
+    func left(mutate self, n: usize) {
+        self.cursor = if n < self.cursor { self.cursor - n } else { 0 }
+    }
+
+    func right(mutate self, n: usize) {
+        self.cursor = if self.cursor + n < self.text.len() { self.cursor + n } else { self.text.len() }
+    }
+
+    func show(self) -> string {
+        return "{self.text[0..self.cursor]}|{self.text[self.cursor..]}"
+    }
+}
+
+func solve(input: string) -> string {
+    mut editor = Editor(text: "", cursor: 0)
+    mut out: Vec<string> = Vec.new()
+    for line in input.lines() {
+        let space = line.index_of(" ") ?? line.len()
+        let command = line[0..space].to_string()
+        let rest = if space < line.len() { line[space + 1..].to_string() } else { "" }
+        if command == "type" {
+            editor.type_text(rest)
+        } else if command == "back" {
+            editor.back(rest.parse<usize>()!)
+        } else if command == "left" {
+            editor.left(rest.parse<usize>()!)
+        } else if command == "right" {
+            editor.right(rest.parse<usize>()!)
+        } else if command == "home" {
+            editor.cursor = 0
+        } else if command == "end" {
+            editor.cursor = editor.text.len()
+        } else if command == "show" {
+            out.push(editor.show())
+        }
+    }
+    return out.join("\n")
+}

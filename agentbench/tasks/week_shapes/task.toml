@@ -1,31 +1,18 @@
-title = "Shapes behind an interface"
+title = "Areas of mixed shapes"
 horizon = "week"
-concepts = ["interfaces", "any Interface", "structs", "floats"]
+concepts = ["interfaces", "floats", "formatting"]
 issues = []
 
-contract = """
-interface Shape {
-    func area(self) -> f64
-    func name(self) -> string
-}
-
-struct Circle { radius: f64 }
-struct Rectangle { width: f64, height: f64 }
-struct Triangle { base: f64, height: f64 }
-
-func total_area(shapes: Vec<any Shape>) -> f64
-func largest(shapes: Vec<any Shape>) -> string
-"""
-
 prompt = """
-Three shapes behind one interface, and two functions that work over a mixed list.
+Each non-blank line of the input is a shape:
 
-Areas are the usual ones; use 3.14159 for pi so the numbers are checkable.
-`name` returns "circle", "rectangle", "triangle".
+- `circle <radius>`
+- `rectangle <width> <height>`
+- `triangle <base> <height>`
 
-`total_area` adds them up. `largest` returns the name of the biggest one, or the
-empty string for an empty list; on a tie, the first one in the list wins.
-
-Rask's interface conformance is declared, never inferred from the method names, and
-putting a value in a `Vec<any Shape>` is an explicit conversion.
+The numbers are non-negative decimals. Use 3.14159 for pi. Output one line per
+shape, `<kind> <area>`, then `total <sum of areas>`, then
+`largest <kind>` naming the shape with the biggest area — the earliest on a tie,
+`none` if there are no shapes. Every area and the total have exactly two digits
+after the decimal point.
 """

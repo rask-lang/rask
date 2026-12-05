@@ -1,0 +1,93 @@
+[[visible]]
+input = """
+*.txt notes.txt
+*.txt notes.md
+a?c abc"""
+output = """
+match
+no match
+match"""
+
+[[visible]]
+input = """
+[a-c]x bx
+[!a-c]x bx
+[]]x ]x"""
+output = """
+match
+no match
+match"""
+
+[[visible]]
+input = """
+* 
+? """
+output = """
+match
+no match"""
+
+[[hidden]]
+input = """
+[-a]- --
+[a-]x -x
+[!]]y ]y
+[!]]y zy"""
+output = """
+match
+match
+no match
+match"""
+
+[[hidden]]
+input = """
+a[b c[b
+a[b a[
+[ ["""
+output = """
+no match
+no match
+match"""
+
+[[hidden]]
+input = """
+**** abc
+*a*b*c* xaybzc
+*a*b*c* xaycbz"""
+output = """
+match
+match
+no match"""
+
+[[hidden]]
+input = """
+a*a*a*a*a*a*a*a*a*a*ab aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"""
+output = """
+no match"""
+
+[[hidden]]
+input = """
+?*? a
+?*? ab
+*?*?* a b"""
+output = """
+no match
+match
+match"""
+
+[[hidden]]
+input = """
+[0-9][0-9][0-9]-* 555-1234
+[0-9]* x9"""
+output = """
+match
+no match"""
+
+[[hidden]]
+input = """
+hello world hello world
+hello* hello there friend
+*z* """
+output = """
+no match
+match
+no match"""

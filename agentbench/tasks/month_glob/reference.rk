@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+struct Range {
+    low: char
+    high: char
+}
+
+enum Piece {
+    Star
+    Any
+    Literal(c: char)
+    Class(ranges: Vec<Range>, negated: bool)
+}
+
+func compile_pattern(p: Vec<char>) -> Vec<Piece> {
+    mut pieces: Vec<Piece> = Vec.new()
+    mut i: usize = 0
+    while i < p.len() {
+        let c = p[i]
+        if c == '*' {
+            pieces.push(Piece.Star)
+            i += 1
+            continue
+        }
+        if c == '?' {
+            pieces.push(Piece.Any)
+            i += 1
+            continue
+        }
+        if c != '[' {
+            pieces.push(Piece.Literal(c: c))
+            i += 1
+            continue
+        }
+        // A class: a ']' first (after an optional '!') is a member, and a
+        // '[' with no closing ']' is just a '['.
+        mut j = i + 1
+        mut negated = false
+        if j < p.len() && p[j] == '!' {
+            negated = true
+            j += 1
+        }
+        mut ranges: Vec<Range> = Vec.new()
+        mut first = true
+        while j < p.len() && (p[j] != ']' || first) {
+            first = false
+            if j + 2 < p.len() && p[j + 1] == '-' && p[j + 2] != ']' {
+                ranges.push(Range(low: p[j], high: p[j + 2]))
+                j += 3
+            } else {
+                ranges.push(Range(low: p[j], high: p[j]))
+                j += 1
+            }
+        }
+        if j >= p.len() {
+            pieces.push(Piece.Literal(c: '['))
+            i += 1
+        } else {
+            pieces.push(Piece.Class(ranges: ranges, negated: negated))
+            i = j + 1
+        }
+    }
+    return pieces
+}
+
+func accepts(piece: Piece, c: char) -> bool {
+    return match piece {
+        Piece.Star => true,
+        Piece.Any => true,
+        Piece.Literal(c as l) => l == c,
+        Piece.Class(ranges, negated) => ranges.any(|r| r.low <= c && c <= r.high) != negated,
+    }
+}
+
+// matches[i * width + k]: pieces i.. match text k.., filled from the end.
+func glob(pattern: string, text: string) -> bool {
+    let pieces = compile_pattern(pattern.chars().to_vec())
+    let s = text.chars().to_vec()
+    let n = pieces.len()
+    let m = s.len()
+    let width = m + 1
+    mut matches: Vec<bool> = Vec.new()
+    for _ in 0..(n + 1) * width { matches.push(false) }
+    matches[n * width + m] = true
+    mut i = n
+    while i > 0 {
+        i -= 1
+        mut k = m + 1
+        while k > 0 {
+            k -= 1
+            let star = match pieces[i] {
+                Piece.Star => true,
+                _ => false,
+            }
+            if star {
+                matches[i * width + k] = matches[(i + 1) * width + k] || (k < m && matches[i * width + k + 1])
+            } else {
+                matches[i * width + k] = k < m && accepts(pieces[i], s[k]) && matches[(i + 1) * width + k + 1]
+            }
+        }
+    }
+    return matches[0]
+}
+
+func solve(input: string) -> string {
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n") {
+        if line.is_empty() { continue }
+        let space = line.index_of(" ") ?? line.len()
+        let pattern = line[0..space].to_string()
+        let text = if space < line.len() { line[space + 1..line.len()].to_string() } else { "" }
+        out.push(if glob(pattern, text) { "match" } else { "no match" })
+    }
+    return out.join("\n")
+}

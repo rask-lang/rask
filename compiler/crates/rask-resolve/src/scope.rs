@@ -42,6 +42,9 @@ pub struct Scope {
 pub struct ScopeTree {
     scopes: Vec<Scope>,
     current: ScopeId,
+    /// Top-level names that answer differently while the stdlib's bodies
+    /// resolve: those the program redeclared over a stdlib or builtin one.
+    stdlib_view: HashMap<String, SymbolId>,
 }
 
 impl ScopeTree {
@@ -56,6 +59,7 @@ impl ScopeTree {
         Self {
             scopes: vec![global],
             current: ScopeId(0),
+            stdlib_view: HashMap::new(),
         }
     }
 
@@ -99,6 +103,11 @@ impl ScopeTree {
         let mut scope_id = Some(self.current);
         while let Some(id) = scope_id {
             if let Some(scope) = self.scopes.get(id.0 as usize) {
+                if scope.parent.is_none() {
+                    if let Some(&symbol) = self.stdlib_view.get(name) {
+                        return Some(symbol);
+                    }
+                }
                 if let Some(&symbol) = scope.bindings.get(name) {
                     return Some(symbol);
                 }
@@ -108,6 +117,27 @@ impl ScopeTree {
             }
         }
         None
+    }
+
+    /// The top-level bindings as they stand now.
+    pub fn globals(&self) -> HashMap<String, SymbolId> {
+        self.scopes[0].bindings.clone()
+    }
+
+    /// Resolve as the stdlib sees the top level: each name in `before` that
+    /// has since been rebound answers with its old symbol. The stdlib can't
+    /// know the program, so a program's own `skip` mustn't capture the
+    /// stdlib's call to the builtin. Names the program added stay visible:
+    /// a stdlib template's copy names the program's types. `None` ends it.
+    pub fn set_stdlib_view(&mut self, before: Option<&HashMap<String, SymbolId>>) {
+        self.stdlib_view = match before {
+            Some(before) => before
+                .iter()
+                .filter(|(name, sym)| self.scopes[0].bindings.get(*name) != Some(*sym))
+                .map(|(name, sym)| (name.clone(), *sym))
+                .collect(),
+            None => HashMap::new(),
+        };
     }
 
     /// Every name visible from the current scope, innermost first.

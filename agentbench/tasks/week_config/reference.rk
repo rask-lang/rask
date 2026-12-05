@@ -1,49 +1,59 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-enum ConfigError {
-    MissingKey(key: string)
-    NotANumber(key: string, text: string)
+func is_int(text: string) -> bool {
+    let digits = if text.starts_with("-") { text[1..text.len()].to_string() } else { text }
+    if digits.is_empty() { return false }
+    for c in digits.chars() {
+        if !c.is_ascii_digit() { return false }
+    }
+    return true
 }
 
-ConfigError implements Error {
-    func message(self) -> string {
-        return match self {
-            ConfigError.MissingKey(key) => "missing key: {key}"
-            ConfigError.NotANumber(key, text) => "not a number for {key}: {text}"
+// The part before the `---` line and the part after it.
+func sections(input: string) -> (Vec<string>, Vec<string>) {
+    let lines = input.split("\n").to_strings()
+    mut head: Vec<string> = Vec.new()
+    mut tail: Vec<string> = Vec.new()
+    mut seen = false
+    for line in lines {
+        if !seen && line == "---" {
+            seen = true
+        } else if seen {
+            tail.push(line)
+        } else {
+            head.push(line)
         }
     }
+    return (head, tail)
 }
 
-func parse(text: string) -> Map<string, string> {
-    mut out: Map<string, string> = Map.new()
-    for raw in text.lines().to_strings() {
-        let line = raw.trim().to_string()
-        if line.is_empty() { continue }
-        if line.starts_with("#") { continue }
-        let at = line.index_of("=") ?? {
+func solve(input: string) -> string {
+    let (config, queries) = sections(input)
+    mut values: Map<string, string> = Map.new()
+    for line in config {
+        let text = line.trim().to_string()
+        if text.is_empty() || text.starts_with("#") { continue }
+        let eq = text.index_of("=") ?? continue
+        values[text[0..eq].trim().to_string()] = text[eq + 1..text.len()].trim().to_string()
+    }
+    mut out: Vec<string> = Vec.new()
+    for query in queries {
+        if query.trim().is_empty() { continue }
+        let q = query.trim().to_string()
+        let space = q.index_of(" ") ?? q.len()
+        let kind = q[0..space].to_string()
+        let key = if space < q.len() { q[space + 1..q.len()].to_string() } else { "" }
+        let value = values.get(key) ?? {
+            out.push("missing key: {key}")
             continue
         }
-        let key = line[0..at].to_string().trim().to_string()
-        let value = line[at + 1..line.len()].to_string().trim().to_string()
-        if key.is_empty() { continue }
-        out.insert(key, value)
+        if kind == "text" {
+            out.push(value)
+        } else if is_int(value) {
+            let n = value.parse<i64>()!
+            out.push("{n}")
+        } else {
+            out.push("not a number for {key}: {value}")
+        }
     }
-    return out
-}
-
-func get_text(config: Map<string, string>, key: string) -> string or ConfigError {
-    return config.get(key) ?? {
-        return ConfigError.MissingKey(key: key)
-    }
-}
-
-func get_number(config: Map<string, string>, key: string) -> i64 or ConfigError {
-    let text = try get_text(config, key)
-    return text.parse<i64>() catch _ => {
-        return ConfigError.NotANumber(key: key, text: text)
-    }
-}
-
-func port_or_default(text: string) -> i64 {
-    let config = parse(text)
-    return get_number(config, "port") catch _ => 8080
+    return out.join("\n")
 }

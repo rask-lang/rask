@@ -1730,6 +1730,15 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// `Vec<i64>()`: a runtime handle has no fields to build it from.
+    #[error("`{ty}` can't be built from a literal")]
+    HandleLiteral {
+        ty: String,
+        written_args: Vec<String>,
+        has_new: bool,
+        span: Span,
+    },
+
     /// OPT2/ER2: legacy `Some(x)`/`Ok(x)`/`Err(x)` constructor — migration error
     #[error("`{name}(...)` isn't a constructor in Rask")]
     LegacyWrapperConstructor {
@@ -2403,6 +2412,7 @@ impl TypeError {
             | NegatedAbsenceTest { .. }
             | TryInEnsure { .. }
             | LegacyWrapperConstructor { .. }
+            | HandleLiteral { .. }
             | LegacyWrapperPattern { .. }
             | InvalidConvert { .. }
             | ArrayRepeatCount { .. }

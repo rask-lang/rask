@@ -1,0 +1,15 @@
+title = "Multiply two matrices"
+horizon = "week"
+concepts = ["arrays", "nested loops"]
+issues = []
+
+prompt = """
+The input is two integer matrices separated by one blank line. Each matrix is
+one row per line, entries separated by single spaces; every row of a matrix has
+the same length, and each matrix has at least one row.
+
+Output their product A × B, one row per line, entries separated by single
+spaces. If A's column count differs from B's row count, output
+`error: shapes do not match` instead. Entries and every intermediate sum fit in
+a signed 64-bit integer.
+"""

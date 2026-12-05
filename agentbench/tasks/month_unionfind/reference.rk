@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+struct Groups {
+    parent: Vec<usize>
+    size: Vec<i64>
+    count: i64
+}
+
+extend Groups {
+    func find(mutate self, x: usize) -> usize {
+        mut at = x
+        while self.parent[at] != at {
+            self.parent[at] = self.parent[self.parent[at]]
+            at = self.parent[at]
+        }
+        return at
+    }
+}
+
+func id_of(mutate ids: Map<string, usize>, mutate g: Groups, name: string) -> usize {
+    if ids.get(name)? as id { return id }
+    let id = g.parent.len()
+    ids[name] = id
+    g.parent.push(id)
+    g.size.push(1)
+    g.count += 1
+    return id
+}
+
+func solve(input: string) -> string {
+    mut ids: Map<string, usize> = Map.new()
+    mut g = Groups(parent: Vec.new(), size: Vec.new(), count: 0)
+    mut out: Vec<string> = Vec.new()
+    for line in input.split("\n") {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        if w[0] == "union" {
+            let first = id_of(mutate ids, mutate g, w[1])
+            let second = id_of(mutate ids, mutate g, w[2])
+            let a = g.find(first)
+            let b = g.find(second)
+            if a != b {
+                g.parent[a] = b
+                g.size[b] += g.size[a]
+                g.count -= 1
+            }
+        } else if w[0] == "same" {
+            mut same = w[1] == w[2]
+            if ids.get(w[1])? as a && ids.get(w[2])? as b {
+                if g.find(a) == g.find(b) { same = true }
+            }
+            out.push(if same { "yes" } else { "no" })
+        } else if w[0] == "size" {
+            if ids.get(w[1])? as a {
+                let root = g.find(a)
+                out.push("{g.size[root]}")
+            } else {
+                out.push("1")
+            }
+        } else if w[0] == "groups" {
+            out.push("{g.count}")
+        }
+    }
+    return out.join("\n")
+}

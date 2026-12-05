@@ -1,0 +1,141 @@
+[[visible]]
+input = """
+{
+  \"name\": \"rask\",
+  \"tags\": [\"fast\", \"safe\"],
+  \"meta\": {\"stars\": 42, \"ok\": true, \"none\": null, \"nested\": {\"deep\": [1, [2, 3]]}},
+  \"empty\": {}
+}
+---
+$.name
+$.tags[1]
+$.meta"""
+output = """
+\"rask\"
+\"safe\"
+{\"stars\":42,\"ok\":true,\"none\":null,\"nested\":{\"deep\":[1,[2,3]]}}"""
+
+[[visible]]
+input = """
+{
+  \"name\": \"rask\",
+  \"tags\": [\"fast\", \"safe\"],
+  \"meta\": {\"stars\": 42, \"ok\": true, \"none\": null, \"nested\": {\"deep\": [1, [2, 3]]}},
+  \"empty\": {}
+}
+---
+$.meta.nested.deep[1][0]
+$.tags[2]
+$.name.x"""
+output = """
+2
+not found
+not found"""
+
+[[visible]]
+input = """
+[1, 2
+---
+$"""
+output = """
+error: invalid document"""
+
+[[hidden]]
+input = """
+{
+  \"name\": \"rask\",
+  \"tags\": [\"fast\", \"safe\"],
+  \"meta\": {\"stars\": 42, \"ok\": true, \"none\": null, \"nested\": {\"deep\": [1, [2, 3]]}},
+  \"empty\": {}
+}
+---
+$
+$.empty
+$.meta.none
+$.meta.ok
+$[0]"""
+output = """
+{\"name\":\"rask\",\"tags\":[\"fast\",\"safe\"],\"meta\":{\"stars\":42,\"ok\":true,\"none\":null,\"nested\":{\"deep\":[1,[2,3]]}},\"empty\":{}}
+{}
+null
+true
+not found"""
+
+[[hidden]]
+input = """
+\"a \\\"quoted\\\" \\\\ str\"
+---
+$"""
+output = """
+\"a \\\"quoted\\\" \\\\ str\""""
+
+[[hidden]]
+input = """
+{\"a\": [ ] , \"b\" : 0, \"c\": -15}
+---
+$
+$.a[0]"""
+output = """
+{\"a\":[],\"b\":0,\"c\":-15}
+not found"""
+
+[[hidden]]
+input = """
+{\"a\": 1,}
+---
+$"""
+output = """
+error: invalid document"""
+
+[[hidden]]
+input = """
+{\"a\": 01}
+---
+$"""
+output = """
+error: invalid document"""
+
+[[hidden]]
+input = """
+tru
+---
+$"""
+output = """
+error: invalid document"""
+
+[[hidden]]
+input = """
+{\"x\": {\"y\": {\"z\": [[], [[]], {\"k\": \"v\"}]}}}
+---
+$.x.y.z[2].k
+$.x.y.z[1][0]
+$.x.y.z[1][0][0]"""
+output = """
+\"v\"
+[]
+not found"""
+
+[[hidden]]
+input = """
+{\"a\": 1} 2
+---
+$"""
+output = """
+error: invalid document"""
+
+[[hidden]]
+input = """
+  
+  42  
+---
+$"""
+output = """
+42"""
+
+[[hidden]]
+input = """
+{\"a\": \"two\\\\words\"}
+---
+$.a"""
+output = """
+\"two\\\\words\""""

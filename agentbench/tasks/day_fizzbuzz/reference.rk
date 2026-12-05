@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-func fizzbuzz(n: i32) -> Vec<string> {
-    mut out: Vec<string> = Vec.new()
+func solve(input: string) -> string {
+    let n = input.trim().parse<i64>()!
+    mut lines: Vec<string> = Vec.new()
     for i in 1..=n {
         if i % 15 == 0 {
-            out.push("FizzBuzz")
+            lines.push("FizzBuzz")
         } else if i % 3 == 0 {
-            out.push("Fizz")
+            lines.push("Fizz")
         } else if i % 5 == 0 {
-            out.push("Buzz")
+            lines.push("Buzz")
         } else {
-            out.push("{i}")
+            lines.push("{i}")
         }
     }
-    return out
+    return lines.join("\n")
 }

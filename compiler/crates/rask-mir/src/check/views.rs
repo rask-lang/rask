@@ -139,6 +139,7 @@ pub struct Program {
     pub deleting: HashMap<String, Vec<bool>>,
     /// What calling each closure body deletes of what its caller holds.
     pub link_kills: HashMap<String, dead_links::Kill>,
+    pub view_captures: node_writes::ViewCaptures,
 }
 
 impl Program {
@@ -166,6 +167,7 @@ impl Program {
             .filter_map(|f| Some((f.func.name.clone(), dead_links::closure_kills(f, &deleting, modes)?)))
             .collect();
         Program {
+            view_captures: node_writes::view_captures_of(fns),
             deleting,
             link_kills,
             pointer_returns,
@@ -1186,7 +1188,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     found.extend(deleting::check(&frame, program, modes));
     found.extend(deleting::held_nodes(&frame, program, modes));
     found.extend(dead_links::check(&frame, program, modes));
-    found.extend(node_writes::check(&frame, program));
+    found.extend(node_writes::check(&frame, program, modes));
     if func.views.is_empty() {
         return found;
     }

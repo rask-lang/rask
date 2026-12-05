@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Bank accounts driven by commands. After every move, the rules are checked in
+// the order they were added; a sweep is a move too, so it checks them again.
+
+// A watch rule alerts below `limit`; a sweep rule moves the excess above
+// `limit` to `dest`.
+struct Rule {
+    sweep: bool
+    account: string
+    limit: i64
+    dest: string
+}
+
+const MAX_SWEEPS: i64 = 20
+
+struct Bank {
+    accounts: Map<string, i64>
+    rules: Vec<Rule>
+    out: Vec<string>
+}
+
+extend Bank {
+    // Checks every rule once, in order. Answers false when the sweeps it has
+    // set off pass MAX_SWEEPS.
+    func check(mutate self, mutate sweeps: i64, mutate lines: Vec<string>) -> bool {
+        for i in 0..self.rules.len() {
+            let account = self.rules[i].account
+            let limit = self.rules[i].limit
+            let balance = self.accounts[account]
+            if !self.rules[i].sweep {
+                if balance < limit { lines.push("alert {account} {balance}") }
+                continue
+            }
+            if balance <= limit { continue }
+            sweeps += 1
+            if sweeps > MAX_SWEEPS { return false }
+            let dest = self.rules[i].dest
+            let excess = balance - limit
+            self.accounts[account] -= excess
+            self.accounts[dest] += excess
+            lines.push("sweep {account} {excess} {dest}")
+            if !self.check(sweeps, lines) { return false }
+        }
+        return true
+    }
+
+    func open(mutate self, account: string, amount: i64) {
+        if self.accounts.contains(account) {
+            self.out.push("error: {account} exists")
+            return
+        }
+        self.accounts[account] = amount
+    }
+
+    func transfer(mutate self, from: string, to: string, amount: i64) {
+        for name in [from, to] {
+            if !self.accounts.contains(name) {
+                self.out.push("error: no account {name}")
+                return
+            }
+        }
+        if self.accounts[from] < amount {
+            self.out.push("error: insufficient {from}")
+            return
+        }
+        let before = self.accounts.clone()
+        self.accounts[from] -= amount
+        self.accounts[to] += amount
+        mut sweeps: i64 = 0
+        mut lines: Vec<string> = Vec.new()
+        if !self.check(sweeps, lines) {
+            self.accounts = before
+            self.out.push("error: sweep loop")
+            return
+        }
+        for l in lines { self.out.push(l) }
+    }
+
+    func watch(mutate self, account: string, below: i64) {
+        if !self.accounts.contains(account) {
+            self.out.push("error: no account {account}")
+            return
+        }
+        self.rules.push(Rule(sweep: false, account: account, limit: below, dest: ""))
+    }
+
+    func add_sweep(mutate self, account: string, above: i64, dest: string) {
+        for name in [account, dest] {
+            if !self.accounts.contains(name) {
+                self.out.push("error: no account {name}")
+                return
+            }
+        }
+        if account == dest {
+            self.out.push("error: sweep to self")
+            return
+        }
+        self.rules.push(Rule(sweep: true, account: account, limit: above, dest: dest))
+    }
+
+    func balance(mutate self, account: string) {
+        let b = self.accounts.get(account) ?? {
+            self.out.push("error: no account {account}")
+            return
+        }
+        self.out.push("{b}")
+    }
+
+    func list(mutate self) {
+        mut names = self.accounts.keys().to_vec()
+        if names.is_empty() {
+            self.out.push("(none)")
+            return
+        }
+        names.sort()
+        for name in names {
+            self.out.push("{name} {self.accounts[name]}")
+        }
+    }
+}
+
+func solve(input: string) -> string {
+    mut bank = Bank(accounts: Map.new(), rules: Vec.new(), out: Vec.new())
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        if w[0] == "open" {
+            bank.open(w[1], w[2].parse<i64>()!)
+        } else if w[0] == "move" {
+            bank.transfer(w[1], w[2], w[3].parse<i64>()!)
+        } else if w[0] == "watch" {
+            bank.watch(w[1], w[3].parse<i64>()!)
+        } else if w[0] == "sweep" {
+            bank.add_sweep(w[1], w[3].parse<i64>()!, w[5])
+        } else if w[0] == "balance" {
+            bank.balance(w[1])
+        } else if w[0] == "list" {
+            bank.list()
+        }
+    }
+    return bank.out.join("\n")
+}

@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A shopping cart driven by command lines. Lines stay in the order the items
+// were first added; prices are in cents.
+struct Line {
+    item: string
+    qty: i64
+    price: i64
+}
+
+struct Cart {
+    lines: Vec<Line>
+}
+
+extend Cart {
+    func new() -> Cart {
+        return Cart(lines: Vec.new())
+    }
+
+    func find(self, item: string) -> usize? {
+        for i in 0..self.lines.len() {
+            if self.lines[i].item == item { return i }
+        }
+        return none
+    }
+
+    func add(mutate self, item: string, n: i64, price: i64) -> string? {
+        if self.find(item)? as i {
+            let have = self.lines[i].price
+            if have != price { return "error: {item} is priced {have}" }
+            self.lines[i].qty += n
+        } else {
+            self.lines.push(Line(item: item, qty: n, price: price))
+        }
+        return none
+    }
+
+    func remove(mutate self, item: string, n: i64) -> string? {
+        let i = self.find(item) ?? return "error: unknown {item}"
+        let have = self.lines[i].qty
+        if have < n { return "error: only {have} {item} in cart" }
+        self.lines[i].qty -= n
+        if self.lines[i].qty == 0 { self.lines.remove(i) }
+        return none
+    }
+
+    func total(self) -> i64 {
+        mut sum = 0
+        for i in 0..self.lines.len() {
+            sum += self.lines[i].qty * self.lines[i].price
+        }
+        return sum
+    }
+}
+
+func solve(input: string) -> string {
+    mut cart = Cart.new()
+    mut out: Vec<string> = Vec.new()
+    for line in input.lines() {
+        let w = line.split_whitespace().to_strings()
+        if w.is_empty() { continue }
+        mut err: string? = none
+        if w[0] == "add" {
+            err = cart.add(w[1], w[2].parse<i64>()!, w[3].parse<i64>()!)
+        } else if w[0] == "remove" {
+            err = cart.remove(w[1], w[2].parse<i64>()!)
+        } else if w[0] == "total" {
+            out.push("total {cart.total()}")
+        } else if w[0] == "show" {
+            if cart.lines.is_empty() {
+                out.push("(empty)")
+            } else {
+                for i in 0..cart.lines.len() {
+                    let l = cart.lines[i]
+                    out.push("{l.item} x{l.qty} @{l.price}")
+                }
+                out.push("total {cart.total()}")
+            }
+        }
+        if err? as message { out.push(message) }
+    }
+    return out.join("\n")
+}

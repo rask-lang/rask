@@ -1,0 +1,17 @@
+title = "Game of Life"
+horizon = "month"
+concepts = ["2d arrays", "simulation"]
+issues = []
+
+prompt = """
+The first line of the input is a generation count n (0 or more). The rest is a
+rectangular grid, one row per line, of `#` (alive) and `.` (dead); blank lines
+are ignored.
+
+Run Conway's Game of Life for n generations and output the final grid in the
+same format. Each cell has up to eight neighbours; cells beyond the edge of the
+grid count as dead and stay dead (the grid does not grow or wrap). A live cell
+with two or three live neighbours survives; a dead cell with exactly three
+becomes alive; every other cell is dead in the next generation. All cells update
+at once.
+"""

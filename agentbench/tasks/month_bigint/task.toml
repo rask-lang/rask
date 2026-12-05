@@ -1,0 +1,15 @@
+title = "Arbitrary-precision arithmetic"
+horizon = "month"
+concepts = ["arrays", "integers", "strings"]
+issues = []
+
+prompt = """
+Each non-blank line of the input is `<a> <op> <b>`, where a and b are decimal
+integers of any length with an optional leading `-` and no leading zeros (zero
+is `0`), and op is `+`, `-` or `*`. Output the exact result of each line,
+written the same way: no leading zeros, `-` only for negative results, never
+`-0`.
+
+Numbers in the tests have up to 400 digits. You may not use a big-number
+library.
+"""

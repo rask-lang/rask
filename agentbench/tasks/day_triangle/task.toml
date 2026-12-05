@@ -1,0 +1,14 @@
+title = "Classify triangles"
+horizon = "day"
+concepts = ["integers", "conditionals"]
+issues = []
+
+prompt = """
+Each non-blank line of the input holds three integer side lengths separated by
+spaces. Output one word per line: `equilateral` (all three equal), `isosceles`
+(exactly two equal), `scalene` (all different), or `invalid`.
+
+A triangle is invalid when any side is zero or negative, or when the two
+shorter sides together are not strictly longer than the longest — so `1 2 3` is
+invalid.
+"""
