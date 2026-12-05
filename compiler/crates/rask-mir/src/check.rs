@@ -480,6 +480,25 @@ impl Frame<'_> {
         self.func.moving_locals.get(&l).cloned().unwrap_or(rask_check::MoveCause::Unknown)
     }
 
+    /// A temporary that is built, handed to closure calls and dropped, never
+    /// kept: what it holds is passed on, not given away.
+    fn only_passed_on(&self, t: LocalId) -> bool {
+        if self.func.locals.iter().any(|x| x.id == t && x.name.is_some()) {
+            return false;
+        }
+        self.func.blocks.iter().all(|b| {
+            !uses::terminator_uses(&b.terminator).contains(&t)
+                && b.statements.iter().all(|s| match &s.kind {
+                    MirStmtKind::ClosureCall { .. }
+                    | MirStmtKind::Drop { .. }
+                    | MirStmtKind::ZeroAggregate { .. }
+                    | MirStmtKind::UnwindArm { .. } => true,
+                    MirStmtKind::Store { addr, .. } if *addr == t => true,
+                    _ => !uses::stmt_uses(s).contains(&t),
+                })
+        })
+    }
+
     /// Hand `v` on at `at`. A parameter the caller only lent can't be; that
     /// is reported, and the value is taken as still there so its later reads
     /// aren't reported too.
@@ -1630,7 +1649,18 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                 }));
                 continue;
             }
-            if into_return {
+            // A yield lends what it's handed for one call, and a closure may
+            // own a sequence item (the body then takes it, `callee_keeps`):
+            // neither keeps an item the sequence only lent.
+            let passes_on = match &stmt.kind {
+                MirStmtKind::ClosureCall { .. } | MirStmtKind::ClosureCreate { .. } => true,
+                // `yield((i, x))`: the tuple holding the item only goes to calls.
+                MirStmtKind::Store { addr, .. } => frame.only_passed_on(*addr),
+                _ => false,
+            };
+            if passes_on && matches!(frame.lender(v, true), Some(Lender::SequenceItem { .. })) {
+                state.insert(v, Gone::Moved(stmt.span));
+            } else if into_return {
                 frame.give_back(v, stmt.span, state, report);
             } else {
                 frame.give(v, stmt.span, state, report);

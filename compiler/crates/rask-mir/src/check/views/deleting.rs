@@ -151,7 +151,9 @@ pub(super) fn held_nodes(frame: &Frame, program: &Program, modes: &Modes) -> Vec
     let index: HashMap<crate::BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
     let is_link = |l: LocalId| func.local_ty(l).is_some_and(|t| t.as_link().is_some());
     let mut found = Vec::new();
-    for hold in &func.holds {
+    // A plain `for` copies each item out; only `with` and `for mutate` keep
+    // a place inside the node.
+    for hold in func.holds.iter().filter(|h| h.form != crate::HoldForm::For) {
         let node = frame.place(hold.source).root;
         if !is_link(node) {
             continue;
