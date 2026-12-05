@@ -248,6 +248,16 @@ impl BlockBuilder {
         }
     }
 
+    /// A `take` on a `Shared` of type parameter `param`, wrong in this
+    /// instance when `param` is no value consumed exactly once here.
+    pub fn note_generic_take(&mut self, param: &str, at: rask_ast::Span) {
+        let Some(instance) = self.function.instance.as_mut() else { return };
+        if let Some((_, ty)) = instance.plain_params.iter().find(|(p, _)| p == param) {
+            let take = crate::PlainTake { param: param.to_string(), type_arg: ty.clone(), at };
+            instance.plain_takes.push(take);
+        }
+    }
+
     /// `local` holds a value that has to be consumed exactly once.
     pub fn note_linear(&mut self, local: LocalId) {
         self.function.linear_locals.insert(local);

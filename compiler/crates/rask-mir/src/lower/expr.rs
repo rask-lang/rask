@@ -5279,7 +5279,7 @@ impl<'a> MirLowerer<'a> {
                             } else {
                                 strategy.with_syms(method == "write")
                             };
-                            return self.lower_box_with_block(object, &binding.name, body, &syms);
+                            return self.lower_box_with_block(object, binding, method != "staged", body, &syms);
                         }
                     }
                 }
@@ -5739,6 +5739,9 @@ impl<'a> MirLowerer<'a> {
         let method = method.to_string();
         let method = &method;
         self.note_element_loss(expr, method);
+        if let Some(param) = self.ctx.typed.and_then(|t| t.generic_shared_takes.get(&expr.id)) {
+            self.builder.note_generic_take(param, expr.span);
+        }
 
         // `io.IoError.NotFound("x")` — a payload-carrying variant reached
         // through the module that exports its enum, which is the spelling IM1

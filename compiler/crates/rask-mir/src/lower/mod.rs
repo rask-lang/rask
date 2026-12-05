@@ -4987,6 +4987,12 @@ impl<'a> MirLowerer<'a> {
                 linear: linear_param.is_some(),
                 linear_param,
                 element_losses: Vec::new(),
+                plain_params: args
+                    .iter()
+                    .filter(|b| !ctx.type_defs.is_linear_value(&b.ty))
+                    .map(|b| (b.param.clone(), shown(&b.ty)))
+                    .collect(),
+                plain_takes: Vec::new(),
             });
         }
         // A stdlib method that hands back a view says so in its declaration;

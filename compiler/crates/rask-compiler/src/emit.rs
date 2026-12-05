@@ -1204,6 +1204,12 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         copies: loss.copies,
                         at: loss.at,
                     },
+                    Blamed::Take(take) => K::TakeInGenericInstance {
+                        chain,
+                        param: take.param.clone(),
+                        type_arg: take.type_arg.clone(),
+                        take_at: take.at,
+                    },
                     Blamed::Finding(Finding::TaskCarriesLoan { name, at, lender, instance_ty: Some(ty) }) => {
                         K::TaskBorrowInGenericInstance {
                             chain,
@@ -1241,6 +1247,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
 enum Blamed<'f> {
     Finding(&'f rask_mir::check::Finding),
     Element(&'f rask_mir::ElementLoss),
+    Take(&'f rask_mir::PlainTake),
 }
 
 /// A mistake in a copy of a generic body that the caller's choice of types
@@ -1277,6 +1284,9 @@ fn blame_instance<'f, I: Iterator<Item = (usize, Span)>>(
     }
     for loss in &inst.element_losses {
         report(chain(path), Blamed::Element(loss), inst);
+    }
+    for take in &inst.plain_takes {
+        report(chain(path), Blamed::Take(take), inst);
     }
     for (k, _) in calls(j) {
         if path.contains(&k) {

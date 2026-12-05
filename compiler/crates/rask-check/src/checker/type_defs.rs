@@ -703,6 +703,11 @@ pub struct TypedProgram {
     /// accepted the return; the backends wrap by this instead of comparing
     /// types again — a `type Code = i64` error is an `i64` to both of them.
     pub err_returns: std::collections::HashSet<NodeId>,
+    /// conc.sync/SH9: `take` calls on a `Shared` whose payload is a type
+    /// parameter, by call node → the parameter. Sound only where the
+    /// parameter is a value consumed exactly once, which each instance
+    /// answers for itself.
+    pub generic_shared_takes: HashMap<NodeId, String>,
     /// CM1: closure literals that outlive the frame that built them, so their
     /// captures travel with them instead of being pointed at. Worked out by the
     /// ownership pass and written back here, because lowering and the

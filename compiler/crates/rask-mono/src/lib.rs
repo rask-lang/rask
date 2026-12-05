@@ -1175,6 +1175,7 @@ mod tests {
             fallback_keeps_shape: std::collections::HashSet::new(),
             item_terminals: Default::default(),
             err_returns: std::collections::HashSet::new(),
+            generic_shared_takes: HashMap::new(),
             escaping_closures: std::collections::HashSet::new(),
             closure_captures: std::collections::HashMap::new(),
             lent_captures: std::collections::HashMap::new(),

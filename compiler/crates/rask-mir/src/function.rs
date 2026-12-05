@@ -63,6 +63,19 @@ pub struct InstanceOf {
     /// must be consumed here (mem.resources/RC5). The checker allows them in
     /// the generic body, where `T` is no resource.
     pub element_losses: Vec<ElementLoss>,
+    /// Type parameters that are not values consumed exactly once here, with
+    /// what they are.
+    pub plain_params: Vec<(String, String)>,
+    /// `take` on a `Shared<T>` where `T` is one of `plain_params`
+    /// (conc.sync/SH9): it empties a box other handles may still read.
+    pub plain_takes: Vec<PlainTake>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PlainTake {
+    pub param: String,
+    pub type_arg: String,
+    pub at: rask_ast::Span,
 }
 
 /// `v.clear()` (drops) or `v.get(i)` (copies) on a container of resources.

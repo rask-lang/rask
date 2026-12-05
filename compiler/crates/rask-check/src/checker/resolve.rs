@@ -2659,7 +2659,7 @@ impl TypeChecker {
             // last one. Any other payload comes out with `replace`, which
             // leaves the other handles a value.
             ("Shared", "take") if args.is_empty() => {
-                self.pending_shared_takes.push((inner_type.clone(), span));
+                self.pending_shared_takes.push((inner_type.clone(), call_node, span));
                 self.unify(ret, &inner_type, span)
             }
             ("Shared", "set") if args.len() == 1 => {
