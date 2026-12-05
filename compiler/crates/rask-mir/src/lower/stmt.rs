@@ -739,6 +739,9 @@ impl<'a> MirLowerer<'a> {
                     _ => { self.comptime_strings.remove(name); }
                 }
                 let r = self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init);
+                if let Some(&(l, _)) = self.locals.get(name) {
+                    self.builder.note_let(l);
+                }
                 self.mark_consumed_by(init);
                 self.bind_view(name, init, stmt.span, false);
                 r

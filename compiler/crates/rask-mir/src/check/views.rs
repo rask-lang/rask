@@ -27,6 +27,7 @@ mod tasks;
 mod exclusive;
 mod deleting;
 mod dead_links;
+mod node_writes;
 mod pointers;
 pub use at_once::AtOnce;
 
@@ -1184,6 +1185,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     found.extend(deleting::check(&frame, program, modes));
     found.extend(deleting::held_nodes(&frame, program, modes));
     found.extend(dead_links::check(&frame, program, modes));
+    found.extend(node_writes::check(&frame, program));
     if func.views.is_empty() {
         return found;
     }

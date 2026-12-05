@@ -2797,7 +2797,7 @@ fn rack_link_delete_cost_follows_in_degree() {
 // position, and without threading the rack — links are the thing you pass around.
 #[test]
 fn error_a_link_view_cannot_write() {
-    let (failed, out) = compile_error_output("link_view_cannot_write.rk");
+    let (failed, out) = compile_error_output("link_view_writes.rk");
     assert!(failed, "a view must not be able to write: {}", out);
     // Writing directly, and one edge along: the view has to survive following
     // an edge, or it guarantees nothing.
@@ -2818,6 +2818,12 @@ fn error_a_link_view_cannot_write() {
         "the fix is the parameter mode: {}",
         out
     );
+}
+
+#[test]
+fn error_a_link_view_cannot_become_a_writer() {
+    let (failed, out) = compile_error_output("link_view_cannot_write.rk");
+    assert!(failed, "a view must not be passable as `mutate`: {}", out);
     // Laundering a view into a writer is rejected, directly and via an edge.
     assert!(
         out.contains("cannot mutate parameter `n`") && out.contains("cannot mutate `c`"),

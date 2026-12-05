@@ -63,6 +63,7 @@ impl BlockBuilder {
             copies_in: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
+            let_locals: Default::default(),
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
             windows: Default::default(),
@@ -349,6 +350,11 @@ impl BlockBuilder {
     /// Building `local` copies what goes into it and hands nothing on.
     pub fn note_copy_in(&mut self, local: LocalId) {
         self.function.copies_in.insert(local);
+    }
+
+    /// `local` is a variable declared `let`.
+    pub fn note_let(&mut self, local: LocalId) {
+        self.function.let_locals.insert(local);
     }
 
     /// `local` holds a `Local` box, or something with one inside.

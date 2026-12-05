@@ -203,6 +203,7 @@ fn build(owned: &[(String, Release, MirType)]) -> MirFunction {
             copies_in: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
+            let_locals: Default::default(),
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
             windows: Default::default(),

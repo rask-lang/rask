@@ -1129,6 +1129,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (kind, used)
                 }
+                Finding::NodeWriteNeedsWritableRack { link, rack, at } => (K::NodeWriteNeedsWritableRack { link, rack }, at),
                 Finding::HeldNodeDeleted { collection, link, holder_span, in_loop, at } => {
                     (K::HeldNodeDeleted { collection, link, holder_span, in_loop }, at)
                 }

@@ -353,6 +353,9 @@ pub struct MirFunction {
     /// erase the strategy, so lowering says which (conc.async/B3: a task
     /// and the code beside it may not both name one).
     pub local_boxes: std::collections::BTreeSet<LocalId>,
+    /// Variables declared `let`. A rack held by one is read-only: writing
+    /// one of its nodes through a link needs `mut` (mem.racks).
+    pub let_locals: std::collections::BTreeSet<LocalId>,
     /// The tasks spawned here that carry their captures: each works on its
     /// own copy of what it captured (conc.async/S4).
     pub carrying_tasks: Vec<CarryingTask>,
