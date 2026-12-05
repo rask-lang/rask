@@ -849,7 +849,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 ),
                 Finding::ViewMutable { view } => {
                     let (binding, at) = view.bound.clone().unwrap_or((view.path.clone(), view.at));
-                    (K::MutableElementView { binding, elem_ty: view.ty, call: view.path }, at)
+                    match view.kind {
+                        ViewKind::Field => (K::MutableFieldView { binding, path: view.path, field_ty: view.ty }, at),
+                        _ => (K::MutableElementView { binding, elem_ty: view.ty, call: view.path }, at),
+                    }
                 }
                 Finding::HeldGivenAway { item, collection, form, held_at, at } => {
                     let kind = match form {

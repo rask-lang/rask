@@ -8,6 +8,7 @@ mod copy_rule;
 pub mod reflect;
 mod diagnostic;
 mod unused_results;
+mod size_fences;
 
 // The data this crate produces and reads, by the names the checker's modules
 // have always used for it.

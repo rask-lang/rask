@@ -6,7 +6,8 @@
 //
 // Type errors stop the ownership check, so the ones that belong with these
 // rules live elsewhere: a read-only parameter written in
-// mutate_part_of_as_binding.rk, a slice kept in slice_kept.rk.
+// mutate_part_of_as_binding.rk, a slice kept in slice_kept.rk, a field
+// passed beside its whole object in receiver_and_element_aliasing.rk.
 //
 // One marker per rejection, on the line the compiler points at. Four of the
 // rules below produce nothing today and are registered in DEAD_MARKERS.txt;
@@ -65,22 +66,6 @@ func remove_in_with() {
         // ERROR: cannot pop `v` inside `with` block [E0808]
         v.pop()
     }
-}
-
-// --- a whole-object borrow overlapping a field borrow (F3) ---
-//
-// `p.health` goes in as `mutate` and `p` goes in beside it, so the callee holds
-// a write to one field and a read of the whole object at the same time. The
-// section used to hold a call that violated nothing and a comment saying a
-// simultaneous one would fail — which meant nothing was being tested.
-func both(mutate a: i32, b: Player) -> i32 {
-    return b.score
-}
-
-func overlapping_borrow() {
-    mut p = Player(health: 50, score: 10)
-    // ERROR: cannot borrow `p` while `p.health` is mutably borrowed [E0870]
-    let n = both(mutate p.health, p)
 }
 
 // --- a non-Copy element bound out of a collection is a view (E4) ---

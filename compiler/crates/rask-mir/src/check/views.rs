@@ -1149,7 +1149,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
         })
     };
     for (v, view) in &func.views {
-        if view.mutable && frame.is_element(*v) {
+        if view.mutable && matches!(view.kind, ViewKind::Element { .. } | ViewKind::Field) {
             found.push(Finding::ViewMutable { view: view.clone() });
         }
     }

@@ -689,6 +689,27 @@ pub enum TypeError {
         other: String,
         span: Span,
     },
+    /// A `@small` struct over the 16-byte copy threshold (mem.value/SM2).
+    #[error("`@small` type `{type_name}` outgrew the copy threshold")]
+    SmallTypeTooBig {
+        type_name: String,
+        size: usize,
+        /// The field that took it over, with its size.
+        field: Option<(String, usize)>,
+        span: Span,
+    },
+    /// One instantiation of a generic `@small` struct over the threshold
+    /// (mem.value/SM3). `span` is the declaration's.
+    #[error("`@small` type `{base_name}` outgrew the copy threshold at `{type_name}`")]
+    SmallInstanceTooBig {
+        /// The instantiation, e.g. `Pair<string>`.
+        type_name: String,
+        base_name: String,
+        size: usize,
+        /// The field that took it over, with its size and type there.
+        field: Option<(String, usize, String)>,
+        span: Span,
+    },
     /// `try`, `catch` or `?` on a value with no absent or error branch.
     #[error("`{op}` on `{found}`, which has no absent or error branch")]
     TryOnNonResult {
@@ -2252,6 +2273,8 @@ impl TypeError {
             | MissingDeletingMarker { .. }
             | MissingMutateMarker { .. }
             | OverlappingArgumentBorrow { .. }
+            | SmallTypeTooBig { .. }
+            | SmallInstanceTooBig { .. }
             | WithNeedsElementOrBox { .. }
             | WithOverCall { .. }
             | UnsafeRequired { .. }
