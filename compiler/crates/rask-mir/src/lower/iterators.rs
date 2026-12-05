@@ -754,6 +754,27 @@ impl<'a> MirLowerer<'a> {
         Ok(())
     }
 
+    /// Tell the ownership check which locals stand in for an inlined
+    /// closure's parameters, with the modes the checker gave them, and which
+    /// local receives the closure's answer. Without this, `|r| { return r }`
+    /// fused into a chain reads as handing on a local the frame owns, and a
+    /// borrowed element escapes (#2153).
+    fn record_inlined_params(&mut self, closure: &Expr, locals: &[LocalId], result: LocalId) {
+        let ExprKind::Closure { params, .. } = &closure.kind else { return };
+        let checked = self.ctx.lookup_raw_type(closure.id);
+        let checked_modes: &[rask_types::FnParam] = match checked.as_deref() {
+            Some(rask_types::Type::Fn { params, .. }) => params,
+            _ => &[],
+        };
+        for (i, (&local, param)) in locals.iter().zip(params).enumerate() {
+            let mode = checked_modes
+                .get(i)
+                .map(|p| p.mode)
+                .unwrap_or_else(|| rask_ast::ty::ParamMode::from_flags(param.is_take, param.is_mutate));
+            self.builder.inline_param(crate::InlinedParam { local, at: param.name_span, mode, result });
+        }
+    }
+
     /// Call `closure` with `args`: inline a closure written in place, binding
     /// each parameter, or call the function value `lower_fused_fn` lowered.
     pub(super) fn inline_closure_call(
@@ -786,6 +807,7 @@ impl<'a> MirLowerer<'a> {
         if let ExprKind::Closure { params, body, .. } = &closure.kind {
             if params.len() >= args.len() && !args.is_empty() {
                 let mut bound = Vec::with_capacity(args.len());
+                let mut inlined = Vec::with_capacity(args.len());
                 for (param, (arg, arg_ty)) in params.iter().zip(args) {
                     let param_name = &param.name;
                     let saved = self.locals.remove(param_name);
@@ -801,6 +823,7 @@ impl<'a> MirLowerer<'a> {
                     }
                     self.locals.insert(param_name.clone(), (param_local, arg_ty));
                     bound.push((param_name.clone(), saved));
+                    inlined.push(param_local);
                 }
 
                 // `|x| { return x % 2 == 0 }` is the ordinary way to write this
@@ -833,6 +856,7 @@ impl<'a> MirLowerer<'a> {
                     .filter(|t| matches!(t, MirType::Option(_) | MirType::Result { .. }));
                 let result_local = self.builder.alloc_temp(declared_ret.clone().unwrap_or(MirType::I64));
                 let cont_block = self.builder.create_block();
+                self.record_inlined_params(closure, &inlined, result_local);
 
                 let saved_return_target = self.inline_return_target.take();
                 let saved_return_taken = self.inline_return_taken.take();
@@ -1647,6 +1671,7 @@ impl<'a> MirLowerer<'a> {
                 self.locals.insert(elem_name.clone(), (elem_param, final_ty));
 
                 let after_body = self.builder.create_block();
+                self.record_inlined_params(closure, &[acc_param, elem_param], acc);
 
                 let saved_return_target = self.inline_return_target.take();
                 let saved_return_taken = self.inline_return_taken.take();
@@ -2117,6 +2142,7 @@ impl<'a> MirLowerer<'a> {
             rvalue: MirRValue::Use(final_op),
         }));
         self.locals.insert(elem_name.clone(), (elem_param, final_ty.clone()));
+        self.record_inlined_params(closure, &[acc_param, elem_param], next);
 
         let saved_return_target = self.inline_return_target.take();
         let saved_return_taken = self.inline_return_taken.take();

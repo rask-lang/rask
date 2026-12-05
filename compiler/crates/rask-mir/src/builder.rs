@@ -41,6 +41,7 @@ impl BlockBuilder {
             name,
             moving_locals: Default::default(),
             declared_params: Default::default(),
+            inlined_params: Default::default(),
             borrowed_captures: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
@@ -411,6 +412,10 @@ impl BlockBuilder {
 
     pub fn declare_param(&mut self, param: crate::function::DeclaredParam) {
         self.function.declared_params.push(param);
+    }
+
+    pub fn inline_param(&mut self, param: crate::function::InlinedParam) {
+        self.function.inlined_params.push(param);
     }
 
     /// Is this local one of the function's parameters?

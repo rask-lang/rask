@@ -141,6 +141,7 @@ mod tests {
             name: name.to_string(),
             moving_locals: Default::default(),
             declared_params: Default::default(),
+            inlined_params: Default::default(),
             borrowed_captures: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),

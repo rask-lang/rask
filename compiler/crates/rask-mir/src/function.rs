@@ -303,6 +303,10 @@ pub struct MirFunction {
     /// wrapper's forwarded argument) isn't listed; the ownership check
     /// judges only these.
     pub declared_params: Vec<DeclaredParam>,
+    /// The parameters of closures lowered in place (a fused chain's
+    /// callback): plain locals of this function, which the ownership check
+    /// judges as the closure's parameters.
+    pub inlined_params: Vec<InlinedParam>,
     /// A closure body's captures that the frame which built the closure
     /// still owns: everything but a task block's. The body may read them
     /// but not give them away (mem.closures/CM4).
@@ -496,6 +500,21 @@ pub struct BorrowedCapture {
     /// The enclosing function's parameter without `take`, when that is
     /// what was captured: its caller owns it, whoever runs the closure.
     pub param: Option<DeclaredParam>,
+}
+
+/// A parameter of a closure lowered in place. `xs.take_all().reduce(|a, b|
+/// a)` returns `a`, which the closure only borrows: written as its own
+/// function that is E0872, and inlined it has to be the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlinedParam {
+    pub local: LocalId,
+    /// Where its name is written.
+    pub at: rask_ast::Span,
+    /// The mode the closure's checked type gives it.
+    pub mode: rask_ast::ty::ParamMode,
+    /// The local the closure's result goes to: assigning to it is the
+    /// closure's `return`.
+    pub result: LocalId,
 }
 
 /// A parameter the program wrote.

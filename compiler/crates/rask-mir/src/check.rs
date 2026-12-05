@@ -86,12 +86,27 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
         if !func.moving_locals.contains_key(&l) {
             return None;
         }
+        if let Some(q) = func.inlined_params.iter().find(|q| q.local == p.root) {
+            return (q.mode == ParamMode::Borrow)
+                .then(|| Lender::Part { from: p.from.clone(), matched_at: p.at, declared_at: q.at, of_closure: true });
+        }
         let root = func.params.iter().position(|q| q.id == p.root);
         if root.and_then(|i| func.param_modes.get(i)) != Some(&ParamMode::Borrow) {
             return None;
         }
         let d = func.declared_params.iter().find(|d| d.local == p.root)?;
         return Some(Lender::Part { from: p.from.clone(), matched_at: p.at, declared_at: d.at, of_closure: d.of_closure });
+    }
+    // A closure lowered in place lends its parameters as one lowered on its
+    // own does; only the type's Copy-ness is known here, not a declared `T`.
+    if let Some(q) = func.inlined_params.iter().find(|q| q.local == l) {
+        let lent = match q.mode {
+            ParamMode::Borrow => true,
+            ParamMode::Mutate => !handing_on,
+            ParamMode::Take => false,
+        };
+        return (lent && func.moving_locals.contains_key(&l))
+            .then_some(Lender::Param { declared_at: q.at, is_mutate: q.mode == ParamMode::Mutate, of_closure: true });
     }
     let d = func.declared_params.iter().find(|d| d.local == l)?.clone();
     if let Some((source, loop_at)) = d.lent_by {
@@ -1298,8 +1313,15 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
             *defs.entry(d).or_default() += 1;
         }
     }
-    let joins: std::collections::HashSet<LocalId> =
-        defs.iter().filter(|(_, n)| **n > 1).map(|(l, _)| *l).collect();
+    // An inlined closure's result local is where its answer leaves the
+    // body, as an `if` result is: what goes in is handed on, even when the
+    // body assigns it once.
+    let joins: std::collections::HashSet<LocalId> = defs
+        .iter()
+        .filter(|(_, n)| **n > 1)
+        .map(|(l, _)| *l)
+        .chain(func.inlined_params.iter().map(|q| q.result))
+        .collect();
     let mut root = HashMap::new();
     let named = |l: LocalId| {
         func.locals.iter().any(|x| x.id == l && x.name.is_some()) || joins.contains(&l) || func.taking_temps.contains(&l)
@@ -1339,6 +1361,8 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
     // `let es = match v { T(es) => es, … }; return es`: once the value has
     // a name, the `let` is where it changes hands, not the return.
     let has_name = |l: &LocalId| func.locals.iter().any(|x| x.id == *l && x.name.is_some());
+    // An inlined closure's result local is where its `return` goes.
+    frame.returned.extend(func.inlined_params.iter().map(|q| q.result));
     for b in &func.blocks {
         if let MirTerminatorKind::Return { value: Some(MirOperand::Local(l)) } = &b.terminator.kind {
             if !has_name(l) {
