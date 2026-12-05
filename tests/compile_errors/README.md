@@ -353,7 +353,6 @@ go down.
 | [pattern_names_nothing.rk](pattern_names_nothing.rk) | `p is some(v)` on an `i64?`, `n is bogus(x)` on an `i64` (E0954). The name is no variant of anything; these type-checked, and the two backends disagreed on whether the test held |
 | [lone_brace_in_string.rk](lone_brace_in_string.rk) | `"hello {name"`, `"'}'"`, `"hello {}"` outside `format`, a hole in a match pattern or an `x! "…"` message (E0100). `{{`, which is not the escape, in a string or a `format` template; a raw string as a `format` or `@message` template; a test name with a lone brace. A brace that belongs to no interpolation; literal braces are written `\{` and `\}`, and raw strings do not interpolate. These used to pass through as text |
 | [closure_reads_mutated_receiver.rk](closure_reads_mutated_receiver.rk) | `v.remove_where(\|x\| x < v.len())`: the closure reads `v` while the call has it lent for writing (E0320) |
-| [destructure_read_then_write.rk](destructure_read_then_write.rk) | `mut Person(name: other, ..) = p` while an earlier `let` destructuring still reads `p` (E0801) |
 | [closure_carries_uncloneable.rk](closure_carries_uncloneable.rk) | A returned closure carrying an `any Displayable` (E0976); cloning the closure would have to clone it |
 
 ## Running Tests
