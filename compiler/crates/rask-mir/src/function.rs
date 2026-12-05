@@ -118,14 +118,6 @@ pub struct CarryingTask {
     pub sources: Vec<(u32, LocalId)>,
 }
 
-/// `[x; n]` of a value that moves.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Repeat {
-    /// `x`'s type in the declared body, for messages: `T` in a generic one.
-    pub ty: String,
-    pub at: rask_ast::Span,
-}
-
 /// A `with` block or a loop that holds a place inside a collection, so the
 /// collection may not be resized or replaced until it ends (mem.borrowing/W2,
 /// ctrl.loops/LP8, LP14).
@@ -158,8 +150,9 @@ pub struct MirFunction {
     /// The variables whose values move rather than copy: their type isn't
     /// Copy, so handing one on leaves the name empty. Filled where lowering
     /// reads a variable by name, so a variable nothing reads isn't listed.
-    /// The ownership check reads it (v0.8 part B).
-    pub moving_locals: std::collections::BTreeSet<LocalId>,
+    /// The ownership check reads it (v0.8 part B), with why each type
+    /// moves for the message.
+    pub moving_locals: std::collections::BTreeMap<LocalId, rask_check::MoveCause>,
     /// The parameters written in the source, with where each is declared.
     /// A parameter lowering adds itself (a closure's environment, a
     /// wrapper's forwarded argument) isn't listed; the ownership check
@@ -214,9 +207,6 @@ pub struct MirFunction {
     /// The tasks spawned here that carry their captures: each works on its
     /// own copy of what it captured (conc.async/S4).
     pub carrying_tasks: Vec<CarryingTask>,
-    /// The `[x; n]` whose `x` moves rather than copies, as the body
-    /// declares it: each slot would own the same value (mem.value/VS11).
-    pub repeats: Vec<Repeat>,
     /// Blocks that return because a `try` failed and no handler caught it:
     /// the error leaves the function there.
     pub try_exits: std::collections::BTreeSet<BlockId>,

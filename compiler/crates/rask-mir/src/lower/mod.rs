@@ -2059,6 +2059,14 @@ impl<'a> MirContext<'a> {
         found
     }
 
+    /// Why the value at `node_id` moves rather than copies, or `None` when
+    /// the checker's type for it is Copy. A type the checker didn't record
+    /// moves, for no reason it can name.
+    pub fn move_cause(&self, node_id: NodeId) -> Option<rask_check::MoveCause> {
+        let ty = self.lookup_raw_type(node_id)?;
+        (!self.type_defs.is_copy(&ty)).then(|| self.type_defs.move_cause(&ty, &rask_layout::no_params, &|_| false))
+    }
+
     /// Is a value of this checked type text: a `string`, or a nominal type
     /// over one? Its MIR type is a `Buffer` either way, and so is `bytes`, so
     /// this is the question to ask wherever text and bytes behave differently.
@@ -4467,12 +4475,12 @@ impl<'a> MirLowerer<'a> {
         }
         let mut caps: Vec<Cap> = free
             .iter()
-            .map(|(name, id, ty, copy)| Cap {
+            .map(|(name, id, ty, moves)| Cap {
                 outer: *id,
                 name: name.clone(),
                 ty: ty.clone(),
                 by_ref: Self::is_ref_capturable(ty),
-                copy: *copy,
+                copy: moves.is_none(),
             })
             .collect();
         let res_index = resource.map(|res| {
@@ -6417,7 +6425,7 @@ impl<'a> MirLowerer<'a> {
         &self,
         body: &Expr,
         params: &[rask_ast::expr::ClosureParam],
-    ) -> Vec<(String, LocalId, MirType, bool)> {
+    ) -> Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)> {
         let mut free = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let bound: std::collections::HashSet<String> =
@@ -6434,7 +6442,7 @@ impl<'a> MirLowerer<'a> {
         id: rask_ast::NodeId,
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, bool)>,
+        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
     ) {
         if bound.contains(name) || seen.contains(name) {
             return;
@@ -6442,11 +6450,7 @@ impl<'a> MirLowerer<'a> {
         if let Some((local_id, ty)) = self.locals.get(name) {
             seen.insert(name.to_string());
             // The checker's answer, for `ClosureCapture::copy`.
-            let copy = self
-                .ctx
-                .lookup_raw_type(id)
-                .is_some_and(|t| self.ctx.type_defs.is_copy(&t));
-            free.push((name.to_string(), *local_id, ty.clone(), copy));
+            free.push((name.to_string(), *local_id, ty.clone(), self.ctx.move_cause(id)));
         }
     }
 
@@ -6457,7 +6461,7 @@ impl<'a> MirLowerer<'a> {
         pattern: &rask_ast::expr::Pattern,
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, bool)>,
+        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
     ) {
         use rask_ast::expr::PatternKind;
         match &pattern.kind {
@@ -6488,7 +6492,7 @@ impl<'a> MirLowerer<'a> {
         expr: &Expr,
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, bool)>,
+        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
     ) {
         use rask_ast::expr::ExprKind;
         match &expr.kind {
@@ -6655,7 +6659,7 @@ impl<'a> MirLowerer<'a> {
         stmts: &[rask_ast::stmt::Stmt],
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, bool)>,
+        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
     ) {
         let mut local_bound = bound.clone();
         for stmt in stmts {
@@ -6682,7 +6686,7 @@ impl<'a> MirLowerer<'a> {
         stmt: &rask_ast::stmt::Stmt,
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, bool)>,
+        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
     ) {
         use rask_ast::stmt::{ForBinding, StmtKind};
         match &stmt.kind {

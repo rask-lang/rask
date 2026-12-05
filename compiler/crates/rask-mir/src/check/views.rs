@@ -1021,6 +1021,8 @@ fn box_holder_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<
                         used: stmt.span,
                         moved,
                         maybe: false,
+                        // A box's contents: the box is what moved.
+                        cause: rask_check::MoveCause::Unknown,
                     }));
                     break;
                 }

@@ -38,6 +38,8 @@ pub struct UseAfterMove {
     pub moved: Span,
     /// Handed on along some paths into the read, not all.
     pub maybe: bool,
+    /// Why its type moves rather than copies.
+    pub cause: rask_check::MoveCause,
 }
 
 /// Who owns a value the frame only reads.
@@ -70,7 +72,7 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
     if let Some(h) = func.holds.iter().find(|h| h.item == Some(l)) {
         return func
             .moving_locals
-            .contains(&l)
+            .contains_key(&l)
             .then(|| Lender::LoopItem { collection: h.collection.clone(), loop_at: h.at });
     }
     let d = *func.declared_params.iter().find(|d| d.local == l)?;
@@ -182,8 +184,6 @@ pub enum Finding {
     /// A task that leaves its block carries `name`, which this frame only
     /// borrows from `lender` (conc.async/S5).
     TaskCarriesLoan { name: String, at: Span, lender: Loaner },
-    /// `[x; n]` of a `ty` that moves.
-    RepeatNotCopy { ty: String, at: Span },
     /// A task and the code beside it share a rack, and one side writes it.
     SharedGraphWrite { what: String, at: Span },
     /// A closure a `Staged` buffer keeps captured a link (E0963).
@@ -419,6 +419,10 @@ impl Frame<'_> {
         self.func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone()).unwrap_or_default()
     }
 
+    fn cause_of(&self, l: LocalId) -> rask_check::MoveCause {
+        self.func.moving_locals.get(&l).cloned().unwrap_or(rask_check::MoveCause::Unknown)
+    }
+
     /// Hand `v` on at `at`. A parameter the caller only lent can't be; that
     /// is reported, and the value is taken as still there so its later reads
     /// aren't reported too.
@@ -500,7 +504,7 @@ impl Frame<'_> {
 
     fn variable(&self, l: LocalId) -> Option<LocalId> {
         let r = self.root.get(&l).copied().unwrap_or(l);
-        self.func.moving_locals.contains(&r).then_some(r)
+        self.func.moving_locals.contains_key(&r).then_some(r)
     }
 
     /// `l` as a linear variable, through the temporaries that hold it.
@@ -1061,11 +1065,6 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         .collect();
     let mut found = check_moves(func, modes);
     found.extend(carried);
-    // `[sh; 2]` stores `sh` twice, a use after its move to the checks
-    // above: the same mistake, said less clearly.
-    let in_repeat = |at: Span| func.repeats.iter().any(|r| at.start <= r.at.start && r.at.end <= at.end);
-    found.retain(|f| !matches!(f, Finding::UseAfterMove(u) if in_repeat(u.used)));
-    found.extend(func.repeats.iter().map(|r| Finding::RepeatNotCopy { ty: r.ty.clone(), at: r.at }));
     found
 }
 
@@ -1099,7 +1098,7 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
                 _ => continue,
             };
             let r = root.get(&src).copied().unwrap_or(src);
-            if func.moving_locals.contains(&r) {
+            if func.moving_locals.contains_key(&r) {
                 root.insert(*dst, r);
                 grew = true;
             }
@@ -1286,7 +1285,6 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         | Finding::SideBound { at, .. }
         | Finding::TaskWriteLost { at, .. }
         | Finding::TaskCarriesLoan { at, .. }
-        | Finding::RepeatNotCopy { at, .. }
         | Finding::ArgsAtOnce { at, .. }
         | Finding::SharedGraphWrite { at, .. }
         | Finding::StagedFnHoldsLink { at }
@@ -1473,6 +1471,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                     used: at,
                     moved,
                     maybe: state.get(&v).is_some_and(|g| g.maybe_moved()),
+                    cause: frame.cause_of(v),
                 }));
             }
         }
@@ -1553,6 +1552,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                     used: stmt.span,
                     moved: stmt.span,
                     maybe: false,
+                    cause: frame.cause_of(v),
                 }));
                 continue;
             }
@@ -1601,7 +1601,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
             if frame.func.linear_locals.contains(&d) {
                 frame.overwrite(d, stmt.span, state, report);
             }
-            if frame.func.moving_locals.contains(&d) || frame.func.linear_locals.contains(&d) {
+            if frame.func.moving_locals.contains_key(&d) || frame.func.linear_locals.contains(&d) {
                 state.remove(&d);
             }
             // `none`, or a niche optional's sentinel, holds nothing to consume.

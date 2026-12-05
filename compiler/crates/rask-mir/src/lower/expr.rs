@@ -2233,14 +2233,6 @@ impl<'a> MirLowerer<'a> {
     fn lower_array_repeat(&mut self, value: &Expr, count: &Expr) -> Result<TypedOperand, LoweringError> {
             // Expand to a fixed-size array, the same as a literal.
             if let Some(len) = self.constant_array_length(count) {
-                // Judged by the declared body, so a generic one is judged
-                // once with an unbounded `T` moving, whatever its instance.
-                if let Some(declared) = self.ctx.node_types.global.get(&value.id) {
-                    if self.ctx.declared_verdict(declared) == rask_check::CopyVerdict::Move {
-                        let ty = self.ctx.type_defs.resolve_type_names(declared).to_string();
-                        self.builder.note_repeat(ty, value.span);
-                    }
-                }
                 let (val, elem_ty) = self.lower_expr(value)?;
                 let elem_size = rask_layout::size_of(&elem_ty, self.ctx.target());
                 let inline = elem_ty.stored_inline_in_array();
@@ -2424,8 +2416,8 @@ impl<'a> MirLowerer<'a> {
             // the scalar through it (writes store through it; see stmt.rs).
             if let Some(sty) = self.meta(name).and_then(|m| m.scalar_through_ptr.clone()) {
                 if let Some((id, _)) = self.locals.get(name).cloned() {
-                    if self.ctx.lookup_raw_type(expr.id).is_some_and(|t| !self.ctx.type_defs.is_copy(&t)) {
-                        self.builder.note_moving(id);
+                    if let Some(cause) = self.ctx.move_cause(expr.id) {
+                        self.builder.note_moving(id, cause);
                     }
                     // A container `mutate` parameter given away whole: the
                     // slot holds its handle, and the caller's unwinding frees
@@ -2468,8 +2460,8 @@ impl<'a> MirLowerer<'a> {
                 }
             }
             if let Some((id, ty)) = self.locals.get(name).cloned() {
-                if self.ctx.lookup_raw_type(expr.id).is_some_and(|t| !self.ctx.type_defs.is_copy(&t)) {
-                    self.builder.note_moving(id);
+                if let Some(cause) = self.ctx.move_cause(expr.id) {
+                    self.builder.note_moving(id, cause);
                 }
                 // A variable the body reaches by address, given away: a `for`
                 // body over a sequence moving one of the loop's variables. The

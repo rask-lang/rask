@@ -14,14 +14,8 @@ pub struct OwnershipError {
 /// Why a value was moved instead of copied.
 #[derive(Debug, Clone)]
 pub enum MoveReason {
-    /// Type exceeds the 16-byte copy threshold.
-    SizeExceedsThreshold { type_name: String, size: usize },
-    /// Type owns heap memory (String, Vec, Map).
-    OwnsHeapMemory { type_name: String },
-    /// Type is marked @unique.
-    Unique { type_name: String },
-    /// Type is marked @resource.
-    Resource { type_name: String },
+    /// The type itself moves: its size, heap memory, `@unique`, `@resource`.
+    Type(rask_check::MoveCause),
     /// A `Link<T>` whose node was deleted. Not a move at all: the pointer stayed
     /// put and the thing it pointed at was freed, so every name for it is dead.
     /// The move checker is only the mechanism that proves it (analysis.fourth-option).
@@ -38,8 +32,6 @@ pub enum MoveReason {
     /// The binding holds an `Owned` box — `own` allocated it and something has
     /// already consumed it, so a second use is a second free (mem.linear/L3).
     Owned,
-    /// Unknown or generic type.
-    Unknown,
 }
 
 /// The kind of ownership error.
@@ -76,13 +68,6 @@ pub enum OwnershipErrorKind {
     TaskCapturesBorrow {
         name: String,
         lender: Lender,
-    },
-
-    /// mem.value/VS11: `[x; n]` copies `x` into every slot, and `x` moves.
-    #[error("`[x; n]` repeats a `{ty}`, which isn't Copy")]
-    RepeatNotCopy {
-        ty: String,
-        reason: MoveReason,
     },
 
     /// mem.closures/CV4: a carrying closure holds a value that can't be

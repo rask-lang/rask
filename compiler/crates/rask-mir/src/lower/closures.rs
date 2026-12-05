@@ -387,7 +387,7 @@ impl<'a> MirLowerer<'a> {
             crate::CaptureAccess::Borrowed
         };
         let mut captures = crate::stmt::lay_out_captures(
-            free_vars.iter().map(|(_, id, ty, copy)| (*id, ty.clone(), by_ref, *copy)),
+            free_vars.iter().map(|(_, id, ty, moves)| (*id, ty.clone(), by_ref, moves.is_none())),
             self.ctx.target(),
         );
         // CM3: a carried capture that is a lent parameter of this frame is the
@@ -416,8 +416,10 @@ impl<'a> MirLowerer<'a> {
         }
         // A capture carried in by value moves the variable into the closure,
         // which the ownership check reads as a move like any other.
-        for cap in captures.iter().filter(|c| !c.by_ref && !c.copy && !c.lent && c.owns.is_some()) {
-            self.builder.note_moving(cap.local_id);
+        for (cap, (.., moves)) in captures.iter().zip(free_vars.iter()) {
+            if let (false, Some(cause), false, Some(_)) = (cap.by_ref, moves, cap.lent, &cap.owns) {
+                self.builder.note_moving(cap.local_id, cause.clone());
+            }
         }
 
         // 4. Synthesize a MIR function for the closure body.
@@ -826,23 +828,23 @@ impl<'a> MirLowerer<'a> {
             ForBinding::Tuple(_) => format!("__seq_item_{}", self.closure_counter),
         };
         // The body's free variables, minus whatever the binding introduces.
-        let mut free_vars: Vec<(String, LocalId, MirType, bool)> = self
+        let mut free_vars: Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)> = self
             .collect_free_vars_block(body)
             .into_iter()
             .filter(|(name, _, _, _)| !names.contains(name))
             .collect();
         // The two the loop just made are captured like any other local, so a
         // `return` in the body writes the enclosing frame's storage.
-        free_vars.push((format!("__flag_{closure_name}"), ret_flag, MirType::I64, true));
+        free_vars.push((format!("__flag_{closure_name}"), ret_flag, MirType::I64, None));
         if let Some(v) = ret_value {
-            free_vars.push((format!("__value_{closure_name}"), v, outer_ret.clone(), false));
+            free_vars.push((format!("__value_{closure_name}"), v, outer_ret.clone(), Some(rask_check::MoveCause::Unknown)));
         }
 
         // A scope-limited closure borrows (mem.closures/MC1). The sequence
         // only calls it, so it never outlives this frame — see
         // `transform::addr_taken` for why that matters.
         let captures = crate::stmt::lay_out_captures(
-            free_vars.iter().map(|(_, id, ty, copy)| (*id, ty.clone(), true, *copy)),
+            free_vars.iter().map(|(_, id, ty, moves)| (*id, ty.clone(), true, moves.is_none())),
             self.ctx.target(),
         );
 
@@ -1211,7 +1213,7 @@ impl<'a> MirLowerer<'a> {
     pub(super) fn collect_free_vars_block(
         &self,
         body: &[Stmt],
-    ) -> Vec<(String, LocalId, MirType, bool)> {
+    ) -> Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)> {
         let mut free = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let bound = std::collections::HashSet::new();

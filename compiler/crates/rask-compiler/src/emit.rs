@@ -779,10 +779,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
             use rask_ownership::OwnershipErrorKind as K;
             let (kind, span) = match f {
                 Finding::UseAfterMove(u) => {
-                    // Why the type moves (heap memory, size, `@unique`) is
-                    // worked out from checker types by the tree checker today;
-                    // it comes here when that walk is deleted.
-                    let reason = rask_ownership::MoveReason::Unknown;
+                    let reason = rask_ownership::MoveReason::Type(u.cause);
                     let kind = if u.maybe {
                         K::UseAfterMaybeMove { name: u.name, moved_at: u.moved, reason }
                     } else {
@@ -1042,9 +1039,6 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::StagedFnHoldsLink { at } => (K::StagedFnHoldsLink, at),
                 Finding::ArgsAtOnce { what, at } => (K::ParallelArgsConflict { what, other_span: at }, at),
                 Finding::TaskWriteLost { name, at, spawn_at } => (K::TaskWriteLost { name, spawn_span: spawn_at }, at),
-                Finding::RepeatNotCopy { ty, at } => {
-                    (K::RepeatNotCopy { ty, reason: rask_ownership::MoveReason::Unknown }, at)
-                }
                 Finding::TaskCarriesLoan { name, at, lender } => {
                     let lender = match lender {
                         rask_mir::check::Loaner::Caller => rask_ownership::Lender::Caller,

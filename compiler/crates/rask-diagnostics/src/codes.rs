@@ -784,7 +784,7 @@ impl Default for ErrorCodeRegistry {
                 "E0978" => ("a field read on an optional", Type,
                     "An optional has no fields of its own, and nothing about `x` proves the payload is there: `if x?` is a plain boolean and doesn't change `x`'s type (type.optionals/OPT19). `x?.field` reads the field when the value is present and gives `none` otherwise; `if x? as v` binds the payload so `v.field` is an ordinary read.",
                     "let user = find(id)\nprintln(user.name)              // error: `user` may be absent\n// fix: chain, or bind first\nprintln(user?.name ?? \"anon\")\nif user? as u { println(u.name) }"),
-                "E0979" => ("an array repeat of a value that isn't Copy", Ownership,
+                "E0979" => ("an array repeat of a value that isn't Copy", Type,
                     "`[x; n]` puts a copy of the same `x` into every slot, so `x` has to be Copy (mem.value/VS11). A value that moves (a `Vec`, a string-holding struct over 16 bytes, anything @unique or a resource) would end up with n owners, and each would free it. Build the elements one at a time instead.",
                     "let rows = [row(\"a\"); 3]   // error: `Row` owns heap memory\n// fix: one element each\nmut rows: Vec<Row> = Vec.new()\nfor _ in 0..3 { rows.push(row(\"a\")) }"),
                 "E0980" => ("a value over 64 KiB", Type,

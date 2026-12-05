@@ -115,24 +115,6 @@ impl ToDiagnostic for crate::OwnershipError {
                 .with_why("a task whose handle leaves the block that spawned it carries what it names. A Copy value is copied in; anything else would be freed twice, and a generic body is asked for each type it's called with [conc.async/S5, type.generics/G6]")
             }
 
-            RepeatNotCopy { ty, reason } => {
-                use crate::MoveReason;
-                let because = match reason {
-                    MoveReason::SizeExceedsThreshold { size, .. } => {
-                        format!("`{ty}` is {size} bytes, over the 16-byte copy threshold")
-                    }
-                    MoveReason::OwnsHeapMemory { .. } => format!("`{ty}` owns heap memory"),
-                    MoveReason::Unique { .. } => format!("`{ty}` is @unique"),
-                    MoveReason::Resource { .. } => format!("`{ty}` is a resource"),
-                    _ => format!("`{ty}` moves rather than copies"),
-                };
-                Diagnostic::error(format!("`[x; n]` repeats a `{ty}`, which isn't Copy"))
-                    .with_code("E0979")
-                    .with_primary(self.span, because)
-                    .with_help("build each element on its own: push them into a `Vec` in a loop")
-                    .with_why("every slot of `[x; n]` gets a copy of the same `x`, and a value that moves would end up with n owners [mem.value/VS11]")
-            }
-
             UseAfterMove { name, moved_at, reason }
                 if matches!(reason, crate::MoveReason::LinkDeleted) =>
             {
@@ -636,7 +618,7 @@ impl ToDiagnostic for crate::OwnershipError {
             UseAfterMove { name, moved_at, reason } => {
                 use crate::MoveReason;
                 let (note, help) = match reason {
-                    MoveReason::SizeExceedsThreshold { type_name, size } => (
+                    MoveReason::Type(rask_check::MoveCause::SizeExceedsThreshold { type_name, size }) => (
                         format!(
                             "`{}` is {} bytes (copy threshold is 16) — assignment moves instead of copying",
                             type_name, size
@@ -646,7 +628,7 @@ impl ToDiagnostic for crate::OwnershipError {
                             name
                         ),
                     ),
-                    MoveReason::OwnsHeapMemory { type_name } => (
+                    MoveReason::Type(rask_check::MoveCause::OwnsHeapMemory { type_name }) => (
                         format!(
                             "`{}` owns heap memory — assignment moves instead of copying",
                             type_name
@@ -656,14 +638,14 @@ impl ToDiagnostic for crate::OwnershipError {
                             name
                         ),
                     ),
-                    MoveReason::Unique { type_name } => (
+                    MoveReason::Type(rask_check::MoveCause::Unique { type_name }) => (
                         format!("`{}` is @unique — implicit copy is disabled", type_name),
                         format!(
                             "add `{}.clone()` if the type supports it",
                             name
                         ),
                     ),
-                    MoveReason::Resource { type_name } => (
+                    MoveReason::Type(rask_check::MoveCause::Resource { type_name }) => (
                         format!(
                             "`{}` is a resource: it's consumed exactly once, and it can't be copied or cloned",
                             type_name
@@ -692,7 +674,7 @@ impl ToDiagnostic for crate::OwnershipError {
                          value into a second box"
                             .to_string(),
                     ),
-                    MoveReason::Unknown => (
+                    MoveReason::Type(rask_check::MoveCause::Unknown) => (
                         format!("`{}` was moved — assignment transfers ownership", name),
                         format!(
                             "add `{}.clone()` if you need a separate copy",
@@ -711,7 +693,7 @@ impl ToDiagnostic for crate::OwnershipError {
             UseAfterMaybeMove { name, moved_at, reason } => {
                 use crate::MoveReason;
                 let note = match reason {
-                    MoveReason::Resource { type_name } => format!(
+                    MoveReason::Type(rask_check::MoveCause::Resource { type_name }) => format!(
                         "`{}` is @resource — moved on one branch but not the other",
                         type_name
                     ),

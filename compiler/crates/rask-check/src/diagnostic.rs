@@ -1822,6 +1822,24 @@ impl ToDiagnostic for crate::TypeError {
                     ))
             }
 
+            RepeatNotCopy { ty, cause, span } => {
+                use crate::MoveCause;
+                let because = match cause {
+                    MoveCause::SizeExceedsThreshold { size, .. } => {
+                        format!("`{ty}` is {size} bytes, over the 16-byte copy threshold")
+                    }
+                    MoveCause::OwnsHeapMemory { .. } => format!("`{ty}` owns heap memory"),
+                    MoveCause::Unique { .. } => format!("`{ty}` is @unique"),
+                    MoveCause::Resource { .. } => format!("`{ty}` is a resource"),
+                    MoveCause::Unknown => format!("`{ty}` moves rather than copies"),
+                };
+                Diagnostic::error(format!("`[x; n]` repeats a `{ty}`, which isn't Copy"))
+                    .with_code("E0979")
+                    .with_primary(*span, because)
+                    .with_help("build each element on its own: push them into a `Vec` in a loop")
+                    .with_why("every slot of `[x; n]` gets a copy of the same `x`, and a value that moves would end up with n owners [mem.value/VS11]")
+            }
+
             SmallTypeTooBig { type_name, size, field, span } => {
                 let (label, fix) = match field {
                     Some((field, field_size)) => (

@@ -4208,24 +4208,6 @@ impl<'a> OwnershipChecker<'a> {
             ExprKind::ArrayRepeat { value, count } => {
                 self.check_expr(value);
                 self.check_expr(count);
-                // mem.value/VS11: every slot gets a copy of the one value, so
-                // the value has to be Copy. A `Vec` repeated three times was
-                // one buffer with three owners, freed three times (#2050). A
-                // generic body is judged once with its unbounded parameters
-                // moving; its instances add nothing.
-                if self.instance.is_none() {
-                    if let Some(ty) = self.node_ty(&value.id).cloned() {
-                        if self.copy_verdict_params_move(&ty) == CopyVerdict::Move {
-                            self.errors.push(OwnershipError {
-                                kind: OwnershipErrorKind::RepeatNotCopy {
-                                    ty: self.program.types.resolve_type_names(&ty).to_string(),
-                                    reason: self.move_reason(&ty),
-                                },
-                                span: value.span,
-                            });
-                        }
-                    }
-                }
             }
             ExprKind::Tuple(_) => {
                 self.check_and_consume_parts(expr);
@@ -7105,7 +7087,7 @@ impl<'a> OwnershipChecker<'a> {
     fn move_reason_for_at(&self, name: &str, at: Span) -> MoveReason {
         match self.binding_types.get(name) {
             Some(ty) => self.move_reason_at(name, ty, at),
-            None => MoveReason::Unknown,
+            None => MoveReason::Type(rask_check::MoveCause::Unknown),
         }
     }
 
@@ -7115,95 +7097,11 @@ impl<'a> OwnershipChecker<'a> {
         if self.is_link_type(ty) {
             return MoveReason::LinkDeleted;
         }
-        let type_name = format!("{}", self.program.types.display_type_names(ty));
-        // Before size: a resource moves because it's linear, and blaming the
-        // copy threshold suggested `.clone()` on a value that has none.
-        if self.type_is_resource(ty) {
-            return MoveReason::Resource { type_name };
-        }
-        match ty {
-            // String and bytes are Copy (S1) — this branch shouldn't be reached
-            Type::String | Type::Bytes => MoveReason::Unknown,
-            Type::Generic { base, args } => {
-                let base_name = self.program.types.type_name(*base);
-                // The compiler-native generics have no fields to blame — same
-                // gap `is_copy` has to work around for the same reason.
-                if self.program.types.is_handle(*base) {
-                    if matches!(base_name.as_str(), "Vec" | "Map") {
-                        MoveReason::OwnsHeapMemory { type_name }
-                    } else {
-                        MoveReason::Unknown
-                    }
-                } else if let Some(def) = self.program.types.get(*base) {
-                    match def {
-                        rask_types::TypeDef::Struct { type_params, fields, is_unique, .. } => {
-                            if *is_unique {
-                                return MoveReason::Unique { type_name };
-                            }
-                            let subst = rask_check::TypeTable::generic_field_subst(type_params, args);
-                            let all_fields_copy = fields.iter()
-                                .all(|(_, t)| self.is_copy(&rask_check::TypeTable::substitute_generic_field(t, &subst)));
-                            if all_fields_copy {
-                                MoveReason::SizeExceedsThreshold { type_name, size: self.program.types.copy_size(ty, &|n| self.names_type_param(n)) }
-                            } else {
-                                MoveReason::OwnsHeapMemory { type_name }
-                            }
-                        }
-                        rask_types::TypeDef::Enum { type_params, variants, .. } => {
-                            let subst = rask_check::TypeTable::generic_field_subst(type_params, args);
-                            let all_copy = variants.iter().all(|(_, data)| data.iter()
-                                .all(|t| self.is_copy(&rask_check::TypeTable::substitute_generic_field(t, &subst))));
-                            if all_copy {
-                                MoveReason::SizeExceedsThreshold { type_name, size: self.program.types.copy_size(ty, &|n| self.names_type_param(n)) }
-                            } else {
-                                MoveReason::OwnsHeapMemory { type_name }
-                            }
-                        }
-                        _ => MoveReason::Unknown,
-                    }
-                } else {
-                    MoveReason::Unknown
-                }
-            }
-            Type::Named(type_id) => {
-                if let Some(def) = self.program.types.get(*type_id) {
-                    match def {
-                        rask_types::TypeDef::Struct { fields, is_unique, .. } => {
-                            // U1: @unique types report as Unique, not size/heap
-                            if *is_unique {
-                                return MoveReason::Unique { type_name };
-                            }
-                            let all_fields_copy = fields.iter().all(|(_, t)| self.is_copy(t));
-                            if all_fields_copy {
-                                MoveReason::SizeExceedsThreshold { type_name, size: self.program.types.copy_size(ty, &|n| self.names_type_param(n)) }
-                            } else {
-                                MoveReason::OwnsHeapMemory { type_name }
-                            }
-                        }
-                        rask_types::TypeDef::Enum { variants, .. } => {
-                            let all_copy = variants.iter().all(|(_, data)| data.iter().all(|t| self.is_copy(t)));
-                            if all_copy {
-                                MoveReason::SizeExceedsThreshold { type_name, size: self.program.types.copy_size(ty, &|n| self.names_type_param(n)) }
-                            } else {
-                                MoveReason::OwnsHeapMemory { type_name }
-                            }
-                        }
-                        _ => MoveReason::Unknown,
-                    }
-                } else {
-                    MoveReason::Unknown
-                }
-            }
-            Type::Result { .. } | Type::Union(_) => MoveReason::OwnsHeapMemory { type_name },
-            _ => {
-                let size = self.program.types.copy_size(ty, &|n| self.names_type_param(n));
-                if size > 16 {
-                    MoveReason::SizeExceedsThreshold { type_name, size }
-                } else {
-                    MoveReason::Unknown
-                }
-            }
-        }
+        MoveReason::Type(self.program.types.move_cause(
+            ty,
+            &|n| self.names_type_param(n),
+            &|n| self.copy_params.contains(n),
+        ))
     }
 
 
@@ -7218,7 +7116,7 @@ impl<'a> OwnershipChecker<'a> {
         if let Some(ty) = self.binding_types.get(name) {
             self.move_reason(ty)
         } else {
-            MoveReason::Unknown
+            MoveReason::Type(rask_check::MoveCause::Unknown)
         }
     }
 

@@ -713,6 +713,14 @@ pub enum TypeError {
         elem: String,
         span: Span,
     },
+    /// `[x; n]` of a value that moves (mem.value/VS11).
+    #[error("`[x; n]` repeats a `{ty}`, which isn't Copy")]
+    RepeatNotCopy {
+        /// The value's type as written: `T` in a generic body.
+        ty: String,
+        cause: crate::MoveCause,
+        span: Span,
+    },
     /// A `@small` struct over the 16-byte copy threshold (mem.value/SM2).
     #[error("`@small` type `{type_name}` outgrew the copy threshold")]
     SmallTypeTooBig {
@@ -2300,6 +2308,7 @@ impl TypeError {
             | SmallTypeTooBig { .. }
             | KeepsLentItems { .. }
             | ZipOfLentItems { .. }
+            | RepeatNotCopy { .. }
             | SmallInstanceTooBig { .. }
             | WithNeedsElementOrBox { .. }
             | WithOverCall { .. }

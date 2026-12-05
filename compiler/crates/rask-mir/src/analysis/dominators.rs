@@ -253,7 +253,6 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             carrying_tasks: Default::default(),
-            repeats: Default::default(),
             try_exits: Default::default(),
             windows: Default::default(),
             lends_from: None,

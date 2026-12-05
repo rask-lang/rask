@@ -56,7 +56,6 @@ impl BlockBuilder {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             carrying_tasks: Default::default(),
-            repeats: Default::default(),
             try_exits: Default::default(),
             windows: Default::default(),
             lends_from: None,
@@ -132,8 +131,8 @@ impl BlockBuilder {
     }
 
     /// `id` is a variable whose value moves rather than copies.
-    pub fn note_moving(&mut self, id: LocalId) {
-        self.function.moving_locals.insert(id);
+    pub fn note_moving(&mut self, id: LocalId, cause: rask_check::MoveCause) {
+        self.function.moving_locals.insert(id, cause);
     }
 
     /// `id` holds a module const's value.
@@ -273,10 +272,6 @@ impl BlockBuilder {
     /// `local` holds a `Local` box, or something with one inside.
     pub fn note_local_box(&mut self, local: LocalId) {
         self.function.local_boxes.insert(local);
-    }
-
-    pub fn note_repeat(&mut self, ty: String, at: rask_ast::Span) {
-        self.function.repeats.push(crate::Repeat { ty, at });
     }
 
     pub fn note_carrying_task(&mut self, closure: LocalId, at: rask_ast::Span, sources: Vec<(u32, LocalId)>) {
