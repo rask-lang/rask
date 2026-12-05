@@ -16,9 +16,9 @@ struct One<A> {
     public only: A
 }
 
-extend One<A> {
+extend One<A> where A: Cloneable {
     func get(self) -> A {
-        return self.only
+        return self.only.clone()
     }
 }
 
