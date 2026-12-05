@@ -55,7 +55,7 @@
 
 <section class="page">
     <h2>Why</h2>
-    <p class="lede prose">The languages with no garbage collector are hard to learn and hard to write. The easy ones have a collector, or run slowly, or both. Rask is my attempt at one that is easy to write and fast.</p>
+    <p class="lede prose">The languages with no garbage collector are hard to learn. The ones that are easy to learn have one. Rask is my attempt at easy without the collector.</p>
 
     <div class="tabs">
         <input type="radio" name="from" id="from-rust" checked>
@@ -115,7 +115,7 @@ func main() {
 
         <div class="idea tab-panel panel-go">
             <div>
-                <p>Go is the closest thing to what I wanted: easy to write, and fast. But it has a garbage collector, and it builds things it shouldn&rsquo;t: a nil pointer, an <code>err</code> nobody looked at, a file nobody closed. It also feels made for servers and backends more than for everything else. Rask aims to be as easy, with no collector, and with those three as compile errors.</p>
+                <p>Go is the closest thing to what I wanted: easy to write, and fast. But it has a garbage collector, and a nil pointer or an ignored <code>err</code> compiles fine and fails later. It also feels made for servers and backends more than for everything else. Rask aims to be as easy, with no collector, and with both of those as compile errors.</p>
                 <ul>
                     <li>No garbage collector. A value is freed when its owner goes out of scope.</li>
                     <li>No nil. A value that may be missing is a <code>T?</code>, and using it unchecked is a compile error.</li>
@@ -153,7 +153,7 @@ func main() {
 
         <div class="idea tab-panel panel-python">
             <div>
-                <p>Python is fast to write and slow to run, and its errors arrive when you run the program, not while you write it. Rask reads much the same, with <code>for x in xs</code>, <code>"{name}"</code> and <code>rask run file.rk</code>. It compiles to a native program, and a missing value or an unhandled error is reported before anything runs.</p>
+                <p>Python is fast to write and slow to run, and its errors arrive when you run the program, not while you write it. Rask aims to be as friendly to a newcomer, with code that reads like plain words: <code>i64 or ParseError</code>, <code>mutate cart</code>. It compiles to a native program, and a missing value or an unhandled error is reported before anything runs.</p>
                 <ul>
                     <li>Types are checked before the program runs, and a local rarely needs one written.</li>
                     <li>No <code>None</code> turning up three calls later. A missing value is a <code>T?</code> you have to handle.</li>
