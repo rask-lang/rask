@@ -136,6 +136,7 @@ pub(super) fn unpaid(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Find
                 maybe: !owed.all.contains(&d),
                 heap: false,
                 on_try: None,
+                consume: Vec::new(),
             });
         }
     }

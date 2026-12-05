@@ -286,7 +286,9 @@ pub struct MirFunction {
     /// The variables whose value has to be consumed exactly once (a
     /// resource, a `Heap`, a container of them), from the checker's type.
     /// The ownership check reports one still held where the function ends.
-    pub linear_locals: std::collections::BTreeSet<LocalId>,
+    /// Each comes with the calls that would consume it, spelled for the fix
+    /// (`conn.close()`, `drop(frame)`); empty when the type names none.
+    pub linear_locals: std::collections::BTreeMap<LocalId, Vec<String>>,
     /// Temporaries holding `none`: a linear variable given one owes nothing.
     pub empty_values: std::collections::BTreeSet<LocalId>,
     /// Locals holding a field read that isn't Copy: a view of storage the

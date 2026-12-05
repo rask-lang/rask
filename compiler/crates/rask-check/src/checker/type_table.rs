@@ -1975,6 +1975,63 @@ impl TypeTable {
         id.is_some_and(|id| self.is_resource_type_by_id(id))
     }
 
+    /// The calls that consume a value of type `ty` held in `name`, spelled
+    /// for a fix: `drop(frame)` for a `Heap` box, else each public
+    /// `take self` method in declaration order, with `…` standing in for any
+    /// arguments (`responder.respond(…)`).
+    ///
+    /// All of them rather than one: a `Transaction` has `commit` and
+    /// `rollback`, nothing in its declaration says which is the cleanup, and
+    /// naming the wrong one in an `ensure` commits half-done work on every
+    /// error exit. Private helpers (`Process.finish`) are left out, and so is
+    /// a method from a narrower `extend`: `extend Vec<u8>`'s `freeze` isn't a
+    /// way to consume a `Vec<Conn>`.
+    pub fn consume_calls(&self, ty: &Type, name: &str) -> Vec<String> {
+        if ty.heap_payload().is_some() {
+            return vec![format!("drop({})", name)];
+        }
+        let (id, args) = match ty {
+            Type::Named(id) => (Some(*id), Vec::new()),
+            Type::Generic { base, args } => (Some(*base), args.clone()),
+            Type::UnresolvedNamed(n) => (self.get_type_id(n), Vec::new()),
+            Type::UnresolvedGeneric { name, args } => (self.get_type_id(name), args.clone()),
+            _ => return Vec::new(),
+        };
+        let Some(id) = id else { return Vec::new() };
+        let methods = match self.get(id) {
+            Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) => methods,
+            _ => return Vec::new(),
+        };
+        methods
+            .iter()
+            .filter(|m| m.self_param == SelfParam::Take && m.is_public)
+            .filter(|m| self.header_fits(m, id, &args))
+            .map(|m| {
+                let args = if m.params.is_empty() { "" } else { "…" };
+                format!("{}.{}({})", name, m.name, args)
+            })
+            .collect()
+    }
+
+    /// Whether the receiver arguments `args` (names resolved) fit the header
+    /// of the `extend` block that declared `sig`. A concrete leaf has to be
+    /// the argument; a parameter binds anything.
+    pub fn header_fits(&self, sig: &MethodSig, base: TypeId, args: &[GenericArg]) -> bool {
+        if sig.owner_patterns.is_empty() {
+            return true;
+        }
+        let Some(bound) = super::bind_header_patterns(self, &sig.owner_patterns, args) else {
+            return false;
+        };
+        let params = self.get(base).map(|d| d.type_params().to_vec()).unwrap_or_default();
+        bound.iter().all(|(leaf, actual)| {
+            rask_ast::type_params::is_type_param_name(leaf)
+                || params.iter().any(|p| p == leaf)
+                || super::parse_type::resolve_type_expr(&TypeExpr::named(leaf), self)
+                    .is_ok_and(|t| self.resolve_type_names(&t) == self.resolve_type_names(actual))
+        })
+    }
+
     /// A `take self` method on `ty` is what consumes it, so its body owes
     /// nothing for `self`: a `@resource`'s own methods, and those of the
     /// compiler-provided owners whose linearity comes from what they hold

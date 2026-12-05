@@ -153,12 +153,12 @@ pub enum Finding {
     /// `Heap`, whose fix is `drop` rather than a consuming method.
     /// `on_try` when a failed `try` is what ends it, with where the value
     /// was acquired.
-    NotConsumed { name: String, at: Span, maybe: bool, heap: bool, on_try: Option<Span> },
+    NotConsumed { name: String, at: Span, maybe: bool, heap: bool, on_try: Option<Span>, consume: Vec<String> },
     /// A statement that runs while `name` owes a consumption with no
     /// cleanup committed for it, and commits nothing itself: a panic in it
     /// would leak the value (mem.linear/L7). `ensure` when the statement is
     /// an `ensure` whose body consumes none of what is owed.
-    CommitDeferred { name: String, at: Span, acquired_at: Span, ensure: bool },
+    CommitDeferred { name: String, at: Span, acquired_at: Span, ensure: bool, consume: Vec<String> },
     /// An `ensure` whose consumes were given away on some paths before the
     /// scope ends: it is cancelled on those and runs on the rest.
     EnsureMaybeConsumed { name: String, ensure_at: Span, consumed_at: Span },
@@ -169,7 +169,7 @@ pub enum Finding {
     /// cloned, so neither can the closure.
     CarriesUncloneable { name: String, ty: String, at: Span },
     /// A value that has to be consumed written over while still held.
-    Overwritten { name: String, at: Span },
+    Overwritten { name: String, at: Span, consume: Vec<String> },
     /// A field written over, or emptied, at `at` while a view of it is
     /// still read afterwards.
     ViewReplaced { view: crate::View, at: Span },
@@ -511,6 +511,10 @@ impl Frame<'_> {
         self.func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone()).unwrap_or_default()
     }
 
+    fn consume_of(&self, l: LocalId) -> Vec<String> {
+        self.func.linear_locals.get(&l).cloned().unwrap_or_default()
+    }
+
     fn cause_of(&self, l: LocalId) -> rask_check::MoveCause {
         self.func.moving_locals.get(&l).cloned().unwrap_or(rask_check::MoveCause::Unknown)
     }
@@ -570,7 +574,7 @@ impl Frame<'_> {
     /// hold the old one, which would be thrown away unconsumed.
     fn overwrite(&self, l: LocalId, at: Span, state: &State, report: &mut impl FnMut(Finding)) {
         if owes(state.get(&l).copied()) != Owes::No {
-            report(Finding::Overwritten { name: self.name_of(l), at });
+            report(Finding::Overwritten { name: self.name_of(l), at, consume: self.consume_of(l) });
         }
     }
 
@@ -578,7 +582,7 @@ impl Frame<'_> {
     fn held(&self, block: BlockId, at: Span, state: &State, report: &mut impl FnMut(Finding)) {
         let on_try = self.func.try_exits.contains(&block);
 
-        for &l in &self.func.linear_locals {
+        for &l in self.func.linear_locals.keys() {
             // Reported once, where it was bound.
             if self.func.chain_bindings.iter().any(|b| b.local == l) {
                 continue;
@@ -594,7 +598,7 @@ impl Frame<'_> {
             };
             let heap = self.func.locals.iter().any(|x| x.id == l && matches!(x.ty, MirType::Heap(_)));
             let on_try = on_try.then(|| self.acquired_at(l)).flatten();
-            report(Finding::NotConsumed { name: self.name_of(l), at, maybe, heap, on_try });
+            report(Finding::NotConsumed { name: self.name_of(l), at, maybe, heap, on_try, consume: self.consume_of(l) });
         }
     }
 
@@ -629,7 +633,7 @@ impl Frame<'_> {
     /// `l` as a linear variable, through the temporaries that hold it.
     fn linear(&self, l: LocalId) -> Option<LocalId> {
         let r = self.root.get(&l).copied().unwrap_or(l);
-        self.func.linear_locals.contains(&r).then_some(r)
+        self.func.linear_locals.contains_key(&r).then_some(r)
     }
 
     /// A part of a linear variable went on, or its variant was tested: it
@@ -1412,7 +1416,7 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
     // reaches the `let` owes nothing.
     let params: std::collections::HashSet<LocalId> = func.params.iter().map(|p| p.id).collect();
     entry[index[&func.entry_block]] = Some(
-        func.linear_locals.iter().filter(|l| !params.contains(l)).map(|l| (*l, Gone::Settled)).collect(),
+        func.linear_locals.keys().filter(|l| !params.contains(l)).map(|l| (*l, Gone::Settled)).collect(),
     );
     let mut work = vec![func.entry_block];
     while let Some(b) = work.pop() {
@@ -1616,7 +1620,7 @@ fn commit_windows(frame: &Frame, index: &HashMap<BlockId, usize>, entry: &[Optio
         gen(bi, at.index, &mut covered);
         Some(
             func.linear_locals
-                .iter()
+                .keys()
                 .copied()
                 .filter(|l| owes(state.get(l).copied()) != Owes::No && !covered.contains(l))
                 .filter(|l| func.locals.iter().chain(&func.params).any(|x| x.id == *l && x.name.is_some()))
@@ -1683,7 +1687,8 @@ fn commit_windows(frame: &Frame, index: &HashMap<BlockId, usize>, entry: &[Optio
                 continue;
             }
             let acquired_at = frame.acquired_at(l).unwrap_or(w.at);
-            found.push(Finding::CommitDeferred { name, at: w.at, acquired_at, ensure: w.kind == crate::WindowKind::Ensure });
+            let consume = frame.consume_of(l);
+            found.push(Finding::CommitDeferred { name, at: w.at, acquired_at, ensure: w.kind == crate::WindowKind::Ensure, consume });
         }
     }
     found
@@ -1851,10 +1856,10 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
             _ => {}
         }
         if let Some(d) = uses::stmt_def(stmt) {
-            if frame.func.linear_locals.contains(&d) {
+            if frame.func.linear_locals.contains_key(&d) {
                 frame.overwrite(d, stmt.span, state, report);
             }
-            if frame.func.moving_locals.contains_key(&d) || frame.func.linear_locals.contains(&d) {
+            if frame.func.moving_locals.contains_key(&d) || frame.func.linear_locals.contains_key(&d) {
                 state.remove(&d);
             }
             // `none`, or a niche optional's sentinel, holds nothing to consume.
@@ -1865,7 +1870,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                 MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Constant(_)), .. } => true,
                 _ => false,
             };
-            if empty && frame.func.linear_locals.contains(&d) {
+            if empty && frame.func.linear_locals.contains_key(&d) {
                 state.insert(d, Gone::Settled);
             }
         }

@@ -3642,25 +3642,13 @@ impl TypeChecker {
     /// declared `sig`? A concrete leaf has to be the argument; a parameter
     /// binds anything.
     fn header_fits(&self, sig: &MethodSig, base: crate::TypeId, args: &[GenericArg]) -> bool {
-        if sig.owner_patterns.is_empty() {
-            return true;
-        }
         let applied: Vec<GenericArg> = args
             .iter()
             .map(|a| match a {
                 GenericArg::Type(t) => GenericArg::Type(Box::new(self.resolve_named(&self.ctx.apply(t)))),
             })
             .collect();
-        let Some(bound) = crate::bind_header_patterns(&self.types, &sig.owner_patterns, &applied) else {
-            return false;
-        };
-        let params = self.types.get(base).map(|d| d.type_params().to_vec()).unwrap_or_default();
-        bound.iter().all(|(leaf, actual)| {
-            rask_ast::type_params::is_type_param_name(leaf)
-                || params.iter().any(|p| p == leaf)
-                || super::parse_type::resolve_type_expr(&rask_ast::ty::TypeExpr::named(leaf), &self.types)
-                    .is_ok_and(|t| self.resolve_named(&t) == self.resolve_named(actual))
-        })
+        self.types.header_fits(sig, base, &applied)
     }
 }
 

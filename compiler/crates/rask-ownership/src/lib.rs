@@ -9185,53 +9185,16 @@ impl<'a> OwnershipChecker<'a> {
             .retain(|c| !(c.block == block_id && c.dies_after <= index));
     }
 
-    /// The calls that consume resource `name`, spelled for a fix: `drop(frame)`
-    /// for a `Heap` box, else each public `take self` method in declaration
-    /// order, with `…` standing in for any arguments (`responder.respond(…)`).
-    ///
-    /// All of them rather than one: a `Transaction` has `commit` and
-    /// `rollback`, nothing in its declaration says which is the cleanup, and
-    /// naming the wrong one in an `ensure` commits half-done work on every
-    /// error exit. Private helpers (`Process.finish`) are left out.
+    /// The calls that consume resource `name`, spelled for a fix
+    /// (`TypeTable::consume_calls`).
     fn consume_calls(&self, name: &str) -> Vec<String> {
         if self.owned_bindings.contains(name) {
             return vec![format!("drop({})", name)];
         }
-        let Some(id) = self.binding_types.get(name).and_then(|t| self.named_type_id(t)) else {
-            return Vec::new();
-        };
-        let methods = match self.program.types.get(id) {
-            Some(rask_types::TypeDef::Struct { methods, .. } | rask_types::TypeDef::Enum { methods, .. }) => methods,
-            _ => return Vec::new(),
-        };
-        // A method from a narrower `extend` doesn't apply: `extend Vec<u8>`'s
-        // `freeze` isn't a way to consume a `Vec<Conn>`.
-        let args: Vec<String> = match self.binding_types.get(name) {
-            Some(Type::Generic { args, .. }) => args
-                .iter()
-                .map(|a| match a {
-                    rask_types::GenericArg::Type(t) => {
-                        format!("{}", self.program.types.resolve_type_names(t))
-                    }
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        let applies = |m: &&rask_types::MethodSig| {
-            m.owner_patterns.iter().zip(&args).all(|(pat, arg)| {
-                let pat = pat.to_string();
-                is_type_param_name(&pat) || pat == *arg
-            })
-        };
-        methods
-            .iter()
-            .filter(|m| m.self_param == rask_types::SelfParam::Take && m.is_public)
-            .filter(applies)
-            .map(|m| {
-                let args = if m.params.is_empty() { "" } else { "…" };
-                format!("{}.{}({})", name, m.name, args)
-            })
-            .collect()
+        match self.binding_types.get(name) {
+            Some(ty) => self.program.types.consume_calls(ty, name),
+            None => Vec::new(),
+        }
     }
 
     /// Check if a method call uses `take self`.

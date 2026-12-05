@@ -258,13 +258,14 @@ impl BlockBuilder {
         }
     }
 
-    /// `local` holds a value that has to be consumed exactly once.
-    pub fn note_linear(&mut self, local: LocalId) {
-        self.function.linear_locals.insert(local);
+    /// `local` holds a value that has to be consumed exactly once, by one of
+    /// `consume`.
+    pub fn note_linear(&mut self, local: LocalId, consume: Vec<String>) {
+        self.function.linear_locals.insert(local, consume);
     }
 
     pub fn is_linear(&self, local: LocalId) -> bool {
-        self.function.linear_locals.contains(&local)
+        self.function.linear_locals.contains_key(&local)
     }
 
     /// `local` holds `none`, which owes nothing.

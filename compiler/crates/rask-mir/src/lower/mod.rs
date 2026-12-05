@@ -5175,7 +5175,8 @@ impl<'a> MirLowerer<'a> {
             let consumes_itself = param.name == "self"
                 && checked_param.as_ref().is_some_and(|t| ctx.type_defs.take_self_consumes(t));
             if param.is_take && !consumes_itself && linear {
-                lowerer.builder.note_linear(local_id);
+                let consume = checked_param.as_ref().map(|t| ctx.type_defs.consume_calls(t, &param.name)).unwrap_or_default();
+                lowerer.builder.note_linear(local_id, consume);
                 let debts = checked_param.as_ref().map(|t| lowerer.field_debts(t, 0)).unwrap_or_default();
                 lowerer.note_field_debts(local_id, &param.name, debts);
             }

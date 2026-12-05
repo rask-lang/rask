@@ -204,7 +204,7 @@ impl<'f, 'a> Walk<'f, 'a> {
 
     fn owns_pointee(&self, l: LocalId) -> bool {
         let f = self.frame.func;
-        f.linear_locals.contains(&l) || f.declared_params.iter().any(|p| p.local == l && p.linear)
+        f.linear_locals.contains_key(&l) || f.declared_params.iter().any(|p| p.local == l && p.linear)
     }
 
     fn op_of(&self, state: &State, op: &MirOperand) -> BTreeSet<LocalId> {

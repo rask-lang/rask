@@ -1916,7 +1916,7 @@ impl<'a> MirLowerer<'a> {
                 continue;
             }
             if let Some(&(local, _)) = self.locals.get(name) {
-                self.builder.note_linear(local);
+                self.builder.note_linear(local, self.ctx.type_defs.consume_calls(ty, name));
                 self.linear_bindings.insert(local, self.ctx.type_defs.resolve_type_names(ty).to_string());
                 let debts = self.field_debts(ty, 0);
                 self.note_field_debts(local, name, debts);

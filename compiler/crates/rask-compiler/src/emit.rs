@@ -875,21 +875,21 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (K::LinearCaptureCarried { name, ty: Some(ty).filter(|t| !t.is_empty()) }, at)
                 }
                 Finding::CarriesUncloneable { name, ty, at } => (K::CarriesUncloneable { captured: name, ty }, at),
-                Finding::Overwritten { name, at } => (K::LinearOverwritten { name, consume: Vec::new() }, at),
-                Finding::CommitDeferred { name, at, acquired_at, ensure: true } => {
-                    (K::EnsureConsumesNothing { name, acquired_at, consume: Vec::new() }, at)
+                Finding::Overwritten { name, at, consume } => (K::LinearOverwritten { name, consume }, at),
+                Finding::CommitDeferred { name, at, acquired_at, ensure: true, consume } => {
+                    (K::EnsureConsumesNothing { name, acquired_at, consume }, at)
                 }
-                Finding::CommitDeferred { name, at, acquired_at, ensure: false } => {
-                    (K::ResourceCommitDeferred { name, acquired_at, consume: Vec::new() }, at)
+                Finding::CommitDeferred { name, at, acquired_at, ensure: false, consume } => {
+                    (K::ResourceCommitDeferred { name, acquired_at, consume }, at)
                 }
                 Finding::EnsureMaybeConsumed { name, ensure_at, consumed_at } => {
                     (K::EnsureMaybeConsumed { name, ensure_at, consumed_at }, ensure_at)
                 }
                 Finding::NotConsumed { name, at, heap: true, .. } => (K::OwnedNotConsumed { name }, at),
-                Finding::NotConsumed { name, at, on_try: Some(acquired_at), .. } => {
-                    (K::ResourceLeaksOnTry { name, acquired_at, consume: Vec::new() }, at)
+                Finding::NotConsumed { name, at, on_try: Some(acquired_at), consume, .. } => {
+                    (K::ResourceLeaksOnTry { name, acquired_at, consume }, at)
                 }
-                Finding::NotConsumed { name, at, .. } => (K::ResourceNotConsumed { name, consume: Vec::new() }, at),
+                Finding::NotConsumed { name, at, consume, .. } => (K::ResourceNotConsumed { name, consume }, at),
                 Finding::ViewReplaced { view, at } => (
                     K::ViewOutlivedReplace {
                         name: view.bound.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| view.path.clone()),
