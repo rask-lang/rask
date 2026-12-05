@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure inside an `ensure` that pushes its own `i64` parameter copies it.
+//
+// The syntax-tree walk checked an `ensure` body without asking whether the
+// value was Copy, so `log.push(x)` there read as giving away a borrowed
+// parameter (E0835) while the same call outside `ensure` compiled (#1699).
+
+func each(xs: Vec<i64>, f: func(i64)) {
+    for x in xs {
+        f(x)
+    }
+}
+
+func run() -> i64 {
+    mut log: Vec<i64> = Vec.new()
+    let xs: Vec<i64> = [1, 2]
+    ensure each(xs, |x: i64| log.push(x))
+    log.push(9)
+    return log.len().wrap<i64>()
+}
+
+test "an ensure'd closure copies a Copy parameter" {
+    assert run() == 1
+}

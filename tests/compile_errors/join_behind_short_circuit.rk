@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A task handle must be joined or detached on every path (conc.async/S4). A
+// join on the right of `&&` or `??`, or in a loop body, may not run, so it doesn't count (E0805).
+//
+// The syntax-tree walk counted it, and with `ok = false` the handle and the
+// task's result leaked (#1900).
+
+import thread.ThreadPool
+
+func and_join(ok: bool) -> bool {
+    using ThreadPool(workers: 2) {
+        // ERROR: never joined when `ok` is false [E0805]
+        let h = ThreadPool.spawn { 1 }
+        return ok && h.join()! > 0
+    }
+}
+
+func or_join(o: i64?) -> i64 {
+    using ThreadPool(workers: 2) {
+        // ERROR: never joined when `o` is present [E0805]
+        let h = ThreadPool.spawn { 1 }
+        return o ?? h.join()!
+    }
+}
+
+func loop_join(n: i64) -> i64 {
+    mut t = 0
+    using ThreadPool(workers: 2) {
+        let h = ThreadPool.spawn { 1 }
+        for i in 0..n {
+            t += h.join()!
+            break
+        }
+    }
+    // ERROR: never joined when the loop runs zero times [E0805]
+    return t
+}
+
+func main() {
+    println("{and_join(true)} {or_join(none)} {loop_join(1)}")
+}
