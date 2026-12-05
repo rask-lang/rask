@@ -7008,7 +7008,7 @@ impl<'a> MirLowerer<'a> {
         if let Some((func, args)) = container_edge {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: None,
-                func: FunctionRef::runtime(func.to_string()),
+                func: FunctionRef::runtime(func.to_string()).storing_link(),
                 args,
             }));
         }

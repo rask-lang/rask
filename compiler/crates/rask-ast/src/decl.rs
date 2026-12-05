@@ -245,6 +245,7 @@ impl FnDecl {
             moves_out: has("moves_out"),
             places_node: has("places_node"),
             eager_callback: has("eager_callback"),
+            deferred_callback: has("deferred_callback"),
             blocks: has("blocks"),
             prints: has("prints"),
             ambient: has("ambient"),
@@ -304,6 +305,11 @@ pub struct DeclaredEffects {
     /// has no body to read has to be assumed to keep it, as a lazy adapter
     /// does, so the caller releases nothing it passed.
     pub eager_callback: bool,
+    /// Keeps the closure it is handed and runs it later, when the receiver is
+    /// applied (`Staged.relink`). Other deletes may run first, so the closure
+    /// may not capture a link or a `Local` box of its own: the links it gets
+    /// as arguments are the ones checked alive (mem.racks/RK20, E0963).
+    pub deferred_callback: bool,
     /// Can park the thread until something outside it happens: a syscall,
     /// `sleep`, a channel op, a `join`.
     pub blocks: bool,
@@ -334,6 +340,7 @@ impl DeclaredEffects {
         moves_out: false,
         places_node: false,
         eager_callback: false,
+        deferred_callback: false,
         blocks: false,
         prints: false,
         ambient: false,

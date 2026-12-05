@@ -193,6 +193,7 @@ fn build(owned: &[(String, Release, MirType)]) -> MirFunction {
             field_moves: Default::default(),
             const_locals: Default::default(),
             lent_wraps: Default::default(),
+            borrowing_tasks: Default::default(),
         lends_from: None,
         params: Vec::new(),
         ret_ty: MirType::Void,

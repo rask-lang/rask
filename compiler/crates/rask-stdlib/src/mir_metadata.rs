@@ -376,6 +376,9 @@ pub struct CallShape {
     /// The result is a copy of the receiver (`f.clone()`): it points at
     /// whatever the receiver points at, never into the receiver itself.
     copies_receiver: bool,
+    /// Writes a link into a slot and records the edge with the link's rack
+    /// (mem.racks/RK15), which every other store to that rack writes too.
+    stores_link: bool,
 }
 
 impl CallShape {
@@ -392,6 +395,7 @@ impl CallShape {
             fresh_wrapped: None,
             generic_result: false,
             copies_receiver: false,
+            stores_link: false,
         }
     }
 
@@ -463,6 +467,7 @@ impl CallShape {
             fresh_wrapped,
             generic_result,
             copies_receiver: false,
+            stores_link: false,
         }
     }
 
@@ -470,6 +475,16 @@ impl CallShape {
     /// operation lowering makes up that reads an element where it sits.
     pub const fn viewing(self) -> Self {
         Self { views: Some(0), ..self }
+    }
+
+    /// This operation, but writing a link and recording the edge.
+    pub const fn storing_link(self) -> Self {
+        Self { stores_link: true, ..self }
+    }
+
+    /// Does the call record a link with its rack?
+    pub fn stores_link(&self) -> bool {
+        self.stores_link
     }
 
     /// This operation, but running its closure argument to completion.
@@ -510,6 +525,12 @@ impl CallShape {
     /// Does the call use up its closure argument before it returns?
     pub fn is_eager_callback(&self) -> bool {
         self.effects.eager_callback
+    }
+
+    /// Does the call keep its closure argument to run when its receiver is
+    /// applied?
+    pub fn is_deferred_callback(&self) -> bool {
+        self.effects.deferred_callback
     }
 
     /// Does the call take elements away from its receiver: remove them, drop

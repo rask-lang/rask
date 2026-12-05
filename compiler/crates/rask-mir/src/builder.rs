@@ -51,6 +51,7 @@ impl BlockBuilder {
             field_moves: Default::default(),
             const_locals: Default::default(),
             lent_wraps: Default::default(),
+            borrowing_tasks: Default::default(),
             lends_from: None,
             params: Vec::new(),
             ret_ty,
@@ -259,6 +260,10 @@ impl BlockBuilder {
     /// `local` wraps an argument for a borrowed parameter.
     pub fn note_lent_wrap(&mut self, local: LocalId) {
         self.function.lent_wraps.insert(local);
+    }
+
+    pub fn note_borrowing_task(&mut self, handle: LocalId, closure: LocalId, at: rask_ast::Span) {
+        self.function.borrowing_tasks.push(crate::BorrowingTask { handle, closure, at });
     }
 
     /// `local` is a Copy value with references of its own: no view of where

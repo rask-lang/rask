@@ -51,3 +51,11 @@
 # not only at MIR.
 #
 # Format: <file> <count of dead markers>
+#
+# Workaround (#2123): `arguments_run_at_once.rk` line 72 went up by one when the
+# fixture's `let g = f` became `let g = f.clone()`. A function value is never
+# Copy (mem.value/VS3.2), so the old line was an E0835 of its own. `rask check`
+# still runs the tree walk, which doesn't follow a closure through `clone`; the
+# MIR check (`rask ownership`) answers the marker. The entry goes when the tree
+# walk is deleted.
+arguments_run_at_once.rk 1

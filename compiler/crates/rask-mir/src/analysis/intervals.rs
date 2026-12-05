@@ -876,6 +876,7 @@ mod tests {
             field_moves: Default::default(),
             const_locals: Default::default(),
             lent_wraps: Default::default(),
+            borrowing_tasks: Default::default(),
             lends_from: None,
             params: vec![
                 MirLocal { id: local(0), name: Some("vec".into()), ty: MirType::Ptr, is_param: true },
@@ -944,6 +945,7 @@ mod tests {
             field_moves: Default::default(),
             const_locals: Default::default(),
             lent_wraps: Default::default(),
+            borrowing_tasks: Default::default(),
             lends_from: None,
             params: vec![
                 MirLocal { id: local(0), name: Some("vec".into()), ty: MirType::Ptr, is_param: true },
@@ -1069,6 +1071,7 @@ mod tests {
             field_moves: Default::default(),
             const_locals: Default::default(),
             lent_wraps: Default::default(),
+            borrowing_tasks: Default::default(),
             lends_from: None,
             params: vec![
                 MirLocal { id: local(0), name: Some("vec".into()), ty: MirType::Ptr, is_param: true },
@@ -1152,6 +1155,7 @@ mod tests {
             field_moves: Default::default(),
             const_locals: Default::default(),
             lent_wraps: Default::default(),
+            borrowing_tasks: Default::default(),
             lends_from: None,
             params: vec![],
             ret_ty: MirType::Void,
@@ -1197,6 +1201,7 @@ mod tests {
             field_moves: Default::default(),
             const_locals: Default::default(),
             lent_wraps: Default::default(),
+            borrowing_tasks: Default::default(),
                 lends_from: None,
                 params: vec![],
                 ret_ty: MirType::Void,

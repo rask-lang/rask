@@ -301,6 +301,12 @@ impl FunctionRef {
         f
     }
 
+    /// This call, writing a link and recording the edge with its rack.
+    pub fn storing_link(self) -> Self {
+        let shape = self.shape.unwrap_or_else(CallShape::no_receiver).storing_link();
+        Self { shape: Some(shape), ..self }
+    }
+
     /// This call, handing back a view into its receiver.
     pub fn viewing(self) -> Self {
         let shape = self.shape.unwrap_or_else(CallShape::borrows_receiver).viewing();

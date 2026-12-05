@@ -64,6 +64,19 @@ pub enum HoldForm {
     ForMutate,
 }
 
+/// A task that borrows its frame: it runs beside the statements between its
+/// spawn and the one statement that takes its handle, the join
+/// (conc.async/B2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BorrowingTask {
+    /// What the spawn returns. The join is the first statement after the
+    /// spawn handed it, or a copy of it.
+    pub handle: LocalId,
+    /// The task's block, a closure that captures by reference.
+    pub closure: LocalId,
+    pub at: rask_ast::Span,
+}
+
 /// A `with` block or a loop that holds a place inside a collection, so the
 /// collection may not be resized or replaced until it ends (mem.borrowing/W2,
 /// ctrl.loops/LP8, LP14).
@@ -139,6 +152,9 @@ pub struct MirFunction {
     /// declares (`greet(ada)` for `p: Profile?`). The callee only reads the
     /// wrapper, so building it hands nothing on.
     pub lent_wraps: std::collections::BTreeSet<LocalId>,
+    /// Tasks that borrow this frame (conc.async/S5), each with the code
+    /// that runs beside it up to its join.
+    pub borrowing_tasks: Vec<BorrowingTask>,
     /// The parameter a stdlib method's declaration says its result points
     /// into (`Vec.max_by_key` hands back an element of `self`).
     pub lends_from: Option<usize>,

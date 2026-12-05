@@ -20,6 +20,11 @@ use rask_ast::ty::ParamMode;
 use rask_ast::{Span, Target};
 
 mod limits;
+mod at_once;
+mod graph;
+pub use graph::Edges;
+mod tasks;
+pub use at_once::AtOnce;
 
 use super::{keeps_arg, Finding, Modes};
 use crate::analysis::{cfg, uses};
@@ -69,6 +74,10 @@ pub enum Wrote {
     /// The size or order of the container held there, with the word for it
     /// ("grow", "reorder").
     Size(&'static str),
+    /// Bytes inside one of the elements of the container held there, which
+    /// frees nothing (`with v[0] as e { e += 1 }`). Only code running at
+    /// the same time cares (conc.async/B2).
+    ElementBytes,
 }
 
 /// What a function's write reaches the caller through.
@@ -101,15 +110,28 @@ pub struct Program {
     /// called on a field consumes that part of its owner, which is no
     /// second owner (`self.conn.close()`).
     pub receivers: HashSet<String>,
+    /// The function parameters each function may run at once.
+    pub at_once: AtOnce,
+    pub edges: Edges,
+    /// How each function writes a rack's shared state, when it does.
+    pub graph_writes: graph::GraphWrites,
+    /// What each function with a body hands back.
+    pub bodies_ret: HashMap<String, MirType>,
 }
 
 impl Program {
-    pub fn of(fns: &[MirFunction], target: Target) -> Self {
+    pub fn of(fns: &[MirFunction], target: Target, fields: crate::FieldTypes) -> Self {
         let bodies: HashSet<String> = fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| f.name.clone()).collect();
+        let edges = Edges::new(fields);
+        let frames: Vec<Frame> = fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| Frame::new(f, target)).collect();
         Program {
             replaces: replaces_of(fns, target),
             reads: reads_of(fns, target, &bodies),
             bodies,
+            at_once: at_once::at_once_of(fns, target),
+            graph_writes: graph::graph_writes_of(&frames, &edges),
+            edges,
+            bodies_ret: fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| (f.name.clone(), f.ret_ty.clone())).collect(),
             receivers: fns
                 .iter()
                 .filter(|f| f.params.first().is_some_and(|p| p.name.as_deref() == Some("self")))
@@ -176,6 +198,12 @@ struct Frame<'a> {
     answer_slots: HashSet<LocalId>,
     /// An element view, mapped to the bytes of the container it reads from.
     containers: HashMap<LocalId, Region>,
+    /// Locals bound to a place (`with v[0] as e`): assigning one writes
+    /// the place.
+    place_bound: HashSet<LocalId>,
+    /// A local assigned once, from another local or a clone of one
+    /// (`let g = f.clone()`).
+    copied_from: HashMap<LocalId, LocalId>,
 }
 
 impl<'a> Frame<'a> {
@@ -188,7 +216,7 @@ impl<'a> Frame<'a> {
         }
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new() };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashSet::new(), copied_from: HashMap::new() };
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
             match &stmt.kind {
                 MirStmtKind::LoadCapture { dst, access: crate::CaptureAccess::Out, .. } => {
@@ -196,6 +224,9 @@ impl<'a> Frame<'a> {
                 }
                 MirStmtKind::LoadCapture { dst, offset, access: crate::CaptureAccess::Borrowed, .. } => {
                     frame.borrowed_captures.insert(*dst, *offset);
+                }
+                MirStmtKind::BindPlace { dst, .. } => {
+                    frame.place_bound.insert(*dst);
                 }
                 _ => {}
             }
@@ -227,10 +258,27 @@ impl<'a> Frame<'a> {
                     _ => {}
                 }
             }
+            // A name given a function value twice (`mut pick = both`, then
+            // `pick = in_turn`) runs whichever it holds: neither is known.
             for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
                 if let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(s)) } = &stmt.kind {
+                    if !once(*dst) {
+                        continue;
+                    }
+                    frame.copied_from.insert(*dst, *s);
                     if let Some(c) = frame.closure_fn.get(s).copied() {
                         frame.closure_fn.insert(*dst, c);
+                    }
+                }
+                // A clone of a closure runs the same body over the same
+                // captures (mem.closures/CV2).
+                if let MirStmtKind::Call { dst: Some(dst), func: f, args } = &stmt.kind {
+                    let Some(MirOperand::Local(s)) = args.first() else { continue };
+                    if once(*dst) && f.shape.is_some_and(|sh| sh.copies_receiver()) {
+                        frame.copied_from.insert(*dst, *s);
+                        if let Some(c) = frame.closure_fn.get(s).copied() {
+                            frame.closure_fn.insert(*dst, c);
+                        }
                     }
                 }
             }
@@ -291,6 +339,14 @@ impl<'a> Frame<'a> {
                     Some(o) => Place { off: p.off.saturating_add(*o), len, ..p },
                     None => Place { len: u32::MAX, dynamic: true, ..p },
                 })
+            }
+            // A number plus a number is a number: `p.x + 1` copies the
+            // field out first, and the sum points nowhere. Addresses are
+            // never number-typed.
+            MirRValue::BinaryOp { op: BinOp::Add, left: MirOperand::Local(b), .. }
+                if self.ty_of(*b).is_some_and(|t| t.is_int_like() || t.is_float()) =>
+            {
+                None
             }
             MirRValue::BinaryOp { op: BinOp::Add, left: MirOperand::Local(b), right } => {
                 let p = self.place(*b);
@@ -459,6 +515,18 @@ impl<'a> Frame<'a> {
         out
     }
 
+    /// The containers one statement writes inside an element of without
+    /// freeing anything: a store through an element's address, or an
+    /// assignment to a name bound to one.
+    fn element_stores(&self, stmt: &MirStmt) -> Vec<Region> {
+        let at = match &stmt.kind {
+            MirStmtKind::Store { addr, .. } => *addr,
+            MirStmtKind::Assign { dst, .. } if self.place_bound.contains(dst) => *dst,
+            _ => return Vec::new(),
+        };
+        self.containers.get(&at).or_else(|| self.containers.get(&self.place(at).root)).copied().into_iter().collect()
+    }
+
     /// The containers one statement may change the size or order of, the
     /// word for the change, and the function whose body does it when it
     /// isn't the call itself: a stdlib method declared to (`push`, `sort`),
@@ -512,6 +580,16 @@ impl<'a> Frame<'a> {
             },
             MirStmtKind::Store { value, .. } => locals(std::slice::from_ref(value)),
             MirStmtKind::Assign { dst, .. } if self.places.contains_key(dst) => Vec::new(),
+            // Copying a field out reads that field, not its neighbours:
+            // `p.x += 1` beside `p.y += 1` touch separate bytes.
+            MirStmtKind::Assign { rvalue: rv @ MirRValue::Field { base: MirOperand::Local(b), .. }, .. }
+                if !self.containers.contains_key(b) =>
+            {
+                match self.place_of_rvalue(rv, true) {
+                    Some(p) => vec![Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } }],
+                    None => vec![whole(*b)],
+                }
+            }
             MirStmtKind::ClosureCreate { captures, .. } => {
                 captures.iter().filter(|c| !c.by_ref).map(|c| whole(c.local_id)).collect()
             }
@@ -659,7 +737,13 @@ fn replaces_of(fns: &[MirFunction], target: Target) -> Replaces {
                 let bytes = frame.refills(stmt, &out).into_iter().map(|r| (r, Wrote::Bytes));
                 let elements = frame.element_writes(stmt, &out).into_iter().map(|r| (r, Wrote::Elements));
                 let sizes = frame.resizes(stmt, &out).into_iter().map(|(r, word, _)| (r, Wrote::Size(word)));
-                for (r, e) in bytes.chain(elements).chain(sizes) {
+                let inside = frame.element_stores(stmt).into_iter().map(|r| (r, Wrote::ElementBytes));
+                let inside_callee = frame
+                    .through_call(&out, stmt)
+                    .filter(|(_, w, _)| *w == Wrote::ElementBytes)
+                    .map(|(r, ..)| (r, Wrote::ElementBytes))
+                    .collect::<Vec<_>>();
+                for (r, e) in bytes.chain(elements).chain(sizes).chain(inside).chain(inside_callee) {
                     if let Some(via) = frame.way_in(&r) {
                         mine.insert((via, r.off, r.len, e));
                     }
@@ -1015,6 +1099,10 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     found.extend(box_holder_changes(&frame, replaces, modes));
     found.extend(taken_reads(&frame, program));
     found.extend(limits::check(&frame, modes));
+    found.extend(tasks::check(&frame, program, modes));
+    found.extend(at_once::check(&frame, program));
+    found.extend(graph::check(&frame, program));
+    found.extend(graph::deferred_holds_link(&frame));
     if func.views.is_empty() {
         return found;
     }

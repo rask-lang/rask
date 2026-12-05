@@ -1084,6 +1084,7 @@ impl<'a> MirLowerer<'a> {
         let (task, _) = self.lower_closure_expecting(
             params, ret_ty.as_ref(), block, !borrows, &[], Some(body.id), role,
         )?;
+        let task_value = task.clone();
         let boxes_result = self.spawn_result_boxed;
         let entry = match target {
             rask_ast::expr::SpawnTarget::Green => crate::TASK_ENTRIES[0],
@@ -1120,6 +1121,9 @@ impl<'a> MirLowerer<'a> {
         // until the join: what it points at stays alive while the handle is.
         if borrows {
             self.builder.mark_points_into_args(handle);
+            if let MirOperand::Local(closure) = task_value {
+                self.builder.note_borrowing_task(handle, closure, expr.span);
+            }
         }
         Ok((MirOperand::Local(handle), handle_ty))
     }

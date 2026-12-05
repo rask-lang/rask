@@ -478,7 +478,7 @@ impl<'a> MirLowerer<'a> {
         if self.ctx.struct_carries_links(ty) {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: None,
-                func: FunctionRef::runtime("rask_link_register_struct".to_string()),
+                func: FunctionRef::runtime("rask_link_register_struct".to_string()).storing_link(),
                 args: vec![MirOperand::Local(dst)],
             }));
         }
@@ -522,9 +522,10 @@ impl<'a> MirLowerer<'a> {
     /// whose type is `value`'s. Forget before a store that may switch the
     /// variant, record after it.
     pub(crate) fn emit_link_guarded(&mut self, addr: MirOperand, value: crate::LocalId, reg: bool) {
+        let func = FunctionRef::runtime("rask_link_guarded".to_string());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: None,
-            func: FunctionRef::runtime("rask_link_guarded".to_string()),
+            func: if reg { func.storing_link() } else { func },
             args: vec![addr, MirOperand::Local(value), MirOperand::Constant(MirConst::Int(reg as i64))],
         }));
     }
@@ -653,7 +654,7 @@ impl<'a> MirLowerer<'a> {
             let func = if holder.map { "rask_link_set_in_map" } else { "rask_link_set_in_vec" };
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: None,
-                func: FunctionRef::runtime(func.to_string()),
+                func: FunctionRef::runtime(func.to_string()).storing_link(),
                 args: vec![holder.coll.clone(), MirOperand::Local(slot), value],
             }));
             return;
@@ -666,7 +667,7 @@ impl<'a> MirLowerer<'a> {
         if matches!(self.builder.local_type(base), Some(MirType::Link(_))) {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: None,
-                func: FunctionRef::runtime("rask_link_set_node".to_string()),
+                func: FunctionRef::runtime("rask_link_set_node".to_string()).storing_link(),
                 args: vec![MirOperand::Local(base), offset, value],
             }));
             return;
@@ -674,7 +675,7 @@ impl<'a> MirLowerer<'a> {
         let slot = self.emit_address_at(MirOperand::Local(base), offset);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: None,
-            func: FunctionRef::runtime("rask_link_set".to_string()),
+            func: FunctionRef::runtime("rask_link_set".to_string()).storing_link(),
             args: vec![MirOperand::Local(slot), value],
         }));
     }
@@ -1468,7 +1469,7 @@ impl<'a> MirLowerer<'a> {
                                 if let Some((func, args)) = edge {
                                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                                         dst: None,
-                                        func: FunctionRef::runtime(func.to_string()),
+                                        func: FunctionRef::runtime(func.to_string()).storing_link(),
                                         args,
                                     }));
                                 }

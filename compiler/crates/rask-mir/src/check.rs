@@ -136,6 +136,16 @@ pub enum Finding {
     /// sequence pointing at it, or a link (`link`) into it as a rack;
     /// `carried`: the value holds links rather than being one.
     OutlivesLimit { value: Option<String>, limit: String, into: Option<String>, link: bool, carried: bool, at: Span },
+    /// A task that borrows its frame and the code before its join touch
+    /// one variable, and the side at `at` writes it; `other_writes`: the
+    /// side at `other_at` writes it too.
+    SideConflict { name: String, at: Span, other_writes: bool, other_at: Span },
+    /// A call hands a callee two arguments it runs at once, and they race.
+    ArgsAtOnce { what: String, at: Span },
+    /// A task and the code beside it share a rack, and one side writes it.
+    SharedGraphWrite { what: String, at: Span },
+    /// A closure a `Staged` buffer keeps captured a link (E0963).
+    StagedFnHoldsLink { at: Span },
     HeldGivenAway { item: String, collection: String, form: crate::HoldForm, held_at: Span, at: Span },
     HeldChanged {
         collection: String,
@@ -1077,6 +1087,10 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         | Finding::LentReturned { at, .. }
         | Finding::HeldChanged { at, .. }
         | Finding::HeldGivenAway { at, .. }
+        | Finding::SideConflict { at, .. }
+        | Finding::ArgsAtOnce { at, .. }
+        | Finding::SharedGraphWrite { at, .. }
+        | Finding::StagedFnHoldsLink { at }
         | Finding::OutlivesLimit { at, .. } => (at.start, 0),
         Finding::ViewMutable { view } => (view.bound.as_ref().map_or(view.at, |b| b.1).start, 0),
     });

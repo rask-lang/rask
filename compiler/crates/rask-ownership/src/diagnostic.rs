@@ -879,10 +879,12 @@ impl ToDiagnostic for crate::OwnershipError {
                     )
             }
             ParallelArgsConflict { what, other_span } => {
-                Diagnostic::error("these arguments may run at the same time, and they race".to_string())
+                let d = Diagnostic::error("these arguments may run at the same time, and they race".to_string())
                     .with_code("E0964")
-                    .with_primary(self.span, what.clone())
-                    .with_secondary(*other_span, "may run while this one does")
+                    .with_primary(self.span, what.clone());
+                // One span for the whole call when the arguments have none.
+                let d = if *other_span == self.span { d } else { d.with_secondary(*other_span, "may run while this one does") };
+                d
                     .with_fix(
                         "pass closures that touch different variables, or one that only \
                          reads; a counter both need can be an `Atomic`",

@@ -743,9 +743,10 @@ fn collect_vtables(functions: &[MirFunction], mono: &MonoProgram) -> Vec<rask_co
 /// What the ownership check on MIR finds (v0.8 part B, #2123). A generic
 /// body lowered at several instances reports each mistake once.
 pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> {
-    let (target, functions) = lower_then(input, &Entry::Main, |ctx, functions| Ok((ctx.target(), functions)))?;
+    let (target, fields, functions) =
+        lower_then(input, &Entry::Main, |ctx, functions| Ok((ctx.target(), ctx.field_types(), functions)))?;
     let modes = rask_mir::check::modes_of(&functions);
-    let program = rask_mir::check::views::Program::of(&functions, target);
+    let program = rask_mir::check::views::Program::of(&functions, target, fields);
     let layouts = &input.mono.struct_layouts;
     let mut seen = HashSet::new();
     let mut sites = HashSet::new();
@@ -1013,6 +1014,12 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         K::FieldViewStored { into, path: view.path, root: view.root, field_ty: view.ty, bound: view.bound },
                         at,
                     )
+                }
+                Finding::SharedGraphWrite { what, at } => (K::SharedGraphWrite { what }, at),
+                Finding::StagedFnHoldsLink { at } => (K::StagedFnHoldsLink, at),
+                Finding::ArgsAtOnce { what, at } => (K::ParallelArgsConflict { what, other_span: at }, at),
+                Finding::SideConflict { name, at, other_writes, other_at } => {
+                    (K::SideConflict { name, other_writes, other_span: other_at }, at)
                 }
                 Finding::ViewReturned { view, at, owner } => match owner {
                     Lender::Param { declared_at, is_mutate, of_closure } => (

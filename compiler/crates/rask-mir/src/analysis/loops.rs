@@ -109,6 +109,7 @@ mod tests {
             field_moves: Default::default(),
             const_locals: Default::default(),
             lent_wraps: Default::default(),
+            borrowing_tasks: Default::default(),
             lends_from: None,
             params: vec![],
             ret_ty: MirType::Void,

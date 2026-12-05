@@ -126,6 +126,9 @@ pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer)] = &[
     ("by_shape", ArgForm::Exprs, Writer::Stdlib),
     // The call runs its closure argument to completion and keeps nothing of it
     ("eager_callback", ArgForm::Exprs, Writer::Stdlib),
+    // The call keeps its closure argument to run later, when something else
+    // applies it: the closure may not capture a link (mem.racks/RK20)
+    ("deferred_callback", ArgForm::Exprs, Writer::Stdlib),
     ("blocks", ArgForm::Exprs, Writer::Stdlib),
     ("prints", ArgForm::Exprs, Writer::Stdlib),
     ("ambient", ArgForm::Exprs, Writer::StdlibOrExtern),
