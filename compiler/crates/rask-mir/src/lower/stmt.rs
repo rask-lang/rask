@@ -2377,7 +2377,7 @@ impl<'a> MirLowerer<'a> {
     /// the holder's release frees it (mem.heap/HP3).
     pub(super) fn note_box_binding(&mut self, local: crate::LocalId, name: &str, holder: &Expr, ty: Option<&rask_types::Type>) {
         let Some((path, root)) = self.holder_place(holder) else { return };
-        let ty = ty.map(|t| self.ctx.type_defs.resolve_type_names(t).to_string()).unwrap_or_default();
+        let ty = ty.map(|t| self.ctx.type_defs.display_type_names(t).to_string()).unwrap_or_default();
         self.builder.note_box_view(
             local,
             crate::View {

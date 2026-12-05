@@ -1129,6 +1129,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (kind, used)
                 }
+                Finding::TaskBoundSent { name, var, at } => match var.reason {
+                    rask_check::TaskBound::LocalBox => (K::LocalSharedSent { name }, at),
+                    _ => (K::LinkSent { name, ty: var.ty, bare_link: var.bare_link }, at),
+                },
                 Finding::NodeWriteNeedsWritableRack { link, rack, at } => (K::NodeWriteNeedsWritableRack { link, rack }, at),
                 Finding::HeldNodeDeleted { collection, link, holder_span, in_loop, at } => {
                     (K::HeldNodeDeleted { collection, link, holder_span, in_loop }, at)

@@ -327,6 +327,7 @@ mod tests {
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
+            task_bound: Default::default(),
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
             windows: Default::default(),

@@ -5073,7 +5073,7 @@ impl<'a> MirLowerer<'a> {
         if let Some(mono) = qualified_name.and_then(|q| ctx.instance_bindings.get(q)).filter(|m| !m.type_args.is_empty()) {
             let mut args: Vec<&rask_types::TypeBinding> = mono.type_args.iter().collect();
             args.sort_by(|a, b| a.param.cmp(&b.param));
-            let shown = |t: &Type| ctx.type_defs.resolve_type_names(t).to_string();
+            let shown = |t: &Type| ctx.type_defs.display_type_names(t).to_string();
             let linear_param = args
                 .iter()
                 .find(|b| ctx.type_defs.holds_linear_value(&b.ty))
@@ -5160,7 +5160,7 @@ impl<'a> MirLowerer<'a> {
             let moves_here = checked_param
                 .as_ref()
                 .filter(|t| declared == rask_check::CopyVerdict::Unknown && !ctx.is_copy(t))
-                .map(|t| ctx.type_defs.resolve_type_names(t).to_string());
+                .map(|t| ctx.type_defs.display_type_names(t).to_string());
             lowerer.builder.declare_param(crate::DeclaredParam {
                 local: local_id,
                 at: param.name_span,

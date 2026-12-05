@@ -344,6 +344,22 @@ impl<'a> MirLowerer<'a> {
         let for_spawn = task != TaskRole::NotTask;
         // 1. Collect free variables (captures from enclosing scope)
         let free_vars = self.collect_free_vars(body, params);
+        for (name, outer, ty, _) in &free_vars {
+            // The checker's type where the body reads it: every binding form
+            // has one there, a tuple pattern's names included.
+            let mut first = None;
+            rask_ast::visit::walk_expr_pruned(body, &mut |e| {
+                if first.is_none() && matches!(&e.kind, rask_ast::expr::ExprKind::Ident(n) if n == name) {
+                    first = Some(e.id);
+                }
+                first.is_none()
+            });
+            let Some(checked) = first.and_then(|id| self.ctx.lookup_raw_type(id)).map(std::borrow::Cow::into_owned) else { continue };
+            let Some(reason) = self.ctx.type_defs.task_bound(&checked) else { continue };
+            let bare_link = ty.as_link().is_some() || matches!(ty, MirType::Option(inner) if inner.as_link().is_some());
+            let ty = self.ctx.type_defs.display_type_names(&checked).to_string();
+            self.builder.note_task_bound(*outer, crate::TaskBoundVar { reason, ty, bare_link });
+        }
 
         // 2. Generate unique name for the closure function
         let closure_name = self.next_closure_name();
@@ -538,7 +554,7 @@ impl<'a> MirLowerer<'a> {
                 closure_builder.borrow_capture(crate::BorrowedCapture {
                     local: local_id,
                     closure_at: body.span,
-                    ty: checked.as_ref().map(|t| self.ctx.type_defs.resolve_type_names(t).to_string()).unwrap_or_default(),
+                    ty: checked.as_ref().map(|t| self.ctx.type_defs.display_type_names(t).to_string()).unwrap_or_default(),
                     linear: checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t)),
                     carried: access == crate::CaptureAccess::Owned,
                     cloneable: cap.lent

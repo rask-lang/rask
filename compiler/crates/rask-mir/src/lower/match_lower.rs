@@ -1917,7 +1917,7 @@ impl<'a> MirLowerer<'a> {
             }
             if let Some(&(local, _)) = self.locals.get(name) {
                 self.builder.note_linear(local, self.ctx.type_defs.consume_calls(ty, name));
-                self.linear_bindings.insert(local, self.ctx.type_defs.resolve_type_names(ty).to_string());
+                self.linear_bindings.insert(local, self.ctx.type_defs.display_type_names(ty).to_string());
                 let debts = self.field_debts(ty, 0);
                 self.note_field_debts(local, name, debts);
             }
@@ -1983,7 +1983,7 @@ impl<'a> MirLowerer<'a> {
         use rask_ast::expr::PatternKind;
         use crate::{DropPosition, DroppedPart};
         let linear = |t: &Type| self.part_owes(t);
-        let shown = |t: &Type| self.ctx.type_defs.resolve_type_names(t).to_string();
+        let shown = |t: &Type| self.ctx.type_defs.display_type_names(t).to_string();
         let push = |out: &mut Vec<DroppedPart>, position, t: &Type, at| out.push(DroppedPart { position, ty: shown(t), at });
         match &pattern.kind {
             PatternKind::Wildcard if linear(ty) => push(out, DropPosition::Whole, ty, pattern.span),

@@ -23,8 +23,11 @@ use super::Frame;
 use crate::check::{keeps_arg, Finding, Modes};
 use crate::{LocalId, MirOperand, MirRValue, MirStmtKind, MirTerminatorKind, MirType};
 
-/// A variable a value may not outlive, and whether the value is a link.
-type Limits = BTreeMap<LocalId, BTreeSet<(LocalId, bool)>>;
+/// A variable a value may not outlive, whether the value is a link, and
+/// the first named variable that held it: `return if b { a } else { c }`
+/// carries `r`'s limit twice, once through `a` and once through `c`.
+type Limit = (LocalId, bool, Option<LocalId>);
+type Limits = BTreeMap<LocalId, BTreeSet<Limit>>;
 
 /// Can a value of this type point into a frame: a closure, a sequence (a
 /// closure too) or a link, bare or inside a tuple, optional or result.
@@ -62,7 +65,7 @@ fn may_hold(ty: Option<&MirType>) -> bool {
     })
 }
 
-fn set(limits: &mut Limits, to: LocalId, from: BTreeSet<(LocalId, bool)>) {
+fn set(limits: &mut Limits, to: LocalId, from: BTreeSet<Limit>) {
     if from.is_empty() {
         limits.remove(&to);
     } else {
@@ -101,13 +104,17 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
         }
     };
 
-    let of = |limits: &Limits, l: LocalId| -> BTreeSet<(LocalId, bool)> {
+    let of = |limits: &Limits, l: LocalId| -> BTreeSet<Limit> {
         if !may_hold(ty_of(l)) {
             return BTreeSet::new();
         }
-        let mut s = limits.get(&l).cloned().unwrap_or_default();
+        let held = |at: LocalId| {
+            let by = named(at).then_some(at);
+            limits.get(&at).into_iter().flatten().map(move |&(lim, link, via)| (lim, link, via.or(by)))
+        };
+        let mut s: BTreeSet<Limit> = held(l).collect();
         if let Some(r) = root(l).filter(|r| *r != l) {
-            s.extend(limits.get(&r).cloned().unwrap_or_default());
+            s.extend(held(r));
         }
         s
     };
@@ -151,7 +158,7 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
                     if !*heap || c.lent {
                         let at = if named(c.local_id) { Some(c.local_id) } else { root(c.local_id) };
                         if let Some(r) = at {
-                            from.insert((r, false));
+                            from.insert((r, false, None));
                         }
                     }
                 }
@@ -175,14 +182,25 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
                             continue;
                         }
                         if let Some(r) = root(*a) {
-                            from.insert((r, link));
+                            from.insert((r, link, None));
                         }
                     }
                 }
                 match (dst, link) {
                     (Some(d), Some(_)) => set(limits, *d, from),
+                    // `Vec.from([n])`: a value built from what the call kept
+                    // holds it.
                     (Some(d), None) => {
-                        limits.remove(d);
+                        let kept: BTreeSet<_> = if may_hold(ty_of(*d)) {
+                            args.iter()
+                                .enumerate()
+                                .filter(|(j, _)| keeps_arg(modes, callee, *j))
+                                .flat_map(|(_, a)| op_of(limits, a))
+                                .collect()
+                        } else {
+                            BTreeSet::new()
+                        };
+                        set(limits, *d, kept);
                     }
                     _ => {}
                 }
@@ -276,13 +294,14 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
             if let Some((target, value)) = stored {
                 let outer = captured.contains(&target);
                 if named(target) || outer {
-                    for (limit, link) in of(&state, value) {
+                    for (limit, link, via) in of(&state, value) {
                         let ends_first = if outer { dies(limit) } else { inside(scope_of(limit), scope_of(target)) };
-                        if !ends_first || !seen.insert((stmt.span.start, limit)) {
+                        let named_as = via.filter(|_| link).or_else(|| root(value)).filter(|r| *r != limit);
+                        if !ends_first || !seen.insert((stmt.span.start, limit, named_as.filter(|_| link))) {
                             continue;
                         }
                         found.push(Finding::OutlivesLimit {
-                            value: root(value).filter(|r| *r != limit).and_then(|r| frame.name_of(r)),
+                            value: named_as.and_then(|r| frame.name_of(r)),
                             limit: frame.name_of(limit).unwrap_or_default(),
                             into: frame.name_of(target),
                             link,
@@ -295,12 +314,13 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
             step(&mut state, &stmt.kind);
         }
         let MirTerminatorKind::Return { value: Some(MirOperand::Local(v)) } = &b.terminator.kind else { continue };
-        for (limit, link) in of(&state, *v) {
-            if !dies(limit) || !seen.insert((b.terminator.span.start, limit)) {
+        for (limit, link, via) in of(&state, *v) {
+            let value = via.filter(|_| link).or_else(|| root(*v)).filter(|r| *r != limit);
+            if !dies(limit) || !seen.insert((b.terminator.span.start, limit, value.filter(|_| link))) {
                 continue;
             }
             found.push(Finding::OutlivesLimit {
-                value: root(*v).filter(|r| *r != limit).and_then(|r| frame.name_of(r)),
+                value: value.and_then(|r| frame.name_of(r)),
                 limit: frame.name_of(limit).unwrap_or_default(),
                 into: None,
                 link,

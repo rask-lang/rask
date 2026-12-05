@@ -12,7 +12,7 @@ use super::errors::{MapKeyFix, TypeError};
 use rask_types::{GenericArg, Type, TypeId, TypeVarId};
 
 /// What keeps a value on its task. See `TypeTable::task_bound`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TaskBound {
     LocalBox,
     Link,

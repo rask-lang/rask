@@ -215,6 +215,16 @@ pub enum WindowKind {
     Leaves,
 }
 
+/// Why a captured variable may not go to another task.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TaskBoundVar {
+    pub reason: rask_check::TaskBound,
+    /// The checker's type, as written, for the message.
+    pub ty: String,
+    /// A link on its own, or an optional one.
+    pub bare_link: bool,
+}
+
 /// A task spawned with copies of its captures: its block outlives the
 /// frame, so nothing it writes to a capture reaches the frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -356,6 +366,11 @@ pub struct MirFunction {
     /// Variables declared `let`. A rack held by one is read-only: writing
     /// one of its nodes through a link needs `mut` (mem.racks).
     pub let_locals: std::collections::BTreeSet<LocalId>,
+    /// Variables a closure captures that may not go to another task: a
+    /// link or a `Local` box, however deep (mem.ownership/T2,
+    /// conc.sync/SH7). MIR types erase what a `Vec` holds, so lowering
+    /// asks the checker's type.
+    pub task_bound: std::collections::BTreeMap<LocalId, TaskBoundVar>,
     /// The tasks spawned here that carry their captures: each works on its
     /// own copy of what it captured (conc.async/S4).
     pub carrying_tasks: Vec<CarryingTask>,

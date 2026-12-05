@@ -973,7 +973,7 @@ impl<'a> MirLowerer<'a> {
             .map(|vt| vt.name.clone())
             .ok_or_else(|| LoweringError::InvalidConstruct(format!(
                 "no vtable was made for boxing `{}` as `any {}`",
-                concrete.map(|t| self.ctx.type_defs.resolve_type_names(t).to_string()).unwrap_or_else(|| "?".into()),
+                concrete.map(|t| self.ctx.type_defs.display_type_names(t).to_string()).unwrap_or_else(|| "?".into()),
                 interface_name,
             )))?;
         // A layout names itself; a buffer doesn't say whether it's a string or
@@ -2943,7 +2943,7 @@ impl<'a> MirLowerer<'a> {
                             .name()
                             .filter(|_| !fields.is_empty())
                             .map(|r| std::iter::once(r).chain(fields).collect::<Vec<_>>().join("."));
-                        let ty = self.ctx.lookup_raw_type(e.id).map(|t| self.ctx.type_defs.resolve_type_names(&t).to_string()).unwrap_or_default();
+                        let ty = self.ctx.lookup_raw_type(e.id).map(|t| self.ctx.type_defs.display_type_names(&t).to_string()).unwrap_or_default();
                         self.builder.note_hand_drop(crate::HandDrop { block, path, ty, at: e.span });
                     }
                     // One handle in the block — a vector, a map, a closure,
@@ -3230,7 +3230,7 @@ impl<'a> MirLowerer<'a> {
             return;
         }
         let (base, fields) = Self::peel_field_path(expr);
-        let ty_text = self.ctx.type_defs.resolve_type_names(&ty).to_string();
+        let ty_text = self.ctx.type_defs.display_type_names(&ty).to_string();
         // A field of an element (`s.boxes[0].names`) is part of what the
         // container lends: an element view of its own.
         let element = self.viewing_local(base).and_then(|v| self.builder.view(v)).filter(|v| matches!(v.kind, crate::ViewKind::Element { .. })).cloned();
@@ -3322,13 +3322,13 @@ impl<'a> MirLowerer<'a> {
         let defs = &self.ctx.type_defs;
         let lender = match self.ctx.lookup_raw_type(object.id).as_deref() {
             Some(Type::Named(id) | Type::Generic { base: id, .. }) => defs.written_name(&defs.type_name(*id)).to_string(),
-            Some(other) => defs.resolve_type_names(other).to_string(),
+            Some(other) => defs.display_type_names(other).to_string(),
             None => String::new(),
         };
         let view = crate::View {
             path,
             root: root.to_string(),
-            ty: defs.resolve_type_names(elem).to_string(),
+            ty: defs.display_type_names(elem).to_string(),
             at: expr.span,
             bound: None,
             mutable: false,
@@ -4281,7 +4281,7 @@ impl<'a> MirLowerer<'a> {
                                 let view = crate::View {
                                     path,
                                     root: root.to_string(),
-                                    ty: self.ctx.type_defs.resolve_type_names(ty).to_string(),
+                                    ty: self.ctx.type_defs.display_type_names(ty).to_string(),
                                     at: spread_expr.span,
                                     bound: None,
                                     mutable: false,

@@ -302,6 +302,34 @@ pub(super) fn lost_writes(frame: &Frame, program: &Program) -> Vec<Finding> {
     found
 }
 
+/// A task that leaves its block may not take a link or a `Local` box with
+/// it, however deep, nor call a closure that captured one: a link writes
+/// its node and a `Local` box takes no lock, so two tasks would race
+/// (mem.ownership/T2, conc.sync/SH7). A joined task borrows its frame, and
+/// `bound_sides` judges what it names.
+pub(super) fn task_bound(frame: &Frame, program: &Program) -> Vec<Finding> {
+    let func = frame.func;
+    let mut found = Vec::new();
+    for task in &func.carrying_tasks {
+        if !frame.closure_fn.contains_key(&task.closure) {
+            continue;
+        }
+        for c in footprint_closures(frame, task.closure) {
+            let (body, captures) = frame.closure_fn[&c];
+            for cap in captures.iter() {
+                let Some(var) = func.task_bound.get(&cap.local_id) else { continue };
+                let Some(name) = frame.name_of(cap.local_id) else { continue };
+                let at = program.capture_uses.get(body).and_then(|u| u.get(&cap.offset)).copied().unwrap_or(task.at);
+                let finding = Finding::TaskBoundSent { name, var: var.clone(), at };
+                if !found.contains(&finding) {
+                    found.push(finding);
+                }
+            }
+        }
+    }
+    found
+}
+
 /// Where a closure body first uses each capture, by environment offset.
 pub(super) fn capture_uses(func: &MirFunction) -> std::collections::HashMap<u32, rask_ast::Span> {
     let stmts = || func.blocks.iter().flat_map(|b| &b.statements);
