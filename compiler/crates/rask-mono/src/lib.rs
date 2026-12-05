@@ -187,6 +187,14 @@ pub struct MonoFunction {
     pub body: Decl,
 }
 
+impl MonoFunction {
+    /// A copy at a type parameter rather than a type: a generic body
+    /// checked as written (`Roots::Every`). Nothing runs it.
+    pub fn is_stand_in(&self) -> bool {
+        self.type_args.iter().any(|b| b.ty.mentions_type_param(&rask_ast::type_params::is_type_param_name))
+    }
+}
+
 /// The type names a field's layout waits on.
 ///
 /// Only what the field holds by value. A builtin box or collection is a
@@ -823,8 +831,9 @@ pub enum Roots {
     /// function starts.
     Analysis,
     /// `main` if there is one, and every non-generic top-level function as
-    /// well. For checking ownership on MIR: a function nothing calls is
-    /// still the programmer's code, and its moves are still checked.
+    /// well, and every generic one at its own type parameters. For checking
+    /// ownership on MIR: a function nothing calls is still the programmer's
+    /// code, and its moves are still checked.
     Every,
 }
 
@@ -853,7 +862,10 @@ pub fn monomorphize(
     match roots {
         Roots::Main if !has_main => return Err(MonomorphizeError::NoEntryPoint),
         Roots::Analysis if !has_main => mono.add_all_plain_fn_roots(),
-        Roots::Every => mono.add_all_plain_fn_roots(),
+        Roots::Every => {
+            mono.add_all_plain_fn_roots();
+            mono.add_generic_stand_ins();
+        }
         _ => {}
     }
     mono.add_module_const_roots();

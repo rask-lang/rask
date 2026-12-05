@@ -546,6 +546,8 @@ impl<'a> MirContext<'a> {
             node_types: NodeMap::of(&records.node_types),
             call_targets: NodeMap::of(&records.call_targets),
             instance_args: None,
+            stand_in: false,
+            copy_params: Default::default(),
             operator_targets: NodeMap::of(&records.operator_targets),
             error_wraps: &records.error_wraps,
             fallback_keeps_shape: &records.fallback_keeps_shape,
@@ -635,6 +637,16 @@ impl<'a> MirContext<'a> {
     /// body's nodes before the checker's do.
     pub fn enter_instance(&mut self, f: &'a rask_mono::MonoFunction) {
         self.instance_args = Some((&f.type_args, &f.projections));
+        self.stand_in = f.is_stand_in();
+        self.copy_params = match &f.body.kind {
+            rask_ast::decl::DeclKind::Fn(d) => d
+                .type_params
+                .iter()
+                .filter(|p| p.bounds.iter().any(|b| b.ty.name().is_some_and(|n| rask_check::bound_implies_copy(&n))))
+                .map(|p| p.name.clone())
+                .collect(),
+            _ => Default::default(),
+        };
         let inst = match self.typed {
             Some(typed) if !f.type_args.is_empty() => Some(rask_mono::Instance::new(&f.type_args, &f.projections, typed)),
             _ => None,
@@ -802,6 +814,11 @@ pub struct MirContext<'a> {
     /// The type arguments and projections of the instance being lowered:
     /// what its own type parameters stand for in a type its body writes.
     pub instance_args: Option<(&'a [rask_types::TypeBinding], &'a HashMap<(String, String), Type>)>,
+    /// The instance being lowered is a stand-in: its type arguments are its
+    /// own type parameters (`MonoFunction::is_stand_in`).
+    pub stand_in: bool,
+    /// The instance's type parameters bounded by `Copy`.
+    pub copy_params: std::collections::HashSet<String>,
     /// OR1: operator calls the checker resolved to a conformance.
     ///
     /// `a * b` is a machine instruction on some pairs and a call on others, and
@@ -1169,6 +1186,8 @@ impl<'a> MirContext<'a> {
             symbols: empty::symbols(),
             call_targets: NodeMap::of(&EMPTY_TARGETS),
             instance_args: None,
+            stand_in: false,
+            copy_params: Default::default(),
             operator_targets: NodeMap::of(&EMPTY_OPERATOR_TARGETS),
             resource_types: &EMPTY_RESOURCE_TYPES,
             nominal_underlying: &EMPTY_NOMINAL,
@@ -2044,7 +2063,28 @@ impl<'a> MirContext<'a> {
     /// instance's concrete type doesn't decide what the body may do.
     pub fn declared_verdict(&self, ty: &Type) -> rask_check::CopyVerdict {
         let bindings = self.instance_args.map(|(b, _)| b).unwrap_or(&[]);
-        self.type_defs.copy_verdict_with(ty, &|n| bindings.iter().any(|b| b.param == n), &|_| false)
+        self.type_defs.copy_verdict_with(ty, &|n| bindings.iter().any(|b| b.param == n), &|n| self.copy_params.contains(n))
+    }
+
+    /// Copied rather than moved (mem.value/VS1). In a stand-in a type
+    /// parameter moves unless bounded by `Copy` (type.generics/G1a).
+    pub fn is_copy(&self, ty: &Type) -> bool {
+        if self.stand_in {
+            let is_param: &dyn Fn(&str) -> bool = &rask_ast::type_params::is_type_param_name;
+            self.type_defs.is_copy_with(ty, is_param, &|n| self.copy_params.contains(n))
+        } else {
+            self.type_defs.is_copy(ty)
+        }
+    }
+
+    /// Which part of the Copy rule makes `ty` move, as `is_copy` sees it.
+    pub fn move_cause_of(&self, ty: &Type) -> rask_check::MoveCause {
+        if self.stand_in {
+            let is_param: &dyn Fn(&str) -> bool = &rask_ast::type_params::is_type_param_name;
+            self.type_defs.move_cause(ty, is_param, &|n| self.copy_params.contains(n))
+        } else {
+            self.type_defs.move_cause(ty, &rask_layout::no_params, &|_| false)
+        }
     }
 
     /// `declared_verdict` of the type the checker recorded for `node_id` in
@@ -2064,7 +2104,7 @@ impl<'a> MirContext<'a> {
     /// moves, for no reason it can name.
     pub fn move_cause(&self, node_id: NodeId) -> Option<rask_check::MoveCause> {
         let ty = self.lookup_raw_type(node_id)?;
-        (!self.type_defs.is_copy(&ty)).then(|| self.type_defs.move_cause(&ty, &rask_layout::no_params, &|_| false))
+        (!self.is_copy(&ty)).then(|| self.move_cause_of(&ty))
     }
 
     /// Is a value of this checked type text: a `string`, or a nominal type
@@ -5062,7 +5102,7 @@ impl<'a> MirLowerer<'a> {
                 .map_or(rask_check::CopyVerdict::Unknown, |(_, t)| ctx.declared_verdict(t));
             let moves_here = checked_param
                 .as_ref()
-                .filter(|t| declared == rask_check::CopyVerdict::Unknown && !ctx.type_defs.is_copy(t))
+                .filter(|t| declared == rask_check::CopyVerdict::Unknown && !ctx.is_copy(t))
                 .map(|t| ctx.type_defs.resolve_type_names(t).to_string());
             lowerer.builder.declare_param(crate::DeclaredParam {
                 local: local_id,
@@ -8350,6 +8390,8 @@ mod tests {
             symbols: empty::symbols(),
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
+            stand_in: false,
+            copy_params: Default::default(),
             operator_targets: NodeMap::of(&empty_operator_targets),
             resource_types: &empty_resource_types,
             nominal_underlying: &empty_nominal,
@@ -8457,6 +8499,8 @@ mod tests {
             symbols: empty::symbols(),
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
+            stand_in: false,
+            copy_params: Default::default(),
             operator_targets: NodeMap::of(&empty_operator_targets),
             resource_types: &empty_resource_types,
             nominal_underlying: &empty_nominal,
@@ -8571,6 +8615,8 @@ mod tests {
             symbols: empty::symbols(),
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
+            stand_in: false,
+            copy_params: Default::default(),
             operator_targets: NodeMap::of(&empty_operator_targets),
             resource_types: &empty_resource_types,
             nominal_underlying: &empty_nominal,

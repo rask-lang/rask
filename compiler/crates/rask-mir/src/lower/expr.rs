@@ -2475,7 +2475,7 @@ impl<'a> MirLowerer<'a> {
                 // leaked one.
                 if self.addressed_locals.contains(&id)
                     && self.ctx.moving_reads.contains(&expr.id)
-                    && self.ctx.lookup_raw_type(expr.id).is_some_and(|t| !self.ctx.type_defs.is_copy(&t))
+                    && self.ctx.lookup_raw_type(expr.id).is_some_and(|t| !self.ctx.is_copy(&t))
                 {
                     return Ok((MirOperand::Local(self.take_through_address(id, &ty)), ty));
                 }
@@ -3171,7 +3171,7 @@ impl<'a> MirLowerer<'a> {
         let moves = self
             .ctx
             .lookup_raw_type(expr.id)
-            .is_some_and(|t| !self.ctx.type_defs.is_copy(&t));
+            .is_some_and(|t| !self.ctx.is_copy(&t));
         if !moves {
             return self.lower_expr(expr);
         }
@@ -3204,7 +3204,7 @@ impl<'a> MirLowerer<'a> {
         let Some(ty) = self.ctx.lookup_raw_type(expr.id) else { return };
         // A linear field moves out with what it owes, and a link copies. A
         // field of type `T` is judged by the generic body, which can't tell.
-        if !self.ctx.declared_moves(expr.id) || self.ctx.type_defs.is_copy(&ty) || self.ctx.type_defs.is_linear_value(&ty) || self.ctx.is_link_type(&ty) {
+        if !self.ctx.declared_moves(expr.id) || self.ctx.is_copy(&ty) || self.ctx.type_defs.is_linear_value(&ty) || self.ctx.is_link_type(&ty) {
             return;
         }
         let (base, fields) = Self::peel_field_path(expr);
@@ -3278,7 +3278,7 @@ impl<'a> MirLowerer<'a> {
         // is a `string?`, which moves. A lending method wraps the element in a
         // fresh `T?`, and only the element inside is lent.
         let elem = if call.is_some() { ty.as_option().unwrap_or(&ty) } else { &ty };
-        if self.ctx.type_defs.is_copy(elem) || self.ctx.type_defs.is_linear_value(elem) || self.ctx.is_link_type(elem) {
+        if self.ctx.is_copy(elem) || self.ctx.type_defs.is_linear_value(elem) || self.ctx.is_link_type(elem) {
             return;
         }
         // `rows.skip(1).min_by_key(…)`: adapters that hand on what they were
@@ -3927,7 +3927,7 @@ impl<'a> MirLowerer<'a> {
         let (op, ty) = self.lower_expr(elem)?;
         let moves = !last
             && matches!(elem.kind, ExprKind::Ident(_))
-            && self.ctx.lookup_raw_type(elem.id).is_some_and(|t| !self.ctx.type_defs.is_copy(&t));
+            && self.ctx.lookup_raw_type(elem.id).is_some_and(|t| !self.ctx.is_copy(&t));
         match op {
             MirOperand::Local(l) if moves => {
                 let tmp = self.builder.alloc_temp(ty.clone());
@@ -4232,7 +4232,7 @@ impl<'a> MirLowerer<'a> {
                     let checked = self.ctx.lookup_raw_type(expr.id).and_then(|t| self.struct_fields_of(&t)).unwrap_or_default();
                     let moved_field = |this: &Self, name: &str| {
                         !explicit.contains(name)
-                            && checked.iter().any(|(n, t)| n == name && !this.ctx.type_defs.is_copy(t))
+                            && checked.iter().any(|(n, t)| n == name && !this.ctx.is_copy(t))
                     };
                     let takes_owned = sl.fields.iter().any(|f| moved_field(self, &f.name));
                     let (base_op, _) = if takes_owned {

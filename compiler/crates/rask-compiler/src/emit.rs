@@ -77,13 +77,13 @@ pub struct Lowered {
 
 /// Lower to MIR and run the pass pipeline.
 pub fn lower(input: &BackEnd, entry: &Entry) -> Result<Lowered, Vec<String>> {
-    lower_then(input, entry, |ctx, functions| run_passes(input, entry, ctx, functions))
+    lower_then(input, entry, false, |ctx, functions| run_passes(input, entry, ctx, functions))
 }
 
 /// MIR as lowering made it, before any pass: each function's own locals and
 /// statements, nothing inlined or freed yet. The ownership check reads this.
 pub fn lower_unoptimized(input: &BackEnd, entry: &Entry) -> Result<Vec<MirFunction>, Vec<String>> {
-    lower_then(input, entry, |_, functions| Ok(functions))
+    lower_then(input, entry, false, |_, functions| Ok(functions))
 }
 
 /// Lower every function, then hand the result and the context it was
@@ -91,6 +91,7 @@ pub fn lower_unoptimized(input: &BackEnd, entry: &Entry) -> Result<Vec<MirFuncti
 fn lower_then<R>(
     input: &BackEnd,
     entry: &Entry,
+    stand_ins: bool,
     then: impl FnOnce(&rask_mir::lower::MirContext, Vec<MirFunction>) -> Result<R, Vec<String>>,
 ) -> Result<R, Vec<String>> {
     let all_mono_decls = mono_decls(input.mono, input.decls);
@@ -137,6 +138,9 @@ fn lower_then<R>(
         if entry.replaces_main() && mono_fn.name == "main" {
             continue;
         }
+        if mono_fn.is_stand_in() && !stand_ins {
+            continue;
+        }
         // An empty-body stdlib stub (e.g. fs_write_bytes) is answered by the C
         // runtime dispatch table. Lowering it produces a no-op the inliner
         // substitutes for the call, silently dropping the operation.
@@ -150,6 +154,11 @@ fn lower_then<R>(
             &mono_fn.body, &all_mono_decls, &ctx, Some(&mono_fn.name),
         ) {
             Ok(fns) => functions.extend(fns),
+            // WORKAROUND (#2165): lowering can't yet build every generic
+            // body at an abstract `T` (calls through a bound, `comptime for`,
+            // reflection). Such a body is checked only at the instances
+            // callers make.
+            Err(_) if mono_fn.is_stand_in() => {}
             Err(e) => errors.push(format!("MIR lowering '{}': {}", mono_fn.name, e)),
         }
     }
@@ -745,7 +754,7 @@ fn collect_vtables(functions: &[MirFunction], mono: &MonoProgram) -> Vec<rask_co
 /// body lowered at several instances reports each mistake once.
 pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> {
     let (target, fields, functions) =
-        lower_then(input, &Entry::Main, |ctx, functions| Ok((ctx.target(), ctx.field_types(), functions)))?;
+        lower_then(input, &Entry::Main, true, |ctx, functions| Ok((ctx.target(), ctx.field_types(), functions)))?;
     let modes = rask_mir::check::modes_of(&functions);
     let program = rask_mir::check::views::Program::of(&functions, target, fields, &modes);
     let layouts = &input.mono.struct_layouts;

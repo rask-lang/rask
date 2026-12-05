@@ -380,7 +380,7 @@ impl<'a> MirLowerer<'a> {
         let copy_payload = matches!(fty, MirType::Option(_) | MirType::Result { .. })
             && self.ctx.lookup_raw_type(target.id).is_some_and(|t| match &*t {
                 rask_types::Type::Result { ok, err } => {
-                    self.ctx.type_defs.is_copy(ok) && self.ctx.type_defs.is_copy(err)
+                    self.ctx.is_copy(ok) && self.ctx.is_copy(err)
                 }
                 _ => false,
             });
@@ -1061,7 +1061,7 @@ impl<'a> MirLowerer<'a> {
                                 && !self
                                     .ctx
                                     .lookup_raw_type(target.id)
-                                    .is_some_and(|t| self.ctx.type_defs.is_copy(&t));
+                                    .is_some_and(|t| self.ctx.is_copy(&t));
                             let renew = in_place || held_param;
                             // A container `mutate` parameter given away whole is
                             // taken (`lower_ident`), leaving its slot empty, so
@@ -1744,8 +1744,8 @@ impl<'a> MirLowerer<'a> {
             StmtKind::Discard { name, .. } => {
                 if let Some(&(local, _)) = self.locals.get(name) {
                     let ty = self.meta(name).and_then(|m| m.checked_type.clone());
-                    if let Some(ty) = ty.filter(|t| !self.ctx.type_defs.is_copy(t)) {
-                        let cause = self.ctx.type_defs.move_cause(&ty, &rask_layout::no_params, &|_| false);
+                    if let Some(ty) = ty.filter(|t| !self.ctx.is_copy(t)) {
+                        let cause = self.ctx.move_cause_of(&ty);
                         self.builder.note_moving(local, cause);
                     }
                     self.builder.push_stmt(MirStmt::new(MirStmtKind::Drop { local }, stmt.span));
@@ -2017,7 +2017,7 @@ impl<'a> MirLowerer<'a> {
         let copy = self
             .ctx
             .lookup_raw_type(init.id)
-            .is_some_and(|t| self.ctx.type_defs.is_copy(&t));
+            .is_some_and(|t| self.ctx.is_copy(&t));
         match &init.kind {
             ExprKind::Ident(name) => copy || self.meta(name).is_some_and(|m| m.assigns_through),
             ExprKind::Field { .. } | ExprKind::Index { .. } => copy,
@@ -2100,7 +2100,7 @@ impl<'a> MirLowerer<'a> {
         }
         let MirOperand::Local(returned) = value else { return value };
         let Some(ty) = self.ctx.lookup_raw_type(expr.id).map(std::borrow::Cow::into_owned) else { return value };
-        if !part && !self.ctx.type_defs.is_copy(&ty) {
+        if !part && !self.ctx.is_copy(&ty) {
             return value;
         }
         let Some(mir_ty) = self.builder.local_type(returned) else { return value };
@@ -2295,7 +2295,7 @@ impl<'a> MirLowerer<'a> {
     /// no container, so the retain is strings only, never a deep clone. A bare
     /// string copy takes its reference in the free pass, like any string local.
     pub(crate) fn retain_bound_copy(&mut self, local: crate::LocalId, ty: &rask_types::Type) {
-        if !self.ctx.type_defs.is_copy(ty) {
+        if !self.ctx.is_copy(ty) {
             return;
         }
         self.builder.note_own_copy(local);
@@ -2746,7 +2746,7 @@ impl<'a> MirLowerer<'a> {
             && tuple_elems.as_ref().is_some_and(|_| {
                 self.ctx
                     .lookup_raw_type(init.id)
-                    .is_some_and(|t| !self.ctx.type_defs.is_copy(&t))
+                    .is_some_and(|t| !self.ctx.is_copy(&t))
             });
         let part_offsets: Vec<u32> = match &mir_elem_types {
             Some(fields) if takes_parts => rask_layout::tuple_offsets(fields, self.ctx.target()),
@@ -2785,7 +2785,7 @@ impl<'a> MirLowerer<'a> {
                 let part_is_copy = tuple_elems
                     .as_ref()
                     .and_then(|e| e.get(i))
-                    .is_some_and(|t| self.ctx.type_defs.is_copy(t));
+                    .is_some_and(|t| self.ctx.is_copy(t));
                 if part_is_copy {
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                         dst: local_id,

@@ -1856,7 +1856,7 @@ impl<'a> MirLowerer<'a> {
             if let Some(ty) = checked.as_ref() {
                 self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut copies);
             }
-            copies.retain(|(_, t)| self.ctx.type_defs.is_copy(t));
+            copies.retain(|(_, t)| self.ctx.is_copy(t));
             for p in fields {
                 let rask_ast::expr::PatternKind::Ident(name) = &p.kind else { continue };
                 if copies.iter().any(|(n, _)| n == name) {

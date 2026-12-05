@@ -649,6 +649,25 @@ impl<'a> Monomorphizer<'a> {
         }
     }
 
+    /// Every generic top-level function the program declares, at its own
+    /// type parameters: a stand-in copy, for checking only. A type
+    /// parameter moves unless bounded `Copy` (type.generics/G1a), so the body
+    /// is checked once as written, whatever its callers pick and whether or
+    /// not anything calls it. Code generation skips stand-ins
+    /// (`MonoFunction::is_stand_in`).
+    pub fn add_generic_stand_ins(&mut self) {
+        for decl in self.decls {
+            let DeclKind::Fn(f) = &decl.kind else { continue };
+            let params = rask_ast::type_params::signature_type_param_names(f);
+            if f.body_lives_elsewhere() || params.is_empty() || rask_stdlib::is_stdlib_span(decl.span) {
+                continue;
+            }
+            let args: Vec<TypeBinding> =
+                params.iter().map(|p| TypeBinding::new(p.clone(), Type::UnresolvedNamed(p.clone()))).collect();
+            self.enqueue(f.name.clone(), args);
+        }
+    }
+
     pub fn add_exported_roots(&mut self) {
         for decl in self.decls {
             let DeclKind::Fn(f) = &decl.kind else { continue };
