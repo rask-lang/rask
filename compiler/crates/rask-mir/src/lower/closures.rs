@@ -494,7 +494,7 @@ impl<'a> MirLowerer<'a> {
             let (scalar_mutate, _) = super::mutate_param_passing(mode, &param.name, &param_ty);
             let local_ty = if scalar_mutate.is_some() { MirType::Ptr } else { param_ty.clone() };
             let param_id = closure_builder.add_param(param.name.clone(), local_ty.clone(), mode);
-            closure_builder.declare_param(param_id, param.name_span, true, false, true);
+            closure_builder.declare_param(param_id, param.name_span, true, false, rask_check::CopyVerdict::Move);
             closure_locals.insert(param.name.clone(), (param_id, local_ty));
             if param.is_mutate {
                 self.meta_mut(&param.name).assigns_through = true;
@@ -508,6 +508,9 @@ impl<'a> MirLowerer<'a> {
         for (i, (name, outer_id, ty, _)) in free_vars.iter().enumerate() {
             let cap = &captures[i];
             let local_id = closure_builder.alloc_local(name.clone(), ty.clone());
+            if self.meta(name).and_then(|m| m.checked_type.as_ref()).is_some_and(|t| self.ctx.type_defs.holds_local_box(t)) {
+                closure_builder.note_local_box(local_id);
+            }
             let access = capture_access;
             if access.is_addressed() {
                 addressed_locals.insert(local_id);
@@ -649,6 +652,12 @@ impl<'a> MirLowerer<'a> {
         // point at the caller's, since SL4 keeps the caller's alive as long;
         // nothing bounds a task's life that way.
         let mut captures = captures;
+        // What a carrying task names, before clones and takes stand in for
+        // it: the check asks whether each is this frame's to carry.
+        if task == TaskRole::Carrying {
+            self.task_sources =
+                captures.iter().filter(|c| !c.by_ref && !c.copy).map(|c| (c.offset, c.local_id)).collect();
+        }
         for cap in captures.iter_mut().filter(|c| for_spawn && c.lent && !c.by_ref) {
             let Some(ty @ MirType::FuncPtr(_)) = self.builder.local_type(cap.local_id) else { continue };
             let copy = self.builder.alloc_temp(ty.clone());
@@ -750,7 +759,7 @@ impl<'a> MirLowerer<'a> {
             let (off, len, _) = self.field_path_offset_ty(&ty, &fields)?;
             Some((off, len))
         };
-        Some(self.builder.open_hold(local, part, Self::held_name(object), crate::HoldForm::For, object.span, None))
+        Some(self.builder.open_hold(local, part, Self::held_name(object), crate::HoldForm::For, object.span, None, None))
     }
 
     pub(super) fn lower_for_sequence(
@@ -1124,6 +1133,9 @@ impl<'a> MirLowerer<'a> {
             if let MirOperand::Local(closure) = task_value {
                 self.builder.note_borrowing_task(handle, closure, expr.span);
             }
+        } else if let MirOperand::Local(closure) = task_value {
+            let sources = std::mem::take(&mut self.task_sources);
+            self.builder.note_carrying_task(closure, expr.span, sources);
         }
         Ok((MirOperand::Local(handle), handle_ty))
     }

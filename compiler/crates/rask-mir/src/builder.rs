@@ -52,6 +52,9 @@ impl BlockBuilder {
             const_locals: Default::default(),
             lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
+            local_boxes: Default::default(),
+            carrying_tasks: Default::default(),
+            repeats: Default::default(),
             lends_from: None,
             params: Vec::new(),
             ret_ty,
@@ -262,6 +265,19 @@ impl BlockBuilder {
         self.function.lent_wraps.insert(local);
     }
 
+    /// `local` holds a `Local` box, or something with one inside.
+    pub fn note_local_box(&mut self, local: LocalId) {
+        self.function.local_boxes.insert(local);
+    }
+
+    pub fn note_repeat(&mut self, ty: String, at: rask_ast::Span) {
+        self.function.repeats.push(crate::Repeat { ty, at });
+    }
+
+    pub fn note_carrying_task(&mut self, closure: LocalId, at: rask_ast::Span, sources: Vec<(u32, LocalId)>) {
+        self.function.carrying_tasks.push(crate::CarryingTask { closure, at, sources });
+    }
+
     pub fn note_borrowing_task(&mut self, handle: LocalId, closure: LocalId, at: rask_ast::Span) {
         self.function.borrowing_tasks.push(crate::BorrowingTask { handle, closure, at });
     }
@@ -295,8 +311,8 @@ impl BlockBuilder {
         self.function.borrowed_captures.push(capture);
     }
 
-    pub fn declare_param(&mut self, local: LocalId, at: rask_ast::Span, of_closure: bool, linear: bool, declared_moves: bool) {
-        self.function.declared_params.push(crate::function::DeclaredParam { local, at, of_closure, linear, declared_moves });
+    pub fn declare_param(&mut self, local: LocalId, at: rask_ast::Span, of_closure: bool, linear: bool, declared: rask_check::CopyVerdict) {
+        self.function.declared_params.push(crate::function::DeclaredParam { local, at, of_closure, linear, declared });
     }
 
     /// Is this local one of the function's parameters?
@@ -362,8 +378,9 @@ impl BlockBuilder {
         form: crate::HoldForm,
         at: Span,
         binding: Option<(LocalId, String)>,
+        item: Option<LocalId>,
     ) -> usize {
-        self.function.holds.push(crate::Hold { source, part, collection, form, at, binding, body: Vec::new() });
+        self.function.holds.push(crate::Hold { source, part, collection, form, at, binding, item, body: Vec::new() });
         let h = self.function.holds.len() - 1;
         self.open_holds.push(h);
         h

@@ -799,6 +799,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         at,
                     ),
                     Lender::Const => (K::ConsumeConst { name, sink: None }, at),
+                    Lender::LoopItem { collection, loop_at } => (
+                        K::ConsumeLoopItem { name, from: collection, by_sequence: false, loop_at, sink: None },
+                        at,
+                    ),
                 },
                 Finding::ReturnedBorrowed { name, at, owner } => match owner {
                     Lender::Param { declared_at, is_mutate, of_closure } => (
@@ -816,6 +820,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         (K::BorrowedCaptureEscapes { path: name.clone(), root: name, ty, closure_at }, at)
                     }
                     Lender::Const => (K::ConsumeConst { name, sink: None }, at),
+                    Lender::LoopItem { collection, loop_at } => (
+                        K::ConsumeLoopItem { name, from: collection, by_sequence: false, loop_at, sink: None },
+                        at,
+                    ),
                 },
                 Finding::MutateLeftEmpty { name, consumed_at, declared_at, maybe } => {
                     (K::MutateParamLeftEmpty { name, consumed_at, declared_at, maybe }, consumed_at)
@@ -1018,6 +1026,21 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::SharedGraphWrite { what, at } => (K::SharedGraphWrite { what }, at),
                 Finding::StagedFnHoldsLink { at } => (K::StagedFnHoldsLink, at),
                 Finding::ArgsAtOnce { what, at } => (K::ParallelArgsConflict { what, other_span: at }, at),
+                Finding::TaskWriteLost { name, at, spawn_at } => (K::TaskWriteLost { name, spawn_span: spawn_at }, at),
+                Finding::RepeatNotCopy { ty, at } => {
+                    (K::RepeatNotCopy { ty, reason: rask_ownership::MoveReason::Unknown }, at)
+                }
+                Finding::TaskCarriesLoan { name, at, lender } => {
+                    let lender = match lender {
+                        rask_mir::check::Loaner::Caller => rask_ownership::Lender::Caller,
+                        rask_mir::check::Loaner::Loop(c) => rask_ownership::Lender::Loop(c),
+                        rask_mir::check::Loaner::With(c) => rask_ownership::Lender::With(c),
+                    };
+                    (K::TaskCapturesBorrow { name, lender }, at)
+                }
+                Finding::SideBound { name, at, other, other_at, function_value } => {
+                    (K::SideTaskBound { name, other, other_span: other_at, function_value }, at)
+                }
                 Finding::SideConflict { name, at, other_writes, other_at } => {
                     (K::SideConflict { name, other_writes, other_span: other_at }, at)
                 }
@@ -1038,6 +1061,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         at,
                     ),
                     Lender::Const => (K::ConsumeConst { name: view.root, sink: None }, at),
+                    Lender::LoopItem { collection, loop_at } => (
+                        K::ConsumeLoopItem { name: view.root, from: collection, by_sequence: false, loop_at, sink: None },
+                        at,
+                    ),
                 },
             };
             (kind, span)

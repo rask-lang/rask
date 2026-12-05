@@ -215,11 +215,12 @@ impl<'a> MirLowerer<'a> {
         walked: &Expr,
         mutate: bool,
         binding: Option<(crate::LocalId, String)>,
+        item: Option<crate::LocalId>,
         body: &[Stmt],
     ) -> Result<(), LoweringError> {
         let Some(source) = source else { return self.lower_body_scoped(body) };
         let form = if mutate { crate::HoldForm::ForMutate } else { crate::HoldForm::For };
-        let h = self.builder.open_hold(source, None, Self::held_name(walked), form, walked.span, binding);
+        let h = self.builder.open_hold(source, None, Self::held_name(walked), form, walked.span, binding, item);
         let lowered = self.lower_body_scoped(body);
         self.builder.close_hold(h);
         lowered
@@ -231,6 +232,9 @@ impl<'a> MirLowerer<'a> {
         match &expr.kind {
             ExprKind::Index { object, .. } => Self::held_name(object),
             ExprKind::Field { object, field } => format!("{}.{field}", Self::held_name(object)),
+            // A walk over what a call returned: the loop holds the result.
+            ExprKind::Call { func, .. } => format!("{}()", Self::held_name(func)),
+            ExprKind::MethodCall { object, method, .. } => format!("{}.{method}()", Self::held_name(object)),
             _ => expr.name().unwrap_or("the collection").to_string(),
         }
     }
@@ -2411,6 +2415,7 @@ impl<'a> MirLowerer<'a> {
             .or_else(|| self.ctx.lookup_raw_type(init.id).map(std::borrow::Cow::into_owned))
             .filter(|t| !crate::fallback::type_is_open(t));
         let linear = binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t));
+        let local_box = binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.holds_local_box(t));
         if let Some(ty) = binding_checked {
             self.meta_mut(name).checked_type = Some(ty);
         }
@@ -2424,6 +2429,9 @@ impl<'a> MirLowerer<'a> {
                     self.builder.name_local(src, name.to_string());
                     if linear {
                         self.builder.note_linear(src);
+                    }
+                    if local_box {
+                        self.builder.note_local_box(src);
                     }
                     self.locals.insert(name.to_string(), (src, var_ty));
                     return Ok(());
@@ -2475,6 +2483,9 @@ impl<'a> MirLowerer<'a> {
         let local_id = self.builder.alloc_local(name.to_string(), var_ty.clone());
         if linear {
             self.builder.note_linear(local_id);
+        }
+        if local_box {
+            self.builder.note_local_box(local_id);
         }
         self.locals.insert(name.to_string(), (local_id, var_ty.clone()));
         // A pointer binding keeps its block (PT7) while every value it holds
@@ -3135,7 +3146,12 @@ impl<'a> MirLowerer<'a> {
             ForBinding::Single(name) if mutate && !is_map && array_len.is_none() => Some((elem_slot, name.clone())),
             _ => None,
         };
-        self.lower_held_body(held, iter_expr, mutate, in_place_binding, body)?;
+        // A plain binding over a vector reads the element where it stays.
+        let item = match binding {
+            ForBinding::Single(_) if !mutate && !is_map && array_len.is_none() => Some(elem_slot),
+            _ => None,
+        };
+        self.lower_held_body(held, iter_expr, mutate, in_place_binding, item, body)?;
         self.close_loop_body(ensure_depth, inc_block);
 
         // inc: _i = _i + 1
@@ -3812,15 +3828,15 @@ impl<'a> MirLowerer<'a> {
         // out of the vector, so moving it on doesn't leave the vector's free a
         // second owner. A `map` or `enumerate` builds a new value, and the
         // source element then stays the vector's.
-        let consumes = Self::is_take_all_call(chain.source)
-            && chain.adapters.iter().all(|a| matches!(
-                a,
-                super::IterAdapter::Filter { .. }
-                    | super::IterAdapter::Skip { .. }
-                    | super::IterAdapter::Take { .. }
-                    | super::IterAdapter::TakeWhile { .. }
-                    | super::IterAdapter::SkipWhile { .. }
-            ));
+        let passes_element = chain.adapters.iter().all(|a| matches!(
+            a,
+            super::IterAdapter::Filter { .. }
+                | super::IterAdapter::Skip { .. }
+                | super::IterAdapter::Take { .. }
+                | super::IterAdapter::TakeWhile { .. }
+                | super::IterAdapter::SkipWhile { .. }
+        ));
+        let consumes = Self::is_take_all_call(chain.source) && passes_element;
         let final_ty = if consumes {
             self.handed_over_elem(chain.source, final_ty)
         } else {
@@ -3855,7 +3871,9 @@ impl<'a> MirLowerer<'a> {
         });
 
         let held = (!self.is_fixed_array(chain.source)).then_some(setup.collection);
-        self.lower_held_body(held, chain.source, false, None, body)?;
+        // Otherwise the binding is the element the source still owns.
+        let item = (!consumes && passes_element && matches!(for_binding, ForBinding::Single(_))).then_some(elem_slot);
+        self.lower_held_body(held, chain.source, false, None, item, body)?;
 
         self.close_loop_body(ensure_depth, setup.inc_block);
         self.loop_stack.pop();

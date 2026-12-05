@@ -23,6 +23,7 @@ use rask_ast::Span;
 
 use crate::analysis::{cfg, uses};
 use crate::operand::BinOp;
+pub mod lost_writes;
 pub mod views;
 
 use crate::{BlockId, LocalId, MirFunction, MirOperand, MirRValue, MirStmtKind, MirTerminatorKind, MirType};
@@ -50,6 +51,9 @@ pub enum Lender {
     Capture { closure_at: Span, ty: String, linear: bool },
     /// No frame: the value is a module const's, which every function reads.
     Const,
+    /// The loop at `loop_at`: the value is its item, an element
+    /// `collection` still owns.
+    LoopItem { collection: String, loop_at: Span },
 }
 
 /// Who owns `l` when `func` only reads it. See `Frame::lender`.
@@ -63,11 +67,17 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
         }
         return Some(Lender::Capture { closure_at: c.closure_at, ty: c.ty.clone(), linear: c.linear });
     }
+    if let Some(h) = func.holds.iter().find(|h| h.item == Some(l)) {
+        return func
+            .moving_locals
+            .contains(&l)
+            .then(|| Lender::LoopItem { collection: h.collection.clone(), loop_at: h.at });
+    }
     let d = *func.declared_params.iter().find(|d| d.local == l)?;
     // A borrowed param whose type isn't known to be Copy (a `T` with no Copy
     // bound counts, type.generics/G1a) can't be returned or handed to a
     // `take`: that would make a second owner (#2154).
-    if !handing_on && !d.declared_moves {
+    if !handing_on && d.declared == rask_check::CopyVerdict::Copy {
         return None;
     }
     let i = func.params.iter().position(|p| p.id == l)?;
@@ -78,6 +88,17 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
         ParamMode::Take => false,
     };
     lent.then_some(Lender::Param { declared_at: d.at, is_mutate: mode == ParamMode::Mutate, of_closure: d.of_closure })
+}
+
+/// Who a borrowed value belongs to, for a task that would carry it off.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Loaner {
+    /// A parameter the caller lent.
+    Caller,
+    /// A `for` item; the collection that still owns it, as written.
+    Loop(String),
+    /// A `with … as` binding; the collection it sits in.
+    With(String),
 }
 
 /// One thing the check found wrong.
@@ -140,8 +161,19 @@ pub enum Finding {
     /// one variable, and the side at `at` writes it; `other_writes`: the
     /// side at `other_at` writes it too.
     SideConflict { name: String, at: Span, other_writes: bool, other_at: Span },
+    /// A task and the code beside it both name something only one thread
+    /// may use: a `Local` box, or a function value nothing here can read
+    /// (`function_value`), which may be the same closure on both sides.
+    SideBound { name: String, at: Span, other: String, other_at: Span, function_value: bool },
     /// A call hands a callee two arguments it runs at once, and they race.
     ArgsAtOnce { what: String, at: Span },
+    /// A task writes its own copy of a capture and nothing reads it back.
+    TaskWriteLost { name: String, at: Span, spawn_at: Span },
+    /// A task that leaves its block carries `name`, which this frame only
+    /// borrows from `lender` (conc.async/S5).
+    TaskCarriesLoan { name: String, at: Span, lender: Loaner },
+    /// `[x; n]` of a `ty` that moves.
+    RepeatNotCopy { ty: String, at: Span },
     /// A task and the code beside it share a rack, and one side writes it.
     SharedGraphWrite { what: String, at: Span },
     /// A closure a `Staged` buffer keeps captured a link (E0963).
@@ -550,11 +582,17 @@ impl Frame<'_> {
             MirStmtKind::Store { value, .. } => self.op_variable(value).into_iter().collect(),
             // A closure that keeps its own copy of a capture (`own`, `spawn`,
             // one that escapes) takes it; the free pass reads the same flags.
-            MirStmtKind::ClosureCreate { captures, .. } => captures
-                .iter()
-                .filter(|c| !c.by_ref && c.owns.is_some() && !c.lent)
-                .filter_map(|c| self.variable(c.local_id))
-                .collect(),
+            // A task carrying off what this frame only borrows is reported
+            // as that (`views::tasks::carried_loans`).
+            MirStmtKind::ClosureCreate { dst, captures, .. } => {
+                let task = self.func.carrying_tasks.iter().any(|t| t.closure == *dst);
+                captures
+                    .iter()
+                    .filter(|c| !c.by_ref && c.owns.is_some() && !c.lent)
+                    .filter(|c| !(task && self.lender(c.local_id, true).is_some()))
+                    .filter_map(|c| self.variable(c.local_id))
+                    .collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -885,6 +923,11 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         .collect();
     let mut found = check_moves(func, modes);
     found.extend(carried);
+    // `[sh; 2]` stores `sh` twice, a use after its move to the checks
+    // above: the same mistake, said less clearly.
+    let in_repeat = |at: Span| func.repeats.iter().any(|r| at.start <= r.at.start && r.at.end <= at.end);
+    found.retain(|f| !matches!(f, Finding::UseAfterMove(u) if in_repeat(u.used)));
+    found.extend(func.repeats.iter().map(|r| Finding::RepeatNotCopy { ty: r.ty.clone(), at: r.at }));
     found
 }
 
@@ -1088,6 +1131,10 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         | Finding::HeldChanged { at, .. }
         | Finding::HeldGivenAway { at, .. }
         | Finding::SideConflict { at, .. }
+        | Finding::SideBound { at, .. }
+        | Finding::TaskWriteLost { at, .. }
+        | Finding::TaskCarriesLoan { at, .. }
+        | Finding::RepeatNotCopy { at, .. }
         | Finding::ArgsAtOnce { at, .. }
         | Finding::SharedGraphWrite { at, .. }
         | Finding::StagedFnHoldsLink { at }

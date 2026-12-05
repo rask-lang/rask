@@ -117,6 +117,15 @@ pub struct Program {
     pub graph_writes: graph::GraphWrites,
     /// What each function with a body hands back.
     pub bodies_ret: HashMap<String, MirType>,
+    /// The functions that use a function value nothing here can read,
+    /// made in their own body, and where (conc.async/B3).
+    pub opaque_fn_use: HashMap<String, Span>,
+    /// The closure bodies that write a capture they hold by value and never
+    /// read it back, by the capture's name.
+    pub lost_writes: HashMap<String, Vec<(String, Span)>>,
+    /// Where each closure body first uses each capture, by its offset in
+    /// the environment.
+    pub capture_uses: HashMap<String, HashMap<u32, Span>>,
 }
 
 impl Program {
@@ -132,6 +141,20 @@ impl Program {
             graph_writes: graph::graph_writes_of(&frames, &edges),
             edges,
             bodies_ret: fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| (f.name.clone(), f.ret_ty.clone())).collect(),
+            lost_writes: fns
+                .iter()
+                .map(|f| (f.name.clone(), super::lost_writes::lost_writes(f)))
+                .filter(|(_, w)| !w.is_empty())
+                .collect(),
+            capture_uses: fns.iter().map(|f| (f.name.clone(), tasks::capture_uses(f))).filter(|(_, u)| !u.is_empty()).collect(),
+            opaque_fn_use: fns
+                .iter()
+                .filter_map(|f| {
+                    let opaque = tasks::opaque_fn_values(f);
+                    let at = f.blocks.iter().flat_map(|b| &b.statements).find(|s| uses::stmt_uses(s).iter().any(|u| opaque.contains(u)))?.span;
+                    Some((f.name.clone(), at))
+                })
+                .collect(),
             receivers: fns
                 .iter()
                 .filter(|f| f.params.first().is_some_and(|p| p.name.as_deref() == Some("self")))
@@ -918,7 +941,10 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                         matches!(a, MirOperand::Local(l) if l == item) && super::keeps_arg(modes, callee, j)
                     })
                 };
-                if given {
+                // A task carrying it off is reported as that, closer to
+                // the mistake: one mistake, one error.
+                let carried = func.carrying_tasks.iter().any(|t| t.sources.iter().any(|(_, s)| s == item));
+                if given && !carried {
                     found.push(Finding::HeldGivenAway {
                         item: name.clone(),
                         collection: hold.collection.clone(),
@@ -1100,6 +1126,9 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     found.extend(taken_reads(&frame, program));
     found.extend(limits::check(&frame, modes));
     found.extend(tasks::check(&frame, program, modes));
+    found.extend(tasks::bound_sides(&frame, program));
+    found.extend(tasks::lost_writes(&frame, program));
+    found.extend(tasks::carried_loans(&frame, program));
     found.extend(at_once::check(&frame, program));
     found.extend(graph::check(&frame, program));
     found.extend(graph::deferred_holds_link(&frame));

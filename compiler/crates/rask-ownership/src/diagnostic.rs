@@ -948,8 +948,8 @@ impl ToDiagnostic for crate::OwnershipError {
             SideTaskBound { name, other, other_span, function_value: true } => {
                 Diagnostic::error("a task and the code beside it call function values that may be the same closure".to_string())
                     .with_code("E0961")
-                    .with_primary(self.span, format!("`{}` is used here", name))
-                    .with_secondary(*other_span, format!("and `{}` here, maybe at the same time", other))
+                    .with_primary(self.span, side_label(name, "a function value is used here", "", " is used here"))
+                    .with_secondary(*other_span, side_label(other, "and one here, maybe at the same time", "and ", " here, maybe at the same time"))
                     .with_fix(
                         "call them on one side, or take them as parameters, so each call \
                          of this function is checked for what it passes",
@@ -963,8 +963,8 @@ impl ToDiagnostic for crate::OwnershipError {
             SideTaskBound { name, other, other_span, .. } => {
                 Diagnostic::error("a task and the code beside it both name a value that has to stay on one thread".to_string())
                     .with_code("E0961")
-                    .with_primary(self.span, format!("`{}` is used here", name))
-                    .with_secondary(*other_span, format!("and `{}` here, maybe at the same time", other))
+                    .with_primary(self.span, side_label(name, "used here", "", " is used here"))
+                    .with_secondary(*other_span, side_label(other, "and here, maybe at the same time", "and ", " here, maybe at the same time"))
                     .with_fix(
                         "use the `Local` box, or the function value, on one side only; a \
                          box both sides need can be `Shared.new(…)`, which locks",
@@ -1796,5 +1796,14 @@ fn either(calls: &[String], prefix: &str) -> String {
         Some((last, [])) => last.clone(),
         Some((last, rest)) => format!("{} or {}", rest.join(", "), last),
         None => String::new(),
+    }
+}
+
+/// A label naming one side of a B3 conflict: `` `box` is used here``, or
+/// `unnamed` when the value has no name to show.
+fn side_label(name: &str, unnamed: &str, before: &str, after: &str) -> String {
+    match name {
+        "" => unnamed.to_string(),
+        _ => format!("{before}`{name}`{after}"),
     }
 }

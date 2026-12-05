@@ -77,6 +77,27 @@ pub struct BorrowingTask {
     pub at: rask_ast::Span,
 }
 
+/// A task spawned with copies of its captures: its block outlives the
+/// frame, so nothing it writes to a capture reaches the frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CarryingTask {
+    /// The task's block, a closure that carries its captures.
+    pub closure: LocalId,
+    pub at: rask_ast::Span,
+    /// Each capture that isn't Copy, by its offset in the environment, and
+    /// the local the frame named. A clone or a take out of a place may
+    /// stand in for that local in the closure's captures.
+    pub sources: Vec<(u32, LocalId)>,
+}
+
+/// `[x; n]` of a value that moves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repeat {
+    /// `x`'s type in the declared body, for messages: `T` in a generic one.
+    pub ty: String,
+    pub at: rask_ast::Span,
+}
+
 /// A `with` block or a loop that holds a place inside a collection, so the
 /// collection may not be resized or replaced until it ends (mem.borrowing/W2,
 /// ctrl.loops/LP8, LP14).
@@ -95,6 +116,9 @@ pub struct Hold {
     /// The name bound to the element where it sits, when there is one
     /// (`with v[0] as x`, `for mutate x in v`): the collection still owns it.
     pub binding: Option<(LocalId, String)>,
+    /// `for x in v`: the binding, a copy of an element `v` still owns, so
+    /// the body may read it but not carry it off.
+    pub item: Option<LocalId>,
     /// The statements of the body, by block and position.
     pub body: Vec<(BlockId, usize)>,
 }
@@ -155,6 +179,16 @@ pub struct MirFunction {
     /// Tasks that borrow this frame (conc.async/S5), each with the code
     /// that runs beside it up to its join.
     pub borrowing_tasks: Vec<BorrowingTask>,
+    /// Locals holding a `Local` box, or a value with one inside. MIR types
+    /// erase the strategy, so lowering says which (conc.async/B3: a task
+    /// and the code beside it may not both name one).
+    pub local_boxes: std::collections::BTreeSet<LocalId>,
+    /// The tasks spawned here that carry their captures: each works on its
+    /// own copy of what it captured (conc.async/S4).
+    pub carrying_tasks: Vec<CarryingTask>,
+    /// The `[x; n]` whose `x` moves rather than copies, as the body
+    /// declares it: each slot would own the same value (mem.value/VS11).
+    pub repeats: Vec<Repeat>,
     /// The parameter a stdlib method's declaration says its result points
     /// into (`Vec.max_by_key` hands back an element of `self`).
     pub lends_from: Option<usize>,
@@ -270,8 +304,9 @@ pub struct DeclaredParam {
     /// makes it a loan: nothing could be put back that the caller could
     /// consume, so it can't be handed on.
     pub linear: bool,
-    /// Its type as the function declares it moves. False for a type
-    /// parameter: returning one is judged by the generic body, which
-    /// can't tell, not by the instance (see `check::lender`).
-    pub declared_moves: bool,
+    /// Whether its type as the function declares it is Copy. `Unknown` for
+    /// a type parameter without a `Copy` bound: the generic body is judged,
+    /// not the instance, so whether it moves depends on the caller (see
+    /// `check::lender`).
+    pub declared: rask_check::CopyVerdict,
 }

@@ -13,8 +13,8 @@ use std::collections::{BTreeSet, HashSet};
 
 use super::{Frame, Program, Region, Through, Wrote};
 use crate::analysis::uses;
-use crate::check::{keeps_arg, Finding, Modes};
-use crate::{BlockId, LocalId, MirOperand, MirRValue, MirStmt, MirStmtKind};
+use crate::check::{keeps_arg, Finding, Loaner, Modes};
+use crate::{BlockId, LocalId, MirFunction, MirOperand, MirRValue, MirStmt, MirStmtKind, MirType};
 
 pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
@@ -171,4 +171,193 @@ pub(super) fn beside<'f>(frame: &Frame<'f>, handle: LocalId) -> Vec<&'f MirStmt>
         }
     }
     out
+}
+
+/// The function values in `func` nothing here can read: one from a field,
+/// an element or a call's answer, or a copy of one. A closure literal, a
+/// named function (lowered to one), a parameter and a capture are read
+/// where they come from: a parameter at each call (B4), a capture in the
+/// frame that made the closure.
+pub(super) fn opaque_fn_values(func: &MirFunction) -> HashSet<LocalId> {
+    let is_fn = |l: LocalId| matches!(func.local_ty(l), Some(MirType::FuncPtr(_)));
+    let mut copies: Vec<(LocalId, LocalId)> = Vec::new();
+    let mut out = HashSet::new();
+    for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+        let Some(d) = uses::stmt_def(stmt).filter(|d| is_fn(*d)) else { continue };
+        match &stmt.kind {
+            MirStmtKind::ClosureCreate { .. } | MirStmtKind::LoadCapture { .. } => {}
+            MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(s)), .. } => copies.push((d, *s)),
+            MirStmtKind::Call { func: f, args, .. } if f.shape.is_some_and(|sh| sh.copies_receiver()) => {
+                match args.first() {
+                    Some(MirOperand::Local(s)) => copies.push((d, *s)),
+                    _ => {
+                        out.insert(d);
+                    }
+                }
+            }
+            _ => {
+                out.insert(d);
+            }
+        }
+    }
+    loop {
+        let before = out.len();
+        for &(d, s) in &copies {
+            if out.contains(&s) {
+                out.insert(d);
+            }
+        }
+        if out.len() == before {
+            return out;
+        }
+    }
+}
+
+/// What a closure names that only one thread may use, at any depth of
+/// the closures it captured: a `Local` box it captured, or a function value
+/// nothing here can read. The flag says it's a function value.
+pub(super) fn closure_bound(frame: &Frame, program: &Program, opaque: &HashSet<LocalId>, closure: LocalId) -> Option<(String, bool)> {
+    let func = frame.func;
+    for c in footprint_closures(frame, closure) {
+        let (body, captures) = frame.closure_fn[&c];
+        for cap in captures.iter() {
+            let l = cap.local_id;
+            if func.local_boxes.contains(&l) {
+                return Some((frame.name_of(l).unwrap_or_default(), false));
+            }
+            if opaque.contains(&l) {
+                return Some((frame.name_of(l).unwrap_or_default(), true));
+            }
+        }
+        if program.opaque_fn_use.contains_key(body) {
+            return Some((String::new(), true));
+        }
+    }
+    None
+}
+
+/// A borrowing task and the code beside it may not both name a `Local`
+/// box, which takes no lock, or a function value nothing here can read,
+/// which may be the same closure on both sides; nor may one side name one
+/// while the other reaches a rack (conc.async/B3). Two sides that only
+/// reach a rack are `graph::check`'s.
+pub(super) fn bound_sides(frame: &Frame, program: &Program) -> Vec<Finding> {
+    let func = frame.func;
+    let opaque = opaque_fn_values(func);
+    let reaches = |l: LocalId| func.local_ty(l).is_some_and(|t| program.edges.reaches(t));
+    let mut found = Vec::new();
+    for task in &func.borrowing_tasks {
+        if !frame.closure_fn.contains_key(&task.closure) {
+            continue;
+        }
+        let mine = closure_bound(frame, program, &opaque, task.closure);
+        let task_graph = footprint_closures(frame, task.closure)
+            .into_iter()
+            .flat_map(|c| frame.closure_fn[&c].1.iter().map(|cap| cap.local_id))
+            .find(|l| reaches(*l));
+        if mine.is_none() && task_graph.is_none() {
+            continue;
+        }
+        for stmt in beside(frame, task.handle) {
+            let used = uses::stmt_uses(stmt);
+            let theirs = used.iter().find_map(|&l| {
+                if func.local_boxes.contains(&l) {
+                    Some((frame.name_of(l).unwrap_or_default(), false))
+                } else if opaque.contains(&l) {
+                    Some((frame.name_of(l).unwrap_or_default(), true))
+                } else {
+                    None
+                }
+            });
+            let their_graph = used.iter().copied().find(|l| reaches(*l));
+            let graph_name = |l: LocalId| (frame.name_of(l).unwrap_or_default(), false);
+            let pair = match (&mine, &theirs) {
+                (Some(m), Some(t)) => Some((t.clone(), m.clone())),
+                (Some(m), None) => their_graph.map(|g| (graph_name(g), m.clone())),
+                (None, Some(t)) => task_graph.map(|g| (t.clone(), graph_name(g))),
+                (None, None) => None,
+            };
+            if let Some(((name, f1), (other, f2))) = pair {
+                found.push(Finding::SideBound { name, at: stmt.span, other, other_at: task.at, function_value: f1 || f2 });
+                break;
+            }
+        }
+    }
+    found
+}
+
+/// A task that carries its captures, and every closure value it captured,
+/// runs on copies: a write to one that the closure never reads back is
+/// lost when the task ends (conc.async/S4).
+pub(super) fn lost_writes(frame: &Frame, program: &Program) -> Vec<Finding> {
+    let mut found = Vec::new();
+    for task in &frame.func.carrying_tasks {
+        for c in footprint_closures(frame, task.closure) {
+            let body = frame.closure_fn[&c].0;
+            for (name, at) in program.lost_writes.get(body).into_iter().flatten() {
+                found.push(Finding::TaskWriteLost { name: name.clone(), at: *at, spawn_at: task.at });
+            }
+        }
+    }
+    found
+}
+
+/// Where a closure body first uses each capture, by environment offset.
+pub(super) fn capture_uses(func: &MirFunction) -> std::collections::HashMap<u32, rask_ast::Span> {
+    let stmts = || func.blocks.iter().flat_map(|b| &b.statements);
+    let mut out = std::collections::HashMap::new();
+    for s in stmts() {
+        let MirStmtKind::LoadCapture { dst, offset, .. } = &s.kind else { continue };
+        let first = stmts()
+            .filter(|u| u.span.end > u.span.start && uses::stmt_uses(u).contains(dst))
+            .map(|u| u.span)
+            .min_by_key(|at| (at.start, at.end));
+        if let Some(at) = first {
+            out.entry(*offset).or_insert(at);
+        }
+    }
+    out
+}
+
+/// A task that leaves its block carries what it names, and a value this
+/// frame only borrows isn't its to carry: the task would read it after its
+/// owner freed it (conc.async/S5).
+pub(super) fn carried_loans(frame: &Frame, program: &Program) -> Vec<Finding> {
+    let func = frame.func;
+    let mut found = Vec::new();
+    for task in &func.carrying_tasks {
+        let body = frame.closure_fn.get(&task.closure).map(|c| c.0);
+        for &(offset, src) in &task.sources {
+            let Some(lender) = loaner(func, src) else { continue };
+            let Some(name) = func.locals.iter().find(|l| l.id == src).and_then(|l| l.name.clone()) else { continue };
+            let at = body
+                .and_then(|b| program.capture_uses.get(b))
+                .and_then(|u| u.get(&offset))
+                .copied()
+                .unwrap_or(task.at);
+            found.push(Finding::TaskCarriesLoan { name, at, lender });
+        }
+    }
+    found
+}
+
+fn loaner(func: &MirFunction, l: LocalId) -> Option<Loaner> {
+    if let Some(d) = func.declared_params.iter().find(|d| d.local == l) {
+        // A `T` is Copy for some instances and not others: the call that
+        // fixes `T` decides, not this body.
+        if d.declared == rask_check::CopyVerdict::Unknown {
+            return None;
+        }
+        let i = func.params.iter().position(|p| p.id == l)?;
+        let mode = func.param_modes.get(i).copied().unwrap_or(rask_ast::ty::ParamMode::Borrow);
+        return (mode != rask_ast::ty::ParamMode::Take).then_some(Loaner::Caller);
+    }
+    func.holds.iter().find_map(|h| match (&h.binding, h.item) {
+        (Some((b, _)), _) if *b == l => Some(match h.form {
+            crate::HoldForm::With => Loaner::With(h.collection.clone()),
+            _ => Loaner::Loop(h.collection.clone()),
+        }),
+        (_, Some(item)) if item == l => Some(Loaner::Loop(h.collection.clone())),
+        _ => None,
+    })
 }

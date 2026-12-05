@@ -4,6 +4,10 @@
 // Spec: mem.borrowing (S1-S5, W1-W7, E1-E5, A1-A3, F1-F4)
 // Spec: mem.parameters (PM1-PM3)
 //
+// Type errors stop the ownership check, so the ones that belong with these
+// rules live elsewhere: a read-only parameter written in
+// mutate_part_of_as_binding.rk, a slice kept in slice_kept.rk.
+//
 // One marker per rejection, on the line the compiler points at. Four of the
 // rules below produce nothing today and are registered in DEAD_MARKERS.txt;
 // they are the interesting half of this file, and the reason it was worth
@@ -11,12 +15,6 @@
 // strength of its own missing `mut` keywords reporting E0322 over them.
 
 struct Player { health: i32, score: i32 }
-
-// --- mutating a read-only parameter (PM1) ---
-func bad_heal(p: Player) {
-    // ERROR: cannot mutate parameter `p` — read-only by default [E0321]
-    p.health += 10
-}
 
 // --- moving out of a borrowed parameter (PM3) ---
 //
@@ -37,14 +35,6 @@ extend Named {
         // ERROR: cannot move `self.value` out of borrowed self [E0872]
         return self.value
     }
-}
-
-// --- a block-scoped slice kept past its statement (B3, S3) ---
-func store_slice() -> string {
-    let s = "hello world"
-    // ERROR: `s[0..5]` gives a view into `s`, not a new string [E0303]
-    let slice = s[0..5]
-    return slice
 }
 
 // --- a borrow of a field escaping the owner's scope (S3) ---

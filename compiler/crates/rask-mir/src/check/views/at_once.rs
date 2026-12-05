@@ -24,7 +24,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use rask_ast::Target;
 
 use super::graph;
-use super::tasks::{beside, footprint};
+use super::tasks::{beside, closure_bound, footprint, opaque_fn_values};
 use super::{Frame, Program, Region};
 use crate::analysis::uses;
 use crate::check::Finding;
@@ -223,15 +223,25 @@ struct Side {
     writes: Vec<Region>,
     reads: Vec<Region>,
     graph: (bool, Option<&'static str>),
+    /// A `Local` box or a function value nothing here can read, which only
+    /// one thread may use (conc.async/B3); the flag says a function value.
+    bound: Option<(String, bool)>,
 }
 
-fn side(frame: &Frame, program: &Program, a: LocalId) -> Side {
+fn side(frame: &Frame, program: &Program, opaque: &HashSet<LocalId>, a: LocalId) -> Side {
     if frame.closure_fn.contains_key(&a) {
         let (writes, reads) = footprint(frame, program, a);
-        return Side { closure: Some(a), writes, reads, graph: { let (t, w) = graph::closure_side(frame, program, a); (t, w.map(|w| w.0)) } };
+        let graph = { let (t, w) = graph::closure_side(frame, program, a); (t, w.map(|w| w.0)) };
+        return Side { closure: Some(a), writes, reads, graph, bound: closure_bound(frame, program, opaque, a) };
     }
     let reaches = frame.func.local_ty(a).is_some_and(|t| program.edges.reaches(t));
-    Side { closure: None, writes: Vec::new(), reads: vec![frame.written(a, 0, u32::MAX)], graph: (reaches, None) }
+    let name = || frame.name_of(a).unwrap_or_default();
+    let bound = if frame.func.local_boxes.contains(&a) {
+        Some((name(), false))
+    } else {
+        opaque.contains(&a).then(|| (name(), true))
+    };
+    Side { closure: None, writes: Vec::new(), reads: vec![frame.written(a, 0, u32::MAX)], graph: (reaches, None), bound }
 }
 
 /// Each call that hands a callee two arguments it runs at once, where the
@@ -240,6 +250,7 @@ fn side(frame: &Frame, program: &Program, a: LocalId) -> Side {
 /// exists only here, so it is checked here, against every other argument.
 pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
     let func = frame.func;
+    let opaque = opaque_fn_values(func);
     let mut found = Vec::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         let at = at_stmt(frame, &program.at_once, stmt);
@@ -252,7 +263,7 @@ pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
             if passed_in(b) && !frame.closure_fn.contains_key(&b) {
                 return None;
             }
-            let (x, y) = (side(frame, program, a), side(frame, program, b));
+            let (x, y) = (side(frame, program, &opaque, a), side(frame, program, &opaque, b));
             let name = |r: &Region| frame.name_of(r.root).unwrap_or_else(|| "a captured value".to_string());
             let twice = a == b || frame.copied_from.get(&a) == Some(&b) || frame.copied_from.get(&b) == Some(&a);
             let what = if let Some(w) = x.writes.iter().find(|w| y.writes.iter().chain(&y.reads).any(|o| o.overlaps(**w))) {
@@ -263,6 +274,20 @@ pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
                 }
             } else if let Some(w) = y.writes.iter().find(|w| x.reads.iter().any(|o| o.overlaps(**w))) {
                 format!("this reads `{}` while the other argument writes it", name(w))
+            } else if let Some((n, f)) = x.bound.as_ref().filter(|_| y.bound.is_some() || y.graph.0) {
+                let what = match (*f, n.as_str()) {
+                    (true, "") => "calls a function value that may be the same closure as the other's,".to_string(),
+                    (true, _) => format!("calls `{n}`, which may be the same closure as the other's,"),
+                    (false, "") => "uses a `Local` box".to_string(),
+                    (false, _) => format!("uses the `Local` box `{n}`"),
+                };
+                match (x.closure.and_then(|c| frame.name_of(c)), twice) {
+                    (Some(c), true) => format!("`{c}` {what} and may run on two threads at once"),
+                    (None, true) => format!("this closure {what} and may run on two threads at once"),
+                    _ => format!("this {what} while the other argument runs on another thread"),
+                }
+            } else if y.bound.is_some() && x.graph.0 {
+                "this reaches a rack while the other argument uses what only one thread may".to_string()
             } else if x.graph.0 && y.graph.0 {
                 match (x.graph.1, y.graph.1) {
                     (Some(w), _) | (None, Some(w)) => format!("{w} while the other argument reads the rack"),

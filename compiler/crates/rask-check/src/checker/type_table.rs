@@ -31,6 +31,8 @@ enum BoundMode {
     Store,
     /// Does it hold a rack.
     Racks,
+    /// Does it hold a `Local` box.
+    LocalBoxes,
 }
 
 /// MN3/XC3: an `T implements Interface` block, as the conformance table remembers
@@ -2320,6 +2322,12 @@ impl TypeTable {
         self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Racks).is_some()
     }
 
+    /// Whether a value of this type is or holds a `Local` box, however deep,
+    /// whatever links or racks sit beside it (conc.async/B3).
+    pub fn holds_local_box(&self, ty: &Type) -> bool {
+        self.task_bound_inner(ty, &mut Vec::new(), BoundMode::LocalBoxes).is_some()
+    }
+
     /// Is a closure in a generic body task-bound in one instantiation? Its
     /// captures are the `generic_closure_captures` entry; `concrete` fills in
     /// that instantiation's type arguments, `None` where it can't.
@@ -2375,12 +2383,14 @@ impl TypeTable {
     /// the nodes they point at, which is how `snapshot()` hands a graph over.
     fn task_bound_inner(&self, ty: &Type, seen: &mut Vec<TypeId>, mode: BoundMode) -> Option<TaskBound> {
         if let Some(args) = self.shared_args(ty) {
-            if matches!(mode, BoundMode::Task | BoundMode::Side) && self.shared_strategy_name(args) == "Local" {
+            if matches!(mode, BoundMode::Task | BoundMode::Side | BoundMode::LocalBoxes)
+                && self.shared_strategy_name(args) == "Local"
+            {
                 return Some(TaskBound::LocalBox);
             }
         }
         let generic = |base: &str, args: &[GenericArg], seen: &mut Vec<TypeId>| match base {
-            "Link" => (mode != BoundMode::Racks).then_some(TaskBound::Link),
+            "Link" => (!matches!(mode, BoundMode::Racks | BoundMode::LocalBoxes)).then_some(TaskBound::Link),
             "Rack" => matches!(mode, BoundMode::Side | BoundMode::Racks).then_some(TaskBound::Rack),
             // A buffer's links aren't edges, and it can't delete anything; it
             // still may not cross to another task, where its rack isn't.

@@ -2298,6 +2298,9 @@ pub struct MirLowerer<'a> {
     /// after. A one-shot handoff rather than a return value because the
     /// decision is made where the closure's entry point is built.
     spawn_result_boxed: bool,
+    /// The last carrying task block's captures as the frame named them, by
+    /// environment offset, for the spawn that builds it.
+    task_sources: Vec<(u32, LocalId)>,
     /// The closure being lowered is a C function pointer (CB2): compiled with
     /// no environment, entered the C way, and handed back as its address.
     c_callback: bool,
@@ -4919,6 +4922,7 @@ impl<'a> MirLowerer<'a> {
             synthesized_functions: Vec::new(),
             closure_counter: 0,
             spawn_result_boxed: false,
+            task_sources: Vec::new(),
             c_callback: false,
             addressed_locals: std::collections::HashSet::new(),
             placed_locals: HashMap::new(),
@@ -5008,16 +5012,19 @@ impl<'a> MirLowerer<'a> {
                 rask_ast::ty::ParamMode::from_flags(param.is_take, param.is_mutate),
             );
             let linear = checked_param.as_ref().is_some_and(|t| ctx.type_defs.is_linear_value(t));
-            let declared_moves = ctx
+            let declared = ctx
                 .fn_sigs
                 .get(&fn_decl.id)
                 .and_then(|sig| sig.params.iter().find(|(n, _)| *n == param.name))
-                .is_none_or(|(_, t)| ctx.declared_verdict(t) != rask_check::CopyVerdict::Copy);
-            lowerer.builder.declare_param(local_id, param.name_span, false, linear, declared_moves);
+                .map_or(rask_check::CopyVerdict::Unknown, |(_, t)| ctx.declared_verdict(t));
+            lowerer.builder.declare_param(local_id, param.name_span, false, linear, declared);
             let consumes_itself = param.name == "self"
                 && checked_param.as_ref().is_some_and(|t| ctx.type_defs.take_self_consumes(t));
             if param.is_take && !consumes_itself && linear {
                 lowerer.builder.note_linear(local_id);
+            }
+            if checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_local_box(t)) {
+                lowerer.builder.note_local_box(local_id);
             }
             lowerer.locals.insert(param.name.clone(), (local_id, local_ty));
             {
