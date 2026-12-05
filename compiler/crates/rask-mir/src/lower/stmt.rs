@@ -2823,6 +2823,7 @@ impl<'a> MirLowerer<'a> {
                             right: MirOperand::Constant(MirConst::Int(offset as i64)),
                         },
                     }));
+                    self.builder.note_part_addr(addr, base, i as u32);
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                         dst: Some(local_id),
                         func: crate::runtime_ops::field_take(),

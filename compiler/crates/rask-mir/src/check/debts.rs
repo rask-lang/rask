@@ -105,14 +105,16 @@ pub(super) fn unpaid(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Find
             }
             _ => {}
         }
-        // What the cleanups on the way out give away is paid too.
+        // What the cleanups on the way out give away is paid too. Never
+        // twice: an `ensure` whose value already went stands down at run
+        // time (mem.linear/C1), so its call only pays what is still owed.
         if let MirTerminatorKind::CleanupReturn { cleanup_chain, .. } = &block.terminator.kind {
             for &body in cleanup_chain {
                 for b in frame.reach(index, body) {
                     let Some(&ci) = index.get(&b) else { continue };
                     for stmt in &func.blocks[ci].statements {
                         for place in paid(frame, stmt) {
-                            pay(owed, &place, stmt.span, twice);
+                            pay(owed, &place, stmt.span, &mut Vec::new());
                         }
                     }
                 }
@@ -126,6 +128,12 @@ pub(super) fn unpaid(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Find
     while let Some(bi) = work.pop() {
         let mut owed = entry[bi].clone().unwrap_or_default();
         run(bi, &mut owed, &mut Vec::new());
+        // A cleanup return's chain is paid by `run` on the way out, not
+        // walked: an `ensure` body already given away stands down at run
+        // time, so walking it would pay twice.
+        if matches!(func.blocks[bi].terminator.kind, MirTerminatorKind::CleanupReturn { .. }) {
+            continue;
+        }
         for s in cfg::successors(&func.blocks[bi].terminator) {
             let Some(&si) = index.get(&s) else { continue };
             let changed = match &mut entry[si] {
@@ -196,6 +204,18 @@ fn paid(frame: &Frame, stmt: &MirStmt) -> Vec<Place> {
         }
         MirStmtKind::Store { value, .. } => out.extend(part(value)),
         _ => {}
+    }
+    // `let (a, b) = t` takes each element out through its address.
+    if let MirStmtKind::Call { dst: Some(d), func, args } = &stmt.kind {
+        if func.name == crate::runtime_ops::FIELD_TAKE && frame.keeps(*d) {
+            let at = args.first().and_then(uses::operand_local).and_then(|a| frame.func.part_addrs.get(&a));
+            if let Some(&(tuple, i)) = at {
+                if let Some((v, mut path)) = place_of(frame, &MirOperand::Local(tuple)) {
+                    path.push(i);
+                    out.push((v, path));
+                }
+            }
+        }
     }
     out
 }

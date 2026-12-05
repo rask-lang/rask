@@ -208,6 +208,7 @@ mod tests {
             with_values: Default::default(),
             holds: Default::default(),
             loop_items: Default::default(),
+            part_addrs: Default::default(),
             parts: Default::default(),
             discards: Default::default(),
             hand_drops: Default::default(),

@@ -49,6 +49,7 @@ impl BlockBuilder {
             with_values: Default::default(),
             holds: Default::default(),
             loop_items: Default::default(),
+            part_addrs: Default::default(),
             parts: Default::default(),
             discards: Default::default(),
             hand_drops: Default::default(),
@@ -280,6 +281,11 @@ impl BlockBuilder {
     /// A pattern bound `part.local` out of `part.root`'s storage.
     pub fn note_loop_item(&mut self, item: crate::LoopItem) {
         self.function.loop_items.push(item);
+    }
+
+    /// `addr` is the address of element `index` of the tuple in `tuple`.
+    pub fn note_part_addr(&mut self, addr: LocalId, tuple: LocalId, index: u32) {
+        self.function.part_addrs.insert(addr, (tuple, index));
     }
 
     pub fn note_part(&mut self, part: crate::Part) {

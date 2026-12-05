@@ -2914,23 +2914,17 @@ fn error_node_write_needs_a_writable_rack() {
 }
 
 #[test]
-fn error_resource_in_untrackable_shape_says_why() {
-    let (failed, out) = compile_error_output("resource_in_untrackable_shape.rk");
-    assert!(failed, "a resource with no field path must still be owed: {}", out);
-    // An optional field *does* have a path — the walk names `h.c`, which beats any
-    // shape note. The fallback is for shapes with no path at all.
+fn error_resource_in_optional_or_tuple_named_by_path() {
+    let (failed, out) = compile_error_output("resource_in_optional_or_tuple.rk");
+    assert!(failed, "a resource in an optional or a tuple must still be owed: {}", out);
     assert!(
         out.contains("resource `h.c` must be consumed"),
-        "a resource behind an optional field is still named by its path: {}",
+        "a resource behind an optional field is named by its path: {}",
         out
     );
-    // A tuple element has no name to give, so the whole binding is owed — and the
-    // message says which shape stopped the walk, or a root-named error reads like
-    // a compiler bug.
     assert!(
-        out.contains("resource `t` must be consumed")
-            && out.contains("the resource sits in a tuple"),
-        "the shape that blocked the walk is named: {}",
+        out.contains("resource `t.0` must be consumed") && !out.contains("resource `t` must"),
+        "a resource in a tuple element is named by its element: {}",
         out
     );
 }
