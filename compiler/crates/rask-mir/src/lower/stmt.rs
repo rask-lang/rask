@@ -215,12 +215,11 @@ impl<'a> MirLowerer<'a> {
         walked: &Expr,
         mutate: bool,
         binding: Option<(crate::LocalId, String)>,
-        item: Option<crate::LocalId>,
         body: &[Stmt],
     ) -> Result<(), LoweringError> {
         let Some(source) = source else { return self.lower_body_scoped(body) };
         let form = if mutate { crate::HoldForm::ForMutate } else { crate::HoldForm::For };
-        let h = self.builder.open_hold(source, None, Self::held_name(walked), form, walked.span, binding, item);
+        let h = self.builder.open_hold(source, None, Self::held_name(walked), form, walked.span, binding);
         let lowered = self.lower_body_scoped(body);
         self.builder.close_hold(h);
         lowered
@@ -3197,12 +3196,10 @@ impl<'a> MirLowerer<'a> {
             ForBinding::Single(name) if mutate && !is_map && array_len.is_none() => Some((elem_slot, name.clone())),
             _ => None,
         };
-        // A plain binding over a vector reads the element where it stays.
-        let item = match binding {
-            ForBinding::Single(_) if !mutate && !is_map && array_len.is_none() => Some(elem_slot),
-            _ => None,
-        };
-        self.lower_held_body(held, iter_expr, mutate, in_place_binding, item, body)?;
+        if !mutate {
+            self.note_loop_items(binding, elem_slot, map_local.unwrap_or(collection), iter_expr);
+        }
+        self.lower_held_body(held, iter_expr, mutate, in_place_binding, body)?;
         self.close_loop_body(ensure_depth, inc_block);
 
         // inc: _i = _i + 1
@@ -3226,6 +3223,24 @@ impl<'a> MirLowerer<'a> {
         self.ensure_stack.truncate(ensure_depth);
         self.builder.switch_to_block(exit_block);
         Ok(())
+    }
+
+    /// The names a value-mode `for` binds are copies of an element `source`
+    /// still owns: the body may read them, not carry them off (ctrl.loops/LP6).
+    /// Every shape counts: a vector, a map, a fixed array, a tuple pattern.
+    fn note_loop_items(&mut self, binding: &ForBinding, elem_slot: crate::LocalId, source: crate::LocalId, walked: &Expr) {
+        let locals: Vec<crate::LocalId> = match binding {
+            ForBinding::Single(_) => vec![elem_slot],
+            ForBinding::Tuple(names) => names
+                .iter()
+                .filter(|n| n.as_str() != "_")
+                .filter_map(|n| self.locals.get(n).map(|&(l, _)| l))
+                .collect(),
+        };
+        let collection = Self::held_name(walked);
+        for local in locals {
+            self.builder.note_loop_item(crate::LoopItem { local, source, collection: collection.clone(), at: walked.span });
+        }
     }
 
     /// Work out where a `for` loop's element and its destructured pieces live.
@@ -3922,9 +3937,22 @@ impl<'a> MirLowerer<'a> {
         });
 
         let held = (!self.is_fixed_array(chain.source)).then_some(setup.collection);
-        // Otherwise the binding is the element the source still owns.
-        let item = (!consumes && passes_element && matches!(for_binding, ForBinding::Single(_))).then_some(elem_slot);
-        self.lower_held_body(held, chain.source, false, None, item, body)?;
+        // Otherwise the binding is the element the source still owns, or,
+        // through `enumerate`, a pair holding it.
+        let lends = !Self::is_take_all_call(chain.source)
+            && chain.adapters.iter().all(|a| matches!(
+                a,
+                super::IterAdapter::Filter { .. }
+                    | super::IterAdapter::Skip { .. }
+                    | super::IterAdapter::Take { .. }
+                    | super::IterAdapter::TakeWhile { .. }
+                    | super::IterAdapter::SkipWhile { .. }
+                    | super::IterAdapter::Enumerate
+            ));
+        if lends {
+            self.note_loop_items(for_binding, elem_slot, setup.collection, chain.source);
+        }
+        self.lower_held_body(held, chain.source, false, None, body)?;
 
         self.close_loop_body(ensure_depth, setup.inc_block);
         self.loop_stack.pop();

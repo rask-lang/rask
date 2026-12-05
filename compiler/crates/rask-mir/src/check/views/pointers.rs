@@ -115,12 +115,12 @@ impl<'f, 'a> Walk<'f, 'a> {
     fn new(frame: &'f Frame<'a>, known: &'f Known<'f>) -> Self {
         let func = frame.func;
         let mut lenders = HashMap::new();
-        for hold in &func.holds {
-            let source = frame.place(hold.source).root;
-            for l in hold.binding.iter().map(|(l, _)| *l).chain(hold.item) {
-                if l != source {
-                    lenders.insert(l, source);
-                }
+        let bindings = func.holds.iter().filter_map(|h| h.binding.as_ref().map(|(l, _)| (*l, h.source)));
+        let items = func.loop_items.iter().map(|i| (i.local, i.source));
+        for (l, source) in bindings.chain(items) {
+            let source = frame.place(source).root;
+            if l != source {
+                lenders.insert(l, source);
             }
         }
         let within = |mut s: u32, outer: u32| loop {

@@ -48,6 +48,7 @@ impl BlockBuilder {
             views: Default::default(),
             with_values: Default::default(),
             holds: Default::default(),
+            loop_items: Default::default(),
             parts: Default::default(),
             discards: Default::default(),
             hand_drops: Default::default(),
@@ -277,6 +278,10 @@ impl BlockBuilder {
     }
 
     /// A pattern bound `part.local` out of `part.root`'s storage.
+    pub fn note_loop_item(&mut self, item: crate::LoopItem) {
+        self.function.loop_items.push(item);
+    }
+
     pub fn note_part(&mut self, part: crate::Part) {
         self.function.parts.push(part);
     }
@@ -481,9 +486,8 @@ impl BlockBuilder {
         form: crate::HoldForm,
         at: Span,
         binding: Option<(LocalId, String)>,
-        item: Option<LocalId>,
     ) -> usize {
-        self.function.holds.push(crate::Hold { source, part, collection, form, at, binding, item, body: Vec::new() });
+        self.function.holds.push(crate::Hold { source, part, collection, form, at, binding, body: Vec::new() });
         let h = self.function.holds.len() - 1;
         self.open_holds.push(h);
         h

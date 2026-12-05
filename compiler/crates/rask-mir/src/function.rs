@@ -163,6 +163,20 @@ pub struct Part {
     pub at: rask_ast::Span,
 }
 
+/// `for x in v`, `for (k, b) in m`: a name bound to a copy of an element the
+/// collection still owns, so the body may read it but not carry it off
+/// (ctrl.loops/LP6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopItem {
+    pub local: LocalId,
+    /// The collection, or the local its value was read into.
+    pub source: LocalId,
+    /// The collection as written, for messages.
+    pub collection: String,
+    /// The loop header.
+    pub at: rask_ast::Span,
+}
+
 /// What holds a place inside a collection's buffer for a stretch of code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HoldForm {
@@ -256,9 +270,6 @@ pub struct Hold {
     /// The name bound to the element where it sits, when there is one
     /// (`with v[0] as x`, `for mutate x in v`): the collection still owns it.
     pub binding: Option<(LocalId, String)>,
-    /// `for x in v`: the binding, a copy of an element `v` still owns, so
-    /// the body may read it but not carry it off.
-    pub item: Option<LocalId>,
     /// The statements of the body, by block and position.
     pub body: Vec<(BlockId, usize)>,
 }
@@ -325,6 +336,8 @@ pub struct MirFunction {
     pub with_values: Vec<WithValue>,
     /// The `with` blocks and loops holding a place in a collection.
     pub holds: Vec<Hold>,
+    /// The names `for` loops bind to elements their collection keeps.
+    pub loop_items: Vec<LoopItem>,
     /// Names a pattern bound out of another variable's storage.
     pub parts: Vec<Part>,
     /// Where `discard x` released a value: the span of the `Drop` lowering

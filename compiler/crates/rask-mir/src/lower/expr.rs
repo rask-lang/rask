@@ -5392,7 +5392,7 @@ impl<'a> MirLowerer<'a> {
             self.emit_with_alias_check(&placed);
             let holds: Vec<usize> = holds
                 .into_iter()
-                .map(|(c, name, at, b)| self.builder.open_hold(c, None, name, crate::HoldForm::With, at, Some(b), None))
+                .map(|(c, name, at, b)| self.builder.open_hold(c, None, name, crate::HoldForm::With, at, Some(b)))
                 .collect();
             let value = self.lower_block(body);
             for h in holds {

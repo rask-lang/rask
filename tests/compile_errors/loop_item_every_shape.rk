@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A value-mode `for` lends each element whatever the loop's shape: over a
+// map, a fixed array, with a tuple pattern, through `enumerate`. Giving the
+// item away makes a second owner (ctrl.loops/LP6, E0902).
+//
+// Only `for x in vec` was held: the other shapes compiled, and natively the
+// element was freed twice, once by the new owner and once by the collection.
+
+func eat(take v: Vec<i64>) -> u64 {
+    return v.len()
+}
+
+func map_pair(m: Map<string, Vec<i64>>) {
+    for (k, v) in m {
+        // ERROR: `v` is still in `m` [E0902]
+        println("{eat(v)}")
+    }
+}
+
+func map_entry(m: Map<string, Vec<i64>>, mutate keep: Vec<(string, Vec<i64>)>) {
+    for e in m {
+        // ERROR: the entry is still in `m` [E0902]
+        keep.push(e)
+    }
+}
+
+func vec_pair(ms: Vec<(Vec<i64>, i64)>) {
+    for (x, y) in ms {
+        // ERROR: `x` is still in `ms` [E0902]
+        println("{eat(x)}")
+    }
+}
+
+func fixed_array(fixed: [Vec<i64>; 2]) {
+    for x in fixed {
+        // ERROR: `x` is still in `fixed` [E0902]
+        println("{eat(x)}")
+    }
+}
+
+func enumerated(vs: Vec<Vec<i64>>) {
+    for (i, v) in vs.enumerate() {
+        // ERROR: `v` is still in `vs` [E0902]
+        println("{eat(v)}")
+    }
+}
+
+func enumerated_pair(vs: Vec<Vec<i64>>, mutate keep: Vec<(usize, Vec<i64>)>) {
+    for p in vs.enumerate() {
+        // ERROR: the pair holds an element of `vs` [E0902]
+        keep.push(p)
+    }
+}
+
+func enumerated_chain(vs: Vec<Vec<i64>>) -> Vec<Vec<i64>> {
+    // ERROR: `p.1` is still in `vs` [E0909]
+    return vs.enumerate().map(|p| p.1).to_vec()
+}
+
+func main() {}

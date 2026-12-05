@@ -803,7 +803,7 @@ impl<'a> MirLowerer<'a> {
             let (off, len, _) = self.field_path_offset_ty(&ty, &fields)?;
             Some((off, len))
         };
-        Some(self.builder.open_hold(local, part, Self::held_name(object), crate::HoldForm::For, object.span, None, None))
+        Some(self.builder.open_hold(local, part, Self::held_name(object), crate::HoldForm::For, object.span, None))
     }
 
     pub(super) fn lower_for_sequence(

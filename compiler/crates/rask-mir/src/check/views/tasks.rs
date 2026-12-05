@@ -391,12 +391,14 @@ fn loaner(func: &MirFunction, l: LocalId) -> Option<Loaner> {
         let mode = func.param_modes.get(i).copied().unwrap_or(rask_ast::ty::ParamMode::Borrow);
         return (mode != rask_ast::ty::ParamMode::Take).then_some(Loaner::Caller);
     }
-    func.holds.iter().find_map(|h| match (&h.binding, h.item) {
-        (Some((b, _)), _) if *b == l => Some(match h.form {
+    if let Some(h) = func.loop_items.iter().find(|h| h.local == l) {
+        return Some(Loaner::Loop(h.collection.clone()));
+    }
+    func.holds.iter().find_map(|h| match &h.binding {
+        Some((b, _)) if *b == l => Some(match h.form {
             crate::HoldForm::With => Loaner::With(h.collection.clone()),
             _ => Loaner::Loop(h.collection.clone()),
         }),
-        (_, Some(item)) if item == l => Some(Loaner::Loop(h.collection.clone())),
         _ => None,
     })
 }

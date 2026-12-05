@@ -1206,13 +1206,21 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
 
     // `s.chain = Link(v, Heap(s.chain))`: the value built out of the read
     // goes back where it was read from, so the read moves into it.
+    // A write ahead of the read in its own block filled the place before
+    // the view was taken (the pair `enumerate` builds each pass), not after.
     let refilled_by_its_statement = |v: LocalId| {
         let (Some(r), at) = (frame.region(v), func.views[&v].at) else { return false };
-        func.blocks.iter().flat_map(|b| &b.statements).any(|s| {
-            s.span.start <= at.start
-                && at.end <= s.span.end
-                && s.span != at
-                && frame.refills(s, replaces).iter().any(|w| w.overlaps(r))
+        let read = func.blocks.iter().find_map(|b| {
+            b.statements.iter().position(|s| uses::stmt_def(s) == Some(v)).map(|i| (b.id, i))
+        });
+        func.blocks.iter().any(|b| {
+            b.statements.iter().enumerate().any(|(i, s)| {
+                s.span.start <= at.start
+                    && at.end <= s.span.end
+                    && s.span != at
+                    && read.is_none_or(|(rb, ri)| rb != b.id || i > ri)
+                    && frame.refills(s, replaces).iter().any(|w| w.overlaps(r))
+            })
         })
     };
     for view in func.views.values() {

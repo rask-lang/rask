@@ -278,7 +278,6 @@ impl<'a> MirLowerer<'a> {
                 crate::HoldForm::With,
                 binding.source.span,
                 Some((guard_local, binding.name.clone())),
-                None,
             )),
             _ => None,
         };
