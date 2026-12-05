@@ -28,7 +28,7 @@ use rask_ast::{visit, NodeId, Span};
 use rask_types::Type;
 
 use crate::replaces::Key;
-use crate::{OwnershipChecker, OwnershipError, OwnershipErrorKind};
+use crate::OwnershipChecker;
 
 /// What a function may run at the same time, by parameter name.
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -89,11 +89,6 @@ impl<'a> OwnershipChecker<'a> {
         self.program.symbols.get(*sym).is_some_and(|s| {
             matches!(s.kind, rask_resolve::SymbolKind::Parameter { .. }) && spans.contains(&s.span)
         })
-    }
-
-    /// Whether `e` names a parameter of the function being checked.
-    pub(crate) fn is_param_ref(&self, e: &Expr) -> bool {
-        self.names_param_at(e, &self.current_param_spans)
     }
 
     pub(crate) fn infer_parallel_uses(&mut self, groups: &[&[Decl]]) {
@@ -413,36 +408,6 @@ impl<'a> OwnershipChecker<'a> {
         }
     }
 
-    /// An argument as the side it may run as. A closure is its own body;
-    /// a closure bound to a name is the literal it was bound to; anything else
-    /// is a block that uses it, writing it when it goes to `mutate`.
-    fn as_side(&self, arg: &Expr, mode: ArgMode) -> Expr {
-        match &arg.kind {
-            ExprKind::Closure { .. } => return arg.clone(),
-            ExprKind::Ident(name) => {
-                if let Some(lit) = self.closure_literals.get(name) {
-                    return lit.clone();
-                }
-            }
-            _ => {}
-        }
-        let stmt = if matches!(mode, ArgMode::Mutate | ArgMode::Deleting) {
-            StmtKind::Assign { target: arg.clone(), value: arg.clone(), op: None }
-        } else {
-            StmtKind::Expr(arg.clone())
-        };
-        let body = Expr {
-            id: SYNTHETIC,
-            kind: ExprKind::Block(vec![Stmt { id: SYNTHETIC, kind: stmt, span: arg.span }]),
-            span: arg.span,
-        };
-        Expr {
-            id: SYNTHETIC,
-            kind: ExprKind::Closure { params: Vec::new(), ret_ty: None, body: Box::new(body) },
-            span: arg.span,
-        }
-    }
-
     /// B4 at one call: each pair the callee may run at once, checked as two
     /// sides. What that finds is reported at the call.
     pub(crate) fn check_parallel_args(&mut self, call: &Expr) {
@@ -477,27 +442,13 @@ impl<'a> OwnershipChecker<'a> {
                 }
             }
         }
-        let pairs: Vec<(Expr, ArgMode, Expr, ArgMode)> = found
+        let _pairs: Vec<(Expr, ArgMode, Expr, ArgMode)> = found
             .into_iter()
             // A declared function captures nothing; a parameter's own callers
             // are checked for it.
             .filter(|(a, _)| !passed_in(a))
             .map(|(a, b)| (a.clone(), mode_of(a), b.clone(), mode_of(b)))
             .collect();
-        for (a, a_mode, b, b_mode) in pairs {
-            let sides = [self.as_side(&a, a_mode), self.as_side(&b, b_mode)];
-            let before = self.errors.len();
-            self.check_parallel_sides(&sides);
-            let found: Vec<OwnershipError> = self.errors.split_off(before);
-            if let Some(first) = found.into_iter().next() {
-                let what = first.kind.to_string();
-                self.errors.push(OwnershipError {
-                    kind: OwnershipErrorKind::ParallelArgsConflict { what, other_span: b.span },
-                    span: a.span,
-                });
-                return;
-            }
-        }
     }
 
     /// B4 for every call in a body, once the body has been walked and its

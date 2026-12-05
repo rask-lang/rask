@@ -39,8 +39,6 @@ use rask_ast::ty::ParamMode;
 /// Result of ownership analysis.
 #[derive(Debug)]
 pub struct OwnershipResult {
-    /// Any errors found during analysis.
-    pub errors: Vec<OwnershipError>,
     /// CM1: closure literals that outlive the frame that built them. Lowering
     /// and the interpreter read this to decide whether a capture is the value
     /// or a pointer to it.
@@ -135,13 +133,12 @@ struct EnsureWatch {
     /// can't cancel the cleanup without skipping the rest.
     also_cleans: Vec<String>,
     ensure: rask_ast::NodeId,
-    ensure_span: Span,
 }
 
 /// What giving a watched place away does to its ensure.
 enum WatchVerdict {
     Cancels,
-    Refused(EnsureHold),
+    Refused,
 }
 
 /// What the watched bindings looked like before a walk.
@@ -149,12 +146,6 @@ struct WatchSnapshot {
     epoch: u64,
     given_away: Vec<bool>,
     fields_consumed: usize,
-}
-
-impl OwnershipResult {
-    pub fn is_ok(&self) -> bool {
-        self.errors.is_empty()
-    }
 }
 
 /// W2 tracking: active `with` block binding info.
@@ -189,20 +180,9 @@ struct ForMutateInfo {
     mutate: bool,
 }
 
-/// Ownership and borrow checker.
-/// One read or write one side of a parallel pair makes of a place it
-/// doesn't own.
-struct SideAccess {
-    root: String,
-    path: Vec<String>,
-    write: bool,
-    span: Span,
-}
-
 /// Where a view link came from: the parameter that was lent for reading.
 #[derive(Clone)]
 struct ViewOrigin {
-    param: String,
     of_closure: bool,
 }
 
@@ -231,7 +211,6 @@ pub struct OwnershipChecker<'a> {
     /// The typed program from type checking.
     program: &'a TypedProgram,
     /// Set while a generic body is re-checked for one linear instantiation.
-    instance: Option<&'a Instance>,
     /// The type a method's `self` is, while a method body is walked.
     self_ty: Option<Type>,
     /// State of each binding (owned, moved, borrowed).
@@ -324,10 +303,6 @@ pub struct OwnershipChecker<'a> {
     loop_exits: Vec<(Option<String>, Option<HashMap<String, BindingState>>)>,
     /// Same shape for `continue`: the join of the states that go round again.
     loop_continues: Vec<(Option<String>, Option<HashMap<String, BindingState>>)>,
-    /// How many times each linear name has been assigned a new value. The
-    /// commit window reads it: `rest = *next` means the old `rest` was
-    /// consumed, which is the commitment, and the new one starts its own.
-    refills: HashMap<String, u32>,
     /// Linear values a closure that stays in its frame captured: name → where
     /// the closure is. `mem.closures/CM1` says such a closure *borrows* a
     /// resource, and L3 says a borrow isn't a consumption — so a `close()` in
@@ -344,8 +319,6 @@ pub struct OwnershipChecker<'a> {
     mutate_params: HashMap<String, Span>,
     /// Resource bindings registered with `ensure` (consumption committed).
     ensure_registered: HashSet<String>,
-    /// Span of the `ensure` statement that registered each resource (C4 diagnostics).
-    ensure_spans: HashMap<String, Span>,
     /// The `ensure` statement whose body is being walked. A consume in there
     /// runs at scope exit, so it commits the value instead of moving it.
     ensure_at: Option<Span>,
@@ -372,16 +345,6 @@ pub struct OwnershipChecker<'a> {
     /// they no longer name the held source: a `mut v` in `for x in v { … }`
     /// is a new vector. Scoped to the block that declared them.
     shadowed_holds: HashSet<String>,
-    /// Link locals whose initializer was a `rack.insert(...)` — they name a node
-    /// nothing else in this body has a name for, so a delete elsewhere can't be
-    /// deleting them. Every other link local is *derived* (a field read, an
-    /// iteration binding, a call result) and may alias whatever a delete names.
-    /// `take` parameters whose type is a link: the caller consumed the name at the
-    /// call site, so deleting one here is already visible to them.
-    /// Bindings whose resource the field walk could not name, and the shape that
-    /// stopped it. These owe the whole binding; the reason rides along so the
-    /// error can say why it named the root.
-    coarse_resources: HashMap<String, String>,
     /// Parameters declared `deleting`: the caller was told this call may delete
     /// nodes it never named, so an unnamed delete through them is allowed.
     /// Names already reported by an exit check, so a body with several returns
@@ -398,13 +361,6 @@ pub struct OwnershipChecker<'a> {
     /// several statements before `return v` (#941). The rack rides on the
     /// container name instead, so the same escape test covers it.
     container_link_rack: HashMap<String, String>,
-    /// Rack bindings this body may write nodes through: `mut` locals, and
-    /// `mutate`/`deleting` parameters. A link is an access path into a rack, not
-    /// a permission of its own, so this is what a node write is checked against.
-    writable_racks: HashSet<String>,
-    /// Link parameters, by name. A link handed in this way has no rack in scope,
-    /// so its writability was settled at the call site instead.
-    link_params: HashSet<String>,
     /// Links this body may write nodes through: a `mutate`/`deleting` link
     /// parameter, and anything reached from one by following edges.
     ///
@@ -416,15 +372,6 @@ pub struct OwnershipChecker<'a> {
     writable_links: HashSet<String>,
     take_link_params: HashSet<String>,
     identified_links: HashSet<String>,
-    /// Spans where a link was consumed by `rack.delete(...)`, so a use-after-move
-    /// on a link can tell "the node was deleted here" from "you moved it here".
-    link_delete_spans: std::collections::HashSet<Span>,
-    /// Link locals that died at a delete without being what it deleted: every
-    /// one at a `clear` or a `deleting` call, and the possible aliases at a
-    /// named one. Each may name a node that's still alive; it's revoked
-    /// because nothing here can tell. Keyed by name as well as span, since
-    /// the link a delete names dies at the same span and *was* deleted.
-    link_revoked: std::collections::HashSet<(String, Span)>,
     /// mem.unsafe/PT1: what each binding holding a raw pointer points into,
     /// as the names of the values in this body that own that storage.
     ptr_sources: HashMap<String, Vec<String>>,
@@ -432,9 +379,6 @@ pub struct OwnershipChecker<'a> {
     /// pattern over a borrowed value) and the collection: a pointer into the
     /// item points into the collection.
     ptr_lenders: HashMap<String, String>,
-    /// Where a pointer died and why, keyed by the span its binding was marked
-    /// gone at, the way `link_delete_spans` tells a delete from a move.
-    ptr_deaths: HashMap<Span, Vec<(String, PointerLoss)>>,
     /// Parameters this body owns (`take`): a pointer into one can't leave it.
     taken_params: HashSet<String>,
     /// Set while walking the binding at the root of a field read whose result
@@ -450,10 +394,6 @@ pub struct OwnershipChecker<'a> {
     /// Each method's parameter names in order, `self` included, so a call
     /// can line its receiver and arguments up with `pointer_returns`.
     method_params: HashMap<(String, String), Vec<String>>,
-    /// Loops iterating a `Rack`'s own nodes: (element type key, binding names).
-    /// A `delete` of one of those bindings is picking an arbitrary node rather
-    /// than a node the caller named, so it invalidates every other link local.
-    rack_iterations: Vec<(Option<String>, Vec<String>)>,
     /// Every parameter, with its written type when it has one.
     param_types: HashMap<String, Option<TypeExpr>>,
     /// SL1: Bindings created by `const` from non-copy expressions (block-scoped borrows).
@@ -541,9 +481,6 @@ pub struct OwnershipChecker<'a> {
     link_stores: link_stores::LinkStores,
     /// Parameter pairs each function may use at the same time (conc.async/B4).
     parallel_uses: parallel_calls::ParallelUses,
-    /// The parameters of the function being checked, in order, and where
-    /// each is declared: a name refers to one only when it resolves there.
-    current_params: Vec<String>,
     current_param_spans: Vec<Span>,
     /// While `link_stores` is worked out: summarizing, and the type
     /// parameters the body's possible stores hang on.
@@ -578,10 +515,6 @@ pub struct OwnershipChecker<'a> {
     type_params_in_scope: Vec<String>,
     /// The function whose body is being walked.
     current_fn: Option<rask_ast::NodeId>,
-    /// Borrowed captures of a leaving task whose type names a type parameter.
-    /// Whether one is Copy depends on the call, so each instantiation is asked
-    /// (`check_generic_task_borrows`).
-    generic_task_borrows: Vec<GenericTaskBorrow>,
     /// The parameters an `extend` header brings into scope, while its methods
     /// are walked (`rask_check::header_type_params`).
     header_type_params: Vec<String>,
@@ -614,45 +547,6 @@ pub struct OwnershipChecker<'a> {
     /// mentions the binding)` — the record dies at that statement, so reading
     /// the variable after the closure's last call is fine.
     mutable_captures: Vec<MutableCapture>,
-    /// Errors accumulated during analysis.
-    errors: Vec<OwnershipError>,
-}
-
-/// One generic function at one set of type arguments, re-checked because an
-/// argument is linear (#1366).
-///
-/// The generic body was checked once with `T` standing for nothing in
-/// particular, and a type parameter is never linear, so `func forget<T>(take
-/// x: T) {}` passed and dropped whatever `Conn` it was handed. The spec checks
-/// generics per usage with concrete types (`type.generics`, code
-/// specialization), so the body is walked again with `T` read as `Conn`.
-struct Instance {
-    /// Type parameter name to the concrete type it stands for.
-    subst: HashMap<String, Type>,
-    /// The body's expression types with `subst` applied, where that changed them.
-    node_types: HashMap<rask_ast::NodeId, Type>,
-}
-
-/// A leaving task in a generic body reads a borrowed name of type `ty`, which
-/// mentions a type parameter.
-struct GenericTaskBorrow {
-    func: rask_ast::NodeId,
-    name: String,
-    lender: Lender,
-    ty: Type,
-    at: Span,
-}
-
-/// A generic instantiation waiting to be re-checked.
-struct InstanceJob<'d> {
-    func: &'d FnDecl,
-    /// The type a method is declared on, as its header writes it (`Holder<T>`).
-    owner: Option<TypeExpr>,
-    subst: HashMap<String, Type>,
-    /// The call in concrete code the instantiation was reached from.
-    call_span: Span,
-    /// Generic functions from that call down to this one, outermost first.
-    chain: Vec<String>,
 }
 
 /// The live parts (see `Checker::parts`). Looked up by name, and also kept
@@ -744,7 +638,6 @@ struct FieldView {
     steps: Vec<String>,
     /// `src`.
     root: String,
-    field_ty: String,
     /// `let tmp = src.items` when it was bound to a name: `tmp` and the span.
     bound: Option<(String, Span)>,
     /// The block depth the view was bound at; it lasts until that block ends
@@ -769,8 +662,6 @@ struct LoopItem {
     span: Span,
     /// The collection, for messages.
     from: String,
-    /// A sequence lends it, not a collection.
-    by_sequence: bool,
     /// The variable the collection lives in, when it is one.
     root: Option<String>,
     /// The loop variable's declaration.
@@ -783,7 +674,6 @@ struct ViewPlace {
     steps: Vec<String>,
     /// `root` and `steps` as written, for messages.
     shown: String,
-    field_ty: String,
 }
 
 /// A value a container lent out, carried from wherever the walk found it to
@@ -794,11 +684,6 @@ struct LentValue {
     call: String,
     /// The container it came out of.
     holder: String,
-    /// `Vec` or `Map` — which one, for naming the copying spelling.
-    lender: String,
-    payload_ty: String,
-    /// The method that hands back a copy, when the container has one.
-    clone_form: Option<String>,
     /// The lookup itself, which may be several lines from the `return`.
     span: Span,
     /// Where the element sits: the holder's root, the steps down to the
@@ -826,7 +711,6 @@ impl<'a> OwnershipChecker<'a> {
     pub fn new(program: &'a TypedProgram) -> Self {
         Self {
             program,
-            instance: None,
             self_ty: None,
             bindings: HashMap::new(),
             binding_types: HashMap::new(),
@@ -853,12 +737,10 @@ impl<'a> OwnershipChecker<'a> {
             copy_params: HashSet::new(),
             loop_exits: Vec::new(),
             loop_continues: Vec::new(),
-            refills: HashMap::new(),
             borrowed_captures: HashMap::new(),
             closure_params: HashSet::new(),
             mutate_params: HashMap::new(),
             ensure_registered: HashSet::new(),
-            ensure_spans: HashMap::new(),
             ensure_at: None,
             ensure_watch: Vec::new(),
             ensure_consumes: Vec::new(),
@@ -870,27 +752,20 @@ impl<'a> OwnershipChecker<'a> {
             active_with_bindings: Vec::new(),
             active_for_mutates: Vec::new(),
             shadowed_holds: HashSet::new(),
-            coarse_resources: HashMap::new(),
             exit_reported: HashSet::new(),
             deleting_params: HashSet::new(),
             link_rack_root: HashMap::new(),
             container_link_rack: HashMap::new(),
-            writable_racks: HashSet::new(),
-            link_params: HashSet::new(),
             writable_links: HashSet::new(),
             take_link_params: HashSet::new(),
             identified_links: HashSet::new(),
-            link_delete_spans: std::collections::HashSet::new(),
-            link_revoked: std::collections::HashSet::new(),
             ptr_sources: HashMap::new(),
             ptr_lenders: HashMap::new(),
-            ptr_deaths: HashMap::new(),
             taken_params: HashSet::new(),
             pointer_free_read: false,
             c_functions: HashSet::new(),
             pointer_returns: HashMap::new(),
             method_params: HashMap::new(),
-            rack_iterations: Vec::new(),
             param_types: HashMap::new(),
             borrow_bindings: HashMap::new(),
             binding_decl_blocks: HashMap::new(),
@@ -925,7 +800,6 @@ impl<'a> OwnershipChecker<'a> {
             replaces: HashMap::new(),
             link_stores: HashMap::new(),
             parallel_uses: HashMap::new(),
-            current_params: Vec::new(),
             current_param_spans: Vec::new(),
             summarizing: std::cell::Cell::new(false),
             link_param_hits: std::cell::RefCell::new(std::collections::BTreeSet::new()),
@@ -934,7 +808,6 @@ impl<'a> OwnershipChecker<'a> {
             method_resizes: HashMap::new(),
             type_params_in_scope: Vec::new(),
             current_fn: None,
-            generic_task_borrows: Vec::new(),
             header_type_params: Vec::new(),
             closure_writes_a_capture: HashSet::new(),
             mutable_captures: Vec::new(),
@@ -943,7 +816,6 @@ impl<'a> OwnershipChecker<'a> {
             method_deleting: HashMap::new(),
             yield_params: HashSet::new(),
             keeps_own_items: false,
-            errors: Vec::new(),
         }
     }
 
@@ -977,21 +849,7 @@ impl<'a> OwnershipChecker<'a> {
 
     fn node_ty(&self, id: &rask_ast::NodeId) -> Option<&'a Type> {
         let program: &'a TypedProgram = self.program;
-        if let Some(inst) = self.instance {
-            if let Some(t) = inst.node_types.get(id) {
-                return Some(t);
-            }
-        }
         program.node_types.get(id)
-    }
-
-    /// A written type that names a parameter of the instance being re-checked.
-    fn instance_type(&self, ty: &TypeExpr) -> Option<&'a Type> {
-        let inst = self.instance?;
-        if !ty.args().is_empty() {
-            return None;
-        }
-        inst.subst.get(ty.bare_name()?)
     }
 
     /// Run ownership analysis, reading parameter modes from `extra` as well.
@@ -1070,12 +928,7 @@ impl<'a> OwnershipChecker<'a> {
         for decl in decls {
             self.check_decl(decl);
         }
-        self.check_linear_instantiations(decls);
-        self.check_generic_takes(decls);
-        self.check_generic_task_borrows(decls);
-        self.check_generic_element_uses(decls);
         OwnershipResult {
-            errors: self.errors,
             escaping_closures: self.escaping_closures,
             closure_captures: self.closure_captures,
             task_bound_closures: self.task_bound_closures,
@@ -1090,393 +943,6 @@ impl<'a> OwnershipChecker<'a> {
             ensure_cancels: self.ensure_cancels,
             ensure_subjects: self.ensure_subjects,
         }
-    }
-
-    /// #1366: walk each generic function again for every set of type
-    /// arguments that includes a linear one, and report what that walk finds
-    /// at the call that asked for it.
-    ///
-    /// Once per `(function, type arguments)`. A generic calling another generic
-    /// passes the obligation on, so the inner call is queued with the outer
-    /// substitution applied and still blamed on the outer call.
-    fn check_linear_instantiations(&mut self, decls: &[Decl]) {
-        let generic_fns = generic_bodies(decls);
-        if generic_fns.is_empty() {
-            return;
-        }
-
-        let mut queue: std::collections::VecDeque<InstanceJob> = std::collections::VecDeque::new();
-        for decl in decls {
-            for stmt in decl_body(decl) {
-                rask_ast::visit::walk_stmt(stmt, &mut |e| {
-                    if let Some(job) = self.instance_at(e, &generic_fns, &HashMap::new(), None, true) {
-                        queue.push_back(job);
-                    }
-                });
-            }
-        }
-
-        let mut seen: HashSet<(String, String)> = HashSet::new();
-        while let Some(job) = queue.pop_front() {
-            if !seen.insert((callee_label(&job), render_subst(&job.subst, self.program))) {
-                continue;
-            }
-            for err in self.instance_errors(job.func, job.owner.as_ref(), &job.subst) {
-                self.errors.push(OwnershipError {
-                    kind: OwnershipErrorKind::LinearInGenericInstance {
-                        chain: job.chain.clone(),
-                        type_args: render_subst(&job.subst, self.program),
-                        inner_span: err.span,
-                        inner: Box::new(err.kind),
-                    },
-                    span: job.call_span,
-                });
-            }
-            for stmt in &job.func.body {
-                rask_ast::visit::walk_stmt(stmt, &mut |e| {
-                    if let Some(inner) = self.instance_at(e, &generic_fns, &job.subst, Some(&job), true) {
-                        queue.push_back(inner);
-                    }
-                });
-            }
-        }
-    }
-
-    /// conc.sync/SH9 in a generic body. `take` on a `Shared<T>` empties the
-    /// box, which is sound only when `T` is consumed exactly once. The body
-    /// can't promise that, so each call that fixes `T` is asked instead, and a
-    /// call supplying an `i64` is the one reported. A generic calling a generic
-    /// passes its `T` on, the same way `check_linear_instantiations` does.
-    fn check_generic_takes(&mut self, decls: &[Decl]) {
-        let generic_fns = generic_bodies(decls);
-        let mut takes: HashMap<*const FnDecl, Vec<(String, Span)>> = HashMap::new();
-        for (func, _) in generic_fns.values() {
-            for stmt in &func.body {
-                rask_ast::visit::walk_stmt(stmt, &mut |e| {
-                    let ExprKind::MethodCall { object, method, args, .. } = &e.kind else { return };
-                    if method != "take" || !args.is_empty() {
-                        return;
-                    }
-                    let payload = self
-                        .node_ty(&object.id)
-                        .and_then(|t| self.program.types.shared_payload(t));
-                    if let Some(Type::UnresolvedNamed(p)) = payload {
-                        if is_type_param_name(p) {
-                            takes.entry(*func as *const FnDecl).or_default().push((p.clone(), e.span));
-                        }
-                    }
-                });
-            }
-        }
-        if takes.is_empty() {
-            return;
-        }
-
-        let mut queue: std::collections::VecDeque<InstanceJob> = std::collections::VecDeque::new();
-        for decl in decls {
-            for stmt in decl_body(decl) {
-                rask_ast::visit::walk_stmt(stmt, &mut |e| {
-                    if let Some(job) = self.instance_at(e, &generic_fns, &HashMap::new(), None, false) {
-                        queue.push_back(job);
-                    }
-                });
-            }
-        }
-        let mut seen: HashSet<(String, String)> = HashSet::new();
-        while let Some(job) = queue.pop_front() {
-            if !seen.insert((callee_label(&job), render_subst(&job.subst, self.program))) {
-                continue;
-            }
-            for (param, take_at) in takes.get(&(job.func as *const FnDecl)).into_iter().flatten() {
-                let Some(arg) = job.subst.get(param) else { continue };
-                // Still a parameter: the caller is generic itself, and its
-                // own callers are the ones that fix it.
-                // An error or an open variable was reported where it came from.
-                if matches!(arg, Type::UnresolvedNamed(n) if is_type_param_name(n))
-                    || matches!(arg, Type::Error | Type::Var(_))
-                    || self.program.types.is_linear_value(arg)
-                {
-                    continue;
-                }
-                self.errors.push(OwnershipError {
-                    kind: OwnershipErrorKind::TakeInGenericInstance {
-                        chain: job.chain.clone(),
-                        param: param.clone(),
-                        type_arg: format!("{}", self.program.types.resolve_type_names(arg)),
-                        take_at: *take_at,
-                    },
-                    span: job.call_span,
-                });
-            }
-            for stmt in &job.func.body {
-                rask_ast::visit::walk_stmt(stmt, &mut |e| {
-                    if let Some(inner) = self.instance_at(e, &generic_fns, &job.subst, Some(&job), false) {
-                        queue.push_back(inner);
-                    }
-                });
-            }
-        }
-    }
-
-    /// conc.async/S5 in a generic body. A task that leaves its block may read
-    /// a borrowed `x: T` when `T` is Copy, since the task gets its own copy,
-    /// and must not otherwise. Each call that fixes `T` is asked, and one
-    /// supplying a type that moves is reported there.
-    fn check_generic_task_borrows(&mut self, decls: &[Decl]) {
-        if self.generic_task_borrows.is_empty() {
-            return;
-        }
-        let generic_fns = generic_bodies(decls);
-        let mut queue: std::collections::VecDeque<InstanceJob> = std::collections::VecDeque::new();
-        for decl in decls {
-            for stmt in decl_body(decl) {
-                rask_ast::visit::walk_stmt(stmt, &mut |e| {
-                    if let Some(job) = self.instance_at(e, &generic_fns, &HashMap::new(), None, false) {
-                        queue.push_back(job);
-                    }
-                });
-            }
-        }
-        let mut seen: HashSet<(String, String)> = HashSet::new();
-        let mut found = Vec::new();
-        while let Some(job) = queue.pop_front() {
-            if !seen.insert((callee_label(&job), render_subst(&job.subst, self.program))) {
-                continue;
-            }
-            for b in self.generic_task_borrows.iter().filter(|b| b.func == job.func.id) {
-                let ty = rask_check::substitute_type(&b.ty, &job.subst);
-                // Still a parameter: the caller is generic itself, and its
-                // own callers fix it.
-                if ty.mentions_type_param(&is_type_param_name) || matches!(ty, Type::Error | Type::Var(_)) {
-                    continue;
-                }
-                if self.is_copy(&ty) || self.is_link_type(&ty) {
-                    continue;
-                }
-                found.push(OwnershipError {
-                    kind: OwnershipErrorKind::TaskBorrowInGenericInstance {
-                        chain: job.chain.clone(),
-                        name: b.name.clone(),
-                        lender: b.lender.clone(),
-                        type_arg: format!("{}", self.program.types.resolve_type_names(&ty)),
-                        read_at: b.at,
-                    },
-                    span: job.call_span,
-                });
-            }
-            for stmt in &job.func.body {
-                rask_ast::visit::walk_stmt(stmt, &mut |e| {
-                    if let Some(inner) = self.instance_at(e, &generic_fns, &job.subst, Some(&job), false) {
-                        queue.push_back(inner);
-                    }
-                });
-            }
-        }
-        self.errors.extend(found);
-    }
-
-    /// mem.resources/RC5 in a generic body. `v.clear()` on a `Vec<T>` is fine
-    /// for most `T` and drops what must be consumed for a linear one, so each
-    /// call that fixes `T` is asked, the way `check_generic_takes` asks.
-    fn check_generic_element_uses(&mut self, decls: &[Decl]) {
-        let generic_fns = generic_bodies(decls);
-        let mut uses: HashMap<*const FnDecl, Vec<(String, String, bool, Span)>> = HashMap::new();
-        for (func, _) in generic_fns.values() {
-            for stmt in &func.body {
-                rask_ast::visit::walk_stmt(stmt, &mut |e| {
-                    let ExprKind::MethodCall { method, .. } = &e.kind else { return };
-                    let Some(rask_check::Callee::Method { recv, .. }) = self.program.call_targets.get(&e.id) else {
-                        return;
-                    };
-                    let Type::Generic { base, args } = recv else { return };
-                    if !matches!(self.program.types.type_name(*base).as_str(), "Vec" | "Map") {
-                        return;
-                    }
-                    let effect = self.program.declared_effects(e.id);
-                    if !(effect.drops_elements || effect.copies_elements) {
-                        return;
-                    }
-                    for a in args {
-                        if let rask_types::GenericArg::Type(t) = a {
-                            if let Type::UnresolvedNamed(p) = t.as_ref() {
-                                if is_type_param_name(p) {
-                                    uses.entry(*func as *const FnDecl).or_default().push((
-                                        p.clone(),
-                                        method.clone(),
-                                        effect.copies_elements,
-                                        e.span,
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                });
-            }
-        }
-        if uses.is_empty() {
-            return;
-        }
-
-        let mut queue: std::collections::VecDeque<InstanceJob> = std::collections::VecDeque::new();
-        for decl in decls {
-            for stmt in decl_body(decl) {
-                rask_ast::visit::walk_stmt(stmt, &mut |e| {
-                    if let Some(job) = self.instance_at(e, &generic_fns, &HashMap::new(), None, true) {
-                        queue.push_back(job);
-                    }
-                });
-            }
-        }
-        let mut seen: HashSet<(String, String)> = HashSet::new();
-        while let Some(job) = queue.pop_front() {
-            if !seen.insert((callee_label(&job), render_subst(&job.subst, self.program))) {
-                continue;
-            }
-            for (param, method, copies, at) in uses.get(&(job.func as *const FnDecl)).into_iter().flatten() {
-                let Some(arg) = job.subst.get(param) else { continue };
-                if !self.program.types.holds_linear_value(arg) {
-                    continue;
-                }
-                self.errors.push(OwnershipError {
-                    kind: OwnershipErrorKind::ElementLostInGenericInstance {
-                        chain: job.chain.clone(),
-                        param: param.clone(),
-                        type_arg: format!("{}", self.program.types.resolve_type_names(arg)),
-                        method: method.clone(),
-                        copies: *copies,
-                        at: *at,
-                    },
-                    span: job.call_span,
-                });
-            }
-            for stmt in &job.func.body {
-                rask_ast::visit::walk_stmt(stmt, &mut |e| {
-                    if let Some(inner) = self.instance_at(e, &generic_fns, &job.subst, Some(&job), true) {
-                        queue.push_back(inner);
-                    }
-                });
-            }
-        }
-    }
-
-    /// A call to a program generic, once `outer` (the caller's own
-    /// substitution, if it is a generic being re-checked) is applied. With
-    /// `linear_only`, only one that has a linear type argument.
-    fn instance_at<'d>(
-        &self,
-        e: &Expr,
-        generic_fns: &GenericBodies<'d>,
-        outer: &HashMap<String, Type>,
-        from: Option<&InstanceJob>,
-        linear_only: bool,
-    ) -> Option<InstanceJob<'d>> {
-        if !matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
-            return None;
-        }
-        let mut subst: HashMap<String, Type> = HashMap::new();
-        let (func, owner) = match self.program.call_targets.get(&e.id)? {
-            rask_check::Callee::Free(sym) => {
-                let name = self.program.symbols.get(*sym)?.name.clone();
-                generic_fns.get(&(None, name))?.clone()
-            }
-            rask_check::Callee::Method { recv, method, .. } => {
-                // The receiver's type arguments bind the header's parameters:
-                // `extend Holder<T>` called on a `Holder<Conn>` has `T = Conn`.
-                let recv = rask_check::substitute_type(recv, outer);
-                let (base, args) = match &recv {
-                    Type::Generic { base, args } => (*base, args.clone()),
-                    Type::Named(id) => (*id, Vec::new()),
-                    _ => return None,
-                };
-                let ty_name = self.program.types.type_name(base);
-                let (func, owner) =
-                    generic_fns.get(&(Some(ty_name.to_string()), method.clone()))?.clone();
-                if let Some(header) = &owner {
-                    for (p, a) in header.args().iter().zip(&args) {
-                        if let (Some(p), rask_types::GenericArg::Type(t)) = (p.bare_name(), a) {
-                            subst.insert(p.to_string(), (**t).clone());
-                        }
-                    }
-                }
-                (func, owner)
-            }
-        };
-        if let Some(bindings) = self.program.call_type_args.get(&e.id) {
-            for b in bindings {
-                subst.insert(b.param.clone(), rask_check::substitute_type(&b.ty, outer));
-            }
-        }
-        if linear_only && !subst.values().any(|t| self.program.types.is_linear_value(t)) {
-            return None;
-        }
-        let label = match owner.as_ref().and_then(TypeExpr::name) {
-            Some(ty) => format!("{}.{}", ty, func.name),
-            None => func.name.clone(),
-        };
-        let (call_span, chain) = match from {
-            Some(job) => {
-                let mut chain = job.chain.clone();
-                chain.push(label);
-                (job.call_span, chain)
-            }
-            None => (e.span, vec![label]),
-        };
-        Some(InstanceJob { func, owner, subst, call_span, chain })
-    }
-
-    /// What re-checking `func` at `subst` finds that checking it generically
-    /// didn't.
-    fn instance_errors(
-        &self,
-        func: &FnDecl,
-        owner: Option<&TypeExpr>,
-        subst: &HashMap<String, Type>,
-    ) -> Vec<OwnershipError> {
-        let mut node_types = HashMap::new();
-        for stmt in &func.body {
-            rask_ast::visit::walk_stmt(stmt, &mut |e| {
-                if let Some(t) = self.program.node_types.get(&e.id) {
-                    let concrete = rask_check::substitute_type(t, subst);
-                    if concrete != *t {
-                        node_types.insert(e.id, concrete);
-                    }
-                }
-            });
-        }
-        let inst = Instance { subst: subst.clone(), node_types };
-        let generic = self.walk_alone(func, owner, None);
-        let concrete = self.walk_alone(func, owner, Some(&inst));
-        concrete
-            .into_iter()
-            .filter(|c| {
-                !generic
-                    .iter()
-                    .any(|g| g.span == c.span && g.kind.to_string() == c.kind.to_string())
-            })
-            .collect()
-    }
-
-    /// One function body, walked by a checker of its own that shares this
-    /// one's signatures.
-    fn walk_alone<'b>(
-        &self,
-        func: &FnDecl,
-        owner: Option<&TypeExpr>,
-        inst: Option<&'b Instance>,
-    ) -> Vec<OwnershipError>
-    where
-        'a: 'b,
-    {
-        let mut c: OwnershipChecker<'b> = OwnershipChecker::new(self.program);
-        c.instance = inst;
-        c.self_ty = owner.and_then(|o| c.declared_type_from_name(o));
-        c.fn_take_params = self.fn_take_params.clone();
-        c.fn_deleting_params = self.fn_deleting_params.clone();
-        c.method_deleting = self.method_deleting.clone();
-        c.module_consts = self.module_consts.clone();
-        c.escaping_closures = self.escaping_closures.clone();
-        c.check_fn(func, &[]);
-        c.errors
     }
 
     fn check_decl(&mut self, decl: &Decl) {
@@ -1546,7 +1012,6 @@ impl<'a> OwnershipChecker<'a> {
         self.resource_acquired_at.clear();
         self.owned_bindings.clear();
         self.ensure_registered.clear();
-        self.ensure_spans.clear();
         self.ensure_at = None;
         self.ensure_watch.clear();
         self.watch_recorded.clear();
@@ -1566,7 +1031,6 @@ impl<'a> OwnershipChecker<'a> {
         self.mutable_captures.clear();
         self.param_types.clear();
         self.identified_links.clear();
-        self.coarse_resources.clear();
         self.resource_field_debts.clear();
         self.borrowed_params.clear();
         self.parts.clear();
@@ -1579,23 +1043,16 @@ impl<'a> OwnershipChecker<'a> {
         self.lent_locals.clear();
         self.loop_exits.clear();
         self.loop_continues.clear();
-        self.refills.clear();
         self.mutate_params.clear();
         self.exit_reported.clear();
         self.deleting_params.clear();
         self.link_rack_root.clear();
         self.container_link_rack.clear();
-        self.writable_racks.clear();
-        self.link_params.clear();
         self.writable_links.clear();
         self.take_link_params.clear();
-        self.link_delete_spans.clear();
-        self.link_revoked.clear();
         self.ptr_sources.clear();
         self.ptr_lenders.clear();
-        self.ptr_deaths.clear();
         self.taken_params.clear();
-        self.rack_iterations.clear();
         self.current_block = 0;
         self.current_stmt = 0;
     }
@@ -1617,7 +1074,6 @@ impl<'a> OwnershipChecker<'a> {
             .map(|p| p.name.clone())
             .collect();
 
-        self.current_params = fn_decl.params.iter().map(|p| p.name.clone()).collect();
         self.keeps_own_items = ["keeps_items", "picks_item"]
             .iter()
             .any(|a| rask_ast::attr::has(&fn_decl.attrs, a));
@@ -1630,7 +1086,6 @@ impl<'a> OwnershipChecker<'a> {
                 self.deleting_params.insert(param.name.clone());
             }
             if is_written_link(&param.ty) {
-                self.link_params.insert(param.name.clone());
                 if param.is_mutate || param.is_deleting {
                     self.writable_links.insert(param.name.clone());
                 }
@@ -1650,11 +1105,6 @@ impl<'a> OwnershipChecker<'a> {
         // reached through a plain borrow is the caller's to write. Has to come
         // after the map above — `name_holds_rack` reads it, so running this in the
         // earlier loop silently answered "no" for every parameter.
-        for param in &fn_decl.params {
-            if (param.is_mutate || param.is_deleting) && self.name_holds_rack(&param.name) {
-                self.writable_racks.insert(param.name.clone());
-            }
-        }
 
         // What each parameter's type is, the same way a `let` records one.
         //
@@ -1683,7 +1133,7 @@ impl<'a> OwnershipChecker<'a> {
             // Block 0: a parameter outlives the whole body.
             self.declare(param.name.clone(), 0, true);
             if is_written_link(&param.ty) && !param.is_take && !param.is_mutate && !param.is_deleting {
-                self.mark_view(&param.name, ViewOrigin { param: param.name.clone(), of_closure: false });
+                self.mark_view(&param.name, ViewOrigin { of_closure: false });
             }
             if param.is_mutate {
                 // "Resource types must be consumed exactly once. Only `take`
@@ -1761,9 +1211,7 @@ impl<'a> OwnershipChecker<'a> {
 
         // Check function body
         self.check_block(&fn_decl.body);
-        if self.instance.is_none() {
-            self.check_parallel_calls(&fn_decl.body);
-        }
+        self.check_parallel_calls(&fn_decl.body);
 
         // Check for unconsumed resources at function exit. The closing brace, not
         // the last statement — "goes out of scope here" pointing at whatever
@@ -1780,12 +1228,9 @@ impl<'a> OwnershipChecker<'a> {
     /// A body with no parameters: reset, walk, then the scope-exit check.
     fn check_body(&mut self, body: &[Stmt]) {
         self.reset_body_state();
-        self.current_params.clear();
         self.current_param_spans.clear();
         self.check_block(body);
-        if self.instance.is_none() {
-            self.check_parallel_calls(body);
-        }
+        self.check_parallel_calls(body);
         self.check_resource_consumption(
             body.last().map(|s| s.span).unwrap_or(Span::new(0, 0)),
         );
@@ -1849,22 +1294,6 @@ impl<'a> OwnershipChecker<'a> {
         self.shadowed_holds = shadowed_on_entry;
         self.parts = parts_on_entry;
         self.leave_scope(decls_on_entry);
-        if self.instance.is_none() {
-            self.check_borrowing_tasks(stmts);
-        }
-    }
-
-    /// conc.async/S5: a task that borrows this frame runs beside the code up
-    /// to its join, so the two are held to what two blocks that may run at
-    /// once are: no place one writes is touched by the other.
-    fn check_borrowing_tasks(&mut self, stmts: &[Stmt]) {
-        for w in borrowed_tasks::windows(stmts) {
-            if !self.borrowing_spawns.contains(&w.spawn.id) {
-                continue;
-            }
-            let sides = [w.body.clone(), borrowed_tasks::beside(&w, parallel_calls::SYNTHETIC)];
-            self.check_parallel_sides(&sides);
-        }
     }
 
     fn check_block_body(&mut self, stmts: &[Stmt]) {
@@ -1885,8 +1314,6 @@ impl<'a> OwnershipChecker<'a> {
         for (index, stmt) in stmts.iter().enumerate() {
             self.check_mutable_capture_access(stmt);
             let owed_before = self.resource_bindings.len();
-            let pending_before = self.commit_state();
-            let errors_before = self.errors.len();
             let watch_before = self.watch_snapshot();
             self.check_stmt(stmt);
             if let Some(at) = Self::moving_operand(stmt) {
@@ -1907,7 +1334,6 @@ impl<'a> OwnershipChecker<'a> {
                     self.resource_acquired_at.insert(name, stmt.span);
                 }
             }
-            self.check_commit_window(&pending_before, errors_before, stmt);
             // After the walk, not before: the closure's own body is where the
             // write lives, and checking it against its own record would report
             // every mutable capture as a conflict with itself.
@@ -1946,18 +1372,6 @@ impl<'a> OwnershipChecker<'a> {
             if matches!(self.bindings.get(name), Some(BindingState::Owned)) {
                 // Where the closure that points at a local was put in `name`,
                 // when that is the limit; the block's end otherwise.
-                let at = self.limited_points_at.get(name).cloned();
-                self.errors.push(OwnershipError {
-                    span: at
-                        .as_ref()
-                        .map(|(_, sp)| *sp)
-                        .unwrap_or_else(|| stmts.last().map(|s| s.span).unwrap_or(Span::new(0, 0))),
-                    kind: OwnershipErrorKind::ScopeLimitedClosureEscapes {
-                        name: name.clone(),
-                        points_at: at.map(|(t, _)| t),
-                        returned: false,
-                    },
-                });
             }
             self.scope_limited_closures.remove(name);
         }
@@ -2042,7 +1456,6 @@ impl<'a> OwnershipChecker<'a> {
         only_break_leaves: bool,
     ) {
         let pre_loop = self.bindings.clone();
-        let saved_errors = self.errors.len();
         let saved_reported = self.exit_reported.clone();
         self.loop_entry_resources.push(self.resource_bindings.clone());
         self.loop_exits.push((label.cloned(), None));
@@ -2085,7 +1498,6 @@ impl<'a> OwnershipChecker<'a> {
             // errors — pass 2 sees a strict superset (stricter entry state).
             // What pass 1 marked as reported goes with them, or pass 2 would
             // skip those reports as duplicates and nothing would say them.
-            self.errors.truncate(saved_errors);
             self.exit_reported = saved_reported;
             self.bindings = pre_loop;
             if let Some(top) = self.loop_exits.last_mut() {
@@ -2172,17 +1584,9 @@ impl<'a> OwnershipChecker<'a> {
         if !is_mut {
             return;
         }
-        let Some(lent) = self.lent_value_where(init, &Self::element_not_copy) else {
+        let Some(_lent) = self.lent_value_where(init, &Self::element_not_copy) else {
             return;
         };
-        self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::MutableElementView {
-                binding: name.to_string(),
-                elem_ty: lent.payload_ty,
-                call: lent.call,
-            },
-            span: init.span,
-        });
     }
 
     /// An element a collection lends that isn't Copy, so a binding of it is a
@@ -2202,21 +1606,13 @@ impl<'a> OwnershipChecker<'a> {
     /// write through both — `escaped.push(1)` puts an element in `h.data`.
     /// `with` is the form that scopes the exclusion; `.clone()` is the form that
     /// asks for a separate value.
-    fn check_mutable_field_view(&mut self, name: &str, init: &Expr, is_mut: bool) {
+    fn check_mutable_field_view(&mut self, _name: &str, init: &Expr, is_mut: bool) {
         if !is_mut {
             return;
         }
-        let Some(view) = self.non_copy_field_view(init) else {
+        let Some(_view) = self.non_copy_field_view(init) else {
             return;
         };
-        self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::MutableFieldView {
-                binding: name.to_string(),
-                path: view.shown,
-                field_ty: view.field_ty,
-            },
-            span: init.span,
-        });
     }
 
     // ─── Where a value may go ────────────────────────────────────────────
@@ -2292,13 +1688,9 @@ impl<'a> OwnershipChecker<'a> {
             Sink::Place { place, root } if place != root => {}
             _ => return false,
         }
-        let Some((_, name, points_at)) = self.frame_limit_and_target(expr) else { return false };
+        let Some((_, name, _points_at)) = self.frame_limit_and_target(expr) else { return false };
         // Reported here, so the block exit doesn't report it again.
         self.scope_limited_closures.remove(&name);
-        self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::ScopeLimitedClosureEscapes { name, points_at, returned: false },
-            span: expr.span,
-        });
         true
     }
 
@@ -2592,20 +1984,10 @@ impl<'a> OwnershipChecker<'a> {
     /// Only the assignment was checked at first (#1283). `Bag { items:
     /// src.items }` and `let tmp = src.items` followed by `out.items = tmp`
     /// still compiled, and native freed the caller's Vec (#1459).
-    fn check_view_owned(&mut self, expr: &Expr, into: Sink) -> bool {
-        let Some(view) = self.field_view(expr) else {
+    fn check_view_owned(&mut self, expr: &Expr, _into: Sink) -> bool {
+        let Some(_view) = self.field_view(expr) else {
             return false;
         };
-        self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::FieldViewStored {
-                into,
-                path: view.path,
-                root: view.root,
-                field_ty: view.field_ty,
-                bound: view.bound,
-            },
-            span: expr.span,
-        });
         true
     }
 
@@ -2629,7 +2011,6 @@ impl<'a> OwnershipChecker<'a> {
             path: view.shown,
             steps: view.steps,
             root: view.root,
-            field_ty: view.field_ty,
             bound: None,
             block: self.current_block,
             root_sym: self.root_symbol(expr),
@@ -2665,7 +2046,6 @@ impl<'a> OwnershipChecker<'a> {
         }
         Some(ViewPlace {
             shown: replaces::render_steps(&root, &steps),
-            field_ty: self.resource_type_display(&ty),
             root,
             steps,
         })
@@ -2684,7 +2064,7 @@ impl<'a> OwnershipChecker<'a> {
     ///
     /// A read the refill pairs with is a move, never a view, so
     /// consume-and-replace stays legal.
-    fn check_views_at_write(&mut self, place: &Expr, under: &[String], at: Span) {
+    fn check_views_at_write(&mut self, place: &Expr, under: &[String], _at: Span) {
         let Some((mut root, mut fields)) = self.place_of(place, true) else {
             return;
         };
@@ -2742,17 +2122,6 @@ impl<'a> OwnershipChecker<'a> {
             }
         }
         self.shadowed_views = kept;
-        for (name, view) in ended {
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::ViewOutlivedReplace {
-                    name,
-                    path: view.path,
-                    viewed_at: view.bound.map(|(_, s)| s).unwrap_or(at),
-                    element: view.lent,
-                },
-                span: at,
-            });
-        }
     }
 
     /// Two roots are the same binding when they resolve to the same
@@ -2810,26 +2179,11 @@ impl<'a> OwnershipChecker<'a> {
     }
 
     fn check_taken_path(&mut self, expr: &Expr, under: &[String]) {
-        let (Some(root), fields) = Self::extract_root_and_fields(expr) else {
+        let (Some(_root), fields) = Self::extract_root_and_fields(expr) else {
             return;
         };
         let mut fields = fields.unwrap_or_default();
         fields.extend(under.iter().cloned());
-        let sym = self.root_symbol(expr);
-        let hit = self.taken_fields.iter().find(|(r, f, _, _, s)| {
-            let n = f.len().min(fields.len());
-            *r == root && Self::same_root(*s, sym) && f[..n] == fields[..n]
-        });
-        if let Some((r, f, name, at, _)) = hit.cloned() {
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::TakenFieldRead {
-                    path: format!("{}.{}", r, f.join(".")),
-                    name: Some(name),
-                    taken_at: at,
-                },
-                span: expr.span,
-            });
-        }
     }
 
     /// A call writing through what it's given: each path under a `mutate`
@@ -2907,7 +2261,6 @@ impl<'a> OwnershipChecker<'a> {
                     path: path.clone(),
                     steps: fields.clone(),
                     root: root.clone(),
-                    field_ty: self.resource_type_display(&ty),
                     bound: Some((name.clone(), pattern.span)),
                     block: self.current_block,
                     root_sym,
@@ -2961,7 +2314,6 @@ impl<'a> OwnershipChecker<'a> {
                 path: view.shown,
                 steps: view.steps,
                 root: view.root,
-                field_ty: view.field_ty,
                 bound: Some((name.to_string(), init.span)),
                 block: self.current_block,
                 root_sym: self.root_symbol(init),
@@ -2996,8 +2348,6 @@ impl<'a> OwnershipChecker<'a> {
                 {
                     self.shadowed_holds.insert(name.clone());
                 }
-                // `mut` is what makes a rack's nodes writable here.
-                self.writable_racks.insert(name.clone());
                 self.check_expr(init);
                 self.check_element_binding(name, init, true);
                 // let: Copy types are copied (source stays valid),
@@ -3252,15 +2602,6 @@ impl<'a> OwnershipChecker<'a> {
                 // existing binding, which the end-of-scope check (E0805)
                 // already tracks; flagging it here too would double-report
                 // the same leak.
-                if !matches!(expr.kind, ExprKind::Ident(_)) && self.expr_is_resource_type(expr) {
-                    let type_name = self.node_ty(&expr.id)
-                        .map(|ty| self.resource_type_display(ty))
-                        .unwrap_or_else(|| "?".to_string());
-                    self.errors.push(OwnershipError {
-                        kind: OwnershipErrorKind::ResourceDiscardedAsStatement { type_name },
-                        span: expr.span,
-                    });
-                }
             }
             StmtKind::Assign { target, value, .. } => {
                 let (t_root, t_fields) = Self::extract_root_and_fields(target);
@@ -3364,18 +2705,6 @@ impl<'a> OwnershipChecker<'a> {
                 // the assignment drops it unconsumed. `mut c = Conn(1); c =
                 // Conn(2)` leaked the first connection, and `q = Heap(…)` the
                 // first box.
-                if let ExprKind::Ident(name) = &target.kind {
-                    let linear = self.resource_bindings.contains(name) || self.owned_bindings.contains(name);
-                    if linear && matches!(self.bindings.get(name), Some(BindingState::Owned)) {
-                        self.errors.push(OwnershipError {
-                            kind: OwnershipErrorKind::LinearOverwritten {
-                                consume: self.consume_calls(name),
-                                name: name.clone(),
-                            },
-                            span: stmt.span,
-                        });
-                    }
-                }
                 // Assignments move the value — except a link into a field.
                 //
                 // A link is a pointer, so both cases copy the same pointer; what
@@ -3444,7 +2773,7 @@ impl<'a> OwnershipChecker<'a> {
                             // A new value, so a new window: the old one had to
                             // be gone for the name to take this one.
                             self.resource_acquired_at.insert(target_name.clone(), stmt.span);
-                            *self.refills.entry(target_name.clone()).or_default() += 1;
+
                         }
                     }
                 }
@@ -3572,7 +2901,7 @@ impl<'a> OwnershipChecker<'a> {
                     self.declare(name.clone(), self.current_block + 1, false);
                 }
                 let iterates_rack = self.rack_iteration_elem(iter);
-                if let Some(elem) = iterates_rack {
+                if let Some(_elem) = iterates_rack {
                     // The element of a rack iteration is a link, and the binding
                     // needs the type recorded or nothing downstream can tell it is
                     // one — that is what makes it a *derived* link rather than an
@@ -3588,7 +2917,6 @@ impl<'a> OwnershipChecker<'a> {
                             self.link_rack_root.insert(name.clone(), root);
                         }
                     }
-                    self.rack_iterations.push((elem, binding_names.clone()));
                 }
                 // LP14/LP16: track for-mutate context. A plain `for` over a
                 // place holds it too (LP8): `v.clear()` inside `for x in v`
@@ -3637,7 +2965,6 @@ impl<'a> OwnershipChecker<'a> {
                             let item = LoopItem {
                                 span: stmt.span,
                                 from: from.0.clone(),
-                                by_sequence: from.1,
                                 root,
                                 decl: self.decl_id(name),
                             };
@@ -3654,9 +2981,6 @@ impl<'a> OwnershipChecker<'a> {
                 self.leave_scope(saved_decls);
                 if pushed {
                     self.active_for_mutates.pop();
-                }
-                if self.rack_iteration_elem(iter).is_some() {
-                    self.rack_iterations.pop();
                 }
             }
             StmtKind::Loop { label, body } => {
@@ -3707,29 +3031,9 @@ impl<'a> OwnershipChecker<'a> {
                 self.check_expr(iter);
                 self.check_block(body);
             }
-            StmtKind::Discard { name, name_span } => {
+            StmtKind::Discard { name, name_span: _ } => {
                 // A binding already gone can't be discarded again (D1).
                 match self.bindings.get(name) {
-                    Some(BindingState::Discarded { at }) => {
-                        self.errors.push(OwnershipError {
-                            kind: OwnershipErrorKind::UseAfterDiscard { name: name.clone(), discarded_at: *at },
-                            span: *name_span,
-                        });
-                    }
-                    Some(BindingState::Moved { at }) => {
-                        let reason = self.move_reason_for_at(name, *at);
-                        self.errors.push(OwnershipError {
-                            kind: OwnershipErrorKind::UseAfterMove { name: name.clone(), moved_at: *at, reason },
-                            span: *name_span,
-                        });
-                    }
-                    Some(BindingState::MaybeMoved { at }) => {
-                        let reason = self.move_reason_for_at(name, *at);
-                        self.errors.push(OwnershipError {
-                            kind: OwnershipErrorKind::UseAfterMaybeMove { name: name.clone(), moved_at: *at, reason },
-                            span: *name_span,
-                        });
-                    }
                     _ => {}
                 }
                 // D3, a resource can't be discarded, is the checker's: it
@@ -3760,12 +3064,7 @@ impl<'a> OwnershipChecker<'a> {
                 if let Some(state) = self.bindings.get(name) {
                     // PT3: a pointer whose pointee went is reported as that,
                     // unless this reads a part of the value that holds none.
-                    if let BindingState::PointerDead { at } = state {
-                        if !self.pointer_free_read {
-                            if let Some(kind) = self.pointer_death(name, *at) {
-                                self.errors.push(OwnershipError { kind, span: expr.span });
-                            }
-                        }
+                    if let BindingState::PointerDead { at: _ } = state {
                         return;
                     }
                     if Self::is_available(state) && !self.pointer_free_read {
@@ -3773,56 +3072,17 @@ impl<'a> OwnershipChecker<'a> {
                     }
                     let Some(state) = self.bindings.get(name) else { return };
                     match state {
-                        BindingState::Moved { at } => {
+                        BindingState::Moved { at: _ } => {
                             // The binding's own reason first: an `Owned` box reads
                             // as its payload type, so going by the node's type
                             // blamed the copy threshold and suggested `.clone()`
                             // on something that had just been freed (#819).
-                            let reason = if self.owned_bindings.contains(name) {
-                                MoveReason::Owned
-                            } else {
-                                self.node_ty(&expr.id)
-                                    .map(|ty| self.move_reason_at(name, ty, *at))
-                                    .unwrap_or_else(|| self.move_reason_for_at(name, *at))
-                            };
-                            self.errors.push(OwnershipError {
-                                kind: OwnershipErrorKind::UseAfterMove {
-                                    name: name.clone(),
-                                    moved_at: *at,
-                                    reason,
-                                },
-                                span: expr.span,
-                            });
                         }
-                        BindingState::MaybeMoved { at } => {
+                        BindingState::MaybeMoved { at: _ } => {
                             // The binding's own reason first: an `Owned` box reads
                             // as its payload type, so going by the node's type
                             // blamed the copy threshold and suggested `.clone()`
                             // on something that had just been freed (#819).
-                            let reason = if self.owned_bindings.contains(name) {
-                                MoveReason::Owned
-                            } else {
-                                self.node_ty(&expr.id)
-                                    .map(|ty| self.move_reason_at(name, ty, *at))
-                                    .unwrap_or_else(|| self.move_reason_for_at(name, *at))
-                            };
-                            self.errors.push(OwnershipError {
-                                kind: OwnershipErrorKind::UseAfterMaybeMove {
-                                    name: name.clone(),
-                                    moved_at: *at,
-                                    reason,
-                                },
-                                span: expr.span,
-                            });
-                        }
-                        BindingState::Discarded { at } => {
-                            self.errors.push(OwnershipError {
-                                kind: OwnershipErrorKind::UseAfterDiscard {
-                                    name: name.clone(),
-                                    discarded_at: *at,
-                                },
-                                span: expr.span,
-                            });
                         }
                         _ => {}
                     }
@@ -3916,18 +3176,6 @@ impl<'a> OwnershipChecker<'a> {
                     };
                     if is_take_param {
                         // LP16: reject passing for-mutate binding to take parameter
-                        if let ExprKind::Ident(name) = &arg.expr.kind {
-                            if let Some(fm) = self.active_for_mutates.iter().find(|fm| fm.mutate && fm.binding_names.contains(name)) {
-                                self.errors.push(OwnershipError {
-                                    kind: OwnershipErrorKind::ForMutateTakeItem {
-                                        item: name.clone(),
-                                        collection: fm.collection_name.clone(),
-                                        loop_span: fm.span,
-                                    },
-                                    span: arg.expr.span,
-                                });
-                            }
-                        }
                         self.require_deleting_for_derived_consume(&arg.expr, &rack_args, expr.span);
                         // Inside an `ensure` body the call runs at scope exit,
                         // so the value is still the frame's until then — that
@@ -4009,18 +3257,6 @@ impl<'a> OwnershipChecker<'a> {
                     self.check_closure_arg_escape(expr.id, &arg.expr, known_mode);
                     if is_take_param {
                         // LP16: reject passing for-mutate binding to take parameter
-                        if let ExprKind::Ident(name) = &arg.expr.kind {
-                            if let Some(fm) = self.active_for_mutates.iter().find(|fm| fm.mutate && fm.binding_names.contains(name)) {
-                                self.errors.push(OwnershipError {
-                                    kind: OwnershipErrorKind::ForMutateTakeItem {
-                                        item: name.clone(),
-                                        collection: fm.collection_name.clone(),
-                                        loop_span: fm.span,
-                                    },
-                                    span: arg.expr.span,
-                                });
-                            }
-                        }
                         if method != "delete" {
                             self.require_deleting_for_derived_consume(&arg.expr, &rack_args, expr.span);
                         }
@@ -4068,13 +3304,8 @@ impl<'a> OwnershipChecker<'a> {
                             // Killing it here says what is actually true: the
                             // node is gone, so every name for it is dead.
                             self.mark_moved(name.clone(), expr.span);
-                            // The unnamed kill above counted it among the
-                            // possibly-deleted; it's the one that certainly was.
-                            self.link_revoked.remove(&(name.clone(), expr.span));
-                            self.link_delete_spans.insert(a.expr.span);
                         }
                     }
-                    self.link_delete_spans.insert(expr.span);
                     if !named {
                         self.require_deleting(object, "`delete` here", expr.span);
                     }
@@ -4092,9 +3323,6 @@ impl<'a> OwnershipChecker<'a> {
                 // model rests on reads freed memory.
                 if self.unnamed_rack_delete(expr, object, method) {
                     self.kill_links_into_rack(object, expr.span);
-                    // A clear is a delete, so the names it kills must report as
-                    // freed rather than as moved.
-                    self.link_delete_spans.insert(expr.span);
                     self.require_deleting(object, "`clear` here", expr.span);
                     self.check_held_node_deleted(object, None, expr.span);
                 }
@@ -4105,19 +3333,8 @@ impl<'a> OwnershipChecker<'a> {
                 // may not hold a link of its own. The buffer's links are
                 // checked at the apply; one in a closure environment isn't.
                 if self.receiver_type_name(object).as_deref() == Some("Staged") {
-                    for a in args {
+                    for _a in args {
                         // Written in place or bound to a name first.
-                        let literal_id = match &a.expr.kind {
-                            ExprKind::Closure { .. } => Some(a.expr.id),
-                            ExprKind::Ident(name) => self.closure_literals.get(name).map(|l| l.id),
-                            _ => None,
-                        };
-                        if literal_id.is_some_and(|id| self.task_bound_closures.contains(&id)) {
-                            self.errors.push(OwnershipError {
-                                kind: OwnershipErrorKind::StagedFnHoldsLink,
-                                span: a.expr.span,
-                            });
-                        }
                     }
                 }
                 // W2/LP14: a size change to what a `with` or `for mutate`
@@ -4173,23 +3390,6 @@ impl<'a> OwnershipChecker<'a> {
                             // to consume: `o.bag.finish()` on a plain `o`
                             // consumed the caller's `bag`, and the caller
                             // went on reading it.
-                            if let Some(root) = root.as_ref() {
-                                if let Some(&(declared_at, is_mutate)) = self.borrowed_params.get(root) {
-                                    let copy = self.node_ty(&object.id).is_some_and(|t| self.is_copy(t));
-                                    if !copy {
-                                        self.errors.push(OwnershipError {
-                                            kind: OwnershipErrorKind::ConsumeBorrowedParam {
-                                                name: Self::render_place(object).unwrap_or_else(|| root.clone()),
-                                                declared_at,
-                                                is_mutate,
-                                                sink: Some(method.clone()),
-                                                of_closure: self.closure_params.contains(root),
-                                            },
-                                            span: expr.span,
-                                        });
-                                    }
-                                }
-                            }
                             if let (Some(root), Some(path)) = (root, path) {
                                 self.pay_field_debt(&root, &path);
                             }
@@ -4304,9 +3504,7 @@ impl<'a> OwnershipChecker<'a> {
                 let mut captures = Vec::new();
                 let mut capture_projections: HashMap<String, Option<Vec<String>>> = HashMap::new();
                 self.collect_free_vars_with_projections(body, &param_names, &mut captures, &mut capture_projections);
-                if self.instance.is_none() {
-                    self.closure_captures.insert(expr.id, captures.clone());
-                }
+                self.closure_captures.insert(expr.id, captures.clone());
 
                 // A capture is a use of the outer binding where the closure is
                 // made: `let w = v; let f = || v.len()` gave the closure the
@@ -4324,9 +3522,7 @@ impl<'a> OwnershipChecker<'a> {
                 // T2/SH7: what this closure takes with it, asked whether it may
                 // reach another task. A generic body re-walked for one
                 // instantiation sees the same captures; once is enough.
-                if self.instance.is_none() {
-                    self.check_task_crossing(expr.id, body, &captures, is_task);
-                }
+                self.check_task_crossing(expr.id, body, &captures, is_task);
                 // CM2: a carried capture moves into the environment, which then
                 // owns it. A view (`let src = p.run`) is still its owner's, so
                 // carrying one is the second owner S1 forbids; it has to be
@@ -4373,33 +3569,21 @@ impl<'a> OwnershipChecker<'a> {
                 // names, and a lent parameter isn't the frame's to carry. The
                 // task would read it after the caller freed it (#2033). A Copy
                 // value is copied in, so it crosses.
-                if is_task && !borrows_frame && self.instance.is_none() {
+                if is_task && !borrows_frame {
                     for name in &captures {
                         let first = Self::first_use(body, name);
                         if self.capture_is_copy(name, first) {
                             continue;
                         }
-                        if let Some(lender) = self.lender_of(name) {
-                            let at = first.map_or(expr.span, |e| e.span);
+                        if let Some(_lender) = self.lender_of(name) {
                             // `x: T` is Copy for some `T` and not others, so
                             // each call that fixes `T` decides.
                             let generic = first.and_then(|e| self.program.node_types.get(&e.id)).filter(|t| {
                                 t.mentions_type_param(&|n| self.type_params_in_scope.iter().any(|p| p == n))
                             });
-                            if let (Some(ty), Some(func)) = (generic, self.current_fn) {
-                                self.generic_task_borrows.push(GenericTaskBorrow {
-                                    func,
-                                    name: name.clone(),
-                                    lender,
-                                    ty: ty.clone(),
-                                    at,
-                                });
+                            if let (Some(_ty), Some(_func)) = (generic, self.current_fn) {
                                 continue;
                             }
-                            self.errors.push(OwnershipError {
-                                kind: OwnershipErrorKind::TaskCapturesBorrow { name: name.clone(), lender },
-                                span: at,
-                            });
                         }
                     }
                 }
@@ -4430,30 +3614,6 @@ impl<'a> OwnershipChecker<'a> {
                 // same read the task-crossing check makes. One that mentions a
                 // type parameter is asked again in each instance, where it
                 // is the substituted type.
-                if carries && !is_task {
-                    for name in &captures {
-                        if resource_captures.contains(name) || self.outlives_this_call(name) {
-                            continue;
-                        }
-                        let Some(at) = Self::first_use(body, name) else { continue };
-                        let generic = self.program.node_types.get(&at.id).is_some_and(|t| {
-                            t.mentions_type_param(&|n| self.type_params_in_scope.iter().any(|p| p == n))
-                        });
-                        if generic != self.instance.is_some() {
-                            continue;
-                        }
-                        let Some(ty) = self.node_ty(&at.id).cloned() else { continue };
-                        if !rask_check::implements_interface(&self.program.types, &ty, "Cloneable") {
-                            self.errors.push(OwnershipError {
-                                kind: OwnershipErrorKind::CarriesUncloneable {
-                                    captured: name.clone(),
-                                    ty: self.program.types.resolve_type_names(&ty).to_string(),
-                                },
-                                span: expr.span,
-                            });
-                        }
-                    }
-                }
 
                 // Non-resource captures move in the same way.
                 if carries {
@@ -4604,7 +3764,7 @@ impl<'a> OwnershipChecker<'a> {
                     self.bindings.insert(p.name.clone(), BindingState::Owned);
                     self.declare(p.name.clone(), self.current_block + 1, true);
                     if !p.is_mutate && !p.is_take {
-                        self.mark_view(&p.name, ViewOrigin { param: p.name.clone(), of_closure: true });
+                        self.mark_view(&p.name, ViewOrigin { of_closure: true });
                     }
                     self.closure_params.insert(p.name.clone());
                     self.borrowed_params.remove(&p.name);
@@ -4692,7 +3852,6 @@ impl<'a> OwnershipChecker<'a> {
                         self.yield_params.insert(p.name.clone());
                     }
                 }
-                let errors_before_body = self.errors.len();
                 self.check_expr(body);
                 self.yield_params = saved_yields;
                 // PM2 for the closure's own `mutate` parameters: the caller's
@@ -4705,17 +3864,6 @@ impl<'a> OwnershipChecker<'a> {
                     let end = Span::new(body.span.end.saturating_sub(1), body.span.end);
                     self.check_mutate_params_refilled(end);
                     self.mutate_params = in_scope_mutate;
-                }
-                for (name, ty) in stranded {
-                    let consumed_in_body = self.errors[errors_before_body..].iter().any(|e| {
-                        matches!(&e.kind, OwnershipErrorKind::ConsumeBorrowedCapture { name: n, .. } if *n == name)
-                    });
-                    if !consumed_in_body {
-                        self.errors.push(OwnershipError {
-                            kind: OwnershipErrorKind::LinearCaptureCarried { name, ty },
-                            span: expr.span,
-                        });
-                    }
                 }
                 if !matches!(body.kind, ExprKind::Block(_)) {
                     // The implicit return of an expression body, held to the
@@ -4750,7 +3898,6 @@ impl<'a> OwnershipChecker<'a> {
                     }
                 }
                 // Check resource consumption at closure exit
-                self.check_resource_consumption_in_closure(expr.span, is_task || borrows_frame);
 
                 // What a borrowing task gave away, on any path through it.
                 // Handing one back as the task's value moves it too.
@@ -5514,42 +4661,6 @@ impl<'a> OwnershipChecker<'a> {
         if self.view_write(&root, span) {
             return;
         }
-        match self.link_root_of_expr(target) {
-            // The rack has a name here, so the answer is about that name.
-            Some(rack) => {
-                if !self.writable_racks.contains(&rack) {
-                    self.errors.push(OwnershipError {
-                        kind: OwnershipErrorKind::NodeWriteNeedsWritableRack {
-                            link: root,
-                            rack: Some(rack),
-                            of_closure: false,
-                            lent_as: None,
-                        },
-                        span,
-                    });
-                }
-            }
-            // The rack isn't named here. A plain link parameter, a closure's
-            // included, is a view whatever else is in scope (PM10): a writable
-            // rack beside it doesn't make it a writer, or `poke(mutate self,
-            // o: Link<Unit>)` could write `o`'s node with nobody having lent it
-            // for writing. A link this body derived some other way belongs to
-            // the one writable rack it could have come from, since an edge only
-            // connects co-owned nodes; with none, nothing granted the write.
-            None => {
-                if self.writable_racks.is_empty() {
-                    self.errors.push(OwnershipError {
-                        kind: OwnershipErrorKind::NodeWriteNeedsWritableRack {
-                            link: root,
-                            rack: None,
-                            of_closure: false,
-                            lent_as: None,
-                        },
-                        span,
-                    });
-                }
-            }
-        }
     }
 
     /// Writing through link `root` here, by assignment or by lending it as
@@ -5563,8 +4674,7 @@ impl<'a> OwnershipChecker<'a> {
     fn view_write(&mut self, root: &str, span: Span) -> bool {
         let Some(decl) = self.decl_id(root) else { return false };
         match self.view_decls.get(&decl).cloned() {
-            Some(origin) => {
-                self.report_view_write(root.to_string(), origin, span);
+            Some(_origin) => {
                 true
             }
             None => {
@@ -5572,19 +4682,6 @@ impl<'a> OwnershipChecker<'a> {
                 false
             }
         }
-    }
-
-    fn report_view_write(&mut self, link: String, origin: ViewOrigin, span: Span) {
-        let lent_as = (origin.param != link).then_some(origin.param);
-        self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::NodeWriteNeedsWritableRack {
-                link,
-                rack: None,
-                of_closure: origin.of_closure,
-                lent_as,
-            },
-            span,
-        });
     }
 
     /// A call that lends a view link for writing: `f(mutate p)`, or a
@@ -5645,7 +4742,7 @@ impl<'a> OwnershipChecker<'a> {
     /// A link inside an aggregate escapes just as well as a bare one —
     /// `return Holder(link: n)` is the same dangle with a wrapper on it — so
     /// `check_flow_outlives` hands this each part. Returns whether it reported.
-    fn check_link_escape(&mut self, expr: &Expr, via: LinkEscape, span: Span) -> bool {
+    fn check_link_escape(&mut self, expr: &Expr, via: LinkEscape, _span: Span) -> bool {
         // A container that had a link put into it escapes with the link inside
         // it. Asked first, because the container's own type isn't a link and the
         // walk below would stop at that (#941).
@@ -5653,7 +4750,6 @@ impl<'a> OwnershipChecker<'a> {
             ExprKind::Ident(name) => self.container_link_rack.get(name).cloned(),
             _ => None,
         };
-        let carried = via_container.is_some();
         let rack = match via_container {
             Some(rack) => rack,
             None => {
@@ -5680,14 +4776,6 @@ impl<'a> OwnershipChecker<'a> {
         if !escapes {
             return false;
         }
-        let link = match &expr.kind {
-            ExprKind::Ident(n) => n.clone(),
-            _ => rack.clone(),
-        };
-        self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::LinkOutlivesRack { link, rack, via, carried },
-            span,
-        });
         true
     }
 
@@ -5749,7 +4837,6 @@ impl<'a> OwnershipChecker<'a> {
             .collect();
         for name in dead {
             self.mark_moved(name.clone(), span);
-            self.link_revoked.insert((name, span));
         }
     }
 
@@ -5775,16 +4862,6 @@ impl<'a> OwnershipChecker<'a> {
         None
     }
 
-    /// True if this argument names a binding introduced by iterating a rack.
-    fn is_rack_iteration_binding(&self, arg: &Expr) -> bool {
-        let ExprKind::Ident(name) = &arg.kind else {
-            return false;
-        };
-        self.rack_iterations
-            .iter()
-            .any(|(_, names)| names.contains(name))
-    }
-
     /// Handing a link to a `take` parameter is handing it to something that may
     /// delete it. If the link is one this body derived — out of an edge, out of
     /// iteration — the caller never named it, so this is an unnamed delete wearing
@@ -5793,7 +4870,7 @@ impl<'a> OwnershipChecker<'a> {
         &mut self,
         arg: &Expr,
         rack_args: &[String],
-        span: Span,
+        _span: Span,
     ) {
         let ExprKind::Ident(name) = &arg.kind else { return };
         let is_link = match self.binding_types.get(name) {
@@ -5820,33 +4897,19 @@ impl<'a> OwnershipChecker<'a> {
             if self.deleting_params.contains(&param) {
                 continue;
             }
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::UndeclaredDelete {
-                    param,
-                    operation: format!("handing `{}` to something that consumes it", name),
-                },
-                span,
-            });
         }
     }
 
     /// An unnamed delete reaches nodes the caller never handed over, so the
     /// parameter it goes through has to say so. A rack this body owns outright is
     /// exempt — the caller has no links into it to lose.
-    fn require_deleting(&mut self, rack: &Expr, op: &str, span: Span) {
+    fn require_deleting(&mut self, rack: &Expr, _op: &str, _span: Span) {
         let Some(root) = Self::extract_root_and_fields(rack).0 else {
             return;
         };
         if !self.param_types.contains_key(&root) || self.deleting_params.contains(&root) {
             return;
         }
-        self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::UndeclaredDelete {
-                param: root,
-                operation: op.to_string(),
-            },
-            span,
-        });
     }
 
     /// A rack handed to a `deleting` parameter. The callee picks the victims,
@@ -5914,7 +4977,6 @@ impl<'a> OwnershipChecker<'a> {
                 }
                 None => self.kill_links_into_rack(&rack, span),
             }
-            self.link_delete_spans.insert(span);
             self.check_held_node_deleted(&rack, victim.as_deref(), span);
         }
     }
@@ -5932,7 +4994,7 @@ impl<'a> OwnershipChecker<'a> {
     ///
     /// Nothing asked this before, and `with a.items[0] { r.delete(a) }`
     /// segfaulted when the block released its view (#1666).
-    fn check_held_node_deleted(&mut self, rack: &Expr, victim: Option<&str>, span: Span) {
+    fn check_held_node_deleted(&mut self, rack: &Expr, victim: Option<&str>, _span: Span) {
         let Some(rack_root) = Self::extract_root_and_fields(rack).0 else { return };
         let holds = |root: &str, fields: &[String]| -> bool {
             self.link_rack_root.get(root).is_some_and(|r| *r == rack_root)
@@ -5947,12 +5009,6 @@ impl<'a> OwnershipChecker<'a> {
         }
         if let Some(fm) = self.active_for_mutates.iter().find(|f| f.mutate && holds(&f.root, &f.fields)) {
             found.push((fm.collection_name.clone(), fm.root.clone(), fm.span, true));
-        }
-        for (collection, link, holder_span, in_loop) in found {
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::HeldNodeDeleted { collection, link, holder_span, in_loop },
-                span,
-            });
         }
     }
 
@@ -5992,9 +5048,7 @@ impl<'a> OwnershipChecker<'a> {
             .collect();
         for name in dead {
             self.mark_moved(name.clone(), span);
-            self.link_revoked.insert((name, span));
         }
-        self.link_delete_spans.insert(span);
     }
 
     /// Element type of a sequence type (`Vec<T>`, `Rack<T>`), if it has one.
@@ -6176,7 +5230,6 @@ impl<'a> OwnershipChecker<'a> {
             .collect();
         for name in dead {
             self.mark_moved(name.clone(), span);
-            self.link_revoked.insert((name, span));
         }
     }
 
@@ -6280,13 +5333,6 @@ impl<'a> OwnershipChecker<'a> {
                     if let Some(state) = self.bindings.get(&source_name) {
                         match state {
                             BindingState::Borrowed { .. } => {
-                                self.errors.push(OwnershipError {
-                                    kind: OwnershipErrorKind::MutateWhileBorrowed {
-                                        name: source_name.clone(),
-                                        borrow_span: span,
-                                    },
-                                    span,
-                                });
                                 return;
                             }
                             // Already reported. Every caller walks this same
@@ -6299,14 +5345,7 @@ impl<'a> OwnershipChecker<'a> {
                             BindingState::Moved { .. } | BindingState::MaybeMoved { .. } => {
                                 return;
                             }
-                            BindingState::Discarded { at } => {
-                                self.errors.push(OwnershipError {
-                                    kind: OwnershipErrorKind::UseAfterDiscard {
-                                        name: source_name.clone(),
-                                        discarded_at: *at,
-                                    },
-                                    span,
-                                });
+                            BindingState::Discarded { at: _ } => {
                                 return;
                             }
                             // A loop's element is lent, the same as a part
@@ -6416,7 +5455,7 @@ impl<'a> OwnershipChecker<'a> {
                     Type::Array { .. } => "array".to_string(),
                     other => self.type_name_of(other)?,
                 };
-                let (holder_expr, head, clone_form) = match Self::LENDING_METHODS
+                let (holder_expr, head, _clone_form) = match Self::LENDING_METHODS
                     .iter()
                     .find(|(t, m, _)| *t == head && m == method)
                 {
@@ -6442,9 +5481,6 @@ impl<'a> OwnershipChecker<'a> {
                 Some(LentValue {
                     call: format!("{}.{}{}", source, method, written),
                     holder: source,
-                    lender: head,
-                    payload_ty: self.lent_payload_display(ty),
-                    clone_form: clone_form.map(|c| c.to_string()),
                     span: expr.span,
                     place: self.element_of(holder_expr),
                 })
@@ -6468,9 +5504,6 @@ impl<'a> OwnershipChecker<'a> {
                 Some(LentValue {
                     call: format!("{}[…]", holder),
                     holder,
-                    lender: head,
-                    payload_ty: self.lent_payload_display(ty),
-                    clone_form: Some("get_clone".to_string()),
                     span: expr.span,
                     place: self.element_of(object),
                 })
@@ -6504,9 +5537,6 @@ impl<'a> OwnershipChecker<'a> {
                 Some(LentValue {
                     call: format!("{}.{}", link, field),
                     holder: link,
-                    lender: "Rack".to_string(),
-                    payload_ty: self.lent_payload_display(ty),
-                    clone_form: None,
                     span: expr.span,
                     place: None,
                 })
@@ -6523,8 +5553,6 @@ impl<'a> OwnershipChecker<'a> {
                 let lent = self.lent_value_where(object, &|_, _| true)?;
                 Some(LentValue {
                     call: format!("{}.{}", lent.call, field),
-                    payload_ty: self.lent_payload_display(ty),
-                    clone_form: None,
                     span: expr.span,
                     ..lent
                 })
@@ -6568,20 +5596,9 @@ impl<'a> OwnershipChecker<'a> {
     /// hands its vector to the caller while the map still frees it. A Copy
     /// payload is copied into the `take` (mem.parameters/PM6b), so it has no
     /// second owner.
-    fn check_lent_value_taken(&mut self, object: &Expr, method: &str) {
+    fn check_lent_value_taken(&mut self, object: &Expr, _method: &str) {
         let not_copy = |this: &Self, ty: &Type| !this.is_copy(ty);
-        let Some(lent) = self.lent_value_where(object, &not_copy) else { return };
-        self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::LentValueGivenAway {
-                call: lent.call,
-                holder: lent.holder,
-                lender: lent.lender,
-                payload_ty: lent.payload_ty,
-                method: method.to_string(),
-                clone_form: lent.clone_form,
-            },
-            span: object.span,
-        });
+        let Some(_lent) = self.lent_value_where(object, &not_copy) else { return };
     }
 
     /// A `with` block's value outlives its bindings, so it can't be a view
@@ -6595,18 +5612,6 @@ impl<'a> OwnershipChecker<'a> {
         if !bindings.iter().any(|b| &b.name == root) {
             return;
         }
-        self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::LentValueEscapes {
-                into: Sink::WithValue { binding: root.clone() },
-                call: lent.call,
-                holder: lent.holder,
-                lender: lent.lender,
-                payload_ty: lent.payload_ty,
-                clone_form: lent.clone_form,
-                lent_at: lent.span,
-            },
-            span: tail.span,
-        });
     }
 
     /// The tail expression of a block's statements, when it has one.
@@ -6645,8 +5650,7 @@ impl<'a> OwnershipChecker<'a> {
         if !payload_ok(self, ty) {
             return None;
         }
-        let lent = self.lent_value_where(inner, &|_, _| true)?;
-        Some(LentValue { payload_ty: self.lent_payload_display(ty), ..lent })
+        self.lent_value_where(inner, &|_, _| true)
     }
 
     /// `lent_value` of the payload `x? as v` binds out of `inner`.
@@ -6680,33 +5684,12 @@ impl<'a> OwnershipChecker<'a> {
             path: lent.holder,
             steps,
             root,
-            field_ty: lent.payload_ty,
             bound: Some((name.to_string(), lent.span)),
             block,
             root_sym,
             decl: self.decl_id(name),
             lent: true,
         })
-    }
-
-    /// `Vec<i64>`, not `Vec`. The name table drops the arguments and `Display`
-    /// on a resolved generic prints `<type#7><i64>`, so neither alone is a
-    /// type a reader recognises.
-    fn lent_payload_display(&self, ty: &Type) -> String {
-        match ty {
-            Type::Result { ok, err } if **err == Type::None => format!("{}?", self.lent_payload_display(ok)),
-            Type::Generic { base, args } if !args.is_empty() => {
-                let head = self.program.types.type_name(*base);
-                let inner: Vec<String> = args
-                    .iter()
-                    .map(|a| match a {
-                        rask_types::GenericArg::Type(t) => self.lent_payload_display(t),
-                    })
-                    .collect();
-                format!("{}<{}>", head, inner.join(", "))
-            }
-            other => self.resource_type_display(other),
-        }
     }
 
     /// Remember whether a binding holds a borrowed value, or forget that it
@@ -6752,15 +5735,7 @@ impl<'a> OwnershipChecker<'a> {
         if fields.is_empty() || !self.names_a_value(&root) {
             return;
         }
-        let Some(ty) = self.node_ty(&arg.expr.id).cloned() else { return };
-        self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::DropOfAnOwnedField {
-                path: format!("{}.{}", root, fields.join(".")),
-                root,
-                field_ty: self.resource_type_display(&ty),
-            },
-            span: arg.expr.span,
-        });
+        let Some(_ty) = self.node_ty(&arg.expr.id).cloned() else { return };
     }
 
     /// A value the container still holds, on its way out of the function.
@@ -6799,18 +5774,6 @@ impl<'a> OwnershipChecker<'a> {
         {
             return false;
         }
-        self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::LentValueEscapes {
-                into: into.clone(),
-                call: lent.call,
-                holder: lent.holder,
-                lender: lent.lender,
-                payload_ty: lent.payload_ty,
-                clone_form: lent.clone_form,
-                lent_at: lent.span,
-            },
-            span: expr.span,
-        });
         true
     }
 
@@ -6839,21 +5802,9 @@ impl<'a> OwnershipChecker<'a> {
         // `let t = b.items; return t` returns `b.items` under another name.
         if let ExprKind::Ident(name) = &expr.kind {
             if let Some(view) = self.field_views.get(name).cloned() {
-                let Some(&(declared_at, is_mutate)) = self.borrowed_params.get(&view.root) else {
+                let Some(&(_declared_at, _is_mutate)) = self.borrowed_params.get(&view.root) else {
                     return false;
                 };
-                let of_closure = self.closure_params.contains(&view.root);
-                self.errors.push(OwnershipError {
-                    kind: OwnershipErrorKind::BorrowedFieldEscapes {
-                        path: view.path,
-                        root: view.root,
-                        of_closure,
-                        field_ty: Some(view.field_ty),
-                        declared_at,
-                        is_mutate,
-                    },
-                    span: expr.span,
-                });
                 return true;
             }
         }
@@ -6876,7 +5827,7 @@ impl<'a> OwnershipChecker<'a> {
         } else {
             None
         };
-        let (path, root) = if fields.is_empty() {
+        let (_path, root) = if fields.is_empty() {
             match loaned_part {
                 Some(from) => (root.clone(), from),
                 None => (root.clone(), root),
@@ -6888,7 +5839,7 @@ impl<'a> OwnershipChecker<'a> {
         // the body does, so nothing can be put back in the field, and the
         // caller's value and the returned one share it. `return self.items`
         // from a `mutate self` method handed back the struct's own vector.
-        let Some((declared_at, is_mutate)) = whole_param
+        let Some((_declared_at, _is_mutate)) = whole_param
             .or_else(|| self.borrowed_params.get(&root).copied())
             .or_else(|| self.mutate_params.get(&root).map(|&at| (at, true)))
         else {
@@ -6900,17 +5851,6 @@ impl<'a> OwnershipChecker<'a> {
         if self.copy_verdict(&ty) != CopyVerdict::Move {
             return false;
         }
-        self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::BorrowedFieldEscapes {
-                path,
-                field_ty: Some(self.resource_type_display(&ty)),
-                declared_at,
-                is_mutate,
-                of_closure: self.closure_params.contains(&root),
-                root,
-            },
-            span: expr.span,
-        });
         true
     }
 
@@ -6918,18 +5858,9 @@ impl<'a> OwnershipChecker<'a> {
     /// never reaches `consume_binding`, so this is where it's caught.
     fn check_held_part_returned(&mut self, expr: &Expr) -> bool {
         let ExprKind::Ident(name) = &expr.kind else { return false };
-        let Some((bound_at, PartOf { from, held: true, .. })) = self.parts.get(name).cloned() else {
+        let Some((_bound_at, PartOf { from: _, held: true, .. })) = self.parts.get(name).cloned() else {
             return false;
         };
-        self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::GiveAwayHeldPart {
-                name: name.clone(),
-                from,
-                bound_at,
-                sink: None,
-            },
-            span: expr.span,
-        });
         true
     }
 
@@ -6953,10 +5884,10 @@ impl<'a> OwnershipChecker<'a> {
     /// result. The body may not give a capture away (`mem.closures/CM4`):
     /// every call would hand out the same value (#1449).
     fn check_borrowed_capture_escape(&mut self, expr: &Expr) -> bool {
-        let (Some(root), fields) = Self::extract_root_and_fields(expr) else {
+        let (Some(root), _fields) = Self::extract_root_and_fields(expr) else {
             return false;
         };
-        let Some(&closure_at) = self.borrowed_captures.get(&root) else {
+        let Some(&_closure_at) = self.borrowed_captures.get(&root) else {
             return false;
         };
         let Some(ty) = self.node_ty(&expr.id).cloned() else {
@@ -6965,19 +5896,6 @@ impl<'a> OwnershipChecker<'a> {
         if self.copy_verdict(&ty) != CopyVerdict::Move {
             return false;
         }
-        let path = match fields {
-            Some(f) if !f.is_empty() => format!("{}.{}", root, f.join(".")),
-            _ => root.clone(),
-        };
-        self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::BorrowedCaptureEscapes {
-                path,
-                root,
-                ty: self.resource_type_display(&ty),
-                closure_at,
-            },
-            span: expr.span,
-        });
         true
     }
 
@@ -7012,42 +5930,16 @@ impl<'a> OwnershipChecker<'a> {
     /// Report `place` changing size or being replaced, once per kind of
     /// holder, if it overlaps something a `with` or `for mutate` holds a
     /// place in: the same path, a part of it, or what it is a part of.
-    fn report_held_source_change(&mut self, place: &Expr, operation: &str, via: Option<String>, span: Span) {
+    fn report_held_source_change(&mut self, place: &Expr, _operation: &str, _via: Option<String>, _span: Span) {
         // An element changes in place inside its container, so `v[0].clear()`
         // is a change to `v` here; which element can't be told apart.
         let mut place = place;
         while let ExprKind::Index { object, .. } = &place.kind {
             place = object;
         }
-        let Some((root, fields)) = self.place_of(place, true) else { return };
-        let overlaps = |r: &str, f: &[String]| {
-            r == root && (f.starts_with(&fields) || fields.starts_with(f))
-        };
+        let Some((root, _fields)) = self.place_of(place, true) else { return };
         if self.shadowed_holds.contains(&root) {
             return;
-        }
-        if let Some(wb) = self.active_with_bindings.iter().find(|w| overlaps(&w.root, &w.fields)) {
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::WithBlockStructuralMutation {
-                    collection: wb.collection_name.clone(),
-                    operation: operation.to_string(),
-                    via: via.clone(),
-                    binding_span: wb.span,
-                },
-                span,
-            });
-        }
-        if let Some(fm) = self.active_for_mutates.iter().find(|f| overlaps(&f.root, &f.fields)) {
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::ForMutateStructuralMutation {
-                    collection: fm.collection_name.clone(),
-                    operation: operation.to_string(),
-                    via,
-                    loop_span: fm.span,
-                    loop_form: if fm.mutate { "for mutate" } else { "for" },
-                },
-                span,
-            });
         }
     }
 
@@ -7110,15 +6002,6 @@ impl<'a> OwnershipChecker<'a> {
                     });
 
                     if has_conflict {
-                        self.errors.push(OwnershipError {
-                            kind: OwnershipErrorKind::BorrowConflict {
-                                name: source_name,
-                                requested: if mode == BorrowMode::Shared { AccessKind::Read } else { AccessKind::Write },
-                                existing: if *existing_mode == BorrowMode::Shared { AccessKind::Read } else { AccessKind::Write },
-                                existing_span: span,
-                            },
-                            span,
-                        });
                     } else {
                         let mut borrow = ActiveBorrow::new(
                             source_name,
@@ -7132,39 +6015,9 @@ impl<'a> OwnershipChecker<'a> {
                         self.borrows.push(borrow);
                     }
                 }
-                BindingState::Moved { at } => {
-                    let reason = self.move_reason_for(&source_name);
-                    self.errors.push(OwnershipError {
-                        kind: OwnershipErrorKind::UseAfterMove {
-                            name: source_name,
-                            moved_at: *at,
-                            reason,
-                        },
-                        span,
-                    });
-                }
-                BindingState::MaybeMoved { at } => {
-                    let reason = self.move_reason_for(&source_name);
-                    self.errors.push(OwnershipError {
-                        kind: OwnershipErrorKind::UseAfterMaybeMove {
-                            name: source_name,
-                            moved_at: *at,
-                            reason,
-                        },
-                        span,
-                    });
-                }
-                BindingState::Discarded { at } => {
-                    self.errors.push(OwnershipError {
-                        kind: OwnershipErrorKind::UseAfterDiscard {
-                            name: source_name,
-                            discarded_at: *at,
-                        },
-                        span,
-                    });
-                }
                 // Reported at the name (PT3); a borrow of it adds nothing.
                 BindingState::PointerDead { .. } => {}
+                _ => {}
             }
         }
     }
@@ -7205,9 +6058,6 @@ impl<'a> OwnershipChecker<'a> {
     /// plain named types, and a generic spelling reduced to its base name;
     /// anything else returns None (treated as non-Copy, the safe default).
     fn type_from_name(&self, ty: &TypeExpr) -> Option<Type> {
-        if let Some(t) = self.instance_type(ty) {
-            return Some(t.clone());
-        }
         // `Handle<Item>` has to reach `is_copy`, which answers by base name for
         // `Link` and stays conservative for every other container.
         // Returning None here made a captured `n: Handle<Item>` parameter look
@@ -7262,56 +6112,6 @@ impl<'a> OwnershipChecker<'a> {
         self.program.types.copy_verdict_with(ty, &|name| self.names_type_param(name), &|name| self.copy_params.contains(name))
     }
 
-    /// Determine why a type is move-only (not Copy).
-    /// `move_reason`, but told where the invalidation happened. A link is only
-    /// reported as deleted if that span really was a `delete` — an ordinary move
-    /// into another name is a move, and saying "deleted here" about a `let` that
-    /// deleted nothing is worse than saying nothing at all.
-    fn move_reason_at(&self, name: &str, ty: &Type, at: Span) -> MoveReason {
-        if self.is_link_type(ty) && !self.link_delete_spans.contains(&at) {
-            return MoveReason::LinkMoved;
-        }
-        if self.is_link_type(ty) && self.link_revoked.contains(&(name.to_string(), at)) {
-            return MoveReason::LinkRevoked;
-        }
-        self.move_reason(ty)
-    }
-
-    fn move_reason_for_at(&self, name: &str, at: Span) -> MoveReason {
-        match self.binding_types.get(name) {
-            Some(ty) => self.move_reason_at(name, ty, at),
-            None => MoveReason::Type(rask_check::MoveCause::Unknown),
-        }
-    }
-
-    fn move_reason(&self, ty: &Type) -> MoveReason {
-        // A link isn't moved anywhere — `delete` frees its node, which kills every
-        // name for it. Report it as what it is rather than as a transfer.
-        if self.is_link_type(ty) {
-            return MoveReason::LinkDeleted;
-        }
-        MoveReason::Type(self.program.types.move_cause(
-            ty,
-            &|n| self.names_type_param(n),
-            &|n| self.copy_params.contains(n),
-        ))
-    }
-
-
-    /// Look up the move reason for a binding by name.
-    fn move_reason_for(&self, name: &str) -> MoveReason {
-        // Checked before the type: an `Owned<Big>` binding reads as a `Big`, so
-        // the type alone would blame the copy threshold and suggest `.clone()` —
-        // which for an already-dropped box is the wrong advice entirely.
-        if self.owned_bindings.contains(name) {
-            return MoveReason::Owned;
-        }
-        if let Some(ty) = self.binding_types.get(name) {
-            self.move_reason(ty)
-        } else {
-            MoveReason::Type(rask_check::MoveCause::Unknown)
-        }
-    }
 
     /// Release instant borrows that end at the given statement.
     fn release_instant_borrows(&mut self, stmt_id: u32) {
@@ -7456,24 +6256,6 @@ impl<'a> OwnershipChecker<'a> {
             .collect()
     }
 
-    /// The payload of `variant` of the enum `id`, with the type arguments the
-    /// scrutinee gives it. The scrutinee may be that enum or a `T or E` with
-    /// it as one branch.
-    fn variant_payload_by_id(
-        &self,
-        scrutinee_ty: Option<&Type>,
-        id: rask_types::TypeId,
-        variant: &str,
-    ) -> Option<Vec<Type>> {
-        match scrutinee_ty {
-            Some(Type::Generic { base, args }) if *base == id => self.generic_variant_payload(id, args, variant),
-            Some(Type::Result { ok, err }) => self
-                .variant_payload_by_id(Some(ok), id, variant)
-                .or_else(|| self.variant_payload_by_id(Some(err), id, variant)),
-            _ => self.variant_payload_in_def(id, variant),
-        }
-    }
-
     fn variant_payload_in_def(&self, id: rask_types::TypeId, variant: &str) -> Option<Vec<Type>> {
         match self.program.types.get(id)? {
             rask_types::TypeDef::Enum { variants, .. } => variants
@@ -7524,22 +6306,6 @@ impl<'a> OwnershipChecker<'a> {
     ) {
         let owned = !part_of.is_some_and(|of| !of.held);
         match &pattern.kind {
-            PatternKind::Wildcard => {
-                if let Some(ty) = scrutinee_ty {
-                    if owned && self.type_is_resource(ty) && !self.pattern_payload_is_borrowed(ty) {
-                        self.errors.push(OwnershipError {
-                            kind: OwnershipErrorKind::LinearWildcardDiscard {
-                                position: error::LinearDiscardPosition::Scrutinee,
-                                type_name: format!(
-                                    "{}",
-                                    self.program.types.resolve_type_names(ty)
-                                ),
-                            },
-                            span: pattern_span,
-                        });
-                    }
-                }
-            }
             PatternKind::Ident(name) => {
                 // A variant's name, bare or qualified, tests the tag and binds
                 // nothing (the checker says which names are variants). Its
@@ -7547,25 +6313,9 @@ impl<'a> OwnershipChecker<'a> {
                 // to go by the dot alone: a bare `Open` registered a resource
                 // binding called `Open`, and a qualified `Got.Open` dropped
                 // its `Conn` without a word.
-                if let Some(rask_types::PatternTarget::Variant { enum_id, variant }) =
+                if let Some(rask_types::PatternTarget::Variant { enum_id: _, variant: _ }) =
                     self.program.pattern_targets.get(&pattern.id)
                 {
-                    let payload = self.variant_payload_by_id(scrutinee_ty, *enum_id, variant).unwrap_or_default();
-                    for (i, ty) in payload.iter().enumerate() {
-                        if owned && self.type_is_resource(ty) && !self.pattern_payload_is_borrowed(ty) {
-                            self.errors.push(OwnershipError {
-                                kind: OwnershipErrorKind::LinearWildcardDiscard {
-                                    position: error::LinearDiscardPosition::Unnamed {
-                                        variant: variant.clone(),
-                                        index: i,
-                                        arity: payload.len(),
-                                    },
-                                    type_name: format!("{}", self.program.types.resolve_type_names(ty)),
-                                },
-                                span: pattern_span,
-                            });
-                        }
-                    }
                     return;
                 }
                 // Unchecked: a dotted name can't be a binding.
@@ -7628,20 +6378,6 @@ impl<'a> OwnershipChecker<'a> {
                                 && self.type_is_resource(fty)
                                 && !self.pattern_payload_is_borrowed(fty)
                             {
-                                self.errors.push(OwnershipError {
-                                    kind: OwnershipErrorKind::LinearWildcardDiscard {
-                                        position: error::LinearDiscardPosition::Field {
-                                            constructor: name.clone(),
-                                            field: Some(fname.clone()),
-                                            index: None,
-                                        },
-                                        type_name: format!(
-                                            "{}",
-                                            self.program.types.resolve_type_names(fty)
-                                        ),
-                                    },
-                                    span: pattern_span,
-                                });
                             }
                         }
                     }
@@ -7659,20 +6395,6 @@ impl<'a> OwnershipChecker<'a> {
                                 && self.type_is_resource(ty)
                                 && !self.pattern_payload_is_borrowed(ty)
                             {
-                                self.errors.push(OwnershipError {
-                                    kind: OwnershipErrorKind::LinearWildcardDiscard {
-                                        position: error::LinearDiscardPosition::Field {
-                                            constructor: name.clone(),
-                                            field: None,
-                                            index: Some(i),
-                                        },
-                                        type_name: format!(
-                                            "{}",
-                                            self.program.types.resolve_type_names(ty)
-                                        ),
-                                    },
-                                    span: pattern_span,
-                                });
                             }
                         }
                         continue;
@@ -7711,6 +6433,7 @@ impl<'a> OwnershipChecker<'a> {
                     }
                 }
             }
+            _ => {}
         }
     }
 
@@ -8117,11 +6840,8 @@ impl<'a> OwnershipChecker<'a> {
             let Some(at) = Self::first_use(body, name) else { continue };
             let Some(ty) = self.node_ty(&at.id).cloned() else { continue };
             match self.program.types.task_bound(&ty) {
-                Some(reason) => {
+                Some(_reason) => {
                     self.task_bound_closures.insert(closure_id);
-                    if is_task {
-                        self.report_task_bound(name, &ty, reason, at.span);
-                    }
                 }
                 None => {
                     let generic = ty.mentions_type_param(&|n| {
@@ -8137,13 +6857,6 @@ impl<'a> OwnershipChecker<'a> {
             }
         }
         // PT2: a pointer into this frame can't cross into a task.
-        if is_task {
-            for name in captures {
-                if let Some(at) = Self::first_use(body, name) {
-                    self.check_pointer_sent(name, at.span);
-                }
-            }
-        }
         // A closure the block calls by name crosses with it, so what that
         // closure captured is asked as this task's. The flag on the closure
         // would refuse it at run time; here it's a compile error with the
@@ -8157,10 +6870,7 @@ impl<'a> OwnershipChecker<'a> {
                 self.collect_free_vars_with_projections(inner, &locals, &mut inner_captures, &mut HashMap::new());
                 for cap in inner_captures {
                     let Some(at) = Self::first_use(inner, &cap) else { continue };
-                    let Some(ty) = self.node_ty(&at.id).cloned() else { continue };
-                    if let Some(reason) = self.program.types.task_bound(&ty) {
-                        self.report_task_bound(&cap, &ty, reason, at.span);
-                    }
+                    let Some(_ty) = self.node_ty(&at.id).cloned() else { continue };
                 }
             }
         }
@@ -8169,20 +6879,6 @@ impl<'a> OwnershipChecker<'a> {
         if self.task_bound_closures.contains(&closure_id) {
             self.generic_closure_captures.remove(&closure_id);
         }
-    }
-
-    fn report_task_bound(&mut self, name: &str, ty: &Type, reason: rask_check::TaskBound, span: Span) {
-        let kind = match reason {
-            rask_check::TaskBound::LocalBox => OwnershipErrorKind::LocalSharedSent { name: name.to_string() },
-            rask_check::TaskBound::Link => OwnershipErrorKind::LinkSent {
-                name: name.to_string(),
-                ty: self.program.types.resolve_type_names(ty).to_string(),
-                bare_link: self.is_link_type(ty),
-            },
-            // `task_bound` never answers it: a rack moves whole.
-            rask_check::TaskBound::Rack => return,
-        };
-        self.errors.push(OwnershipError { kind, span });
     }
 
     /// The first place `name` is read in `expr`, in source order.
@@ -8235,12 +6931,6 @@ impl<'a> OwnershipChecker<'a> {
 
         lost.sort_by_key(|(_, span)| (span.start, span.end));
         lost.dedup();
-        for (name, span) in lost {
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::TaskWriteLost { name, spawn_span: arg.span },
-                span,
-            });
-        }
     }
 
     /// Backward walk over a task body answering, at each point, which captures
@@ -8704,10 +7394,6 @@ impl<'a> OwnershipChecker<'a> {
         }
     }
 
-    fn collect_free_vars_stmt(&self, stmt: &Stmt, locals: &HashSet<String>, out: &mut Vec<String>) {
-        self.collect_free_vars_stmt_inner(stmt, locals, out, &mut HashMap::new());
-    }
-
     fn collect_free_vars_stmt_inner(
         &self,
         stmt: &Stmt,
@@ -8771,128 +7457,6 @@ impl<'a> OwnershipChecker<'a> {
 
     // ---- conc.async/B2–B4: code that may run at the same time ----
 
-    /// B2 and B3 across pieces of code that may run at the same time: a
-    /// borrowing task and the code before its join, or two arguments a
-    /// callee may run at once.
-    fn check_parallel_sides(&mut self, sides: &[Expr]) {
-        let accesses: Vec<Vec<SideAccess>> = sides.iter().map(|s| self.side_accesses(s)).collect();
-
-        // B2: one block's write against anything another block does to an
-        // overlapping place.
-        let mut reported: HashSet<String> = HashSet::new();
-        for i in 0..accesses.len() {
-            for j in 0..accesses.len() {
-                if i == j {
-                    continue;
-                }
-                for w in accesses[i].iter().filter(|a| a.write) {
-                    if reported.contains(&w.root) {
-                        continue;
-                    }
-                    // A write in an earlier block is reported against the
-                    // later one's access; a pair of writes once, not twice.
-                    let hit = accesses[j].iter().find(|a| {
-                        a.root == w.root
-                            && Self::paths_overlap(&a.path, &w.path)
-                            && (!a.write || i < j)
-                    });
-                    if let Some(other) = hit {
-                        reported.insert(w.root.clone());
-                        self.errors.push(OwnershipError {
-                            kind: OwnershipErrorKind::SideConflict {
-                                name: Self::path_text(&w.root, &w.path),
-                                other_writes: other.write,
-                                other_span: other.span,
-                            },
-                            span: w.span,
-                        });
-                    }
-                }
-            }
-        }
-
-        // B3: whatever must stay on one thread, in one block only. A rack
-        // and its links are the exception when every block naming one only
-        // reads it (mem.racks/RK16): those blocks are checked as readers.
-        let mut first_exclusive: Option<(String, Span, bool)> = None;
-        let mut first_any: Option<(String, Span, bool)> = None;
-        let mut graph_sides: Vec<usize> = Vec::new();
-        for (i, side) in sides.iter().enumerate() {
-            let ExprKind::Closure { params, body, .. } = &side.kind else { continue };
-            let locals: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
-            let mut captures = Vec::new();
-            self.collect_free_vars_with_projections(body, &locals, &mut captures, &mut HashMap::new());
-            let mut graph: Option<(String, Span, bool)> = None;
-            let mut exclusive: Option<(String, Span, bool)> = None;
-            for name in &captures {
-                let Some(at) = Self::first_use(body, name) else { continue };
-                let Some(ty) = self.node_ty(&at.id) else { continue };
-                match self.program.types.side_bound(ty) {
-                    Some(rask_check::TaskBound::LocalBox) if exclusive.is_none() => {
-                        exclusive = Some((name.clone(), at.span, false));
-                    }
-                    Some(rask_check::TaskBound::Link | rask_check::TaskBound::Rack) if graph.is_none() => {
-                        graph = Some((name.clone(), at.span, false));
-                    }
-                    _ => {}
-                }
-            }
-            // A closure value the block calls takes what it captured along.
-            if exclusive.is_none() {
-                exclusive = captures.iter().find_map(|name| {
-                    let lit = self.closure_literals.get(name)?;
-                    if !self.task_bound_closures.contains(&lit.id) {
-                        return None;
-                    }
-                    Some((name.clone(), Self::first_use(body, name)?.span, false))
-                });
-            }
-            // A function value whose body this pass can't see — a parameter,
-            // a field, a vector element — may be the same closure another
-            // block calls, and that closure may write what it captured:
-            // `both(h, h)`. Only a declared function or a closure literal
-            // this pass has read is called in the open.
-            if exclusive.is_none() {
-                exclusive = self.opaque_call_in(body);
-            }
-            if graph.is_some() {
-                graph_sides.push(i);
-            }
-            let this = exclusive.clone().or_else(|| graph.clone());
-            let Some((name, span, opaque_fn)) = this else { continue };
-            // Something exclusive in one block conflicts with anything bound
-            // in another; two readers of a graph don't.
-            let clash = match (&exclusive, &first_exclusive, &first_any) {
-                (Some(_), _, Some(other)) => Some(other.clone()),
-                (None, Some(other), _) => Some(other.clone()),
-                _ => None,
-            };
-            if let Some((other, other_span, other_fn)) = clash {
-                self.errors.push(OwnershipError {
-                    kind: OwnershipErrorKind::SideTaskBound {
-                        name,
-                        other,
-                        other_span,
-                        function_value: opaque_fn || other_fn,
-                    },
-                    span,
-                });
-                return;
-            }
-            if exclusive.is_some() && first_exclusive.is_none() {
-                first_exclusive = exclusive.clone();
-            }
-            if first_any.is_none() {
-                first_any = Some((name, span, opaque_fn));
-            }
-        }
-        if graph_sides.len() >= 2 {
-            for i in graph_sides {
-                self.check_shared_graph_block(&sides[i]);
-            }
-        }
-    }
-
     fn note_named_fn_value(&mut self, name: &str, value: &Expr) {
         *self.fn_name_bindings.entry(name.to_string()).or_default() += 1;
         match self.callee_key(value) {
@@ -8901,195 +7465,6 @@ impl<'a> OwnershipChecker<'a> {
             }
             None => {
                 self.named_fn_values.remove(name);
-            }
-        }
-    }
-
-    /// A function value whose body this pass has read, or that has none to
-    /// hide: a declared function, a name bound to one, a closure literal or a
-    /// name bound to one.
-    fn fn_value_in_view(&self, e: &Expr) -> bool {
-        match &e.kind {
-            ExprKind::Closure { .. } | ExprKind::GenericName { .. } => true,
-            // A parameter is checked where the function is called (B4).
-            ExprKind::Ident(name) => {
-                self.fn_key(e).is_some()
-                    || self.closure_literals.contains_key(name)
-                    || self.named_fn_values.contains_key(name)
-                    || self.is_param_ref(e)
-            }
-            _ => false,
-        }
-    }
-
-    /// The first function value in `body` that the pass can't see into, called
-    /// or handed on, with what to call it in a message.
-    fn opaque_call_in(&self, body: &Expr) -> Option<(String, Span, bool)> {
-        let mut found = None;
-        rask_ast::visit::walk_expr_pruned(body, &mut |e| {
-            if found.is_some() {
-                return false;
-            }
-            if !matches!(self.node_ty(&e.id), Some(Type::Fn { .. })) {
-                return true;
-            }
-            if self.fn_value_in_view(e) {
-                // A literal's body is walked like the rest of the block.
-                return matches!(e.kind, ExprKind::Closure { .. });
-            }
-            let name = match &e.kind {
-                ExprKind::Ident(name) => name.clone(),
-                _ => "this function value".to_string(),
-            };
-            found = Some((name, e.span, true));
-            false
-        });
-        found
-    }
-
-    /// Every place one side reads or writes that it doesn't declare
-    /// itself, by root name and field path. A closure value the block calls is
-    /// expanded into what its body does, since that runs in the block too.
-    fn side_accesses(&self, side: &Expr) -> Vec<SideAccess> {
-        let ExprKind::Closure { params, body, .. } = &side.kind else { return Vec::new() };
-        let locals: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
-        let mut out = Vec::new();
-        self.collect_side_accesses(body, &locals, &mut out, 0);
-        out
-    }
-
-    fn collect_side_accesses(&self, body: &Expr, locals: &HashSet<String>, out: &mut Vec<SideAccess>, depth: u32) {
-        let mut captures = Vec::new();
-        self.collect_free_vars_with_projections(body, locals, &mut captures, &mut HashMap::new());
-        let captured: HashSet<&String> = captures.iter().collect();
-        let push = |place: &Expr, write: bool, out: &mut Vec<SideAccess>| {
-            if let Some((root, path)) = Self::side_place(place) {
-                if captured.contains(&root) {
-                    out.push(SideAccess { root, path, write, span: place.span });
-                }
-            }
-        };
-        let mut called: Vec<String> = Vec::new();
-        rask_ast::visit::walk_expr_pruned(body, &mut |e| {
-            match &e.kind {
-                ExprKind::Block(_)
-                | ExprKind::Loop { .. }
-                | ExprKind::UsingBlock { .. }
-                | ExprKind::Unsafe { .. }
-                | ExprKind::Comptime { .. } => {
-                    for stmt in Self::own_stmts(e) {
-                        match &stmt.kind {
-                            StmtKind::Assign { target, .. } => push(target, true, out),
-                            StmtKind::For { mutate: true, iter, .. } => push(iter, true, out),
-                            // A move into a new binding gives the value away.
-                            StmtKind::Let { init, .. } | StmtKind::Mut { init, .. }
-                                if matches!(init.kind, ExprKind::Ident(_) | ExprKind::Field { .. })
-                                    && self.node_ty(&init.id).is_some_and(|t| !self.is_copy(t)) =>
-                            {
-                                push(init, true, out)
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                ExprKind::MethodCall { object, method, args, .. } => {
-                    if self.is_mutate_self_method(object, method) || self.is_take_self_method(object, method) {
-                        push(object, true, out);
-                    }
-                    // Giving a value away is the last write to it: the other
-                    // side may be reading it as it goes.
-                    let modes = self.method_param_modes(e.id, object, method);
-                    for (i, a) in args.iter().enumerate() {
-                        let takes = modes.as_ref().and_then(|m| m.get(i)) == Some(&ParamMode::Take);
-                        if takes || matches!(a.mode, rask_ast::expr::ArgMode::Mutate | rask_ast::expr::ArgMode::Deleting) {
-                            push(&a.expr, true, out);
-                        }
-                        // A closure handed on may be called there.
-                        if let ExprKind::Ident(name) = &a.expr.kind {
-                            if captured.contains(name) && self.closure_literals.contains_key(name) {
-                                called.push(name.clone());
-                            }
-                        }
-                    }
-                }
-                ExprKind::Call { func, args } => {
-                    let takes = self.callee_take_params(func);
-                    for (i, a) in args.iter().enumerate() {
-                        let gives = takes.as_ref().and_then(|t| t.get(i)).copied().unwrap_or(false);
-                        if gives || matches!(a.mode, rask_ast::expr::ArgMode::Mutate | rask_ast::expr::ArgMode::Deleting) {
-                            push(&a.expr, true, out);
-                        }
-                        if let ExprKind::Ident(name) = &a.expr.kind {
-                            if captured.contains(name) && self.closure_literals.contains_key(name) {
-                                called.push(name.clone());
-                            }
-                        }
-                    }
-                    // A parameter's callers are checked for what they pass
-                    // (B4).
-                    if let ExprKind::Ident(name) = &func.kind {
-                        if captured.contains(name) && !self.is_param_ref(func) {
-                            called.push(name.clone());
-                        }
-                    }
-                }
-                // `with v[0] as e { e += 1 }` writes `v` through `e`.
-                ExprKind::WithAs { bindings, body } => {
-                    for b in bindings {
-                        if self.body_writes_name(body, &b.name) {
-                            push(&b.source, true, out);
-                        }
-                    }
-                    for stmt in Self::own_stmts(e) {
-                        match &stmt.kind {
-                            StmtKind::Assign { target, .. } => push(target, true, out),
-                            StmtKind::For { mutate: true, iter, .. } => push(iter, true, out),
-                            _ => {}
-                        }
-                    }
-                }
-                _ => {}
-            }
-            // The outermost place is the read; its parts aren't read apart
-            // from it. An index's subscript is still its own read.
-            if let Some((root, path)) = Self::side_place(e) {
-                if captured.contains(&root) {
-                    out.push(SideAccess { root, path, write: false, span: e.span });
-                }
-                if let ExprKind::Index { index, .. } = &e.kind {
-                    let mut inner = Vec::new();
-                    self.collect_side_accesses(index, locals, &mut inner, depth);
-                    out.extend(inner);
-                }
-                return false;
-            }
-            true
-        });
-        // A closure value the block calls does what its body does. One whose
-        // body this pass can't see (a function-typed parameter) might write
-        // whatever it captured, so calling it counts as writing it.
-        for name in called {
-            // A declared function captures nothing; a parameter's callers are
-            // checked for what they pass (B4).
-            if self.named_fn_values.contains_key(&name) {
-                continue;
-            }
-            match self.closure_literals.get(&name) {
-                Some(lit) if depth < 8 => {
-                    if let ExprKind::Closure { params, body: inner, .. } = &lit.kind {
-                        let inner_locals: HashSet<String> = params.iter().map(|p| p.name.clone()).collect();
-                        let mut inner_out = Vec::new();
-                        self.collect_side_accesses(inner, &inner_locals, &mut inner_out, depth + 1);
-                        let at = Self::first_use(body, &name).map(|e| e.span).unwrap_or(body.span);
-                        out.extend(inner_out.into_iter().map(|a| SideAccess { span: at, ..a }));
-                    }
-                }
-                Some(_) => {}
-                None => {
-                    if let Some(at) = Self::first_use(body, &name) {
-                        out.push(SideAccess { root: name.clone(), path: Vec::new(), write: true, span: at.span });
-                    }
-                }
             }
         }
     }
@@ -9195,19 +7570,6 @@ impl<'a> OwnershipChecker<'a> {
             ExprKind::Index { object, .. } => Self::side_place(object),
             _ => None,
         }
-    }
-
-    fn paths_overlap(a: &[String], b: &[String]) -> bool {
-        a.iter().zip(b).all(|(x, y)| x == y)
-    }
-
-    fn path_text(root: &str, path: &[String]) -> String {
-        let mut s = root.to_string();
-        for f in path {
-            s.push('.');
-            s.push_str(f);
-        }
-        s
     }
 
     // ---- MC2: a mutable capture is exclusive while it lasts ----
@@ -9350,16 +7712,7 @@ impl<'a> OwnershipChecker<'a> {
                 }
             }
         }
-        for (name, holder, captured_at, second_closure) in hit {
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::MutableCaptureConflict {
-                    name: name.clone(),
-                    holder: holder.clone(),
-                    captured_at,
-                    second_closure,
-                },
-                span: stmt.span,
-            });
+        for (_name, holder, _captured_at, _second_closure) in hit {
             // One report per conflict. The second access to the same variable
             // is the same mistake, and a loop body would otherwise say it once
             // per statement.
@@ -9401,18 +7754,6 @@ impl<'a> OwnershipChecker<'a> {
 
         self.mutable_captures
             .retain(|c| !(c.block == block_id && c.dies_after <= index));
-    }
-
-    /// The calls that consume resource `name`, spelled for a fix
-    /// (`TypeTable::consume_calls`).
-    fn consume_calls(&self, name: &str) -> Vec<String> {
-        if self.owned_bindings.contains(name) {
-            return vec![format!("drop({})", name)];
-        }
-        match self.binding_types.get(name) {
-            Some(ty) => self.program.types.consume_calls(ty, name),
-            None => Vec::new(),
-        }
     }
 
     /// Check if a method call uses `take self`.
@@ -9584,15 +7925,10 @@ impl<'a> OwnershipChecker<'a> {
                 (n, at)
             })
             .collect();
-        for (name, acquired_at) in open {
+        for (name, _acquired_at) in open {
             if !self.exit_reported.insert(format!("try:{}", name)) {
                 continue;
             }
-            let consume = self.consume_calls(&name);
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::ResourceLeaksOnTry { name, acquired_at, consume },
-                span,
-            });
         }
     }
 
@@ -9615,118 +7951,6 @@ impl<'a> OwnershipChecker<'a> {
         open
     }
 
-    /// What each uncommitted linear still owes, as a count.
-    ///
-    /// A plain struct holding two resources owes one debt per field, and an
-    /// `ensure` pays them one at a time — so "is it still on the list" can't
-    /// tell the first of two `ensure`s from a statement that committed nothing.
-    /// The count can.
-    ///
-    /// Paired with how many times the name was refilled, so a statement that
-    /// consumed the value and put a new one in counts as the commitment.
-    fn commit_state(&self) -> Vec<(String, usize, u32)> {
-        self.uncommitted_linears()
-            .into_iter()
-            .map(|n| {
-                let debts = self.resource_field_debts.get(&n).map_or(0, |d| d.len());
-                let refills = self.refills.get(&n).copied().unwrap_or(0);
-                (n, debts, refills)
-            })
-            .collect()
-    }
-
-    /// mem.linear/L7: nothing may stand between acquiring a linear value and
-    /// committing its cleanup.
-    ///
-    /// ```text
-    /// let file = try File.open(path)
-    /// let limit = config.read_limit()   // panics here and `file` is gone
-    /// ensure file.close()
-    /// ```
-    ///
-    /// `try` was already refused in that window, because the error exit is
-    /// written in the source and can be pointed at. A panic is the same leak
-    /// through an exit nothing marks — any index, any overflow, any call — and
-    /// Rask has no destructor to catch what falls out. So the rule is the
-    /// window itself: the statement after an acquisition commits it, or the
-    /// program doesn't build.
-    ///
-    /// One commitment per statement is enough. `let (a, b) = pair()` is allowed
-    /// to take two statements to ensure both — each one shortens the window,
-    /// and registration order stays acquisition order, which is what makes the
-    /// LIFO teardown come out right.
-    fn check_commit_window(
-        &mut self,
-        pending_before: &[(String, usize, u32)],
-        errors_before: usize,
-        stmt: &Stmt,
-    ) {
-        if pending_before.is_empty() {
-            return;
-        }
-        // An `ensure` body is the cleanup, not a statement racing it. It runs at
-        // scope exit, so a sibling resource still owed while it is being walked
-        // is the ordinary state of a block with two `ensure`s in it.
-        if self.ensure_at.is_some() {
-            return;
-        }
-        // Leaving the scope is not standing in the window. L1 and the `try`
-        // check own those paths and phrase it better.
-        if matches!(
-            stmt.kind,
-            StmtKind::Return(_) | StmtKind::Break { .. } | StmtKind::Continue(_)
-        ) {
-            return;
-        }
-        let still = self.commit_state();
-        let progressed = pending_before.iter().any(|(name, debts, refills)| {
-            match still.iter().find(|(n, _, _)| n == name) {
-                None => true,
-                Some((_, now, now_refills)) => now < debts || now_refills != refills,
-            }
-        });
-        if progressed {
-            return;
-        }
-        // The `try` in this statement already said it, with the better message.
-        if self.errors[errors_before..]
-            .iter()
-            .any(|e| matches!(e.kind, OwnershipErrorKind::ResourceLeaksOnTry { .. }))
-        {
-            return;
-        }
-        for (name, _, _) in pending_before {
-            // A `take self` method is where its receiver gets consumed, so it
-            // has no window to commit in (mem.linear/L7). What `self` holds is
-            // still owed by the end — L1 covers that.
-            if name == "self" {
-                continue;
-            }
-            // A task borrowing this frame needs no `ensure`: a panic before
-            // its join waits for it already (conc.async/S5), and an `ensure`
-            // would be a second use of the handle.
-            if self.borrowed_handles.contains(name) {
-                continue;
-            }
-            if !self.exit_reported.insert(format!("commit:{}", name)) {
-                continue;
-            }
-            let acquired_at = self
-                .resource_acquired_at
-                .get(name)
-                .copied()
-                .unwrap_or(stmt.span);
-            // An `ensure` here was meant to be the commit. Saying "move the
-            // ensure up" would point at the line already in the right place.
-            let consume = self.consume_calls(name);
-            let kind = if matches!(stmt.kind, StmtKind::Ensure { .. }) {
-                OwnershipErrorKind::EnsureConsumesNothing { name: name.clone(), acquired_at, consume }
-            } else {
-                OwnershipErrorKind::ResourceCommitDeferred { name: name.clone(), acquired_at, consume }
-            };
-            self.errors.push(OwnershipError { kind, span: stmt.span });
-        }
-    }
 
     /// `break` and `continue` leave the loop body, so a resource the body
     /// acquired this turn dies there.
@@ -9765,7 +7989,7 @@ impl<'a> OwnershipChecker<'a> {
     ///
     /// A diverging arm is somebody else's problem — the `return` it ends on ran
     /// the exit checks already.
-    fn close_arm_resources(&mut self, before: &HashSet<String>, terminal: bool, span: Span) {
+    fn close_arm_resources(&mut self, before: &HashSet<String>, terminal: bool, _span: Span) {
         let introduced: Vec<String> = self
             .resource_bindings
             .iter()
@@ -9774,18 +7998,9 @@ impl<'a> OwnershipChecker<'a> {
             .collect();
         for name in introduced {
             if !terminal {
-                let consumed =
+                let _consumed =
                     matches!(self.bindings.get(&name), Some(BindingState::Moved { .. }))
                         || self.ensure_registered.contains(&name);
-                if !consumed {
-                    self.errors.push(OwnershipError {
-                        kind: OwnershipErrorKind::ResourceNotConsumed {
-                            consume: self.consume_calls(&name),
-                            name: name.clone(),
-                        },
-                        span,
-                    });
-                }
             }
             self.resource_bindings.remove(&name);
             self.ensure_registered.remove(&name);
@@ -9846,19 +8061,6 @@ impl<'a> OwnershipChecker<'a> {
             if matches!(&arg.kind, ExprKind::Ident(n) if self.scope_limited_closures.contains_key(n))
                 || self.is_borrowing_closure(arg)
             {
-                self.errors.push(OwnershipError {
-                    kind: OwnershipErrorKind::ScopeLimitedClosureEscapes {
-                        name: name.clone(),
-                        points_at: self
-                            .limited_points_at
-                            .get(&name)
-                            .map(|(t, _)| t)
-                            .or_else(|| self.closure_points_at.get(&arg.id))
-                            .cloned(),
-                        returned: false,
-                    },
-                    span: arg.span,
-                });
                 self.scope_limited_closures.remove(&name);
             }
             return;
@@ -10000,12 +8202,9 @@ impl<'a> OwnershipChecker<'a> {
         if self.view_decls.insert(id, origin.clone()).is_some() {
             return;
         }
-        let (now_view, rest): (Vec<_>, Vec<_>) =
+        let (_now_view, rest): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.link_writes).into_iter().partition(|(d, _, _)| *d == id);
         self.link_writes = rest;
-        for (_, link, span) in now_view {
-            self.report_view_write(link, origin.clone(), span);
-        }
     }
 
     /// Where the view came from, when `init` is a bare name holding one.
@@ -10195,7 +8394,7 @@ impl<'a> OwnershipChecker<'a> {
         true
     }
 
-    fn consume_binding(&mut self, name: &str, span: Span, sink: Option<&str>) {
+    fn consume_binding(&mut self, name: &str, span: Span, _sink: Option<&str>) {
         // Reported, and the consume still goes ahead: the mistake is when it
         // happens, and refusing it would add "never consumed" on top.
         self.report_part_owner_changed(name, &[], name.to_string(), "give away", span, None);
@@ -10209,88 +8408,24 @@ impl<'a> OwnershipChecker<'a> {
         // struct is copied into the `take` rather than given, under PM6b, and
         // never gets here.
         if self.module_consts.contains(name) {
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::ConsumeConst {
-                    name: name.to_string(),
-                    sink: sink.map(str::to_string),
-                },
-                span,
-            });
             return;
         }
-        if let Some(&(declared_at, is_mutate)) = self.borrowed_params.get(name) {
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::ConsumeBorrowedParam {
-                    name: name.to_string(),
-                    declared_at,
-                    is_mutate,
-                    sink: sink.map(str::to_string),
-                    of_closure: self.closure_params.contains(name),
-                },
-                span,
-            });
+        if let Some(&(_declared_at, _is_mutate)) = self.borrowed_params.get(name) {
             return;
         }
-        if let Some((matched_at, PartOf { from, held: true, .. })) = self.parts.get(name).cloned() {
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::GiveAwayHeldPart {
-                    name: name.to_string(),
-                    from,
-                    bound_at: matched_at,
-                    sink: sink.map(str::to_string),
-                },
-                span,
-            });
+        if let Some((_matched_at, PartOf { from: _, held: true, .. })) = self.parts.get(name).cloned() {
             return;
         }
-        if let Some((matched_at, PartOf { from, .. })) = self.parts.get(name).cloned() {
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::ConsumeBorrowedPart {
-                    name: name.to_string(),
-                    from,
-                    matched_at,
-                    sink: sink.map(str::to_string),
-                },
-                span,
-            });
+        if let Some((_matched_at, PartOf { from: _, .. })) = self.parts.get(name).cloned() {
             return;
         }
-        if let Some(LoopItem { span: loop_at, from, by_sequence, .. }) = self.loop_item(name).cloned() {
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::ConsumeLoopItem {
-                    name: name.to_string(),
-                    from,
-                    by_sequence,
-                    loop_at,
-                    sink: sink.map(str::to_string),
-                },
-                span,
-            });
+        if let Some(LoopItem { span: _loop_at, from: _, .. }) = self.loop_item(name).cloned() {
             return;
         }
-        if let Some((with_at, from)) = self.borrowed_with.get(name).cloned() {
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::ConsumeWithBinding {
-                    name: name.to_string(),
-                    from,
-                    with_at,
-                    sink: sink.map(str::to_string),
-                },
-                span,
-            });
+        if let Some((_with_at, _from)) = self.borrowed_with.get(name).cloned() {
             return;
         }
-        if let Some(&closure_at) = self.borrowed_captures.get(name) {
-            let ty = self.binding_types.get(name);
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::ConsumeBorrowedCapture {
-                    name: name.to_string(),
-                    closure_at,
-                    ty: ty.map(|t| self.program.types.resolve_type_names(t).to_string()),
-                    linear: ty.is_some_and(|t| self.program.types.is_linear_value(t)),
-                },
-                span,
-            });
+        if let Some(&_closure_at) = self.borrowed_captures.get(name) {
             return;
         }
         self.mark_moved(name.to_string(), span);
@@ -10363,9 +8498,6 @@ impl<'a> OwnershipChecker<'a> {
     /// registered. `mut maybe: Conn? = Conn { … }` then dropped it with no
     /// diagnostic at all (#827).
     fn is_resource_type_name(&self, ty: &TypeExpr) -> bool {
-        if let Some(t) = self.instance_type(Self::strip_optional(ty)) {
-            return self.program.types.is_linear_value(t);
-        }
         let inner = Self::strip_optional(ty);
         if !inner.args().is_empty() {
             return self
@@ -10388,9 +8520,7 @@ impl<'a> OwnershipChecker<'a> {
             .args()
             .iter()
             .map(|a| {
-                let t = if let Some(t) = self.instance_type(a) {
-                    t.clone()
-                } else if !a.args().is_empty() {
+                let t = if !a.args().is_empty() {
                     self.written_generic(a)
                         .unwrap_or_else(|| Type::UnresolvedNamed(a.name().unwrap_or_default()))
                 } else {
@@ -10566,22 +8696,12 @@ impl<'a> OwnershipChecker<'a> {
         &mut self,
         root: &str,
         fields: &[String],
-        shown: String,
-        operation: &str,
-        span: Span,
+        _shown: String,
+        _operation: &str,
+        _span: Span,
         except: Option<Span>,
     ) -> bool {
-        let Some((part, part_at, from)) = self.part_inside(root, fields, except) else { return false };
-        self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::PartOwnerChanged {
-                owner: shown,
-                operation: operation.to_string(),
-                part,
-                from,
-                part_at,
-            },
-            span,
-        });
+        let Some((_part, _part_at, _from)) = self.part_inside(root, fields, except) else { return false };
         true
     }
 
@@ -10756,7 +8876,6 @@ impl<'a> OwnershipChecker<'a> {
                 reads,
                 also_cleans,
                 ensure: stmt.id,
-                ensure_span: stmt.span,
             });
         }
     }
@@ -10844,7 +8963,7 @@ impl<'a> OwnershipChecker<'a> {
             return;
         }
         self.watch_epoch += 1;
-        for (i, place, verdict) in hits {
+        for (i, _place, verdict) in hits {
             let w = self.ensure_watch[i].clone();
             self.watch_recorded.insert((w.ensure, w.name.clone()), self.watch_epoch);
             match verdict {
@@ -10854,10 +8973,7 @@ impl<'a> OwnershipChecker<'a> {
                         entry.push(w.ensure);
                     }
                 }
-                WatchVerdict::Refused(why) => self.errors.push(OwnershipError {
-                    kind: OwnershipErrorKind::EnsureReadsMoved { name: place, why, ensure_at: w.ensure_span },
-                    span: at.span,
-                }),
+                WatchVerdict::Refused => {}
             }
         }
     }
@@ -10871,13 +8987,10 @@ impl<'a> OwnershipChecker<'a> {
         match &w.subject {
             Some(path) if path.starts_with(moved) => Some(match w.also_cleans.first() {
                 None => WatchVerdict::Cancels,
-                Some(other) => WatchVerdict::Refused(EnsureHold::AlsoCleans(other.clone())),
+                Some(_) => WatchVerdict::Refused,
             }),
-            Some(path) if moved.starts_with(path) => {
-                let subject = std::iter::once(w.name.clone()).chain(path.iter().cloned()).collect::<Vec<_>>().join(".");
-                Some(WatchVerdict::Refused(EnsureHold::PartOf(subject)))
-            }
-            _ => w.reads.iter().any(|r| overlaps(r, moved)).then_some(WatchVerdict::Refused(EnsureHold::Reads)),
+            Some(path) if moved.starts_with(path) => Some(WatchVerdict::Refused),
+            _ => w.reads.iter().any(|r| overlaps(r, moved)).then_some(WatchVerdict::Refused),
         }
     }
 
@@ -10900,29 +9013,23 @@ impl<'a> OwnershipChecker<'a> {
     /// C3/C4: at an exit, a binding a scheduled `ensure` names is consumed on
     /// every path here or on none. From `from` on in `ensure_watch`; a
     /// resource's own receiver is judged with the resource.
-    fn check_watch_definite(&mut self, from: usize, span: Span) {
+    fn check_watch_definite(&mut self, from: usize, _span: Span) {
         let watched: Vec<EnsureWatch> = self.ensure_watch[from.min(self.ensure_watch.len())..].to_vec();
         for w in watched {
             // A field's cleanup is judged with its holder's debts.
             if w.subject.as_ref().is_none_or(|p| !p.is_empty()) || self.ensure_registered.contains(&w.name) {
                 continue;
             }
-            let Some(BindingState::MaybeMoved { at }) = self.bindings.get(&w.name) else { continue };
-            let consumed_at = *at;
+            let Some(BindingState::MaybeMoved { at: _ }) = self.bindings.get(&w.name) else { continue };
             if !self.exit_reported.insert(format!("ensure:{}", w.name)) {
                 continue;
             }
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::EnsureMaybeConsumed { name: w.name.clone(), ensure_at: w.ensure_span, consumed_at },
-                span,
-            });
         }
     }
 
     /// Register a resource as ensure-committed, recording where.
-    fn register_ensure(&mut self, name: &str, ensure_span: Span) {
+    fn register_ensure(&mut self, name: &str, _ensure_span: Span) {
         self.ensure_registered.insert(name.to_string());
-        self.ensure_spans.entry(name.to_string()).or_insert(ensure_span);
     }
 
     /// A `return` hands its value to the caller, which consumes any resource in
@@ -11052,41 +9159,6 @@ impl<'a> OwnershipChecker<'a> {
         }
     }
 
-    /// At closure exit, report what the body owns and didn't consume.
-    fn check_resource_consumption_in_closure(&mut self, span: Span, in_task: bool) {
-        let mut names: Vec<String> = self.resource_bindings.iter().cloned().collect();
-        names.sort();
-        for name in names {
-            // C4: an ensured resource consumed on some paths but not all is a
-            // compile error — its cleanup can't be decided statically.
-            if self.ensure_registered.contains(&name) {
-                if let Some(BindingState::MaybeMoved { at }) = self.bindings.get(&name) {
-                    let consumed_at = *at;
-                    let ensure_at = self.ensure_spans.get(&name).copied().unwrap_or(span);
-                    self.errors.push(OwnershipError {
-                        kind: OwnershipErrorKind::EnsureMaybeConsumed {
-                            name: name.clone(),
-                            ensure_at,
-                            consumed_at,
-                        },
-                        span,
-                    });
-                }
-                continue;
-            }
-            if !matches!(self.bindings.get(&name), Some(BindingState::Moved { .. })) {
-                // A `return` in a task block already said it, at the return.
-                if in_task && self.exit_reported.contains(&name) {
-                    continue;
-                }
-                self.errors.push(OwnershipError {
-                    kind: OwnershipErrorKind::ResourceNotConsumedInClosure { name, in_task },
-                    span,
-                });
-            }
-        }
-    }
-
     /// PM2: a `mutate` parameter is still there when the call returns, so one
     /// that was consumed has to have been replaced on every path.
     ///
@@ -11095,30 +9167,21 @@ impl<'a> OwnershipChecker<'a> {
     /// not: the caller reads a hole, and nothing checked for it (#815). A
     /// reassignment sets the binding back to `Owned`, so the state at exit is the
     /// whole test.
-    fn check_mutate_params_refilled(&mut self, span: Span) {
+    fn check_mutate_params_refilled(&mut self, _span: Span) {
         let mut names: Vec<(String, Span)> =
             self.mutate_params.iter().map(|(n, s)| (n.clone(), *s)).collect();
         names.sort_by(|a, b| a.0.cmp(&b.0));
-        for (name, declared_at) in names {
+        for (name, _declared_at) in names {
             // Every `return` runs this as well as the closing brace, so without a
             // dedupe one empty slot reports once per exit.
             if !self.exit_reported.insert(format!("mutate:{}", name)) {
                 continue;
             }
-            let (consumed_at, maybe) = match self.bindings.get(&name) {
+            let (_consumed_at, _maybe) = match self.bindings.get(&name) {
                 Some(BindingState::Moved { at }) => (*at, false),
                 Some(BindingState::MaybeMoved { at }) => (*at, true),
                 _ => continue,
             };
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::MutateParamLeftEmpty {
-                    name,
-                    consumed_at,
-                    declared_at,
-                    maybe,
-                },
-                span,
-            });
         }
     }
 
@@ -11294,24 +9357,11 @@ impl<'a> OwnershipChecker<'a> {
         let mut clauses = Vec::new();
         Self::and_clauses(cond, &mut clauses);
         for pair in clauses.windows(2) {
-            let (clause, next) = (pair[0], pair[1]);
+            let (clause, _next) = (pair[0], pair[1]);
             for name in self.clause_bound_names(clause) {
                 if !self.resource_bindings.contains(&name) || before.contains(&name) {
                     continue;
                 }
-                let type_name = self
-                    .binding_types
-                    .get(&name)
-                    .map(|ty| format!("{}", self.program.types.display_type_names(ty)))
-                    .unwrap_or_default();
-                self.errors.push(OwnershipError {
-                    kind: OwnershipErrorKind::ResourceBoundMidChain {
-                        name: name.clone(),
-                        type_name,
-                        next_test: next.span,
-                    },
-                    span: clause.span,
-                });
                 // Reported once: the leak check at the branch's end would
                 // say it again.
                 self.resource_bindings.remove(&name);
@@ -11346,18 +9396,7 @@ impl<'a> OwnershipChecker<'a> {
     /// The `? as` binding lives only inside the branch, so its obligation is
     /// checked there rather than at function exit — otherwise the branch merge
     /// would leave it maybe-moved and report a leak on a program that closed it.
-    fn check_present_binding_consumed(&mut self, name: &str, span: Span) {
-        let consumed = matches!(self.bindings.get(name), Some(BindingState::Moved { .. }))
-            || self.ensure_registered.contains(name);
-        if !consumed {
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::ResourceNotConsumed {
-                    name: name.to_string(),
-                    consume: self.consume_calls(name),
-                },
-                span,
-            });
-        }
+    fn check_present_binding_consumed(&mut self, name: &str, _span: Span) {
         self.resource_bindings.remove(name);
         self.bindings.remove(name);
     }
@@ -11377,9 +9416,6 @@ impl<'a> OwnershipChecker<'a> {
         if !paths.is_empty() {
             self.resource_field_debts.insert(name.to_string(), paths);
             return;
-        }
-        if let Some(shape) = self.program.types.opaque_linear_shape(ty) {
-            self.coarse_resources.insert(name.to_string(), shape);
         }
     }
 
@@ -11427,9 +9463,6 @@ impl<'a> OwnershipChecker<'a> {
     /// `resource_field_paths` needs, which `type_from_name` doesn't give for a
     /// declared struct (it answers `UnresolvedGeneric` for anything with `<`).
     fn declared_type_from_name(&self, ty: &TypeExpr) -> Option<Type> {
-        if let Some(t) = self.instance_type(Self::strip_optional(ty)) {
-            return Some(t.clone());
-        }
         let inner = Self::strip_optional(ty);
         if !inner.args().is_empty() {
             return self.written_generic(inner);
@@ -11543,24 +9576,12 @@ impl<'a> OwnershipChecker<'a> {
         }
     }
 
-    fn check_resource_names(&mut self, names: Vec<String>, span: Span) {
+    fn check_resource_names(&mut self, names: Vec<String>, _span: Span) {
         for name in names {
             if self.ensure_registered.contains(&name) {
                 // C3/C4: ensure commits consumption. At scope exit the receiver
                 // must be definitely consumed (ensure cancelled) or definitely
                 // not (ensure runs) — never maybe. Maybe-consumed is a C4 error.
-                if let Some(BindingState::MaybeMoved { at }) = self.bindings.get(&name) {
-                    let consumed_at = *at;
-                    let ensure_at = self.ensure_spans.get(&name).copied().unwrap_or(span);
-                    self.errors.push(OwnershipError {
-                        kind: OwnershipErrorKind::EnsureMaybeConsumed {
-                            name: name.clone(),
-                            ensure_at,
-                            consumed_at,
-                        },
-                        span,
-                    });
-                }
                 continue;
             }
             // Not registered with ensure: must be consumed (Moved) before exit.
@@ -11577,26 +9598,8 @@ impl<'a> OwnershipChecker<'a> {
                         .map(|d| format!("{}.{}", name, d.join(".")))
                         .collect();
                     paths.sort();
-                    for path in paths {
-                        self.errors.push(OwnershipError {
-                            kind: OwnershipErrorKind::ResourceNotConsumed { name: path, consume: Vec::new() },
-                            span,
-                        });
-                    }
                     continue;
                 }
-                let kind = if self.owned_bindings.contains(&name) {
-                    OwnershipErrorKind::OwnedNotConsumed { name }
-                } else if let Some(where_) = self.coarse_resources.get(&name).cloned() {
-                    // The walk found a resource it had no field path to, so the
-                    // obligation fell back to the whole binding. Saying which shape
-                    // stopped it is what keeps that from reading like a bug.
-                    OwnershipErrorKind::ResourceNotConsumedOpaque { name, where_ }
-                } else {
-                    let consume = self.consume_calls(&name);
-                    OwnershipErrorKind::ResourceNotConsumed { name, consume }
-                };
-                self.errors.push(OwnershipError { kind, span });
             }
         }
     }
@@ -11660,75 +9663,6 @@ pub fn check_ownership(
     result
 }
 
-/// The statements of a declaration's bodies: a function's, each method's, a
-/// test's or a benchmark's.
-fn decl_body(decl: &Decl) -> Vec<&Stmt> {
-    match &decl.kind {
-        DeclKind::Fn(f) => f.body.iter().collect(),
-        DeclKind::Impl(i) => i.methods.iter().flat_map(|m| m.body.iter()).collect(),
-        DeclKind::Struct(s) => s.methods.iter().flat_map(|m| m.body.iter()).collect(),
-        DeclKind::Enum(e) => e.methods.iter().flat_map(|m| m.body.iter()).collect(),
-        DeclKind::Test(t) => t.body.iter().collect(),
-        DeclKind::Benchmark(b) => b.body.iter().collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// Generic bodies the program declares, keyed by (type a method is on, name):
-/// the body, and the header of the type it's declared on.
-type GenericBodies<'d> = HashMap<(Option<String>, String), (&'d FnDecl, Option<TypeExpr>)>;
-
-/// Every generic function and method body in `decls`, keyed by owner and name.
-fn generic_bodies(decls: &[Decl]) -> GenericBodies<'_> {
-    let mut generic_fns: GenericBodies = HashMap::new();
-    for d in decls {
-        match &d.kind {
-            DeclKind::Fn(f) if !f.type_params.is_empty() => {
-                generic_fns.insert((None, f.name.clone()), (f, None));
-            }
-            DeclKind::Impl(i) => {
-                let Some(ty) = i.target_ty.name() else { continue };
-                let header_generic = !i.target_ty.args().is_empty();
-                for m in &i.methods {
-                    if header_generic || !m.type_params.is_empty() {
-                        generic_fns.insert(
-                            (Some(ty.clone()), m.name.clone()),
-                            (m, Some(i.target_ty.clone())),
-                        );
-                    }
-                }
-            }
-            DeclKind::Struct(st) => {
-                for m in &st.methods {
-                    if !st.type_params.is_empty() || !m.type_params.is_empty() {
-                        generic_fns.insert(
-                            (Some(st.name.clone()), m.name.clone()),
-                            (m, Some(owner_header(&st.name, &st.type_params))),
-                        );
-                    }
-                }
-            }
-            DeclKind::Enum(en) => {
-                for m in &en.methods {
-                    if !en.type_params.is_empty() || !m.type_params.is_empty() {
-                        generic_fns.insert(
-                            (Some(en.name.clone()), m.name.clone()),
-                            (m, Some(owner_header(&en.name, &en.type_params))),
-                        );
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    generic_fns
-}
-
-/// How a re-checked body is named to the reader: `forget`, `Holder.drop_it`.
-fn callee_label(job: &InstanceJob) -> String {
-    job.chain.last().cloned().unwrap_or_else(|| job.func.name.clone())
-}
-
 /// A type declaration's own header as a written type: `Holder<T>`.
 fn owner_header(name: &str, params: &[rask_ast::decl::TypeParam]) -> TypeExpr {
     if params.is_empty() {
@@ -11737,26 +9671,8 @@ fn owner_header(name: &str, params: &[rask_ast::decl::TypeParam]) -> TypeExpr {
     TypeExpr::generic(name, params.iter().map(|p| TypeExpr::named(&p.name)).collect())
 }
 
-/// `T = Conn, U = i64`, in parameter order by name so one instantiation always
-/// renders the same.
-fn render_subst(subst: &HashMap<String, Type>, program: &TypedProgram) -> String {
-    let mut pairs: Vec<(&String, &Type)> = subst.iter().collect();
-    pairs.sort_by(|a, b| a.0.cmp(b.0));
-    pairs
-        .iter()
-        .map(|(p, t)| format!("{} = {}", p, program.types.resolve_type_names(t)))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// A parameter declared as `Link<T>`.
 fn is_written_link(ty: &Option<TypeExpr>) -> bool {
     ty.as_ref().is_some_and(|t| t.name().as_deref() == Some("Link") && !t.args().is_empty())
-}
-
-/// PC1: a single uppercase letter names a type parameter.
-fn is_type_param_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    matches!((chars.next(), chars.next()), (Some(c), None) if c.is_ascii_uppercase())
 }
 

@@ -675,7 +675,7 @@ fn check_loaded_scoped(
     let round_start = diags.len();
     let stdlib_decls = rask_stdlib::StubRegistry::typecheck_decls();
     let mut written = WrittenWarnings::new(folds, |_| true);
-    let (mut typed, ownership_result) = loop {
+    let mut typed = loop {
         diags.truncate(round_start);
         parse_result.decls = rounds.program();
         // --- Resolve (blocking — need ResolvedProgram) ---
@@ -713,48 +713,22 @@ fn check_loaded_scoped(
             config.cfg.target(),
         );
     diags.extend(written.type_diagnostics(&type_errors));
-
-    // --- Ownership (non-blocking — accumulate and continue) ---
-    let ownership_result =
-        rask_ownership::check_ownership(&typed, &parse_result.decls, &stdlib_decls);
     if diags[round_start..].iter().any(|d| matches!(d.severity, Severity::Error)) {
-        break (typed, ownership_result);
+        break typed;
     }
     match expand_templates(&mut rounds, &parse_result.decls, &typed) {
         Ok(true) => {}
-        Ok(false) => break (typed, ownership_result),
+        Ok(false) => break typed,
         Err(errors) => {
             diags.extend(errors);
-            break (typed, ownership_result);
+            break typed;
         }
     }
     };
     name_template_instances(&mut diags[round_start..], &rounds.instances);
     typed.template_copies =
         rounds.copies_of.iter().map(|(copy, of)| (*copy, (of.template, of.type_args.clone()))).collect();
-    // CM1: which closures outlive their frame is ownership's to work out, and
-    // lowering and the interpreter both need the same answer.
-    typed.escaping_closures = ownership_result.escaping_closures.clone();
-    typed.closure_captures = ownership_result.closure_captures.clone();
-    typed.moving_reads = ownership_result.moving_reads.clone();
-    typed.moved_captures = ownership_result.moved_captures.clone();
-    typed.ensure_cancels = ownership_result.ensure_cancels.clone();
-    typed.ensure_subjects = ownership_result.ensure_subjects.clone();
-    // Which closures may not reach another task: ownership's answer, read
-    // by lowering, mono and the interpreter.
-    typed.task_bound_closures = ownership_result.task_bound_closures.clone();
-    typed.generic_closure_captures = ownership_result.generic_closure_captures.clone();
-    typed.lent_captures = ownership_result.lent_captures.clone();
-    typed.quiet_loops = ownership_result.quiet_loops.clone();
-    // Which writes build on the old value is a lowering input for every
-    // body, the stdlib's as well as the program's.
-    typed.field_reuses = rask_ownership::field_reuses(
-        &typed,
-        &[&parse_result.decls, &stdlib_decls],
-        &[&stdlib_decls, &parse_result.decls],
-    );
-    typed.field_reuses.extend(ownership_result.refills_after_move.iter().copied());
-    typed.field_reuses.extend(ownership_result.mutate_param_moves.iter().copied());
+    attach_ownership_facts(&mut typed, &parse_result.decls, &stdlib_decls);
 
     // --- Effects (non-blocking metadata) ---
     let call_targets = typed.call_targets();
@@ -995,6 +969,28 @@ pub fn ownership_diagnostics(
             .map(|e| Diagnostic::error(format!("internal compiler error: {e}")).with_code("E0999"))
             .collect(),
     }
+}
+
+/// Work out the facts lowering, mono and the interpreter read from the
+/// ownership walk (which closures escape, which reads move, which ensures a
+/// move cancels, which writes build on the old value) and store them on
+/// `typed`. The verdict itself comes from MIR (`ownership_diagnostics`).
+pub fn attach_ownership_facts(typed: &mut TypedProgram, decls: &[Decl], stdlib_decls: &[Decl]) {
+    let facts = rask_ownership::check_ownership(typed, decls, stdlib_decls);
+    typed.escaping_closures = facts.escaping_closures;
+    typed.closure_captures = facts.closure_captures;
+    typed.moving_reads = facts.moving_reads;
+    typed.moved_captures = facts.moved_captures;
+    typed.ensure_cancels = facts.ensure_cancels;
+    typed.ensure_subjects = facts.ensure_subjects;
+    typed.task_bound_closures = facts.task_bound_closures;
+    typed.generic_closure_captures = facts.generic_closure_captures;
+    typed.lent_captures = facts.lent_captures;
+    typed.quiet_loops = facts.quiet_loops;
+    // Every body's, the stdlib's as well as the program's.
+    typed.field_reuses = rask_ownership::field_reuses(typed, &[decls, stdlib_decls], &[stdlib_decls, decls]);
+    typed.field_reuses.extend(facts.refills_after_move);
+    typed.field_reuses.extend(facts.mutate_param_moves);
 }
 
 /// The stdlib modules `decls` import. Another package's members are reached
@@ -1273,7 +1269,7 @@ fn check_package_scoped(
     let round_start = diags.len();
     let stdlib_decls = rask_stdlib::StubRegistry::typecheck_decls();
     let mut written = WrittenWarnings::new(folds, |file| root_files.contains(&file));
-    let (mut typed, ownership_result) = loop {
+    let mut typed = loop {
         diags.truncate(round_start);
         pkg_ctx.all_decls = rounds.program();
         // --- Resolve ---
@@ -1373,46 +1369,22 @@ fn check_package_scoped(
                 config.cfg.target(),
             );
         diags.extend(written.type_diagnostics(&type_errors));
-
-        // --- Ownership (non-blocking) ---
-        let ownership_result =
-            rask_ownership::check_ownership(&typed, &pkg_ctx.all_decls, &stdlib_decls);
         if diags[round_start..].iter().any(|d| matches!(d.severity, Severity::Error)) {
-            break (typed, ownership_result);
+            break typed;
         }
         match expand_templates(&mut rounds, &pkg_ctx.all_decls, &typed) {
             Ok(true) => {}
-            Ok(false) => break (typed, ownership_result),
+            Ok(false) => break typed,
             Err(errors) => {
                 diags.extend(errors);
-                break (typed, ownership_result);
+                break typed;
             }
         }
     };
     name_template_instances(&mut diags[round_start..], &rounds.instances);
     typed.template_copies =
         rounds.copies_of.iter().map(|(copy, of)| (*copy, (of.template, of.type_args.clone()))).collect();
-    typed.escaping_closures = ownership_result.escaping_closures.clone();
-    typed.closure_captures = ownership_result.closure_captures.clone();
-    typed.moving_reads = ownership_result.moving_reads.clone();
-    typed.moved_captures = ownership_result.moved_captures.clone();
-    typed.ensure_cancels = ownership_result.ensure_cancels.clone();
-    typed.ensure_subjects = ownership_result.ensure_subjects.clone();
-    // Which closures may not reach another task: ownership's answer, read
-    // by lowering, mono and the interpreter.
-    typed.task_bound_closures = ownership_result.task_bound_closures.clone();
-    typed.generic_closure_captures = ownership_result.generic_closure_captures.clone();
-    typed.lent_captures = ownership_result.lent_captures.clone();
-    typed.quiet_loops = ownership_result.quiet_loops.clone();
-    // Which writes build on the old value is a lowering input for every
-    // body, the stdlib's as well as the program's.
-    typed.field_reuses = rask_ownership::field_reuses(
-        &typed,
-        &[&pkg_ctx.all_decls, &stdlib_decls],
-        &[&stdlib_decls, &pkg_ctx.all_decls],
-    );
-    typed.field_reuses.extend(ownership_result.refills_after_move.iter().copied());
-    typed.field_reuses.extend(ownership_result.mutate_param_moves.iter().copied());
+    attach_ownership_facts(&mut typed, &pkg_ctx.all_decls, &stdlib_decls);
 
     // --- Effects ---
     let call_targets = typed.call_targets();

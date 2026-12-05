@@ -1700,7 +1700,6 @@ dependencies = [
  "rask-diagnostics",
  "rask-interp",
  "rask-lexer",
- "rask-ownership",
  "rask-parser",
  "rask-resolve",
  "rask-stdlib",

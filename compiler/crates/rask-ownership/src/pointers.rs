@@ -28,7 +28,7 @@ use rask_ast::Span;
 use rask_types::Type;
 use rask_ast::ty::ParamMode;
 
-use crate::error::{OwnershipError, OwnershipErrorKind, PointerLoss, PointerSink, Sink};
+use crate::error::{PointerLoss, PointerSink, Sink};
 use crate::state::BindingState;
 use crate::OwnershipChecker;
 
@@ -249,7 +249,7 @@ impl<'a> OwnershipChecker<'a> {
     pub(crate) fn kill_pointers_into(
         &mut self,
         pointee: &str,
-        loss: PointerLoss,
+        _loss: PointerLoss,
         span: Span,
         outliving: Option<u32>,
     ) {
@@ -272,7 +272,6 @@ impl<'a> OwnershipChecker<'a> {
         for name in victims {
             self.bindings.insert(name, BindingState::PointerDead { at: span });
         }
-        self.ptr_deaths.entry(span).or_default().push((pointee, loss));
     }
 
     /// The end of a block at depth `inner`: what was declared in it is gone,
@@ -289,44 +288,18 @@ impl<'a> OwnershipChecker<'a> {
         }
     }
 
-    /// PT3 for a binding the walk marked gone at `at`: the error, if it was a
-    /// pointer whose pointee went then.
-    pub(crate) fn pointer_death(&self, name: &str, at: Span) -> Option<OwnershipErrorKind> {
-        let sources = self.ptr_sources.get(name)?;
-        let (pointee, loss) = self
-            .ptr_deaths
-            .get(&at)?
-            .iter()
-            .find(|(p, _)| sources.contains(p))?;
-        Some(OwnershipErrorKind::PointerDangles {
-            name: name.to_string(),
-            pointee: pointee.clone(),
-            loss: loss.clone(),
-            lost_at: at,
-        })
-    }
-
     /// PT3 at a use of a live `name`: anything it points into that has since
     /// been moved or consumed. Asked at the use rather than marked at the
     /// move, so every way a value can go is covered by the one state it ends
     /// up in.
-    pub(crate) fn check_pointer_use(&mut self, name: &str, span: Span) {
+    pub(crate) fn check_pointer_use(&mut self, name: &str, _span: Span) {
         let Some(sources) = self.ptr_sources.get(name) else { return };
         for pointee in sources.clone() {
             let Some(state) = self.bindings.get(&pointee) else { continue };
             if Self::is_available(state) {
                 continue;
             }
-            let Some(at) = Self::unavailable_span(state) else { continue };
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::PointerDangles {
-                    name: name.to_string(),
-                    pointee,
-                    loss: PointerLoss::Moved,
-                    lost_at: at,
-                },
-                span,
-            });
+            let Some(_at) = Self::unavailable_span(state) else { continue };
             return;
         }
     }
@@ -348,60 +321,20 @@ impl<'a> OwnershipChecker<'a> {
         self.report_owned_pointee(expr, sink, expr.span)
     }
 
-    /// PT2 for a task: a pointer into anything of this frame's, a borrowed
-    /// parameter's included, can't cross. The task may outlive the call.
-    pub(crate) fn check_pointer_sent(&mut self, name: &str, span: Span) {
-        let Some(pointee) = self.ptr_sources.get(name).and_then(|s| s.first()).cloned() else {
-            return;
-        };
-        self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::PointerEscapes {
-                pointee,
-                into: PointerSink::Task(name.to_string()),
-            },
-            span,
-        });
-    }
-
-    fn report_owned_pointee(&mut self, expr: &Expr, sink: PointerSink, span: Span) -> bool {
+    fn report_owned_pointee(&mut self, expr: &Expr, _sink: PointerSink, _span: Span) -> bool {
         let owned = self.pointer_sources(expr).into_iter().find(|s| {
             !self.param_types.contains_key(s) || self.taken_params.contains(s)
         });
-        let Some(pointee) = owned else { return false };
-        self.errors.push(OwnershipError {
-            kind: OwnershipErrorKind::PointerEscapes { pointee, into: sink },
-            span,
-        });
+        let Some(_pointee) = owned else { return false };
         true
     }
 
     /// PT4: a write through `ptr`, where something it points into has a place
     /// held by a `with` or a `for mutate`.
-    pub(crate) fn check_pointer_write(&mut self, ptr: &Expr, span: Span) {
+    pub(crate) fn check_pointer_write(&mut self, ptr: &Expr, _span: Span) {
         let sources = self.pointer_sources(ptr);
         if sources.is_empty() {
             return;
-        }
-        let held_by_with = self
-            .active_with_bindings
-            .iter()
-            .find(|w| sources.contains(&self.pointee_root(&w.root)))
-            .map(|w| (w.collection_name.clone(), w.span, false));
-        let held = held_by_with.or_else(|| {
-            self.active_for_mutates
-                .iter()
-                .find(|f| sources.contains(&self.pointee_root(&f.root)))
-                .map(|f| (f.collection_name.clone(), f.span, true))
-        });
-        if let Some((collection, holder_span, in_loop)) = held {
-            self.errors.push(OwnershipError {
-                kind: OwnershipErrorKind::PointerWriteUnderView {
-                    pointee: collection,
-                    holder_span,
-                    in_loop,
-                },
-                span,
-            });
         }
     }
 

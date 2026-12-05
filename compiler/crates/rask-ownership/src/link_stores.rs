@@ -23,7 +23,7 @@ use rask_ast::{visit, Span};
 use rask_types::Type;
 
 use crate::replaces::Key;
-use crate::{OwnershipChecker, OwnershipError, OwnershipErrorKind};
+use crate::OwnershipChecker;
 
 /// Whether calling a function may store a link: always, or only when one of
 /// its type parameters is (or holds) a link. `keep<T>(x: T)` pushing `x`
@@ -558,57 +558,10 @@ impl<'a> OwnershipChecker<'a> {
         quiet
     }
 
-    /// RK16: one side of a borrowing task and the code beside it, sharing a
-    /// graph with the other. It may read
-    /// anything; it may not write through a link or a rack, and may not store
-    /// a link anywhere but a `Staged` buffer.
-    pub(crate) fn check_shared_graph_block(&mut self, side: &Expr) {
-        let ExprKind::Closure { body, .. } = &side.kind else { return };
-        let as_stmt = Stmt { id: body.id, kind: StmtKind::Expr((**body).clone()), span: body.span };
-        let stmts = std::slice::from_ref(&as_stmt);
-        let mut hit: Option<(Span, String)> = None;
-        for place in self.written_places(stmts) {
-            let staged = self.node_ty(&Self::place_root(place).id).is_some_and(|t| self.is_staged_type(t));
-            // Through a link (a node's field) or into a rack (an insert, a
-            // delete). A local vector of links being filled is a store, which
-            // the next check names.
-            if !staged && self.root_holds(place, |s, t| s.is_link_type(t) || s.program.types.holds_rack(t)) {
-                hit = Some((place.span, "this writes through a link or a rack".to_string()));
-                break;
-            }
-        }
-        if hit.is_none() {
-            hit = self.first_link_store(stmts, 0);
-        }
-        if hit.is_none() {
-            let gives_back = self
-                .node_ty(&side.id)
-                .and_then(|t| match t {
-                    Type::Fn { ret, .. } => Some(self.holds_link_here(ret)),
-                    _ => None,
-                })
-                .unwrap_or(false);
-            if gives_back {
-                hit = Some((body.span, "this block hands back a link".to_string()));
-            }
-        }
-        if let Some((span, what)) = hit {
-            self.errors.push(OwnershipError { kind: OwnershipErrorKind::SharedGraphWrite { what }, span });
-        }
-    }
-
-    fn is_staged_type(&self, ty: &Type) -> bool {
-        match ty {
-            Type::Generic { base, .. } => self.program.types.type_name(*base) == "Staged",
-            Type::UnresolvedGeneric { name, .. } => name == "Staged",
-            _ => false,
-        }
-    }
-
     /// Every `for` whose body can't see a delete, by the loop's source
     /// expression. Lowering walks those without registering the list.
     pub(crate) fn note_quiet_loop(&mut self, iter: &Expr, body: &[Stmt]) {
-        if self.instance.is_none() && self.expr_holds_link(iter) && self.loop_is_quiet(body) {
+        if self.expr_holds_link(iter) && self.loop_is_quiet(body) {
             self.quiet_loops.insert(iter.id);
         }
     }
