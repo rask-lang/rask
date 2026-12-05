@@ -273,7 +273,8 @@ pub struct MirFunction {
     pub chain_bindings: Vec<ChainBinding>,
     /// Temporaries that take a variable's value where they are assigned,
     /// like a named variable would: a tuple or list element moved in as it
-    /// is read, ahead of the store that builds the literal.
+    /// is read, ahead of the store that builds the literal, or the field
+    /// `take self.link` reads before it leaves `none` behind.
     pub taking_temps: std::collections::BTreeSet<LocalId>,
     /// Linear variables that owe field by field: each resource inside a
     /// plain struct is its own debt, paid when that field is given away.

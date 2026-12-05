@@ -2837,6 +2837,17 @@ impl<'a> MirLowerer<'a> {
                 }
             }
         }
+        // `let (req, responder) = try server.accept()`: each name holding
+        // a resource owes its consume, as if bound on its own.
+        if let (false, Some(elems)) = (is_channel_create, &tuple_elems) {
+            let bound: Vec<(String, rask_types::Type)> = names
+                .iter()
+                .zip(elems)
+                .filter(|(n, t)| n.as_str() != "_" && self.part_owes(t))
+                .map(|(n, t)| (n.clone(), t.clone()))
+                .collect();
+            self.note_linear_bindings(&bound);
+        }
         Ok(())
     }
 

@@ -1971,7 +1971,7 @@ impl<'a> MirLowerer<'a> {
     /// it consumed it, and the aggregate's release frees the block, which is
     /// what makes `Cons(i64, Heap<List>)` free its whole chain. A `@resource`
     /// is: nothing but an explicit consume ever closes one.
-    fn part_owes(&self, ty: &Type) -> bool {
+    pub(super) fn part_owes(&self, ty: &Type) -> bool {
         let heap_slot = ty.heap_payload().is_some() || ty.as_option().is_some_and(|t| t.heap_payload().is_some());
         !heap_slot && self.ctx.type_defs.is_linear_value(ty)
     }

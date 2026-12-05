@@ -1368,18 +1368,26 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
     loop {
         let mut grew = false;
         for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
-            let MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(b), field_index, .. } } =
-                &stmt.kind
-            else {
-                continue;
-            };
+            let MirStmtKind::Assign { dst, rvalue } = &stmt.kind else { continue };
             if frame.path_of.contains_key(dst) {
                 continue;
             }
-            let base = frame.path_of.get(b).cloned().or_else(|| var(&frame, *b).map(|v| (v, Vec::new())));
-            if let Some((v, mut path)) = base {
-                path.push(*field_index);
-                frame.path_of.insert(*dst, (v, path));
+            let place = match rvalue {
+                MirRValue::Field { base: MirOperand::Local(b), field_index, .. } => {
+                    frame.path_of.get(b).cloned().or_else(|| var(&frame, *b).map(|v| (v, Vec::new()))).map(
+                        |(v, mut path)| {
+                            path.push(*field_index);
+                            (v, path)
+                        },
+                    )
+                }
+                // `return self.item` reads the field into one temporary and
+                // copies it to another: both hold the same part.
+                MirRValue::Use(MirOperand::Local(b)) if !frame.keeps(*dst) => frame.path_of.get(b).cloned(),
+                _ => None,
+            };
+            if let Some(place) = place {
+                frame.path_of.insert(*dst, place);
                 grew = true;
             }
         }
@@ -1627,7 +1635,17 @@ fn commit_windows(frame: &Frame, index: &HashMap<BlockId, usize>, entry: &[Optio
         let made: Vec<usize> = (w.start.blocks..w.end.blocks)
             .filter_map(|id| index.get(&BlockId(id)).copied())
             .collect();
-        if made.iter().any(|&bi| func.try_exits.contains(&func.blocks[bi].id)) {
+        // A `try` in the statement that leaves with one of them still open
+        // already said it, with the better message. One that leaves after
+        // it was consumed (`try responder.respond(…)` inside an `if`) says
+        // nothing about the other paths.
+        let leaks_on_try = made.iter().filter(|&&bi| func.try_exits.contains(&func.blocks[bi].id)).any(|&bi| {
+            entry[bi].clone().is_some_and(|mut state| {
+                run_block(frame, bi, &mut state, &mut |_| {});
+                before.iter().any(|l| owes(state.get(l).copied()) != Owes::No)
+            })
+        });
+        if leaks_on_try {
             continue;
         }
         let Some(after) = pending(&w.end) else { continue };

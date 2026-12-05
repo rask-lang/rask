@@ -4798,6 +4798,9 @@ impl<'a> MirLowerer<'a> {
 
     fn lower_take(&mut self, expr: &Expr, place: &Expr) -> Result<TypedOperand, LoweringError> {
             let (val, ty) = self.lower_expr(place)?;
+            if let (ExprKind::Field { .. }, MirOperand::Local(l)) = (&place.kind, &val) {
+                self.builder.note_taking_temp(*l);
+            }
             let niche = self.option_niche(place, &ty);
             let is_niche = niche.is_some();
             let payload_ty = match &ty {
