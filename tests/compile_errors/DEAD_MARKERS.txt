@@ -59,3 +59,9 @@
 # MIR check (`rask ownership`) answers the marker. The entry goes when the tree
 # walk is deleted.
 arguments_run_at_once.rk 1
+#
+# Workaround (#2123): `bound_call_in_generic_body.rk` checks generic bodies
+# nobody calls. `rask check` still takes the tree walk's verdict, which checks a
+# generic only at the instances callers make; the MIR check (`rask ownership`)
+# answers both markers. The entry goes when the tree walk is deleted.
+bound_call_in_generic_body.rk 2

@@ -5728,6 +5728,44 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
+    /// A stand-in's call through a bound on its own type parameter
+    /// (`x.name()` with `T: Named`). There is no body to name, so the call is
+    /// opaque, and what it does with its arguments comes from the interface's
+    /// declaration: `take self` consumes `x`, a `take` parameter is kept.
+    /// Nothing compiles a stand-in, so the symbol is never emitted.
+    fn lower_bound_call(&mut self, expr: &Expr, method: &str, args: &[MirOperand]) -> Option<(MirOperand, MirType)> {
+        use rask_stdlib::mir_metadata::{CallShape, Receiver};
+        if !self.ctx.stand_in {
+            return None;
+        }
+        let target = self.ctx.call_targets.get(&expr.id)?;
+        let rask_check::Callee::Method { recv: Type::UnresolvedNamed(param), .. } = &*target else {
+            return None;
+        };
+        let (interface, sig) = self.ctx.bound_method(param, method)?;
+        let receiver = match sig.self_param {
+            rask_types::SelfParam::Take => Receiver::Consumed,
+            rask_types::SelfParam::None => Receiver::Absent,
+            rask_types::SelfParam::Value | rask_types::SelfParam::Mutate => Receiver::Borrowed,
+        };
+        let first = usize::from(receiver != Receiver::Absent);
+        let given: Vec<usize> = sig
+            .params
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, mode))| *mode == rask_ast::ty::ParamMode::Take)
+            .map(|(i, _)| i + first)
+            .collect();
+        let ret_ty = self.ctx.lookup_node_type(expr.id)?;
+        let dst = self.builder.alloc_temp(ret_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(dst),
+            func: FunctionRef::shaped(format!("{interface}_{method}"), CallShape::of_modes(receiver, &given)),
+            args: args.to_vec(),
+        }));
+        Some((MirOperand::Local(dst), ret_ty))
+    }
+
     fn lower_method_call(
         &mut self,
         expr: &Expr,
@@ -6742,11 +6780,16 @@ impl<'a> MirLowerer<'a> {
             // Type-driven dispatch failed for a call the checker accepted
             // — an internal invariant violation, surfaced through the
             // MIR-lowering error path rather than a stray print.
-            None => return Err(LoweringError::InvalidConstruct(format!(
-                "method `{}` on receiver of unresolved type — dispatch could \
-                 not determine a stdlib type prefix",
-                method
-            ))),
+            None => {
+                if let Some(done) = self.lower_bound_call(expr, &method, &all_args) {
+                    return Ok(done);
+                }
+                return Err(LoweringError::InvalidConstruct(format!(
+                    "method `{}` on receiver of unresolved type — dispatch could \
+                     not determine a stdlib type prefix",
+                    method
+                )));
+            }
         };
 
         // A method with its own type parameters was monomorphized per call, so

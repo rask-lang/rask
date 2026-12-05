@@ -548,6 +548,7 @@ impl<'a> MirContext<'a> {
             instance_args: None,
             stand_in: false,
             copy_params: Default::default(),
+            type_params: &[],
             operator_targets: NodeMap::of(&records.operator_targets),
             error_wraps: &records.error_wraps,
             fallback_keeps_shape: &records.fallback_keeps_shape,
@@ -638,6 +639,10 @@ impl<'a> MirContext<'a> {
     pub fn enter_instance(&mut self, f: &'a rask_mono::MonoFunction) {
         self.instance_args = Some((&f.type_args, &f.projections));
         self.stand_in = f.is_stand_in();
+        self.type_params = match &f.body.kind {
+            rask_ast::decl::DeclKind::Fn(d) => &d.type_params,
+            _ => &[],
+        };
         self.copy_params = match &f.body.kind {
             rask_ast::decl::DeclKind::Fn(d) => d
                 .type_params
@@ -656,6 +661,31 @@ impl<'a> MirContext<'a> {
         self.operator_targets.instance = inst.map(|i| (i, (|inst: &rask_mono::Instance<'_>, id: NodeId| inst.operator_target(id)) as fn(&rask_mono::Instance<'_>, NodeId) -> Option<rask_check::OperatorTarget>));
         self.task_bound_closures.instance = inst;
         self.map_key_fns.instance = Some(&f.calls.map_key_fns);
+    }
+
+    /// The interface method a call `x.method(…)` runs when `x` is the type
+    /// parameter `param` of the function being lowered: the first of its
+    /// bounds (or their super-interfaces) to declare it, with the interface's
+    /// name.
+    pub fn bound_method(&self, param: &str, method: &str) -> Option<(String, &'a rask_types::MethodSig)> {
+        let tp = self.type_params.iter().find(|p| p.name == param)?;
+        let mut work: Vec<rask_ast::ty::TypeExpr> = tp.bounds.iter().map(|b| b.ty.clone()).collect();
+        let defs: &'a rask_check::TypeTable = self.type_defs;
+        let mut seen = std::collections::HashSet::new();
+        while let Some(bound) = work.pop() {
+            let Some(id) = defs.interface_decl(&bound) else { continue };
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(rask_types::TypeDef::Interface { name, methods, super_interfaces, .. }) = defs.get(id) else {
+                continue;
+            };
+            if let Some(sig) = methods.iter().find(|m| m.name == method) {
+                return Some((name.clone(), sig));
+            }
+            work.extend(super_interfaces.iter().cloned());
+        }
+        None
     }
 
     pub fn with_mono_calls(mut self, mono: &'a rask_mono::MonoProgram) -> Self {
@@ -819,6 +849,9 @@ pub struct MirContext<'a> {
     pub stand_in: bool,
     /// The instance's type parameters bounded by `Copy`.
     pub copy_params: std::collections::HashSet<String>,
+    /// The type parameters the function being lowered declares, with their
+    /// bounds: what a stand-in's call through a bound reads its modes from.
+    pub type_params: &'a [rask_ast::decl::TypeParam],
     /// OR1: operator calls the checker resolved to a conformance.
     ///
     /// `a * b` is a machine instruction on some pairs and a call on others, and
@@ -1188,6 +1221,7 @@ impl<'a> MirContext<'a> {
             instance_args: None,
             stand_in: false,
             copy_params: Default::default(),
+            type_params: &[],
             operator_targets: NodeMap::of(&EMPTY_OPERATOR_TARGETS),
             resource_types: &EMPTY_RESOURCE_TYPES,
             nominal_underlying: &EMPTY_NOMINAL,
@@ -8392,6 +8426,7 @@ mod tests {
             instance_args: None,
             stand_in: false,
             copy_params: Default::default(),
+            type_params: &[],
             operator_targets: NodeMap::of(&empty_operator_targets),
             resource_types: &empty_resource_types,
             nominal_underlying: &empty_nominal,
@@ -8501,6 +8536,7 @@ mod tests {
             instance_args: None,
             stand_in: false,
             copy_params: Default::default(),
+            type_params: &[],
             operator_targets: NodeMap::of(&empty_operator_targets),
             resource_types: &empty_resource_types,
             nominal_underlying: &empty_nominal,
@@ -8617,6 +8653,7 @@ mod tests {
             instance_args: None,
             stand_in: false,
             copy_params: Default::default(),
+            type_params: &[],
             operator_targets: NodeMap::of(&empty_operator_targets),
             resource_types: &empty_resource_types,
             nominal_underlying: &empty_nominal,

@@ -426,6 +426,18 @@ impl CallShape {
         Self { given, ..Self::no_receiver() }
     }
 
+    /// The shape a declaration lowering read itself states (a method called
+    /// through an interface bound): the receiver as declared, and the
+    /// arguments at `given` (receiver first) kept.
+    pub fn of_modes(receiver: Receiver, given: &[usize]) -> Self {
+        let mut shape = Self::giving(given);
+        shape.receiver = receiver;
+        if receiver == Receiver::Consumed {
+            shape.given |= 1;
+        }
+        shape
+    }
+
     /// The shape a stdlib declaration states: `take` parameters are given,
     /// `take self` consumes, and the result points into the receiver when its
     /// type names one of the receiver type's own parameters (`Vec.get -> T?`).
