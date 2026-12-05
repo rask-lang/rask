@@ -2039,6 +2039,20 @@ impl<'a> MirContext<'a> {
     }
 
     /// Look up the raw Type for an expression node (preserves generic info).
+    /// Whether a value of `ty`, a type as the generic body declares it, is
+    /// known to move. A type parameter is `Unknown` unless bounded: an
+    /// instance's concrete type doesn't decide what the body may do.
+    pub fn declared_verdict(&self, ty: &Type) -> rask_check::CopyVerdict {
+        let bindings = self.instance_args.map(|(b, _)| b).unwrap_or(&[]);
+        self.type_defs.copy_verdict_with(ty, &|n| bindings.iter().any(|b| b.param == n), &|_| false)
+    }
+
+    /// `declared_verdict` of the type the checker recorded for `node_id` in
+    /// the generic body, before the instance's arguments go in.
+    pub fn declared_moves(&self, node_id: NodeId) -> bool {
+        self.node_types.global.get(&node_id).is_some_and(|t| self.declared_verdict(t) != rask_check::CopyVerdict::Copy)
+    }
+
     pub fn lookup_raw_type(&self, node_id: NodeId) -> Option<std::borrow::Cow<'a, Type>> {
         let found = self.node_types.get(&node_id);
         crate::fallback::record_lookup(found.as_deref());
@@ -2603,6 +2617,7 @@ impl<'a> MirLowerer<'a> {
     /// `local` holds the module const `name` itself, not a binding that
     /// shadows it.
     fn note_const_local(&mut self, name: &str, local: LocalId) {
+        self.builder.note_const(local);
         if let Some((locals, _)) = self.const_facts.get_mut(name) {
             locals.push(local);
         }
@@ -4993,7 +5008,12 @@ impl<'a> MirLowerer<'a> {
                 rask_ast::ty::ParamMode::from_flags(param.is_take, param.is_mutate),
             );
             let linear = checked_param.as_ref().is_some_and(|t| ctx.type_defs.is_linear_value(t));
-            lowerer.builder.declare_param(local_id, param.name_span, false, linear);
+            let declared_moves = ctx
+                .fn_sigs
+                .get(&fn_decl.id)
+                .and_then(|sig| sig.params.iter().find(|(n, _)| *n == param.name))
+                .is_none_or(|(_, t)| ctx.declared_verdict(t) != rask_check::CopyVerdict::Copy);
+            lowerer.builder.declare_param(local_id, param.name_span, false, linear, declared_moves);
             let consumes_itself = param.name == "self"
                 && checked_param.as_ref().is_some_and(|t| ctx.type_defs.take_self_consumes(t));
             if param.is_take && !consumes_itself && linear {

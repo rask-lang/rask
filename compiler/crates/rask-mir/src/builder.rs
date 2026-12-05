@@ -15,11 +15,16 @@ pub struct BlockBuilder {
     /// Answers built from an element where its collection keeps it, with no
     /// viewing call to say so: a pick over a fixed array or an `enumerate`.
     lent_answers: std::collections::HashSet<LocalId>,
+    /// Copy values bound out of borrowed storage with references of their own.
+    own_copies: std::collections::HashSet<LocalId>,
     /// The holds whose bodies are being lowered: every statement pushed
     /// meanwhile is part of each.
     open_holds: Vec<usize>,
     /// The block scopes being lowered, innermost last.
     scope_stack: Vec<u32>,
+    /// Box views still in scope, with the scope each ends with: every
+    /// statement pushed meanwhile runs while it borrows its box.
+    open_box_views: Vec<(LocalId, u32)>,
 }
 
 impl BlockBuilder {
@@ -34,6 +39,7 @@ impl BlockBuilder {
             name,
             moving_locals: Default::default(),
             declared_params: Default::default(),
+            borrowed_captures: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
             views: Default::default(),
@@ -41,6 +47,10 @@ impl BlockBuilder {
             holds: Default::default(),
             scopes: Default::default(),
             local_scopes: Default::default(),
+            box_scopes: Default::default(),
+            field_moves: Default::default(),
+            const_locals: Default::default(),
+            lent_wraps: Default::default(),
             lends_from: None,
             params: Vec::new(),
             ret_ty,
@@ -65,8 +75,10 @@ impl BlockBuilder {
             next_block_id: 1,
             current_span: Span::new(0, 0),
             lent_answers: Default::default(),
+            own_copies: Default::default(),
             open_holds: Vec::new(),
             scope_stack: Vec::new(),
+            open_box_views: Vec::new(),
         }
     }
 
@@ -115,6 +127,11 @@ impl BlockBuilder {
         self.function.moving_locals.insert(id);
     }
 
+    /// `id` holds a module const's value.
+    pub fn note_const(&mut self, id: LocalId) {
+        self.function.const_locals.insert(id);
+    }
+
     pub fn alloc_local(&mut self, name: String, ty: MirType) -> LocalId {
         let id = LocalId(self.next_local_id);
         self.next_local_id += 1;
@@ -147,7 +164,26 @@ impl BlockBuilder {
     }
 
     pub fn close_scope(&mut self) {
-        self.scope_stack.pop();
+        if let Some(s) = self.scope_stack.pop() {
+            self.open_box_views.retain(|(_, of)| *of != s);
+        }
+    }
+
+    /// `local` borrows a box its holder keeps (`s.next? as n`) until the
+    /// current scope ends.
+    pub fn note_box_view(&mut self, local: LocalId, view: crate::View) {
+        self.function.views.insert(local, view);
+        self.function.box_scopes.entry(local).or_default();
+        let scope = self.scope_stack.last().copied().unwrap_or(0);
+        self.open_box_views.push((local, scope));
+    }
+
+    pub fn note_field_move(&mut self, local: LocalId, m: crate::FieldMove) {
+        self.function.field_moves.insert(local, m);
+    }
+
+    pub fn is_box_view(&self, local: LocalId) -> bool {
+        self.function.box_scopes.contains_key(&local)
     }
 
     /// Give an existing local a name. Used when a binding takes over a temp
@@ -220,14 +256,42 @@ impl BlockBuilder {
         }) == Some(true)
     }
 
+    /// `local` wraps an argument for a borrowed parameter.
+    pub fn note_lent_wrap(&mut self, local: LocalId) {
+        self.function.lent_wraps.insert(local);
+    }
+
+    /// `local` is a Copy value with references of its own: no view of where
+    /// it was copied from.
+    pub fn note_own_copy(&mut self, local: LocalId) {
+        self.function.views.remove(&local);
+        self.own_copies.insert(local);
+    }
+
+    pub fn is_own_copy(&self, local: LocalId) -> bool {
+        self.own_copies.contains(&local)
+    }
+
     /// The view `local` holds, if it holds one.
     pub fn view(&self, local: LocalId) -> Option<&crate::View> {
         self.function.views.get(&local)
     }
 
     /// `local` is a parameter the program wrote, declared at `at`.
-    pub fn declare_param(&mut self, local: LocalId, at: rask_ast::Span, of_closure: bool, linear: bool) {
-        self.function.declared_params.push(crate::function::DeclaredParam { local, at, of_closure, linear });
+    /// `id` as a parameter the program wrote without `take` or `mutate`.
+    pub fn borrowed_param(&self, id: LocalId) -> Option<crate::DeclaredParam> {
+        let i = self.function.params.iter().position(|p| p.id == id)?;
+        (self.function.param_modes.get(i) == Some(&rask_ast::ty::ParamMode::Borrow))
+            .then(|| self.function.declared_params.iter().find(|d| d.local == id).copied())
+            .flatten()
+    }
+
+    pub fn borrow_capture(&mut self, capture: crate::BorrowedCapture) {
+        self.function.borrowed_captures.push(capture);
+    }
+
+    pub fn declare_param(&mut self, local: LocalId, at: rask_ast::Span, of_closure: bool, linear: bool, declared_moves: bool) {
+        self.function.declared_params.push(crate::function::DeclaredParam { local, at, of_closure, linear, declared_moves });
     }
 
     /// Is this local one of the function's parameters?
@@ -278,6 +342,9 @@ impl BlockBuilder {
         block.statements.push(stmt);
         for &h in &self.open_holds {
             self.function.holds[h].body.push(at);
+        }
+        for (v, _) in &self.open_box_views {
+            self.function.box_scopes.entry(*v).or_default().push(at);
         }
     }
 

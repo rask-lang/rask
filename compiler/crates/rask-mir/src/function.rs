@@ -4,6 +4,14 @@
 
 use crate::{MirStmt, MirTerminator, MirType};
 
+/// A field moved out ahead of its refill (`MirFunction::field_moves`).
+#[derive(Debug, Clone)]
+pub struct FieldMove {
+    /// The field as written: `p.names`.
+    pub path: String,
+    pub at: rask_ast::Span,
+}
+
 /// A value read in place that isn't Copy: storage something else still
 /// holds, as the program wrote the read.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -30,6 +38,10 @@ pub enum ViewKind {
     /// An element a container lends (`rows[i]`, `m.get(k)`, mem.borrowing/S3).
     /// `holder` is the container as written, `lender` its type, for messages.
     Element { holder: String, lender: String },
+    /// A box read back out of the aggregate that holds it (`s.next? as n`,
+    /// `Cons(_, rest)`, mem.heap/HP3). The aggregate's release frees it, so
+    /// the name borrows it until its block ends.
+    Box,
 }
 
 /// `let found = with rows[0] as r { r.tags.get(0) }`: the local the block's
@@ -88,6 +100,10 @@ pub struct MirFunction {
     /// wrapper's forwarded argument) isn't listed; the ownership check
     /// judges only these.
     pub declared_params: Vec<DeclaredParam>,
+    /// A closure body's captures that the frame which built the closure
+    /// still owns: everything but a task block's. The body may read them
+    /// but not give them away (mem.closures/CM4).
+    pub borrowed_captures: Vec<BorrowedCapture>,
     /// The variables whose value has to be consumed exactly once (a
     /// resource, a `Heap`, a container of them), from the checker's type.
     /// The ownership check reports one still held where the function ends.
@@ -107,6 +123,22 @@ pub struct MirFunction {
     /// The scope each named variable was declared in. A variable ends with
     /// its scope; one missing here lives as long as the body.
     pub local_scopes: std::collections::BTreeMap<LocalId, u32>,
+    /// For each box view (`ViewKind::Box`), the statements its block runs
+    /// after the binding, by block and position: while they run, what holds
+    /// the box may not be given away or written over.
+    pub box_scopes: std::collections::BTreeMap<LocalId, Vec<(BlockId, usize)>>,
+    /// Field reads that move the value out ahead of a refill (`let old =
+    /// p.f` before `p.f = …`, mem.parameters/PM7), by the local the take
+    /// lands in. Until the refill the field is empty: nothing may read it.
+    pub field_moves: std::collections::BTreeMap<LocalId, FieldMove>,
+    /// Locals holding a module const's value. Every function reads the
+    /// same const, so none owns it: giving one away is refused
+    /// (mem.ownership/O11).
+    pub const_locals: std::collections::BTreeSet<LocalId>,
+    /// Temporaries that wrap an argument into the `T?` a borrowed parameter
+    /// declares (`greet(ada)` for `p: Profile?`). The callee only reads the
+    /// wrapper, so building it hands nothing on.
+    pub lent_wraps: std::collections::BTreeSet<LocalId>,
     /// The parameter a stdlib method's declaration says its result points
     /// into (`Vec.max_by_key` hands back an element of `self`).
     pub lends_from: Option<usize>,
@@ -188,6 +220,28 @@ pub struct BlockId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LocalId(pub u32);
 
+/// A capture a closure body reads but doesn't own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BorrowedCapture {
+    pub local: LocalId,
+    /// Where the closure is.
+    pub closure_at: rask_ast::Span,
+    /// Its type as written, for messages.
+    pub ty: String,
+    /// Its value has to be consumed exactly once, so a copy is no way out.
+    pub linear: bool,
+    /// The closure outlives its frame, so the value moved into its
+    /// environment (mem.closures/CM2).
+    pub carried: bool,
+    /// A clone of the closure can clone it: a carried capture that can't
+    /// be cloned makes the closure value uncloneable (mem.closures/CV4).
+    /// True for a lent parameter's, which the environment only points at.
+    pub cloneable: bool,
+    /// The enclosing function's parameter without `take`, when that is
+    /// what was captured: its caller owns it, whoever runs the closure.
+    pub param: Option<DeclaredParam>,
+}
+
 /// A parameter the program wrote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeclaredParam {
@@ -200,4 +254,8 @@ pub struct DeclaredParam {
     /// makes it a loan: nothing could be put back that the caller could
     /// consume, so it can't be handed on.
     pub linear: bool,
+    /// Its type as the function declares it moves. False for a type
+    /// parameter: returning one is judged by the generic body, which
+    /// can't tell, not by the instance (see `check::lender`).
+    pub declared_moves: bool,
 }

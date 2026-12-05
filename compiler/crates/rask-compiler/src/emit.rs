@@ -748,16 +748,32 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
     let program = rask_mir::check::views::Program::of(&functions, target);
     let layouts = &input.mono.struct_layouts;
     let mut seen = HashSet::new();
+    let mut sites = HashSet::new();
     Ok(functions
         .iter()
         .flat_map(|f| {
+            use rask_mir::check::{views::Owner, Finding};
             let mut found = rask_mir::check::check(f, &modes);
             found.extend(rask_mir::check::views::check(f, &modes, &program, target));
+            // `let m = n` with `n` a box view is one mistake: `m` never
+            // freeing the box is what giving it to `m` would mean.
+            let given: HashSet<String> = found
+                .iter()
+                .filter_map(|x| match x {
+                    Finding::ViewStored { view, into: Owner::Variable(name), .. }
+                        if matches!(view.kind, rask_mir::ViewKind::Box) =>
+                    {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            found.retain(|x| !matches!(x, Finding::NotConsumed { name, .. } if given.contains(name)));
             found
         })
         .filter(|f| seen.insert(f.clone()))
         .map(|f| {
-            use rask_mir::check::Finding;
+            use rask_mir::check::{Finding, Lender};
             use rask_mir::ViewKind;
             use rask_ownership::OwnershipErrorKind as K;
             let (kind, span) = match f {
@@ -773,23 +789,40 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (kind, u.used)
                 }
-                Finding::GaveAwayBorrowed { name, at, declared_at, is_mutate, of_closure } => {
-                    (K::ConsumeBorrowedParam { name, declared_at, is_mutate, sink: None, of_closure }, at)
-                }
-                Finding::ReturnedBorrowed { name, at, declared_at, is_mutate, of_closure } => (
-                    K::BorrowedFieldEscapes {
-                        path: name.clone(),
-                        root: name,
-                        field_ty: None,
-                        declared_at,
-                        is_mutate,
-                        of_closure,
-                    },
-                    at,
-                ),
+                Finding::GaveAwayBorrowed { name, at, owner } => match owner {
+                    Lender::Param { declared_at, is_mutate, of_closure } => {
+                        (K::ConsumeBorrowedParam { name, declared_at, is_mutate, sink: None, of_closure }, at)
+                    }
+                    Lender::Capture { closure_at, ty, linear } => (
+                        K::ConsumeBorrowedCapture { name, closure_at, ty: Some(ty).filter(|t| !t.is_empty()), linear },
+                        at,
+                    ),
+                    Lender::Const => (K::ConsumeConst { name, sink: None }, at),
+                },
+                Finding::ReturnedBorrowed { name, at, owner } => match owner {
+                    Lender::Param { declared_at, is_mutate, of_closure } => (
+                        K::BorrowedFieldEscapes {
+                            path: name.clone(),
+                            root: name,
+                            field_ty: None,
+                            declared_at,
+                            is_mutate,
+                            of_closure,
+                        },
+                        at,
+                    ),
+                    Lender::Capture { closure_at, ty, .. } => {
+                        (K::BorrowedCaptureEscapes { path: name.clone(), root: name, ty, closure_at }, at)
+                    }
+                    Lender::Const => (K::ConsumeConst { name, sink: None }, at),
+                },
                 Finding::MutateLeftEmpty { name, consumed_at, declared_at, maybe } => {
                     (K::MutateParamLeftEmpty { name, consumed_at, declared_at, maybe }, consumed_at)
                 }
+                Finding::CarriesLinear { name, ty, at } => {
+                    (K::LinearCaptureCarried { name, ty: Some(ty).filter(|t| !t.is_empty()) }, at)
+                }
+                Finding::CarriesUncloneable { name, ty, at } => (K::CarriesUncloneable { captured: name, ty }, at),
                 Finding::Overwritten { name, at } => (K::LinearOverwritten { name, consume: Vec::new() }, at),
                 Finding::NotConsumed { name, at, heap: true, .. } => (K::OwnedNotConsumed { name }, at),
                 Finding::NotConsumed { name, at, .. } => (K::ResourceNotConsumed { name, consume: Vec::new() }, at),
@@ -800,7 +833,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         element: matches!(view.kind, ViewKind::Element { .. }),
                         path: match view.kind {
                             ViewKind::Element { holder, .. } => holder,
-                            ViewKind::Field => view.path,
+                            ViewKind::Field | ViewKind::Box => view.path,
                         },
                     },
                     at,
@@ -876,6 +909,35 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         at,
                     )
                 }
+                Finding::ViewStored { view, into, at } if matches!(view.kind, ViewKind::Box) => {
+                    use rask_mir::check::views::Owner;
+                    let (name, bound_at) = view.bound.unwrap_or((view.path.clone(), view.at));
+                    let sink = match into {
+                        Owner::TakeArg(callee) => Some(callee),
+                        Owner::Variable(binding) => Some(binding),
+                        _ => None,
+                    };
+                    (K::GiveAwayHeldPart { name, from: view.path, bound_at, sink }, at)
+                }
+                Finding::EnsureNeedsMoved { name, needs, ensure_at, at } => {
+                    use rask_mir::check::EnsureNeeds;
+                    let why = match needs {
+                        EnsureNeeds::Reads => rask_ownership::EnsureHold::Reads,
+                        EnsureNeeds::PartOf(w) => rask_ownership::EnsureHold::PartOf(w),
+                        EnsureNeeds::AlsoCleans(o) => rask_ownership::EnsureHold::AlsoCleans(o),
+                    };
+                    (K::EnsureReadsMoved { name, why, ensure_at }, at)
+                }
+                Finding::TakenFieldRead { path, name, taken_at, at } => (K::TakenFieldRead { path, name, taken_at }, at),
+                Finding::BoxHolderChanged { view, holder, field, operation, at } => {
+                    let (part, part_at) = view.bound.unwrap_or((view.path.clone(), view.at));
+                    let field = field.and_then(|(l, f)| layouts.get(l as usize)?.fields.get(f as usize).map(|f| f.name.clone()));
+                    let holder = match field {
+                        Some(f) => format!("{holder}.{f}"),
+                        None => holder,
+                    };
+                    (K::PartOwnerChanged { owner: holder, operation: operation.to_string(), part, from: view.path, part_at }, at)
+                }
                 Finding::ViewStored { view, into, at } if matches!(view.kind, ViewKind::Element { .. }) => {
                     use rask_mir::check::views::Owner;
                     let ViewKind::Element { holder, lender } = view.kind else { unreachable!() };
@@ -945,25 +1007,37 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         Owner::TakeArg(callee) => Sink::TakeArg { callee },
                         Owner::Closure => Sink::Closure,
                         Owner::WithValue(binding) => Sink::WithValue { binding },
+                        Owner::Returned => Sink::Return,
                     };
                     (
                         K::FieldViewStored { into, path: view.path, root: view.root, field_ty: view.ty, bound: view.bound },
                         at,
                     )
                 }
-                Finding::ViewReturned { view, at, declared_at, is_mutate, of_closure } => (
-                    K::BorrowedFieldEscapes {
-                        path: view.path,
-                        root: view.root,
-                        field_ty: Some(view.ty),
-                        declared_at,
-                        is_mutate,
-                        of_closure,
-                    },
-                    at,
-                ),
+                Finding::ViewReturned { view, at, owner } => match owner {
+                    Lender::Param { declared_at, is_mutate, of_closure } => (
+                        K::BorrowedFieldEscapes {
+                            path: view.path,
+                            root: view.root,
+                            field_ty: Some(view.ty),
+                            declared_at,
+                            is_mutate,
+                            of_closure,
+                        },
+                        at,
+                    ),
+                    Lender::Capture { closure_at, .. } => (
+                        K::BorrowedCaptureEscapes { path: view.path, root: view.root, ty: view.ty, closure_at },
+                        at,
+                    ),
+                    Lender::Const => (K::ConsumeConst { name: view.root, sink: None }, at),
+                },
             };
-            rask_diagnostics::ToDiagnostic::to_diagnostic(&rask_ownership::OwnershipError { kind, span })
+            (kind, span)
         })
+        // Instances of one generic body can word the same mistake with
+        // different types; the site and kind of mistake identify it.
+        .filter(|(kind, span)| sites.insert((std::mem::discriminant(kind), *span)))
+        .map(|(kind, span)| rask_diagnostics::ToDiagnostic::to_diagnostic(&rask_ownership::OwnershipError { kind, span }))
         .collect())
 }

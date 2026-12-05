@@ -697,8 +697,8 @@ pub fn print_ownership_help() {
     println!("{}", output::section_header("Ownership"));
     println!();
     println!("Check ownership on MIR, the check that replaces the syntax-tree one in");
-    println!("v0.8. It covers reads after a move so far; `rask check` still runs the");
-    println!("old one. Every non-generic function is checked, called or not.");
+    println!("v0.8; `rask check` still runs the old one. Every non-generic function,");
+    println!("test and benchmark is checked, called or not.");
     println!("Accepts a single file or a directory.");
     println!();
     println!("{}: {} {} {}", "Usage".yellow(),

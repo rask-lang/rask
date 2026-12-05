@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Moving a field out on MIR: a `take self` method called on a handle in a
+// field empties the field, and returning a resource's only resource field
+// consumes it.
+import string.StringBuilder
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+struct Holder {
+    item: Conn
+}
+
+extend Holder {
+    // Fine: the item goes back to the caller, and nothing else is owed.
+    func unwrap_it(take self) -> Conn {
+        return self.item
+    }
+
+    // The item is read, not handed on.
+    func lose(take self) -> i64 {
+        let n = self.item.id
+        return n
+    }
+}
+
+struct HasBuilder {
+    n: i64
+    b: StringBuilder
+}
+
+func built_twice() -> string {
+    mut h = HasBuilder(n: 7, b: StringBuilder.new())
+    h.b.push("hi")
+    let s = h.b.build()
+    h.b.push("again")
+    return s
+}
+
+func built_then_refilled() -> string {
+    mut h = HasBuilder(n: 7, b: StringBuilder.new())
+    let s = h.b.build()
+    h.b = StringBuilder.new()
+    h.b.push("fresh")
+    return s
+}
+
+func main() {
+    let h = Holder(item: Conn(id: 5))
+    let c = h.unwrap_it()
+    println(c.close())
+    println(built_twice())
+    println(built_then_refilled())
+}

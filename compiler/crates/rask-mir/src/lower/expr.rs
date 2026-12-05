@@ -1341,8 +1341,21 @@ impl<'a> MirLowerer<'a> {
             .and_then(|s| s.param_tys.get(param))
             .and_then(|o| o.as_ref())
             .map(|t| self.ctx.type_to_mir(t));
+        let borrowed = smut.is_none() && !agg_mut && sig.is_some_and(|s| !s.takes.contains(&param));
         Ok(match declared {
-            Some(dst_ty) => self.coerce_arg(op, mir_ty, &dst_ty),
+            Some(dst_ty) => {
+                let before = match &op {
+                    MirOperand::Local(l) => Some(*l),
+                    _ => None,
+                };
+                let coerced = self.coerce_arg(op, mir_ty, &dst_ty);
+                if let MirOperand::Local(w) = &coerced.0 {
+                    if borrowed && before != Some(*w) {
+                        self.builder.note_lent_wrap(*w);
+                    }
+                }
+                coerced
+            }
             None => (op, mir_ty),
         })
     }
@@ -3127,6 +3140,11 @@ impl<'a> MirLowerer<'a> {
                 MirOperand::Constant(MirConst::Int(size as i64)),
             ],
         }));
+        let (root, fields) = Self::peel_field_path(expr);
+        if let Some(root) = root.name() {
+            let path = std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".");
+            self.builder.note_field_move(dst, crate::FieldMove { path, at: expr.span });
+        }
         Ok((MirOperand::Local(dst), fty))
     }
 
@@ -3176,8 +3194,9 @@ impl<'a> MirLowerer<'a> {
             return;
         }
         let Some(ty) = self.ctx.lookup_raw_type(expr.id) else { return };
-        // A linear field moves out with what it owes, and a link copies.
-        if self.ctx.type_defs.is_copy(&ty) || self.ctx.type_defs.is_linear_value(&ty) || self.ctx.is_link_type(&ty) {
+        // A linear field moves out with what it owes, and a link copies. A
+        // field of type `T` is judged by the generic body, which can't tell.
+        if !self.ctx.declared_moves(expr.id) || self.ctx.type_defs.is_copy(&ty) || self.ctx.type_defs.is_linear_value(&ty) || self.ctx.is_link_type(&ty) {
             return;
         }
         let (base, fields) = Self::peel_field_path(expr);
@@ -5753,30 +5772,24 @@ impl<'a> MirLowerer<'a> {
         } else {
             None
         };
-        let (obj_op, obj_ty) = match (elem_receiver, placed_receiver) {
-            (Some(r), _) | (None, Some(r)) => r,
-            (None, None) => self.lower_expr(object)?,
-        };
-
-
         // A `take self` method on a handle held in a field consumes it: `w.tx.close()`
         // drops the end. The struct still has the word in its slot and gives a
-        // handle back when it goes, so the end would be dropped twice. Empty the
-        // slot; releasing a null handle does nothing.
-        if matches!(obj_ty, MirType::Container(crate::types::ContainerKind::Handle(_)))
+        // handle back when it goes, so the end would be dropped twice. The
+        // field is moved out instead, leaving the slot empty; releasing a null
+        // handle does nothing.
+        let taken_handle = elem_receiver.is_none()
+            && placed_receiver.is_none()
             && matches!(object.kind, ExprKind::Field { .. })
             && self.call_takes_receiver(expr)
-        {
-            if let Some((base, offset, _, fsize)) = self.lower_place_chain(object) {
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
-                    addr: base,
-                    offset,
-                    value: MirOperand::Constant(MirConst::Int(0)),
-                    store_size: fsize,
-                    field: None,
-                }));
-            }
-        }
+            && matches!(
+                self.ctx.lookup_raw_type(object.id).map(|t| self.ctx.type_to_mir(&t)),
+                Some(MirType::Container(crate::types::ContainerKind::Handle(_)))
+            );
+        let (obj_op, obj_ty) = match (elem_receiver, placed_receiver) {
+            (Some(r), _) | (None, Some(r)) => r,
+            (None, None) if taken_handle => self.lower_field_move_out(object)?,
+            (None, None) => self.lower_expr(object)?,
+        };
 
         if let Some(r) = self.try_lower_raw_ptr_method(object, method, args, &obj_op, &obj_ty)? {
             return Ok(r);
@@ -8898,7 +8911,7 @@ impl<'a> MirLowerer<'a> {
             Some((_, leaf)) => MirType::Option(Box::new(leaf.clone())),
             None => val_ty.clone(),
         };
-        self.retain_pattern_copies(pattern, scrutinee, &retained_ty);
+        self.pattern_bound(pattern, scrutinee, &retained_ty);
     }
 
     /// `bind_tested_pattern` for a value that isn't an expression. Retaining
@@ -11298,6 +11311,19 @@ impl<'a> MirLowerer<'a> {
         self.bind_presence_payload(name, inner, &val, &payload_ty, is_niche);
         if let Some((bound, _)) = self.locals.get(name).cloned() {
             self.carry_view(bound, name, &val, inner.span);
+            // `s.next? as n` reads the box where `s` keeps it. A bare
+            // `o? as v` moves `o`'s box to `v` instead: a wrapper is not an
+            // aggregate, and only a box view's own optional is still held.
+            let held = match &inner.kind {
+                ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Unary { op: UnaryOp::Deref, .. } => true,
+                ExprKind::Ident(n) => self.locals.get(n).is_some_and(|(l, _)| self.builder.is_box_view(*l)),
+                _ => false,
+            };
+            if held && matches!(payload_ty, MirType::Heap(_)) {
+                let ty = self.ctx.lookup_raw_type(inner.id).map(std::borrow::Cow::into_owned);
+                let payload = ty.as_ref().and_then(|t| t.as_option()).cloned();
+                self.note_box_binding(bound, name, inner, payload.as_ref());
+            }
         }
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: on_true }));
         Ok(())

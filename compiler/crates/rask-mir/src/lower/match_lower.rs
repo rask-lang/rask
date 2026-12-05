@@ -303,7 +303,7 @@ impl<'a> MirLowerer<'a> {
                 }));
                 self.carry_view(bind_local, name, &scrutinee_op, arm.pattern.span);
                 self.locals.insert(name.clone(), (bind_local, scrutinee_ty.clone()));
-                self.retain_pattern_copies(&arm.pattern, scrutinee, &scrutinee_ty);
+                self.pattern_bound(&arm.pattern, scrutinee, &scrutinee_ty);
             }
 
             if let Some(guard_expr) = &arm.guard {
@@ -702,7 +702,7 @@ impl<'a> MirLowerer<'a> {
                 self.install_merged(&merged);
             }
             // After the nested bindings, so their copies are retained too.
-            self.retain_pattern_copies(&arm.pattern, scrutinee, &scrutinee_ty);
+            self.pattern_bound(&arm.pattern, scrutinee, &scrutinee_ty);
 
             if let Some(guard_expr) = &arm.guard {
                 let guard_fail_block = redispatch(self, last_row_of_arm + 1);
@@ -1284,12 +1284,12 @@ impl<'a> MirLowerer<'a> {
                     for ((pat, elem_expr), (_, elem_ty)) in
                         pats.iter().zip(elem_exprs.iter()).zip(tuple_elems.iter())
                     {
-                        self.retain_pattern_copies(pat, elem_expr, elem_ty);
+                        self.pattern_bound(pat, elem_expr, elem_ty);
                     }
                 }
                 _ => {
                     let whole = MirType::Tuple(tuple_elems.iter().map(|(_, t)| t.clone()).collect());
-                    self.retain_pattern_copies(row_pat, scrutinee, &whole);
+                    self.pattern_bound(row_pat, scrutinee, &whole);
                 }
             }
 
@@ -1419,7 +1419,7 @@ impl<'a> MirLowerer<'a> {
                     .insert(name.clone(), (bind_local, scrutinee_ty.clone()));
             }
 
-            self.retain_pattern_copies(&arm.pattern, scrutinee, &scrutinee_ty);
+            self.pattern_bound(&arm.pattern, scrutinee, &scrutinee_ty);
 
             if let Some(guard_expr) = &arm.guard {
                 let (guard_val, _) = self.lower_expr(guard_expr)?;
@@ -1533,7 +1533,7 @@ impl<'a> MirLowerer<'a> {
 
         self.emit_field_tests(&reads, on_false)?;
         self.bind_field_reads(&reads);
-        self.retain_pattern_copies(pattern, scrutinee, &val_ty);
+        self.pattern_bound(pattern, scrutinee, &val_ty);
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: on_true }));
         Ok(())
     }
@@ -1816,19 +1816,42 @@ impl<'a> MirLowerer<'a> {
         ))
     }
 
-    /// Give each Copy value a pattern bound out of borrowed storage
-    /// references of its own. Called once the pattern's names are bound.
+    /// Called once a pattern's names are bound out of `scrutinee`.
     ///
-    /// `match v[0] { Slot.Full(l) => … }` copies `l` out of the slot, the same
-    /// as `let l = …` does, so it is retained the same way
+    /// A box a pattern reads out of an aggregate still belongs to it:
+    /// `match *l { Cons(_, rest) => … }` borrows `rest` (mem.heap/HP3). A
+    /// wrapper is not an aggregate, so a box matched out of `T?` or `T or E`
+    /// moves, and a name bound to the whole value is the whole value.
+    ///
+    /// A Copy value bound out of borrowed storage gets references of its
+    /// own. `match v[0] { Slot.Full(l) => … }` copies `l` out of the slot,
+    /// the same as `let l = …` does, so it is retained the same way
     /// (`retain_bound_copy`): otherwise `v[0] = Slot.Empty` in the arm freed
     /// the strings `l` was reading.
-    pub(super) fn retain_pattern_copies(
+    pub(super) fn pattern_bound(
         &mut self,
         pattern: &rask_ast::expr::Pattern,
         scrutinee: &Expr,
         scrutinee_ty: &MirType,
     ) {
+        let checked = self.ctx.lookup_raw_type(scrutinee.id).map(std::borrow::Cow::into_owned);
+        if let Some(ty) = checked.as_ref().filter(|t| !matches!(t, Type::Result { .. })) {
+            if !matches!(pattern.kind, rask_ast::expr::PatternKind::Ident(_)) {
+                let mut bound = Vec::new();
+                self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut bound);
+                for (name, ty) in bound {
+                    let Some((local, local_ty)) = self.locals.get(&name).cloned() else { continue };
+                    let boxed = match &local_ty {
+                        MirType::Heap(_) => true,
+                        MirType::Option(t) => matches!(**t, MirType::Heap(_)),
+                        _ => false,
+                    };
+                    if boxed {
+                        self.note_box_binding(local, &name, scrutinee, Some(&ty));
+                    }
+                }
+            }
+        }
         if !self.reads_borrowed_storage(scrutinee) {
             return;
         }

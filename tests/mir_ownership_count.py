@@ -3,8 +3,8 @@
 """v0.8 part B's number (#2123): programs where the ownership check on MIR
 (`rask ownership`) gives the verdict the fixture expects.
 
-- tests/suite: every program `rask check` accepts must get nothing from the
-  check either.
+- tests/suite and examples: every program `rask check` accepts must get
+  nothing from the check either.
 - tests/compile_errors: a file with a marker naming an ownership code must
   get that code under each such marker. Files with none are out of scope:
   the frontend answers them, and the MIR check never sees them.
@@ -69,7 +69,7 @@ def run(path):
 
 def judge(path):
     text = open(path).read()
-    if "/suite/" in path:
+    if "/suite/" in path or "/examples/" in path:
         # A suite program the frontend rejects is a pending feature or a
         # known bug; it has no verdict to match.
         if subprocess.run([RASK, "check", path], capture_output=True, timeout=300).returncode:
@@ -94,11 +94,12 @@ def judge(path):
 def main():
     files = sorted(
         [os.path.join(ROOT, "tests/suite", f) for f in os.listdir(os.path.join(ROOT, "tests/suite")) if f.endswith(".rk")]
-        + [os.path.join(ROOT, "tests/compile_errors", f) for f in os.listdir(os.path.join(ROOT, "tests/compile_errors")) if f.endswith(".rk")])
+        + [os.path.join(ROOT, "tests/compile_errors", f) for f in os.listdir(os.path.join(ROOT, "tests/compile_errors")) if f.endswith(".rk")]
+        + [os.path.join(d, f) for d, _, fs in os.walk(os.path.join(ROOT, "examples")) for f in fs if f.endswith(".rk")])
     with ThreadPoolExecutor(os.cpu_count()) as ex:
         results = [r for r in ex.map(judge, files) if r[1] is not None]
     good = sum(1 for r in results if r[1])
-    for kind in ("suite", "compile_errors"):
+    for kind in ("suite", "examples", "compile_errors"):
         part = [r for r in results if f"/{kind}/" in r[0]]
         print(f"{kind}: {sum(1 for r in part if r[1])} of {len(part)}")
     marks = [r[3] for r in results if r[3]]

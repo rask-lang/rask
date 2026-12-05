@@ -10,8 +10,8 @@ struct Box<T> {
 }
 
 extend Box<T> {
-    func first(self) -> T {
-        return self.v
+    func first(self) -> T where T: Cloneable {
+        return self.v.clone()
     }
 }
 

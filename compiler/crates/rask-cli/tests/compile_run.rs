@@ -11167,3 +11167,18 @@ fn ownership_on_mir_keeps_parameters_the_callers() {
     );
     assert!(!out.status.success());
 }
+
+#[test]
+fn ownership_on_mir_follows_fields_moved_out() {
+    let out = Command::new(rask_binary())
+        .arg("ownership")
+        .arg(fixture("fields_on_mir.rk"))
+        .output()
+        .expect("failed to run rask ownership");
+    let combined = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let mut sites = error_sites(&combined);
+    sites.retain(|(_, c)| c.is_some());
+    sites.sort();
+    assert_eq!(sites, vec![(31, Some("E0805".into())), (44, Some("E0959".into()))], "{combined}");
+    assert!(!out.status.success());
+}

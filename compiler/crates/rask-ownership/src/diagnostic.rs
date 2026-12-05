@@ -582,7 +582,16 @@ impl ToDiagnostic for crate::OwnershipError {
                 .with_why("`@small` asserts one thing: the type stays within the 16-byte copy threshold (mem.value/SM1). It buys the *location* of the error — without it, growing past 16 bytes flips every assignment from copy to move and those errors land wherever the type is used, with only the move note pointing back at a field nobody was looking at [mem.value/SM2, VS1, VS6]")
             }
 
-            TakenFieldRead { path, name, taken_at } => {
+            TakenFieldRead { path, name: None, taken_at } => {
+                Diagnostic::error(format!("`{}` read after a call took it", path))
+                    .with_code("E0959")
+                    .with_primary(self.span, format!("`{}` is empty until it's refilled", path))
+                    .with_secondary(*taken_at, "moved out here by a `take self` call".to_string())
+                    .with_fix(format!("refill it first (`{p} = …`), or call the method on `{p}.clone()`", p = path))
+                    .with_why("a `take self` method called on a field moves the field out: the struct holds nothing there until the field is written again [mem.parameters/PM7]".to_string())
+            }
+
+            TakenFieldRead { path, name: Some(name), taken_at } => {
                 Diagnostic::error(format!("`{}` read while `{}` has it", path, name))
                     .with_code("E0959")
                     .with_primary(self.span, format!("`{}` is empty until it's refilled", path))

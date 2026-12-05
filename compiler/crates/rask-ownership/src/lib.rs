@@ -3377,7 +3377,7 @@ impl<'a> OwnershipChecker<'a> {
             self.errors.push(OwnershipError {
                 kind: OwnershipErrorKind::TakenFieldRead {
                     path: format!("{}.{}", r, f.join(".")),
-                    name,
+                    name: Some(name),
                     taken_at: at,
                 },
                 span: expr.span,

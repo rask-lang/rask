@@ -39,15 +39,57 @@ pub struct UseAfterMove {
     pub maybe: bool,
 }
 
+/// Who owns a value the frame only reads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Lender {
+    /// The caller, through a parameter without `take` declared at
+    /// `declared_at`.
+    Param { declared_at: Span, is_mutate: bool, of_closure: bool },
+    /// The frame that built the closure at `closure_at`: the value is one
+    /// of its captures.
+    Capture { closure_at: Span, ty: String, linear: bool },
+    /// No frame: the value is a module const's, which every function reads.
+    Const,
+}
+
+/// Who owns `l` when `func` only reads it. See `Frame::lender`.
+pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option<Lender> {
+    if func.const_locals.contains(&l) {
+        return Some(Lender::Const);
+    }
+    if let Some(c) = func.borrowed_captures.iter().find(|c| c.local == l) {
+        if let Some(d) = c.param {
+            return Some(Lender::Param { declared_at: d.at, is_mutate: false, of_closure: d.of_closure });
+        }
+        return Some(Lender::Capture { closure_at: c.closure_at, ty: c.ty.clone(), linear: c.linear });
+    }
+    let d = *func.declared_params.iter().find(|d| d.local == l)?;
+    // A borrowed param whose type isn't known to be Copy (a `T` with no Copy
+    // bound counts, type.generics/G1a) can't be returned or handed to a
+    // `take`: that would make a second owner (#2154).
+    if !handing_on && !d.declared_moves {
+        return None;
+    }
+    let i = func.params.iter().position(|p| p.id == l)?;
+    let mode = func.param_modes.get(i).copied().unwrap_or(ParamMode::Borrow);
+    let lent = match mode {
+        ParamMode::Borrow => true,
+        ParamMode::Mutate => !handing_on || d.linear,
+        ParamMode::Take => false,
+    };
+    lent.then_some(Lender::Param { declared_at: d.at, is_mutate: mode == ParamMode::Mutate, of_closure: d.of_closure })
+}
+
 /// One thing the check found wrong.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Finding {
     UseAfterMove(UseAfterMove),
-    /// A parameter without `take` handed on: the caller still owns it.
-    GaveAwayBorrowed { name: String, at: Span, declared_at: Span, is_mutate: bool, of_closure: bool },
-    /// A parameter without `take` returned: the caller and the caller's
-    /// caller would both hold it.
-    ReturnedBorrowed { name: String, at: Span, declared_at: Span, is_mutate: bool, of_closure: bool },
+    /// A value the frame doesn't own handed on: a parameter without
+    /// `take`, or a closure's capture.
+    GaveAwayBorrowed { name: String, at: Span, owner: Lender },
+    /// A value the frame doesn't own returned: its owner and the caller
+    /// would both hold it.
+    ReturnedBorrowed { name: String, at: Span, owner: Lender },
     /// A `mutate` parameter handed on and not given a new value before a
     /// return, so the caller gets its variable back empty.
     MutateLeftEmpty { name: String, consumed_at: Span, declared_at: Span, maybe: bool },
@@ -55,6 +97,12 @@ pub enum Finding {
     /// along every path (`maybe` false) or some. `heap` when it is a
     /// `Heap`, whose fix is `drop` rather than a consuming method.
     NotConsumed { name: String, at: Span, maybe: bool, heap: bool },
+    /// A closure that outlives its frame carries away `name`, which has to
+    /// be consumed: its body can't give a capture away, so nothing could.
+    CarriesLinear { name: String, ty: String, at: Span },
+    /// A closure that outlives its frame carries `name`, which can't be
+    /// cloned, so neither can the closure.
+    CarriesUncloneable { name: String, ty: String, at: Span },
     /// A value that has to be consumed written over while still held.
     Overwritten { name: String, at: Span },
     /// A field written over, or emptied, at `at` while a view of it is
@@ -62,12 +110,22 @@ pub enum Finding {
     ViewReplaced { view: crate::View, at: Span },
     /// A field view handed to something that keeps it.
     ViewStored { view: crate::View, into: views::Owner, at: Span },
+    /// What holds a box view's box given away or written over
+    /// (`operation`) while the view's block runs: the variable, and the
+    /// field written when a store names one (layout, field).
+    BoxHolderChanged { view: crate::View, holder: String, field: Option<(u32, u32)>, operation: &'static str, at: Span },
+    /// A variable an `ensure` still needs given away at `at` while the
+    /// ensure is owed (ctrl.ensure/C6).
+    EnsureNeedsMoved { name: String, needs: EnsureNeeds, ensure_at: Span, at: Span },
+    /// A field moved out into `name` (`let name = p.f`) read, or the value
+    /// around it read, at `at` before its refill.
+    TakenFieldRead { path: String, name: Option<String>, taken_at: Span, at: Span },
     /// A view into a parameter the caller still owns, returned.
     /// An element a container lends, handed to the caller.
     LentReturned { view: crate::View, at: Span },
     /// An element a container lends, bound with `mut`.
     ViewMutable { view: crate::View },
-    ViewReturned { view: crate::View, at: Span, declared_at: Span, is_mutate: bool, of_closure: bool },
+    ViewReturned { view: crate::View, at: Span, owner: Lender },
     /// A collection a `with` block or loop holds a place in, resized,
     /// reordered or replaced (`operation`) inside it, by the call `via`
     /// when its body does it.
@@ -237,6 +295,13 @@ struct Frame<'a> {
 }
 
 impl Frame<'_> {
+    /// Who owns `l` when this frame only reads it: a parameter without
+    /// `take` (behind `mutate`, only a linear one can't be handed on, and
+    /// `handing_on` says which use this is), or a closure's capture.
+    fn lender(&self, l: LocalId, handing_on: bool) -> Option<Lender> {
+        lender(self.func, l, handing_on)
+    }
+
     /// `l` as a parameter the program wrote, with its mode.
     fn declared(&self, l: LocalId) -> Option<(crate::DeclaredParam, ParamMode)> {
         let d = *self.func.declared_params.iter().find(|d| d.local == l)?;
@@ -265,7 +330,13 @@ impl Frame<'_> {
     fn takes_slot(&self, kind: &MirStmtKind) -> Option<LocalId> {
         match kind {
             MirStmtKind::Call { func, args, dst } if func.name == crate::runtime_ops::FIELD_TAKE => {
-                let p = args.first().and_then(uses::operand_local).and_then(|a| self.slot(a))?;
+                // A closure reaches a capture it borrows through its
+                // address, so taking the whole value out of that address
+                // gives the capture away.
+                let a = args.first().and_then(uses::operand_local)?;
+                let p = self.slot(a).or_else(|| {
+                    self.variable(a).filter(|v| self.func.borrowed_captures.iter().any(|c| c.local == *v))
+                })?;
                 // An aggregate parameter's slot is its first field too; the
                 // take is of the whole only when it comes back as the
                 // parameter's own type.
@@ -300,19 +371,8 @@ impl Frame<'_> {
     /// is reported, and the value is taken as still there so its later reads
     /// aren't reported too.
     fn give(&self, v: LocalId, at: Span, state: &mut State, report: &mut impl FnMut(Finding)) {
-        let lent = match self.declared(v) {
-            Some((d, ParamMode::Borrow)) => Some((d, false)),
-            Some((d, ParamMode::Mutate)) if d.linear => Some((d, true)),
-            _ => None,
-        };
-        if let Some((d, is_mutate)) = lent {
-            report(Finding::GaveAwayBorrowed {
-                name: self.name_of(v),
-                at,
-                declared_at: d.at,
-                is_mutate,
-                of_closure: d.of_closure,
-            });
+        if let Some(owner) = self.lender(v, true) {
+            report(Finding::GaveAwayBorrowed { name: self.name_of(v), at, owner });
             return;
         }
         state.insert(v, Gone::Moved(at));
@@ -332,14 +392,8 @@ impl Frame<'_> {
 
     /// Return `v`. A parameter the caller still owns can't be returned.
     fn give_back(&self, v: LocalId, at: Span, state: &mut State, report: &mut impl FnMut(Finding)) {
-        if let Some((d, mode @ (ParamMode::Borrow | ParamMode::Mutate))) = self.declared(v) {
-            report(Finding::ReturnedBorrowed {
-                name: self.name_of(v),
-                at,
-                declared_at: d.at,
-                is_mutate: mode == ParamMode::Mutate,
-                of_closure: d.of_closure,
-            });
+        if let Some(owner) = self.lender(v, false) {
+            report(Finding::ReturnedBorrowed { name: self.name_of(v), at, owner });
             return;
         }
         state.insert(v, Gone::Moved(at));
@@ -479,6 +533,9 @@ impl Frame<'_> {
             MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => {
                 self.variable(*interface_object).into_iter().collect()
             }
+            MirStmtKind::Assign { dst, .. } | MirStmtKind::Store { addr: dst, .. } if self.func.lent_wraps.contains(dst) => {
+                Vec::new()
+            }
             MirStmtKind::Assign { rvalue: MirRValue::WrapSome(op), .. } => self.op_variable(op).into_iter().collect(),
             MirStmtKind::Store { value, .. } => self.op_variable(value).into_iter().collect(),
             // A closure that keeps its own copy of a capture (`own`, `spawn`,
@@ -517,9 +574,23 @@ impl Frame<'_> {
     }
 
     fn reach(&self, index: &HashMap<BlockId, usize>, from: BlockId) -> std::collections::HashSet<BlockId> {
+        self.reach_short_of(index, from, None)
+    }
+
+    /// `reach`, not going on past `stop`: inside a loop, everything after a
+    /// branch leads back round to it.
+    fn reach_short_of(
+        &self,
+        index: &HashMap<BlockId, usize>,
+        from: BlockId,
+        stop: Option<BlockId>,
+    ) -> std::collections::HashSet<BlockId> {
         let mut seen = std::collections::HashSet::from([from]);
         let mut stack = vec![from];
         while let Some(b) = stack.pop() {
+            if Some(b) == stop {
+                continue;
+            }
             let Some(&bi) = index.get(&b) else { continue };
             for s in cfg::successors(&self.func.blocks[bi].terminator) {
                 if seen.insert(s) {
@@ -559,8 +630,9 @@ impl Frame<'_> {
                 if !asks_flag {
                     return false;
                 }
-                let skip = self.reach(index, *then_block);
-                let body = self.reach(index, to).into_iter().filter(|b| !skip.contains(b)).collect();
+                let here = Some(block.id);
+                let skip = self.reach_short_of(index, *then_block, here);
+                let body = self.reach_short_of(index, to, here).into_iter().filter(|b| !skip.contains(b)).collect();
                 self.consumes_gone(index, &body, state)
             }
             _ => false,
@@ -568,8 +640,245 @@ impl Frame<'_> {
     }
 }
 
+/// Why an `ensure` still needs a variable given away while it's owed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum EnsureNeeds {
+    /// The cleanup reads or writes it.
+    Reads,
+    /// It is part of this variable, which the cleanup consumes.
+    PartOf(String),
+    /// The cleanup also consumes this other variable, which cancelling
+    /// would leave alone.
+    AlsoCleans(String),
+}
+
+/// Variables given away while an `ensure` that needs them is owed. Giving
+/// away what the cleanup consumes cancels it (ctrl.ensure/C6); anything
+/// else it reads has to be there when it runs, and cancelling a cleanup
+/// that consumes two things would leave the other one unclosed.
+///
+/// An ensure is owed from its `ensure_push` to the `ensure_hook_pop` that
+/// opens its body, inline at the scope's end or behind a `cleanup_return`.
+fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> {
+    let func = frame.func;
+    let opens_body = |b: BlockId| {
+        index.get(&b).is_some_and(|&bi| {
+            matches!(func.blocks[bi].statements.first().map(|s| &s.kind), Some(MirStmtKind::EnsureHookPop { .. }))
+        })
+    };
+    let var = |l: LocalId| frame.variable(l).or_else(|| frame.linear(l));
+    // A place: a variable and the fields down to a part of it, so giving
+    // away `p.a` is told apart from `p.b`.
+    type Place = (LocalId, Vec<u32>);
+    let mut path_of: HashMap<LocalId, Place> = HashMap::new();
+    loop {
+        let mut grew = false;
+        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+            let MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(b), field_index, .. } } =
+                &stmt.kind
+            else {
+                continue;
+            };
+            if path_of.contains_key(dst) {
+                continue;
+            }
+            let base = path_of.get(b).cloned().or_else(|| var(*b).map(|v| (v, Vec::new())));
+            if let Some((v, mut path)) = base {
+                path.push(*field_index as u32);
+                path_of.insert(*dst, (v, path));
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    let place = |l: LocalId| path_of.get(&l).cloned().or_else(|| var(l).map(|v| (v, Vec::new())));
+    // What a statement gives away.
+    let given = |stmt: &crate::MirStmt| -> Vec<Place> {
+        // A part handed to a call is that part, not the whole it was read
+        // out of.
+        let parts: Vec<Place> = match &stmt.kind {
+            MirStmtKind::Call { func: callee, args, .. } => args
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| frame.gives(callee, *i))
+                .filter_map(|(_, a)| uses::operand_local(a).and_then(|l| path_of.get(&l).cloned()))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut out: Vec<Place> = frame
+            .moves(&stmt.kind)
+            .into_iter()
+            .filter(|v| !parts.iter().any(|p| p.0 == *v))
+            .map(|v| (v, Vec::new()))
+            .collect();
+        out.extend(parts);
+        out.dedup();
+        out
+    };
+    struct Ensure {
+        at: Span,
+        used: std::collections::BTreeSet<Place>,
+        consumed: std::collections::BTreeSet<Place>,
+    }
+    let mut ensures: Vec<Ensure> = Vec::new();
+    let mut id_of: HashMap<(usize, usize), usize> = HashMap::new();
+    for (bi, b) in func.blocks.iter().enumerate() {
+        for (si, stmt) in b.statements.iter().enumerate() {
+            let MirStmtKind::EnsurePush { cleanup_block } = &stmt.kind else { continue };
+            // The body, not the outer bodies a `cleanup_return` chains on to.
+            let mut body = std::collections::HashSet::from([*cleanup_block]);
+            let mut stack = vec![*cleanup_block];
+            while let Some(c) = stack.pop() {
+                let Some(&ci) = index.get(&c) else { continue };
+                for s in cfg::successors(&func.blocks[ci].terminator) {
+                    if !opens_body(s) && body.insert(s) {
+                        stack.push(s);
+                    }
+                }
+            }
+            let mut e = Ensure { at: stmt.span, used: Default::default(), consumed: Default::default() };
+            for c in body.iter().filter_map(|c| index.get(c)) {
+                let block = &func.blocks[*c];
+                for s in &block.statements {
+                    e.consumed.extend(given(s));
+                    // Reading a part out names the part, which its later
+                    // uses stand for; it doesn't read the whole. The hook
+                    // pop's `kept` only says what the cleanup may touch.
+                    if matches!(&s.kind, MirStmtKind::Assign { dst, .. } if path_of.contains_key(dst))
+                        || matches!(s.kind, MirStmtKind::EnsureHookPop { .. })
+                    {
+                        continue;
+                    }
+                    e.used.extend(uses::stmt_uses(s).into_iter().chain(uses::stmt_def(s)).filter_map(place));
+                }
+                e.used.extend(uses::terminator_uses(&block.terminator).into_iter().filter_map(place));
+            }
+            id_of.insert((bi, si), ensures.len());
+            ensures.push(e);
+        }
+    }
+    if ensures.is_empty() {
+        return Vec::new();
+    }
+    let name = |l: LocalId| func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone()).unwrap_or_default();
+    let within = |outer: &[u32], inner: &[u32]| inner.starts_with(outer);
+    let overlap = |a: &Place, b: &Place| a.0 == b.0 && (within(&a.1, &b.1) || within(&b.1, &a.1));
+    let judge = |e: &Ensure, g: &Place| -> Option<EnsureNeeds> {
+        // Part of something the cleanup consumes whole.
+        if e.consumed.iter().any(|c| c.0 == g.0 && within(&c.1, &g.1) && c.1 != g.1) {
+            return Some(EnsureNeeds::PartOf(name(g.0)));
+        }
+        // What the cleanup consumes: giving it away cancels the cleanup,
+        // unless that would leave something else it consumes alone.
+        if e.consumed.iter().any(|c| c.0 == g.0 && within(&g.1, &c.1)) {
+            return e.consumed.iter().find(|o| !overlap(o, g)).map(|o| EnsureNeeds::AlsoCleans(name(o.0)));
+        }
+        e.used.iter().any(|u| overlap(u, g)).then_some(EnsureNeeds::Reads)
+    };
+    let run = |bi: usize, state: &mut std::collections::BTreeSet<usize>, report: &mut dyn FnMut(usize, LocalId, EnsureNeeds, Span)| {
+        let block = &func.blocks[bi];
+        for (si, stmt) in block.statements.iter().enumerate() {
+            match &stmt.kind {
+                MirStmtKind::EnsurePush { .. } => {
+                    state.insert(id_of[&(bi, si)]);
+                    continue;
+                }
+                MirStmtKind::EnsureHookPop { .. } => {
+                    if let Some(&last) = state.iter().next_back() {
+                        state.remove(&last);
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            for g in given(stmt) {
+                for &e in state.iter() {
+                    if let Some(n) = judge(&ensures[e], &g) {
+                        report(e, g.0, n, stmt.span);
+                    }
+                }
+            }
+        }
+        if let MirTerminatorKind::Return { value: Some(op) } | MirTerminatorKind::CleanupReturn { value: Some(op), .. } =
+            &block.terminator.kind
+        {
+            let g = uses::operand_local(op)
+                .and_then(|l| path_of.get(&l).cloned())
+                .or_else(|| frame.op_variable(op).map(|v| (v, Vec::new())));
+            if let Some(g) = g {
+                for &e in state.iter() {
+                    if let Some(n) = judge(&ensures[e], &g) {
+                        report(e, g.0, n, block.terminator.span);
+                    }
+                }
+            }
+        }
+    };
+    let mut entry: Vec<Option<std::collections::BTreeSet<usize>>> = vec![None; func.blocks.len()];
+    entry[index[&func.entry_block]] = Some(Default::default());
+    let mut work = vec![func.entry_block];
+    while let Some(b) = work.pop() {
+        let bi = index[&b];
+        let mut state = entry[bi].clone().unwrap_or_default();
+        run(bi, &mut state, &mut |_, _, _, _| {});
+        for s in cfg::successors(&func.blocks[bi].terminator) {
+            let Some(&si) = index.get(&s) else { continue };
+            let changed = match &mut entry[si] {
+                Some(e) => {
+                    let before = e.len();
+                    e.extend(state.iter().copied());
+                    e.len() != before
+                }
+                slot @ None => {
+                    *slot = Some(state.clone());
+                    true
+                }
+            };
+            if changed && !work.contains(&s) {
+                work.push(s);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for (bi, e) in entry.iter().enumerate() {
+        let Some(e) = e else { continue };
+        let mut state = e.clone();
+        run(bi, &mut state, &mut |e, v, needs, at| {
+            let f = Finding::EnsureNeedsMoved { name: name(v), needs, ensure_at: ensures[e].at, at };
+            if !found.contains(&f) {
+                found.push(f);
+            }
+        });
+    }
+    found
+}
+
 /// What the check finds wrong in one function.
 pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
+    let name = |l: LocalId| func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone()).unwrap_or_default();
+    let carried: Vec<Finding> = func
+        .borrowed_captures
+        .iter()
+        .filter(|c| c.carried)
+        .filter_map(|c| {
+            let (name, ty, at) = (name(c.local), c.ty.clone(), c.closure_at);
+            if c.linear {
+                Some(Finding::CarriesLinear { name, ty, at })
+            } else if !c.cloneable {
+                Some(Finding::CarriesUncloneable { name, ty, at })
+            } else {
+                None
+            }
+        })
+        .collect();
+    let mut found = check_moves(func, modes);
+    found.extend(carried);
+    found
+}
+
+fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
     if (func.moving_locals.is_empty() && func.linear_locals.is_empty()) || func.blocks.is_empty() {
         return Vec::new();
     }
@@ -658,9 +967,16 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
     loop {
         let mut grew = false;
         for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
-            let MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(b), .. } } = &stmt.kind
-            else {
-                continue;
+            // A temporary copy of a part (`_3 = _2` ahead of `return _3`) is
+            // that part still; a named one settles where it's bound.
+            let (dst, b) = match &stmt.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(b), .. } } => (dst, b),
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(b)) }
+                    if frame.part_of.contains_key(b) && !frame.keeps(*dst) =>
+                {
+                    (dst, b)
+                }
+                _ => continue,
             };
             if frame.part_of.contains_key(dst) {
                 continue;
@@ -719,7 +1035,7 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         }
     }
 
-    let mut found: Vec<Finding> = Vec::new();
+    let mut found: Vec<Finding> = ensure_needs(&frame, &index);
     for (bi, e) in entry.iter().enumerate() {
         let Some(e) = e else { continue };
         let mut state = e.clone();
@@ -734,14 +1050,29 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
             }
         });
     }
+    // The cleanup reading what was given away under it is the same mistake
+    // as the give-away, said once.
+    let under_ensure: Vec<(String, Span)> = found
+        .iter()
+        .filter_map(|f| match f {
+            Finding::EnsureNeedsMoved { name, at, .. } => Some((name.clone(), *at)),
+            _ => None,
+        })
+        .collect();
+    found.retain(|f| !matches!(f, Finding::UseAfterMove(u) if under_ensure.iter().any(|(n, at)| *n == u.name && *at == u.moved)));
     found.sort_by_key(|f| match f {
         Finding::UseAfterMove(u) => (u.used.start, u.moved.start),
         Finding::GaveAwayBorrowed { at, .. } | Finding::ReturnedBorrowed { at, .. } => (at.start, 0),
         Finding::MutateLeftEmpty { consumed_at, .. } => (consumed_at.start, 0),
         Finding::NotConsumed { at, .. }
         | Finding::Overwritten { at, .. }
+        | Finding::CarriesLinear { at, .. }
+        | Finding::CarriesUncloneable { at, .. }
         | Finding::ViewReplaced { at, .. }
         | Finding::ViewStored { at, .. }
+        | Finding::BoxHolderChanged { at, .. }
+        | Finding::TakenFieldRead { at, .. }
+        | Finding::EnsureNeedsMoved { at, .. }
         | Finding::ViewReturned { at, .. }
         | Finding::LentReturned { at, .. }
         | Finding::HeldChanged { at, .. }
@@ -796,7 +1127,11 @@ fn run_block(frame: &Frame, bi: usize, state: &mut State, report: &mut impl FnMu
         }
         if let Some(p) = frame.takes_slot(&stmt.kind) {
             read(p, stmt.span, state, report);
-            frame.give(p, stmt.span, state, report);
+            if uses::stmt_def(stmt).is_some_and(|d| frame.returned.contains(&d)) {
+                frame.give_back(p, stmt.span, state, report);
+            } else {
+                frame.give(p, stmt.span, state, report);
+            }
             if let Some(d) = uses::stmt_def(stmt) {
                 state.remove(&d);
             }

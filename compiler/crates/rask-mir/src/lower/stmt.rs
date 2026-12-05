@@ -2273,6 +2273,7 @@ impl<'a> MirLowerer<'a> {
         if !self.ctx.type_defs.is_copy(ty) {
             return;
         }
+        self.builder.note_own_copy(local);
         let aggregate = matches!(
             self.builder.local_type(local),
             Some(
@@ -2296,7 +2297,10 @@ impl<'a> MirLowerer<'a> {
     fn bind_view(&mut self, name: &str, init: &Expr, at: rask_ast::Span, mutable: bool) {
         let Some(t) = self.viewing_local(init) else { return };
         let bound = self.locals.get(name).map(|(l, _)| *l);
-        if let (Some(l), Some(mut view)) = (bound, self.builder.view(t).cloned()) {
+        // `let m = n` with `n` a box view hands the box to `m`: a second
+        // owner, which the check reports, not a second name for the view.
+        let view = self.builder.view(t).filter(|v| !matches!(v.kind, crate::ViewKind::Box)).cloned();
+        if let (Some(l), Some(mut view)) = (bound, view) {
             view.bound = Some((name.to_string(), at));
             view.mutable = mutable;
             self.builder.note_view(l, view);
@@ -2307,10 +2311,57 @@ impl<'a> MirLowerer<'a> {
     /// `rows.find(…)`) views what that value views.
     pub(super) fn carry_view(&mut self, bound: crate::LocalId, name: &str, from: &MirOperand, at: rask_ast::Span) {
         let MirOperand::Local(src) = from else { return };
+        if self.builder.is_own_copy(bound) {
+            return;
+        }
         if let Some(mut view) = self.builder.view(*src).cloned() {
             view.bound = Some((name.to_string(), at));
             self.builder.note_view(bound, view);
         }
+    }
+
+    /// A place this frame can see, rendered for a message, with the variable
+    /// it starts from: `s.next`, `(*first).next`, `xs[…]`, `*l`. `None` for
+    /// anything else, such as a call's result, which nothing goes on holding.
+    pub(super) fn holder_place(&self, expr: &Expr) -> Option<(String, String)> {
+        match &expr.kind {
+            ExprKind::Ident(name) => self.locals.contains_key(name).then(|| (name.clone(), name.clone())),
+            ExprKind::Field { object, field } => {
+                let (place, root) = self.holder_place(object)?;
+                Some(match &object.kind {
+                    ExprKind::Unary { op: UnaryOp::Deref, .. } => (format!("({place}).{field}"), root),
+                    _ => (format!("{place}.{field}"), root),
+                })
+            }
+            ExprKind::Index { object, .. } => {
+                let (place, root) = self.holder_place(object)?;
+                Some((format!("{place}[…]"), root))
+            }
+            ExprKind::Unary { op: UnaryOp::Deref, operand } => {
+                let (place, root) = self.holder_place(operand)?;
+                Some((format!("*{place}"), root))
+            }
+            _ => None,
+        }
+    }
+
+    /// `name`, bound at `local` to a box read out of `holder`, borrows it:
+    /// the holder's release frees it (mem.heap/HP3).
+    pub(super) fn note_box_binding(&mut self, local: crate::LocalId, name: &str, holder: &Expr, ty: Option<&rask_types::Type>) {
+        let Some((path, root)) = self.holder_place(holder) else { return };
+        let ty = ty.map(|t| self.ctx.type_defs.resolve_type_names(t).to_string()).unwrap_or_default();
+        self.builder.note_box_view(
+            local,
+            crate::View {
+                path,
+                root,
+                ty,
+                at: holder.span,
+                bound: Some((name.to_string(), holder.span)),
+                mutable: false,
+                kind: crate::ViewKind::Box,
+            },
+        );
     }
 
     fn lower_binding(&mut self, name: &str, annotated: Option<rask_ast::NodeId>, init: &Expr) -> Result<(), LoweringError> {
@@ -2362,9 +2413,13 @@ impl<'a> MirLowerer<'a> {
         if let Some(ty) = binding_checked {
             self.meta_mut(name).checked_type = Some(ty);
         }
+        //
+        // Only a temporary is taken over. `let m = n` with `n` a variable
+        // hands `n`'s box to `m`, and the ownership check has to see that
+        // move; renaming `n`'s local to `m` hid it.
         if matches!(var_ty, MirType::Heap(_)) {
             if let MirOperand::Local(src) = init_op {
-                if matches!(self.builder.local_type(src), Some(MirType::Heap(_))) {
+                if matches!(self.builder.local_type(src), Some(MirType::Heap(_))) && self.builder.is_temp(src) {
                     self.builder.name_local(src, name.to_string());
                     if linear {
                         self.builder.note_linear(src);

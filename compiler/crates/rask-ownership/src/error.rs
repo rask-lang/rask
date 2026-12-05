@@ -342,12 +342,13 @@ pub enum OwnershipErrorKind {
         element: bool,
     },
 
-    /// `let name = p.f` moved the field out, and this reads it (or the value
-    /// around it) before the refill puts one back.
-    #[error("`{path}` read while `{name}` has it")]
+    /// `let name = p.f` moved the field out, or a `take self` call on it
+    /// did (no `name` then), and this reads it (or the value around it)
+    /// before a refill puts one back.
+    #[error("`{path}` read after it was moved out")]
     TakenFieldRead {
         path: String,
-        name: String,
+        name: Option<String>,
         /// The read that moved it out.
         taken_at: Span,
     },

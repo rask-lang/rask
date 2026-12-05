@@ -124,7 +124,11 @@ pub fn cmd_ownership(path: &str, format: Format) {
     let mut failed = 0;
     for file in &resolve_rk_targets(path) {
         let config = crate::compiler_config(cfg.clone()).with_mir_ownership();
-        let mut output = rask_compiler::compile_file(file, &config);
+        // `test` and `benchmark` blocks are bodies like any function's, and
+        // only become functions when a runner is built: add them here.
+        let mut output = rask_compiler::compile_file_with(file, &config, |decls, _| {
+            *decls = rask_compiler::runners::with_every_entry(decls);
+        });
         if let Some(result) = &output.result {
             match rask_compiler::emit::check_ownership(&rask_compiler::emit::BackEnd::of(result)) {
                 Ok(found) => output.diagnostics.extend(found),

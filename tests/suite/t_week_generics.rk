@@ -60,7 +60,7 @@ extend Cache<Key, Value> {
 }
 
 // Implicit type parameter.
-func identity(x: T) -> T {
+func identity(take x: T) -> T {
     return x
 }
 

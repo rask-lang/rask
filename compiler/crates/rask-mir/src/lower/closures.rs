@@ -494,7 +494,7 @@ impl<'a> MirLowerer<'a> {
             let (scalar_mutate, _) = super::mutate_param_passing(mode, &param.name, &param_ty);
             let local_ty = if scalar_mutate.is_some() { MirType::Ptr } else { param_ty.clone() };
             let param_id = closure_builder.add_param(param.name.clone(), local_ty.clone(), mode);
-            closure_builder.declare_param(param_id, param.name_span, true, false);
+            closure_builder.declare_param(param_id, param.name_span, true, false, true);
             closure_locals.insert(param.name.clone(), (param_id, local_ty));
             if param.is_mutate {
                 self.meta_mut(&param.name).assigns_through = true;
@@ -505,7 +505,7 @@ impl<'a> MirLowerer<'a> {
 
         // Emit LoadCapture for each free variable
         let mut addressed_locals = std::collections::HashSet::new();
-        for (i, (name, _outer_id, ty, _)) in free_vars.iter().enumerate() {
+        for (i, (name, outer_id, ty, _)) in free_vars.iter().enumerate() {
             let cap = &captures[i];
             let local_id = closure_builder.alloc_local(name.clone(), ty.clone());
             let access = capture_access;
@@ -518,6 +518,19 @@ impl<'a> MirLowerer<'a> {
                 offset: cap.offset,
                 access,
             }));
+            if access != crate::CaptureAccess::Taken {
+                let checked = self.meta(name).and_then(|m| m.checked_type.clone());
+                closure_builder.borrow_capture(crate::BorrowedCapture {
+                    local: local_id,
+                    closure_at: body.span,
+                    ty: checked.as_ref().map(|t| self.ctx.type_defs.resolve_type_names(t).to_string()).unwrap_or_default(),
+                    linear: checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t)),
+                    carried: access == crate::CaptureAccess::Owned,
+                    cloneable: cap.lent
+                        || checked.as_ref().is_none_or(|t| rask_check::implements_interface(self.ctx.type_defs, t, "Cloneable")),
+                    param: self.builder.borrowed_param(*outer_id),
+                });
+            }
             closure_locals.insert(name.clone(), (local_id, ty.clone()));
         }
 
