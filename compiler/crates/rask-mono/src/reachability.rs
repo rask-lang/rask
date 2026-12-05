@@ -681,7 +681,17 @@ impl<'a> Monomorphizer<'a> {
             self.enqueue_stand_in(f.name.clone(), &params);
         }
         // A method binds its owner's parameters first (`Box<T>` in
-        // `extend Box<T>`), then its own, the order `method_call` uses.
+        // `extend Box<T>`), then its own, the order `method_call` uses. A
+        // `comptime N` on either side rules it out, as for functions.
+        let comptime_owners: HashSet<String> = self
+            .decls
+            .iter()
+            .filter_map(|d| match &d.kind {
+                DeclKind::Struct(s) if s.type_params.iter().any(|tp| tp.is_comptime) => Some(s.name.trim().to_string()),
+                DeclKind::Enum(e) if e.type_params.iter().any(|tp| tp.is_comptime) => Some(e.name.trim().to_string()),
+                _ => None,
+            })
+            .collect();
         let mut methods: Vec<(String, Vec<String>)> = self
             .method_table
             .iter()
@@ -693,7 +703,11 @@ impl<'a> Monomorphizer<'a> {
                 {
                     return None;
                 }
-                let owner = self.symbols.owners.get(name).map(|o| o.params.clone()).unwrap_or_default();
+                let owner = self.symbols.owners.get(name);
+                if owner.and_then(|o| o.template.name()).is_some_and(|t| comptime_owners.contains(t.trim())) {
+                    return None;
+                }
+                let owner = owner.map(|o| o.params.clone()).unwrap_or_default();
                 let own = rask_ast::type_params::signature_type_param_names(f);
                 let params: Vec<String> =
                     owner.iter().cloned().chain(own.into_iter().filter(|p| !owner.contains(p))).collect();
