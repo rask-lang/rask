@@ -13,36 +13,49 @@
 
 // What the box starts with.
 //
-// Picked for what you can't get elsewhere rather than for being short: the
-// `mutate` marker is written twice, once in the signature and once at every
-// call, so a reader can see which calls change their argument without opening
-// them. That's the whole design in one screen — the safety is in the source,
-// not in something the compiler knows and you don't.
+// It has to read without comments, so it shows things a reader recognises on
+// sight: an error type that carries its own message, a function that returns
+// a value or an error with no wrapper around either, and a caller that
+// handles the error where it happens.
 //
 // Lines stay under about 48 characters so the box needs no sideways scroll on
 // a phone.
 import { highlight } from '/rask-highlight.js?v=dev';
 
-const SNIPPET = `struct Cart {
-    items: Vec<string>
-    total: i64
+const SNIPPET = `@message
+enum OrderError {
+    @message("we don't sell {name}")
+    Unknown(name: string)
+    @message("only {left} {name} left")
+    Short(name: string, left: i64)
 }
 
-// \`mutate\` is written twice: in the signature,
-// and again at the call. So you can see which
-// calls change their argument.
-func add(mutate cart: Cart, item: string, price: i64) {
-    cart.items.push(item)
-    cart.total += price
+func order(
+    stock: Map<string, i64>,
+    name: string,
+    count: i64,
+) -> i64 or OrderError {
+    let left = stock.get(name)
+        ?? return OrderError.Unknown(name)
+    if left < count {
+        return OrderError.Short(name, left)
+    }
+    return left - count
 }
 
 func main() {
-    mut cart = Cart(items: Vec.new(), total: 0)
+    mut stock = Map.new()
+    stock.insert("coffee", 12)
+    stock.insert("milk", 1)
 
-    add(mutate cart, "coffee", 45)
-    add(mutate cart, "beans", 120)
-
-    println("{cart.items.len()} items, {cart.total} kr")
+    for name in ["coffee", "milk", "tea"] {
+        let left = order(stock, name, 2)
+            catch e => {
+                println("sorry, {e}")
+                continue
+            }
+        println("{name}: {left} left")
+    }
 }`;
 
 const PLAYGROUND = '/app/';
@@ -97,7 +110,16 @@ function runner({ area, paint, run, out, onEdit }) {
     }
 
     repaint();
-    grow(area);
+    // An editor in a tab that isn't showing has no height to measure, and a
+    // phone turned sideways rewraps the lines. Either way the width changes,
+    // so that is when to measure again.
+    let width = -1;
+    new ResizeObserver(() => {
+        if (area.clientWidth !== width) {
+            width = area.clientWidth;
+            grow(area);
+        }
+    }).observe(area);
     area.addEventListener('input', () => {
         repaint();
         grow(area);

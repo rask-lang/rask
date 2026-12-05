@@ -64,7 +64,7 @@ rask run hello.rk
 
 Then:
 
-- [The tour](https://rask-lang.dev/book/learn/): short steps, each a file you run and finish.
+- [The tour](https://rask-lang.dev/book/learn/README.html): short steps, each a file you run and finish.
 - [Playground](https://rask-lang.dev/app/): no install.
 - [examples/](examples/): whole programs, run by CI.
 - [LANGUAGE_CARD.md](LANGUAGE_CARD.md): the whole language on one page.

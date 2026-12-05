@@ -144,19 +144,10 @@ nav a:hover { color: var(--accent); }
 
 .install { margin: 0; font-size: 0.88rem; color: var(--ink-faint); }
 
-/* The install line is the first thing to do, so it sits above the buttons.
-   A command never wraps: a break inside one reads as two commands, or as a
+/* A command never wraps: a break inside one reads as two commands, or as a
    URL with a newline in it. On a phone the line scrolls inside itself. */
-.hero .install-cmd {
-    margin: 1.6rem 0 0;
-    padding: 0.7rem 0.9rem;
-    border: 1px solid var(--rule);
-    border-radius: 6px;
-    background: var(--bg-sunken);
-    overflow-x: auto;
-}
-.install-cmd code { font-size: 0.9rem; white-space: nowrap; background: none; padding: 0; color: var(--ink); }
-.install-cmd + .actions { margin-top: 1rem; }
+.install code { font-size: 0.92em; white-space: nowrap; display: inline-block;
+                max-width: 100%; overflow-x: auto; vertical-align: bottom; }
 
 /* ---------- code windows ---------- */
 
@@ -394,6 +385,56 @@ h2 {
 
 .idea p { margin: 0 0 0.8rem; color: var(--ink-soft); font-size: 0.99rem; }
 .idea p:last-child { margin-bottom: 0; }
+.idea ul { margin: 0 0 0.9rem; padding-left: 1.1rem; }
+.idea li { margin-bottom: 0.4rem; color: var(--ink-soft); font-size: 0.97rem; }
+.idea code { font-size: 0.88em; }
+
+/* ---------- coming from ---------- */
+
+/* Three panels, one shown. Radio buttons hold the choice so it works with
+   JavaScript off; the labels in the bar are what a reader clicks. */
+.tabs { margin-bottom: 2.5rem; }
+.tabs > input { position: absolute; opacity: 0; pointer-events: none; }
+
+.tab-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 1.8rem;
+    color: var(--ink-soft);
+    font-size: 0.95rem;
+}
+.tab-bar span { margin-right: 0.2rem; }
+.tab-bar label {
+    padding: 0.35rem 0.95rem;
+    border: 1px solid var(--rule);
+    border-radius: 999px;
+    color: var(--ink);
+    cursor: pointer;
+}
+.tab-bar label:hover { border-color: var(--accent); color: var(--accent); }
+
+#from-rust:checked ~ .tab-bar label[for="from-rust"],
+#from-go:checked ~ .tab-bar label[for="from-go"],
+#from-python:checked ~ .tab-bar label[for="from-python"] {
+    background: var(--accent-fill);
+    border-color: var(--accent-fill);
+    color: var(--accent-on-fill);
+}
+#from-rust:focus-visible ~ .tab-bar label[for="from-rust"],
+#from-go:focus-visible ~ .tab-bar label[for="from-go"],
+#from-python:focus-visible ~ .tab-bar label[for="from-python"] {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.tab-panel { display: none; border-top: none; padding: 0; align-items: start; }
+#from-rust:checked ~ .panel-rust,
+#from-go:checked ~ .panel-go,
+#from-python:checked ~ .panel-python { display: grid; }
+
+.idea p.cost { padding-left: 0.9rem; border-left: 3px solid var(--rule); }
 
 /* ---------- cost ---------- */
 

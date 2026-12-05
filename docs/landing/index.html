@@ -40,12 +40,11 @@
         <span class="pill">runs real programs, nothing is stable yet</span>
         <h1>No garbage collector. No lifetime annotations.</h1>
         <p>Rask is a systems language with one rule: you can&rsquo;t store a reference. Borrow a value for a call or an expression, but not in a struct field and not as a return value. Nothing outlives what it points at, so there are no lifetimes to write.</p>
-        <p class="install-cmd"><code>curl -fsSL https://rask-lang.dev/install.sh | sh</code></p>
         <div class="actions">
-            <a class="btn solid" href="/book/learn/">Take the tour</a>
+            <a class="btn solid" href="/book/learn/README.html">Take the tour</a>
             <a class="btn outline" href="/book/">Read the book</a>
         </div>
-        <p class="install">Linux x86-64 and macOS on Apple silicon. <a href="/book/getting-started/installation.html">Other ways to install</a>.</p>
+        <p class="install">Install: <code>curl -fsSL https://rask-lang.dev/install.sh | sh</code></p>
     </div>
 
     <div>
@@ -56,40 +55,131 @@
 
 <section class="page">
     <h2>Why</h2>
+    <p class="lede prose">The languages with no garbage collector are hard to learn. The ones that are easy to learn have one. Rask is meant to be easy to learn and have none.</p>
 
-    <div class="prose">
-        <p>Careful Rust already avoids lifetimes: no references in structs, indices instead, clone when it isn&rsquo;t hot. The compiler doesn&rsquo;t know that rule, so every codebase half-follows it.</p>
-        <p class="claim">Rask makes it the rule.</p>
-    </div>
-
-    <div class="idea">
-        <div>
-            <p>One <code>&amp;'a str</code> in a Rust struct field puts <code>'a</code> on that struct, on every struct that holds it, and on every function that hands one back. Rask has no <code>'a</code> to spread.</p>
-            <p>A signature marks only the exceptions: <code>mutate</code> when the call changes its argument, <code>take</code> when it keeps it. No mark means it only looks.</p>
+    <div class="tabs">
+        <input type="radio" name="from" id="from-rust" checked>
+        <input type="radio" name="from" id="from-go">
+        <input type="radio" name="from" id="from-python">
+        <div class="tab-bar">
+            <span>Coming from</span>
+            <label for="from-rust">Rust</label>
+            <label for="from-go">Go</label>
+            <label for="from-python">Python</label>
         </div>
-        <figure class="window runnable">
-            <figcaption><span>borrow.rk</span></figcaption>
-<pre><code>struct Item {
-    name: string
-    price: i64
+
+        <div class="idea tab-panel panel-rust">
+            <div>
+                <p>Careful Rust already avoids lifetimes: no references in structs, indices instead, clone when it isn&rsquo;t hot. The compiler doesn&rsquo;t know that rule, so every codebase half-follows it. Rask makes it the rule.</p>
+                <ul>
+                    <li>No <code>'a</code>. A reference can&rsquo;t be stored, so there is nothing to annotate.</li>
+                    <li>No <code>&amp;</code> and <code>&amp;mut</code>. A parameter only looks unless it says <code>mutate</code> or <code>take</code>, and <code>mutate</code> is written at the call too.</li>
+                    <li>One <code>string</code> that copies like an integer, where Rust has <code>String</code> and <code>&amp;str</code>.</li>
+                    <li><code>T or E</code> with no <code>Ok()</code> and <code>Err()</code> around the values.</li>
+                </ul>
+                <p class="cost">It costs you returning a reference, and a <code>.clone()</code> to copy anything over 16 bytes.</p>
+            </div>
+            <figure class="window runnable">
+                <figcaption><span>cart.rk</span></figcaption>
+<pre><code>struct Cart {
+    items: Vec&lt;string&gt;
+    total: i64
 }
 
-// `cart` is borrowed for the call. The caller still
-// owns it afterwards, and no signature says so.
-func total(cart: Vec&lt;Item&gt;) -&gt; i64 {
-    mut sum: i64 = 0
-    for item in cart { sum += item.price }
-    return sum
+func add(
+    mutate cart: Cart,
+    item: string,
+    kr: i64,
+) {
+    cart.items.push(item)
+    cart.total += kr
+}
+
+func summary(cart: Cart) -&gt; string {
+    let n = cart.items.len()
+    return "{n} items, {cart.total} kr"
 }
 
 func main() {
-    mut cart = Vec.new()
-    cart.push(Item(name: "coffee", price: 45))
-    cart.push(Item(name: "beans", price: 120))
+    mut cart = Cart(
+        items: Vec.new()
+        total: 0
+    )
+    add(mutate cart, "coffee", 45)
+    add(mutate cart, "beans", 120)
 
-    println("{cart.len()} items, {total(cart)} kr")
+    println(summary(cart))
 }</code></pre>
-        </figure>
+            </figure>
+        </div>
+
+        <div class="idea tab-panel panel-go">
+            <div>
+                <p>If you write Go, Rask will feel familiar: it is quick to learn, and tasks and channels work with no <code>async</code>. What changes is that there is no garbage collector, and that a nil pointer or an ignored <code>err</code> is a compile error instead of something that fails later. It is also meant for more than servers and backends.</p>
+                <ul>
+                    <li>No garbage collector. A value is freed when its owner goes out of scope.</li>
+                    <li>No nil. A value that may be missing is a <code>T?</code>, and using it unchecked is a compile error.</li>
+                    <li>An error can&rsquo;t be dropped by accident. Ignoring one is written out: <code>catch _ =&gt;</code>.</li>
+                    <li>A file you forget to close is a compile error. So is a task you start and never join.</li>
+                </ul>
+                <p class="cost">It costs you thinking about who owns a value: a large one moves when you hand it over, and copying it is a <code>.clone()</code>.</p>
+            </div>
+            <figure class="window runnable">
+                <figcaption><span>contact.rk</span></figcaption>
+<pre><code>struct User {
+    name: string
+    email: string?
+}
+
+func contact(user: User) -&gt; string {
+    return user.email
+        ?? "{user.name} has no email"
+}
+
+func main() {
+    let ola = User(
+        name: "Ola"
+        email: "ola@fjord.no"
+    )
+    let kari = User(
+        name: "Kari"
+        email: none
+    )
+    println(contact(ola))
+    println(contact(kari))
+}</code></pre>
+            </figure>
+        </div>
+
+        <div class="idea tab-panel panel-python">
+            <div>
+                <p>If you write Python, you are used to code that is quick to write and reads like plain words. Rask aims for the same: <code>i64 or ParseError</code>, <code>mutate cart</code>. What changes is that it compiles to a native program, so it runs fast, and that a missing value or an unhandled error is reported while you write, not when the program runs.</p>
+                <ul>
+                    <li>Types are checked before the program runs, and a local rarely needs one written.</li>
+                    <li>No <code>None</code> turning up three calls later. A missing value is a <code>T?</code> you have to handle.</li>
+                    <li>Errors are in the signature, <code>-&gt; i64 or ParseError</code>, not exceptions from somewhere below.</li>
+                    <li>The result is a native program with no interpreter to ship.</li>
+                </ul>
+                <p class="cost">It costs you writing types on struct fields and parameters, and <code>mut</code> on a name that changes.</p>
+            </div>
+            <figure class="window runnable">
+                <figcaption><span>counts.rk</span></figcaption>
+<pre><code>func main() {
+    let orders = ["tea", "milk", "tea"]
+
+    mut counts = Map.new()
+    for drink in orders {
+        let seen = counts.get(drink) ?? 0
+        counts.insert(drink, seen + 1)
+    }
+
+    for drink in ["tea", "juice"] {
+        let count = counts.get(drink) ?? 0
+        println("{drink}: {count}")
+    }
+}</code></pre>
+            </figure>
+        </div>
     </div>
 
     <div class="ledger">
@@ -119,7 +209,7 @@ func main() {
 
 <section class="page">
     <h2>Finding a race with sim mode</h2>
-    <p class="lede prose">Two tasks take money out of one account at the same time and sometimes overdraw it. A normal test run catches this about once in eight runs. <code>rask test --sim</code> catches it within a few seeds and gives you one that reproduces it every time.</p>
+    <p class="lede prose">Sim mode runs a test&rsquo;s tasks on one thread and lets a seed decide which task runs next, so an unlucky ordering can be found and then replayed. Here two tasks take money out of one account at the same time and sometimes overdraw it. A normal test run catches this about once in eight runs. <code>rask test --sim</code> catches it within a few seeds and gives you one that reproduces it every time.</p>
     <div class="actions">
         <a class="btn outline" href="/showcase/sim/">See how</a>
     </div>
@@ -130,36 +220,25 @@ func main() {
 
     <div class="status-grid">
         <div>
-            <h3>Runs today</h3>
+            <h3>Works today</h3>
             <ul>
-                <li>Native codegen via Cranelift, plus an interpreter that acts as the reference for what the answer should be</li>
-                <li>Ownership, moves, borrows, linear resources</li>
-                <li><code>Rack</code> and <code>Link</code> for graphs, on both backends</li>
-                <li>Structs, enums, generics, interfaces, <code>comptime</code></li>
-                <li><code>spawn</code>/<code>join</code>, channels, thread pools. On Linux a task is a preempted fiber on a pool of OS threads</li>
-                <li>A panic unwinds its task: <code>ensure</code> blocks run, locks release, and the joiner gets the panic back as an error</li>
-                <li>Packages, workspaces, watch mode, LSP</li>
+                <li>Compiles to native programs, and runs in the browser playground</li>
+                <li>Structs, enums, generics, interfaces</li>
+                <li>Tasks, channels and thread pools</li>
+                <li>Packages, a test runner, a formatter, a linter and editor support</li>
             </ul>
         </div>
         <div>
-            <h3>Not there yet</h3>
+            <h3>Know before you try</h3>
             <ul>
-                <li>Fibers are Linux only. On macOS every task is its own OS thread</li>
-                <li>Releases are built for Linux x86-64 and macOS on Apple silicon; nothing else yet</li>
-                <li>SIMD is a stub</li>
-            </ul>
-        </div>
-        <div>
-            <h3>Caveats</h3>
-            <ul>
-                <li><strong>Not memory-safe yet.</strong> The design is; this implementation isn&rsquo;t. Codegen still gets memory release wrong in known cases, so a correct program can still corrupt or leak</li>
-                <li>It&rsquo;s a solo project, so fixes land in waves</li>
-                <li>No compatibility promise: breaking changes land whenever a design turns out wrong</li>
+                <li><strong>Not memory-safe yet.</strong> The design is. The compiler still has bugs that leak or corrupt memory</li>
+                <li>Linux x86-64 and macOS on Apple silicon only</li>
+                <li>Breaking changes land whenever a design turns out wrong</li>
             </ul>
         </div>
     </div>
 
-    <p class="prose">Don&rsquo;t ship on it yet. If you need a language this year, use Rust or Go. Ideas and complaints are both welcome on <a href="https://github.com/rask-lang/rask/issues">GitHub issues</a>, and the <a href="/blog/">blog</a> has the longer argument.</p>
+    <p class="prose">It&rsquo;s not stable. Ideas and complaints are both welcome on <a href="https://github.com/rask-lang/rask/issues">GitHub issues</a>.</p>
 </section>
 
 </main>
