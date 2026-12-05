@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A value-mode `for` lends each element, and so it lends the element's
+// fields: destructuring the item first doesn't make a field yours to give
+// away (ctrl.loops/LP6, E0902).
+//
+// `eat(m.data)` was refused, but `let Msg(from, data) = m` then `eat(data)`
+// compiled: `eat` grew the Vec still inside `msgs`, and natively both freed
+// it (#1594).
+
+struct Msg {
+    from: string
+    data: Vec<u8>
+}
+
+func eat(take d: Vec<u8>) -> void {
+    println("{d.len()}")
+}
+
+func by_let(msgs: Vec<Msg>) {
+    for m in msgs {
+        let Msg(from, data) = m
+        // ERROR: `data` is still in `msgs` [E0902]
+        eat(data)
+    }
+}
+
+func by_match(msgs: Vec<Msg>) {
+    for m in msgs {
+        match m {
+            // ERROR: the same through a `match` arm [E0902]
+            Msg(from, data) => eat(data)
+        }
+    }
+}
+
+func by_tuple(pairs: Vec<(Vec<u8>, i64)>) {
+    for p in pairs {
+        let (d, n) = p
+        // ERROR: a tuple element likewise [E0902]
+        eat(d)
+    }
+}
+
+// A copy is the loop's to give.
+func fine(msgs: Vec<Msg>) {
+    for m in msgs {
+        let Msg(from, data) = m
+        eat(data.clone())
+        println(from)
+    }
+}
+
+func main() {
+    mut msgs: Vec<Msg> = []
+    msgs.push(Msg(from: "a", data: [1u8]))
+    fine(msgs)
+}

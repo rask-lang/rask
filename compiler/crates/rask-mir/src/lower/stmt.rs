@@ -2699,6 +2699,16 @@ impl<'a> MirLowerer<'a> {
             }
             self.locals.insert(binding.clone(), (local, field_ty));
         }
+        // The names are parts of `init`'s storage: a borrowed item's fields
+        // are as borrowed as the item (#1594).
+        let names: Vec<String> = fields
+            .iter()
+            .filter_map(|(_, p)| match &p.kind {
+                PatternKind::Ident(n) => Some(n.clone()),
+                _ => None,
+            })
+            .collect();
+        self.note_parts_named(init, &names, pattern.span);
         Ok(())
     }
 
@@ -2853,6 +2863,9 @@ impl<'a> MirLowerer<'a> {
                 .collect();
             self.note_linear_bindings(&bound);
         }
+        // As for a struct pattern: the names are parts of `init`'s storage.
+        let named: Vec<String> = names.iter().filter(|n| n.as_str() != "_").cloned().collect();
+        self.note_parts_named(init, &named, init.span);
         Ok(())
     }
 

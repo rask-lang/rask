@@ -86,6 +86,11 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
         if !func.moving_locals.contains_key(&l) {
             return None;
         }
+        // `let Msg(from, data) = m` in `for m in msgs`: the parts are as lent
+        // as the item they came out of (#1594).
+        if let Some(h) = func.holds.iter().find(|h| h.item == Some(p.root)) {
+            return Some(Lender::LoopItem { collection: h.collection.clone(), loop_at: h.at });
+        }
         if let Some(q) = func.inlined_params.iter().find(|q| q.local == p.root) {
             return (q.mode == ParamMode::Borrow)
                 .then(|| Lender::Part { from: p.from.clone(), matched_at: p.at, declared_at: q.at, of_closure: true });
