@@ -966,7 +966,7 @@ pub fn ownership_diagnostics(
         Ok(found) => found,
         Err(errors) => errors
             .into_iter()
-            .map(|e| Diagnostic::error(format!("internal compiler error: {e}")).with_code("E0999"))
+            .map(|e| Diagnostic::error(format!("internal compiler error: {e}")))
             .collect(),
     }
 }
