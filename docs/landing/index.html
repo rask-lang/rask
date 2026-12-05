@@ -114,7 +114,7 @@ func main() {
 
         <div class="idea tab-panel panel-go">
             <div>
-                <p>Tasks and channels, no <code>async</code>, and not much to learn. The difference is what the compiler refuses to build.</p>
+                <p>Go got the big things right: tasks that just block, no <code>async</code>, one tool that builds, tests and formats. Where it hurts is what compiles anyway: a nil pointer, an <code>err</code> nobody looked at, a file nobody closed. Rask keeps the first list and refuses to build the second.</p>
                 <ul>
                     <li>No garbage collector. A value is freed when its owner goes out of scope.</li>
                     <li>No nil. A value that may be missing is a <code>T?</code>, and using it unchecked is a compile error.</li>
@@ -152,7 +152,7 @@ func main() {
 
         <div class="idea tab-panel panel-python">
             <div>
-                <p>It reads close to Python: <code>for x in xs</code>, <code>"{name}"</code> like an f-string, and <code>rask run file.rk</code> to run a file.</p>
+                <p>Python is pleasant because nothing stands between you and the program: write a file, run it. The bill comes later: a <code>None</code> three calls deep, an exception nobody knew could be raised, an interpreter to install wherever it runs. Rask keeps <code>for x in xs</code>, <code>"{name}"</code> and <code>rask run file.rk</code>, and deals with the rest at compile time.</p>
                 <ul>
                     <li>Types are checked before the program runs, and a local rarely needs one written.</li>
                     <li>No <code>None</code> turning up three calls later. A missing value is a <code>T?</code> you have to handle.</li>
