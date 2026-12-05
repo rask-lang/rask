@@ -1187,7 +1187,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
                 && frame.refills(s, replaces).iter().any(|w| w.overlaps(r))
         })
     };
-    for (v, view) in &func.views {
+    for view in func.views.values() {
         if view.mutable && matches!(view.kind, ViewKind::Element { .. } | ViewKind::Field) {
             found.push(Finding::ViewMutable { view: view.clone() });
         }

@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a match arm that drops a linear resource (type.enums/PM5)
+//
+// A type pattern with no binding (`File => {}`) matches the resource and
+// lets it go. Nothing closed it, so it leaks.
+
+@resource
+struct File { fd: i32 }
+
+extend File {
+    func close(take self) {}
+}
+
+struct OpenError { detail: string }
+
+extend OpenError {
+    public func message(self) -> string {
+        return self.detail
+    }
+}
+
+func open_file() -> File or OpenError {
+    return File(fd: 1)
+}
+
+func drops_in_an_arm() {
+    let result = open_file()
+    // ERROR: the `File` arm drops the file without consuming it [E0816]
+    // ERROR: transitional, until the tree walk is deleted: `rask check` still
+    // runs the walk, which reports the file as never consumed [E0805]
+    match result {
+        File => {},
+        OpenError as e => {},
+    }
+}
+
+// FIX: bind it and consume it
+func closes_in_the_arm() {
+    let result = open_file()
+    match result {
+        File as file => file.close(),
+        OpenError as e => {},
+    }
+}
+
+func main() {}

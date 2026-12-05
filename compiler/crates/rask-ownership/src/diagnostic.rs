@@ -1629,10 +1629,20 @@ impl ToDiagnostic for crate::OwnershipError {
                     .with_why("linear values must be consumed exactly once — a payload nobody names would leak [ER42/ER43]")
             }
 
+            LinearWildcardDiscard { position: crate::LinearDiscardPosition::TypeTest { name }, type_name } => {
+                Diagnostic::error(format!("this arm would silently drop the linear `{}` it matches", type_name))
+                    .with_code("E0816")
+                    .with_primary(self.span, "a type test with no binding leaves the value unnamed")
+                    .with_help(format!("name the value and consume it: `{} as v`", name))
+                    .with_why("linear values must be consumed exactly once — a value nobody names would leak [ER42/ER43]")
+            }
+
             LinearWildcardDiscard { position, type_name } => {
                 use crate::LinearDiscardPosition;
                 let (label, help) = match position {
-                    LinearDiscardPosition::Unnamed { .. } => unreachable!("handled above"),
+                    LinearDiscardPosition::Unnamed { .. } | LinearDiscardPosition::TypeTest { .. } => {
+                        unreachable!("handled above")
+                    }
                     LinearDiscardPosition::Scrutinee => (
                         format!("`_` would silently drop linear value of type `{}`", type_name),
                         "name the value with `name` (or `Type as name`) and consume it on every arm".to_string(),

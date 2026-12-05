@@ -12,6 +12,27 @@ pub struct FieldMove {
     pub at: rask_ast::Span,
 }
 
+/// A linear part a pattern matched without naming it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DroppedPart {
+    pub position: DropPosition,
+    /// The part's type, for messages.
+    pub ty: String,
+    pub at: rask_ast::Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DropPosition {
+    /// `_` over the whole value, or over a tuple element.
+    Whole,
+    /// `_` in a variant's or struct's field, or a field a `..` leaves out.
+    Field { constructor: String, field: Option<String>, index: Option<usize> },
+    /// A variant tested by its bare name: `Open` against `Open(Conn)`.
+    Unnamed { variant: String, index: usize, arity: usize },
+    /// A type test with no binding on a `T or E`: `File => {}`.
+    TypeTest { name: String },
+}
+
 /// A `Heap` freed by `drop`.
 #[derive(Debug, Clone)]
 pub struct HandDrop {
@@ -220,6 +241,9 @@ pub struct MirFunction {
     /// Where `drop(x)` freed a `Heap` by hand: the block it freed, and the
     /// argument as written when it is a field path (`h.inner`), for messages.
     pub hand_drops: Vec<HandDrop>,
+    /// Where a pattern over a value this frame owns matched a linear part
+    /// and named nothing for it: the part is dropped.
+    pub dropped_parts: Vec<DroppedPart>,
     /// Block scopes, by id. Scope 0 is the body.
     pub scopes: Vec<Scope>,
     /// The scope each named variable was declared in. A variable ends with

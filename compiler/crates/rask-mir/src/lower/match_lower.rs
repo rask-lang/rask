@@ -1836,6 +1836,16 @@ impl<'a> MirLowerer<'a> {
     ) {
         let checked = self.ctx.lookup_raw_type(scrutinee.id).map(std::borrow::Cow::into_owned);
         self.note_parts(pattern, scrutinee, scrutinee_ty, checked.as_ref());
+        if let Some(ty) = checked.as_ref().filter(|_| self.owns_scrutinee(scrutinee)) {
+            let mut bound = Vec::new();
+            self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut bound);
+            self.note_linear_bindings(&bound);
+            let mut dropped = Vec::new();
+            self.unnamed_linear(pattern, scrutinee_ty, ty, &mut dropped);
+            for part in dropped {
+                self.builder.note_dropped_part(part);
+            }
+        }
         // `rows.find(…)? as m`, `State.Running(job) =>` over `self.state`:
         // a payload that isn't Copy is what the scrutinee views.
         if let (rask_ast::expr::PatternKind::Constructor { fields, .. }, Some(from)) =
@@ -1882,6 +1892,127 @@ impl<'a> MirLowerer<'a> {
             if let Some((local, _)) = self.locals.get(&name).cloned() {
                 self.retain_bound_copy(local, &ty);
             }
+        }
+    }
+
+    /// Whether matching `scrutinee` hands its value to the pattern: a
+    /// temporary (`open(2)? as c`), or a linear variable, whose variant
+    /// test settles it. Storage read in place (`p.a`, `v[0]`, a view)
+    /// still belongs to its owner.
+    pub(super) fn owns_scrutinee(&self, scrutinee: &Expr) -> bool {
+        match &scrutinee.kind {
+            ExprKind::Ident(name) => self.locals.get(name).is_some_and(|&(l, _)| self.builder.is_linear(l)),
+            ExprKind::Field { .. } | ExprKind::Index { .. } => false,
+            _ => !self.expr_views.contains_key(&scrutinee.id),
+        }
+    }
+
+    /// The linear bindings of a pattern over an owned scrutinee are owed
+    /// themselves (mem.linear/L5).
+    pub(super) fn note_linear_bindings(&mut self, bound: &[(String, Type)]) {
+        for (name, ty) in bound {
+            if !self.ctx.type_defs.is_linear_value(ty) {
+                continue;
+            }
+            if let Some(&(local, _)) = self.locals.get(name) {
+                self.builder.note_linear(local);
+            }
+        }
+    }
+
+    /// Where `pattern` matches a linear value and names nothing for it: a
+    /// `_`, a bare variant name, a field a `..` leaves out, a type test
+    /// with no binding. Over an owned scrutinee each one drops it.
+    fn unnamed_linear(&self, pattern: &Pattern, mir_ty: &MirType, ty: &Type, out: &mut Vec<crate::DroppedPart>) {
+        use rask_ast::expr::PatternKind;
+        use crate::{DropPosition, DroppedPart};
+        let linear = |t: &Type| self.ctx.type_defs.is_linear_value(t);
+        let shown = |t: &Type| self.ctx.type_defs.resolve_type_names(t).to_string();
+        let push = |out: &mut Vec<DroppedPart>, position, t: &Type, at| out.push(DroppedPart { position, ty: shown(t), at });
+        match &pattern.kind {
+            PatternKind::Wildcard if linear(ty) => push(out, DropPosition::Whole, ty, pattern.span),
+            PatternKind::Ident(name) => match self.pattern_target(pattern) {
+                Some(rask_types::PatternTarget::Variant { variant, .. }) => {
+                    let payload = self.enum_variant_payload(ty, variant).map(|(_, p)| p).unwrap_or_default();
+                    for (index, t) in payload.iter().enumerate().filter(|(_, t)| linear(t)) {
+                        let position = DropPosition::Unnamed { variant: name.clone(), index, arity: payload.len() };
+                        push(out, position, t, pattern.span);
+                    }
+                }
+                Some(rask_types::PatternTarget::Side { err, .. }) => {
+                    if let Type::Result { ok, err: e } = ty {
+                        let side = if *err { e } else { ok };
+                        if linear(side) {
+                            // The written name is resolved away (`File#190`); the type reads the same.
+                            push(out, DropPosition::TypeTest { name: shown(side) }, side, pattern.span);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            PatternKind::TypePat { ty: written, binding: None } => {
+                let name = super::type_pat_name(written);
+                if let (Type::Result { ok, err }, Ok(err_side)) = (ty, self.pattern_is_err_side(pattern, &name, mir_ty)) {
+                    let side = if err_side { err } else { ok };
+                    if linear(side) {
+                        push(out, DropPosition::TypeTest { name: shown(side) }, side, pattern.span);
+                    }
+                }
+            }
+            PatternKind::Constructor { name, fields } => {
+                let Some((_, payload)) = self.enum_variant_payload(ty, name) else { return };
+                for (index, (pat, t)) in fields.iter().zip(payload.iter()).enumerate() {
+                    if matches!(pat.kind, PatternKind::Wildcard) {
+                        if linear(t) {
+                            let position = DropPosition::Field { constructor: name.clone(), field: None, index: Some(index) };
+                            push(out, position, t, pat.span);
+                        }
+                    } else {
+                        self.unnamed_linear(pat, &self.ctx.type_to_mir(t), t, out);
+                    }
+                }
+            }
+            PatternKind::Struct { name, fields, rest } => {
+                let named: Vec<(String, Type)> = match self.enum_variant_payload(ty, name) {
+                    Some((Some(names), payload)) => names.into_iter().zip(payload).collect(),
+                    Some((None, _)) => return,
+                    None => match self.struct_fields_of(ty) {
+                        Some(fields) => fields,
+                        None => return,
+                    },
+                };
+                let field_position =
+                    |f: &str| DropPosition::Field { constructor: name.clone(), field: Some(f.to_string()), index: None };
+                for (field_name, pat) in fields {
+                    let Some((_, t)) = named.iter().find(|(n, _)| n == field_name) else { continue };
+                    if matches!(pat.kind, PatternKind::Wildcard) {
+                        if linear(t) {
+                            push(out, field_position(field_name), t, pat.span);
+                        }
+                    } else {
+                        self.unnamed_linear(pat, &self.ctx.type_to_mir(t), t, out);
+                    }
+                }
+                if *rest {
+                    for (field_name, t) in &named {
+                        if linear(t) && !fields.iter().any(|(n, _)| n == field_name) {
+                            push(out, field_position(field_name), t, pattern.span);
+                        }
+                    }
+                }
+            }
+            PatternKind::Tuple(pats) => {
+                let Type::Tuple(elems) = ty else { return };
+                for (pat, t) in pats.iter().zip(elems) {
+                    self.unnamed_linear(pat, &self.ctx.type_to_mir(t), t, out);
+                }
+            }
+            PatternKind::Or(alts) => {
+                for alt in alts {
+                    self.unnamed_linear(alt, mir_ty, ty, out);
+                }
+            }
+            _ => {}
         }
     }
 

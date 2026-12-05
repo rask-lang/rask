@@ -50,6 +50,7 @@ impl BlockBuilder {
             parts: Default::default(),
             discards: Default::default(),
             hand_drops: Default::default(),
+            dropped_parts: Default::default(),
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -231,6 +232,10 @@ impl BlockBuilder {
         self.function.linear_locals.insert(local);
     }
 
+    pub fn is_linear(&self, local: LocalId) -> bool {
+        self.function.linear_locals.contains(&local)
+    }
+
     /// `local` holds `none`, which owes nothing.
     pub fn note_empty(&mut self, local: LocalId) {
         self.function.empty_values.insert(local);
@@ -239,6 +244,12 @@ impl BlockBuilder {
     /// A pattern bound `part.local` out of `part.root`'s storage.
     pub fn note_part(&mut self, part: crate::Part) {
         self.function.parts.push(part);
+    }
+
+    pub fn note_dropped_part(&mut self, part: crate::DroppedPart) {
+        if !self.function.dropped_parts.contains(&part) {
+            self.function.dropped_parts.push(part);
+        }
     }
 
     pub fn note_hand_drop(&mut self, drop: crate::HandDrop) {

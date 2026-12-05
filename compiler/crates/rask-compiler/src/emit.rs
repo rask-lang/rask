@@ -789,6 +789,17 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 }
                 Finding::UseAfterDiscard { name, used, discarded } => (K::UseAfterDiscard { name, discarded_at: discarded }, used),
                 Finding::DropOfOwnedField { path, root, ty, at } => (K::DropOfAnOwnedField { path, root, field_ty: ty }, at),
+                Finding::DroppedPart(p) => {
+                    use rask_mir::DropPosition as D;
+                    use rask_ownership::LinearDiscardPosition as L;
+                    let position = match p.position {
+                        D::Whole => L::Scrutinee,
+                        D::Field { constructor, field, index } => L::Field { constructor, field, index },
+                        D::Unnamed { variant, index, arity } => L::Unnamed { variant, index, arity },
+                        D::TypeTest { name } => L::TypeTest { name },
+                    };
+                    (K::LinearWildcardDiscard { position, type_name: p.ty }, p.at)
+                }
                 Finding::GaveAwayBorrowed { name, at, owner } => match owner {
                     Lender::Param { declared_at, is_mutate, of_closure } => {
                         (K::ConsumeBorrowedParam { name, declared_at, is_mutate, sink: None, of_closure }, at)

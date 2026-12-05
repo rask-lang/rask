@@ -876,6 +876,8 @@ pub enum LinearDiscardPosition {
         index: usize,
         arity: usize,
     },
+    /// A type test with no binding on a `T or E`: `File => {}`.
+    TypeTest { name: String },
 }
 
 /// User-friendly access kind for error messages.

@@ -11308,6 +11308,11 @@ impl<'a> MirLowerer<'a> {
         let payload_ty = self.presence_payload_type(inner, &scrutinee_ty);
         self.bind_presence_payload(name, inner, &val, &payload_ty, is_niche);
         self.note_parts_named(inner, &[name.to_string()], inner.span);
+        if let Some(Type::Result { ok, .. }) = self.ctx.lookup_raw_type(inner.id).as_deref() {
+            if self.owns_scrutinee(inner) {
+                self.note_linear_bindings(&[(name.to_string(), (**ok).clone())]);
+            }
+        }
         if let Some((bound, _)) = self.locals.get(name).cloned() {
             self.carry_view(bound, name, &val, inner.span);
             // `s.next? as n` reads the box where `s` keeps it. A bare

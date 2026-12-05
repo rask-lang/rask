@@ -132,6 +132,9 @@ pub enum Finding {
     /// A `Heap` freed by `drop` straight out of a field of `root`, which
     /// still releases it: freed twice.
     DropOfOwnedField { path: String, root: String, ty: String, at: Span },
+    /// A pattern over a value this frame owns matched a linear part and
+    /// named nothing for it.
+    DroppedPart(crate::DroppedPart),
     /// A value the frame doesn't own handed on: a parameter without
     /// `take`, or a closure's capture.
     GaveAwayBorrowed { name: String, at: Span, owner: Lender },
@@ -1169,6 +1172,7 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         .collect();
     found.extend(carried);
     found.extend(owned_field_drops(func));
+    found.extend(func.dropped_parts.iter().cloned().map(Finding::DroppedPart));
     found
 }
 
@@ -1428,6 +1432,7 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         Finding::UseAfterMove(u) => (u.used.start, u.moved.start),
         Finding::UseAfterDiscard { used, discarded, .. } => (used.start, discarded.start),
         Finding::DropOfOwnedField { at, .. } => (at.start, at.end),
+        Finding::DroppedPart(p) => (p.at.start, p.at.end),
         Finding::GaveAwayBorrowed { at, .. } | Finding::ReturnedBorrowed { at, .. } => (at.start, 0),
         Finding::MutateLeftEmpty { consumed_at, .. } => (consumed_at.start, 0),
         Finding::EnsureMaybeConsumed { ensure_at: at, .. }
