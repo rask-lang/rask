@@ -54,7 +54,7 @@ impl BlockBuilder {
             box_scopes: Default::default(),
             field_moves: Default::default(),
             const_locals: Default::default(),
-            lent_wraps: Default::default(),
+            copies_in: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             carrying_tasks: Default::default(),
@@ -283,9 +283,9 @@ impl BlockBuilder {
         }) == Some(true)
     }
 
-    /// `local` wraps an argument for a borrowed parameter.
-    pub fn note_lent_wrap(&mut self, local: LocalId) {
-        self.function.lent_wraps.insert(local);
+    /// Building `local` copies what goes into it and hands nothing on.
+    pub fn note_copy_in(&mut self, local: LocalId) {
+        self.function.copies_in.insert(local);
     }
 
     /// `local` holds a `Local` box, or something with one inside.

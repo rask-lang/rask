@@ -1351,7 +1351,7 @@ impl<'a> MirLowerer<'a> {
                 let coerced = self.coerce_arg(op, mir_ty, &dst_ty);
                 if let MirOperand::Local(w) = &coerced.0 {
                     if borrowed && before != Some(*w) {
-                        self.builder.note_lent_wrap(*w);
+                        self.builder.note_copy_in(*w);
                     }
                 }
                 coerced

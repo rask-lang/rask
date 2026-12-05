@@ -1073,6 +1073,7 @@ impl<'a> MirLowerer<'a> {
         obj_ty: MirType,
     ) -> Result<TypedOperand, LoweringError> {
         let result = self.builder.alloc_temp(obj_ty.clone());
+        self.builder.note_copy_in(result);
 
         // Shallow copy: the whole value, at its real size. Copying it a word
         // at a time read and wrote past the end of any enum whose size isn't

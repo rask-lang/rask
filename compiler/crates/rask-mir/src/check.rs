@@ -699,7 +699,7 @@ impl Frame<'_> {
             MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => {
                 self.variable(*interface_object).into_iter().collect()
             }
-            MirStmtKind::Assign { dst, .. } | MirStmtKind::Store { addr: dst, .. } if self.func.lent_wraps.contains(dst) => {
+            MirStmtKind::Assign { dst, .. } | MirStmtKind::Store { addr: dst, .. } if self.func.copies_in.contains(dst) => {
                 Vec::new()
             }
             MirStmtKind::Assign { rvalue: MirRValue::WrapSome(op), .. } => self.op_variable(op).into_iter().collect(),
