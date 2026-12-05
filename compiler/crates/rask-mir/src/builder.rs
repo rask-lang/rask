@@ -51,6 +51,7 @@ impl BlockBuilder {
             discards: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
+            chain_bindings: Default::default(),
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
@@ -249,6 +250,13 @@ impl BlockBuilder {
     pub fn note_dropped_part(&mut self, part: crate::DroppedPart) {
         if !self.function.dropped_parts.contains(&part) {
             self.function.dropped_parts.push(part);
+        }
+    }
+
+    /// First note wins: `(a? as x && b) && c` blames `b`, the test right after.
+    pub fn note_chain_binding(&mut self, binding: crate::ChainBinding) {
+        if !self.function.chain_bindings.iter().any(|b| b.local == binding.local) {
+            self.function.chain_bindings.push(binding);
         }
     }
 

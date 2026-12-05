@@ -191,6 +191,7 @@ fn build(owned: &[(String, Release, MirType)]) -> MirFunction {
         discards: Default::default(),
         hand_drops: Default::default(),
         dropped_parts: Default::default(),
+        chain_bindings: Default::default(),
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),

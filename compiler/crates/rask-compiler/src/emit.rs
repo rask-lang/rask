@@ -789,6 +789,9 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 }
                 Finding::UseAfterDiscard { name, used, discarded } => (K::UseAfterDiscard { name, discarded_at: discarded }, used),
                 Finding::DropOfOwnedField { path, root, ty, at } => (K::DropOfAnOwnedField { path, root, field_ty: ty }, at),
+                Finding::BoundMidChain { name, ty, at, next_test } => {
+                    (K::ResourceBoundMidChain { name, type_name: ty, next_test }, at)
+                }
                 Finding::DroppedPart(p) => {
                     use rask_mir::DropPosition as D;
                     use rask_ownership::LinearDiscardPosition as L;

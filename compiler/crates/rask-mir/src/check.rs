@@ -135,6 +135,9 @@ pub enum Finding {
     /// A pattern over a value this frame owns matched a linear part and
     /// named nothing for it.
     DroppedPart(crate::DroppedPart),
+    /// A resource bound by a test with another test after it in an `&&`
+    /// chain: where that test fails, nothing can consume it.
+    BoundMidChain { name: String, ty: String, at: Span, next_test: Span },
     /// A value the frame doesn't own handed on: a parameter without
     /// `take`, or a closure's capture.
     GaveAwayBorrowed { name: String, at: Span, owner: Lender },
@@ -566,6 +569,10 @@ impl Frame<'_> {
         let on_try = self.func.try_exits.contains(&block);
 
         for &l in &self.func.linear_locals {
+            // Reported once, where it was bound.
+            if self.func.chain_bindings.iter().any(|b| b.local == l) {
+                continue;
+            }
             let maybe = match owes(state.get(&l).copied()) {
                 Owes::All => false,
                 Owes::Some => true,
@@ -1173,6 +1180,12 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
     found.extend(carried);
     found.extend(owned_field_drops(func));
     found.extend(func.dropped_parts.iter().cloned().map(Finding::DroppedPart));
+    found.extend(func.chain_bindings.iter().map(|b| Finding::BoundMidChain {
+        name: name(b.local),
+        ty: b.ty.clone(),
+        at: b.at,
+        next_test: b.next_test,
+    }));
     found
 }
 
@@ -1433,6 +1446,7 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         Finding::UseAfterDiscard { used, discarded, .. } => (used.start, discarded.start),
         Finding::DropOfOwnedField { at, .. } => (at.start, at.end),
         Finding::DroppedPart(p) => (p.at.start, p.at.end),
+        Finding::BoundMidChain { at, .. } => (at.start, at.end),
         Finding::GaveAwayBorrowed { at, .. } | Finding::ReturnedBorrowed { at, .. } => (at.start, 0),
         Finding::MutateLeftEmpty { consumed_at, .. } => (consumed_at.start, 0),
         Finding::EnsureMaybeConsumed { ensure_at: at, .. }

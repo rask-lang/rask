@@ -1839,6 +1839,7 @@ impl<'a> MirLowerer<'a> {
         if let Some(ty) = checked.as_ref().filter(|_| self.owns_scrutinee(scrutinee)) {
             let mut bound = Vec::new();
             self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut bound);
+            bound.retain(|(_, t)| self.part_owes(t));
             self.note_linear_bindings(&bound);
             let mut dropped = Vec::new();
             self.unnamed_linear(pattern, scrutinee_ty, ty, &mut dropped);
@@ -1916,8 +1917,19 @@ impl<'a> MirLowerer<'a> {
             }
             if let Some(&(local, _)) = self.locals.get(name) {
                 self.builder.note_linear(local);
+                self.linear_bindings.insert(local, self.ctx.type_defs.resolve_type_names(ty).to_string());
             }
         }
+    }
+
+    /// Whether a part of this type, read out of an aggregate by a pattern,
+    /// is owed by the reader. A `Heap<T>` (or `Heap<T>?`) slot isn't: storing
+    /// it consumed it, and the aggregate's release frees the block, which is
+    /// what makes `Cons(i64, Heap<List>)` free its whole chain. A `@resource`
+    /// is: nothing but an explicit consume ever closes one.
+    fn part_owes(&self, ty: &Type) -> bool {
+        let heap_slot = ty.heap_payload().is_some() || ty.as_option().is_some_and(|t| t.heap_payload().is_some());
+        !heap_slot && self.ctx.type_defs.is_linear_value(ty)
     }
 
     /// Where `pattern` matches a linear value and names nothing for it: a
@@ -1926,7 +1938,7 @@ impl<'a> MirLowerer<'a> {
     fn unnamed_linear(&self, pattern: &Pattern, mir_ty: &MirType, ty: &Type, out: &mut Vec<crate::DroppedPart>) {
         use rask_ast::expr::PatternKind;
         use crate::{DropPosition, DroppedPart};
-        let linear = |t: &Type| self.ctx.type_defs.is_linear_value(t);
+        let linear = |t: &Type| self.part_owes(t);
         let shown = |t: &Type| self.ctx.type_defs.resolve_type_names(t).to_string();
         let push = |out: &mut Vec<DroppedPart>, position, t: &Type, at| out.push(DroppedPart { position, ty: shown(t), at });
         match &pattern.kind {

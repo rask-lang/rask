@@ -33,6 +33,20 @@ pub enum DropPosition {
     TypeTest { name: String },
 }
 
+/// A resource bound by a test that has another test after it in an `&&`
+/// chain. Where the later test fails, the else can't see the name, so
+/// nothing could consume what it holds.
+#[derive(Debug, Clone)]
+pub struct ChainBinding {
+    pub local: LocalId,
+    /// The binding's type, for messages.
+    pub ty: String,
+    /// The test that bound it.
+    pub at: rask_ast::Span,
+    /// The test right after it.
+    pub next_test: rask_ast::Span,
+}
+
 /// A `Heap` freed by `drop`.
 #[derive(Debug, Clone)]
 pub struct HandDrop {
@@ -244,6 +258,8 @@ pub struct MirFunction {
     /// Where a pattern over a value this frame owns matched a linear part
     /// and named nothing for it: the part is dropped.
     pub dropped_parts: Vec<DroppedPart>,
+    /// Resources bound mid-chain; each leaks where a later test fails.
+    pub chain_bindings: Vec<ChainBinding>,
     /// Block scopes, by id. Scope 0 is the body.
     pub scopes: Vec<Scope>,
     /// The scope each named variable was declared in. A variable ends with

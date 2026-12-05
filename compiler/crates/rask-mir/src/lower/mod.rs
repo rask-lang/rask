@@ -2323,6 +2323,9 @@ pub struct MirLowerer<'a> {
     /// or map, the container too: a link stored into the element is recorded
     /// against it (`emit_link_store`).
     pub(crate) placed_locals: HashMap<LocalId, Option<stmt::ElementHolder>>,
+    /// Each variable a pattern or `? as` bound that owes a consume, with its
+    /// type shown for messages.
+    pub(crate) linear_bindings: HashMap<LocalId, String>,
     /// While a `for` body over a sequence is lowered: its exits to the
     /// enclosing function, each with the loop's variables it moved.
     pub(crate) seq_exits: Option<SeqExits>,
@@ -4941,6 +4944,7 @@ impl<'a> MirLowerer<'a> {
             c_callback: false,
             addressed_locals: std::collections::HashSet::new(),
             placed_locals: HashMap::new(),
+            linear_bindings: HashMap::new(),
             seq_exits: None,
             parent_name: func_name,
             pointer_checks: PointerChecks::of(&fn_decl.attrs),

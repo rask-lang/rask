@@ -11257,7 +11257,19 @@ impl<'a> MirLowerer<'a> {
     ) -> Result<(), LoweringError> {
         let rhs_block = self.builder.create_block();
         if matches!(op, BinOp::And) {
+            let before = self.locals.clone();
             self.lower_cond_to(left, rhs_block, on_false)?;
+            // A resource bound on the left leaks where `right` fails: the
+            // chain's else can't see it, so nothing could consume it.
+            for (local, _) in self.locals.values() {
+                if before.values().any(|(l, _)| l == local) {
+                    continue;
+                }
+                if let Some(ty) = self.linear_bindings.get(local) {
+                    let ty = ty.clone();
+                    self.builder.note_chain_binding(crate::ChainBinding { local: *local, ty, at: left.span, next_test: right.span });
+                }
+            }
             self.builder.switch_to_block(rhs_block);
             return self.lower_cond_to(right, on_true, on_false);
         }
