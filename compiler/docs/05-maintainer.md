@@ -12,7 +12,7 @@ Practical reference for working in the codebase.
 | Add a new AST node | `rask-ast/src/expr.rs`, `stmt.rs`, or `decl.rs` |
 | Add a built-in type method | `rask-stdlib/` (type checker) + `rask-interp/src/builtins/` (runtime) |
 | Change type checking rules | `rask-check/src/checker/check_expr.rs`, `check_stmt.rs` |
-| Change ownership rules | `rask-ownership/src/lib.rs` |
+| Change ownership rules | `rask-mir/src/check/` (verdict and messages) |
 | Change error messages | `rask-diagnostics/` or the stage's error module |
 | Add a CLI command | `rask-cli/src/main.rs` + `rask-cli/src/commands/` |
 | Add an interpreter stdlib module | `rask-interp/src/stdlib/` + `rask-interp/src/value.rs` (ModuleKind) |
@@ -43,8 +43,9 @@ every stage in order:
 
 6. **`rask-types`** — Handle it in `check_stmt.rs`. Type-check the body.
 
-7. **`rask-ownership`** — Handle it in the ownership checker. Verify borrows
-   are valid.
+7. **`rask-mir/src/check`** — Usually nothing: the ownership check runs on the
+   MIR the new statement lowers to. Check its errors still point at the right
+   source.
 
 8. **`rask-interp`** — Handle it in `exec_stmt.rs`. Execute the body at scope
    exit.

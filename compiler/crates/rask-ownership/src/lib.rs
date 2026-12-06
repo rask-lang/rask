@@ -7,23 +7,17 @@
 //! - Aliasing rules: shared XOR exclusive access
 
 mod state;
-mod error;
 mod field_reuse;
 mod replaces;
 mod link_stores;
 mod callees;
 mod borrowed_tasks;
-mod diagnostic;
 mod resize;
 mod pointers;
 
 pub use field_reuse::field_reuses;
 
 pub use state::{BindingState, BorrowMode, BorrowScope, ActiveBorrow};
-pub use error::{
-    EnsureHold, Lender, LinearDiscardPosition, LinkEscape, MoveReason, OwnershipError, OwnershipErrorKind,
-    PointerLoss, PointerSink, Sink,
-};
 
 use std::collections::{HashMap, HashSet};
 
@@ -160,8 +154,6 @@ struct WithBindingInfo {
 struct ForMutateInfo {
     /// The binding the collection belongs to.
     root: String,
-    /// Binding variable names (e.g. ["item"])
-    binding_names: Vec<String>,
 }
 
 /// Where a name was declared: the block, and whether it is a parameter.
@@ -483,10 +475,6 @@ struct PartOf {
 /// A `for` binding the loop lends.
 #[derive(Clone)]
 struct LoopItem {
-    /// The loop.
-    span: Span,
-    /// The collection, for messages.
-    from: String,
     /// The loop variable's declaration.
     decl: Option<u32>,
 }
@@ -1889,10 +1877,7 @@ impl<'a> OwnershipChecker<'a> {
                 let held = if *mutate || walks_place { self.held_source(iter) } else { None };
                 let pushed = held.is_some();
                 if let Some(root) = held {
-                    self.active_for_mutates.push(ForMutateInfo {
-                        root,
-                        binding_names: binding_names.clone(),
-                    });
+                    self.active_for_mutates.push(ForMutateInfo { root });
                 }
                 let saved_items = self.borrowed_loop_items.clone();
                 let saved_parts = self.parts.clone();
@@ -1908,12 +1893,8 @@ impl<'a> OwnershipChecker<'a> {
                 let _lends = *mutate || lender.is_some();
                 for name in &binding_names {
                     match &lender {
-                        Some(from) => {
-                            let item = LoopItem {
-                                span: stmt.span,
-                                from: from.0.clone(),
-                                decl: self.decl_id(name),
-                            };
+                        Some(_) => {
+                            let item = LoopItem { decl: self.decl_id(name) };
                             self.borrowed_loop_items.insert(name.clone(), item);
                         }
                         None => {
@@ -2040,7 +2021,7 @@ impl<'a> OwnershipChecker<'a> {
                 // after it had gone into the list, and a linked list of
                 // resources couldn't be built one node at a time.
                 if matches!(op, UnaryOp::Heap) {
-                    self.consume_into_owner(operand, Sink::Heap);
+                    self.consume_into_owner(operand);
                 }
             }
             ExprKind::Call { func, args } => {
@@ -2424,36 +2405,8 @@ impl<'a> OwnershipChecker<'a> {
                 // A task block is the exception: it runs once, so a resource it
                 // captures is its to consume, and it has to (`L1`), the same
                 // as a resource a function body acquires.
-                // conc.async/S5: a task that leaves its block carries what it
-                // names, and a lent parameter isn't the frame's to carry. The
-                // task would read it after the caller freed it (#2033). A Copy
-                // value is copied in, so it crosses.
-                if is_task && !borrows_frame {
-                    for name in &captures {
-                        let first = Self::first_use(body, name);
-                        if self.capture_is_copy(name, first) {
-                            continue;
-                        }
-                        if let Some(_lender) = self.lender_of(name) {
-                            // `x: T` is Copy for some `T` and not others, so
-                            // each call that fixes `T` decides.
-                            let generic = first.and_then(|e| self.program.node_types.get(&e.id)).filter(|t| {
-                                t.mentions_type_param(&|n| self.type_params_in_scope.iter().any(|p| p == n))
-                            });
-                            if let (Some(_ty), Some(_func)) = (generic, self.current_fn) {
-                                continue;
-                            }
-                        }
-                    }
-                }
-
                 let mut stranded: Vec<(String, Option<String>)> = Vec::new();
                 if carries {
-                    for name in &captures {
-                        if !self.capture_is_copy(name, Self::first_use(body, name)) && !self.outlives_this_call(name) {
-                            self.report_part_owner_changed(name, &[], name.clone(), "move", expr.span, None);
-                        }
-                    }
                     for name in &resource_captures {
                         if !is_task {
                             let ty = self.binding_types.get(name).map(|t| self.program.types.resolve_type_names(t).to_string());
@@ -3639,7 +3592,6 @@ impl<'a> OwnershipChecker<'a> {
                             BindingState::PointerDead { .. } => {}
                         }
                     }
-                    self.report_part_owner_changed(&source_name, &[], source_name.clone(), "move", span, None);
                     if matches!(expr.kind, ExprKind::Ident(_)) {
                         self.moving_reads.insert(expr.id);
                     }
@@ -5360,24 +5312,6 @@ impl<'a> OwnershipChecker<'a> {
             }
         }
     }
-    /// Best-effort display name for a resource-typed value, recursing through
-    /// `T or E` to name whichever side is actually linear (E0834: a bare
-    /// statement whose type is `Handle<T> or E` still leaks the handle).
-    fn resource_type_display(&self, ty: &Type) -> String {
-        match ty {
-            Type::Named(id) | Type::Generic { base: id, .. } => self.program.types.type_name(*id),
-            Type::Result { ok, err } => {
-                if self.program.types.is_linear_value(ok) {
-                    self.resource_type_display(ok)
-                } else {
-                    self.resource_type_display(err)
-                }
-            }
-            // A tuple or an array names its parts, and `Display` alone
-            // prints a registered one as `<type#7>`.
-            _ => self.program.types.resolve_type_names(ty).to_string(),
-        }
-    }
 
     /// What must hold wherever control leaves the body: every resource consumed,
     /// every `mutate` parameter refilled. Reported at each `return` as well as at
@@ -5442,20 +5376,6 @@ impl<'a> OwnershipChecker<'a> {
     }
 
 
-
-    /// Whose `name` is, when it's only borrowed here: a lent parameter, a
-    /// `for` item the collection still holds, a `with` binding. A task that
-    /// leaves would carry it and free it (S6) while its owner still has it:
-    /// `for v in vs { spawn { v.len() }.detach() }` freed every element twice.
-    fn lender_of(&self, name: &str) -> Option<crate::Lender> {
-        if self.outlives_this_call(name) {
-            return Some(crate::Lender::Caller);
-        }
-        if let Some(item) = self.loop_item(name) {
-            return Some(crate::Lender::Loop(item.from.clone()));
-        }
-        self.borrowed_with.get(name).map(|(_, from)| crate::Lender::With(from.clone()))
-    }
 
     /// A borrowed or `mutate` parameter, not shadowed by a local of the same name.
     fn outlives_this_call(&self, name: &str) -> bool {
@@ -5593,9 +5513,6 @@ impl<'a> OwnershipChecker<'a> {
     }
 
     fn consume_binding(&mut self, name: &str, span: Span, _sink: Option<&str>) {
-        // Reported, and the consume still goes ahead: the mistake is when it
-        // happens, and refusing it would add "never consumed" on top.
-        self.report_part_owner_changed(name, &[], name.to_string(), "give away", span, None);
         // O11: a const is not the function's to give away. Every function sees
         // the same one, so a move would leave the others holding nothing —
         // which is what happened: the move was tracked per function, so the
@@ -5617,7 +5534,7 @@ impl<'a> OwnershipChecker<'a> {
         if let Some((_matched_at, PartOf { from: _, .. })) = self.parts.get(name).cloned() {
             return;
         }
-        if let Some(LoopItem { span: _loop_at, from: _, .. }) = self.loop_item(name).cloned() {
+        if self.loop_item(name).is_some() {
             return;
         }
         if let Some((_with_at, _from)) = self.borrowed_with.get(name).cloned() {
@@ -5835,31 +5752,6 @@ impl<'a> OwnershipChecker<'a> {
         }
     }
 
-    /// The live part read out of `place` or out of something inside it, if
-    /// any: `n` from `if (*first).next? as n` for `first` or `first.next`,
-    /// but not for `first.label`.
-    ///
-    /// `except` leaves out the part bound at that span. A `for mutate` item
-    /// or a `with` element stands for its collection: writing it writes the
-    /// collection.
-    fn part_inside(&self, root: &str, fields: &[String], except: Option<Span>) -> Option<(String, Span, String)> {
-        let alias = self.element_alias_of(root);
-        let mut places = vec![(root.to_string(), fields)];
-        if let Some(collection) = alias {
-            places.push((collection, &[][..]));
-        }
-        self.parts.held.iter().rev().find_map(|(name, at, of)| {
-            if except == Some(*at) {
-                return None;
-            }
-            let (r, f) = of.owner.as_ref()?;
-            places
-                .iter()
-                .any(|(root, fields)| r == root && (f.starts_with(fields) || fields.starts_with(f)))
-                .then(|| (name.clone(), *at, of.from.clone()))
-        })
-    }
-
     fn goes_through_index(expr: &Expr) -> bool {
         match &expr.kind {
             ExprKind::Index { .. } => true,
@@ -5870,30 +5762,7 @@ impl<'a> OwnershipChecker<'a> {
         }
     }
 
-    /// The collection a `for mutate` item or a `with` element is a place in.
-    fn element_alias_of(&self, name: &str) -> Option<String> {
-        if let Some(fm) = self.active_for_mutates.iter().rev().find(|f| f.binding_names.iter().any(|b| b == name)) {
-            return Some(fm.root.clone());
-        }
-        if self.borrowed_with.contains_key(name) {
-            return self.ptr_lenders.get(name).cloned();
-        }
-        None
-    }
 
-
-    fn report_part_owner_changed(
-        &mut self,
-        root: &str,
-        fields: &[String],
-        _shown: String,
-        _operation: &str,
-        _span: Span,
-        except: Option<Span>,
-    ) -> bool {
-        let Some((_part, _part_at, _from)) = self.part_inside(root, fields, except) else { return false };
-        true
-    }
 
     /// A place rooted in a value this frame can see, rendered for a message:
     /// `s`, `s.next`, `(*first).next`, `xs[…]`. `None` for anything else, such
@@ -6361,18 +6230,13 @@ impl<'a> OwnershipChecker<'a> {
             ExprKind::Tuple(elems) | ExprKind::Array(elems) => {
                 for e in elems {
                     self.check_expr(e);
-                    self.consume_into_owner(e, Sink::Element);
+                    self.consume_into_owner(e);
                 }
             }
-            ExprKind::StructLit { name, fields, .. } => {
-                let ty = self
-                    .node_ty(&expr.id)
-                    .map(|t| self.resource_type_display(t))
-                    .unwrap_or_else(|| name.clone());
+            ExprKind::StructLit { fields, .. } => {
                 for f in fields {
                     self.check_expr(&f.value);
-                    let into = Sink::StructField { ty: ty.clone(), field: f.name.clone() };
-                    self.consume_into_owner(&f.value, into);
+                    self.consume_into_owner(&f.value);
                 }
             }
             _ => {}
@@ -6409,14 +6273,7 @@ impl<'a> OwnershipChecker<'a> {
                 _ => false,
             });
         if takes_owned {
-            // Through the same door as a listed field, so a base that is
-            // itself a field read, `..o.h`, is a view stored as an owner
-            // rather than a silent second owner.
-            let ty = self
-                .node_ty(&expr.id)
-                .map(|t| self.resource_type_display(t))
-                .unwrap_or_default();
-            self.consume_into_owner(base, Sink::StructField { ty, field: "..".to_string() });
+            self.consume_into_owner(base);
         }
     }
 
@@ -6425,12 +6282,8 @@ impl<'a> OwnershipChecker<'a> {
             ExprKind::MethodCall { object, method, args, .. }
                 if self.names_a_variant(object, method) =>
             {
-                let variant = match Self::render_place(object) {
-                    Some(o) => format!("{}.{}", o, method),
-                    None => method.clone(),
-                };
                 for arg in args {
-                    self.consume_into_owner(&arg.expr, Sink::Payload { variant: variant.clone() });
+                    self.consume_into_owner(&arg.expr);
                 }
             }
             _ => {}
@@ -6438,7 +6291,7 @@ impl<'a> OwnershipChecker<'a> {
     }
 
     /// One value handed to an owner: an aggregate's part or a `Heap`'s payload.
-    fn consume_into_owner(&mut self, expr: &Expr, _into: Sink) {
+    fn consume_into_owner(&mut self, expr: &Expr) {
         let ExprKind::Ident(name) = &expr.kind else {
             return;
         };

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-//! Ownership and borrowing errors.
+//! Ownership and borrowing errors the MIR check reports.
 
 use rask_ast::Span;
-use thiserror::Error;
 
 /// An ownership or borrowing error.
 #[derive(Debug, Clone)]
@@ -35,10 +34,9 @@ pub enum MoveReason {
 }
 
 /// The kind of ownership error.
-#[derive(Debug, Clone, Error)]
+#[derive(Debug, Clone)]
 pub enum OwnershipErrorKind {
     /// Value was moved and can no longer be used.
-    #[error("value `{name}` was already moved")]
     UseAfterMove {
         name: String,
         moved_at: Span,
@@ -47,7 +45,6 @@ pub enum OwnershipErrorKind {
 
     /// Value was moved on some paths but not all (e.g. one `if` branch),
     /// then used after the paths merged. Maybe-moved is treated as moved (O3).
-    #[error("value `{name}` may have been moved")]
     UseAfterMaybeMove {
         name: String,
         /// One branch's move site.
@@ -57,15 +54,13 @@ pub enum OwnershipErrorKind {
 
     /// conc.async/S5: a task that leaves its block names something it only
     /// borrows.
-    #[error("a task that outlives this block reads `{name}`, which is only borrowed")]
     TaskCapturesBorrow {
         name: String,
-        lender: Lender,
+        lender: super::Loaner,
     },
 
     /// mem.closures/CV4: a carrying closure holds a value that can't be
     /// cloned, so the closure itself couldn't be.
-    #[error("a closure that carries its captures can't hold `{captured}`: `{ty}` isn't Cloneable")]
     CarriesUncloneable {
         captured: String,
         ty: String,
@@ -73,7 +68,6 @@ pub enum OwnershipErrorKind {
 
     /// mem.borrowing/S5: `mut x = value.field` on a non-Copy field — a second,
     /// writable name for storage the source still holds.
-    #[error("`{binding}` and `{path}` would be the same `{field_ty}`, both writable")]
     MutableFieldView {
         binding: String,
         path: String,
@@ -84,7 +78,6 @@ pub enum OwnershipErrorKind {
     /// owns what it holds: `out.items = src.items`, `Bag(items: src.items)`,
     /// `v.push(src.items)`. The read is a view, so the two would be one value
     /// with two owners.
-    #[error("`{path}` would get a second owner")]
     FieldViewStored {
         into: Sink,
         path: String,
@@ -97,7 +90,6 @@ pub enum OwnershipErrorKind {
     },
 
     /// mem.borrowing/S3: a borrowed parameter, or a view into one, returned.
-    #[error("`{path}` belongs to the caller — returning it hands out a second name for it")]
     BorrowedFieldEscapes {
         /// `self.value`, `p.items`, or just `b` for the whole parameter.
         path: String,
@@ -116,7 +108,6 @@ pub enum OwnershipErrorKind {
     ///
     /// Storing a box in a field moves it in and the aggregate's release gives it
     /// back. A hand-drop is a second owner, and both of them run.
-    #[error("`{path}` belongs to `{root}` — dropping it here frees it twice")]
     DropOfAnOwnedField {
         /// `h.inner`, `direct.inner`.
         path: String,
@@ -133,7 +124,6 @@ pub enum OwnershipErrorKind {
     /// own vector on the other. One name, two owners — freeing it corrupts the
     /// map, not freeing it leaks — so the shape is rejected and the copy is
     /// written down.
-    #[error("`{call}` hands back what `{holder}` still holds, and this would give it a second owner")]
     LentValueEscapes {
         /// Where it was going.
         into: Sink,
@@ -154,7 +144,6 @@ pub enum OwnershipErrorKind {
     /// mem.borrowing/S3 at a `take`: a value a container lent, handed to a
     /// `take self` method or a `take` parameter. `obj.get(k)!.as_array()` gave
     /// the method a value the map still holds, so two owners freed one buffer.
-    #[error("`{call}` lends what `{holder}` still holds, and `{method}` takes it")]
     LentValueGivenAway {
         /// `obj.get(…)`.
         call: String,
@@ -172,7 +161,6 @@ pub enum OwnershipErrorKind {
     /// mem.borrowing/E4, S5: `mut x = collection[key]` (or a lookup or pick)
     /// on an element that isn't Copy. The binding would be a second writable
     /// name for storage the collection still owns.
-    #[error("`{binding}` and `{call}` would be the same `{elem_ty}`, both writable")]
     MutableElementView {
         binding: String,
         elem_ty: String,
@@ -188,7 +176,6 @@ pub enum OwnershipErrorKind {
     /// read it again — the same line was an error in one body and fine in the
     /// next (#1079). A Copy const never reaches here: a scalar, a `string` or a
     /// small struct is copied into the `take`, under PM6b.
-    #[error("cannot give away `{name}` — it's a const")]
     ConsumeConst {
         name: String,
         /// What the value was being handed to, when it has a name.
@@ -203,7 +190,6 @@ pub enum OwnershipErrorKind {
     /// straight to a `take` parameter or a `take self` method with nothing said.
     /// For a `@resource` that's a double-close the caller can't see; for a plain
     /// value it's a use of something already given away.
-    #[error("cannot give away `{name}` — it's borrowed, not owned")]
     ConsumeBorrowedParam {
         name: String,
         /// The parameter's declaration, to point at and to suggest `take` on.
@@ -225,7 +211,6 @@ pub enum OwnershipErrorKind {
     /// StringBuilder.new()`. What it isn't is a way to give the value away: PM2
     /// promises the caller their value is still there when the call returns, and
     /// nothing checked that anything was put back.
-    #[error("gave `{name}` away and didn't put anything back")]
     MutateParamLeftEmpty {
         name: String,
         /// Where it was consumed.
@@ -238,7 +223,6 @@ pub enum OwnershipErrorKind {
     },
 
     /// S5: `p.f` written over while `name`, a view of it, is still in scope.
-    #[error("`{path}` written over while `{name}` views it")]
     ViewOutlivedReplace {
         name: String,
         path: String,
@@ -252,7 +236,6 @@ pub enum OwnershipErrorKind {
     /// `let name = p.f` moved the field out, or a `take self` call on it
     /// did (no `name` then), and this reads it (or the value around it)
     /// before a refill puts one back.
-    #[error("`{path}` read after it was moved out")]
     TakenFieldRead {
         path: String,
         name: Option<String>,
@@ -261,13 +244,11 @@ pub enum OwnershipErrorKind {
     },
 
     /// conc.sync/SH7: a task-local `Shared` captured by a task block.
-    #[error("this `Shared` is task-local and cannot be sent")]
     LocalSharedSent {
         name: String,
     },
 
     /// conc.async/B4: two arguments a callee may use at the same time conflict.
-    #[error("these arguments may run at the same time: {what}")]
     ParallelArgsConflict {
         what: String,
         other_span: Span,
@@ -275,19 +256,16 @@ pub enum OwnershipErrorKind {
 
     /// mem.racks/RK16: a borrowing task, or the code beside it, shares a rack
     /// with the other side and writes through a link or a rack, or stores a link.
-    #[error("a task that shares a rack with the code beside it changes it")]
     SharedGraphWrite {
         what: String,
     },
 
     /// mem.racks/RK20: a function a `Staged` buffer keeps captured a link or a
     /// `Local` box.
-    #[error("the function a `Staged` buffer keeps can't hold a link")]
     StagedFnHoldsLink,
 
     /// conc.async/B2: a borrowing task, or the code before its join, writes a
     /// place the other side touches.
-    #[error("a task and the code before its join both touch `{name}`, and one writes it")]
     SideConflict {
         name: String,
         /// The other side writes it too, rather than only reading.
@@ -297,7 +275,6 @@ pub enum OwnershipErrorKind {
 
     /// conc.async/B3: a borrowing task and the code beside it each name
     /// something that has to stay on one thread.
-    #[error("a task and the code beside it both name a value that has to stay on one thread")]
     SideTaskBound {
         name: String,
         other: String,
@@ -309,7 +286,6 @@ pub enum OwnershipErrorKind {
     /// mem.ownership/T2: a value carrying a `Link` captured by a task block.
     /// A link is a node's address; two tasks holding it would both write the
     /// node.
-    #[error("`{name}` holds a link, which can't go to another task")]
     LinkSent {
         name: String,
         /// The captured value's type, for the message.
@@ -325,7 +301,6 @@ pub enum OwnershipErrorKind {
     /// is dangling — with nothing deleted, so the use-after-delete rule never
     /// looks at it. A link is Copy and escapes freely, which is the point of a
     /// link and also exactly what block-scoped borrowing exists to stop.
-    #[error("`{link}` would outlive the rack it points into")]
     LinkOutlivesRack {
         link: String,
         /// The rack, when this body declared it.
@@ -345,7 +320,6 @@ pub enum OwnershipErrorKind {
     /// `scene.nodes[h].f = x` needs `mutate scene`. Exempting links let
     /// `func combat_round(world: Rack<Entity>) { t.health -= e.damage }` mutate
     /// every node behind a signature promising the rack was only read.
-    #[error("cannot write through `{link}` — nothing here grants writing this rack's nodes")]
     NodeWriteNeedsWritableRack {
         link: String,
         /// The rack, when this body can name it. `None` when the link came in as
@@ -361,7 +335,6 @@ pub enum OwnershipErrorKind {
 
     /// analysis.fourth-option: an unnamed delete through a parameter that didn't
     /// declare `deleting`. The caller was never told its links could die here.
-    #[error("`{operation}` through `{param}` deletes nodes the caller never named")]
     UndeclaredDelete {
         param: String,
         operation: String,
@@ -371,7 +344,6 @@ pub enum OwnershipErrorKind {
     /// `Vec`, a `Map`, an optional, a tuple, an enum payload. The obligation falls
     /// back to the whole binding, and `where_` says which shape forced that so the
     /// root-named error doesn't read like a bug.
-    #[error("`{name}` holds a resource in {where_} and must be used before the end of this block")]
     ResourceNotConsumedOpaque {
         name: String,
         where_: String,
@@ -379,7 +351,6 @@ pub enum OwnershipErrorKind {
 
     /// mem.linear/L1: assigning over a linear binding that still holds a
     /// value nobody consumed.
-    #[error("`{name}` still holds a value that has to be consumed")]
     LinearOverwritten {
         name: String,
         /// As in `ResourceNotConsumed`.
@@ -387,7 +358,6 @@ pub enum OwnershipErrorKind {
     },
 
     /// Resource type not consumed before scope exit.
-    #[error("`{name}` must be used before the end of this block")]
     ResourceNotConsumed {
         name: String,
         /// The calls that consume it, as the fix should spell them
@@ -398,7 +368,6 @@ pub enum OwnershipErrorKind {
     /// H1: a resource-typed value produced by an expression statement is
     /// never bound to anything, so it's dropped unconsumed the instant it's
     /// produced (e.g. `spawn { ... }` with no `let`).
-    #[error("value of resource type `{type_name}` is dropped without being consumed")]
     ResourceDiscardedAsStatement {
         type_name: String,
     },
@@ -406,7 +375,6 @@ pub enum OwnershipErrorKind {
     /// mem.linear/L1 for an `Owned<T>` local: `own` allocated and nothing
     /// consumed it. Kept apart from `ResourceNotConsumed` because the fix is
     /// `drop(name)`, not `.close()`.
-    #[error("`{name}` must be dropped before the end of this block")]
     OwnedNotConsumed {
         name: String,
     },
@@ -414,7 +382,6 @@ pub enum OwnershipErrorKind {
     /// mem.linear/L1 on the error path: a `try` after a resource is acquired
     /// and before it is committed. If the call fails, the error leaves the
     /// function and the resource is never consumed.
-    #[error("`{name}` would leak if this fails")]
     ResourceLeaksOnTry {
         name: String,
         /// Where the resource was acquired.
@@ -426,7 +393,6 @@ pub enum OwnershipErrorKind {
     /// committing its cleanup. Every `try` in that window was already an error
     /// (ResourceLeaksOnTry); a panic is the exit nothing in the source marks,
     /// and there is no destructor behind it, so the window has to be empty.
-    #[error("`{name}` has no cleanup committed yet")]
     ResourceCommitDeferred {
         name: String,
         /// Where the resource was acquired.
@@ -436,7 +402,6 @@ pub enum OwnershipErrorKind {
 
     /// mem.linear/L4: an `ensure` in the commit window whose body doesn't
     /// consume the resource — `ensure c.peek()` reads it and commits nothing.
-    #[error("nothing in this `ensure` consumes `{name}`")]
     EnsureConsumesNothing {
         name: String,
         /// Where the resource was acquired.
@@ -447,7 +412,6 @@ pub enum OwnershipErrorKind {
     /// A closure that outlives its frame would carry a linear value into an
     /// environment that can never consume it: the body may not give a
     /// capture away (mem.closures/CM4), and nothing else ever will.
-    #[error("`{name}` must be consumed, and a closure can't consume what it captures")]
     LinearCaptureCarried {
         name: String,
         ty: Option<String>,
@@ -456,7 +420,6 @@ pub enum OwnershipErrorKind {
     /// A `Heap` read out of an aggregate this frame owns was given away. The
     /// aggregate's release frees it too: `if (*first).next? as n { drop(n) }`
     /// freed the block twice.
-    #[error("cannot give away `{name}` — `{from}` still holds it")]
     GiveAwayHeldPart {
         name: String,
         /// The place `name` reads, rendered: `(*first).next`.
@@ -469,7 +432,6 @@ pub enum OwnershipErrorKind {
     /// The place a held part reads was given away, moved, replaced or
     /// resized while the part was still live: `if (*first).next? as n {
     /// drop(first); use(n) }` read a freed box.
-    #[error("cannot {operation} `{owner}` while `{part}` reads a box inside it")]
     PartOwnerChanged {
         /// The place being changed, rendered: `first`, `s.next`.
         owner: String,
@@ -484,7 +446,6 @@ pub enum OwnershipErrorKind {
     /// A part matched out of a borrowed value was given away. `match s {
     /// Full(c) => close(c) }` with `s` only lent: `c` is the caller's too,
     /// so consuming it closes a handle they still hold.
-    #[error("cannot give away `{name}` — it's part of `{from}`, which is borrowed")]
     ConsumeBorrowedPart {
         name: String,
         /// The borrowed value the pattern took `name` out of.
@@ -496,7 +457,6 @@ pub enum OwnershipErrorKind {
 
     /// ctrl.loops/LP6: a value-mode loop's element given away. The loop lends
     /// each element; the collection still holds it.
-    #[error("cannot give away `{name}` — the loop only lends it out of `{from}`")]
     ConsumeLoopItem {
         name: String,
         /// The collection or sequence the loop walks.
@@ -510,7 +470,6 @@ pub enum OwnershipErrorKind {
 
     /// A `with` binding given away. The block reaches into its source; the
     /// source still holds the value when the block ends.
-    #[error("cannot give away `{name}` — `with` only lends it out of `{from}`")]
     ConsumeWithBinding {
         name: String,
         /// What the `with` reads: `s` for `s.write()`.
@@ -526,7 +485,6 @@ pub enum OwnershipErrorKind {
     /// makes the closure version worse is that nothing bounds how many times
     /// a closure runs, so one consume in the body is any number of consumes
     /// at runtime.
-    #[error("cannot consume `{name}` — a closure can't give away what it captured")]
     ConsumeBorrowedCapture {
         name: String,
         /// Where the closure literal is.
@@ -540,7 +498,6 @@ pub enum OwnershipErrorKind {
     /// A closure returns a non-Copy capture, or a part of one. The body may
     /// not give a capture away (`mem.closures/CM4`): every call would hand
     /// out the same value again.
-    #[error("`{path}` is the closure's capture — returning it hands out a second name for it")]
     BorrowedCaptureEscapes {
         /// `b`, `b.items`.
         path: String,
@@ -553,7 +510,6 @@ pub enum OwnershipErrorKind {
 
     /// A place an `ensure` still needs was given away while the ensure was
     /// scheduled to run (ctrl.ensure/C6).
-    #[error("`{name}` is given away while an `ensure` still needs it")]
     EnsureReadsMoved {
         name: String,
         why: EnsureHold,
@@ -563,7 +519,6 @@ pub enum OwnershipErrorKind {
     /// C4: an ensured resource is consumed on some paths but not all, and the
     /// paths merge before scope exit. Which cleanup runs would depend on hidden
     /// runtime state, so it's a compile error (ctrl.ensure/C3–C4).
-    #[error("consumption of `{name}` depends on which path ran")]
     EnsureMaybeConsumed {
         name: String,
         /// Where the ensure was scheduled.
@@ -574,7 +529,6 @@ pub enum OwnershipErrorKind {
 
 
     /// Structural mutation inside `with` block on non-pool collection (W2).
-    #[error("cannot {operation} `{collection}` inside `with` block — {collection} can reallocate")]
     WithBlockStructuralMutation {
         collection: String,
         operation: String,
@@ -586,7 +540,6 @@ pub enum OwnershipErrorKind {
 
     /// RK1 with W2/LP14: the rack node a `with` or `for mutate` holds a
     /// place in, deleted while it does.
-    #[error("the node holding `{collection}` is deleted while it's in use")]
     HeldNodeDeleted {
         /// The held source as written: `a.items`.
         collection: String,
@@ -599,7 +552,6 @@ pub enum OwnershipErrorKind {
 
     /// mem.unsafe/PT3: a pointer used after what it points into changed
     /// size, moved, was replaced, or went out of scope.
-    #[error("`{name}` points into `{pointee}`, which is gone or has moved")]
     PointerDangles {
         name: String,
         pointee: String,
@@ -609,7 +561,6 @@ pub enum OwnershipErrorKind {
 
     /// mem.unsafe/PT2: a pointer into this frame going somewhere that
     /// outlives what it points into.
-    #[error("a pointer into `{pointee}` would outlive it")]
     PointerEscapes {
         pointee: String,
         into: PointerSink,
@@ -617,7 +568,6 @@ pub enum OwnershipErrorKind {
 
     /// mem.unsafe/PT4: a write through a pointer into something a `with` or
     /// `for mutate` holds a place in.
-    #[error("writing through a pointer into `{pointee}` while it's held")]
     PointerWriteUnderView {
         pointee: String,
         holder_span: Span,
@@ -625,7 +575,6 @@ pub enum OwnershipErrorKind {
     },
 
     /// LP14: structural mutation during `for mutate`
-    #[error("cannot {operation} `{collection}` during `for mutate` — invalidates iteration")]
     ForMutateStructuralMutation {
         collection: String,
         operation: String,
@@ -637,7 +586,6 @@ pub enum OwnershipErrorKind {
     },
 
     /// LP16: passing `for mutate` item to `take` parameter
-    #[error("cannot pass `{item}` to `take` parameter — item is borrowed from collection")]
     ForMutateTakeItem {
         item: String,
         collection: String,
@@ -645,7 +593,6 @@ pub enum OwnershipErrorKind {
     },
 
     /// D1: use after discard
-    #[error("use of discarded value `{name}`")]
     UseAfterDiscard {
         name: String,
         discarded_at: Span,
@@ -654,7 +601,6 @@ pub enum OwnershipErrorKind {
     /// SL2 / MC3: a closure that points at what it captured outlives one of
     /// those. `points_at` is the local it points at, when a local's block is
     /// what limits it; otherwise the limit is a borrow it captured.
-    #[error("closure `{name}` outlives what it points at")]
     ScopeLimitedClosureEscapes {
         name: String,
         points_at: Option<String>,
@@ -664,7 +610,6 @@ pub enum OwnershipErrorKind {
 
     /// A spawned task writes a capture nothing reads back. The task works on a
     /// copy that dies with it, so the write goes nowhere.
-    #[error("`{name}` is written in a task and nothing reads it back")]
     TaskWriteLost {
         name: String,
         /// The task block.
@@ -674,7 +619,6 @@ pub enum OwnershipErrorKind {
     /// MC2: a variable a live closure captures mutably, touched by something
     /// else. `holder` is the closure's binding, `second_closure` says whether
     /// the thing touching it is another closure capturing the same variable.
-    #[error("`{name}` is already mutably captured by `{holder}`")]
     MutableCaptureConflict {
         name: String,
         holder: String,
@@ -687,7 +631,6 @@ pub enum OwnershipErrorKind {
     /// Either the whole scrutinee is linear and `_` discards it, or a pattern
     /// position inside a destructure (variant payload, struct field, tuple
     /// element) is linear and the user wrote `_` there.
-    #[error("`_` here would silently drop linear value of type `{type_name}`")]
     LinearWildcardDiscard {
         /// Where the discard happens (whole scrutinee vs nested field).
         position: LinearDiscardPosition,
@@ -697,7 +640,6 @@ pub enum OwnershipErrorKind {
 
     /// ctrl.flow/CF37: a resource bound by a test with another test after it
     /// in the `&&` chain; when that test fails, nothing can consume it.
-    #[error("resource `{name}` is bound before another test, and leaks when that test fails")]
     ResourceBoundMidChain {
         name: String,
         type_name: String,
@@ -707,7 +649,6 @@ pub enum OwnershipErrorKind {
 
     /// conc.sync/SH9: a generic body `take`s a `Shared<T>`, and this call
     /// fixes `T` to a value that isn't consumed exactly once.
-    #[error("`take` needs a `Shared` holding a resource, and this call gives `{param}` = `{type_arg}`")]
     TakeInGenericInstance {
         /// Generic functions from the call down to the one that takes.
         chain: Vec<String>,
@@ -718,11 +659,10 @@ pub enum OwnershipErrorKind {
 
     /// conc.async/S5 per instantiation: a leaving task in a generic body reads
     /// a borrowed `x: T`, and this call makes `T` a type that moves.
-    #[error("a task in `{}` would carry `{name}`, a borrowed `{type_arg}`", chain.last().map(String::as_str).unwrap_or("?"))]
     TaskBorrowInGenericInstance {
         chain: Vec<String>,
         name: String,
-        lender: Lender,
+        lender: super::Loaner,
         type_arg: String,
         read_at: Span,
     },
@@ -730,7 +670,6 @@ pub enum OwnershipErrorKind {
     /// mem.resources/RC5 per instantiation: a generic body calls a method that
     /// drops or copies elements of a `Vec<T>`/`Map`, and this call makes `T`
     /// linear.
-    #[error("`{}` would {} a `{type_arg}` with `{method}`", chain.last().map(String::as_str).unwrap_or("?"), if *copies { "copy" } else { "drop" })]
     ElementLostInGenericInstance {
         chain: Vec<String>,
         param: String,
@@ -743,7 +682,6 @@ pub enum OwnershipErrorKind {
     /// mem.linear/L1–L2 per instantiation (#1366): a generic body that is fine
     /// for an ordinary `T` drops or reuses one, and this call makes `T` linear.
     /// Reported at the call, since the call is what made it wrong.
-    #[error("`{}` can't be called with {type_args}: {inner}", chain.last().map(String::as_str).unwrap_or("?"))]
     LinearInGenericInstance {
         /// Generic functions from the call down to the one with the problem.
         chain: Vec<String>,
@@ -753,17 +691,6 @@ pub enum OwnershipErrorKind {
         inner: Box<OwnershipErrorKind>,
         inner_span: Span,
     },
-}
-
-/// Who a borrowed name belongs to.
-#[derive(Debug, Clone)]
-pub enum Lender {
-    /// A borrowed or `mutate` parameter.
-    Caller,
-    /// A `for` item; the collection it's read out of.
-    Loop(String),
-    /// A `with … as` binding; the place it reaches into.
-    With(String),
 }
 
 /// Where a value is handed: every place it gets a new holder. The ownership
@@ -853,14 +780,6 @@ pub enum LinearDiscardPosition {
     /// A type test with no binding on a `T or E`: `File => {}`.
     TypeTest { name: String },
 }
-
-impl std::fmt::Display for OwnershipError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.kind)
-    }
-}
-
-impl std::error::Error for OwnershipError {}
 
 /// Why a place an `ensure` holds on to can't be given away (ctrl.ensure/C6).
 #[derive(Debug, Clone, PartialEq)]

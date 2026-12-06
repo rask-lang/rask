@@ -24,6 +24,8 @@ use rask_ast::Span;
 use crate::analysis::{cfg, uses};
 use crate::operand::BinOp;
 mod debts;
+pub mod error;
+mod diagnostic;
 pub mod lost_writes;
 pub mod views;
 
