@@ -1226,11 +1226,14 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
         })
     };
     let mut seen = HashSet::new();
-    let mut errors: Vec<(rask_mir::check::error::OwnershipErrorKind, Span)> = Vec::new();
+    // Each error with the unit that found it: a function, or a caller's
+    // blame of an instance it calls.
+    let mut errors: Vec<(rask_mir::check::error::OwnershipErrorKind, Span, (usize, Option<usize>))> = Vec::new();
     for (i, found) in findings.iter().enumerate() {
         for f in found.iter().filter(|f| !blamed_on_caller(&functions[i], f)) {
             if seen.insert(f.clone()) {
-                errors.push(convert(f.clone()));
+                let (kind, span) = convert(f.clone());
+                errors.push((kind, span, (i, None)));
             }
         }
         if functions[i].instance.is_some() {
@@ -1275,29 +1278,35 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         }
                     }
                 };
-                errors.push((kind, at));
+                errors.push((kind, at, (i, Some(j))));
             });
         }
     }
-    // Instances of one generic body word the same mistake with different
-    // types, so the text can't tell them apart. What it is and every place
-    // the error points at can: copies agree on both, and two mistakes behind
-    // one call differ in what the body did or where.
-    let mut sites = HashSet::new();
+    // Instances of one generic body find the same mistake once each, worded
+    // with their own types (`Vec<i64>`, `Vec<string>`), so no text tells the
+    // copies apart. Where they came from does: a mistake of one kind at one
+    // place is reported by the first unit that finds it, and a later unit's
+    // copy is dropped. Within one unit every error is its own mistake
+    // (`return if b { a } else { c }` is two), unless it prints identically.
+    use rask_mir::check::error::OwnershipErrorKind as K;
+    let mut claimed: HashMap<_, (usize, Option<usize>)> = HashMap::new();
+    let mut printed = HashSet::new();
     Ok(errors
         .into_iter()
-        .filter_map(|(kind, span)| {
-            use rask_mir::check::error::OwnershipErrorKind as K;
+        .filter_map(|(kind, span, unit)| {
             let inner = match &kind {
-                K::LinearInGenericInstance { inner, .. } => Some(std::mem::discriminant(&**inner)),
+                K::LinearInGenericInstance { inner, inner_span, .. } => {
+                    Some((std::mem::discriminant(&**inner), *inner_span))
+                }
                 _ => None,
             };
-            let key = (std::mem::discriminant(&kind), inner);
+            let key = (std::mem::discriminant(&kind), inner, span);
+            if *claimed.entry(key).or_insert(unit) != unit {
+                return None;
+            }
             let d = rask_diagnostics::ToDiagnostic::to_diagnostic(&rask_mir::check::error::OwnershipError { kind, span });
-            let mut points: Vec<Span> = d.labels.iter().map(|l| l.span).collect();
-            points.sort_by_key(|p| (p.file_id, p.start, p.end));
-            points.dedup();
-            sites.insert((key, span, points)).then_some(d)
+            let labels: Vec<_> = d.labels.iter().map(|l| (l.span, l.message.clone())).collect();
+            printed.insert((d.message.clone(), labels)).then_some(d)
         })
         .collect())
 }
