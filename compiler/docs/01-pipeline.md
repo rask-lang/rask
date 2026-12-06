@@ -191,8 +191,8 @@ for the deep dive.
 
 The ownership errors don't come from here. The MIR check
 (`rask-mir/src/check`) reports them, on the MIR built for every function, and
-its error types and messages live in `rask-mir/src/check/error.rs` and
-`diagnostic.rs`.
+its error types live in `rask-mir/src/check/error.rs` and their messages in
+`rask-mir/src/diagnostic.rs`.
 
 What this stage still does is walk the syntax tree and work out facts that
 lowering, mono and the interpreter need before any MIR exists: which closures

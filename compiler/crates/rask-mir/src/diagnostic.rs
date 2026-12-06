@@ -45,10 +45,10 @@ fn link_deleted_diagnostic(
         .with_why("a `Link<T>` is a pointer to a node, and `delete` frees the node — so every name for it dies at once. A field can survive, because the rack nulls it and the `?` makes you check; a local can't be reached by the rack, so the compiler proves here that you never follow one")
 }
 
-impl ToDiagnostic for super::error::OwnershipError {
+impl ToDiagnostic for crate::check::error::OwnershipError {
     fn to_diagnostic(&self) -> Diagnostic {
-        use super::error::OwnershipErrorKind::*;
-        use super::error::EnsureHold;
+        use crate::check::error::OwnershipErrorKind::*;
+        use crate::check::error::EnsureHold;
 
         match &self.kind {
             CarriesUncloneable { captured, ty } => Diagnostic::error(format!(
@@ -60,7 +60,7 @@ impl ToDiagnostic for super::error::OwnershipError {
             .with_why("every closure can be cloned, and cloning one clones what it carries, so a closure may only carry Cloneable values [mem.closures/CV4]"),
 
             TaskCapturesBorrow { name, lender } => {
-                use super::Loaner;
+                use crate::check::Loaner;
                 let (owner, help) = match lender {
                     Loaner::Caller => (
                         "the caller's, and the task may run after they free it".to_string(),
@@ -83,7 +83,7 @@ impl ToDiagnostic for super::error::OwnershipError {
             }
 
             TaskBorrowInGenericInstance { chain, name, lender, type_arg, read_at } => {
-                use super::Loaner;
+                use crate::check::Loaner;
                 let func = chain.last().map(String::as_str).unwrap_or("?");
                 let via = if chain.len() > 1 {
                     format!(" (reached through {})", chain.iter().map(|c| format!("`{}`", c)).collect::<Vec<_>>().join(" → "))
@@ -108,25 +108,25 @@ impl ToDiagnostic for super::error::OwnershipError {
             }
 
             UseAfterMove { name, moved_at, reason }
-                if matches!(reason, super::error::MoveReason::LinkDeleted) =>
+                if matches!(reason, crate::check::error::MoveReason::LinkDeleted) =>
             {
                 link_deleted_diagnostic(name, *moved_at, self.span, false, false)
             }
 
             UseAfterMaybeMove { name, moved_at, reason }
-                if matches!(reason, super::error::MoveReason::LinkDeleted) =>
+                if matches!(reason, crate::check::error::MoveReason::LinkDeleted) =>
             {
                 link_deleted_diagnostic(name, *moved_at, self.span, true, false)
             }
 
             UseAfterMove { name, moved_at, reason }
-                if matches!(reason, super::error::MoveReason::LinkRevoked) =>
+                if matches!(reason, crate::check::error::MoveReason::LinkRevoked) =>
             {
                 link_deleted_diagnostic(name, *moved_at, self.span, false, true)
             }
 
             UseAfterMaybeMove { name, moved_at, reason }
-                if matches!(reason, super::error::MoveReason::LinkRevoked) =>
+                if matches!(reason, crate::check::error::MoveReason::LinkRevoked) =>
             {
                 link_deleted_diagnostic(name, *moved_at, self.span, true, true)
             }
@@ -187,7 +187,7 @@ impl ToDiagnostic for super::error::OwnershipError {
             }
 
             FieldViewStored { into, path, root, field_ty, bound } => {
-                use super::error::Sink;
+                use crate::check::error::Sink;
                 // The value as written at the store: the field read, or the
                 // name that holds the view.
                 let shown = bound.as_ref().map(|(n, _)| n.as_str()).unwrap_or(path);
@@ -332,7 +332,7 @@ impl ToDiagnostic for super::error::OwnershipError {
             }
 
             LentValueEscapes { into, call, holder, lender, payload_ty, clone_form, lent_at } => {
-                use super::error::Sink;
+                use crate::check::error::Sink;
                 let verb = if matches!(into, Sink::Return) { "hand back" } else { "store" };
                 let fix = match clone_form {
                     Some(m) => format!(
@@ -480,7 +480,7 @@ impl ToDiagnostic for super::error::OwnershipError {
                     _ => "does something to it a linear value can't take".to_string(),
                 };
                 let inner_message =
-                    super::error::OwnershipError { kind: (**inner).clone(), span: *inner_span }.to_diagnostic().message;
+                    crate::check::error::OwnershipError { kind: (**inner).clone(), span: *inner_span }.to_diagnostic().message;
                 let via = if chain.len() > 1 {
                     format!(" (reached through {})", chain.iter().map(|c| format!("`{}`", c)).collect::<Vec<_>>().join(" → "))
                 } else {
@@ -602,7 +602,7 @@ impl ToDiagnostic for super::error::OwnershipError {
             }
 
             UseAfterMove { name, moved_at, reason } => {
-                use super::error::MoveReason;
+                use crate::check::error::MoveReason;
                 let (note, help) = match reason {
                     MoveReason::Type(rask_check::MoveCause::SizeExceedsThreshold { type_name, size }) => (
                         format!(
@@ -677,7 +677,7 @@ impl ToDiagnostic for super::error::OwnershipError {
             }
 
             UseAfterMaybeMove { name, moved_at, reason } => {
-                use super::error::MoveReason;
+                use crate::check::error::MoveReason;
                 let note = match reason {
                     MoveReason::Type(rask_check::MoveCause::Resource { type_name }) => format!(
                         "`{}` is @resource — moved on one branch but not the other",
@@ -842,7 +842,7 @@ impl ToDiagnostic for super::error::OwnershipError {
             LinkOutlivesRack { link, rack, via, carried } => {
                 let holds = if *carried { "holds links into" } else { "lives in" };
                 let (primary, fix) = match via {
-                    super::error::LinkEscape::Return => (
+                    crate::check::error::LinkEscape::Return => (
                         format!(
                             "`{}` {} `{}`, and `{}` dies when this function returns",
                             link, holds, rack, rack
@@ -859,7 +859,7 @@ impl ToDiagnostic for super::error::OwnershipError {
                             )
                         },
                     ),
-                    super::error::LinkEscape::Assignment { target } => (
+                    crate::check::error::LinkEscape::Assignment { target } => (
                         format!(
                             "`{}` outlives `{}`, and the node{} `{}` points at dies with it",
                             target, rack, if *carried { "s" } else { "" }, link
@@ -1444,7 +1444,7 @@ impl ToDiagnostic for super::error::OwnershipError {
             }
 
             PointerDangles { name, pointee, loss, lost_at } => {
-                use super::error::PointerLoss;
+                use crate::check::error::PointerLoss;
                 let (what, at, fix) = match loss {
                     PointerLoss::Resized { operation, via } => (
                         "changed size, so its storage may have moved".to_string(),
@@ -1483,7 +1483,7 @@ impl ToDiagnostic for super::error::OwnershipError {
             }
 
             PointerEscapes { pointee, into } => {
-                use super::error::PointerSink;
+                use crate::check::error::PointerSink;
                 let (headline, primary, fix) = match into {
                     PointerSink::Return => (
                         format!("this returns a pointer into `{}`, which is freed when the function returns", pointee),
@@ -1570,7 +1570,7 @@ impl ToDiagnostic for super::error::OwnershipError {
                     .with_why("a resource is consumed exactly once on every path, and the else of a chain can't see what the chain bound [ctrl.flow/CF35, CF37]")
             }
 
-            LinearWildcardDiscard { position: super::error::LinearDiscardPosition::Unnamed { variant, index, arity }, type_name } => {
+            LinearWildcardDiscard { position: crate::check::error::LinearDiscardPosition::Unnamed { variant, index, arity }, type_name } => {
                 let fields: Vec<&str> = (0..*arity).map(|i| if i == *index { "v" } else { "_" }).collect();
                 let fix = format!("{}({})", variant, fields.join(", "));
                 Diagnostic::error(format!("`{}` would silently drop the linear `{}` it carries", variant, type_name))
@@ -1580,7 +1580,7 @@ impl ToDiagnostic for super::error::OwnershipError {
                     .with_why("linear values must be consumed exactly once — a payload nobody names would leak [ER42/ER43]")
             }
 
-            LinearWildcardDiscard { position: super::error::LinearDiscardPosition::TypeTest { name }, type_name } => {
+            LinearWildcardDiscard { position: crate::check::error::LinearDiscardPosition::TypeTest { name }, type_name } => {
                 Diagnostic::error(format!("this arm would silently drop the linear `{}` it matches", type_name))
                     .with_code("E0816")
                     .with_primary(self.span, "a type test with no binding leaves the value unnamed")
@@ -1589,7 +1589,7 @@ impl ToDiagnostic for super::error::OwnershipError {
             }
 
             LinearWildcardDiscard { position, type_name } => {
-                use super::error::LinearDiscardPosition;
+                use crate::check::error::LinearDiscardPosition;
                 let (label, help) = match position {
                     LinearDiscardPosition::Unnamed { .. } | LinearDiscardPosition::TypeTest { .. } => {
                         unreachable!("handled above")
