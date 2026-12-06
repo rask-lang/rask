@@ -1643,6 +1643,7 @@ version = "0.7.0"
 dependencies = [
  "rask-ast",
  "rask-check",
+ "rask-resolve",
  "rask-stdlib",
  "rask-types",
 ]
