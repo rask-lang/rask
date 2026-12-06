@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) {
+    }
+}
+
+func eat<T>(take x: T) {
+    discard x
+}
+
+func h<T>(take x: T, take y: T, take z: T, take w: T) {
+    mut a = x
+    a = y
+    eat(a)
+    mut b = z
+    b = w
+    eat(b)
+}
+
+func main() {
+    h(Conn(id: 1), Conn(id: 2), Conn(id: 3), Conn(id: 4))
+}

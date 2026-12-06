@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+struct Bag<T> {
+    items: Vec<T>
+}
+
+func f<T>(src: Bag<T>, mutate out: Bag<T>) {
+    out.items = src.items
+}
+
+func main() {
+    let a = Bag(items: Vec<i64>.new())
+    mut b = Bag(items: Vec<i64>.new())
+    f(a, mutate b)
+    let c = Bag(items: Vec<string>.new())
+    mut d = Bag(items: Vec<string>.new())
+    f(c, mutate d)
+}

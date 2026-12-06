@@ -1279,15 +1279,25 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
             });
         }
     }
-    // Instances of one generic body can word the same mistake with
-    // different types; the site and kind of mistake identify it.
+    // Instances of one generic body word the same mistake with different
+    // types, so the text can't tell them apart. What it is and every place
+    // the error points at can: copies agree on both, and two mistakes behind
+    // one call differ in what the body did or where.
     let mut sites = HashSet::new();
     Ok(errors
         .into_iter()
         .filter_map(|(kind, span)| {
-            let key = std::mem::discriminant(&kind);
+            use rask_mir::check::error::OwnershipErrorKind as K;
+            let inner = match &kind {
+                K::LinearInGenericInstance { inner, .. } => Some(std::mem::discriminant(&**inner)),
+                _ => None,
+            };
+            let key = (std::mem::discriminant(&kind), inner);
             let d = rask_diagnostics::ToDiagnostic::to_diagnostic(&rask_mir::check::error::OwnershipError { kind, span });
-            sites.insert((key, span, d.message.clone())).then_some(d)
+            let mut points: Vec<Span> = d.labels.iter().map(|l| l.span).collect();
+            points.sort_by_key(|p| (p.file_id, p.start, p.end));
+            points.dedup();
+            sites.insert((key, span, points)).then_some(d)
         })
         .collect())
 }
