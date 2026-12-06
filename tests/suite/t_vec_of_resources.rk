@@ -113,3 +113,24 @@ test "consume closes every one and answers with the first failure" {
     assert log.len() == 2
     assert refused == 3
 }
+
+func close_map(mutate log: Vec<i64>) -> void or Refused {
+    mut m: Map<i64, Conn> = Map.new()
+    ensure m.consume(|take k, take c| c.close(mutate log))
+    for i in 3..5 {
+        if m.insert(i, Conn(id: i))? as old {
+            old.close(mutate log) catch _ => {}
+        }
+    }
+    try m.consume(|take k, take c| c.close(mutate log))
+}
+
+test "a map's consume closes every entry and answers with the first failure" {
+    mut log: Vec<i64> = Vec.new()
+    mut refused: i64 = 0
+    close_map(mutate log) catch e => {
+        refused = e.id
+    }
+    assert log.len() == 2
+    assert refused == 3
+}

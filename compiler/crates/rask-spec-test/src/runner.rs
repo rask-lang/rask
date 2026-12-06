@@ -234,21 +234,29 @@ fn check_front_end(code: &str) -> Result<(), (FailStage, String)> {
     };
 
     let stdlib_decls = rask_stdlib::StubRegistry::typecheck_decls();
+    let cfg = rask_compiler::CfgConfig::from_host("debug", vec![]);
     let (typed, type_errors) =
         rask_check::typecheck(
             resolved,
             &mut parse_result.decls,
             &stdlib_decls,
             &desugared.operator_calls,
-            rask_compiler::CfgConfig::from_host("debug", vec![]).target(),
+            cfg.target(),
         );
     if !type_errors.is_empty() {
         return Err((FailStage::Typecheck, format!("{:?}", type_errors)));
     }
 
-    let ownership = rask_ownership::check_ownership(&typed, &parse_result.decls, &stdlib_decls);
-    if !ownership.is_ok() {
-        return Err((FailStage::Ownership, format!("{:?}", ownership.errors)));
+    let mut typed = typed;
+    rask_compiler::attach_ownership_facts(&mut typed, &parse_result.decls, &stdlib_decls);
+    let modules = rask_compiler::builtin_modules(&parse_result.decls);
+    let found: Vec<_> = rask_compiler::ownership_diagnostics(&parse_result.decls, &typed, modules, &cfg, &[])
+        .into_iter()
+        .filter(|d| matches!(d.severity, rask_diagnostics::Severity::Error))
+        .collect();
+    if !found.is_empty() {
+        let messages: Vec<&str> = found.iter().map(|d| d.message.as_str()).collect();
+        return Err((FailStage::Ownership, messages.join("; ")));
     }
     Ok(())
 }

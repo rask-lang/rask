@@ -204,7 +204,7 @@ func build_patch(take dto: UpdateTaskRequest) -> TaskPatch or ValidationError {
     if dto.status? as s { p.status = try Status.from_label(s) }
     if dto.priority? as pr { p.priority = try Priority.from_label(pr) }
     if dto.assignee? as a { p.assignee = UserId(a) }
-    if dto.add_tags? as tags { p.add_tags = tags }
+    if dto.add_tags? as tags { p.add_tags = tags.clone() }
     return p
 }
 

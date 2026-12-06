@@ -114,6 +114,8 @@ pub enum IntWidth {
 pub struct StdlibMethodMeta {
     /// Qualified name as MIR sees it: "Vec_push", "fs_open".
     pub qualified_name: std::string::String,
+    /// The name as a program writes it: `push`, `open`.
+    pub written: std::string::String,
     /// Return type category. Down to one live question — does the stub's
     /// return type name one of the type's parameters? — now that MIR resolves
     /// the type string itself. See `ret_ty`.
@@ -127,13 +129,9 @@ pub struct StdlibMethodMeta {
     /// Which declared parameters are `take`, positionally. The receiver is not
     /// among them; see `keeps_argument` for the index shift.
     pub takes: Vec<bool>,
-    /// Declared `@moves_out`: the result is an element taken out of the
-    /// receiver, now the caller's.
-    pub moves_out: bool,
-    /// `@places_node`: the last argument is a node bound for a rack.
-    pub places_node: bool,
-    /// `@eager_callback`: the closure argument is run to completion and not kept.
-    pub eager_callback: bool,
+    /// What the declaration says the call does (`@moves_out`, `@shrinks`,
+    /// `@drops_elements`, `@places_node`, `@eager_callback`, …).
+    pub effects: rask_ast::decl::DeclaredEffects,
     /// The type whose `extend` block declares this method; `None` for a free
     /// function.
     pub owner: Option<std::string::String>,
@@ -218,14 +216,13 @@ fn build_cache() -> MetadataCache {
             let ret_cat = ret_category(&method.ret_ty, &method.type_params);
             method_metas.push(StdlibMethodMeta {
                 qualified_name: qualified,
+                written: method.name.clone(),
                 ret_category: ret_cat,
                 ret_ty: method.ret_ty.clone(),
                 takes_self: method.takes_self,
                 take_self: method.take_self,
                 takes: method.param_modes.iter().map(|m| m.is_take).collect(),
-                moves_out: method.effects.moves_out,
-                places_node: method.effects.places_node,
-                eager_callback: method.effects.eager_callback,
+                effects: method.effects,
                 owner: Some(type_name.to_string()),
                 type_params: method.type_params.clone(),
                 extended_type_params: method.extended_type_params,
@@ -237,26 +234,25 @@ fn build_cache() -> MetadataCache {
         }
     }
 
-    // Top-level functions (println, print, etc. are builtins — skip them)
+    // Top-level functions: the builtins and each module's free functions.
     for func in reg.functions() {
         let ret_cat = ret_category(&func.ret_ty, &func.type_params);
         method_metas.push(StdlibMethodMeta {
             qualified_name: func.name.clone(),
+            written: func.name.clone(),
             ret_category: ret_cat,
             ret_ty: func.ret_ty.clone(),
             takes_self: false,
             take_self: false,
             takes: func.param_modes.iter().map(|m| m.is_take).collect(),
-            moves_out: func.effects.moves_out,
-            places_node: func.effects.places_node,
-            eager_callback: func.effects.eager_callback,
+            effects: func.effects,
             owner: None,
             type_params: func.type_params.clone(),
             extended_type_params: 0,
             param_types: func.params.iter().map(|(_, t)| t.clone()).collect(),
             payload_args: payload_args(&func.params, false, &func.type_params),
             runtime_args: None,
-            bodiless: false,
+            bodiless: func.native.is_some(),
         });
     }
 
@@ -373,11 +369,22 @@ pub struct CallShape {
     given: u64,
     /// The argument whose storage the result points into, receiver first.
     views: Option<u8>,
-    moves_out: bool,
-    eager_callback: bool,
+    effects: rask_ast::decl::DeclaredEffects,
     fresh_release: Option<&'static str>,
     fresh_wrapped: Option<&'static str>,
     generic_result: bool,
+    /// The result is a copy of the receiver (`f.clone()`): it points at
+    /// whatever the receiver points at, never into the receiver itself.
+    copies_receiver: bool,
+    /// Writes a link into a slot and records the edge with the link's rack
+    /// (mem.racks/RK15), which every other store to that rack writes too.
+    stores_link: bool,
+    /// Writes through the raw pointer it is handed first (`p.write(v)`).
+    writes_pointee: bool,
+    /// A runtime check that reads its arguments' bytes whatever state they
+    /// are in, so it uses none of them: `ptr_check` reads a moved `Vec`'s
+    /// header to bound a pointer into it.
+    probes: bool,
 }
 
 impl CallShape {
@@ -389,11 +396,14 @@ impl CallShape {
             receiver: Receiver::Borrowed,
             given: 0,
             views: None,
-            moves_out: false,
-            eager_callback: false,
+            effects: rask_ast::decl::DeclaredEffects::NONE,
             fresh_release: None,
             fresh_wrapped: None,
             generic_result: false,
+            copies_receiver: false,
+            stores_link: false,
+            writes_pointee: false,
+            probes: false,
         }
     }
 
@@ -414,6 +424,18 @@ impl CallShape {
     pub fn giving(positions: &[usize]) -> Self {
         let given = positions.iter().filter(|p| **p < 64).fold(0u64, |bits, p| bits | 1 << p);
         Self { given, ..Self::no_receiver() }
+    }
+
+    /// The shape a declaration lowering read itself states (a method called
+    /// through an interface bound): the receiver as declared, and the
+    /// arguments at `given` (receiver first) kept.
+    pub fn of_modes(receiver: Receiver, given: &[usize]) -> Self {
+        let mut shape = Self::giving(given);
+        shape.receiver = receiver;
+        if receiver == Receiver::Consumed {
+            shape.given |= 1;
+        }
+        shape
     }
 
     /// The shape a stdlib declaration states: `take` parameters are given,
@@ -440,7 +462,7 @@ impl CallShape {
         // runtime building one for this call (`Vec.new()`, `os.args()`,
         // `m.take_all()`); a body says for itself what it hands back, and a
         // result pointing into an argument is never fresh.
-        let made_here = m.bodiless && !m.moves_out && views.is_none();
+        let made_here = m.bodiless && !m.effects.moves_out && views.is_none();
         let fresh_release = match container_free(&m.ret_ty) {
             Some(free) => made_here.then_some(free),
             None => m.ret_ty.last_segment().and_then(crate::handles::declared_release),
@@ -460,11 +482,14 @@ impl CallShape {
             receiver,
             given,
             views,
-            moves_out: m.moves_out,
-            eager_callback: m.eager_callback,
+            effects: m.effects,
             fresh_release,
             fresh_wrapped,
             generic_result,
+            copies_receiver: false,
+            stores_link: false,
+            writes_pointee: false,
+            probes: false,
         }
     }
 
@@ -474,9 +499,41 @@ impl CallShape {
         Self { views: Some(0), ..self }
     }
 
+    /// This operation, but writing a link and recording the edge.
+    pub const fn storing_link(self) -> Self {
+        Self { stores_link: true, ..self }
+    }
+
+    /// Does the call record a link with its rack?
+    pub fn stores_link(&self) -> bool {
+        self.stores_link
+    }
+
+    /// This operation, but writing through the pointer it is handed first.
+    pub const fn writing_pointee(self) -> Self {
+        Self { writes_pointee: true, ..self }
+    }
+
+    /// Does the call write through the pointer it is handed first?
+    pub fn writes_pointee(&self) -> bool {
+        self.writes_pointee
+    }
+
+    /// This operation, but only looking at its arguments' bytes.
+    pub const fn probing(self) -> Self {
+        Self { probes: true, ..self }
+    }
+
+    /// Does the call only look at its arguments' bytes?
+    pub fn probes(&self) -> bool {
+        self.probes
+    }
+
     /// This operation, but running its closure argument to completion.
     pub const fn eager_callback(self) -> Self {
-        Self { eager_callback: true, ..self }
+        let mut effects = self.effects;
+        effects.eager_callback = true;
+        Self { effects, ..self }
     }
 
     pub fn receiver(&self) -> Receiver {
@@ -504,12 +561,70 @@ impl CallShape {
     /// Is the result an element taken out of the receiver, now the caller's
     /// (`pop`, `remove`)?
     pub fn moves_out(&self) -> bool {
-        self.moves_out
+        self.effects.moves_out
     }
 
     /// Does the call use up its closure argument before it returns?
     pub fn is_eager_callback(&self) -> bool {
-        self.eager_callback
+        self.effects.eager_callback
+    }
+
+    /// Does the call keep its closure argument to run when its receiver is
+    /// applied?
+    pub fn is_deferred_callback(&self) -> bool {
+        self.effects.deferred_callback
+    }
+
+    /// Does the call take elements away from its receiver: remove them, drop
+    /// them, or hand one out (`remove`, `clear`, `Map.insert` over a present
+    /// key)? A view of an element doesn't survive it.
+    pub fn takes_elements(&self) -> bool {
+        self.effects.shrinks || self.effects.drops_elements || self.effects.moves_out
+    }
+
+    /// What the call does to its receiver's size or order, when it changes
+    /// either: a place held inside the receiver doesn't survive it
+    /// (mem.borrowing/W2, ctrl.loops/LP14). The word fits "cannot _ `v`".
+    pub fn resizes(&self) -> Option<&'static str> {
+        let e = &self.effects;
+        if e.grows {
+            Some("grow")
+        } else if e.shrinks {
+            Some("shrink")
+        } else if e.drops_elements {
+            Some("empty")
+        } else if e.reorders {
+            Some("reorder")
+        } else {
+            None
+        }
+    }
+
+    /// A copy of the receiver: borrows it and hands back a value of its own
+    /// that points wherever the receiver did.
+    pub const fn copying() -> Self {
+        Self { copies_receiver: true, ..Self::borrows_receiver() }
+    }
+
+    pub fn copies_receiver(&self) -> bool {
+        self.copies_receiver
+    }
+
+    /// Does the call leave its receiver with no elements (`clear`)?
+    pub fn empties(&self) -> bool {
+        self.effects.empties
+    }
+
+    /// Does the call take elements out of its receiver (`pop`, a rack's
+    /// `delete`)?
+    pub fn shrinks(&self) -> bool {
+        self.effects.shrinks
+    }
+
+    /// Does the call put a node into a rack and hand back its link
+    /// (`Rack.insert`)?
+    pub fn places_node(&self) -> bool {
+        self.effects.places_node
     }
 
     /// Is the declared answer a `Result` or an optional that mentions one of
@@ -605,7 +720,7 @@ impl StdlibMethodMeta {
     /// (`Handle.join(take self) -> T or JoinError`, #1223). `@moves_out` says
     /// a `mutate self` method hands its element over instead.
     pub fn viewed_argument(&self) -> Option<usize> {
-        if self.moves_out {
+        if self.effects.moves_out {
             return None;
         }
         let holes = self.ret_category.holes();

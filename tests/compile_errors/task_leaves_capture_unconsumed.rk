@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // A task block carries away what it captures, so a resource it names is the
-// task's to consume, on every path (conc.async/S6, mem.linear/L1, E0810). The
+// task's to consume, on every path (conc.async/S6, mem.linear/L1, E0805). The
 // parent can't close it any more: the outer name is gone at the spawn.
 
 @resource

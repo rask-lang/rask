@@ -222,10 +222,12 @@ impl<'a> MirLowerer<'a> {
     pub(super) fn lower_box_with_block(
         &mut self,
         object: &Expr,
-        binding_name: &str,
+        binding: &rask_ast::expr::WithBinding,
+        in_place: bool,
         body: &[rask_ast::stmt::Stmt],
         syms: &BoxWithSyms,
     ) -> Result<TypedOperand, LoweringError> {
+        let binding_name = binding.name.as_str();
         let (box_op, _) = self.lower_expr(object)?;
 
         // The binding is the box's payload where it sits. A payload with its own
@@ -266,7 +268,23 @@ impl<'a> MirLowerer<'a> {
         let depth = self.ensure_stack.len();
         self.push_guard_cleanup(&box_op, syms);
 
+        // `read` and `write` bind the payload where it sits, so the box still
+        // owns it and the body may not give it away. `staged` binds a copy.
+        let hold = match &box_op {
+            MirOperand::Local(b) if in_place => Some(self.builder.open_hold(
+                *b,
+                None,
+                Self::held_name(object),
+                crate::HoldForm::With,
+                binding.source.span,
+                Some((guard_local, binding.name.clone())),
+            )),
+            _ => None,
+        };
         let result = self.lower_block(body);
+        if let Some(h) = hold {
+            self.builder.close_hold(h);
+        }
 
         // Park the block's value in a local of its own before the guard is
         // released. A `with` block is an expression (mem.borrowing, the

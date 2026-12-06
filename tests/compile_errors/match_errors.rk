@@ -16,7 +16,9 @@ func test_nonexhaustive() {
     }
 }
 
-// --- wildcard discards linear resource (PM5) ---
+// --- a linear resource matched out and consumed (PM5) ---
+// An arm that drops one is in linear_match_arm_drops.rk: ownership is
+// checked once types are, and this file has type errors.
 @resource
 struct File { fd: i32 }
 
@@ -30,15 +32,6 @@ extend GuardError {
 
 func open_file() -> File or GuardError {
     return File(fd: 1)
-}
-
-func test_wildcard_linear() {
-    let result = open_file()
-    // ERROR: the `File` arm discards a linear resource without consuming it [E0805]
-    match result {
-        File => {},
-        GuardError as e => {},
-    }
 }
 
 // --- guard pattern else doesn't diverge (CF13) ---
@@ -98,13 +91,5 @@ func test_match_consume_is_fine() {
     match result {
         File as file => file.close(),
         GuardError as e => {},
-    }
-}
-
-func test_conditional_consume(cond: bool) {
-    let f = File(fd: 1)
-    // ERROR: `f` isn't consumed when cond is false [E0805]
-    if cond {
-        f.close()
     }
 }

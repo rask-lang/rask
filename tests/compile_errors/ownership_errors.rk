@@ -62,14 +62,8 @@ func test_unique_transitive() {
     println("{w.label}")  // ERROR: w was moved [E0800]
 }
 
-// --- discard on @resource (D3) ---
 @resource
 struct FileHandle { fd: i32 }
-
-func test_discard_resource() {
-    let f = FileHandle(fd: 3)
-    discard f            // ERROR: @resource must be consumed, not discarded [E0389]
-}
 
 // --- @resource must be consumed (R1) ---
 // ERROR: resource 'f' not consumed before scope exit [E0805]

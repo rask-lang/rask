@@ -12,6 +12,21 @@ pub struct BlockBuilder {
     next_block_id: u32,
     /// Current source span — stamped onto statements/terminators with dummy spans.
     current_span: Span,
+    /// Answers built from an element where its collection keeps it, with no
+    /// viewing call to say so: a pick over a fixed array or an `enumerate`.
+    lent_answers: std::collections::HashSet<LocalId>,
+    /// Copy values bound out of borrowed storage with references of their own.
+    own_copies: std::collections::HashSet<LocalId>,
+    /// The holds whose bodies are being lowered: every statement pushed
+    /// meanwhile is part of each.
+    open_holds: Vec<usize>,
+    /// The block scopes being lowered, innermost last.
+    scope_stack: Vec<u32>,
+    /// Box views still in scope, with the scope each ends with: every
+    /// statement pushed meanwhile runs while it borrows its box.
+    open_box_views: Vec<(LocalId, u32)>,
+    /// Blocks where a failed `try` starts leaving the function.
+    try_err_blocks: Vec<BlockId>,
 }
 
 impl BlockBuilder {
@@ -25,6 +40,39 @@ impl BlockBuilder {
         let function = MirFunction {
             name,
             moving_locals: Default::default(),
+            declared_params: Default::default(),
+            inlined_params: Default::default(),
+            borrowed_captures: Default::default(),
+            linear_locals: Default::default(),
+            empty_values: Default::default(),
+            views: Default::default(),
+            with_values: Default::default(),
+            holds: Default::default(),
+            loop_items: Default::default(),
+            part_addrs: Default::default(),
+            parts: Default::default(),
+            discards: Default::default(),
+            hand_drops: Default::default(),
+            dropped_parts: Default::default(),
+            chain_bindings: Default::default(),
+            taking_temps: Default::default(),
+            field_debts: Default::default(),
+            instance: None,
+            scopes: Default::default(),
+            local_scopes: Default::default(),
+            box_scopes: Default::default(),
+            field_moves: Default::default(),
+            const_locals: Default::default(),
+            copies_in: Default::default(),
+            borrowing_tasks: Default::default(),
+            local_boxes: Default::default(),
+            let_locals: Default::default(),
+            task_bound: Default::default(),
+            source_name: None,
+            carrying_tasks: Default::default(),
+            try_exits: Default::default(),
+            windows: Default::default(),
+            lends_from: None,
             params: Vec::new(),
             ret_ty,
             locals: Vec::new(),
@@ -47,6 +95,12 @@ impl BlockBuilder {
             next_local_id: 0,
             next_block_id: 1,
             current_span: Span::new(0, 0),
+            lent_answers: Default::default(),
+            own_copies: Default::default(),
+            open_holds: Vec::new(),
+            scope_stack: Vec::new(),
+            open_box_views: Vec::new(),
+            try_err_blocks: Vec::new(),
         }
     }
 
@@ -91,8 +145,13 @@ impl BlockBuilder {
     }
 
     /// `id` is a variable whose value moves rather than copies.
-    pub fn note_moving(&mut self, id: LocalId) {
-        self.function.moving_locals.insert(id);
+    pub fn note_moving(&mut self, id: LocalId, cause: rask_check::MoveCause) {
+        self.function.moving_locals.insert(id, cause);
+    }
+
+    /// `id` holds a module const's value.
+    pub fn note_const(&mut self, id: LocalId) {
+        self.function.const_locals.insert(id);
     }
 
     pub fn alloc_local(&mut self, name: String, ty: MirType) -> LocalId {
@@ -104,7 +163,52 @@ impl BlockBuilder {
             ty,
             is_param: false,
         });
+        self.note_scope(id);
         id
+    }
+
+    fn note_scope(&mut self, id: LocalId) {
+        if let Some(&s) = self.scope_stack.last() {
+            self.function.local_scopes.insert(id, s);
+        }
+    }
+
+    /// A block scope starts: variables declared until `close_scope` end
+    /// with it.
+    pub fn open_scope(&mut self) {
+        if self.function.scopes.is_empty() {
+            self.function.scopes.push(crate::Scope { parent: 0, end: None });
+        }
+        let parent = self.scope_stack.last().copied().unwrap_or(0);
+        let id = self.function.scopes.len() as u32;
+        self.function.scopes.push(crate::Scope { parent, end: None });
+        self.scope_stack.push(id);
+    }
+
+    pub fn close_scope(&mut self) {
+        if let Some(s) = self.scope_stack.pop() {
+            let at = self.current_block;
+            let n = self.function.blocks[at.0 as usize].statements.len();
+            self.function.scopes[s as usize].end = Some((at, n));
+            self.open_box_views.retain(|(_, of)| *of != s);
+        }
+    }
+
+    /// `local` borrows a box its holder keeps (`s.next? as n`) until the
+    /// current scope ends.
+    pub fn note_box_view(&mut self, local: LocalId, view: crate::View) {
+        self.function.views.insert(local, view);
+        self.function.box_scopes.entry(local).or_default();
+        let scope = self.scope_stack.last().copied().unwrap_or(0);
+        self.open_box_views.push((local, scope));
+    }
+
+    pub fn note_field_move(&mut self, local: LocalId, m: crate::FieldMove) {
+        self.function.field_moves.insert(local, m);
+    }
+
+    pub fn is_box_view(&self, local: LocalId) -> bool {
+        self.function.box_scopes.contains_key(&local)
     }
 
     /// Give an existing local a name. Used when a binding takes over a temp
@@ -113,6 +217,7 @@ impl BlockBuilder {
         if let Some(local) = self.function.locals.iter_mut().find(|l| l.id == id) {
             local.name = Some(name);
         }
+        self.note_scope(id);
     }
 
     /// A parameter, with how it is passed. Every parameter has a mode: what
@@ -132,7 +237,204 @@ impl BlockBuilder {
         id
     }
 
+    /// This function is a copy of a generic body at some type arguments.
+    pub fn note_instance(&mut self, instance: crate::InstanceOf) {
+        self.function.instance = Some(instance);
+    }
+
+    /// This function is a copy of a generic body at a type that must be
+    /// consumed.
+    pub fn instance_is_linear(&self) -> bool {
+        self.function.instance.as_ref().is_some_and(|i| i.linear)
+    }
+
+    pub fn note_element_loss(&mut self, loss: crate::ElementLoss) {
+        if let Some(instance) = self.function.instance.as_mut() {
+            instance.element_losses.push(loss);
+        }
+    }
+
+    /// A `take` on a `Shared` of type parameter `param`, wrong in this
+    /// instance when `param` is no value consumed exactly once here.
+    pub fn note_generic_take(&mut self, param: &str, at: rask_ast::Span) {
+        let Some(instance) = self.function.instance.as_mut() else { return };
+        if let Some((_, ty)) = instance.plain_params.iter().find(|(p, _)| p == param) {
+            let take = crate::PlainTake { param: param.to_string(), type_arg: ty.clone(), at };
+            instance.plain_takes.push(take);
+        }
+    }
+
+    /// `local` holds a value that has to be consumed exactly once.
+    pub fn note_linear(&mut self, local: LocalId, owed: crate::Owed) {
+        self.function.linear_locals.insert(local, owed);
+    }
+
+    pub fn is_linear(&self, local: LocalId) -> bool {
+        self.function.linear_locals.contains_key(&local)
+    }
+
+    /// `local` holds `none`, which owes nothing.
+    pub fn note_empty(&mut self, local: LocalId) {
+        self.function.empty_values.insert(local);
+    }
+
+    /// A pattern bound `part.local` out of `part.root`'s storage.
+    pub fn note_loop_item(&mut self, item: crate::LoopItem) {
+        self.function.loop_items.push(item);
+    }
+
+    /// `addr` is the address of element `index` of the tuple in `tuple`.
+    pub fn note_part_addr(&mut self, addr: LocalId, tuple: LocalId, index: u32) {
+        self.function.part_addrs.insert(addr, (tuple, index));
+    }
+
+    pub fn note_part(&mut self, part: crate::Part) {
+        self.function.parts.push(part);
+    }
+
+    pub fn note_dropped_part(&mut self, part: crate::DroppedPart) {
+        if !self.function.dropped_parts.contains(&part) {
+            self.function.dropped_parts.push(part);
+        }
+    }
+
+    pub fn note_field_debt(&mut self, debt: crate::FieldDebt) {
+        self.function.field_debts.push(debt);
+    }
+
+    pub fn note_taking_temp(&mut self, local: LocalId) {
+        self.function.taking_temps.insert(local);
+    }
+
+    /// First note wins: `(a? as x && b) && c` blames `b`, the test right after.
+    pub fn note_chain_binding(&mut self, binding: crate::ChainBinding) {
+        if !self.function.chain_bindings.iter().any(|b| b.local == binding.local) {
+            self.function.chain_bindings.push(binding);
+        }
+    }
+
+    pub fn note_hand_drop(&mut self, drop: crate::HandDrop) {
+        self.function.hand_drops.push(drop);
+    }
+
+    pub fn note_discard(&mut self, at: rask_ast::Span) {
+        self.function.discards.push(at);
+    }
+
+    /// The part `local` is, if a pattern bound it.
+    pub fn part(&self, local: LocalId) -> Option<&crate::Part> {
+        self.function.parts.iter().find(|p| p.local == local)
+    }
+
+    /// `local` holds a field read that isn't Copy.
+    pub fn note_view(&mut self, local: LocalId, view: crate::View) {
+        self.function.views.insert(local, view);
+    }
+
+    /// The function's declaration says its result points into parameter `i`.
+    pub fn note_lends_from(&mut self, i: usize) {
+        self.function.lends_from = Some(i);
+    }
+
+    /// A `with` block's value, which outlives its bindings.
+    pub fn note_with_value(&mut self, value: crate::WithValue) {
+        self.function.with_values.push(value);
+    }
+
+    /// `local` holds an element where its collection keeps it.
+    pub fn note_lent_answer(&mut self, local: LocalId) {
+        self.lent_answers.insert(local);
+    }
+
+    /// Does `local` read what one of the call's arguments still holds: made
+    /// by a call that hands back a view, in the current block, or an answer
+    /// noted as lent?
+    pub fn reads_in_place(&self, local: LocalId) -> bool {
+        if self.lent_answers.contains(&local) {
+            return true;
+        }
+        let block = &self.function.blocks[self.current_block.0 as usize];
+        block.statements.iter().rev().find_map(|s| match &s.kind {
+            crate::MirStmtKind::Call { dst: Some(d), func, .. } if *d == local => Some(func.returns_a_view()),
+            _ => None,
+        }) == Some(true)
+    }
+
+    /// Building `local` copies what goes into it and hands nothing on.
+    pub fn note_copy_in(&mut self, local: LocalId) {
+        self.function.copies_in.insert(local);
+    }
+
+    /// `local`, captured by a closure, may not go to another task.
+    pub fn note_task_bound(&mut self, local: LocalId, var: crate::TaskBoundVar) {
+        self.function.task_bound.insert(local, var);
+    }
+
+    /// `local` is a variable declared `let`.
+    pub fn note_source_name(&mut self, name: String) {
+        self.function.source_name = Some(name);
+    }
+
+    pub fn note_let(&mut self, local: LocalId) {
+        self.function.let_locals.insert(local);
+    }
+
+    /// `local` holds a `Local` box, or something with one inside.
+    pub fn note_local_box(&mut self, local: LocalId) {
+        self.function.local_boxes.insert(local);
+    }
+
+    pub fn note_carrying_task(&mut self, closure: LocalId, at: rask_ast::Span, sources: Vec<(u32, LocalId)>) {
+        self.function.carrying_tasks.push(crate::CarryingTask { closure, at, sources });
+    }
+
+    pub fn note_borrowing_task(&mut self, handle: LocalId, closure: LocalId, at: rask_ast::Span) {
+        self.function.borrowing_tasks.push(crate::BorrowingTask { handle, closure, at });
+    }
+
+    /// `local` is a Copy value with references of its own: no view of where
+    /// it was copied from.
+    pub fn note_own_copy(&mut self, local: LocalId) {
+        self.function.views.remove(&local);
+        self.own_copies.insert(local);
+    }
+
+    pub fn is_own_copy(&self, local: LocalId) -> bool {
+        self.own_copies.contains(&local)
+    }
+
+    /// The view `local` holds, if it holds one.
+    pub fn view(&self, local: LocalId) -> Option<&crate::View> {
+        self.function.views.get(&local)
+    }
+
+    /// `local` is a parameter the program wrote, declared at `at`.
+    /// `id` as a parameter the program wrote without `take` or `mutate`.
+    pub fn borrowed_param(&self, id: LocalId) -> Option<crate::DeclaredParam> {
+        let i = self.function.params.iter().position(|p| p.id == id)?;
+        (self.function.param_modes.get(i) == Some(&rask_ast::ty::ParamMode::Borrow))
+            .then(|| self.function.declared_params.iter().find(|d| d.local == id).cloned())
+            .flatten()
+    }
+
+    pub fn borrow_capture(&mut self, capture: crate::BorrowedCapture) {
+        self.function.borrowed_captures.push(capture);
+    }
+
+    pub fn declare_param(&mut self, param: crate::function::DeclaredParam) {
+        self.function.declared_params.push(param);
+    }
+
+    pub fn inline_param(&mut self, param: crate::function::InlinedParam) {
+        self.function.inlined_params.push(param);
+    }
+
     /// Is this local one of the function's parameters?
+    /// A local lowering made, not one the program named.
+    pub fn is_temp(&self, id: LocalId) -> bool {
+        self.function.locals.iter().any(|l| l.id == id && l.name.is_none())
+    }
+
     pub fn is_param(&self, id: LocalId) -> bool {
         self.function.params.iter().any(|p| p.id == id)
     }
@@ -171,7 +473,34 @@ impl BlockBuilder {
             stmt.span = self.current_span;
         }
         let block = &mut self.function.blocks[self.current_block.0 as usize];
+        let at = (self.current_block, block.statements.len());
         block.statements.push(stmt);
+        for &h in &self.open_holds {
+            self.function.holds[h].body.push(at);
+        }
+        for (v, _) in &self.open_box_views {
+            self.function.box_scopes.entry(*v).or_default().push(at);
+        }
+    }
+
+    /// Start a hold: the statements pushed until `close_hold` are its body.
+    pub fn open_hold(
+        &mut self,
+        source: LocalId,
+        part: Option<(u32, u32)>,
+        collection: String,
+        form: crate::HoldForm,
+        at: Span,
+        binding: Option<(LocalId, String)>,
+    ) -> usize {
+        self.function.holds.push(crate::Hold { source, part, collection, form, at, binding, body: Vec::new() });
+        let h = self.function.holds.len() - 1;
+        self.open_holds.push(h);
+        h
+    }
+
+    pub fn close_hold(&mut self, h: usize) {
+        self.open_holds.retain(|&o| o != h);
     }
 
     pub fn terminate(&mut self, mut term: MirTerminator) {
@@ -323,7 +652,51 @@ impl BlockBuilder {
         )
     }
 
-    pub fn finish(self) -> MirFunction {
+    /// Where the next statement goes: the current block and its length.
+    /// With the block count, so a window knows which blocks it made.
+    pub fn position(&self) -> crate::Position {
+        crate::Position {
+            block: self.current_block,
+            index: self.function.blocks[self.current_block.0 as usize].statements.len(),
+            blocks: self.next_block_id,
+        }
+    }
+
+    /// A source statement lowered from `start` to here.
+    pub fn note_window(&mut self, start: crate::Position, at: Span, kind: crate::WindowKind) {
+        let end = self.position();
+        self.function.windows.push(crate::StmtWindow { start, end, at, kind });
+    }
+
+    /// The current block is where a failed `try` starts leaving the
+    /// function, with no handler to catch the error.
+    pub fn note_try_exit(&mut self) {
+        self.try_err_blocks.push(self.current_block);
+    }
+
+    pub fn finish(mut self) -> MirFunction {
+        self.function.try_exits = self.try_returns();
         self.function
+    }
+
+    /// The returns each failed `try` reaches. The error path builds its
+    /// result over a few blocks before it returns.
+    fn try_returns(&self) -> std::collections::BTreeSet<BlockId> {
+        let mut found = std::collections::BTreeSet::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut work = self.try_err_blocks.clone();
+        while let Some(b) = work.pop() {
+            if !seen.insert(b) {
+                continue;
+            }
+            let term = &self.function.blocks[b.0 as usize].terminator;
+            match &term.kind {
+                MirTerminatorKind::Return { .. } | MirTerminatorKind::CleanupReturn { .. } => {
+                    found.insert(b);
+                }
+                _ => work.extend(crate::analysis::cfg::successors(term)),
+            }
+        }
+        found
     }
 }

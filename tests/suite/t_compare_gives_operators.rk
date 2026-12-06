@@ -29,7 +29,7 @@ Fixed implements Comparable {
     }
 }
 
-func lowest<T: Comparable>(a: T, b: T) -> T {
+func lowest<T: Comparable>(take a: T, take b: T) -> T {
     if a < b {
         return a
     }

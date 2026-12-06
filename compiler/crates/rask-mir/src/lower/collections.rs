@@ -52,8 +52,8 @@ impl<'a> MirLowerer<'a> {
         literal_id: Option<rask_ast::NodeId>,
     ) -> Result<TypedOperand, LoweringError> {
         let mut lowered = Vec::new();
-        for elem in elems {
-            lowered.push(self.lower_expr(elem)?);
+        for (i, elem) in elems.iter().enumerate() {
+            lowered.push(self.lower_literal_part(elem, i + 1 == elems.len())?);
         }
         // The element type is the checker's: the first element's own lowered
         // type is a guess. It can't see that the slot wants a `T?`, so
@@ -1073,6 +1073,7 @@ impl<'a> MirLowerer<'a> {
         obj_ty: MirType,
     ) -> Result<TypedOperand, LoweringError> {
         let result = self.builder.alloc_temp(obj_ty.clone());
+        self.builder.note_copy_in(result);
 
         // Shallow copy: the whole value, at its real size. Copying it a word
         // at a time read and wrote past the end of any enum whose size isn't

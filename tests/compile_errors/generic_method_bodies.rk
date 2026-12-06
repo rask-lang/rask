@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A generic body is checked once as written, at its own type parameters,
+// whether or not anything calls it (type.generics/G1a): a parameter with no
+// `Copy` bound moves. Methods of a generic type are bodies like any other,
+// and a bound the owner puts on its parameters holds inside them.
+
+struct Holder<T> {
+    item: T
+}
+
+extend Holder<T> {
+    func get(self) -> T {
+        // ERROR: `self.item` is the caller's, and `T` may not copy [E0872]
+        return self.item
+    }
+
+    func get_copy(self) -> T where T: Cloneable {
+        return self.item.clone()
+    }
+}
+
+struct Ring<U> {
+    items: Vec<U>
+}
+
+extend Ring<U> where U: Copy {
+    func first(self) -> U {
+        return self.items[0]
+    }
+}
+
+func both<T>(take a: T, take b: T) {
+    discard a
+    discard b
+}
+
+// The callee's parameter is `T`, the caller's `U`: the call's modes come
+// from the callee's declaration, not from a copy of it under a matching name.
+func twice<U>(take x: U) {
+    // ERROR: `x` goes to the first `take` parameter, then to the second [E0800]
+    both(x, x)
+}
+
+func main() {}

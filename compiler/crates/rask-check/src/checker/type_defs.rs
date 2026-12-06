@@ -695,11 +695,19 @@ pub struct TypedProgram {
     /// path hands back the left operand unchanged — unwrapping it would throw
     /// away the layer the chain is still carrying.
     pub fallback_keeps_shape: std::collections::HashSet<NodeId>,
+    /// The terminals the stdlib and the program mark `@keeps_items` or
+    /// `@picks_item`, by receiver type name and method (type.sequence/SEQ47).
+    pub item_terminals: HashMap<(String, String), crate::lent_items::Terminal>,
     /// ER9: the value of each `return` that goes to the error side of the
     /// function's `T or E`. The checker picked the side by type when it
     /// accepted the return; the backends wrap by this instead of comparing
     /// types again — a `type Code = i64` error is an `i64` to both of them.
     pub err_returns: std::collections::HashSet<NodeId>,
+    /// conc.sync/SH9: `take` calls on a `Shared` whose payload is a type
+    /// parameter, by call node → the parameter. Sound only where the
+    /// parameter is a value consumed exactly once, which each instance
+    /// answers for itself.
+    pub generic_shared_takes: HashMap<NodeId, String>,
     /// CM1: closure literals that outlive the frame that built them, so their
     /// captures travel with them instead of being pointed at. Worked out by the
     /// ownership pass and written back here, because lowering and the
@@ -820,6 +828,10 @@ pub struct TypedProgram {
     /// `.clone()` on a wrapper a copy duplicates: the call is its receiver.
     /// Applied by `attach_derived`.
     pub copied_clones: std::collections::HashSet<NodeId>,
+    /// The receivers of those clones. With the call gone, each is read in
+    /// its place, and the read is a copy, not a view of the receiver's
+    /// storage: `p.big.clone()` on a `(i64, i64, i64)` (#1843).
+    pub copied_reads: std::collections::HashSet<NodeId>,
     /// A collection filling a `Sequence<E>` slot: value node → the node of
     /// the `as_sequence()` call `attach_derived` wraps it in (SEQ48).
     pub sequence_coercions: HashMap<NodeId, NodeId>,

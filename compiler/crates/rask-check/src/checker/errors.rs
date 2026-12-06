@@ -394,6 +394,14 @@ pub enum TypeError {
     NonOptionalLink {
         span: Span,
     },
+    /// mem.resources/RC5: a `for` over a vector it owns (`v.take_all()`, a
+    /// call's result) whose elements must be consumed. Leaving the loop early
+    /// drops what's left.
+    #[error("a `for` over an owned `{container}` of linear elements drops what's left if it exits early")]
+    OwnedLoopOverLinear {
+        container: Type,
+        span: Span,
+    },
     /// mem.racks/RK14: a rack's node is a struct. Its edges are `Link<T>?`
     /// fields, and a scalar, a string or an enum has none for `delete` to null.
     #[error("`Rack<{node}>`: a rack's nodes have to be structs")]
@@ -687,6 +695,63 @@ pub enum TypeError {
         callee: String,
         written: String,
         other: String,
+        span: Span,
+    },
+    /// type.sequence/SEQ34, SEQ47: a terminal that keeps items (`to_vec`,
+    /// `to_map`, `reduce`, or a pick like `find` over a sequence that isn't
+    /// a collection) handed items that aren't Copy and that the chain only
+    /// lends. It owns nothing it could keep, and it doesn't deep-clone on its
+    /// own.
+    #[error("`{terminal}` has nothing it may keep — `{elem}` is lent, not owned")]
+    KeepsLentItems {
+        terminal: String,
+        /// The item type, as written for the reader.
+        elem: String,
+        /// What the items come from: `rows`, `vecs()`, `s`.
+        lender: String,
+        /// The lender is a collection, which still holds every item.
+        collection: bool,
+        span: Span,
+    },
+    /// type.sequence/SEQ47: `Vec.zip` over elements that aren't Copy. It
+    /// lends both vectors, so a pair has no element of its own to hold.
+    #[error("`zip` can't pair `{elem}` — both vectors only lend their elements")]
+    ZipOfLentItems {
+        /// The element type, as written for the reader.
+        elem: String,
+        span: Span,
+    },
+    /// A closure that captures, handed to C as a function pointer
+    /// (struct.c-interop/CB6).
+    #[error("a closure handed to C as a function pointer captures `{captured}`")]
+    CCallbackCaptures { captured: String, span: Span },
+    /// `[x; n]` of a value that moves (mem.value/VS11).
+    #[error("`[x; n]` repeats a `{ty}`, which isn't Copy")]
+    RepeatNotCopy {
+        /// The value's type as written: `T` in a generic body.
+        ty: String,
+        cause: crate::MoveCause,
+        span: Span,
+    },
+    /// A `@small` struct over the 16-byte copy threshold (mem.value/SM2).
+    #[error("`@small` type `{type_name}` outgrew the copy threshold")]
+    SmallTypeTooBig {
+        type_name: String,
+        size: usize,
+        /// The field that took it over, with its size.
+        field: Option<(String, usize)>,
+        span: Span,
+    },
+    /// One instantiation of a generic `@small` struct over the threshold
+    /// (mem.value/SM3). `span` is the declaration's.
+    #[error("`@small` type `{base_name}` outgrew the copy threshold at `{type_name}`")]
+    SmallInstanceTooBig {
+        /// The instantiation, e.g. `Pair<string>`.
+        type_name: String,
+        base_name: String,
+        size: usize,
+        /// The field that took it over, with its size and type there.
+        field: Option<(String, usize, String)>,
         span: Span,
     },
     /// `try`, `catch` or `?` on a value with no absent or error branch.
@@ -2132,6 +2197,7 @@ impl TypeError {
             LinearElementLost { elem, .. } => *elem = f(elem),
             SharedCycle { payload, .. } => *payload = f(payload),
             RackNodeNotStruct { node, .. } => *node = f(node),
+            OwnedLoopOverLinear { container, .. } => *container = f(container),
             TransmuteNeedsTarget { from, .. } => *from = f(from),
             TransmuteSizeMismatch { from, to, .. } => {
                 *from = f(from);
@@ -2261,6 +2327,12 @@ impl TypeError {
             | MissingDeletingMarker { .. }
             | MissingMutateMarker { .. }
             | OverlappingArgumentBorrow { .. }
+            | SmallTypeTooBig { .. }
+            | KeepsLentItems { .. }
+            | ZipOfLentItems { .. }
+            | RepeatNotCopy { .. }
+            | CCallbackCaptures { .. }
+            | SmallInstanceTooBig { .. }
             | WithNeedsElementOrBox { .. }
             | WithOverCall { .. }
             | UnsafeRequired { .. }

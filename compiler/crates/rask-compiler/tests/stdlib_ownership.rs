@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //! The stdlib follows the ownership rules it is compiled under.
 //!
-//! The ownership pass checks the program on every compile and reads only the
-//! stdlib's signatures, so nothing ever checked the stdlib's own bodies. The
-//! first run of the checker over them found eleven violations: borrowed
-//! parameters given away, a loop's lent elements kept, a `Vec` element copied
-//! out by value. This is the check, run where the stdlib is written rather
-//! than on every compile.
+//! A compile drops ownership findings that land in the stdlib, so nothing on
+//! an ordinary compile checks the stdlib's own bodies. The first run of the
+//! checker over them found eleven violations: borrowed parameters given away,
+//! a loop's lent elements kept, a `Vec` element copied out by value. This is
+//! the MIR verdict over every stdlib body, run where the stdlib is written.
 
-use rask_compiler::{check_source, CfgConfig, CompilerConfig};
+use rask_compiler::{builtin_modules, check_source, ownership_diagnostics, CfgConfig, CompilerConfig};
+use rask_diagnostics::Severity;
 
 #[test]
 fn stdlib_bodies_pass_the_ownership_checker() {
     let config = CompilerConfig::new(CfgConfig::from_host("debug", vec![]));
     let out = check_source("probe.rk", "func main() {}\n", &config);
     let checked = out.result.expect("an empty program checks");
-    let stdlib = rask_stdlib::StubRegistry::typecheck_decls();
-    let result = rask_ownership::check_ownership(&checked.typed, &stdlib, &stdlib);
+    let modules = builtin_modules(&checked.decls);
+    let found = ownership_diagnostics(&checked.decls, &checked.typed, modules, &config.cfg, &[]);
 
     let sources: Vec<(&str, &str, u16)> = rask_stdlib::stubs::stub_sources().collect();
     let place = |span: rask_ast::Span| {
@@ -29,10 +29,13 @@ fn stdlib_bodies_pass_the_ownership_checker() {
             })
             .unwrap_or_else(|| format!("file {} @{}", span.file_id, span.start))
     };
-    let found: Vec<String> = result
-        .errors
+    let found: Vec<String> = found
         .iter()
-        .map(|e| format!("{}: {:?}", place(e.span), e.kind))
+        .filter(|d| matches!(d.severity, Severity::Error))
+        .map(|d| {
+            let at = d.labels.first().map_or_else(|| "?".to_string(), |l| place(l.span));
+            format!("{at}: {}", d.message)
+        })
         .collect();
     assert!(
         found.is_empty(),

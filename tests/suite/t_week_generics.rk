@@ -47,8 +47,8 @@ Line implements Sized2 {
 }
 
 extend Wrapper {
-    func get(self) -> T {
-        return self.value
+    func get(self) -> T where T: Cloneable {
+        return self.value.clone()
     }
 
 }
@@ -60,12 +60,12 @@ extend Cache<Key, Value> {
 }
 
 // Implicit type parameter.
-func identity(x: T) -> T {
+func identity(take x: T) -> T {
     return x
 }
 
 // Same letter twice means the same type.
-func pick_first(a: T, b: T) -> T {
+func pick_first(a: T, b: T) -> T where T: Copy {
     return a
 }
 

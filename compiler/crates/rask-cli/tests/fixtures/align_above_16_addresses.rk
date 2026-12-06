@@ -50,8 +50,7 @@ func heap_addr(h: Heap<Line>) -> u64 {
     return unsafe { transmute(h) }
 }
 
-// `transmute` takes the box and nobody frees it after, which is fine for a
-// test of where it was put.
+// `transmute` copies the box's address out; `c` stays the caller's.
 func box_addr(c: any Counted) -> u64 {
     let f: Fat = unsafe { transmute(c) }
     return f.data

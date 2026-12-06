@@ -363,6 +363,19 @@ impl TypeChecker {
         }
     }
 
+    /// RC5: a `for` over a vector it owns drops the rest on an early exit, so
+    /// elements that must be consumed are drained with `while v.pop()? as x`.
+    pub(super) fn validate_pending_owned_loops(&mut self) {
+        for (span, ty) in std::mem::take(&mut self.pending_owned_loops) {
+            let ty = self.ctx.apply(&ty);
+            if matches!(super::receiver_name(&ty, &self.types).as_deref(), Some("Vec" | "Map"))
+                && self.types.holds_linear_value(&ty)
+            {
+                self.errors.push(TypeError::OwnedLoopOverLinear { container: ty, span });
+            }
+        }
+    }
+
     pub(super) fn validate_pending_linear_containers(&mut self) {
         let pending = std::mem::take(&mut self.pending_linear_containers);
         let mut reported: Vec<Span> = Vec::new();

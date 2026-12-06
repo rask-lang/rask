@@ -52,6 +52,7 @@ extend Rack<T> {
     /// Remove every node.
     @native("rask_rack_clear")
     @shrinks
+    @empties
     public func clear(mutate self) -> void {}
 
     /// An independent copy of the whole graph, with every edge inside it
@@ -113,6 +114,7 @@ extend Staged<T> {
     /// the same apply. `f` may not capture a link: these two are the ones it
     /// gets (mem.racks/RK20).
     @native("rask_staged_relink")
+    @deferred_callback
     public func relink(mutate self, key: u64, node: Link<T>, to: Link<T>, take f: func(mutate T, Link<T>)) -> void {}
 
     /// Move `other`'s changes onto the end of this buffer. Both must be for

@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A struct whose raw pointer owns what it points at is a `@resource`
+// (mem.unsafe/UT4), so it can't be cloned: two copies would free the block
+// twice.
+
+extern "C" func malloc(size: u64) -> *u8
+extern "C" func free(p: *u8)
+
+@resource
+struct Arena {
+    base: *u8
+    cap: i64
+}
+
+extend Arena {
+    func new(cap: i64) -> Arena {
+        return Arena(base: unsafe malloc(cap.wrap<u64>()), cap: cap)
+    }
+
+    func free(take self) {
+        unsafe free(self.base)
+    }
+}
+
+func main() {
+    let a = Arena.new(8)
+    ensure a.free()
+    let b = a.clone()            // ERROR: E0917
+}

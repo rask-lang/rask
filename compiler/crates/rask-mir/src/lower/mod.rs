@@ -546,6 +546,10 @@ impl<'a> MirContext<'a> {
             node_types: NodeMap::of(&records.node_types),
             call_targets: NodeMap::of(&records.call_targets),
             instance_args: None,
+            stand_in: false,
+            copy_params: Default::default(),
+            type_params: &[],
+            owner_bounds: &[],
             operator_targets: NodeMap::of(&records.operator_targets),
             error_wraps: &records.error_wraps,
             fallback_keeps_shape: &records.fallback_keeps_shape,
@@ -569,6 +573,7 @@ impl<'a> MirContext<'a> {
             arm_widenings: &typed.arm_widenings,
             c_fn_pointers: &typed.c_fn_pointers,
             c_contexts: &typed.c_contexts,
+            copied_reads: &typed.copied_reads,
             c_macro_calls: &typed.c_macro_calls,
             try_chain_placement: &typed.try_chain_placement,
             inferred_fn_ret: &typed.inferred_fn_ret,
@@ -635,6 +640,19 @@ impl<'a> MirContext<'a> {
     /// body's nodes before the checker's do.
     pub fn enter_instance(&mut self, f: &'a rask_mono::MonoFunction) {
         self.instance_args = Some((&f.type_args, &f.projections));
+        self.stand_in = f.stand_in;
+        self.type_params = match &f.body.kind {
+            rask_ast::decl::DeclKind::Fn(d) => &d.type_params,
+            _ => &[],
+        };
+        self.owner_bounds = &f.owner_bounds;
+        self.copy_params = self
+            .owner_bounds
+            .iter()
+            .chain(self.type_params)
+            .filter(|p| p.bounds.iter().any(|b| b.ty.name().is_some_and(|n| rask_check::bound_implies_copy(&n))))
+            .map(|p| p.name.clone())
+            .collect();
         let inst = match self.typed {
             Some(typed) if !f.type_args.is_empty() => Some(rask_mono::Instance::new(&f.type_args, &f.projections, typed)),
             _ => None,
@@ -644,6 +662,75 @@ impl<'a> MirContext<'a> {
         self.operator_targets.instance = inst.map(|i| (i, (|inst: &rask_mono::Instance<'_>, id: NodeId| inst.operator_target(id)) as fn(&rask_mono::Instance<'_>, NodeId) -> Option<rask_check::OperatorTarget>));
         self.task_bound_closures.instance = inst;
         self.map_key_fns.instance = Some(&f.calls.map_key_fns);
+    }
+
+    /// The interface method a call `x.method(…)` runs when `x` is the type
+    /// parameter `param` of the function being lowered: the first of its
+    /// bounds (or their super-interfaces) to declare it, with the interface's
+    /// name.
+    pub fn bound_method(&self, param: &str, method: &str) -> Option<(String, &'a rask_types::MethodSig)> {
+        let bounds = self
+            .type_params
+            .iter()
+            .chain(self.owner_bounds)
+            .filter(|p| p.name == param)
+            .flat_map(|p| p.bounds.iter().map(|b| b.ty.clone()))
+            .collect();
+        self.interfaces_method(bounds, method)
+    }
+
+    /// `method` as the interface named `interface` (or a super-interface)
+    /// declares it.
+    pub fn interface_method(&self, interface: &str, method: &str) -> Option<(String, &'a rask_types::MethodSig)> {
+        let written = rask_ast::ty::TypeExpr::named(interface);
+        self.interfaces_method(vec![written], method)
+    }
+
+    /// Whether the type parameter `param` of the body being lowered is bounded
+    /// by `interface`, directly or through a bound's super-interfaces.
+    pub fn param_bounded_by(&self, param: &str, interface: &str) -> bool {
+        let defs: &'a rask_check::TypeTable = self.type_defs;
+        let mut work: Vec<rask_ast::ty::TypeExpr> = self
+            .type_params
+            .iter()
+            .chain(self.owner_bounds)
+            .filter(|p| p.name == param)
+            .flat_map(|p| p.bounds.iter().map(|b| b.ty.clone()))
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(bound) = work.pop() {
+            let Some(id) = defs.interface_decl(&bound) else { continue };
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(rask_types::TypeDef::Interface { name, super_interfaces, .. }) = defs.get(id) else {
+                continue;
+            };
+            if name == interface {
+                return true;
+            }
+            work.extend(super_interfaces.iter().cloned());
+        }
+        false
+    }
+
+    fn interfaces_method(&self, mut work: Vec<rask_ast::ty::TypeExpr>, method: &str) -> Option<(String, &'a rask_types::MethodSig)> {
+        let defs: &'a rask_check::TypeTable = self.type_defs;
+        let mut seen = std::collections::HashSet::new();
+        while let Some(bound) = work.pop() {
+            let Some(id) = defs.interface_decl(&bound) else { continue };
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(rask_types::TypeDef::Interface { name, methods, super_interfaces, .. }) = defs.get(id) else {
+                continue;
+            };
+            if let Some(sig) = methods.iter().find(|m| m.name == method) {
+                return Some((name.clone(), sig));
+            }
+            work.extend(super_interfaces.iter().cloned());
+        }
+        None
     }
 
     pub fn with_mono_calls(mut self, mono: &'a rask_mono::MonoProgram) -> Self {
@@ -680,6 +767,10 @@ pub(crate) static EMPTY_C_CONTEXTS: std::sync::LazyLock<HashMap<String, rask_che
     std::sync::LazyLock::new(HashMap::new);
 pub(crate) static EMPTY_C_MACRO_CALLS: std::sync::LazyLock<HashMap<NodeId, rask_c_parse::cexpr::MacroCall>> =
     std::sync::LazyLock::new(HashMap::new);
+
+/// No `.clone()` turned into a copy.
+pub(crate) static EMPTY_COPIED_READS: std::sync::LazyLock<std::collections::HashSet<NodeId>> =
+    std::sync::LazyLock::new(std::collections::HashSet::new);
 
 /// No function value coerced to a C function pointer.
 pub(crate) static EMPTY_C_FN_POINTERS: std::sync::LazyLock<std::collections::HashSet<NodeId>> =
@@ -737,6 +828,8 @@ pub struct MirContext<'a> {
     pub c_fn_pointers: &'a std::collections::HashSet<NodeId>,
     /// CB3: externs whose callback takes a closure through its context.
     pub c_contexts: &'a HashMap<String, rask_check::CContext>,
+    /// Field reads standing in for a `.clone()` that is a byte copy.
+    pub copied_reads: &'a std::collections::HashSet<NodeId>,
     /// struct.c-interop/PP4: each call of a C macro, as the checker typed it.
     pub c_macro_calls: &'a HashMap<rask_ast::NodeId, rask_c_parse::cexpr::MacroCall>,
     /// ER31a: `try` sites whose propagated error gets wrapped in a variant of
@@ -802,6 +895,17 @@ pub struct MirContext<'a> {
     /// The type arguments and projections of the instance being lowered:
     /// what its own type parameters stand for in a type its body writes.
     pub instance_args: Option<(&'a [rask_types::TypeBinding], &'a HashMap<(String, String), Type>)>,
+    /// The instance being lowered is a stand-in: its type arguments are its
+    /// own type parameters (`MonoFunction::stand_in`).
+    pub stand_in: bool,
+    /// The instance's type parameters bounded by `Copy`.
+    pub copy_params: std::collections::HashSet<String>,
+    /// The type parameters the function being lowered declares, with their
+    /// bounds: what a stand-in's call through a bound reads its modes from.
+    pub type_params: &'a [rask_ast::decl::TypeParam],
+    /// What a generic owner promises about its parameters, for a method
+    /// (`MonoFunction::owner_bounds`). Read beside `type_params`.
+    pub owner_bounds: &'a [rask_ast::decl::TypeParam],
     /// OR1: operator calls the checker resolved to a conformance.
     ///
     /// `a * b` is a machine instruction on some pairs and a call on others, and
@@ -1001,6 +1105,14 @@ impl<'a> MirContext<'a> {
             .or_else(|| self.symbols.native(&callee, self.type_defs))
     }
 
+    /// Whether the checker bound this call to a function with a body in
+    /// Rask: a native has no symbol in `free_call` or `method_call`.
+    pub fn calls_rask_body(&self, call: NodeId) -> bool {
+        let (Some(callee), Some(typed)) = (self.call_targets.get(&call), self.typed) else { return false };
+        self.symbols.free_call(&callee, Vec::new(), typed).is_some()
+            || self.symbols.method_call(&callee, Vec::new(), self.type_defs).is_some()
+    }
+
     /// The function a name used as a value refers to, at this instance: the
     /// copy for the type arguments recorded at the name.
     pub fn function_value(&self, name_node: NodeId) -> Option<String> {
@@ -1147,6 +1259,7 @@ impl<'a> MirContext<'a> {
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &EMPTY_ESCAPING,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
+            copied_reads: &crate::lower::EMPTY_COPIED_READS,
             c_macro_calls: &crate::lower::EMPTY_C_MACRO_CALLS,
             error_wraps: &EMPTY_ERROR_WRAPS,
             fallback_keeps_shape: &EMPTY_COALESCE_SHAPE,
@@ -1169,6 +1282,10 @@ impl<'a> MirContext<'a> {
             symbols: empty::symbols(),
             call_targets: NodeMap::of(&EMPTY_TARGETS),
             instance_args: None,
+            stand_in: false,
+            copy_params: Default::default(),
+            type_params: &[],
+            owner_bounds: &[],
             operator_targets: NodeMap::of(&EMPTY_OPERATOR_TARGETS),
             resource_types: &EMPTY_RESOURCE_TYPES,
             nominal_underlying: &EMPTY_NOMINAL,
@@ -2032,17 +2149,81 @@ impl<'a> MirContext<'a> {
         let found = self.node_types.get(&node_id);
         crate::fallback::record_lookup(found.as_deref());
         let ty = found?;
-        if crate::fallback::type_is_open(&ty) || type_names_a_parameter(&ty).is_some() {
+        // A guess at a parameter's layout would be wrong code, except in a
+        // stand-in: nothing compiles it, and its own parameters are the types
+        // its locals have.
+        if crate::fallback::type_is_open(&ty) || (type_names_a_parameter(&ty).is_some() && !self.stand_in) {
             return None;
         }
         Some(self.type_to_mir(&ty))
     }
 
     /// Look up the raw Type for an expression node (preserves generic info).
+    /// Whether a value of `ty`, a type as the generic body declares it, is
+    /// known to move. A type parameter is `Unknown` unless bounded: an
+    /// instance's concrete type doesn't decide what the body may do.
+    pub fn declared_verdict(&self, ty: &Type) -> rask_check::CopyVerdict {
+        let bindings = self.instance_args.map(|(b, _)| b).unwrap_or(&[]);
+        self.type_defs.copy_verdict_with(ty, &|n| bindings.iter().any(|b| b.param == n), &|n| self.copy_params.contains(n))
+    }
+
+    /// Copied rather than moved (mem.value/VS1). In a stand-in a type
+    /// parameter moves unless bounded by `Copy` (type.generics/G1a).
+    pub fn is_copy(&self, ty: &Type) -> bool {
+        if self.stand_in {
+            let is_param: &dyn Fn(&str) -> bool = &rask_ast::type_params::is_type_param_name;
+            self.type_defs.is_copy_with(ty, is_param, &|n| self.copy_params.contains(n))
+        } else {
+            self.type_defs.is_copy(ty)
+        }
+    }
+
+    /// Whether a value of `ty` can be cloned. In a stand-in a bare type
+    /// parameter can when a bound says so: `Cloneable`, or one that makes it
+    /// Copy (all Copy types are Cloneable, mem.value).
+    pub fn cloneable(&self, ty: &Type) -> bool {
+        match ty {
+            Type::UnresolvedNamed(n) if self.stand_in && rask_ast::type_params::is_type_param_name(n) => {
+                self.copy_params.contains(n) || self.param_bounded_by(n, "Cloneable")
+            }
+            _ => rask_check::implements_interface(self.type_defs, ty, "Cloneable"),
+        }
+    }
+
+    /// Which part of the Copy rule makes `ty` move, as `is_copy` sees it.
+    pub fn move_cause_of(&self, ty: &Type) -> rask_check::MoveCause {
+        if self.stand_in {
+            let is_param: &dyn Fn(&str) -> bool = &rask_ast::type_params::is_type_param_name;
+            self.type_defs.move_cause(ty, is_param, &|n| self.copy_params.contains(n))
+        } else {
+            self.type_defs.move_cause(ty, &rask_layout::no_params, &|_| false)
+        }
+    }
+
+    /// The type the checker recorded for `node_id` in the generic body,
+    /// before the instance's arguments go in, moves whatever they are. An
+    /// unbounded `T` is the stand-in's to judge, where it moves
+    /// (type.generics/G1a); an instance leaves it alone.
+    pub fn declared_moves(&self, node_id: NodeId) -> bool {
+        self.node_types.global.get(&node_id).is_some_and(|t| match self.declared_verdict(t) {
+            rask_check::CopyVerdict::Move => true,
+            rask_check::CopyVerdict::Unknown => self.stand_in,
+            rask_check::CopyVerdict::Copy => false,
+        })
+    }
+
     pub fn lookup_raw_type(&self, node_id: NodeId) -> Option<std::borrow::Cow<'a, Type>> {
         let found = self.node_types.get(&node_id);
         crate::fallback::record_lookup(found.as_deref());
         found
+    }
+
+    /// Why the value at `node_id` moves rather than copies, or `None` when
+    /// the checker's type for it is Copy. A type the checker didn't record
+    /// moves, for no reason it can name.
+    pub fn move_cause(&self, node_id: NodeId) -> Option<rask_check::MoveCause> {
+        let ty = self.lookup_raw_type(node_id)?;
+        (!self.is_copy(&ty)).then(|| self.move_cause_of(&ty))
     }
 
     /// Is a value of this checked type text: a `string`, or a nominal type
@@ -2284,6 +2465,9 @@ pub struct MirLowerer<'a> {
     /// after. A one-shot handoff rather than a return value because the
     /// decision is made where the closure's entry point is built.
     spawn_result_boxed: bool,
+    /// The last carrying task block's captures as the frame named them, by
+    /// environment offset, for the spawn that builds it.
+    task_sources: Vec<(u32, LocalId)>,
     /// The closure being lowered is a C function pointer (CB2): compiled with
     /// no environment, entered the C way, and handed back as its address.
     c_callback: bool,
@@ -2298,6 +2482,9 @@ pub struct MirLowerer<'a> {
     /// or map, the container too: a link stored into the element is recorded
     /// against it (`emit_link_store`).
     pub(crate) placed_locals: HashMap<LocalId, Option<stmt::ElementHolder>>,
+    /// Each variable a pattern or `? as` bound that owes a consume, with its
+    /// type shown for messages.
+    pub(crate) linear_bindings: HashMap<LocalId, String>,
     /// While a `for` body over a sequence is lowered: its exits to the
     /// enclosing function, each with the loop's variables it moved.
     pub(crate) seq_exits: Option<SeqExits>,
@@ -2398,6 +2585,9 @@ pub struct MirLowerer<'a> {
     /// A `try` inside one of these blocks jumps to the handler instead of
     /// returning from the function (ER18).
     catch_frames: Vec<CatchFrame>,
+    /// How many `ensure` bodies are being lowered. Their statements are the
+    /// cleanup, not statements standing between an acquisition and it.
+    in_ensure_body: u32,
     /// This body is a `test` block's, lowered as a void function by
     /// `extract_tests`. A `try` here has no caller to propagate to and ends the
     /// test instead (#932). Read off the synthetic declaration's `test_body`
@@ -2405,6 +2595,10 @@ pub struct MirLowerer<'a> {
     /// without a return annotation has one of those, `main` included, and
     /// guessing panicked in them with a message about test blocks.
     in_test_body: bool,
+    /// The function is a sequence terminal marked `@keeps_items` or
+    /// `@picks_item`: the items of a loop over its own receiver are its to
+    /// keep.
+    keeps_own_items: bool,
     /// ER16a: the `try` whose branch is still owed, and the chain step it
     /// attaches to. Armed by `lower_try` and discharged by `lower_expr` when it
     /// reaches that step.
@@ -2413,6 +2607,10 @@ pub struct MirLowerer<'a> {
     /// `value.(name)` reads them so a field name can be given a name of its own
     /// (`let which = comptime { "y" }`) instead of being spelled inline (#930).
     comptime_strings: HashMap<String, String>,
+    /// The last field read noted as a view: its expression and local. A
+    /// `let` bound straight to that expression is the view under a name.
+    /// The expressions whose value is a view, and the local holding it.
+    expr_views: HashMap<rask_ast::NodeId, LocalId>,
     /// Raw pointers whose block lowering saw made, by the local holding them.
     /// See `PtrBlock`.
     ptr_blocks: HashMap<LocalId, PtrBlock>,
@@ -2599,6 +2797,7 @@ impl<'a> MirLowerer<'a> {
     /// `local` holds the module const `name` itself, not a binding that
     /// shadows it.
     fn note_const_local(&mut self, name: &str, local: LocalId) {
+        self.builder.note_const(local);
         if let Some((locals, _)) = self.const_facts.get_mut(name) {
             locals.push(local);
         }
@@ -3597,6 +3796,13 @@ impl<'a> MirLowerer<'a> {
             }
         }
 
+        // A field read wrapped on its way somewhere is still that view: the
+        // wrapper goes where the read would have, and is judged the same
+        // (`return q.b` from a `T or E` function returns it).
+        let carried = match &val {
+            MirOperand::Local(l) => self.builder.view(*l).cloned(),
+            _ => None,
+        };
         // Build inwards-out: the innermost added layer takes the value, each
         // layer above it takes the slot built beneath.
         let mut cur_op = val;
@@ -3611,6 +3817,9 @@ impl<'a> MirLowerer<'a> {
             self.store_wrapper_payload(slot, &layer_ty, cur_op, &cur_ty);
             cur_op = MirOperand::Local(slot);
             cur_ty = layer_ty;
+        }
+        if let (Some(view), MirOperand::Local(slot)) = (carried, &cur_op) {
+            self.builder.note_view(*slot, view);
         }
         cur_op
     }
@@ -4432,12 +4641,12 @@ impl<'a> MirLowerer<'a> {
         }
         let mut caps: Vec<Cap> = free
             .iter()
-            .map(|(name, id, ty, copy)| Cap {
+            .map(|(name, id, ty, moves)| Cap {
                 outer: *id,
                 name: name.clone(),
                 ty: ty.clone(),
                 by_ref: Self::is_ref_capturable(ty),
-                copy: *copy,
+                copy: moves.is_none(),
             })
             .collect();
         let res_index = resource.map(|res| {
@@ -4890,9 +5099,11 @@ impl<'a> MirLowerer<'a> {
             synthesized_functions: Vec::new(),
             closure_counter: 0,
             spawn_result_boxed: false,
+            task_sources: Vec::new(),
             c_callback: false,
             addressed_locals: std::collections::HashSet::new(),
             placed_locals: HashMap::new(),
+            linear_bindings: HashMap::new(),
             seq_exits: None,
             parent_name: func_name,
             pointer_checks: PointerChecks::of(&fn_decl.attrs),
@@ -4913,15 +5124,49 @@ impl<'a> MirLowerer<'a> {
             collected_elem_types: HashMap::new(),
             field_type_hint: None,
             catch_frames: Vec::new(),
+            in_ensure_body: 0,
             in_test_body: fn_decl.attrs.iter().any(|a| a.is("test_body")),
+            keeps_own_items: ["keeps_items", "picks_item"].iter().any(|a| rask_ast::attr::has(&fn_decl.attrs, a)),
             pending_try_step: None,
             comptime_strings: HashMap::new(),
+            expr_views: HashMap::new(),
             ptr_blocks: HashMap::new(),
         };
+        if let Some(mono) = qualified_name.and_then(|q| ctx.instance_bindings.get(q)).filter(|m| !m.type_args.is_empty()) {
+            let mut args: Vec<&rask_types::TypeBinding> = mono.type_args.iter().collect();
+            args.sort_by(|a, b| a.param.cmp(&b.param));
+            let shown = |t: &Type| ctx.type_defs.display_type_names(t).to_string();
+            let linear_param = args
+                .iter()
+                .find(|b| ctx.type_defs.holds_linear_value(&b.ty))
+                .map(|b| (b.param.clone(), shown(&b.ty)));
+            lowerer.builder.note_instance(crate::InstanceOf {
+                generic: fn_decl.name.clone(),
+                type_args: args.iter().map(|b| format!("{} = {}", b.param, shown(&b.ty))).collect::<Vec<_>>().join(", "),
+                linear: linear_param.is_some(),
+                linear_param,
+                element_losses: Vec::new(),
+                plain_params: args
+                    .iter()
+                    .filter(|b| !ctx.type_defs.is_linear_value(&b.ty))
+                    .map(|b| (b.param.clone(), shown(&b.ty)))
+                    .collect(),
+                plain_takes: Vec::new(),
+            });
+        }
+        // A stdlib method that hands back a view says so in its declaration;
+        // an instance carries the declaration's fact under its own symbol.
+        let declared = qualified_name.and_then(|q| ctx.instance_bindings.get(q)).map_or(fn_decl.name.as_str(), |m| m.declared.as_str());
+        if let Some(i) = rask_stdlib::mir_metadata::lookup(declared).and_then(|m| m.viewed_argument()) {
+            lowerer.builder.note_lends_from(i);
+        }
 
         // Which names this body reassigns (see `reassigned_names`). Scanned once
         // here rather than tracked as lowering goes, because the question is
         // about statements the ensure hasn't reached yet.
+        if const_init.is_none() {
+            lowerer.builder.note_source_name(fn_decl.name.clone());
+        }
         lowerer.reassigned_names = Self::collect_reassigned(&fn_decl.body);
         lowerer.pointer_rebound = Self::collect_reassigned_apart_from_pointer_steps(&fn_decl.body);
         lowerer.ensure_read_names = Self::collect_ensure_reads(&fn_decl.body);
@@ -4971,6 +5216,39 @@ impl<'a> MirLowerer<'a> {
                 declared_ty,
                 rask_ast::ty::ParamMode::from_flags(param.is_take, param.is_mutate),
             );
+            let linear = checked_param.as_ref().is_some_and(|t| ctx.type_defs.is_linear_value(t));
+            let declared = ctx
+                .fn_sigs
+                .get(&fn_decl.id)
+                .and_then(|sig| sig.params.iter().find(|(n, _)| *n == param.name))
+                .map_or(rask_check::CopyVerdict::Unknown, |(_, t)| ctx.declared_verdict(t));
+            let moves_here = checked_param
+                .as_ref()
+                .filter(|t| declared == rask_check::CopyVerdict::Unknown && !ctx.is_copy(t))
+                .map(|t| ctx.type_defs.display_type_names(t).to_string());
+            lowerer.builder.declare_param(crate::DeclaredParam {
+                local: local_id,
+                at: param.name_span,
+                of_closure: false,
+                linear,
+                declared,
+                deleting: param.is_deleting,
+                holds_rack: checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_rack(t)),
+                pointee: scalar_mutate.then(|| param_ty.clone()),
+                lent_by: None,
+                moves_here,
+            });
+            let consumes_itself = param.name == "self"
+                && checked_param.as_ref().is_some_and(|t| ctx.type_defs.take_self_consumes(t));
+            if param.is_take && !consumes_itself && linear {
+                let consume = checked_param.as_ref().map(|t| lowerer.owed(t, &param.name)).unwrap_or_default();
+                lowerer.builder.note_linear(local_id, consume);
+                let debts = checked_param.as_ref().map(|t| lowerer.field_debts(t, 0)).unwrap_or_default();
+                lowerer.note_field_debts(local_id, &param.name, debts);
+            }
+            if checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_local_box(t)) {
+                lowerer.builder.note_local_box(local_id);
+            }
             lowerer.locals.insert(param.name.clone(), (local_id, local_ty));
             {
                 let meta = lowerer.local_meta.entry(param.name.clone()).or_default();
@@ -5090,6 +5368,11 @@ impl<'a> MirLowerer<'a> {
         // Void functions get `return`, non-void get Unreachable (caller
         // must ensure all paths return explicitly).
         if lowerer.builder.current_block_unterminated() {
+            // An empty body ends where the function does; a report about
+            // what it owes on the way out points there, not at the file's start.
+            if lowerer.builder.current_span().end == 0 {
+                lowerer.builder.set_span(fn_decl.span);
+            }
             let implicit_ok = matches!(ret_ty, MirType::Void)
                 || matches!(&ret_ty, MirType::Result { ok, .. } if matches!(ok.as_ref(), MirType::Void));
             if implicit_ok {
@@ -6353,7 +6636,7 @@ impl<'a> MirLowerer<'a> {
         &self,
         body: &Expr,
         params: &[rask_ast::expr::ClosureParam],
-    ) -> Vec<(String, LocalId, MirType, bool)> {
+    ) -> Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)> {
         let mut free = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let bound: std::collections::HashSet<String> =
@@ -6370,7 +6653,7 @@ impl<'a> MirLowerer<'a> {
         id: rask_ast::NodeId,
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, bool)>,
+        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
     ) {
         if bound.contains(name) || seen.contains(name) {
             return;
@@ -6378,11 +6661,7 @@ impl<'a> MirLowerer<'a> {
         if let Some((local_id, ty)) = self.locals.get(name) {
             seen.insert(name.to_string());
             // The checker's answer, for `ClosureCapture::copy`.
-            let copy = self
-                .ctx
-                .lookup_raw_type(id)
-                .is_some_and(|t| self.ctx.type_defs.is_copy(&t));
-            free.push((name.to_string(), *local_id, ty.clone(), copy));
+            free.push((name.to_string(), *local_id, ty.clone(), self.ctx.move_cause(id)));
         }
     }
 
@@ -6393,7 +6672,7 @@ impl<'a> MirLowerer<'a> {
         pattern: &rask_ast::expr::Pattern,
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, bool)>,
+        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
     ) {
         use rask_ast::expr::PatternKind;
         match &pattern.kind {
@@ -6424,7 +6703,7 @@ impl<'a> MirLowerer<'a> {
         expr: &Expr,
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, bool)>,
+        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
     ) {
         use rask_ast::expr::ExprKind;
         match &expr.kind {
@@ -6591,7 +6870,7 @@ impl<'a> MirLowerer<'a> {
         stmts: &[rask_ast::stmt::Stmt],
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, bool)>,
+        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
     ) {
         let mut local_bound = bound.clone();
         for stmt in stmts {
@@ -6618,7 +6897,7 @@ impl<'a> MirLowerer<'a> {
         stmt: &rask_ast::stmt::Stmt,
         bound: &std::collections::HashSet<String>,
         seen: &mut std::collections::HashSet<String>,
-        free: &mut Vec<(String, LocalId, MirType, bool)>,
+        free: &mut Vec<(String, LocalId, MirType, Option<rask_check::MoveCause>)>,
     ) {
         use rask_ast::stmt::{ForBinding, StmtKind};
         match &stmt.kind {
@@ -8213,6 +8492,7 @@ mod tests {
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &crate::lower::EMPTY_C_FN_POINTERS,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
+            copied_reads: &crate::lower::EMPTY_COPIED_READS,
             c_macro_calls: &crate::lower::EMPTY_C_MACRO_CALLS,
             error_wraps: &empty_error_wraps,
             fallback_keeps_shape: &empty_fallback_shape,
@@ -8235,6 +8515,10 @@ mod tests {
             symbols: empty::symbols(),
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
+            stand_in: false,
+            copy_params: Default::default(),
+            type_params: &[],
+            owner_bounds: &[],
             operator_targets: NodeMap::of(&empty_operator_targets),
             resource_types: &empty_resource_types,
             nominal_underlying: &empty_nominal,
@@ -8320,6 +8604,7 @@ mod tests {
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &crate::lower::EMPTY_C_FN_POINTERS,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
+            copied_reads: &crate::lower::EMPTY_COPIED_READS,
             c_macro_calls: &crate::lower::EMPTY_C_MACRO_CALLS,
             error_wraps: &empty_error_wraps,
             fallback_keeps_shape: &empty_fallback_shape,
@@ -8342,6 +8627,10 @@ mod tests {
             symbols: empty::symbols(),
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
+            stand_in: false,
+            copy_params: Default::default(),
+            type_params: &[],
+            owner_bounds: &[],
             operator_targets: NodeMap::of(&empty_operator_targets),
             resource_types: &empty_resource_types,
             nominal_underlying: &empty_nominal,
@@ -8434,6 +8723,7 @@ mod tests {
             arm_widenings: &EMPTY_ARM_WIDENINGS,
             c_fn_pointers: &crate::lower::EMPTY_C_FN_POINTERS,
             c_contexts: &crate::lower::EMPTY_C_CONTEXTS,
+            copied_reads: &crate::lower::EMPTY_COPIED_READS,
             c_macro_calls: &crate::lower::EMPTY_C_MACRO_CALLS,
             error_wraps: &empty_error_wraps,
             fallback_keeps_shape: &empty_fallback_shape,
@@ -8456,6 +8746,10 @@ mod tests {
             symbols: empty::symbols(),
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
+            stand_in: false,
+            copy_params: Default::default(),
+            type_params: &[],
+            owner_bounds: &[],
             operator_targets: NodeMap::of(&empty_operator_targets),
             resource_types: &empty_resource_types,
             nominal_underlying: &empty_nominal,

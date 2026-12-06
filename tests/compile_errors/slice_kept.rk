@@ -17,6 +17,13 @@ func head(s: string) -> string {
     return s[0..2]
 }
 
+func store_slice() -> string {
+    let s = "hello world"
+    // ERROR: `s[0..5]` gives a view into `s`, not a new string [E0303]
+    let slice = s[0..5]
+    return slice
+}
+
 struct Holder {
     text: string
 }

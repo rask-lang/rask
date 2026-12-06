@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// The closure-parameter rules of closure_param_borrowed.rk hold for a closure
+// handed straight to `map`, `fold` or `reduce` too (mem.closures/CP1).
+//
+// Those closures are lowered into the loop that runs the chain, so their
+// parameters become plain locals of the enclosing function. The ownership
+// check on MIR first read them as locals the function owned: `return r` handed
+// an element the source still held to the result, and the native build freed
+// it twice (#2153).
+
+func eat(take v: Vec<i64>) -> u64 {
+    return v.len()
+}
+
+func main() {
+    mut rows: Vec<Vec<i64>> = [[1].to_vec(), [1, 2].to_vec()].to_vec()
+
+    // ERROR: returning the element from a `map` body [E0872]
+    let a = rows.take_all().map(|r| { return r }).to_vec()
+
+    // ERROR: the same through an expression body [E0872]
+    let b = rows.take_all().map(|r| r).to_vec()
+
+    // ERROR: giving the element to a `take` parameter [E0835]
+    let c = rows.take_all().map(|r| eat(r)).to_vec()
+
+    // ERROR: returning the element as the new accumulator [E0872]
+    let d = rows.take_all().fold([0].to_vec(), |acc, r| { return r })
+
+    // ERROR: `reduce` hands both in as borrows [E0872]
+    let e = rows.take_all().reduce(|x, y| { return x })!
+
+    // A copy is the closure's to hand out.
+    let ok = rows.take_all().map(|r| r.clone()).to_vec()
+
+    println("{a.len()} {b.len()} {c.len()} {d.len()} {ok.len()}")
+}

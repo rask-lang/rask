@@ -314,3 +314,87 @@ impl TypeTable {
         }
     }
 }
+
+/// Why a type moves rather than copies, for the message that says so.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum MoveCause {
+    /// All-Copy parts, wider than the 16-byte copy threshold.
+    SizeExceedsThreshold { type_name: String, size: usize },
+    /// A part owns heap memory (`Vec`, `Map`, a moving field).
+    OwnsHeapMemory { type_name: String },
+    /// Declared `@unique`.
+    Unique { type_name: String },
+    /// A linear value: consumed exactly once (mem.linear/L1).
+    Resource { type_name: String },
+    /// A `Heap<T>` box: consuming it frees the block (mem.heap).
+    HeapBox,
+    /// Nothing to blame: a type parameter, a type not settled enough to say.
+    Unknown,
+}
+
+impl TypeTable {
+    /// Which part of the Copy rule makes `ty` move. `is_param` and
+    /// `param_is_copy` are as for `copy_verdict_with`.
+    pub fn move_cause(
+        &self,
+        ty: &Type,
+        is_param: rask_layout::IsParam,
+        param_is_copy: &dyn Fn(&str) -> bool,
+    ) -> MoveCause {
+        let type_name = format!("{}", self.display_type_names(ty));
+        // Before size: a resource moves because it's linear, and blaming the
+        // copy threshold suggested `.clone()` on a value that has none.
+        if ty.heap_payload().is_some() {
+            return MoveCause::HeapBox;
+        }
+        if self.is_linear_value(ty) {
+            return MoveCause::Resource { type_name };
+        }
+        // A type the rule can't place has nothing to blame, and sizing one
+        // would guess at its unresolved parts.
+        if self.copy_verdict_with(ty, is_param, param_is_copy) != CopyVerdict::Move {
+            return MoveCause::Unknown;
+        }
+        let is_copy = |t: &Type| self.copy_verdict_with(t, is_param, param_is_copy) == CopyVerdict::Copy;
+        // All-Copy parts move only for their size; any moving part owns memory.
+        let by_parts = |all_copy: bool| {
+            if all_copy {
+                MoveCause::SizeExceedsThreshold { type_name: type_name.clone(), size: self.copy_size(ty, is_param) }
+            } else {
+                MoveCause::OwnsHeapMemory { type_name: type_name.clone() }
+            }
+        };
+        let (base, args) = match ty {
+            Type::Named(id) => (*id, &[][..]),
+            Type::Generic { base, args } => (*base, &args[..]),
+            Type::Tuple(parts) | Type::Union(parts) => return by_parts(parts.iter().all(is_copy)),
+            Type::Array { elem, .. } => return by_parts(is_copy(elem)),
+            Type::Result { ok, err } => return by_parts(is_copy(ok) && is_copy(err)),
+            _ => return MoveCause::Unknown,
+        };
+        // The compiler-provided generics have no fields to blame.
+        if self.is_handle(base) {
+            return if matches!(self.type_name(base).as_str(), "Vec" | "Map") {
+                MoveCause::OwnsHeapMemory { type_name }
+            } else {
+                MoveCause::Unknown
+            };
+        }
+        match self.get(base) {
+            Some(rask_types::TypeDef::Struct { is_unique: true, .. }) => MoveCause::Unique { type_name },
+            Some(rask_types::TypeDef::Struct { type_params, fields, .. }) => {
+                let subst = Self::generic_field_subst(type_params, args);
+                by_parts(fields.iter().all(|(_, t)| is_copy(&Self::substitute_generic_field(t, &subst))))
+            }
+            Some(rask_types::TypeDef::Enum { type_params, variants, .. }) => {
+                let subst = Self::generic_field_subst(type_params, args);
+                by_parts(
+                    variants
+                        .iter()
+                        .all(|(_, data)| data.iter().all(|t| is_copy(&Self::substitute_generic_field(t, &subst)))),
+                )
+            }
+            _ => MoveCause::Unknown,
+        }
+    }
+}

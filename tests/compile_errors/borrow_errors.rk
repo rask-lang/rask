@@ -4,6 +4,11 @@
 // Spec: mem.borrowing (S1-S5, W1-W7, E1-E5, A1-A3, F1-F4)
 // Spec: mem.parameters (PM1-PM3)
 //
+// Type errors stop the ownership check, so the ones that belong with these
+// rules live elsewhere: a read-only parameter written in
+// mutate_part_of_as_binding.rk, a slice kept in slice_kept.rk, a field
+// passed beside its whole object in receiver_and_element_aliasing.rk.
+//
 // One marker per rejection, on the line the compiler points at. Four of the
 // rules below produce nothing today and are registered in DEAD_MARKERS.txt;
 // they are the interesting half of this file, and the reason it was worth
@@ -11,12 +16,6 @@
 // strength of its own missing `mut` keywords reporting E0322 over them.
 
 struct Player { health: i32, score: i32 }
-
-// --- mutating a read-only parameter (PM1) ---
-func bad_heal(p: Player) {
-    // ERROR: cannot mutate parameter `p` — read-only by default [E0321]
-    p.health += 10
-}
 
 // --- moving out of a borrowed parameter (PM3) ---
 //
@@ -37,14 +36,6 @@ extend Named {
         // ERROR: cannot move `self.value` out of borrowed self [E0872]
         return self.value
     }
-}
-
-// --- a block-scoped slice kept past its statement (B3, S3) ---
-func store_slice() -> string {
-    let s = "hello world"
-    // ERROR: `s[0..5]` gives a view into `s`, not a new string [E0303]
-    let slice = s[0..5]
-    return slice
 }
 
 // --- a borrow of a field escaping the owner's scope (S3) ---
@@ -75,22 +66,6 @@ func remove_in_with() {
         // ERROR: cannot pop `v` inside `with` block [E0808]
         v.pop()
     }
-}
-
-// --- a whole-object borrow overlapping a field borrow (F3) ---
-//
-// `p.health` goes in as `mutate` and `p` goes in beside it, so the callee holds
-// a write to one field and a read of the whole object at the same time. The
-// section used to hold a call that violated nothing and a comment saying a
-// simultaneous one would fail — which meant nothing was being tested.
-func both(mutate a: i32, b: Player) -> i32 {
-    return b.score
-}
-
-func overlapping_borrow() {
-    mut p = Player(health: 50, score: 10)
-    // ERROR: cannot borrow `p` while `p.health` is mutably borrowed [E0870]
-    let n = both(mutate p.health, p)
 }
 
 // --- a non-Copy element bound out of a collection is a view (E4) ---

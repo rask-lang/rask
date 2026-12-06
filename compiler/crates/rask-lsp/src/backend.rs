@@ -328,12 +328,15 @@ fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOutput {
         }
     }
 
-    // --- Ownership ---
-    let ownership_result = rask_ownership::check_ownership(&typed, &parse_result.decls, &stdlib_decls);
-    for error in &ownership_result.errors {
-        let diag = error.to_diagnostic();
-        if is_current_file_diagnostic(&diag, &current_file_spans) {
-            diags.push(diag);
+    // --- Ownership, on MIR ---
+    // Lowering needs a program that typechecks.
+    if type_errors.is_empty() {
+        let modules = rask_compiler::builtin_modules(&parse_result.decls);
+        let sources = [(uri.to_file_path().unwrap_or_default(), source.to_string())];
+        for diag in rask_compiler::ownership_diagnostics(&parse_result.decls, &typed, modules, &cfg, &sources) {
+            if is_current_file_diagnostic(&diag, &current_file_spans) {
+                diags.push(diag);
+            }
         }
     }
 

@@ -206,6 +206,38 @@ impl<'a> MirLowerer<'a> {
         (base, fields)
     }
 
+    /// A loop body that holds a place in the collection it walks, which
+    /// `source` holds or points at: nothing in it may resize or replace that
+    /// collection (ctrl.loops/LP8, LP14).
+    pub(crate) fn lower_held_body(
+        &mut self,
+        source: Option<crate::LocalId>,
+        walked: &Expr,
+        mutate: bool,
+        binding: Option<(crate::LocalId, String)>,
+        body: &[Stmt],
+    ) -> Result<(), LoweringError> {
+        let Some(source) = source else { return self.lower_body_scoped(body) };
+        let form = if mutate { crate::HoldForm::ForMutate } else { crate::HoldForm::For };
+        let h = self.builder.open_hold(source, None, Self::held_name(walked), form, walked.span, binding);
+        let lowered = self.lower_body_scoped(body);
+        self.builder.close_hold(h);
+        lowered
+    }
+
+    /// The collection a loop or `with` block holds, as written: `h.items` for
+    /// `h.items[0]`, `nested` for `nested[0]`, whose element sits in it.
+    pub(crate) fn held_name(expr: &Expr) -> String {
+        match &expr.kind {
+            ExprKind::Index { object, .. } => Self::held_name(object),
+            ExprKind::Field { object, field } => format!("{}.{field}", Self::held_name(object)),
+            // A walk over what a call returned: the loop holds the result.
+            ExprKind::Call { func, .. } => format!("{}()", Self::held_name(func)),
+            ExprKind::MethodCall { object, method, .. } => format!("{}.{method}()", Self::held_name(object)),
+            _ => expr.name().unwrap_or("the collection").to_string(),
+        }
+    }
+
     /// Summed byte offset of a whole field path within `base_ty`.
     /// Byte offset of a field path, and how many bytes sit at the end of it.
     /// The width is what tells a store how much to copy — without it a 16-byte
@@ -347,7 +379,7 @@ impl<'a> MirLowerer<'a> {
         let copy_payload = matches!(fty, MirType::Option(_) | MirType::Result { .. })
             && self.ctx.lookup_raw_type(target.id).is_some_and(|t| match &*t {
                 rask_types::Type::Result { ok, err } => {
-                    self.ctx.type_defs.is_copy(ok) && self.ctx.type_defs.is_copy(err)
+                    self.ctx.is_copy(ok) && self.ctx.is_copy(err)
                 }
                 _ => false,
             });
@@ -449,7 +481,7 @@ impl<'a> MirLowerer<'a> {
         if self.ctx.struct_carries_links(ty) {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: None,
-                func: FunctionRef::runtime("rask_link_register_struct".to_string()),
+                func: FunctionRef::runtime("rask_link_register_struct".to_string()).storing_link(),
                 args: vec![MirOperand::Local(dst)],
             }));
         }
@@ -493,9 +525,10 @@ impl<'a> MirLowerer<'a> {
     /// whose type is `value`'s. Forget before a store that may switch the
     /// variant, record after it.
     pub(crate) fn emit_link_guarded(&mut self, addr: MirOperand, value: crate::LocalId, reg: bool) {
+        let func = FunctionRef::runtime("rask_link_guarded".to_string());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: None,
-            func: FunctionRef::runtime("rask_link_guarded".to_string()),
+            func: if reg { func.storing_link() } else { func },
             args: vec![addr, MirOperand::Local(value), MirOperand::Constant(MirConst::Int(reg as i64))],
         }));
     }
@@ -624,7 +657,7 @@ impl<'a> MirLowerer<'a> {
             let func = if holder.map { "rask_link_set_in_map" } else { "rask_link_set_in_vec" };
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: None,
-                func: FunctionRef::runtime(func.to_string()),
+                func: FunctionRef::runtime(func.to_string()).storing_link(),
                 args: vec![holder.coll.clone(), MirOperand::Local(slot), value],
             }));
             return;
@@ -637,7 +670,7 @@ impl<'a> MirLowerer<'a> {
         if matches!(self.builder.local_type(base), Some(MirType::Link(_))) {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: None,
-                func: FunctionRef::runtime("rask_link_set_node".to_string()),
+                func: FunctionRef::runtime("rask_link_set_node".to_string()).storing_link(),
                 args: vec![MirOperand::Local(base), offset, value],
             }));
             return;
@@ -645,7 +678,7 @@ impl<'a> MirLowerer<'a> {
         let slot = self.emit_address_at(MirOperand::Local(base), offset);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: None,
-            func: FunctionRef::runtime("rask_link_set".to_string()),
+            func: FunctionRef::runtime("rask_link_set".to_string()).storing_link(),
             args: vec![MirOperand::Local(slot), value],
         }));
     }
@@ -661,9 +694,24 @@ impl<'a> MirLowerer<'a> {
             let dead = self.builder.create_block();
             self.builder.switch_to_block(dead);
         }
+        let start = self.builder.position();
+        let result = self.lower_stmt_kind(stmt);
+        if self.in_ensure_body == 0 {
+            let kind = match &stmt.kind {
+                StmtKind::Ensure { .. } => crate::WindowKind::Ensure,
+                StmtKind::Return(_) | StmtKind::Break { .. } | StmtKind::Continue(_) => crate::WindowKind::Leaves,
+                _ => crate::WindowKind::Plain,
+            };
+            self.builder.note_window(start, stmt.span, kind);
+        }
+        result
+    }
+
+    fn lower_stmt_kind(&mut self, stmt: &Stmt) -> Result<(), LoweringError> {
         match &stmt.kind {
             StmtKind::Expr(e) => {
-                self.lower_expr(e)?;
+                let (value, _) = self.lower_expr(e)?;
+                self.note_unnamed_linear(e, &value);
                 Ok(())
             }
 
@@ -673,6 +721,7 @@ impl<'a> MirLowerer<'a> {
                 self.comptime_strings.remove(name);
                 let r = self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init);
                 self.mark_consumed_by(init);
+                self.bind_view(name, init, stmt.span, true);
                 r
             }
 
@@ -690,7 +739,11 @@ impl<'a> MirLowerer<'a> {
                     _ => { self.comptime_strings.remove(name); }
                 }
                 let r = self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init);
+                if let Some(&(l, _)) = self.locals.get(name) {
+                    self.builder.note_let(l);
+                }
                 self.mark_consumed_by(init);
+                self.bind_view(name, init, stmt.span, false);
                 r
             }
 
@@ -1011,7 +1064,7 @@ impl<'a> MirLowerer<'a> {
                                 && !self
                                     .ctx
                                     .lookup_raw_type(target.id)
-                                    .is_some_and(|t| self.ctx.type_defs.is_copy(&t));
+                                    .is_some_and(|t| self.ctx.is_copy(&t));
                             let renew = in_place || held_param;
                             // A container `mutate` parameter given away whole is
                             // taken (`lower_ident`), leaving its slot empty, so
@@ -1437,7 +1490,7 @@ impl<'a> MirLowerer<'a> {
                                 if let Some((func, args)) = edge {
                                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                                         dst: None,
-                                        func: FunctionRef::runtime(func.to_string()),
+                                        func: FunctionRef::runtime(func.to_string()).storing_link(),
                                         args,
                                     }));
                                 }
@@ -1688,13 +1741,19 @@ impl<'a> MirLowerer<'a> {
                 Ok(())
             }
 
-            // Discard (D1): value dropped, binding invalidated.
-            // At MIR level this is a no-op — the value becomes dead.
-            // Ownership checker handles use-after-discard errors.
+            // Discard (D1): the value is released here and the name is
+            // spent. The name stays in scope so the ownership check sees a
+            // later use and reports it against this `discard`.
             StmtKind::Discard { name, .. } => {
-                // If the local exists, remove it from scope so later
-                // references fail during lowering rather than silently.
-                self.locals.remove(name);
+                if let Some(&(local, _)) = self.locals.get(name) {
+                    let ty = self.meta(name).and_then(|m| m.checked_type.clone());
+                    if let Some(ty) = ty.filter(|t| !self.ctx.is_copy(t)) {
+                        let cause = self.ctx.move_cause_of(&ty);
+                        self.builder.note_moving(local, cause);
+                    }
+                    self.builder.push_stmt(MirStmt::new(MirStmtKind::Drop { local }, stmt.span));
+                    self.builder.note_discard(stmt.span);
+                }
                 Ok(())
             }
 
@@ -1759,6 +1818,7 @@ impl<'a> MirLowerer<'a> {
     fn lower_body_scoped(&mut self, body: &[Stmt]) -> Result<(), LoweringError> {
         let saved = self.comptime_strings.clone();
         let saved_locals = self.locals.clone();
+        self.builder.open_scope();
         let mut result = Ok(());
         for stmt in body {
             result = self.lower_stmt(stmt);
@@ -1767,6 +1827,7 @@ impl<'a> MirLowerer<'a> {
             }
         }
         self.comptime_strings = saved;
+        self.builder.close_scope();
         self.locals = saved_locals;
         result
     }
@@ -1959,7 +2020,7 @@ impl<'a> MirLowerer<'a> {
         let copy = self
             .ctx
             .lookup_raw_type(init.id)
-            .is_some_and(|t| self.ctx.type_defs.is_copy(&t));
+            .is_some_and(|t| self.ctx.is_copy(&t));
         match &init.kind {
             ExprKind::Ident(name) => copy || self.meta(name).is_some_and(|m| m.assigns_through),
             ExprKind::Field { .. } | ExprKind::Index { .. } => copy,
@@ -2042,7 +2103,7 @@ impl<'a> MirLowerer<'a> {
         }
         let MirOperand::Local(returned) = value else { return value };
         let Some(ty) = self.ctx.lookup_raw_type(expr.id).map(std::borrow::Cow::into_owned) else { return value };
-        if !part && !self.ctx.type_defs.is_copy(&ty) {
+        if !part && !self.ctx.is_copy(&ty) {
             return value;
         }
         let Some(mir_ty) = self.builder.local_type(returned) else { return value };
@@ -2237,9 +2298,10 @@ impl<'a> MirLowerer<'a> {
     /// no container, so the retain is strings only, never a deep clone. A bare
     /// string copy takes its reference in the free pass, like any string local.
     pub(crate) fn retain_bound_copy(&mut self, local: crate::LocalId, ty: &rask_types::Type) {
-        if !self.ctx.type_defs.is_copy(ty) {
+        if !self.ctx.is_copy(ty) {
             return;
         }
+        self.builder.note_own_copy(local);
         let aggregate = matches!(
             self.builder.local_type(local),
             Some(
@@ -2259,6 +2321,77 @@ impl<'a> MirLowerer<'a> {
     /// Lower a let/const binding: evaluate init, assign to a new local.
     /// `annotated` is the statement, when it writes the binding's type: the
     /// checker's type for the statement is that type.
+    /// `let tmp = src.items`: the same view under a name of its own.
+    fn bind_view(&mut self, name: &str, init: &Expr, at: rask_ast::Span, mutable: bool) {
+        let Some(t) = self.viewing_local(init) else { return };
+        let bound = self.locals.get(name).map(|(l, _)| *l);
+        // `let m = n` with `n` a box view hands the box to `m`: a second
+        // owner, which the check reports, not a second name for the view.
+        let view = self.builder.view(t).filter(|v| !matches!(v.kind, crate::ViewKind::Box)).cloned();
+        if let (Some(l), Some(mut view)) = (bound, view) {
+            view.bound = Some((name.to_string(), at));
+            view.mutable = mutable;
+            self.builder.note_view(l, view);
+        }
+    }
+
+    /// A name bound to a viewed value as a whole (`y => …` over
+    /// `rows.find(…)`) views what that value views.
+    pub(super) fn carry_view(&mut self, bound: crate::LocalId, name: &str, from: &MirOperand, at: rask_ast::Span) {
+        let MirOperand::Local(src) = from else { return };
+        if self.builder.is_own_copy(bound) {
+            return;
+        }
+        if let Some(mut view) = self.builder.view(*src).cloned() {
+            view.bound = Some((name.to_string(), at));
+            self.builder.note_view(bound, view);
+        }
+    }
+
+    /// A place this frame can see, rendered for a message, with the variable
+    /// it starts from: `s.next`, `(*first).next`, `xs[…]`, `*l`. `None` for
+    /// anything else, such as a call's result, which nothing goes on holding.
+    pub(super) fn holder_place(&self, expr: &Expr) -> Option<(String, String)> {
+        match &expr.kind {
+            ExprKind::Ident(name) => self.locals.contains_key(name).then(|| (name.clone(), name.clone())),
+            ExprKind::Field { object, field } => {
+                let (place, root) = self.holder_place(object)?;
+                Some(match &object.kind {
+                    ExprKind::Unary { op: UnaryOp::Deref, .. } => (format!("({place}).{field}"), root),
+                    _ => (format!("{place}.{field}"), root),
+                })
+            }
+            ExprKind::Index { object, .. } => {
+                let (place, root) = self.holder_place(object)?;
+                Some((format!("{place}[…]"), root))
+            }
+            ExprKind::Unary { op: UnaryOp::Deref, operand } => {
+                let (place, root) = self.holder_place(operand)?;
+                Some((format!("*{place}"), root))
+            }
+            _ => None,
+        }
+    }
+
+    /// `name`, bound at `local` to a box read out of `holder`, borrows it:
+    /// the holder's release frees it (mem.heap/HP3).
+    pub(super) fn note_box_binding(&mut self, local: crate::LocalId, name: &str, holder: &Expr, ty: Option<&rask_types::Type>) {
+        let Some((path, root)) = self.holder_place(holder) else { return };
+        let ty = ty.map(|t| self.ctx.type_defs.display_type_names(t).to_string()).unwrap_or_default();
+        self.builder.note_box_view(
+            local,
+            crate::View {
+                path,
+                root,
+                ty,
+                at: holder.span,
+                bound: Some((name.to_string(), holder.span)),
+                mutable: false,
+                kind: crate::ViewKind::Box,
+            },
+        );
+    }
+
     fn lower_binding(&mut self, name: &str, annotated: Option<rask_ast::NodeId>, init: &Expr) -> Result<(), LoweringError> {
         let is_closure = matches!(&init.kind, ExprKind::Closure { .. });
         let (init_op, inferred_ty) = self.lower_moved_value(init)?;
@@ -2304,13 +2437,27 @@ impl<'a> MirLowerer<'a> {
             .clone()
             .or_else(|| self.ctx.lookup_raw_type(init.id).map(std::borrow::Cow::into_owned))
             .filter(|t| !crate::fallback::type_is_open(t));
+        let linear = binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t));
+        let local_box = binding_checked.as_ref().is_some_and(|t| self.ctx.type_defs.holds_local_box(t));
+        let debts = binding_checked.as_ref().filter(|_| linear).map(|t| self.field_debts(t, 0)).unwrap_or_default();
+        let consume = binding_checked.as_ref().filter(|_| linear).map(|t| self.owed(t, name)).unwrap_or_default();
         if let Some(ty) = binding_checked {
             self.meta_mut(name).checked_type = Some(ty);
         }
+        //
+        // Only a temporary is taken over. `let m = n` with `n` a variable
+        // hands `n`'s box to `m`, and the ownership check has to see that
+        // move; renaming `n`'s local to `m` hid it.
         if matches!(var_ty, MirType::Heap(_)) {
             if let MirOperand::Local(src) = init_op {
-                if matches!(self.builder.local_type(src), Some(MirType::Heap(_))) {
+                if matches!(self.builder.local_type(src), Some(MirType::Heap(_))) && self.builder.is_temp(src) {
                     self.builder.name_local(src, name.to_string());
+                    if linear {
+                        self.builder.note_linear(src, consume);
+                    }
+                    if local_box {
+                        self.builder.note_local_box(src);
+                    }
                     self.locals.insert(name.to_string(), (src, var_ty));
                     return Ok(());
                 }
@@ -2359,6 +2506,13 @@ impl<'a> MirLowerer<'a> {
             return Ok(());
         }
         let local_id = self.builder.alloc_local(name.to_string(), var_ty.clone());
+        if linear {
+            self.builder.note_linear(local_id, consume);
+            self.note_field_debts(local_id, name, debts);
+        }
+        if local_box {
+            self.builder.note_local_box(local_id);
+        }
         self.locals.insert(name.to_string(), (local_id, var_ty.clone()));
         // A pointer binding keeps its block (PT7) while every value it holds
         // came from that block: never reassigned, or only stepped along from
@@ -2544,6 +2698,16 @@ impl<'a> MirLowerer<'a> {
             }
             self.locals.insert(binding.clone(), (local, field_ty));
         }
+        // The names are parts of `init`'s storage: a borrowed item's fields
+        // are as borrowed as the item (#1594).
+        let names: Vec<String> = fields
+            .iter()
+            .filter_map(|(_, p)| match &p.kind {
+                PatternKind::Ident(n) => Some(n.clone()),
+                _ => None,
+            })
+            .collect();
+        self.note_parts_named(init, &names, pattern.span);
         Ok(())
     }
 
@@ -2596,7 +2760,7 @@ impl<'a> MirLowerer<'a> {
             && tuple_elems.as_ref().is_some_and(|_| {
                 self.ctx
                     .lookup_raw_type(init.id)
-                    .is_some_and(|t| !self.ctx.type_defs.is_copy(&t))
+                    .is_some_and(|t| !self.ctx.is_copy(&t))
             });
         let part_offsets: Vec<u32> = match &mir_elem_types {
             Some(fields) if takes_parts => rask_layout::tuple_offsets(fields, self.ctx.target()),
@@ -2635,7 +2799,7 @@ impl<'a> MirLowerer<'a> {
                 let part_is_copy = tuple_elems
                     .as_ref()
                     .and_then(|e| e.get(i))
-                    .is_some_and(|t| self.ctx.type_defs.is_copy(t));
+                    .is_some_and(|t| self.ctx.is_copy(t));
                 if part_is_copy {
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                         dst: local_id,
@@ -2659,6 +2823,7 @@ impl<'a> MirLowerer<'a> {
                             right: MirOperand::Constant(MirConst::Int(offset as i64)),
                         },
                     }));
+                    self.builder.note_part_addr(addr, base, i as u32);
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                         dst: Some(local_id),
                         func: crate::runtime_ops::field_take(),
@@ -2687,6 +2852,20 @@ impl<'a> MirLowerer<'a> {
                 }
             }
         }
+        // `let (req, responder) = try server.accept()`: each name holding
+        // a resource owes its consume, as if bound on its own.
+        if let (false, Some(elems)) = (is_channel_create, &tuple_elems) {
+            let bound: Vec<(String, rask_types::Type)> = names
+                .iter()
+                .zip(elems)
+                .filter(|(n, t)| n.as_str() != "_" && self.part_owes(t))
+                .map(|(n, t)| (n.clone(), t.clone()))
+                .collect();
+            self.note_linear_bindings(&bound);
+        }
+        // As for a struct pattern: the names are parts of `init`'s storage.
+        let named: Vec<String> = names.iter().filter(|n| n.as_str() != "_").cloned().collect();
+        self.note_parts_named(init, &named, init.span);
         Ok(())
     }
 
@@ -2708,6 +2887,7 @@ impl<'a> MirLowerer<'a> {
         // bindings (`while next()? as v && v > 0`) reach the body and end with
         // the loop.
         let saved_locals = self.locals.clone();
+        self.builder.open_scope();
         self.builder.switch_to_block(check_block);
         self.lower_cond_to(cond, body_block, exit_block)?;
 
@@ -2726,6 +2906,7 @@ impl<'a> MirLowerer<'a> {
 
         self.loop_stack.pop();
         self.ensure_stack.truncate(ensure_depth);
+        self.builder.close_scope();
         self.locals = saved_locals;
         self.builder.switch_to_block(exit_block);
         Ok(())
@@ -2745,7 +2926,9 @@ impl<'a> MirLowerer<'a> {
         body: &[Stmt],
     ) -> Result<(), LoweringError> {
         let saved_locals = self.locals.clone();
+        self.builder.open_scope();
         let result = self.lower_for_unscoped(label, binding, mutate, iter_expr, body);
+        self.builder.close_scope();
         self.locals = saved_locals;
         result
     }
@@ -2804,13 +2987,13 @@ impl<'a> MirLowerer<'a> {
         // at `Bag`, found no element type, and gave up in MIR while the
         // interpreter ran the same program fine.
         if let Some(elem) = self.sequence_elem_ty(as_written) {
-            return self.lower_for_sequence(label, binding, as_written, body, elem);
+            return self.lower_for_sequence(label, binding, as_written, body, elem, mutate);
         }
 
         // The same question about the unwrapped receiver: a `Sequence<T>` held
         // in a variable, rather than one a method just returned.
         if let Some(elem) = self.sequence_elem_ty(iter_expr) {
-            return self.lower_for_sequence(label, binding, iter_expr, body, elem);
+            return self.lower_for_sequence(label, binding, iter_expr, body, elem, mutate);
         }
 
         // LP13: Detect Map iteration for correct writeback target.
@@ -3007,7 +3190,17 @@ impl<'a> MirLowerer<'a> {
             ensure_depth,
         });
 
-        self.lower_body_scoped(body)?;
+        // A fixed array can't be resized, so walking one holds nothing.
+        let held = (array_len.is_none()).then(|| map_local.unwrap_or(collection));
+        // A `for mutate` binding over a vector is the element where it sits.
+        let in_place_binding = match binding {
+            ForBinding::Single(name) if mutate && !is_map && array_len.is_none() => Some((elem_slot, name.clone())),
+            _ => None,
+        };
+        if !mutate {
+            self.note_loop_items(binding, elem_slot, map_local.unwrap_or(collection), iter_expr);
+        }
+        self.lower_held_body(held, iter_expr, mutate, in_place_binding, body)?;
         self.close_loop_body(ensure_depth, inc_block);
 
         // inc: _i = _i + 1
@@ -3031,6 +3224,24 @@ impl<'a> MirLowerer<'a> {
         self.ensure_stack.truncate(ensure_depth);
         self.builder.switch_to_block(exit_block);
         Ok(())
+    }
+
+    /// The names a value-mode `for` binds are copies of an element `source`
+    /// still owns: the body may read them, not carry them off (ctrl.loops/LP6).
+    /// Every shape counts: a vector, a map, a fixed array, a tuple pattern.
+    fn note_loop_items(&mut self, binding: &ForBinding, elem_slot: crate::LocalId, source: crate::LocalId, walked: &Expr) {
+        let locals: Vec<crate::LocalId> = match binding {
+            ForBinding::Single(_) => vec![elem_slot],
+            ForBinding::Tuple(names) => names
+                .iter()
+                .filter(|n| n.as_str() != "_")
+                .filter_map(|n| self.locals.get(n).map(|&(l, _)| l))
+                .collect(),
+        };
+        let collection = Self::held_name(walked);
+        for local in locals {
+            self.builder.note_loop_item(crate::LoopItem { local, source, collection: collection.clone(), at: walked.span });
+        }
     }
 
     /// Work out where a `for` loop's element and its destructured pieces live.
@@ -3684,15 +3895,15 @@ impl<'a> MirLowerer<'a> {
         // out of the vector, so moving it on doesn't leave the vector's free a
         // second owner. A `map` or `enumerate` builds a new value, and the
         // source element then stays the vector's.
-        let consumes = Self::is_take_all_call(chain.source)
-            && chain.adapters.iter().all(|a| matches!(
-                a,
-                super::IterAdapter::Filter { .. }
-                    | super::IterAdapter::Skip { .. }
-                    | super::IterAdapter::Take { .. }
-                    | super::IterAdapter::TakeWhile { .. }
-                    | super::IterAdapter::SkipWhile { .. }
-            ));
+        let passes_element = chain.adapters.iter().all(|a| matches!(
+            a,
+            super::IterAdapter::Filter { .. }
+                | super::IterAdapter::Skip { .. }
+                | super::IterAdapter::Take { .. }
+                | super::IterAdapter::TakeWhile { .. }
+                | super::IterAdapter::SkipWhile { .. }
+        ));
+        let consumes = Self::is_take_all_call(chain.source) && passes_element;
         let final_ty = if consumes {
             self.handed_over_elem(chain.source, final_ty)
         } else {
@@ -3726,7 +3937,23 @@ impl<'a> MirLowerer<'a> {
             ensure_depth,
         });
 
-        self.lower_body_scoped(body)?;
+        let held = (!self.is_fixed_array(chain.source)).then_some(setup.collection);
+        // Otherwise the binding is the element the source still owns, or,
+        // through `enumerate`, a pair holding it.
+        let lends = !Self::is_take_all_call(chain.source)
+            && chain.adapters.iter().all(|a| matches!(
+                a,
+                super::IterAdapter::Filter { .. }
+                    | super::IterAdapter::Skip { .. }
+                    | super::IterAdapter::Take { .. }
+                    | super::IterAdapter::TakeWhile { .. }
+                    | super::IterAdapter::SkipWhile { .. }
+                    | super::IterAdapter::Enumerate
+            ));
+        if lends {
+            self.note_loop_items(for_binding, elem_slot, setup.collection, chain.source);
+        }
+        self.lower_held_body(held, chain.source, false, None, body)?;
 
         self.close_loop_body(ensure_depth, setup.inc_block);
         self.loop_stack.pop();
@@ -3766,15 +3993,18 @@ impl<'a> MirLowerer<'a> {
         else_handler: &Option<(String, Vec<Stmt>)>,
     ) -> Result<(), LoweringError> {
         let saved_locals = self.locals.clone();
+        self.builder.open_scope();
         let saved_strings = self.comptime_strings.clone();
         let depth = self.ensure_stack.len();
         let mut result = Ok(());
+        self.in_ensure_body += 1;
         for s in body {
             result = self.lower_stmt(s);
             if result.is_err() {
                 break;
             }
         }
+        self.in_ensure_body -= 1;
         if result.is_ok() {
             if let Some((param_name, handler_body)) = else_handler {
                 result = self.lower_ensure_else_handler(param_name, handler_body);
@@ -3784,6 +4014,7 @@ impl<'a> MirLowerer<'a> {
             self.emit_scope_cleanup(depth);
         }
         self.ensure_stack.truncate(depth);
+        self.builder.close_scope();
         self.locals = saved_locals;
         self.comptime_strings = saved_strings;
         result

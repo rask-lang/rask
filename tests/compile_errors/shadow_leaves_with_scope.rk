@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An inner binding that shadows a name leaves with its scope: after it, the
+// name means the outer value again, moved or not (E0800).
+//
+// The syntax-tree walk kept each binding's type by name and didn't restore it
+// when a scope closed. After `let s = 5` in an inner block the outer `Step`
+// read as an `i64`, so a second `eat(s)` compiled and ate the value twice. The
+// same went for a `match` arm, an `if … as` binding and a closure parameter
+// (#1794).
+
+import memory.Heap
+
+struct Step {
+    public label: string
+    public next: Heap<Step>?
+}
+
+func eat(take s: Step) {
+    drop(s)
+}
+
+func mk(l: string) -> Step {
+    return Step(label: l, next: none)
+}
+
+func by_let() {
+    let s = mk("a")
+    if true {
+        let s = 5
+        println("{s}")
+    }
+    eat(s)
+    // ERROR: `s` was eaten on the line above [E0800]
+    eat(s)
+}
+
+func by_match() {
+    let s = mk("a")
+    match 1 {
+        s => println("{s}")
+    }
+    eat(s)
+    // ERROR: `s` was eaten on the line above [E0800]
+    eat(s)
+}
+
+func by_if_as(o: i64?) {
+    let s = mk("a")
+    if o? as s {
+        println("{s}")
+    }
+    eat(s)
+    // ERROR: `s` was eaten on the line above [E0800]
+    eat(s)
+}
+
+func by_closure() {
+    let s = mk("a")
+    let f = |s: i64| s + 1
+    println("{f(1)}")
+    eat(s)
+    // ERROR: `s` was eaten on the line above [E0800]
+    eat(s)
+}
+
+func main() {
+    by_let()
+}

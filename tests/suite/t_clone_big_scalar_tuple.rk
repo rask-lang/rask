@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A struct with a `(i64, i64, i64)` field derives `clone`, and
+// `p.big.clone()` copies the field.
+//
+// At 24 bytes the tuple isn't Copy, so a bare `self.big` read is a view of
+// `self`'s storage. The derived `clone` read it bare, and a written
+// `.clone()` on it was lowered as the bare read too, so the struct couldn't
+// even be declared (E0909, #1843).
+
+struct Named {
+    name: string
+    big: (i64, i64, i64)
+}
+
+struct Pair {
+    big: (i64, i64, i64)
+}
+
+test "derived clone copies a big scalar tuple" {
+    let n = Named(name: "x", big: (1, 2, 3))
+    let m = n.clone()
+    assert m.name == "x"
+    assert m.big.2 == 3
+}
+
+test "clone of a big scalar tuple field is a copy" {
+    let p = Pair(big: (4, 5, 6))
+    let q = Pair(big: p.big.clone())
+    assert q.big.0 == 4
+    assert p.big.1 == 5
+}

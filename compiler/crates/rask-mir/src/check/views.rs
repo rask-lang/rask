@@ -1,0 +1,1386 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+//! Field views on MIR (mem.borrowing/S1, S3, S5).
+//!
+//! A field read that isn't Copy is a view: it reads storage the struct still
+//! holds. Lowering lists the locals holding one (`MirFunction::views`).
+//! A view goes wrong three ways:
+//! - the field is written over or emptied with `take`, and the view is read
+//!   after: it reads what the write freed;
+//! - it is handed to something that keeps it: one value, two owners;
+//! - a view into a borrowed parameter is returned.
+//!
+//! `let old = p.f` followed by a refill that always runs is a move, not a
+//! view: lowering reads that field with `rask_field_take`, so it is never
+//! listed here.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use rask_ast::ty::ParamMode;
+use rask_ast::{Span, Target};
+
+mod limits;
+mod at_once;
+mod graph;
+pub use graph::Edges;
+mod tasks;
+mod exclusive;
+mod deleting;
+mod dead_links;
+mod node_writes;
+mod pointers;
+pub use at_once::AtOnce;
+
+use super::{keeps_arg, Finding, Modes};
+use crate::analysis::{cfg, uses};
+use crate::MirType;
+use crate::operand::BinOp;
+use crate::{
+    BlockId, ClosureCapture, FieldAccess, LocalId, ViewKind, MirConst, MirFunction, MirOperand, MirRValue, MirStmt, MirStmtKind,
+    MirTerminatorKind,
+};
+
+/// Bytes `[off, off + len)` of what `root` holds or points at. A `len` of
+/// `u32::MAX` runs to the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Region {
+    root: LocalId,
+    off: u32,
+    len: u32,
+}
+
+impl Region {
+    fn overlaps(self, other: Region) -> bool {
+        self.root == other.root
+            && self.off < other.off.saturating_add(other.len)
+            && other.off < self.off.saturating_add(self.len)
+    }
+}
+
+/// Where a local points, or what part of a variable it holds: the root
+/// variable, the byte offset in it, and whether an index moved it by an
+/// amount only known at run time.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    root: LocalId,
+    off: u32,
+    /// The bytes it covers, when it is a field read.
+    len: u32,
+    dynamic: bool,
+}
+
+/// What a write changes in the bytes it reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Wrote {
+    /// The bytes themselves.
+    Bytes,
+    /// The elements of the container held there.
+    Elements,
+    /// The size or order of the container held there, with the word for it
+    /// ("grow", "reorder").
+    Size(&'static str),
+    /// Bytes inside one of the elements of the container held there, which
+    /// frees nothing (`with v[0] as e { e += 1 }`). Only code running at
+    /// the same time cares (conc.async/B2).
+    ElementBytes,
+}
+
+/// What a function's write reaches the caller through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Through {
+    /// The parameter at this position.
+    Param(usize),
+    /// A closure body's by-reference capture, by its offset in the
+    /// environment: a write there lands in the variable the closure was
+    /// built over (`let wipe = || { self.log = Vec.new() }`).
+    Capture(u32),
+}
+
+/// What each function writes over in what its parameters or captures point
+/// at, by name: the way in, the bytes, and what the write changes there.
+pub type Replaces = HashMap<String, BTreeSet<(Through, u32, u32, Wrote)>>;
+
+/// What each function reads of what its parameters or captures point at:
+/// the way in and the bytes.
+pub type Reads = HashMap<String, BTreeSet<(Through, u32, u32)>>;
+
+/// What the view check knows of the functions a body calls.
+pub struct Program {
+    pub replaces: Replaces,
+    pub reads: Reads,
+    /// The functions with a body here. A call to anything else reads its
+    /// arguments whole.
+    pub bodies: HashSet<String>,
+    /// Methods: their first parameter is `self`. A `take self` method
+    /// called on a field consumes that part of its owner, which is no
+    /// second owner (`self.conn.close()`).
+    pub receivers: HashSet<String>,
+    /// The function parameters each function may run at once.
+    pub at_once: AtOnce,
+    pub edges: Edges,
+    /// How each function writes a rack's shared state, when it does.
+    pub graph_writes: graph::GraphWrites,
+    /// What each function with a body hands back.
+    pub bodies_ret: HashMap<String, MirType>,
+    /// The functions that use a function value nothing here can read,
+    /// made in their own body, and where (conc.async/B3).
+    pub opaque_fn_use: HashMap<String, Span>,
+    /// The closure bodies that write a capture they hold by value and never
+    /// read it back, by the capture's name.
+    pub lost_writes: HashMap<String, Vec<(String, Span)>>,
+    /// Where each closure body first uses each capture, by its offset in
+    /// the environment.
+    pub capture_uses: HashMap<String, HashMap<u32, Span>>,
+    /// The parameters what each function returns can point into.
+    pub pointer_returns: pointers::PointerReturns,
+    /// The parameters whose raw pointer each function writes a new one over.
+    pub pointer_stores: pointers::PointerStores,
+    /// Per function, which parameters are declared `deleting`.
+    pub deleting: HashMap<String, Vec<bool>>,
+    /// What calling each closure body deletes of what its caller holds.
+    pub link_kills: HashMap<String, dead_links::Kill>,
+    /// Per function, which parameters' declared types hold a rack.
+    pub rack_params: HashMap<String, Vec<bool>>,
+    pub view_captures: node_writes::ViewCaptures,
+}
+
+impl Program {
+    pub fn of(fns: &[MirFunction], target: Target, fields: crate::FieldTypes, modes: &Modes) -> Self {
+        let bodies: HashSet<String> = fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| f.name.clone()).collect();
+        let edges = Edges::new(fields);
+        let frames: Vec<Frame> = fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| Frame::new(f, target)).collect();
+        let replaces = replaces_of(fns, target);
+        let (pointer_stores, pointer_returns) = {
+            let none = (pointers::PointerStores::new(), pointers::PointerReturns::new());
+            let known = pointers::Known { replaces: &replaces, stores: &none.0, bodies: &bodies, returns: &none.1, modes };
+            let stores = pointers::stores_of(&frames, &known);
+            let returns = pointers::returns_of(&frames, &pointers::Known { stores: &stores, ..known });
+            (stores, returns)
+        };
+        let rack_params: HashMap<String, Vec<bool>> = fns
+            .iter()
+            .map(|f| {
+                let holds = |id| f.declared_params.iter().any(|d| d.local == id && d.holds_rack);
+                (f.name.clone(), f.params.iter().map(|p| holds(p.id)).collect())
+            })
+            .collect();
+        let deleting: HashMap<String, Vec<bool>> = fns
+            .iter()
+            .map(|f| {
+                let declared = |id| f.declared_params.iter().any(|d| d.local == id && d.deleting);
+                (f.name.clone(), f.params.iter().map(|p| declared(p.id)).collect())
+            })
+            .collect();
+        let link_kills = frames
+            .iter()
+            .filter_map(|f| Some((f.func.name.clone(), dead_links::closure_kills(f, &deleting, modes)?)))
+            .collect();
+        Program {
+            view_captures: node_writes::view_captures_of(fns),
+            deleting,
+            rack_params,
+            link_kills,
+            pointer_returns,
+            pointer_stores,
+            replaces,
+            reads: reads_of(fns, target, &bodies),
+            bodies,
+            at_once: at_once::at_once_of(fns, target),
+            graph_writes: graph::graph_writes_of(&frames, &edges),
+            edges,
+            bodies_ret: fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| (f.name.clone(), f.ret_ty.clone())).collect(),
+            lost_writes: fns
+                .iter()
+                .map(|f| (f.name.clone(), super::lost_writes::lost_writes(f)))
+                .filter(|(_, w)| !w.is_empty())
+                .collect(),
+            capture_uses: fns.iter().map(|f| (f.name.clone(), tasks::capture_uses(f))).filter(|(_, u)| !u.is_empty()).collect(),
+            opaque_fn_use: fns
+                .iter()
+                .filter_map(|f| {
+                    let opaque = tasks::opaque_fn_values(f);
+                    let at = f.blocks.iter().flat_map(|b| &b.statements).find(|s| uses::stmt_uses(s).iter().any(|u| opaque.contains(u)))?.span;
+                    Some((f.name.clone(), at))
+                })
+                .collect(),
+            receivers: fns
+                .iter()
+                .filter(|f| f.params.first().is_some_and(|p| p.name.as_deref() == Some("self")))
+                .map(|f| f.name.clone())
+                .collect(),
+        }
+    }
+
+    fn consumes_receiver(&self, func: &crate::FunctionRef) -> bool {
+        if func.shape.is_some() {
+            return func.consumes_receiver();
+        }
+        self.receivers.contains(&func.name)
+    }
+}
+
+/// Which variant a payload belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Wrapper {
+    Some,
+    Ok,
+    Err,
+    /// A user enum's variant: its layout and the tag stored with it, when
+    /// the tag is a constant.
+    Variant { layout: u32, tag: Option<u64> },
+}
+
+/// What a view was handed to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Owner {
+    /// A variable: `v = src.items`.
+    Variable(String),
+    /// A struct's field, written into a variable's storage or into a literal
+    /// being built: the variable when there is one, then the field.
+    Field { variable: Option<String>, layout: u32, field: u32 },
+    /// A tuple or array element, or a slot lowering can't name.
+    Element,
+    /// A variant's payload.
+    Payload(Wrapper),
+    /// A `take` parameter.
+    TakeArg(String),
+    /// A closure that keeps its own copy.
+    Closure,
+    /// The value of a `with` block, which outlives this binding of it.
+    WithValue(String),
+    /// The function's caller.
+    Returned,
+}
+
+struct Frame<'a> {
+    func: &'a MirFunction,
+    target: Target,
+    places: HashMap<LocalId, Place>,
+    /// An unnamed temporary copied from a view, mapped to the view.
+    copy_of: HashMap<LocalId, LocalId>,
+    /// A closure value, mapped to the function its calls run and what it
+    /// captured.
+    closure_fn: HashMap<LocalId, (&'a str, &'a [ClosureCapture])>,
+    /// A closure body's by-reference capture, mapped to its offset in the
+    /// environment.
+    borrowed_captures: HashMap<LocalId, u32>,
+    /// Where a `return` in a sequence loop's body puts the enclosing
+    /// function's answer: a write there is a return, not a second owner.
+    answer_slots: HashSet<LocalId>,
+    /// An element view, mapped to the bytes of the container it reads from.
+    containers: HashMap<LocalId, Region>,
+    /// Locals bound to a place (`with v[0] as e`): assigning one writes
+    /// the place.
+    place_bound: HashSet<LocalId>,
+    /// A local assigned once, from another local or a clone of one
+    /// (`let g = f.clone()`).
+    copied_from: HashMap<LocalId, LocalId>,
+}
+
+impl<'a> Frame<'a> {
+    fn new(func: &'a MirFunction, target: Target) -> Self {
+        let mut defs: HashMap<LocalId, usize> = HashMap::new();
+        for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            if let Some(d) = uses::stmt_def(stmt) {
+                *defs.entry(d).or_default() += 1;
+            }
+        }
+        let once = |l: LocalId| defs.get(&l) == Some(&1);
+        let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashSet::new(), copied_from: HashMap::new() };
+        for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+            match &stmt.kind {
+                MirStmtKind::LoadCapture { dst, access: crate::CaptureAccess::Out, .. } => {
+                    frame.answer_slots.insert(*dst);
+                }
+                MirStmtKind::LoadCapture { dst, offset, access: crate::CaptureAccess::Borrowed, .. } => {
+                    frame.borrowed_captures.insert(*dst, *offset);
+                }
+                MirStmtKind::BindPlace { dst, .. } => {
+                    frame.place_bound.insert(*dst);
+                }
+                _ => {}
+            }
+        }
+        // Statements come in program order within a block, and a temporary
+        // is defined before it's used, so one sweep in block order settles
+        // nearly everything; a second picks up blocks laid out out of order.
+        for _ in 0..2 {
+            for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+                match &stmt.kind {
+                    MirStmtKind::Assign { dst, rvalue } if once(*dst) => {
+                        if let Some(p) = frame.place_of_rvalue(rvalue, named(*dst) && !func.views.contains_key(dst)) {
+                            frame.places.insert(*dst, p);
+                        }
+                        // A name given a view once, by a block or `if` that
+                        // yields it (`let x = with … { t.kids.get(0) }`),
+                        // views the same element.
+                        if let MirRValue::Use(MirOperand::Local(s)) = rvalue {
+                            if let Some(v) = frame.view_in(*s) {
+                                if !named(*dst) || matches!(func.views[&v].kind, ViewKind::Element { .. }) {
+                                    frame.copy_of.insert(*dst, v);
+                                }
+                            }
+                        }
+                    }
+                    MirStmtKind::ClosureCreate { dst, func_name, captures, .. } => {
+                        frame.closure_fn.insert(*dst, (func_name.as_str(), captures.as_slice()));
+                    }
+                    _ => {}
+                }
+            }
+            // A name given a function value twice (`mut pick = both`, then
+            // `pick = in_turn`) runs whichever it holds: neither is known.
+            for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+                if let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(s)) } = &stmt.kind {
+                    if !once(*dst) {
+                        continue;
+                    }
+                    frame.copied_from.insert(*dst, *s);
+                    if let Some(c) = frame.closure_fn.get(s).copied() {
+                        frame.closure_fn.insert(*dst, c);
+                    }
+                }
+                // A clone of a closure runs the same body over the same
+                // captures (mem.closures/CV2).
+                if let MirStmtKind::Call { dst: Some(dst), func: f, args } = &stmt.kind {
+                    let Some(MirOperand::Local(s)) = args.first() else { continue };
+                    if once(*dst) && f.shape.is_some_and(|sh| sh.copies_receiver()) {
+                        frame.copied_from.insert(*dst, *s);
+                        if let Some(c) = frame.closure_fn.get(s).copied() {
+                            frame.closure_fn.insert(*dst, c);
+                        }
+                    }
+                }
+            }
+        }
+        // A pointer an element access returned points into the container
+        // its call was handed; one unwrapped, copied or into a field of it
+        // points into the same one.
+        for _ in 0..2 {
+            for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+                let (dst, from) = match &stmt.kind {
+                    MirStmtKind::Call { dst: Some(d), func: f, args } => {
+                        let Some(MirOperand::Local(c)) = f.shape.and_then(|s| s.viewed_argument()).and_then(|i| args.get(i))
+                        else { continue };
+                        let p = frame.place(*c);
+                        // A container kept inside an element belongs to the
+                        // outer container: which element it sits in isn't known.
+                        let from = frame.containers.get(&p.root).copied().unwrap_or(Region {
+                            root: p.root,
+                            off: p.off,
+                            len: if p.dynamic { u32::MAX } else { p.len },
+                        });
+                        (*d, from)
+                    }
+                    MirStmtKind::Assign {
+                        dst,
+                        rvalue: MirRValue::Use(MirOperand::Local(u)) | MirRValue::Field { base: MirOperand::Local(u), .. },
+                    }
+                    | MirStmtKind::BindPlace { dst, addr: u } => match frame.containers.get(u) {
+                        Some(r) => (*dst, *r),
+                        None => continue,
+                    },
+                    _ => continue,
+                };
+                frame.containers.entry(dst).or_insert(from);
+            }
+        }
+        frame
+    }
+
+    fn is_element(&self, v: LocalId) -> bool {
+        matches!(self.func.views[&v].kind, ViewKind::Element { .. })
+    }
+
+    /// Where `l` points, or which bytes of a variable it holds.
+    fn place(&self, l: LocalId) -> Place {
+        self.places.get(&l).copied().unwrap_or(Place { root: l, off: 0, len: u32::MAX, dynamic: false })
+    }
+
+    fn place_of_rvalue(&self, rvalue: &MirRValue, fresh: bool) -> Option<Place> {
+        match rvalue {
+            MirRValue::Field { base: MirOperand::Local(b), byte_offset, access, .. } => {
+                let p = self.place(*b);
+                let len = match access {
+                    FieldAccess::Word => 8,
+                    FieldAccess::Sized(n) | FieldAccess::InPlace(n) | FieldAccess::InRegister(n) => *n,
+                };
+                Some(match byte_offset {
+                    Some(o) => Place { off: p.off.saturating_add(*o), len, ..p },
+                    None => Place { len: u32::MAX, dynamic: true, ..p },
+                })
+            }
+            // A number plus a number is a number: `p.x + 1` copies the
+            // field out first, and the sum points nowhere. Addresses are
+            // never number-typed.
+            MirRValue::BinaryOp { op: BinOp::Add, left: MirOperand::Local(b), .. }
+                if self.ty_of(*b).is_some_and(|t| t.is_int_like() || t.is_float()) =>
+            {
+                None
+            }
+            MirRValue::BinaryOp { op: BinOp::Add, left: MirOperand::Local(b), right } => {
+                let p = self.place(*b);
+                Some(match right {
+                    MirOperand::Constant(MirConst::Int(k)) if *k >= 0 => {
+                        Place { off: p.off.saturating_add(*k as u32), len: u32::MAX, ..p }
+                    }
+                    _ => Place { len: u32::MAX, dynamic: true, ..p },
+                })
+            }
+            // A named variable given a copy holds a value of its own.
+            MirRValue::Use(MirOperand::Local(s)) | MirRValue::Ref(s) if !fresh => Some(self.place(*s)),
+            _ => None,
+        }
+    }
+
+    /// The view `l` holds, directly or as a temporary copied from one.
+    fn view_in(&self, l: LocalId) -> Option<LocalId> {
+        if self.func.views.contains_key(&l) {
+            return Some(l);
+        }
+        self.copy_of.get(&l).copied()
+    }
+
+    fn view_op(&self, op: &MirOperand) -> Option<LocalId> {
+        uses::operand_local(op).and_then(|l| self.view_in(l))
+    }
+
+    fn region(&self, l: LocalId) -> Option<Region> {
+        if let Some(r) = self.containers.get(&l) {
+            return Some(*r);
+        }
+        let p = self.places.get(&l)?;
+        Some(Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } })
+    }
+
+    /// `len` bytes at `off` past where `addr` points.
+    fn written(&self, addr: LocalId, off: u32, len: u32) -> Region {
+        let p = self.place(addr);
+        if p.dynamic {
+            return Region { root: p.root, off: p.off, len: u32::MAX };
+        }
+        Region { root: p.root, off: p.off.saturating_add(off), len }
+    }
+
+    /// What one statement writes over: a slot released before a new value
+    /// goes in, a field emptied with `take`, what a callee writes over
+    /// through an argument, and a variable given a whole new value.
+    fn writes(&self, stmt: &MirStmt, replaces: &Replaces) -> Vec<Region> {
+        let mut out = Vec::new();
+        match &stmt.kind {
+            MirStmtKind::ReleaseSlot { addr, offset, ty } => {
+                out.push(self.written(*addr, *offset, rask_layout::size_of(ty, self.target)));
+            }
+            MirStmtKind::Call { func, args, .. } if func.name == crate::runtime_ops::FIELD_TAKE => {
+                if let Some(MirOperand::Local(a)) = args.first() {
+                    let len = match args.get(1) {
+                        Some(MirOperand::Constant(MirConst::Int(n))) => *n as u32,
+                        _ => u32::MAX,
+                    };
+                    out.push(self.written(*a, 0, len));
+                }
+            }
+            MirStmtKind::Call { .. } | MirStmtKind::ClosureCall { .. } => {
+                out.extend(self.through_call(replaces, stmt).filter(|(_, w, _)| *w == Wrote::Bytes).map(|(r, ..)| r));
+            }
+            MirStmtKind::ZeroAggregate { local } => out.push(Region { root: *local, off: 0, len: u32::MAX }),
+            MirStmtKind::Assign { dst, .. } if !self.places.contains_key(dst) => {
+                out.push(Region { root: *dst, off: 0, len: u32::MAX });
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// Where one statement puts a new value: what it writes over, plus
+    /// a plain store, which releases nothing because the old value was
+    /// moved out first (`s.chain = Link(v, Heap(s.chain))`).
+    fn refills(&self, stmt: &MirStmt, replaces: &Replaces) -> Vec<Region> {
+        let mut out = self.writes(stmt, replaces);
+        if let MirStmtKind::Store { addr, offset, store_size, .. } = &stmt.kind {
+            out.push(self.written(*addr, *offset, *store_size));
+        }
+        out
+    }
+
+    /// The variant a fresh enum slot is being built as.
+    fn payload_of(&self, root: LocalId) -> Option<Wrapper> {
+        let ty = &self.func.locals.iter().find(|x| x.id == root)?.ty;
+        Some(match ty {
+            MirType::Option(_) => Wrapper::Some,
+            // The tag's first byte: 0 is Ok.
+            MirType::Result { .. } => match self.tag_stored(root) {
+                Some(0) | None => Wrapper::Ok,
+                Some(_) => Wrapper::Err,
+            },
+            MirType::Enum(e) => Wrapper::Variant { layout: e.id, tag: self.tag_stored(root) },
+            _ => return None,
+        })
+    }
+
+    /// The constant stored at offset 0 of `root`, which is where an enum's
+    /// tag goes.
+    fn tag_stored(&self, root: LocalId) -> Option<u64> {
+        self.func.blocks.iter().flat_map(|b| &b.statements).find_map(|s| match &s.kind {
+            MirStmtKind::Store { addr, offset: 0, value: MirOperand::Constant(MirConst::Int(n)), .. }
+                if *addr == root =>
+            {
+                Some(*n as u64)
+            }
+            _ => None,
+        })
+    }
+
+    /// What `replaces` says the function a call runs writes over, what it
+    /// changes there, and the function's name. A closure's first parameter
+    /// is its environment; a write through one of its by-reference captures
+    /// lands in the variable captured.
+    fn through_call<'s>(&'s self, replaces: &'s Replaces, stmt: &'s MirStmt) -> impl Iterator<Item = (Region, Wrote, &'s str)> + 's {
+        let (name, args, first, captures): (&str, &[MirOperand], usize, &[ClosureCapture]) = match &stmt.kind {
+            MirStmtKind::Call { func, args, .. } => (&func.name, args, 0, &[]),
+            MirStmtKind::ClosureCall { closure, args, .. } => match self.closure_fn.get(closure) {
+                Some((f, caps)) => (f, args, 1, caps),
+                None => ("", &[], 0, &[]),
+            },
+            _ => ("", &[], 0, &[]),
+        };
+        replaces.get(name).into_iter().flatten().filter_map(move |&(via, off, len, w)| {
+            let a = match via {
+                Through::Param(i) => match i.checked_sub(first).and_then(|j| args.get(j)) {
+                    Some(MirOperand::Local(a)) => *a,
+                    _ => return None,
+                },
+                Through::Capture(k) => captures.iter().find(|c| c.by_ref && c.offset == k)?.local_id,
+            };
+            Some((self.written(a, off, len), w, name))
+        })
+    }
+
+    /// The containers whose elements one statement frees or writes over:
+    /// a call that declares it takes elements (`remove`, `clear`), a store
+    /// over an element's owned part (`v[i].names = …`, which may be the
+    /// element a view reads), or a call whose body does either.
+    fn element_writes(&self, stmt: &MirStmt, replaces: &Replaces) -> Vec<Region> {
+        let mut out = Vec::new();
+        let region = |p: Place| Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } };
+        match &stmt.kind {
+            MirStmtKind::Call { func, args, .. } => {
+                if func.shape.is_some_and(|s| s.takes_elements()) {
+                    if let Some(MirOperand::Local(c)) = args.first() {
+                        out.push(region(self.place(*c)));
+                    }
+                }
+                out.extend(self.through_call(replaces, stmt).filter(|(_, w, _)| *w == Wrote::Elements).map(|(r, ..)| r));
+            }
+            MirStmtKind::ClosureCall { .. } => {
+                out.extend(self.through_call(replaces, stmt).filter(|(_, w, _)| *w == Wrote::Elements).map(|(r, ..)| r));
+            }
+            MirStmtKind::ReleaseSlot { addr, .. } => {
+                if let Some(c) = self.containers.get(addr).or_else(|| self.containers.get(&self.place(*addr).root)) {
+                    out.push(*c);
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// The containers one statement writes inside an element of without
+    /// freeing anything: a store through an element's address, or an
+    /// assignment to a name bound to one.
+    fn element_stores(&self, stmt: &MirStmt) -> Vec<Region> {
+        let at = match &stmt.kind {
+            MirStmtKind::Store { addr, .. } => *addr,
+            MirStmtKind::Assign { dst, .. } if self.place_bound.contains(dst) => *dst,
+            _ => return Vec::new(),
+        };
+        self.containers.get(&at).or_else(|| self.containers.get(&self.place(at).root)).copied().into_iter().collect()
+    }
+
+    /// The containers one statement may change the size or order of, the
+    /// word for the change, and the function whose body does it when it
+    /// isn't the call itself: a stdlib method declared to (`push`, `sort`),
+    /// a call whose body does, and an interface method handed a `mutate`
+    /// argument, whose body can't be seen.
+    fn resizes(&self, stmt: &MirStmt, replaces: &Replaces) -> Vec<(Region, &'static str, Option<String>)> {
+        let mut out = Vec::new();
+        let region = |p: Place| Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } };
+        let through = |out: &mut Vec<(Region, &'static str, Option<String>)>| {
+            for (r, w, name) in self.through_call(replaces, stmt) {
+                if let Wrote::Size(word) = w {
+                    out.push((r, word, Some(name.to_string())));
+                }
+            }
+        };
+        match &stmt.kind {
+            MirStmtKind::Call { func, args, .. } => {
+                if let Some(word) = func.shape.and_then(|s| s.resizes()) {
+                    if let Some(MirOperand::Local(c)) = args.first() {
+                        out.push((region(self.place(*c)), word, None));
+                    }
+                }
+                through(&mut out);
+            }
+            MirStmtKind::ClosureCall { .. } => through(&mut out),
+            MirStmtKind::InterfaceCall { args, mutated, method_name, .. } => {
+                for (a, _) in args.iter().zip(mutated).filter(|(_, m)| **m) {
+                    if let MirOperand::Local(a) = a {
+                        out.push((self.written(*a, 0, u32::MAX), "resize", Some(method_name.clone())));
+                    }
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// What one statement reads: a value used, stored or captured by value,
+    /// and what a callee reads of the arguments it's handed. Naming a place
+    /// (`_4 = _3 + 8`, a field read that stays a view) reads nothing yet,
+    /// and neither do the address of a store or a release.
+    fn reads(&self, stmt: &MirStmt, reads: &Reads, bodies: &HashSet<String>) -> Vec<Region> {
+        let whole = |a: LocalId| self.region(a).unwrap_or(Region { root: a, off: 0, len: u32::MAX });
+        let locals = |ops: &[MirOperand]| ops.iter().filter_map(uses::operand_local).map(whole).collect::<Vec<_>>();
+        match &stmt.kind {
+            MirStmtKind::Call { func, .. } if func.name == crate::runtime_ops::FIELD_TAKE => Vec::new(),
+            MirStmtKind::Call { func, args, .. } if bodies.contains(&func.name) => self.read_through(reads, &func.name, args, 0, &[]),
+            MirStmtKind::ClosureCall { closure, args, .. } => match self.closure_fn.get(closure) {
+                Some((f, caps)) if bodies.contains(*f) => self.read_through(reads, f, args, 1, caps),
+                _ => locals(args),
+            },
+            MirStmtKind::Store { value, .. } => locals(std::slice::from_ref(value)),
+            MirStmtKind::Assign { dst, .. } if self.places.contains_key(dst) => Vec::new(),
+            // Copying a field out reads that field, not its neighbours:
+            // `p.x += 1` beside `p.y += 1` touch separate bytes.
+            MirStmtKind::Assign { rvalue: rv @ MirRValue::Field { base: MirOperand::Local(b), .. }, .. }
+                if !self.containers.contains_key(b) =>
+            {
+                match self.place_of_rvalue(rv, true) {
+                    Some(p) => vec![Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } }],
+                    None => vec![whole(*b)],
+                }
+            }
+            MirStmtKind::ClosureCreate { captures, .. } => {
+                captures.iter().filter(|c| !c.by_ref).map(|c| whole(c.local_id)).collect()
+            }
+            MirStmtKind::ReleaseSlot { .. }
+            | MirStmtKind::ZeroAggregate { .. }
+            | MirStmtKind::BindPlace { .. }
+            | MirStmtKind::LoadCapture { .. } => Vec::new(),
+            _ => uses::stmt_uses(stmt).into_iter().map(whole).collect(),
+        }
+    }
+
+    /// What `reads` says the function `name` reads through the arguments
+    /// it's handed (`first` and `captures` as for `through_call`).
+    fn read_through(&self, reads: &Reads, name: &str, args: &[MirOperand], first: usize, captures: &[ClosureCapture]) -> Vec<Region> {
+        reads
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter_map(|&(via, off, len)| {
+                let a = match via {
+                    Through::Param(i) => uses::operand_local(args.get(i.checked_sub(first)?)?)?,
+                    Through::Capture(k) => captures.iter().find(|c| c.by_ref && c.offset == k)?.local_id,
+                };
+                Some(self.written(a, off, len))
+            })
+            .collect()
+    }
+
+    fn terminator_reads(&self, term: &crate::MirTerminator) -> Vec<Region> {
+        uses::terminator_uses(term)
+            .into_iter()
+            .map(|a| self.region(a).unwrap_or(Region { root: a, off: 0, len: u32::MAX }))
+            .collect()
+    }
+
+    /// Where `r` comes in from the caller: a parameter or a by-reference
+    /// capture.
+    fn way_in(&self, r: &Region) -> Option<Through> {
+        if let Some(i) = self.func.params.iter().position(|p| p.id == r.root) {
+            return Some(Through::Param(i));
+        }
+        self.borrowed_captures.get(&r.root).map(|&k| Through::Capture(k))
+    }
+
+    fn ty_of(&self, l: LocalId) -> Option<&MirType> {
+        self.func.locals.iter().chain(&self.func.params).find(|x| x.id == l).map(|x| &x.ty)
+    }
+
+    fn name_of(&self, l: LocalId) -> Option<String> {
+        self.func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone())
+    }
+
+    /// The views one statement hands to something that keeps them.
+    fn stored(&self, stmt: &MirStmt, modes: &Modes, program: &Program) -> Vec<(LocalId, Owner)> {
+        let mut out = Vec::new();
+        match &stmt.kind {
+            MirStmtKind::Call { func, args, .. } => {
+                for (i, a) in args.iter().enumerate() {
+                    // A field view taken whole is the receiver's own move; an
+                    // element the container still holds can't be given away.
+                    if i == 0 && program.consumes_receiver(func) && !self.view_op(a).is_some_and(|v| self.is_element(v)) {
+                        continue;
+                    }
+                    if let Some(v) = self.view_op(a).filter(|_| keeps_arg(modes, func, i)) {
+                        let written = rask_stdlib::mir_metadata::lookup(&func.name).map_or(&func.name, |m| &m.written);
+                        out.push((v, Owner::TakeArg(written.clone())));
+                    }
+                }
+            }
+            MirStmtKind::ClosureCall { closure, args, modes, .. } => {
+                let callee = self.name_of(*closure).unwrap_or_else(|| "the closure".to_string());
+                for (a, m) in args.iter().zip(modes) {
+                    if let Some(v) = self.view_op(a).filter(|_| *m == ParamMode::Take) {
+                        out.push((v, Owner::TakeArg(callee.clone())));
+                    }
+                }
+            }
+            MirStmtKind::Store { addr, offset, value, store_size, field } => {
+                let Some(v) = self.view_op(value) else { return out };
+                // Into the slot of an answer, or a wrapper that carries the
+                // view on (`Some(q.b)` made for a `T?` return).
+                let root = self.place(*addr).root;
+                if self.answer_slots.contains(&root) || self.func.views.contains_key(&root) {
+                    return out;
+                }
+                // Built out of the place it replaces: what was read moves
+                // into the new value.
+                if self.region(v).is_some_and(|r| r.overlaps(self.written(*addr, *offset, *store_size))) {
+                    return out;
+                }
+                let variable = self.name_of(root);
+                out.push((
+                    v,
+                    match field {
+                        Some(f) => Owner::Field { variable, layout: f.layout, field: f.field },
+                        None => match variable {
+                            Some(name) => Owner::Variable(name),
+                            None => self.payload_of(root).map_or(Owner::Element, Owner::Payload),
+                        },
+                    },
+                ));
+            }
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } => {
+                if let (Some(v), Some(name)) = (self.view_op(op), self.name_of(*dst)) {
+                    if !self.func.views.contains_key(dst) && !self.answer_slots.contains(dst) && !self.copy_of.contains_key(dst) {
+                        out.push((v, Owner::Variable(name)));
+                    }
+                }
+            }
+            MirStmtKind::Assign { rvalue: MirRValue::WrapSome(op), .. } => {
+                if let Some(v) = self.view_op(op) {
+                    out.push((v, Owner::Payload(Wrapper::Some)));
+                }
+            }
+            MirStmtKind::ClosureCreate { captures, .. } => {
+                for c in captures.iter().filter(|c| !c.by_ref && c.owns.is_some() && !c.lent) {
+                    if let Some(v) = self.view_in(c.local_id) {
+                        out.push((v, Owner::Closure));
+                    }
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// Who owns the storage `l` is in, when this frame only reads it.
+    fn owner_of(&self, l: LocalId) -> Option<super::Lender> {
+        super::lender(self.func, self.place(l).root, false)
+    }
+}
+
+/// What each function writes over through its parameters, followed through
+/// the calls it makes until nothing changes.
+fn replaces_of(fns: &[MirFunction], target: Target) -> Replaces {
+    let frames: Vec<Frame> = fns.iter().map(|f| Frame::new(f, target)).collect();
+    let mut out: Replaces = HashMap::new();
+    // A recursive call that hands on an address further into its parameter
+    // could grow offsets forever; a few rounds settle any real program.
+    for _ in 0..8 {
+        let mut changed = false;
+        for frame in &frames {
+            let mut mine = BTreeSet::new();
+            for stmt in frame.func.blocks.iter().flat_map(|b| &b.statements) {
+                let bytes = frame.refills(stmt, &out).into_iter().map(|r| (r, Wrote::Bytes));
+                let elements = frame.element_writes(stmt, &out).into_iter().map(|r| (r, Wrote::Elements));
+                let sizes = frame.resizes(stmt, &out).into_iter().map(|(r, word, _)| (r, Wrote::Size(word)));
+                let inside = frame.element_stores(stmt).into_iter().map(|r| (r, Wrote::ElementBytes));
+                let inside_callee = frame
+                    .through_call(&out, stmt)
+                    .filter(|(_, w, _)| *w == Wrote::ElementBytes)
+                    .map(|(r, ..)| (r, Wrote::ElementBytes))
+                    .collect::<Vec<_>>();
+                for (r, e) in bytes.chain(elements).chain(sizes).chain(inside).chain(inside_callee) {
+                    if let Some(via) = frame.way_in(&r) {
+                        mine.insert((via, r.off, r.len, e));
+                    }
+                }
+            }
+            if mine.is_empty() {
+                continue;
+            }
+            let entry = out.entry(frame.func.name.clone()).or_default();
+            if *entry != mine {
+                *entry = mine;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    out
+}
+
+/// What each function reads through its parameters and captures, followed
+/// through the calls it makes until nothing changes.
+fn reads_of(fns: &[MirFunction], target: Target, bodies: &HashSet<String>) -> Reads {
+    let frames: Vec<Frame> = fns.iter().filter(|f| !f.blocks.is_empty()).map(|f| Frame::new(f, target)).collect();
+    let mut out: Reads = HashMap::new();
+    for _ in 0..8 {
+        let mut changed = false;
+        for frame in &frames {
+            let mut mine = BTreeSet::new();
+            for b in &frame.func.blocks {
+                let read = b.statements.iter().flat_map(|s| frame.reads(s, &out, bodies)).chain(frame.terminator_reads(&b.terminator));
+                for r in read {
+                    if let Some(via) = frame.way_in(&r) {
+                        mine.insert((via, r.off, r.len));
+                    }
+                }
+            }
+            let entry = out.entry(frame.func.name.clone()).or_default();
+            if *entry != mine {
+                *entry = mine;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    out
+}
+
+/// Reads of a field between its move and its refill (`let old = p.f` …
+/// `p.f = …`, mem.parameters/PM7): the field holds nothing then, and what
+/// it held is the new binding's. A refill on one path leaves it empty on
+/// the other.
+fn taken_reads(frame: &Frame, program: &Program) -> Vec<Finding> {
+    let func = frame.func;
+    if func.field_moves.is_empty() {
+        return Vec::new();
+    }
+    let mut takes: HashMap<LocalId, Region> = HashMap::new();
+    for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+        let MirStmtKind::Call { dst: Some(d), func: callee, args } = &stmt.kind else { continue };
+        if callee.name != crate::runtime_ops::FIELD_TAKE || !func.field_moves.contains_key(d) {
+            continue;
+        }
+        let (Some(MirOperand::Local(a)), Some(MirOperand::Constant(MirConst::Int(n)))) = (args.first(), args.get(1)) else { continue };
+        takes.insert(*d, frame.written(*a, 0, *n as u32));
+    }
+    if takes.is_empty() {
+        return Vec::new();
+    }
+    let run = |bi: usize, state: &mut BTreeSet<LocalId>, report: &mut dyn FnMut(LocalId, Span)| {
+        let block = &func.blocks[bi];
+        let mut check = |reads: Vec<Region>, at: Span, state: &BTreeSet<LocalId>| {
+            for t in state {
+                if reads.iter().any(|r| r.overlaps(takes[t])) {
+                    report(*t, at);
+                }
+            }
+        };
+        for stmt in &block.statements {
+            check(frame.reads(stmt, &program.reads, &program.bodies), stmt.span, state);
+            let refills = frame.refills(stmt, &program.replaces);
+            state.retain(|t| !refills.iter().any(|w| w.overlaps(takes[t])));
+            if let MirStmtKind::Call { dst: Some(d), .. } = &stmt.kind {
+                if takes.contains_key(d) {
+                    state.insert(*d);
+                }
+            }
+        }
+        check(frame.terminator_reads(&block.terminator), block.terminator.span, state);
+    };
+    let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+    let mut entry: Vec<Option<BTreeSet<LocalId>>> = vec![None; func.blocks.len()];
+    entry[index[&func.entry_block]] = Some(BTreeSet::new());
+    let mut work = vec![func.entry_block];
+    while let Some(b) = work.pop() {
+        let bi = index[&b];
+        let mut state = entry[bi].clone().unwrap_or_default();
+        run(bi, &mut state, &mut |_, _| {});
+        for s in cfg::successors(&func.blocks[bi].terminator) {
+            let Some(&si) = index.get(&s) else { continue };
+            let slot = &mut entry[si];
+            let before = slot.as_ref().map(|e| e.len());
+            let e = slot.get_or_insert_with(BTreeSet::new);
+            e.extend(state.iter().copied());
+            if before != Some(e.len()) && !work.contains(&s) {
+                work.push(s);
+            }
+        }
+    }
+    // The binding the take went into: `let old = p.f`.
+    let name = |t: LocalId| {
+        func.blocks.iter().flat_map(|b| &b.statements).find_map(|s| match &s.kind {
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(u)) } if *u == t => {
+                func.locals.iter().find(|l| l.id == *dst)?.name.clone()
+            }
+            _ => None,
+        })
+    };
+    let mut seen = BTreeSet::new();
+    let mut found = Vec::new();
+    for (bi, e) in entry.iter().enumerate() {
+        let Some(e) = e else { continue };
+        let mut state = e.clone();
+        run(bi, &mut state, &mut |t, at| {
+            if seen.insert((t, at.start, at.end)) {
+                let m = &func.field_moves[&t];
+                found.push(Finding::TakenFieldRead {
+                    path: m.path.clone(),
+                    name: name(t),
+                    taken_at: m.at,
+                    at,
+                });
+            }
+        });
+    }
+    found
+}
+
+/// What changes the size, order or whole value of a collection inside a
+/// `with` block or loop holding a place in it (mem.borrowing/W2,
+/// ctrl.loops/LP8, LP14).
+fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Finding> {
+    let func = frame.func;
+    let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+    let mut found = Vec::new();
+    for hold in &func.holds {
+        let held = match hold.part {
+            Some((off, len)) => frame.written(hold.source, off, len),
+            None => frame.region(hold.source).unwrap_or(Region { root: hold.source, off: 0, len: u32::MAX }),
+        };
+        let report = |operation, via, at| Finding::HeldChanged {
+            collection: hold.collection.clone(),
+            form: hold.form,
+            held_at: hold.at,
+            operation,
+            via,
+            at,
+        };
+        for &(b, i) in &hold.body {
+            let Some(stmt) = index.get(&b).and_then(|&bi| func.blocks[bi].statements.get(i)) else { continue };
+            if let (Some((item, name)), MirStmtKind::Call { func: callee, args, .. }) = (&hold.binding, &stmt.kind) {
+                let root = frame.place(*item).root;
+                // Handed on whole, or moved out of where it sits
+                // (`consume(row)` takes the element out of its slot).
+                let given = if callee.name == crate::runtime_ops::FIELD_TAKE {
+                    matches!(args.first(), Some(MirOperand::Local(a)) if frame.place(*a).root == root)
+                } else {
+                    args.iter().enumerate().any(|(j, a)| {
+                        matches!(a, MirOperand::Local(l) if l == item) && super::keeps_arg(modes, callee, j)
+                    })
+                };
+                // A copy of a Copy value leaves the slot as it was
+                // (`with m.write() as n { tx.send(n) }` with an `i64`).
+                let given = given && func.moving_locals.contains_key(item);
+                // A task carrying it off is reported as that, closer to
+                // the mistake: one mistake, one error.
+                let carried = func.carrying_tasks.iter().any(|t| t.sources.iter().any(|(_, s)| s == item));
+                if given && !carried {
+                    found.push(Finding::HeldGivenAway {
+                        item: name.clone(),
+                        collection: hold.collection.clone(),
+                        form: hold.form,
+                        held_at: hold.at,
+                        at: stmt.span,
+                    });
+                }
+            }
+            if let Some((_, word, via)) = frame.resizes(stmt, replaces).into_iter().find(|(r, ..)| r.overlaps(held)) {
+                found.push(report(word, via, stmt.span));
+            } else if frame.writes(stmt, replaces).iter().any(|w| w.overlaps(held)) {
+                let via = match &stmt.kind {
+                    MirStmtKind::Call { func, .. } if func.shape.is_none() => Some(func.name.clone()),
+                    _ => None,
+                };
+                found.push(report("replace", via, stmt.span));
+            }
+        }
+    }
+    found
+}
+
+/// A box view's holder given away or written over while the view's block
+/// runs (mem.heap/HP3): the view would go on reading a freed box. Whether
+/// the view is read again doesn't matter; it borrows until its block ends.
+///
+/// `cur = *n` inside `if cur.next? as n` is the walk down a chain: the box's
+/// value moves into the new `cur`, so nothing dangles, and from there on `n`
+/// is empty: reading it is a use after a move, and changing `cur` again is
+/// no longer this view's business.
+fn box_holder_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Finding> {
+    let func = frame.func;
+    let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+    // `rask_field_take(n, …)` with `n` a box view: what it answers is `*n`.
+    let taken_from: HashMap<LocalId, LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::Call { dst: Some(d), func: callee, args } if callee.name == crate::runtime_ops::FIELD_TAKE => {
+                let a = uses::operand_local(args.first()?)?;
+                Some((*d, frame.view_in(a)?))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut found = Vec::new();
+    for (v, body) in &func.box_scopes {
+        let Some(held) = frame.region(*v) else { continue };
+        let view = &func.views[v];
+        let holder = |l: LocalId| {
+            if let (None, Some(c)) = (frame.name_of(l), frame.containers.get(&l)) {
+                return format!("{}[…]", frame.name_of(c.root).unwrap_or_default());
+            }
+            let p = frame.place(l);
+            let root = frame.name_of(p.root).unwrap_or_default();
+            match frame.name_of(l) {
+                Some(n) if l != p.root => n,
+                _ if p.dynamic => format!("{root}[…]"),
+                _ => root,
+            }
+        };
+        // A box view, this one or one it was read from: its own storage,
+        // not what holds it.
+        let is_part = |l: LocalId| frame.view_in(l).is_some_and(|w| func.box_scopes.contains_key(&w));
+        let mut walked: Option<Span> = None;
+        for &(b, i) in body {
+            let Some(stmt) = index.get(&b).and_then(|&bi| func.blocks[bi].statements.get(i)) else { continue };
+            if let Some(moved) = walked {
+                if uses::stmt_uses(stmt).into_iter().any(|l| frame.view_in(l) == Some(*v)) {
+                    found.push(Finding::UseAfterMove(super::UseAfterMove {
+                        name: view.bound.as_ref().map_or_else(|| view.path.clone(), |(n, _)| n.clone()),
+                        used: stmt.span,
+                        moved,
+                        maybe: false,
+                        // A box's contents: the box is what moved.
+                        cause: rask_check::MoveCause::Unknown,
+                    }));
+                    break;
+                }
+                continue;
+            }
+            // Only into a place known exactly: `xs[0] = *n` with `n` read out
+            // of `xs[1]` puts the box somewhere else and frees the old one.
+            let walks = match &stmt.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(x)) } => {
+                    taken_from.get(x) == Some(v) && !frame.place(*dst).dynamic && !frame.containers.contains_key(dst)
+                }
+                MirStmtKind::Store { addr, value: MirOperand::Local(x), .. } => {
+                    taken_from.get(x) == Some(v) && !frame.place(*addr).dynamic && !frame.containers.contains_key(addr)
+                }
+                _ => false,
+            };
+            if walks {
+                walked = Some(stmt.span);
+                continue;
+            }
+            let change = match &stmt.kind {
+                MirStmtKind::Call { func: callee, args, .. } => args.iter().enumerate().find_map(|(j, a)| match a {
+                    MirOperand::Local(a)
+                        if !is_part(*a)
+                            && frame.place(*a).root == held.root
+                            && frame.region(*a).is_none_or(|r| r.overlaps(held))
+                            && keeps_arg(modes, callee, j) =>
+                    {
+                        Some((holder(*a), "give away"))
+                    }
+                    _ => None,
+                }),
+                MirStmtKind::ClosureCreate { captures, .. } => captures
+                    .iter()
+                    .find(|c| {
+                        !c.by_ref && c.owns.is_some() && !c.lent && !is_part(c.local_id) && frame.place(c.local_id).root == held.root
+                    })
+                    .map(|c| (holder(c.local_id), "move")),
+                _ => None,
+            };
+            let change = change.or_else(|| {
+                let at = match &stmt.kind {
+                    MirStmtKind::ReleaseSlot { addr, .. } => Some(*addr),
+                    MirStmtKind::Call { func: callee, args, .. } if callee.name == crate::runtime_ops::FIELD_TAKE => {
+                        args.first().and_then(uses::operand_local)
+                    }
+                    _ => None,
+                };
+                if at.is_some_and(is_part) {
+                    return None;
+                }
+                let w = frame
+                    .refills(stmt, replaces)
+                    .into_iter()
+                    .chain(frame.element_writes(stmt, replaces))
+                    .find(|w| w.overlaps(held))?;
+                let at = match &stmt.kind {
+                    MirStmtKind::Store { addr, .. } => *addr,
+                    _ => at.unwrap_or(w.root),
+                };
+                // Releasing the whole of a box is dropping it.
+                let whole = w.off == 0 && matches!(frame.ty_of(w.root), Some(MirType::Heap(_)));
+                Some((holder(at), if whole { "give away" } else { "replace" }))
+            });
+            if let Some((holder, operation)) = change {
+                // `s.next = …`: the field written, for the message.
+                let field = match &stmt.kind {
+                    MirStmtKind::Store { field: Some(f), .. } => Some((f.layout, f.field)),
+                    _ => None,
+                };
+                found.push(Finding::BoxHolderChanged { view: view.clone(), holder, field, operation, at: stmt.span });
+            }
+        }
+    }
+    found
+}
+
+/// The first write over what each view views that may have run by each
+/// point. The first, not the latest: a refill on one path frees what the
+/// view reads, and a call after it doesn't make that right.
+type State = BTreeMap<LocalId, Span>;
+
+/// Keep the earlier of two writes.
+fn note_write(state: &mut State, v: LocalId, at: Span) -> bool {
+    match state.get(&v) {
+        Some(w) if w.start <= at.start => false,
+        _ => {
+            state.insert(v, at);
+            true
+        }
+    }
+}
+
+/// What is wrong with the field views in one function.
+pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Target) -> Vec<Finding> {
+    let replaces = &program.replaces;
+    if func.blocks.is_empty() {
+        return Vec::new();
+    }
+    let frame = Frame::new(func, target);
+    let mut found = held_changes(&frame, replaces, modes);
+    found.extend(box_holder_changes(&frame, replaces, modes));
+    found.extend(taken_reads(&frame, program));
+    found.extend(limits::check(&frame, modes));
+    found.extend(tasks::check(&frame, program, modes));
+    found.extend(tasks::bound_sides(&frame, program));
+    found.extend(tasks::lost_writes(&frame, program));
+    found.extend(tasks::carried_loans(&frame, program));
+    found.extend(tasks::task_bound(&frame, program));
+    found.extend(exclusive::check(&frame, program));
+    found.extend(at_once::check(&frame, program));
+    found.extend(graph::check(&frame, program));
+    found.extend(graph::deferred_holds_link(&frame));
+    let known = pointers::Known {
+        replaces,
+        stores: &program.pointer_stores,
+        bodies: &program.bodies,
+        returns: &program.pointer_returns,
+        modes,
+    };
+    found.extend(pointers::check(&frame, &known, &program.capture_uses));
+    found.extend(deleting::check(&frame, program, modes));
+    found.extend(deleting::held_nodes(&frame, program, modes));
+    found.extend(dead_links::check(&frame, program, modes));
+    found.extend(node_writes::check(&frame, program, modes));
+    if func.views.is_empty() {
+        return found;
+    }
+    let view = |v: LocalId| func.views[&v].clone();
+
+    // `s.chain = Link(v, Heap(s.chain))`: the value built out of the read
+    // goes back where it was read from, so the read moves into it.
+    // A write ahead of the read in its own block filled the place before
+    // the view was taken (the pair `enumerate` builds each pass), not after.
+    let refilled_by_its_statement = |v: LocalId| {
+        let (Some(r), at) = (frame.region(v), func.views[&v].at) else { return false };
+        let read = func.blocks.iter().find_map(|b| {
+            b.statements.iter().position(|s| uses::stmt_def(s) == Some(v)).map(|i| (b.id, i))
+        });
+        func.blocks.iter().any(|b| {
+            b.statements.iter().enumerate().any(|(i, s)| {
+                s.span.start <= at.start
+                    && at.end <= s.span.end
+                    && s.span != at
+                    && read.is_none_or(|(rb, ri)| rb != b.id || i > ri)
+                    && frame.refills(s, replaces).iter().any(|w| w.overlaps(r))
+            })
+        })
+    };
+    for view in func.views.values() {
+        if view.mutable && matches!(view.kind, ViewKind::Element { .. } | ViewKind::Field) {
+            found.push(Finding::ViewMutable { view: view.clone() });
+        }
+    }
+    // `with rows[0] as r { r.tags.get(0) }`: the block's value would go on
+    // reading what `r` holds after `r` ends.
+    for w in &func.with_values {
+        let Some(v) = frame.view_in(w.value).filter(|v| frame.is_element(*v)) else { continue };
+        if let Some(b) = w.bindings.iter().find(|b| **b == func.views[&v].root) {
+            found.push(Finding::ViewStored { view: view(v), into: Owner::WithValue(b.clone()), at: w.at });
+        }
+    }
+    for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+        // `o.bag.finish()` with `finish(take self)` and `o` only lent: the
+        // call takes a field the caller still owns.
+        if let MirStmtKind::Call { func: f, args, .. } = &stmt.kind {
+            let field = args.first().and_then(|a| frame.view_op(a)).filter(|&v| !frame.is_element(v));
+            if let Some(v) = field.filter(|_| program.consumes_receiver(f) && keeps_arg(modes, f, 0)) {
+                let owner = frame.region(v).and_then(|r| super::lender(func, r.root, true));
+                if let Some(owner) = owner {
+                    found.push(Finding::GaveAwayBorrowed { name: func.views[&v].path.clone(), at: stmt.span, owner, to: Some(f.name.clone()) });
+                }
+            }
+        }
+        for (v, into) in frame.stored(stmt, modes, program) {
+            if !refilled_by_its_statement(v) {
+                found.push(Finding::ViewStored { view: view(v), into, at: stmt.span });
+            }
+        }
+    }
+    // A stdlib method declared to hand back a view of an argument
+    // (`Vec.max_by_key` forwarding to its sequence) lends what it returns.
+    let lends_from = func.lends_from.and_then(|i| func.params.get(i)).map(|p| p.id);
+    for b in &func.blocks {
+        let MirTerminatorKind::Return { value: Some(op) } = &b.terminator.kind else { continue };
+        let Some(v) = frame.view_op(op) else { continue };
+        if matches!(func.views[&v].kind, ViewKind::Box) {
+            found.push(Finding::ViewStored { view: view(v), into: Owner::Returned, at: b.terminator.span });
+            continue;
+        }
+        if lends_from.is_some_and(|p| frame.region(v).is_some_and(|r| r.root == p)) {
+            continue;
+        }
+        // A part a pattern read out of a borrowed value: the move check
+        // reports returning it, against the pattern.
+        let returned = uses::operand_local(op);
+        if returned.is_some_and(|l| func.parts.iter().any(|p| p.local == l) && super::lender(func, l, false).is_some()) {
+            continue;
+        }
+        // A container's element is its own, whoever owns the container.
+        if frame.is_element(v) {
+            found.push(Finding::LentReturned { view: view(v), at: b.terminator.span });
+            continue;
+        }
+        if let Some(owner) = frame.owner_of(v) {
+            found.push(Finding::ViewReturned { view: view(v), at: b.terminator.span, owner });
+        }
+    }
+
+    let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+    let mut entry: Vec<Option<State>> = vec![None; func.blocks.len()];
+    entry[index[&func.entry_block]] = Some(State::new());
+    let mut work = vec![func.entry_block];
+    while let Some(b) = work.pop() {
+        let bi = index[&b];
+        let mut state = entry[bi].clone().unwrap_or_default();
+        run_block(&frame, replaces, bi, &mut state, &mut |_, _, _| {});
+        for s in cfg::successors(&func.blocks[bi].terminator) {
+            let Some(&si) = index.get(&s) else { continue };
+            let changed = match &mut entry[si] {
+                Some(e) => {
+                    let mut changed = false;
+                    for (k, v) in &state {
+                        changed |= note_write(e, *k, *v);
+                    }
+                    changed
+                }
+                slot @ None => {
+                    *slot = Some(state.clone());
+                    true
+                }
+            };
+            if changed && !work.contains(&s) {
+                work.push(s);
+            }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for (bi, e) in entry.iter().enumerate() {
+        let Some(e) = e else { continue };
+        let mut state = e.clone();
+        run_block(&frame, replaces, bi, &mut state, &mut |v, write, _read| {
+            if matches!(func.views[&v].kind, ViewKind::Box) {
+                return;
+            }
+            if seen.insert((v, write.start, write.end)) {
+                found.push(Finding::ViewReplaced { view: view(v), at: write });
+            }
+        });
+    }
+    // Resizing what a loop walks also replaces the element it is on: one
+    // mistake, said once.
+    let held: HashSet<Span> = found
+        .iter()
+        .filter_map(|f| match f {
+            Finding::HeldChanged { at, .. } => Some(*at),
+            _ => None,
+        })
+        .collect();
+    found.retain(|f| !matches!(f, Finding::ViewReplaced { at, .. } if held.contains(at)));
+    found
+}
+
+fn run_block(
+    frame: &Frame,
+    replaces: &Replaces,
+    bi: usize,
+    state: &mut State,
+    report: &mut impl FnMut(LocalId, Span, Span),
+) {
+    let block = &frame.func.blocks[bi];
+    let read = |l: LocalId, at: Span, state: &State, report: &mut dyn FnMut(LocalId, Span, Span)| {
+        if let Some(v) = frame.view_in(l) {
+            if let Some(w) = state.get(&v) {
+                report(v, *w, at);
+            }
+        }
+    };
+    for stmt in &block.statements {
+        let mut used = uses::stmt_uses(stmt);
+        if let MirStmtKind::Assign { rvalue: MirRValue::Ref(l), .. } = &stmt.kind {
+            used.push(*l);
+        }
+        for l in used {
+            read(l, stmt.span, state, report);
+        }
+        for w in frame.refills(stmt, replaces) {
+            for &v in frame.func.views.keys() {
+                if frame.region(v).is_some_and(|r| r.overlaps(w)) {
+                    note_write(state, v, stmt.span);
+                }
+            }
+        }
+        for c in frame.element_writes(stmt, replaces) {
+            for &v in frame.func.views.keys().filter(|v| frame.is_element(**v)) {
+                if frame.region(v).is_some_and(|r| r.overlaps(c)) {
+                    note_write(state, v, stmt.span);
+                }
+            }
+        }
+        if let Some(d) = uses::stmt_def(stmt) {
+            if let Some(v) = frame.view_in(d) {
+                state.remove(&v);
+            }
+        }
+    }
+    for l in uses::terminator_uses(&block.terminator) {
+        read(l, block.terminator.span, state, report);
+    }
+}

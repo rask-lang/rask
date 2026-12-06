@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A resource inside a struct or tuple is owed on its own, and consumed
+// once: closing `p.a` a second time closes it twice (mem.linear/L1, E0800).
+//
+// Each part was tracked as owed, but nothing noticed a part paid twice, so
+// natively the second `close` ran on a closed resource.
+
+@resource
+struct Conn {
+    id: i32
+}
+
+extend Conn {
+    public func close(take self) {
+        println("closed {self.id}")
+    }
+}
+
+struct Pair {
+    a: Conn
+    b: Conn
+}
+
+func struct_field() {
+    let p = Pair(a: Conn(id: 1), b: Conn(id: 2))
+    p.a.close()
+    p.b.close()
+    // ERROR: `p.a` was closed above [E0800]
+    p.a.close()
+}
+
+func tuple_element() {
+    let t = (Conn(id: 1), Conn(id: 2))
+    t.0.close()
+    t.1.close()
+    // ERROR: `t.0` was closed above [E0800]
+    t.0.close()
+}
+
+func taken_tuple(take t: (Conn, Conn)) {
+    t.0.close()
+    // ERROR: `t.0` was closed on the line above [E0800]
+    t.0.close()
+    t.1.close()
+}
+
+func main() {}

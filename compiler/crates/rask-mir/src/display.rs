@@ -277,7 +277,7 @@ impl fmt::Display for MirStmt {
             MirStmtKind::InterfaceBox { dst, value, concrete_type, interface_name, .. } => {
                 write!(f, "_{} = interface_box({}, {} as any {})", dst.0, value, concrete_type, interface_name)
             }
-            MirStmtKind::InterfaceCall { dst, interface_object, method_name, vtable_offset, args, takes_receiver } => {
+            MirStmtKind::InterfaceCall { dst, interface_object, method_name, vtable_offset, args, takes_receiver, .. } => {
                 if let Some(d) = dst {
                     write!(f, "_{} = ", d.0)?;
                 }

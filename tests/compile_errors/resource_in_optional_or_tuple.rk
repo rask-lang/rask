@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// When the field walk can't reach a resource, say so.
-//
-// mem.linear/L1 is owed per field where a field path exists. Where one doesn't —
-// the resource sits in an optional, a tuple, a container element — the whole
-// binding is owed instead. That's sound but it names the root, which reads like a
-// compiler bug unless the message says which shape stopped the walk.
+// A resource behind an optional field or in a tuple element is owed by its
+// path (mem.linear/L1): the message names `h.c` and `t.0`, not the whole
+// binding.
 
 @resource
 struct Conn {
@@ -27,7 +24,7 @@ func in_optional() {
 
 func in_tuple() {
     let t = (Conn(id: 3), 7)
-    println("{t.1}")            // ERROR: whole binding owed, tuple named as the reason [E0805]
+    println("{t.1}")            // ERROR: `t.0` — a tuple element has a path too [E0805]
 }
 
 func main() {

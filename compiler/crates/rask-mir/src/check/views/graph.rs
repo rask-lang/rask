@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+//! A borrowing task and the code beside it may share a rack for reading
+//! (mem.racks/RK16). Following a link and reading a node write nothing, so
+//! both sides may do that at once. Two things write the rack's shared state,
+//! and neither side may do them while the other names the rack: a write
+//! through a link or into the rack (a node field, an insert, a delete), and
+//! storing a link, since every stored link is recorded with its rack so a
+//! delete can find it (RK15).
+//!
+//! `n1` and `n2` may name the same node, so `{ n1.hp = 5 }` in a task beside
+//! `println("{n2.hp}")` races even though no variable is shared.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use super::tasks::{beside, footprint_closures};
+use super::{Frame, Program};
+use crate::analysis::uses;
+use crate::check::Finding;
+use rask_ast::Span;
+
+use crate::{link_slots, rack_holding_structs, ContainerKind, FieldTypes, LocalId, MirStmt, MirStmtKind, MirType};
+
+/// What tells a value that reaches a rack from one that doesn't.
+pub struct Edges {
+    fields: FieldTypes,
+    rack_holders: HashSet<u32>,
+}
+
+impl Edges {
+    pub fn new(fields: FieldTypes) -> Self {
+        Edges { rack_holders: rack_holding_structs(&fields), fields }
+    }
+
+    /// A link, or a value holding one where a store would record it.
+    fn holds_link(&self, ty: &MirType) -> bool {
+        ty.as_link().is_some() || !link_slots(ty, &self.fields).is_empty()
+    }
+
+    pub(super) fn holds_rack(&self, ty: &MirType) -> bool {
+        match ty {
+            MirType::Container(ContainerKind::Rack) => true,
+            MirType::Struct(id) => self.rack_holders.contains(&id.id),
+            MirType::Option(inner) => self.holds_rack(inner),
+            _ => false,
+        }
+    }
+
+    /// Does a value of this type reach a rack's nodes?
+    pub(super) fn reaches(&self, ty: &MirType) -> bool {
+        self.holds_link(ty) || self.holds_rack(ty)
+    }
+}
+
+/// Per function, the first way its body writes a rack's shared state,
+/// followed through the calls it makes, and through the function values it
+/// is handed: `run(stash, a)` stores a link when `run` calls `stash`.
+#[derive(Default)]
+pub struct GraphWrites {
+    /// What the write is, and the statement in that body that makes it.
+    by_fn: HashMap<String, (&'static str, Span)>,
+    /// The function parameters each function may call: itself, or by
+    /// handing one on to a function that does.
+    calls: HashMap<String, BTreeSet<usize>>,
+}
+
+impl GraphWrites {
+    pub(super) fn get(&self, name: &str) -> Option<&'static str> {
+        self.by_fn.get(name).map(|w| w.0)
+    }
+}
+
+pub(super) fn graph_writes_of(frames: &[Frame], edges: &Edges) -> GraphWrites {
+    let mut out = GraphWrites { by_fn: HashMap::new(), calls: param_calls(frames) };
+    loop {
+        let mut changed = false;
+        for frame in frames {
+            if out.by_fn.contains_key(&frame.func.name) {
+                continue;
+            }
+            let hit = frame.func.blocks.iter().flat_map(|b| &b.statements).find_map(|s| writes(frame, s, edges, &out).map(|w| (w, s.span)));
+            if let Some(what) = hit {
+                out.by_fn.insert(frame.func.name.clone(), what);
+                changed = true;
+            }
+        }
+        if !changed {
+            return out;
+        }
+    }
+}
+
+/// The function parameter `l` is, or a once-assigned copy of.
+fn fn_param(frame: &Frame, mut l: LocalId) -> Option<usize> {
+    for _ in 0..8 {
+        if let Some(i) = frame.func.params.iter().position(|p| p.id == l) {
+            return matches!(frame.func.params[i].ty, MirType::FuncPtr(_)).then_some(i);
+        }
+        l = *frame.copied_from.get(&l)?;
+    }
+    None
+}
+
+fn param_calls(frames: &[Frame]) -> HashMap<String, BTreeSet<usize>> {
+    let mut out: HashMap<String, BTreeSet<usize>> = HashMap::new();
+    loop {
+        let mut changed = false;
+        for frame in frames {
+            let mut mine = BTreeSet::new();
+            for stmt in frame.func.blocks.iter().flat_map(|b| &b.statements) {
+                match &stmt.kind {
+                    MirStmtKind::ClosureCall { closure, .. } => mine.extend(fn_param(frame, *closure)),
+                    MirStmtKind::Call { func, args, .. } => {
+                        for &k in out.get(&func.name).into_iter().flatten() {
+                            mine.extend(args.get(k).and_then(uses::operand_local).and_then(|a| fn_param(frame, a)));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !mine.is_empty() && out.get(&frame.func.name) != Some(&mine) {
+                out.insert(frame.func.name.clone(), mine);
+                changed = true;
+            }
+        }
+        if !changed {
+            return out;
+        }
+    }
+}
+
+/// How one statement writes a rack's shared state, if it does.
+fn writes(frame: &Frame, stmt: &MirStmt, edges: &Edges, summary: &GraphWrites) -> Option<&'static str> {
+    let ty = |l: LocalId| frame.func.local_ty(l);
+    let is_link = |l: LocalId| ty(l).is_some_and(|t| t.as_link().is_some());
+    match &stmt.kind {
+        MirStmtKind::Store { addr, .. } if is_link(*addr) || is_link(frame.place(*addr).root) => {
+            Some("this writes through a link")
+        }
+        MirStmtKind::Call { func, args, .. } => {
+            let local = |k: usize| args.get(k).and_then(uses::operand_local);
+            if let Some(shape) = func.shape {
+                if shape.stores_link() {
+                    return Some("this stores a link");
+                }
+                let into_rack = local(0).and_then(ty).is_some_and(|t| edges.holds_rack(t));
+                if into_rack && (shape.resizes().is_some() || shape.takes_elements()) {
+                    return Some("this changes the rack");
+                }
+                // A link pushed into a vector or a map is recorded with its
+                // rack, as a field store is.
+                let into_container =
+                    local(0).and_then(ty).is_some_and(|t| matches!(t, MirType::Container(ContainerKind::Vec | ContainerKind::Map)));
+                let gives_link =
+                    (1..args.len()).any(|k| shape.gives(k) && local(k).and_then(ty).is_some_and(|t| edges.holds_link(t)));
+                if into_container && gives_link {
+                    return Some("this stores a link");
+                }
+            }
+            // A function value handed to a callee that calls it runs there.
+            let handed = summary.calls.get(&func.name).into_iter().flatten().find_map(|&k| {
+                let a = local(k)?;
+                frame.closure_fn.get(&a).and_then(|(f, _)| summary.get(f))
+            });
+            summary.get(&func.name).or(handed)
+        }
+        MirStmtKind::ClosureCall { closure, .. } => frame.closure_fn.get(closure).and_then(|(f, _)| summary.get(f)),
+        _ => None,
+    }
+}
+
+/// A closure as one side: does it reach a rack, and how does it write one,
+/// at which statement of its block when one says? Every closure that may
+/// run inside it counts.
+pub(super) fn closure_side(frame: &Frame, program: &Program, closure: LocalId) -> (bool, Option<(&'static str, Option<Span>)>) {
+    let edges = &program.edges;
+    let reaches = |l: &LocalId| frame.func.local_ty(*l).is_some_and(|t| edges.reaches(t));
+    let closures = footprint_closures(frame, closure);
+    let touches = closures.iter().any(|c| frame.closure_fn[c].1.iter().any(|cap| reaches(&cap.local_id)));
+    let hands_back = program.bodies_ret.get(frame.closure_fn[&closure].0).is_some_and(|t| edges.holds_link(t));
+    let what = closures
+        .iter()
+        .find_map(|c| program.graph_writes.by_fn.get(frame.closure_fn[c].0).map(|&(w, at)| (w, Some(at))))
+        .or(hands_back.then_some(("this block hands back a link", None)));
+    (touches, what)
+}
+
+/// A closure a call keeps to run when its receiver applies
+/// (`ops.relink(key, n, to, f)`) may not capture a link or a `Local` box:
+/// other deletes run first, and only `n` and `to` are checked alive then
+/// (mem.racks/RK20). Lowering marks a closure that captured one.
+pub(super) fn deferred_holds_link(frame: &Frame) -> Vec<Finding> {
+    let func = frame.func;
+    let task_bound = |mut l: LocalId| {
+        for _ in 0..8 {
+            let made = func.blocks.iter().flat_map(|b| &b.statements).find_map(|s| match &s.kind {
+                MirStmtKind::ClosureCreate { dst, task_bound, .. } if *dst == l => Some(*task_bound),
+                _ => None,
+            });
+            if let Some(t) = made {
+                return t;
+            }
+            match frame.copied_from.get(&l) {
+                Some(s) => l = *s,
+                None => return false,
+            }
+        }
+        false
+    };
+    func.blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::Call { func: f, args, .. } if f.shape.is_some_and(|sh| sh.is_deferred_callback()) => {
+                args.iter().filter_map(uses::operand_local).any(task_bound).then_some(Finding::StagedFnHoldsLink { at: s.span })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+pub(super) fn check(frame: &Frame, program: &Program) -> Vec<Finding> {
+    let func = frame.func;
+    let edges = &program.edges;
+    let reaches = |l: &LocalId| func.local_ty(*l).is_some_and(|t| edges.reaches(t));
+    let task_side = |closure: LocalId| closure_side(frame, program, closure);
+    let mut found = Vec::new();
+    for task in &func.borrowing_tasks {
+        if !frame.closure_fn.contains_key(&task.closure) {
+            continue;
+        }
+        let (task_touches, task_writes) = task_side(task.closure);
+        if !task_touches {
+            continue;
+        }
+        let mut other_touches = false;
+        let mut other_writes = None;
+        for stmt in beside(frame, task.handle) {
+            other_touches |= uses::stmt_uses(stmt).iter().any(reaches);
+            if let MirStmtKind::Call { dst: Some(d), .. } = &stmt.kind {
+                if let Some(t) = func.borrowing_tasks.iter().find(|t| t.handle == *d) {
+                    let (touches, what) = task_side(t.closure);
+                    other_touches |= touches;
+                    if other_writes.is_none() {
+                        other_writes = what.map(|(w, at)| (w, at.unwrap_or(t.at)));
+                    }
+                    continue;
+                }
+            }
+            if other_writes.is_none() {
+                other_writes = writes(frame, stmt, edges, &program.graph_writes).map(|w| (w, stmt.span));
+            }
+        }
+        if !other_touches {
+            continue;
+        }
+        if let Some((what, at)) = task_writes {
+            found.push(Finding::SharedGraphWrite { what: what.to_string(), at: at.unwrap_or(task.at) });
+        } else if let Some((what, at)) = other_writes {
+            found.push(Finding::SharedGraphWrite { what: what.to_string(), at });
+        }
+    }
+    found
+}

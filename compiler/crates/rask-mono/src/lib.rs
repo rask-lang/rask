@@ -172,6 +172,9 @@ pub struct InstanceCalls {
 /// Monomorphized function instance
 pub struct MonoFunction {
     pub name: String,
+    /// The declaration's own symbol, before type arguments: `Vec_max_by_key`
+    /// for `Vec_max_by_key$Row_usize`.
+    pub declared: String,
     /// The type parameters this copy fixes, each named by the parameter it binds.
     pub type_args: Vec<TypeBinding>,
     /// What each `T.Out` the function writes is on this instance, keyed
@@ -182,7 +185,17 @@ pub struct MonoFunction {
     /// `MonoProgram::map_key_fns`.
     pub calls: InstanceCalls,
     pub body: Decl,
+    /// A copy at the declaration's own type parameters rather than at
+    /// types: a generic body checked as written (`Roots::Every`). Nothing
+    /// runs it.
+    pub stand_in: bool,
+    /// For a method of a generic type, the bounds its owner puts on the
+    /// owner's parameters (`extend Ring<U> where U: Copy`).
+    pub owner_bounds: Vec<rask_ast::decl::TypeParam>,
 }
+
+/// Ends a stand-in's symbol, so it never meets a real instance's.
+pub(crate) const STAND_IN_SUFFIX: &str = "$stand_in";
 
 /// The type names a field's layout waits on.
 ///
@@ -820,8 +833,9 @@ pub enum Roots {
     /// function starts.
     Analysis,
     /// `main` if there is one, and every non-generic top-level function as
-    /// well. For checking ownership on MIR: a function nothing calls is
-    /// still the programmer's code, and its moves are still checked.
+    /// well, and every generic one at its own type parameters. For checking
+    /// ownership on MIR: a function nothing calls is still the programmer's
+    /// code, and its moves are still checked.
     Every,
 }
 
@@ -850,7 +864,10 @@ pub fn monomorphize(
     match roots {
         Roots::Main if !has_main => return Err(MonomorphizeError::NoEntryPoint),
         Roots::Analysis if !has_main => mono.add_all_plain_fn_roots(),
-        Roots::Every => mono.add_all_plain_fn_roots(),
+        Roots::Every => {
+            mono.add_all_plain_fn_roots();
+            mono.add_generic_stand_ins();
+        }
         _ => {}
     }
     mono.add_module_const_roots();
@@ -1170,7 +1187,9 @@ mod tests {
             error_wraps: std::collections::HashMap::new(),
             pattern_targets: std::collections::HashMap::new(),
             fallback_keeps_shape: std::collections::HashSet::new(),
+            item_terminals: Default::default(),
             err_returns: std::collections::HashSet::new(),
+            generic_shared_takes: HashMap::new(),
             escaping_closures: std::collections::HashSet::new(),
             closure_captures: std::collections::HashMap::new(),
             lent_captures: std::collections::HashMap::new(),
@@ -1194,6 +1213,7 @@ mod tests {
             template_copies: HashMap::new(),
             wrapper_calls: std::collections::HashMap::new(),
             copied_clones: std::collections::HashSet::new(),
+            copied_reads: std::collections::HashSet::new(),
             sequence_coercions: std::collections::HashMap::new(),
             reads_as: Default::default(),
             filed_methods: Default::default(),

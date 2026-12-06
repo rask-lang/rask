@@ -41,7 +41,7 @@ func map_all<Item, Output>(list: Vec<Item>, f: func(Item) -> Output) -> Vec<Outp
 }
 
 // A parameter named after a stdlib type in a plain signature, no closure.
-func passthrough<Output>(x: Output) -> Output {
+func passthrough<Output: Copy>(x: Output) -> Output {
     return x
 }
 

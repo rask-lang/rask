@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a second owner made by `clone`, and `take` on a box others share
+//
+// Spec: conc.sync (SH9), mem.linear (L8)
+//
+// A resource can't be cloned, and neither can a `Shared` holding one: two
+// handles could each `take` it. `take` on a `Shared` of a plain value is
+// refused for the opposite reason: a clone could still be reading it. These
+// are type errors; shared_linear_payload.rk has the ownership ones.
+
+import sync.Shared
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+func cloned_resource() {
+    let c = Conn(id: 1)
+    // ERROR: one connection, two obligations [E0917]
+    let d = c.clone()
+    println("{c.close()} {d.close()}")
+}
+
+func cloned_box() {
+    let s = Shared.new(Conn(id: 2))
+    // ERROR: the box is single-owner while it holds a resource [E0917]
+    let t = s.clone()
+    println("{s.take().close()} {t.take().close()}")
+}
+
+func took_a_plain_value() {
+    let s = Shared.new(5)
+    // ERROR: another handle could still be reading `s` [E0918]
+    println("{s.take()}")
+}
+
+func main() {}

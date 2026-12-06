@@ -25,6 +25,10 @@ pub(crate) struct MethodOwner {
     /// `extend Sequence<(K, V)>` came back as `Sequence<i32>`, dropping `V`,
     /// and the receiver then had a scalar element type where a pair was due.
     pub(crate) template: TypeExpr,
+    /// What the owner promises about its parameters: an `extend` block's
+    /// `where` clause, or the type's own parameter list for a method declared
+    /// inside it. The checker reads a method body with these in scope.
+    pub(crate) bounds: Vec<rask_ast::decl::TypeParam>,
 }
 
 /// Every function's symbol, by its declaration.

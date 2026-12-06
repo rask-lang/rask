@@ -25,9 +25,9 @@ struct Pair<A, B> {
     public second: B
 }
 
-extend Pair<A, B> {
+extend Pair<A, B> where A: Cloneable, B: Cloneable {
     func swapped(self) -> Pair<B, A> {
-        return Pair<B, A>(first: self.second, second: self.first)
+        return Pair<B, A>(first: self.second.clone(), second: self.first.clone())
     }
 }
 

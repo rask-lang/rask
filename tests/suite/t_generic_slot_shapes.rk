@@ -31,8 +31,8 @@ struct Wrap<T> {
 }
 
 extend Wrap<T> {
-    func get(self) -> T {
-        return self.value
+    func get(self) -> T where T: Cloneable {
+        return self.value.clone()
     }
 }
 

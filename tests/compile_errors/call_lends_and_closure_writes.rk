@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A call can't lend `p` to one parameter while a closure in the same call
+// writes `p`: for the length of the call that is a read and a write of one
+// place at once (E0878).
+//
+// The checker accepted it, and the backends disagreed on what the callee saw:
+// the interpreter passed a snapshot and printed `0 11`, native passed the
+// struct's address and printed `10 11` (#1755).
+
+struct Pt {
+    a: i64
+    b: i64
+}
+
+func observe(s: Pt, bump: func()) -> i64 {
+    let before = s.a
+    bump()
+    return s.a - before
+}
+
+func main() {
+    mut p = Pt(a: 1, b: 2)
+    // ERROR: `p` lent and written in one call [E0878]
+    let r = observe(p, || { p.a = p.a + 10 })
+    println("{r} {p.a}")
+}

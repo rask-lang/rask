@@ -12,7 +12,7 @@ use super::errors::{MapKeyFix, TypeError};
 use rask_types::{GenericArg, Type, TypeId, TypeVarId};
 
 /// What keeps a value on its task. See `TypeTable::task_bound`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TaskBound {
     LocalBox,
     Link,
@@ -31,6 +31,8 @@ enum BoundMode {
     Store,
     /// Does it hold a rack.
     Racks,
+    /// Does it hold a `Local` box.
+    LocalBoxes,
 }
 
 /// MN3/XC3: an `T implements Interface` block, as the conformance table remembers
@@ -1960,6 +1962,129 @@ impl TypeTable {
         false
     }
 
+    /// Where a resource sits in `ty` when no field path reaches it, so the
+    /// whole value is owed: "a tuple", "a `Vec` element". None for a
+    /// resource itself and for a struct, whose fields are paths.
+    pub fn opaque_linear_shape(&self, ty: &Type) -> Option<String> {
+        if self.is_directly_resource(ty) {
+            return None;
+        }
+        let container = |base: &str| match base {
+            "Vec" => "a `Vec` element".to_string(),
+            "Map" => "a `Map` entry".to_string(),
+            "Set" => "a `Set` element".to_string(),
+            other => format!("a `{}` payload", other),
+        };
+        if ty.as_option().is_some() {
+            return Some("an optional".to_string());
+        }
+        let (id, generic) = match ty {
+            Type::Tuple(_) => return Some("a tuple".to_string()),
+            Type::UnresolvedGeneric { name, args } if !args.is_empty() => return Some(container(name)),
+            Type::Named(id) => (Some(*id), false),
+            Type::Generic { base, args } => (Some(*base), !args.is_empty()),
+            Type::UnresolvedNamed(name) => (self.get_type_id(name.trim()), false),
+            _ => (None, false),
+        };
+        let Some(id) = id else {
+            return Some("a type the checker does not recognise".to_string());
+        };
+        if generic {
+            return Some(container(&self.type_name(id)));
+        }
+        match self.get(id) {
+            Some(rask_types::TypeDef::Enum { .. }) => Some("an enum payload".to_string()),
+            Some(rask_types::TypeDef::Union { .. }) => Some("a union member".to_string()),
+            Some(rask_types::TypeDef::Struct { .. }) => None,
+            _ => Some("a type the checker does not recognise".to_string()),
+        }
+    }
+
+    /// `ty` is a `@resource` struct itself, not something holding one. Its own
+    /// `take self` methods are what consume it, so their bodies owe nothing.
+    /// By id rather than by `Named`: a stdlib call's `File` can arrive as
+    /// `UnresolvedNamed("File")`.
+    pub fn is_directly_resource(&self, ty: &Type) -> bool {
+        let id = match ty {
+            Type::Named(id) | Type::Generic { base: id, .. } => Some(*id),
+            Type::UnresolvedNamed(name) => self.get_type_id(name.trim()),
+            _ => None,
+        };
+        id.is_some_and(|id| self.is_resource_type_by_id(id))
+    }
+
+    /// The calls that consume a value of type `ty` held in `name`, spelled
+    /// for a fix: `drop(frame)` for a `Heap` box, else each public
+    /// `take self` method in declaration order, with `…` standing in for any
+    /// arguments (`responder.respond(…)`).
+    ///
+    /// All of them rather than one: a `Transaction` has `commit` and
+    /// `rollback`, nothing in its declaration says which is the cleanup, and
+    /// naming the wrong one in an `ensure` commits half-done work on every
+    /// error exit. Private helpers (`Process.finish`) are left out, and so is
+    /// a method from a narrower `extend`: `extend Vec<u8>`'s `freeze` isn't a
+    /// way to consume a `Vec<Conn>`.
+    pub fn consume_calls(&self, ty: &Type, name: &str) -> Vec<String> {
+        if ty.heap_payload().is_some() {
+            return vec![format!("drop({})", name)];
+        }
+        let (id, args) = match ty {
+            Type::Named(id) => (Some(*id), Vec::new()),
+            Type::Generic { base, args } => (Some(*base), args.clone()),
+            Type::UnresolvedNamed(n) => (self.get_type_id(n), Vec::new()),
+            Type::UnresolvedGeneric { name, args } => (self.get_type_id(name), args.clone()),
+            _ => return Vec::new(),
+        };
+        let Some(id) = id else { return Vec::new() };
+        let methods = match self.get(id) {
+            Some(TypeDef::Struct { methods, .. } | TypeDef::Enum { methods, .. }) => methods,
+            _ => return Vec::new(),
+        };
+        methods
+            .iter()
+            .filter(|m| m.self_param == SelfParam::Take && m.is_public)
+            .filter(|m| self.header_fits(m, id, &args))
+            .map(|m| {
+                let args = if m.params.is_empty() { "" } else { "…" };
+                format!("{}.{}({})", name, m.name, args)
+            })
+            .collect()
+    }
+
+    /// Whether the receiver arguments `args` (names resolved) fit the header
+    /// of the `extend` block that declared `sig`. A concrete leaf has to be
+    /// the argument; a parameter binds anything.
+    pub fn header_fits(&self, sig: &MethodSig, base: TypeId, args: &[GenericArg]) -> bool {
+        if sig.owner_patterns.is_empty() {
+            return true;
+        }
+        let Some(bound) = super::bind_header_patterns(self, &sig.owner_patterns, args) else {
+            return false;
+        };
+        let params = self.get(base).map(|d| d.type_params().to_vec()).unwrap_or_default();
+        bound.iter().all(|(leaf, actual)| {
+            rask_ast::type_params::is_type_param_name(leaf)
+                || params.iter().any(|p| p == leaf)
+                || super::parse_type::resolve_type_expr(&TypeExpr::named(leaf), self)
+                    .is_ok_and(|t| self.resolve_type_names(&t) == self.resolve_type_names(actual))
+        })
+    }
+
+    /// A `take self` method on `ty` is what consumes it, so its body owes
+    /// nothing for `self`: a `@resource`'s own methods, and those of the
+    /// compiler-provided owners whose linearity comes from what they hold
+    /// (`Vec.consume` drains with `pop`, and an empty vector owes nothing).
+    pub fn take_self_consumes(&self, ty: &Type) -> bool {
+        if self.is_directly_resource(ty) || ty.heap_payload().is_some() {
+            return true;
+        }
+        match ty {
+            Type::Generic { base, .. } => Self::is_obligation_container(&self.type_name(*base)),
+            Type::UnresolvedGeneric { name, .. } => Self::is_obligation_container(name),
+            _ => false,
+        }
+    }
+
     /// ER42/L1: TypeId is transitively linear (carries a `@resource` directly
     /// or through any nested field/variant). Computed by
     /// `propagate_resource_linearity` and queried during ownership checking.
@@ -2292,6 +2417,12 @@ impl TypeTable {
         self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Racks).is_some()
     }
 
+    /// Whether a value of this type is or holds a `Local` box, however deep,
+    /// whatever links or racks sit beside it (conc.async/B3).
+    pub fn holds_local_box(&self, ty: &Type) -> bool {
+        self.task_bound_inner(ty, &mut Vec::new(), BoundMode::LocalBoxes).is_some()
+    }
+
     /// Is a closure in a generic body task-bound in one instantiation? Its
     /// captures are the `generic_closure_captures` entry; `concrete` fills in
     /// that instantiation's type arguments, `None` where it can't.
@@ -2347,12 +2478,14 @@ impl TypeTable {
     /// the nodes they point at, which is how `snapshot()` hands a graph over.
     fn task_bound_inner(&self, ty: &Type, seen: &mut Vec<TypeId>, mode: BoundMode) -> Option<TaskBound> {
         if let Some(args) = self.shared_args(ty) {
-            if matches!(mode, BoundMode::Task | BoundMode::Side) && self.shared_strategy_name(args) == "Local" {
+            if matches!(mode, BoundMode::Task | BoundMode::Side | BoundMode::LocalBoxes)
+                && self.shared_strategy_name(args) == "Local"
+            {
                 return Some(TaskBound::LocalBox);
             }
         }
         let generic = |base: &str, args: &[GenericArg], seen: &mut Vec<TypeId>| match base {
-            "Link" => (mode != BoundMode::Racks).then_some(TaskBound::Link),
+            "Link" => (!matches!(mode, BoundMode::Racks | BoundMode::LocalBoxes)).then_some(TaskBound::Link),
             "Rack" => matches!(mode, BoundMode::Side | BoundMode::Racks).then_some(TaskBound::Rack),
             // A buffer's links aren't edges, and it can't delete anything; it
             // still may not cross to another task, where its rack isn't.

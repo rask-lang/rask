@@ -32,15 +32,6 @@ struct Wrapper {
     inner: File
 }
 
-// ── RC1: a Vec of resources is owed ────────────────────────────────
-
-func never_consumed() {
-    mut files: Vec<File> = Vec.new()
-    ensure files.consume(|take f| f.close())
-    files.push(File.open())
-    let other: Vec<File> = Vec.new()     // ERROR: E0805
-}
-
 // ── RC5: nothing may drop or copy an element ───────────────────────
 
 func cleared(mutate files: Vec<File>) {
@@ -88,14 +79,6 @@ func drained_by_for(mutate files: Vec<File>) {
     }
 }
 
-// A generic body is checked against each type it's called with.
-func wipe<T>(mutate v: Vec<T>) {
-    v.clear()
-}
-
-func wiped(mutate files: Vec<File>) {
-    wipe(mutate files)                   // ERROR: E0849
-}
 
 // Fine: looked at where they live, taken out to be closed.
 func handled(mutate files: Vec<File>) -> i32 {

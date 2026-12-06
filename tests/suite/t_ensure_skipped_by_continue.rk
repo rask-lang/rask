@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `continue` past `ensure h.detach()` runs the detach; the round that
+// joins `h` instead cancels it.
+//
+// The ownership check read the ensure's "already consumed?" test as able to
+// go either way on the `continue` path, where nothing had joined `h` yet. On
+// the "already consumed" side nothing detaches `h`, so it reported `h` still
+// owed when the next round's `let h = spawn` wrote over it.
+
+test "continue runs the ensure, join cancels it" {
+    mut sum = 0
+    using Multitasking {
+        for i in 0..4 {
+            let h = spawn {
+                return i
+            }
+            ensure h.detach()
+            if i == 1 {
+                continue
+            }
+            sum += h.join()!
+        }
+    }
+    assert sum == 5
+}

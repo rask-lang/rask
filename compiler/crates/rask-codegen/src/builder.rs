@@ -326,7 +326,7 @@ enum HandAdapt {
 /// Which calls are adapted by hand, by MIR name. One list: it decides both
 /// that a call is adapted here and how.
 fn hand_adaptation(name: &str) -> Option<HandAdapt> {
-    if rask_stdlib::mir_metadata::lookup(name).is_some_and(|m| m.places_node) {
+    if rask_stdlib::mir_metadata::lookup(name).is_some_and(|m| m.effects.places_node) {
         return Some(HandAdapt::RackInsert);
     }
     Some(match name {

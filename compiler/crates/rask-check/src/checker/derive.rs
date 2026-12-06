@@ -543,6 +543,7 @@ impl TypeChecker {
             }
             if Self::clones_by_copy(&ty) {
                 self.copied_clones.insert(call);
+                self.copied_reads.insert(recv);
                 continue;
             }
             let Some(name) = self.wrapper_fns(&ty).clone else { continue };
@@ -800,7 +801,10 @@ impl TypeChecker {
     /// Not `if v? as x { x.clone() } else { none }`: an `if` doesn't widen its
     /// branches to `T?`. A `T or E` goes through `generic_result_clone`.
     fn clone_of(&mut self, v: Expr, ty: &Type, params: &[String], prelude: &mut Vec<Stmt>) -> Expr {
-        if Self::clones_by_copy(ty) {
+        // A `(i64, i64, i64)` clones by copying its bytes, but at 24 bytes it
+        // isn't Copy: read bare out of `self`, it is a view the new value
+        // would share (#1843). Its `.clone()` is that byte copy.
+        if Self::clones_by_copy(ty) && self.types.is_copy(ty) {
             return v;
         }
         if Self::is_wrapper(ty) && Self::names_param(ty, params) {

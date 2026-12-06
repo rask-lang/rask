@@ -396,6 +396,9 @@ impl TypeChecker {
             }
             StmtKind::For { binding, iter, body, mutate, label } => {
                 let iter_ty = self.infer_expr(iter);
+                if !matches!(iter.kind, ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. }) {
+                    self.pending_owned_loops.push((iter.span, iter_ty.clone()));
+                }
                 self.push_scope();
                 let elem_ty = self.iter_elem_type(&iter_ty, iter.id, iter.span);
                 if *mutate {

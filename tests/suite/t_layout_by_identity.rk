@@ -76,17 +76,18 @@ test "a struct holding Link<T>? still copies" {
     }
 }
 
-// A parameter with a long name is still a parameter: inside a generic body the
-// copy rule sizes `Duo<Item>` with a word per parameter, which the ownership
-// pass knows from the function it walks rather than by guessing from the name.
+// A parameter with a long name is still a parameter: `Item: Copy` makes `d.a`
+// copy, which the ownership check knows from the function's declaration
+// rather than by guessing from the name. `d` itself doesn't copy: `Duo<Item>`
+// can be 32 bytes when `Item` is 16.
 struct Duo<Output> {
     a: Output
     b: Output
 }
 
 func copy_twice<Item: Copy>(d: Duo<Item>) -> i64 {
-    let x = d
-    let y = d
+    let x = d.a
+    let y = d.a
     return 2
 }
 

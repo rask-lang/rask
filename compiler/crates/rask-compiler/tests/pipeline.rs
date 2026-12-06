@@ -131,8 +131,10 @@ fn each_instance_reads_the_shared_body_at_its_own_arguments() {
     // Every instance of a generic function shares its body's node ids; what
     // differs between them is read through the instance. Two instances of
     // `identity` give the same `x` two different types.
+    // `take`: an unbounded `T` isn't Copy in the body, so returning a borrowed
+    // `x` would be E0872.
     let path = tmp_rk(r#"
-        func identity<T>(x: T) -> T {
+        func identity<T>(take x: T) -> T {
             return x
         }
         func main() {

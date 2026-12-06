@@ -302,8 +302,9 @@ impl<'a> MirLowerer<'a> {
                     dst: bind_local,
                     rvalue: MirRValue::Use(scrutinee_op.clone()),
                 }));
+                self.carry_view(bind_local, name, &scrutinee_op, arm.pattern.span);
                 self.locals.insert(name.clone(), (bind_local, scrutinee_ty.clone()));
-                self.retain_pattern_copies(&arm.pattern, scrutinee, &scrutinee_ty);
+                self.pattern_bound(&arm.pattern, scrutinee, &scrutinee_ty);
             }
 
             if let Some(guard_expr) = &arm.guard {
@@ -319,7 +320,7 @@ impl<'a> MirLowerer<'a> {
                 result_ty = arm_ty;
             }
             if self.builder.current_block_unterminated() {
-                self.assign_arm_result(result_local, body_val);
+                self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
                 }));
@@ -693,7 +694,7 @@ impl<'a> MirLowerer<'a> {
                 self.install_merged(&merged);
             }
             // After the nested bindings, so their copies are retained too.
-            self.retain_pattern_copies(&arm.pattern, scrutinee, &scrutinee_ty);
+            self.pattern_bound(&arm.pattern, scrutinee, &scrutinee_ty);
 
             if let Some(guard_expr) = &arm.guard {
                 let guard_fail_block = redispatch(self, last_row_of_arm + 1);
@@ -708,7 +709,7 @@ impl<'a> MirLowerer<'a> {
             }
 
             if self.builder.current_block_unterminated() {
-                self.assign_arm_result(result_local, body_val);
+                self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
                 }));
@@ -918,6 +919,7 @@ impl<'a> MirLowerer<'a> {
                     dst: bind_local,
                     rvalue: MirRValue::Use(scrutinee_op.clone()),
                 }));
+                self.carry_view(bind_local, name, &scrutinee_op, pat.span);
                 self.locals.insert(name.clone(), (bind_local, scrutinee_ty.clone()));
             }
         }
@@ -1065,6 +1067,7 @@ impl<'a> MirLowerer<'a> {
                     dst: bind_local,
                     rvalue: MirRValue::Use(scrutinee_op.clone()),
                 }));
+                self.carry_view(bind_local, name, &scrutinee_op, arm.pattern.span);
                 self.locals.insert(name.clone(), (bind_local, MirType::Buffer));
             }
 
@@ -1084,7 +1087,7 @@ impl<'a> MirLowerer<'a> {
                 result_ty = arm_ty;
             }
             if self.builder.current_block_unterminated() {
-                self.assign_arm_result(result_local, body_val);
+                self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
             }
             if next_arm != no_match {
@@ -1253,12 +1256,12 @@ impl<'a> MirLowerer<'a> {
                     for ((pat, elem_expr), (_, elem_ty)) in
                         pats.iter().zip(elem_exprs.iter()).zip(tuple_elems.iter())
                     {
-                        self.retain_pattern_copies(pat, elem_expr, elem_ty);
+                        self.pattern_bound(pat, elem_expr, elem_ty);
                     }
                 }
                 _ => {
                     let whole = MirType::Tuple(tuple_elems.iter().map(|(_, t)| t.clone()).collect());
-                    self.retain_pattern_copies(row_pat, scrutinee, &whole);
+                    self.pattern_bound(row_pat, scrutinee, &whole);
                 }
             }
 
@@ -1291,7 +1294,7 @@ impl<'a> MirLowerer<'a> {
             if i == 0 { result_ty = arm_ty; }
 
             if self.builder.current_block_unterminated() {
-                self.assign_arm_result(result_local, body_val);
+                self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
             }
         }
@@ -1373,11 +1376,12 @@ impl<'a> MirLowerer<'a> {
                     dst: bind_local,
                     rvalue: MirRValue::Use(scrutinee_op.clone()),
                 }));
+                self.carry_view(bind_local, name, &scrutinee_op, arm.pattern.span);
                 self.locals
                     .insert(name.clone(), (bind_local, scrutinee_ty.clone()));
             }
 
-            self.retain_pattern_copies(&arm.pattern, scrutinee, &scrutinee_ty);
+            self.pattern_bound(&arm.pattern, scrutinee, &scrutinee_ty);
 
             if let Some(guard_expr) = &arm.guard {
                 let (guard_val, _) = self.lower_expr(guard_expr)?;
@@ -1396,7 +1400,7 @@ impl<'a> MirLowerer<'a> {
             }
 
             if self.builder.current_block_unterminated() {
-                self.assign_arm_result(result_local, body_val);
+                self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
                 }));
@@ -1480,7 +1484,7 @@ impl<'a> MirLowerer<'a> {
 
         self.emit_field_tests(&reads, on_false)?;
         self.bind_field_reads(&reads);
-        self.retain_pattern_copies(pattern, scrutinee, &val_ty);
+        self.pattern_bound(pattern, scrutinee, &val_ty);
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: on_true }));
         Ok(())
     }
@@ -1565,6 +1569,7 @@ impl<'a> MirLowerer<'a> {
                     dst: bind_local,
                     rvalue: MirRValue::Use(scrutinee_op.clone()),
                 }));
+                self.carry_view(bind_local, name, &scrutinee_op, arm.pattern.span);
                 self.locals.insert(name.clone(), (bind_local, scrutinee_ty.clone()));
             }
 
@@ -1583,7 +1588,7 @@ impl<'a> MirLowerer<'a> {
             if i == 0 { result_ty = arm_ty; }
 
             if self.builder.current_block_unterminated() {
-                self.assign_arm_result(result_local, body_val);
+                self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
                 }));
@@ -1752,19 +1757,73 @@ impl<'a> MirLowerer<'a> {
         ))
     }
 
-    /// Give each Copy value a pattern bound out of borrowed storage
-    /// references of its own. Called once the pattern's names are bound.
+    /// Called once a pattern's names are bound out of `scrutinee`.
     ///
-    /// `match v[0] { Slot.Full(l) => … }` copies `l` out of the slot, the same
-    /// as `let l = …` does, so it is retained the same way
+    /// A box a pattern reads out of an aggregate still belongs to it:
+    /// `match *l { Cons(_, rest) => … }` borrows `rest` (mem.heap/HP3). A
+    /// wrapper is not an aggregate, so a box matched out of `T?` or `T or E`
+    /// moves, and a name bound to the whole value is the whole value.
+    ///
+    /// A Copy value bound out of borrowed storage gets references of its
+    /// own. `match v[0] { Slot.Full(l) => … }` copies `l` out of the slot,
+    /// the same as `let l = …` does, so it is retained the same way
     /// (`retain_bound_copy`): otherwise `v[0] = Slot.Empty` in the arm freed
     /// the strings `l` was reading.
-    pub(super) fn retain_pattern_copies(
+    pub(super) fn pattern_bound(
         &mut self,
         pattern: &rask_ast::expr::Pattern,
         scrutinee: &Expr,
         scrutinee_ty: &MirType,
     ) {
+        let checked = self.ctx.lookup_raw_type(scrutinee.id).map(std::borrow::Cow::into_owned);
+        self.note_parts(pattern, scrutinee, scrutinee_ty, checked.as_ref());
+        if let Some(ty) = checked.as_ref().filter(|_| self.owns_scrutinee(scrutinee)) {
+            let mut bound = Vec::new();
+            self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut bound);
+            bound.retain(|(_, t)| self.part_owes(t));
+            self.note_linear_bindings(&bound);
+            let mut dropped = Vec::new();
+            self.unnamed_linear(pattern, scrutinee_ty, ty, &mut dropped);
+            for part in dropped {
+                self.builder.note_dropped_part(part);
+            }
+        }
+        // `rows.find(…)? as m`, `State.Running(job) =>` over `self.state`:
+        // a payload that isn't Copy is what the scrutinee views.
+        if let (rask_ast::expr::PatternKind::Constructor { fields, .. }, Some(from)) =
+            (&pattern.kind, self.expr_views.get(&scrutinee.id).copied())
+        {
+            let mut copies = Vec::new();
+            if let Some(ty) = checked.as_ref() {
+                self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut copies);
+            }
+            copies.retain(|(_, t)| self.ctx.is_copy(t));
+            for p in fields {
+                let rask_ast::expr::PatternKind::Ident(name) = &p.kind else { continue };
+                if copies.iter().any(|(n, _)| n == name) {
+                    continue;
+                }
+                let Some((bound, _)) = self.locals.get(name).cloned() else { continue };
+                self.carry_view(bound, name, &MirOperand::Local(from), p.span);
+            }
+        }
+        if let Some(ty) = checked.as_ref().filter(|t| !matches!(t, Type::Result { .. })) {
+            if !matches!(pattern.kind, rask_ast::expr::PatternKind::Ident(_)) {
+                let mut bound = Vec::new();
+                self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut bound);
+                for (name, ty) in bound {
+                    let Some((local, local_ty)) = self.locals.get(&name).cloned() else { continue };
+                    let boxed = match &local_ty {
+                        MirType::Heap(_) => true,
+                        MirType::Option(t) => matches!(**t, MirType::Heap(_)),
+                        _ => false,
+                    };
+                    if boxed {
+                        self.note_box_binding(local, &name, scrutinee, Some(&ty));
+                    }
+                }
+            }
+        }
         if !self.reads_borrowed_storage(scrutinee) {
             return;
         }
@@ -1774,6 +1833,248 @@ impl<'a> MirLowerer<'a> {
         for (name, ty) in bound {
             if let Some((local, _)) = self.locals.get(&name).cloned() {
                 self.retain_bound_copy(local, &ty);
+            }
+        }
+    }
+
+    /// Whether matching `scrutinee` hands its value to the pattern: a
+    /// temporary (`open(2)? as c`), or a linear variable, whose variant
+    /// test settles it. Storage read in place (`p.a`, `v[0]`, a view)
+    /// still belongs to its owner.
+    pub(super) fn owns_scrutinee(&self, scrutinee: &Expr) -> bool {
+        match &scrutinee.kind {
+            ExprKind::Ident(name) => self.locals.get(name).is_some_and(|&(l, _)| self.builder.is_linear(l)),
+            ExprKind::Field { .. } | ExprKind::Index { .. } => false,
+            _ => !self.expr_views.contains_key(&scrutinee.id),
+        }
+    }
+
+    /// What a linear variable `name` of type `ty` owes.
+    pub(super) fn owed(&self, ty: &Type, name: &str) -> crate::Owed {
+        crate::Owed {
+            consume: self.ctx.type_defs.consume_calls(ty, name),
+            opaque: self.ctx.type_defs.opaque_linear_shape(ty),
+            discarded: None,
+        }
+    }
+
+    /// The linear bindings of a pattern over an owned scrutinee are owed
+    /// themselves (mem.linear/L5).
+    pub(super) fn note_linear_bindings(&mut self, bound: &[(String, Type)]) {
+        for (name, ty) in bound {
+            if !self.ctx.type_defs.is_linear_value(ty) {
+                continue;
+            }
+            if let Some(&(local, _)) = self.locals.get(name) {
+                self.builder.note_linear(local, self.owed(ty, name));
+                self.linear_bindings.insert(local, self.ctx.type_defs.display_type_names(ty).to_string());
+                let debts = self.field_debts(ty, 0);
+                self.note_field_debts(local, name, debts);
+            }
+        }
+    }
+
+    /// The field paths inside `ty` that owe a consume each, as MIR field
+    /// indices and as names; empty when `ty` owes as a whole. A plain struct
+    /// holding two resources owes each one separately, so closing `p.a`
+    /// leaves `p.b` owed; a tuple's elements likewise. A `@resource` is the
+    /// obligation itself, and an optional or enum keeps the whole-value
+    /// obligation.
+    pub(super) fn field_debts(&self, ty: &Type, depth: u32) -> Vec<(Vec<u32>, Vec<String>, String)> {
+        if let Type::Tuple(elems) = ty {
+            if depth > 8 {
+                return Vec::new();
+            }
+            let mut out = Vec::new();
+            for (index, ety) in elems.iter().enumerate().filter(|(_, t)| self.ctx.type_defs.is_linear_value(t)) {
+                let inner = self.field_debts(ety, depth + 1);
+                if inner.is_empty() {
+                    out.push((vec![index as u32], vec![index.to_string()], self.ctx.type_defs.display_type_names(ety).to_string()));
+                }
+                for (mut at, mut names, t) in inner {
+                    at.insert(0, index as u32);
+                    names.insert(0, index.to_string());
+                    out.push((at, names, t));
+                }
+            }
+            return out;
+        }
+        let id = match ty {
+            Type::Named(id) | Type::Generic { base: id, .. } => *id,
+            _ => return Vec::new(),
+        };
+        if depth > 8 || self.ctx.type_defs.is_resource_type_by_id(id) {
+            return Vec::new();
+        }
+        let (Some(fields), Some(layout)) = (self.struct_fields_of(ty), self.struct_layout_of(ty)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (name, fty) in &fields {
+            if !self.ctx.type_defs.is_linear_value(fty) {
+                continue;
+            }
+            let Some(index) = layout.fields.iter().position(|f| f.name == *name) else { return Vec::new() };
+            let inner = self.field_debts(fty, depth + 1);
+            if inner.is_empty() {
+                out.push((vec![index as u32], vec![name.clone()], self.ctx.type_defs.display_type_names(fty).to_string()));
+            }
+            for (mut at, mut names, t) in inner {
+                at.insert(0, index as u32);
+                names.insert(0, name.clone());
+                out.push((at, names, t));
+            }
+        }
+        out
+    }
+
+    pub(super) fn note_field_debts(&mut self, owner: crate::LocalId, name: &str, debts: Vec<(Vec<u32>, Vec<String>, String)>) {
+        for (path, names, ty) in debts {
+            let shown = format!("{name}.{}", names.join("."));
+            self.builder.note_field_debt(crate::FieldDebt { owner, path, shown, ty });
+        }
+    }
+
+    /// Whether a part of this type, read out of an aggregate by a pattern,
+    /// is owed by the reader. A `Heap<T>` (or `Heap<T>?`) slot isn't: storing
+    /// it consumed it, and the aggregate's release frees the block, which is
+    /// what makes `Cons(i64, Heap<List>)` free its whole chain. A `@resource`
+    /// is: nothing but an explicit consume ever closes one.
+    pub(super) fn part_owes(&self, ty: &Type) -> bool {
+        let heap_slot = ty.heap_payload().is_some() || ty.as_option().is_some_and(|t| t.heap_payload().is_some());
+        !heap_slot && self.ctx.type_defs.is_linear_value(ty)
+    }
+
+    /// Where `pattern` matches a linear value and names nothing for it: a
+    /// `_`, a bare variant name, a field a `..` leaves out, a type test
+    /// with no binding. Over an owned scrutinee each one drops it.
+    fn unnamed_linear(&self, pattern: &Pattern, mir_ty: &MirType, ty: &Type, out: &mut Vec<crate::DroppedPart>) {
+        use rask_ast::expr::PatternKind;
+        use crate::{DropPosition, DroppedPart};
+        let linear = |t: &Type| self.part_owes(t);
+        let shown = |t: &Type| self.ctx.type_defs.display_type_names(t).to_string();
+        let push = |out: &mut Vec<DroppedPart>, position, t: &Type, at| out.push(DroppedPart { position, ty: shown(t), at });
+        match &pattern.kind {
+            PatternKind::Wildcard if linear(ty) => push(out, DropPosition::Whole, ty, pattern.span),
+            PatternKind::Ident(name) => match self.pattern_target(pattern) {
+                Some(rask_types::PatternTarget::Variant { variant, .. }) => {
+                    let payload = self.enum_variant_payload(ty, variant).map(|(_, p)| p).unwrap_or_default();
+                    for (index, t) in payload.iter().enumerate().filter(|(_, t)| linear(t)) {
+                        let position = DropPosition::Unnamed { variant: name.clone(), index, arity: payload.len() };
+                        push(out, position, t, pattern.span);
+                    }
+                }
+                Some(rask_types::PatternTarget::Side { err, .. }) => {
+                    if let Type::Result { ok, err: e } = ty {
+                        let side = if *err { e } else { ok };
+                        if linear(side) {
+                            // The written name is resolved away (`File#190`); the type reads the same.
+                            push(out, DropPosition::TypeTest { name: shown(side) }, side, pattern.span);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            PatternKind::TypePat { ty: written, binding: None } => {
+                let name = super::type_pat_name(written);
+                if let (Type::Result { ok, err }, Ok(err_side)) = (ty, self.pattern_is_err_side(pattern, &name, mir_ty)) {
+                    let side = if err_side { err } else { ok };
+                    if linear(side) {
+                        push(out, DropPosition::TypeTest { name: shown(side) }, side, pattern.span);
+                    }
+                }
+            }
+            PatternKind::Constructor { name, fields } => {
+                let Some((_, payload)) = self.enum_variant_payload(ty, name) else { return };
+                for (index, (pat, t)) in fields.iter().zip(payload.iter()).enumerate() {
+                    if matches!(pat.kind, PatternKind::Wildcard) {
+                        if linear(t) {
+                            let position = DropPosition::Field { constructor: name.clone(), field: None, index: Some(index) };
+                            push(out, position, t, pat.span);
+                        }
+                    } else {
+                        self.unnamed_linear(pat, &self.ctx.type_to_mir(t), t, out);
+                    }
+                }
+            }
+            PatternKind::Struct { name, fields, rest } => {
+                let named: Vec<(String, Type)> = match self.enum_variant_payload(ty, name) {
+                    Some((Some(names), payload)) => names.into_iter().zip(payload).collect(),
+                    Some((None, _)) => return,
+                    None => match self.struct_fields_of(ty) {
+                        Some(fields) => fields,
+                        None => return,
+                    },
+                };
+                let field_position =
+                    |f: &str| DropPosition::Field { constructor: name.clone(), field: Some(f.to_string()), index: None };
+                for (field_name, pat) in fields {
+                    let Some((_, t)) = named.iter().find(|(n, _)| n == field_name) else { continue };
+                    if matches!(pat.kind, PatternKind::Wildcard) {
+                        if linear(t) {
+                            push(out, field_position(field_name), t, pat.span);
+                        }
+                    } else {
+                        self.unnamed_linear(pat, &self.ctx.type_to_mir(t), t, out);
+                    }
+                }
+                if *rest {
+                    for (field_name, t) in &named {
+                        if linear(t) && !fields.iter().any(|(n, _)| n == field_name) {
+                            push(out, field_position(field_name), t, pattern.span);
+                        }
+                    }
+                }
+            }
+            PatternKind::Tuple(pats) => {
+                let Type::Tuple(elems) = ty else { return };
+                for (pat, t) in pats.iter().zip(elems) {
+                    self.unnamed_linear(pat, &self.ctx.type_to_mir(t), t, out);
+                }
+            }
+            PatternKind::Or(alts) => {
+                for alt in alts {
+                    self.unnamed_linear(alt, mir_ty, ty, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Record what `pattern` binds out of a variable's storage (`s`,
+    /// `s.val`, `rows[0]`), so the ownership check can tell whose it is. A
+    /// `T or E` is a wrapper, not storage: its payload is the pattern's.
+    fn note_parts(
+        &mut self,
+        pattern: &rask_ast::expr::Pattern,
+        scrutinee: &Expr,
+        scrutinee_ty: &MirType,
+        checked: Option<&Type>,
+    ) {
+        let Some(ty) = checked.filter(|t| !matches!(t, Type::Result { .. })) else { return };
+        let mut bound = Vec::new();
+        self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut bound);
+        let names: Vec<String> = bound.into_iter().map(|(n, _)| n).collect();
+        self.note_parts_named(scrutinee, &names, pattern.span);
+    }
+
+    /// Record `names`, just bound out of `scrutinee`, as parts of the
+    /// variable whose storage `scrutinee` reads.
+    pub(super) fn note_parts_named(&mut self, scrutinee: &Expr, names: &[String], at: rask_ast::Span) {
+        let mut base = scrutinee;
+        while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &base.kind {
+            base = object;
+        }
+        let ExprKind::Ident(name) = &base.kind else { return };
+        let Some(&(var, _)) = self.locals.get(name) else { return };
+        let (root, from) = match self.builder.part(var) {
+            Some(p) => (p.root, p.from.clone()),
+            None => (var, name.clone()),
+        };
+        for bound_name in names {
+            let Some(&(local, _)) = self.locals.get(bound_name) else { continue };
+            if local != var {
+                self.builder.note_part(crate::Part { local, root, from: from.clone(), at });
             }
         }
     }
@@ -1911,12 +2212,12 @@ impl<'a> MirLowerer<'a> {
         (!is_stmt).then(|| self.builder.alloc_temp(MirType::I64))
     }
 
-    pub(super) fn assign_arm_result(&mut self, slot: Option<crate::LocalId>, value: MirOperand) {
+    pub(super) fn assign_arm_result(&mut self, slot: Option<crate::LocalId>, value: MirOperand, at: rask_ast::Span) {
         if let Some(dst) = slot {
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            self.builder.push_stmt(MirStmt::new(MirStmtKind::Assign {
                 dst,
                 rvalue: MirRValue::Use(value),
-            }));
+            }, at));
         }
     }
 
