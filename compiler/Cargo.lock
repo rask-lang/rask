@@ -1643,11 +1643,9 @@ version = "0.7.0"
 dependencies = [
  "rask-ast",
  "rask-check",
- "rask-diagnostics",
  "rask-resolve",
  "rask-stdlib",
  "rask-types",
- "thiserror",
 ]
 
 [[package]]

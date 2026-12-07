@@ -187,28 +187,23 @@ for the deep dive.
 - `call_type_args`: which concrete types were used at generic call sites
 
 
-## Stage 6: Ownership Checking (`rask-ownership`)
+## Stage 6: Ownership facts (`rask-ownership`)
 
-Verifies memory safety: no use-after-free, no double-free, no data races.
+The ownership errors don't come from here. The MIR check
+(`rask-mir/src/check`) reports them, on the MIR built for every function, and
+its error types live in `rask-mir/src/check/error.rs` and their messages in
+`rask-mir/src/diagnostic.rs`.
 
-**Files:** `rask-ownership/src/lib.rs`, `rask-ownership/src/state.rs`,
-`rask-ownership/src/error.rs`
+What this stage still does is walk the syntax tree and work out facts that
+lowering, mono and the interpreter need before any MIR exists: which closures
+outlive their frame and what they capture, which reads move a value, which
+`ensure`s a move cancels, which writes refill a slot that was moved out of.
+They're stored on `TypedProgram` (`attach_ownership_facts` in
+`rask-compiler`).
 
-Every binding tracks its state:
+It's on its way out: #2171 moves each fact onto MIR and then deletes the walk.
 
-```rust
-enum BindingState {
-    Owned,     // has the value
-    Borrowed,  // someone's reading it
-    Moved,     // given away, can't use
-}
-```
-
-The checker walks every function body. When a value is passed with `own`,
-it's marked `Moved`. Using it after that is an error. When a `@resource`
-binding reaches end of scope without being consumed, that's an error too.
-
-**Two access models—the key design choice:**
+**The access model it all rests on:**
 - **Block-scoped** (fixed sources): `let ref = point.x` — view lasts until
   end of block.
 - **Inline** (growable sources): `items[0]` — access for the expression only.

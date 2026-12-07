@@ -786,9 +786,9 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
         functions.iter().filter_map(|f| Some((f.name.as_str(), f.source_name.as_deref()?))).collect();
     let as_written = |callee: String| written.get(callee.as_str()).map_or(callee.clone(), |w| w.to_string());
     // Where a view was handed, in the words the ownership messages use.
-    let sink_of = |into: rask_mir::check::views::Owner| -> rask_ownership::Sink {
+    let sink_of = |into: rask_mir::check::views::Owner| -> rask_mir::check::error::Sink {
         use rask_mir::check::views::{Owner, Wrapper};
-        use rask_ownership::Sink;
+        use rask_mir::check::error::Sink;
         let field_name = |layout: u32, field: u32| {
             let l = layouts.get(layout as usize);
             let f = l.and_then(|l| l.fields.get(field as usize)).map(|f| f.name.clone()).unwrap_or_default();
@@ -845,10 +845,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
     let convert = |f: rask_mir::check::Finding| {
             use rask_mir::check::{Finding, Lender};
             use rask_mir::ViewKind;
-            use rask_ownership::OwnershipErrorKind as K;
+            use rask_mir::check::error::OwnershipErrorKind as K;
             let (kind, span) = match f {
                 Finding::UseAfterMove(u) => {
-                    let reason = rask_ownership::MoveReason::Type(u.cause);
+                    let reason = rask_mir::check::error::MoveReason::Type(u.cause);
                     let kind = if u.maybe {
                         K::UseAfterMaybeMove { name: u.name, moved_at: u.moved, reason }
                     } else {
@@ -863,7 +863,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 }
                 Finding::DroppedPart(p) => {
                     use rask_mir::DropPosition as D;
-                    use rask_ownership::LinearDiscardPosition as L;
+                    use rask_mir::check::error::LinearDiscardPosition as L;
                     let position = match p.position {
                         D::Whole => L::Scrutinee,
                         D::Field { constructor, field, index } => L::Field { constructor, field, index },
@@ -995,8 +995,8 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             link: value.unwrap_or_else(|| limit.clone()),
                             rack: limit,
                             via: match into {
-                                Some(target) => rask_ownership::LinkEscape::Assignment { target },
-                                None => rask_ownership::LinkEscape::Return,
+                                Some(target) => rask_mir::check::error::LinkEscape::Assignment { target },
+                                None => rask_mir::check::error::LinkEscape::Return,
                             },
                             carried,
                         }
@@ -1030,7 +1030,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     let ViewKind::Element { holder, lender } = view.kind else { unreachable!("a field view is no lent value") };
                     (
                         K::LentValueEscapes {
-                            into: rask_ownership::Sink::Return,
+                            into: rask_mir::check::error::Sink::Return,
                             call: view.path,
                             holder,
                             lender,
@@ -1054,9 +1054,9 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::EnsureNeedsMoved { name, needs, ensure_at, at } => {
                     use rask_mir::check::EnsureNeeds;
                     let why = match needs {
-                        EnsureNeeds::Reads => rask_ownership::EnsureHold::Reads,
-                        EnsureNeeds::PartOf(w) => rask_ownership::EnsureHold::PartOf(w),
-                        EnsureNeeds::AlsoCleans(o) => rask_ownership::EnsureHold::AlsoCleans(o),
+                        EnsureNeeds::Reads => rask_mir::check::error::EnsureHold::Reads,
+                        EnsureNeeds::PartOf(w) => rask_mir::check::error::EnsureHold::PartOf(w),
+                        EnsureNeeds::AlsoCleans(o) => rask_mir::check::error::EnsureHold::AlsoCleans(o),
                     };
                     (K::EnsureReadsMoved { name, why, ensure_at }, at)
                 }
@@ -1110,25 +1110,25 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     use rask_mir::check::PointerLoss as L;
                     let loss = match loss {
                         L::Resized { operation, via } => {
-                            rask_ownership::PointerLoss::Resized { operation: operation.to_string(), via: via.map(as_written) }
+                            rask_mir::check::error::PointerLoss::Resized { operation: operation.to_string(), via: via.map(as_written) }
                         }
-                        L::Moved => rask_ownership::PointerLoss::Moved,
-                        L::Replaced => rask_ownership::PointerLoss::Replaced,
-                        L::OutOfScope => rask_ownership::PointerLoss::OutOfScope,
+                        L::Moved => rask_mir::check::error::PointerLoss::Moved,
+                        L::Replaced => rask_mir::check::error::PointerLoss::Replaced,
+                        L::OutOfScope => rask_mir::check::error::PointerLoss::OutOfScope,
                     };
                     (K::PointerDangles { name, pointee, loss, lost_at }, at)
                 }
                 Finding::PointerEscapes { pointee, into, at } => {
                     use rask_mir::check::PointerSink as S;
                     let into = match into {
-                        S::Return => rask_ownership::PointerSink::Return,
-                        S::Place(p) => rask_ownership::PointerSink::Place(p),
-                        S::Task(t) => rask_ownership::PointerSink::Task(t),
+                        S::Return => rask_mir::check::error::PointerSink::Return,
+                        S::Place(p) => rask_mir::check::error::PointerSink::Place(p),
+                        S::Task(t) => rask_mir::check::error::PointerSink::Task(t),
                     };
                     (K::PointerEscapes { pointee, into }, at)
                 }
                 Finding::LinkDeleted { name, used, deleted_at, maybe, revoked } => {
-                    let reason = if revoked { rask_ownership::MoveReason::LinkRevoked } else { rask_ownership::MoveReason::LinkDeleted };
+                    let reason = if revoked { rask_mir::check::error::MoveReason::LinkRevoked } else { rask_mir::check::error::MoveReason::LinkDeleted };
                     let kind = if maybe {
                         K::UseAfterMaybeMove { name, moved_at: deleted_at, reason }
                     } else {
@@ -1159,7 +1159,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 }
                 Finding::ArgsAtOnce { what, at } => (K::ParallelArgsConflict { what, other_span: at }, at),
                 Finding::TaskWriteLost { name, at, spawn_at } => (K::TaskWriteLost { name, spawn_span: spawn_at }, at),
-                Finding::TaskCarriesLoan { name, at, lender, .. } => (K::TaskCapturesBorrow { name, lender: lender_of(lender) }, at),
+                Finding::TaskCarriesLoan { name, at, lender, .. } => (K::TaskCapturesBorrow { name, lender }, at),
                 Finding::SideBound { name, at, other, other_at, function_value } => {
                     (K::SideTaskBound { name, other, other_span: other_at, function_value }, at)
                 }
@@ -1226,11 +1226,14 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
         })
     };
     let mut seen = HashSet::new();
-    let mut errors: Vec<(rask_ownership::OwnershipErrorKind, Span)> = Vec::new();
+    // Each error with the unit that found it: a function, or a caller's
+    // blame of an instance it calls.
+    let mut errors: Vec<(rask_mir::check::error::OwnershipErrorKind, Span, (usize, Option<usize>))> = Vec::new();
     for (i, found) in findings.iter().enumerate() {
         for f in found.iter().filter(|f| !blamed_on_caller(&functions[i], f)) {
             if seen.insert(f.clone()) {
-                errors.push(convert(f.clone()));
+                let (kind, span) = convert(f.clone());
+                errors.push((kind, span, (i, None)));
             }
         }
         if functions[i].instance.is_some() {
@@ -1240,7 +1243,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
             let mut path = vec![j];
             blame_instance(j, &mut path, &findings, &functions, &calls, &mut |chain, blamed, inst| {
                 use rask_mir::check::Finding;
-                use rask_ownership::OwnershipErrorKind as K;
+                use rask_mir::check::error::OwnershipErrorKind as K;
                 let kind = match blamed {
                     Blamed::Element(loss) => K::ElementLostInGenericInstance {
                         chain,
@@ -1260,7 +1263,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         K::TaskBorrowInGenericInstance {
                             chain,
                             name: name.clone(),
-                            lender: lender_of(lender.clone()),
+                            lender: lender.clone(),
                             type_arg: ty.clone(),
                             read_at: *at,
                         }
@@ -1275,17 +1278,36 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         }
                     }
                 };
-                errors.push((kind, at));
+                errors.push((kind, at, (i, Some(j))));
             });
         }
     }
-    // Instances of one generic body can word the same mistake with
-    // different types; the site and kind of mistake identify it.
-    let mut sites = HashSet::new();
+    // Instances of one generic body find the same mistake once each, worded
+    // with their own types (`Vec<i64>`, `Vec<string>`), so no text tells the
+    // copies apart. Where they came from does: a mistake of one kind at one
+    // place is reported by the first unit that finds it, and a later unit's
+    // copy is dropped. Within one unit every error is its own mistake
+    // (`return if b { a } else { c }` is two), unless it prints identically.
+    use rask_mir::check::error::OwnershipErrorKind as K;
+    let mut claimed: HashMap<_, (usize, Option<usize>)> = HashMap::new();
+    let mut printed = HashSet::new();
     Ok(errors
         .into_iter()
-        .filter(|(kind, span)| sites.insert((std::mem::discriminant(kind), *span, format!("{kind}"))))
-        .map(|(kind, span)| rask_diagnostics::ToDiagnostic::to_diagnostic(&rask_ownership::OwnershipError { kind, span }))
+        .filter_map(|(kind, span, unit)| {
+            let inner = match &kind {
+                K::LinearInGenericInstance { inner, inner_span, .. } => {
+                    Some((std::mem::discriminant(&**inner), *inner_span))
+                }
+                _ => None,
+            };
+            let key = (std::mem::discriminant(&kind), inner, span);
+            if *claimed.entry(key).or_insert(unit) != unit {
+                return None;
+            }
+            let d = rask_diagnostics::ToDiagnostic::to_diagnostic(&rask_mir::check::error::OwnershipError { kind, span });
+            let labels: Vec<_> = d.labels.iter().map(|l| (l.span, l.message.clone())).collect();
+            printed.insert((d.message.clone(), labels)).then_some(d)
+        })
         .collect())
 }
 
@@ -1301,14 +1323,6 @@ enum Blamed<'f> {
 fn blamed_on_caller(f: &rask_mir::MirFunction, finding: &rask_mir::check::Finding) -> bool {
     f.instance.as_ref().is_some_and(|i| i.linear)
         || matches!(finding, rask_mir::check::Finding::TaskCarriesLoan { instance_ty: Some(_), .. })
-}
-
-fn lender_of(l: rask_mir::check::Loaner) -> rask_ownership::Lender {
-    match l {
-        rask_mir::check::Loaner::Caller => rask_ownership::Lender::Caller,
-        rask_mir::check::Loaner::Loop(c) => rask_ownership::Lender::Loop(c),
-        rask_mir::check::Loaner::With(c) => rask_ownership::Lender::With(c),
-    }
 }
 
 /// Each mistake the caller's types made in generic instance `j` and in the

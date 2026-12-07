@@ -24,6 +24,7 @@ use rask_ast::Span;
 use crate::analysis::{cfg, uses};
 use crate::operand::BinOp;
 mod debts;
+pub mod error;
 pub mod lost_writes;
 pub mod views;
 
@@ -1874,7 +1875,10 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
             MirStmtKind::Store { addr, .. } => frame.returns_payload(*addr),
             _ => false,
         };
-        let mut moved = frame.moves(&stmt.kind);
+        // A call's arguments were handed on above, in order and naming the
+        // callee; handing them on again here reported a borrowed one twice.
+        let mut moved =
+            if matches!(stmt.kind, MirStmtKind::Call { .. }) { Vec::new() } else { frame.moves(&stmt.kind) };
         if let MirStmtKind::Drop { local } = &stmt.kind {
             if frame.func.discards.contains(&stmt.span) {
                 moved.extend(frame.variable(*local));

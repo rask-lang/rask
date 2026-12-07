@@ -12,6 +12,7 @@ pub mod assign_shapes;
 pub mod c_call;
 pub mod call_abi;
 pub mod check;
+mod diagnostic;
 pub mod runtime_ops;
 mod builder;
 pub mod dispatch_trace;

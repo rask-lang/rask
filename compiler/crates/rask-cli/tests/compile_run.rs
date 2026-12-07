@@ -11207,3 +11207,31 @@ fn ownership_on_mir_follows_fields_moved_out() {
     assert_eq!(sites, vec![(31, Some("E0805".into())), (44, Some("E0959".into()))], "{combined}");
     assert!(!out.status.success());
 }
+
+/// Error lines `rask check` prints for a fixture.
+fn check_error_count(name: &str) -> usize {
+    let out = Command::new(rask_binary())
+        .arg("check")
+        .arg(fixture(name))
+        .env("RASK_RUNTIME_DIR", runtime_dir())
+        .output()
+        .expect("failed to run rask check");
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    text.lines().filter(|l| l.starts_with("error[")).count()
+}
+
+/// A mistake in a generic body is one error however many instances repeat
+/// it, though each instance's message names its own types (`Vec<i64>`,
+/// `Vec<string>`). Keyed on the message, this printed three.
+#[test]
+fn generic_instances_repeating_one_mistake_report_it_once() {
+    assert_eq!(check_error_count("instance_errors_one_per_mistake.rk"), 1);
+}
+
+/// Two different mistakes a `Conn` makes in one generic body are two errors
+/// at the call, even though both headlines read the same: each points at its
+/// own line in the body.
+#[test]
+fn generic_instance_with_two_mistakes_reports_both() {
+    assert_eq!(check_error_count("instance_errors_two_mistakes_one_call.rk"), 2);
+}
