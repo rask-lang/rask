@@ -315,7 +315,7 @@ impl<'a> MirLowerer<'a> {
                 self.builder.switch_to_block(guard_pass);
             }
 
-            let (body_val, arm_ty) = self.lower_expr(&arm.body)?;
+            let (body_val, arm_ty) = self.lower_arm_body(arm)?;
             if i == 0 {
                 result_ty = arm_ty;
             }
@@ -703,7 +703,7 @@ impl<'a> MirLowerer<'a> {
                 self.builder.switch_to_block(guard_pass_block);
             }
 
-            let (body_val, arm_ty) = self.lower_expr(&arm.body)?;
+            let (body_val, arm_ty) = self.lower_arm_body(arm)?;
             if i == 0 {
                 result_ty = arm_ty;
             }
@@ -1082,7 +1082,7 @@ impl<'a> MirLowerer<'a> {
                 self.builder.switch_to_block(guard_pass);
             }
 
-            let (body_val, arm_ty) = self.lower_expr(&arm.body)?;
+            let (body_val, arm_ty) = self.lower_arm_body(arm)?;
             if i == 0 || result_ty == MirType::Void {
                 result_ty = arm_ty;
             }
@@ -1290,7 +1290,7 @@ impl<'a> MirLowerer<'a> {
                 self.builder.switch_to_block(guard_pass);
             }
 
-            let (body_val, arm_ty) = self.lower_expr(&arm.body)?;
+            let (body_val, arm_ty) = self.lower_arm_body(arm)?;
             if i == 0 { result_ty = arm_ty; }
 
             if self.builder.current_block_unterminated() {
@@ -1394,7 +1394,7 @@ impl<'a> MirLowerer<'a> {
                 self.builder.switch_to_block(guard_pass);
             }
 
-            let (body_val, arm_ty) = self.lower_expr(&arm.body)?;
+            let (body_val, arm_ty) = self.lower_arm_body(arm)?;
             if i == 0 {
                 result_ty = arm_ty;
             }
@@ -1584,7 +1584,7 @@ impl<'a> MirLowerer<'a> {
                 self.builder.switch_to_block(guard_pass);
             }
 
-            let (body_val, arm_ty) = self.lower_expr(&arm.body)?;
+            let (body_val, arm_ty) = self.lower_arm_body(arm)?;
             if i == 0 { result_ty = arm_ty; }
 
             if self.builder.current_block_unterminated() {
@@ -1755,6 +1755,14 @@ impl<'a> MirLowerer<'a> {
         LoweringError::InvalidConstruct(format!(
             "pattern `{name}` names no variant of the matched value's type `{scrutinee_ty:?}`"
         ))
+    }
+
+    /// An arm whose pattern takes the whole scrutinee (`other => eat(other)`)
+    /// is where an ensure on the scrutinee stands down: here, past the guard,
+    /// before the body runs and can leave by `return` or `try`.
+    fn lower_arm_body(&mut self, arm: &rask_ast::expr::MatchArm) -> Result<TypedOperand, LoweringError> {
+        self.mark_consumed_at(arm.pattern.id);
+        self.lower_expr(&arm.body)
     }
 
     /// Called once a pattern's names are bound out of `scrutinee`.

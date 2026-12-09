@@ -2464,6 +2464,12 @@ impl Interpreter {
                             taken?;
                             continue;
                         }
+                        // `other => eat(other)`: the arm took the scrutinee,
+                        // so an ensure on it stands down before the body can
+                        // leave by `return` or `try`.
+                        if let Some(ensures) = self.ensure_cancels.get(&arm.pattern.id) {
+                            self.cancelled_ensures.extend(ensures.iter().copied());
+                        }
                         let result = self.eval_branch(expr, &arm.body);
                         self.env.pop_scope();
                         return result;

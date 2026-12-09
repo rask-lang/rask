@@ -247,9 +247,12 @@ impl<'a> Visit<'a> for Found<'_> {
                 // `match s { other => keep.push(other) }`: the arm's binding
                 // is the value's new owner. After the match `s` is gone, or
                 // maybe gone, so it can only be refilled or dropped.
+                // The hand-over is each such arm's pattern: an arm that
+                // returns or fails a `try` has already taken the value.
                 if let ExprKind::Match { arms, .. } = &e.kind {
-                    if arms.iter().any(|a| self.binds_whole(&a.pattern)) {
-                        self.hand_on(s, e.id);
+                    let whole: Vec<_> = arms.iter().filter(|a| self.binds_whole(&a.pattern)).map(|a| a.pattern.id).collect();
+                    for at in whole {
+                        self.hand_on(s, at);
                     }
                 }
             }

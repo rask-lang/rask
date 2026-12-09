@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `match` arm that binds the whole value takes it, so an ensure on that
+// value stands down as the arm starts, not when the match ends. An arm that
+// returns or fails a `try` never reaches the end of the match.
+
+struct Conn {
+    id: i64
+    name: string
+}
+
+extend Conn {
+    func close(take self, mutate log: Vec<string>) {
+        log.push("close {self.id}")
+    }
+}
+
+enum Oops {
+    Bad
+}
+
+extend Oops {
+    func message(self) -> string {
+        return "bad"
+    }
+}
+
+func maybe(fail: bool) -> i64 or Oops {
+    if fail {
+        return Oops.Bad
+    }
+    return 5
+}
+
+func returns_from_arm(mutate log: Vec<string>) {
+    let c = Conn(id: 1, name: "conn one with a long heap name")
+    ensure c.close(log)
+    match c {
+        other => {
+            other.close(log)
+            return
+        }
+    }
+}
+
+func fails_in_arm(fail: bool, mutate log: Vec<string>) -> i64 or Oops {
+    let c = Conn(id: 2, name: "conn two with a long heap name")
+    ensure c.close(log)
+    match c {
+        other => {
+            ensure other.close(log)
+            try maybe(fail)
+        }
+    }
+    return 1
+}
+
+test "an arm that returns has already taken the value" {
+    mut log: Vec<string> = Vec.new()
+    returns_from_arm(mutate log)
+    assert log.len() == 1
+    assert log[0] == "close 1"
+}
+
+test "an arm whose try fails has already taken the value" {
+    mut log: Vec<string> = Vec.new()
+    let a = fails_in_arm(true, mutate log) catch e => -1
+    assert a == -1
+    assert log.len() == 1
+    let b = fails_in_arm(false, mutate log) catch e => -1
+    assert b == 1
+    assert log.len() == 2
+}
