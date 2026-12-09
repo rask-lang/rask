@@ -216,7 +216,7 @@ pub struct Interpreter {
     /// slots so a write reaches the enclosing variable (MC4).
     pub(crate) escaping_closures: std::collections::HashSet<rask_ast::NodeId>,
     /// ctrl.ensure/C1: the ensures each expression cancels by consuming what
-    /// they name, from the ownership pass.
+    /// they clean up (`rask_check::ensure_cancels`).
     pub(crate) ensure_cancels: Arc<HashMap<rask_ast::NodeId, Vec<rask_ast::NodeId>>>,
     /// Ensures cancelled since they were last scheduled.
     pub(crate) cancelled_ensures: std::collections::HashSet<rask_ast::NodeId>,

@@ -11,6 +11,7 @@ mod unused_results;
 mod size_fences;
 mod bodies;
 pub mod lent_items;
+pub mod ensure_cancels;
 pub mod moving_reads;
 mod repeat_copy;
 mod c_callbacks;

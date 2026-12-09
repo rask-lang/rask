@@ -742,12 +742,15 @@ pub struct TypedProgram {
     /// rack (mem.racks/RK16). Written back by the ownership pass.
     pub quiet_loops: std::collections::HashSet<NodeId>,
     /// Consuming expression → the `ensure` statements it cancels
-    /// (`rask_ownership::EnsureCancels`, ctrl.ensure/C1). Written back by the
-    /// ownership pass.
+    /// (`ensure_cancels::find`, ctrl.ensure/C1).
     pub ensure_cancels: std::collections::HashMap<NodeId, Vec<NodeId>>,
     /// `ensure` statement → the binding its cleanup consumes
-    /// (ctrl.ensure/C6). Written back by the ownership pass.
+    /// (ctrl.ensure/C6).
     pub ensure_subjects: std::collections::HashMap<NodeId, String>,
+    /// Closure or task → the ensures whose subject it names. Joined with
+    /// `moved_captures` into `ensure_cancels` once the ownership pass has
+    /// said which captures each one takes.
+    pub ensure_capture_cancels: std::collections::HashMap<NodeId, Vec<NodeId>>,
     /// Closure literals that capture a link or a `Local` box, so they may not
     /// reach another task (mem.ownership/T2, conc.sync/SH7). A task block that
     /// names one of these by itself is rejected at compile time; one that

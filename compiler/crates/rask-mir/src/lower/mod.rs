@@ -853,14 +853,14 @@ pub struct MirContext<'a> {
     /// (ownership): walked without recording the list or keeping a cursor.
     pub quiet_loops: &'a std::collections::HashSet<NodeId>,
     /// Names read whole and handed to a new owner, by the `Ident` expression
-    /// (ownership). Inside a sequence loop's body such a read takes the
+    /// (`rask_check::moving_reads`). Inside a sequence loop's body such a read takes the
     /// value out of the frame's slot.
     pub moving_reads: &'a std::collections::HashSet<NodeId>,
     /// Consuming expression → the `ensure` statements it cancels
-    /// (ownership, ctrl.ensure/C1).
+    /// (`rask_check::ensure_cancels`, ctrl.ensure/C1).
     pub ensure_cancels: &'a std::collections::HashMap<NodeId, Vec<NodeId>>,
-    /// `ensure` statement → the binding its cleanup consumes (ownership,
-    /// ctrl.ensure/C6): what its resource is registered against.
+    /// `ensure` statement → the binding its cleanup consumes
+    /// (ctrl.ensure/C6): what its resource is registered against.
     pub ensure_subjects: &'a std::collections::HashMap<NodeId, String>,
     /// Closures that captured a link or a `Local` box (#1356).
     pub task_bound_closures: NodeSet<'a>,
@@ -4161,8 +4161,8 @@ impl<'a> MirLowerer<'a> {
     /// For simple ensures (Unreachable terminator): copies statements inline.
     /// For branching ensures (else handler): creates block copies at the exit point.
     /// C1/C2: `expr` has just been lowered. If it consumes a binding an
-    /// `ensure` in scope names, the ownership pass said so
-    /// (`MirContext::ensure_cancels`): set that ensure's flag now, so it
+    /// `ensure` in scope cleans up, the checker said so
+    /// (`MirContext::ensure_cancels`, from `rask_check::ensure_cancels`): set that ensure's flag now, so it
     /// stands down.
     ///
     /// Now, and not when the enclosing statement ends. A consuming call owns
@@ -4171,8 +4171,7 @@ impl<'a> MirLowerer<'a> {
     /// h.join() catch e => { return -1 }` returns from the catch arm with the
     /// handle already freed by `join`.
     ///
-    /// Which expressions consume is the ownership pass's answer, not this
-    /// one's. Lowering used to work it out again from the callee's declared
+    /// Which expressions consume is the checker's answer, not this one's. Lowering used to work it out again from the callee's declared
     /// signature and a list of shapes, which missed a `take` argument passed
     /// through a function value (#1989), the root of `w.take().close()`
     /// (#1992) and any value that isn't a resource (#1978).

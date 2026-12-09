@@ -69,54 +69,6 @@ pub struct OwnershipResult {
     /// delete anything, so lowering walks the list without recording it with
     /// its rack or keeping a cursor (mem.racks/RK16).
     pub quiet_loops: HashSet<rask_ast::NodeId>,
-    /// ctrl.ensure/C1: the expressions that consume a binding an `ensure` in
-    /// scope names, each with the `ensure` statements that consumption
-    /// cancels. Lowering and the interpreter cancel from this rather than
-    /// working out for themselves which calls take what.
-    pub ensure_cancels: EnsureCancels,
-    /// ctrl.ensure/C6: each `ensure` whose cleanup consumes one binding, with
-    /// that binding's name. What lowering registers the ensure's resource
-    /// against, so the exits know which value is gone when it's cancelled.
-    pub ensure_subjects: HashMap<rask_ast::NodeId, String>,
-}
-
-/// Consuming expression → the `ensure` statements it cancels.
-pub type EnsureCancels = HashMap<rask_ast::NodeId, Vec<rask_ast::NodeId>>;
-
-/// An `ensure` in scope and one binding its body names.
-#[derive(Debug, Clone)]
-struct EnsureWatch {
-    name: String,
-    /// The declaration `name` resolved to in the ensure body. A later `let`
-    /// of the same name is a different binding, and moving it cancels
-    /// nothing.
-    symbol: Option<u32>,
-    /// The part of `name` the body consumes, when it consumes some:
-    /// `["a"]` for `ensure p.a.close()`, empty for the whole binding.
-    /// `None` when the body only reads `name` (`tag` in
-    /// `ensure c.close(tag.len())`): giving it away can't cancel the
-    /// cleanup, which still runs and reads it.
-    subject: Option<Vec<String>>,
-    /// The places under `name` the body reads, as field paths (empty for
-    /// the whole binding).
-    reads: Vec<Vec<String>>,
-    /// The other bindings the body consumes. Giving away one of several
-    /// can't cancel the cleanup without skipping the rest.
-    also_cleans: Vec<String>,
-    ensure: rask_ast::NodeId,
-}
-
-/// What giving a watched place away does to its ensure.
-enum WatchVerdict {
-    Cancels,
-    Refused,
-}
-
-/// What the watched bindings looked like before a walk.
-struct WatchSnapshot {
-    epoch: u64,
-    given_away: Vec<bool>,
-    fields_consumed: usize,
 }
 
 /// W2 tracking: active `with` block binding info.
@@ -232,21 +184,6 @@ pub struct OwnershipChecker<'a> {
     /// The `ensure` statement whose body is being walked. A consume in there
     /// runs at scope exit, so it commits the value instead of moving it.
     ensure_at: Option<Span>,
-    /// The places the `ensure` body being walked consumes, as (root, path).
-    ensure_consumes: Vec<(String, Vec<String>)>,
-    /// The `ensure`s in scope and the bindings their bodies name, innermost
-    /// last. Consuming one of those bindings cancels the `ensure` (C1).
-    ensure_watch: Vec<EnsureWatch>,
-    /// Bumped at each consumption recorded in `ensure_cancels`, so an
-    /// enclosing expression doesn't record the one its operand already did.
-    watch_epoch: u64,
-    watch_recorded: HashMap<(rask_ast::NodeId, String), u64>,
-    /// Every field place given away so far, as (root, path, root's
-    /// declaration). A field move leaves its root bound, so this is how an
-    /// `ensure p.a.close()` learns `eat(p.a)` happened.
-    fields_consumed: Vec<(String, Vec<String>, Option<u32>)>,
-    ensure_cancels: EnsureCancels,
-    ensure_subjects: HashMap<rask_ast::NodeId, String>,
     /// Active `with` block bindings for W2 checking.
     active_with_bindings: Vec<WithBindingInfo>,
     /// LP14/LP16: Active `for mutate` loops for structural mutation checking.
@@ -489,13 +426,6 @@ impl<'a> OwnershipChecker<'a> {
             mutate_params: HashMap::new(),
             ensure_registered: HashSet::new(),
             ensure_at: None,
-            ensure_watch: Vec::new(),
-            ensure_consumes: Vec::new(),
-            watch_epoch: 0,
-            watch_recorded: HashMap::new(),
-            fields_consumed: Vec::new(),
-            ensure_cancels: HashMap::new(),
-            ensure_subjects: HashMap::new(),
             active_with_bindings: Vec::new(),
             active_for_mutates: Vec::new(),
             shadowed_holds: HashSet::new(),
@@ -657,8 +587,6 @@ impl<'a> OwnershipChecker<'a> {
             moved_captures: self.moved_captures,
             consuming_tasks: self.consuming_tasks,
             quiet_loops: self.quiet_loops,
-            ensure_cancels: self.ensure_cancels,
-            ensure_subjects: self.ensure_subjects,
         }
     }
 
@@ -728,9 +656,6 @@ impl<'a> OwnershipChecker<'a> {
         self.owned_bindings.clear();
         self.ensure_registered.clear();
         self.ensure_at = None;
-        self.ensure_watch.clear();
-        self.watch_recorded.clear();
-        self.fields_consumed.clear();
         self.active_with_bindings.clear();
         self.active_for_mutates.clear();
         // Keyed by name too, so an `f` in one body would otherwise answer for
@@ -985,7 +910,6 @@ impl<'a> OwnershipChecker<'a> {
         let block_id = self.current_block;
         self.current_block += 1;
         let resources_on_entry: HashSet<String> = self.resource_bindings.clone();
-        let watch_on_entry = self.ensure_watch.len();
 
         // MC2 needs to know where each name is mentioned for the last time, so
         // a mutable capture can stop being exclusive once the closure holding
@@ -994,11 +918,7 @@ impl<'a> OwnershipChecker<'a> {
         let _last_mention = Self::last_mentions(stmts);
 
         for (_index, stmt) in stmts.iter().enumerate() {
-            let watch_before = self.watch_snapshot();
             self.check_stmt(stmt);
-            if let Some(at) = Self::moving_operand(stmt) {
-                self.watch_record(watch_before, at);
-            }
             // After the walk, not before: the closure's own body is where the
             // write lives, and checking it against its own record would report
             // every mutable capture as a conflict with itself.
@@ -1010,8 +930,6 @@ impl<'a> OwnershipChecker<'a> {
             &resources_on_entry,
             stmts.last().map(|s| s.span).unwrap_or(Span::new(0, 0)),
         );
-        // So do the `ensure`s it scheduled.
-        self.ensure_watch.truncate(watch_on_entry);
 
         self.current_block = block_id;
     }
@@ -1279,15 +1197,6 @@ impl<'a> OwnershipChecker<'a> {
 
 
 
-
-    /// Two roots are the same binding when they resolve to the same
-    /// declaration. Without a resolution either way, the name decides.
-    fn same_root(a: Option<u32>, b: Option<u32>) -> bool {
-        match (a, b) {
-            (Some(a), Some(b)) => a == b,
-            _ => true,
-        }
-    }
 
     /// The declaration the name at the root of a place resolves to.
     fn root_symbol(&self, e: &Expr) -> Option<u32> {
@@ -1890,14 +1799,11 @@ impl<'a> OwnershipChecker<'a> {
                 // body instead saw `ensure latch.release()` but not
                 // `ensure log.set(latch.release())` (#1301).
                 let prev = self.ensure_at.replace(stmt.span);
-                let outer = std::mem::take(&mut self.ensure_consumes);
                 self.check_block(body);
-                let consumed = std::mem::replace(&mut self.ensure_consumes, outer);
                 self.ensure_at = prev;
                 if let Some((_name, handler)) = else_handler {
                     self.check_block(handler);
                 }
-                self.watch_ensure(stmt, consumed);
             }
             StmtKind::Comptime(body) => {
                 self.check_block(body);
@@ -1921,9 +1827,7 @@ impl<'a> OwnershipChecker<'a> {
     }
 
     fn check_expr(&mut self, expr: &Expr) {
-        let before = self.watch_snapshot();
         self.check_expr_inner(expr);
-        self.watch_record(before, expr);
     }
 
     fn check_expr_inner(&mut self, expr: &Expr) {
@@ -2186,7 +2090,6 @@ impl<'a> OwnershipChecker<'a> {
                         // discharging the whole holder is how `p.a.close()` came
                         // to silently cover `p.b` (#828).
                         ExprKind::Field { .. } => {
-                            self.note_field_consumed(object);
                             let (root, path) = Self::extract_root_and_fields(object);
                             // A field of a borrowed parameter isn't the body's
                             // to consume: `o.bag.finish()` on a plain `o`
@@ -2412,11 +2315,6 @@ impl<'a> OwnershipChecker<'a> {
                 let saved_bindings = self.bindings.clone();
                 let saved_resources = self.resource_bindings.clone();
                 let saved_ensure = self.ensure_registered.clone();
-                // The closure's body runs in a frame of its own: a capture it
-                // gives away is the closure's, not the enclosing binding the
-                // `ensure` out here names. Creating the closure is where that
-                // binding moved, and that was recorded out here.
-                let saved_watch = std::mem::take(&mut self.ensure_watch);
 
                 self.resource_bindings.clear();
                 self.ensure_registered.clear();
@@ -2599,7 +2497,6 @@ impl<'a> OwnershipChecker<'a> {
                 self.bindings = saved_bindings;
                 self.resource_bindings = saved_resources;
                 self.ensure_registered = saved_ensure;
-                self.ensure_watch = saved_watch;
                 self.borrowed_captures = saved_borrowed_captures;
                 self.borrowed_params = saved_borrowed_params;
                 self.mutate_params = saved_mutate_params;
@@ -5775,235 +5672,6 @@ impl<'a> OwnershipChecker<'a> {
         }
     }
 
-    /// ctrl.ensure/C6: what this `ensure` cleans up and what it reads,
-    /// watched from here to the end of its block.
-    ///
-    /// What the body consumes is what it cleans up (mem.linear/L4), found by
-    /// the walk that just checked it: `latch` in
-    /// `ensure log.record(latch.release())`, `w` in `ensure w.take().close()`
-    /// (#1992), `c` in `ensure close_with(c, why)`. Giving that away before
-    /// the exit cancels the ensure. Anything else the body reads still has to
-    /// be there when it runs, so giving it away is an error, and a body that
-    /// consumes nothing (`ensure println(v.len())`) has nothing that cancels
-    /// it (#1978).
-    ///
-    /// A binding that only ever copies (an `i64`, a `string`) never moves,
-    /// so it never cancels.
-    fn watch_ensure(&mut self, stmt: &Stmt, consumed: Vec<(String, Vec<String>)>) {
-        // A cleanup on something that isn't a local (a module constant) has
-        // no binding to watch.
-        let mut subjects: Vec<(String, Vec<String>)> = Vec::new();
-        for (root, path) in consumed {
-            if !self.bindings.contains_key(&root) {
-                continue;
-            }
-            // Two parts of one binding: the ensure cleans up what holds both.
-            match subjects.iter_mut().find(|(r, _)| *r == root) {
-                Some((_, p)) => {
-                    let common = p.iter().zip(&path).take_while(|(a, b)| a == b).count();
-                    p.truncate(common);
-                }
-                None => subjects.push((root, path)),
-            }
-        }
-        if let [(root, _)] = subjects.as_slice() {
-            self.ensure_subjects.insert(stmt.id, root.clone());
-        }
-        // Every place the body reads, keyed by the name at its root: the
-        // longest field chain off each identifier, `[]` for a bare one.
-        let mut chains: HashMap<rask_ast::NodeId, Vec<String>> = HashMap::new();
-        rask_ast::visit::walk_stmt(stmt, &mut |e| {
-            if !matches!(e.kind, ExprKind::Field { .. }) {
-                return;
-            }
-            let mut path = Vec::new();
-            let mut place = e;
-            while let ExprKind::Field { object, field } = &place.kind {
-                path.push(field.clone());
-                place = object;
-            }
-            if matches!(place.kind, ExprKind::Ident(_)) {
-                path.reverse();
-                let slot = chains.entry(place.id).or_default();
-                if path.len() > slot.len() {
-                    *slot = path;
-                }
-            }
-        });
-        let mut seen: Vec<(String, Option<u32>, Vec<Vec<String>>)> = Vec::new();
-        rask_ast::visit::walk_stmt(stmt, &mut |e| {
-            if let ExprKind::Ident(name) = &e.kind {
-                let symbol = self.program.resolutions.get(&e.id).map(|s| s.0);
-                let read = chains.get(&e.id).cloned().unwrap_or_default();
-                match seen.iter_mut().find(|(n, s, _)| n == name && *s == symbol) {
-                    Some((_, _, reads)) => {
-                        if !reads.contains(&read) {
-                            reads.push(read);
-                        }
-                    }
-                    None => seen.push((name.clone(), symbol, vec![read])),
-                }
-            }
-        });
-        seen.sort();
-        for (name, symbol, reads) in seen {
-            let live = matches!(
-                self.bindings.get(&name),
-                Some(s) if !matches!(
-                    s,
-                    BindingState::Moved { .. } | BindingState::MaybeMoved { .. } | BindingState::Discarded { .. }
-                )
-            );
-            if !live {
-                continue;
-            }
-            let subject = subjects.iter().find(|(r, _)| *r == name).map(|(_, p)| p.clone());
-            let also_cleans = match subject {
-                Some(_) => subjects.iter().filter(|(r, _)| *r != name).map(|(r, _)| r.clone()).collect(),
-                None => Vec::new(),
-            };
-            self.ensure_watch.push(EnsureWatch {
-                name,
-                symbol,
-                subject,
-                reads,
-                also_cleans,
-                ensure: stmt.id,
-            });
-        }
-    }
-
-    fn is_given_away(&self, name: &str) -> bool {
-        matches!(self.bindings.get(name), Some(BindingState::Moved { .. } | BindingState::MaybeMoved { .. }))
-    }
-
-    /// Note a field place given away, for an `ensure` on it.
-    fn note_field_consumed(&mut self, expr: &Expr) {
-        let place = match &expr.kind {
-            ExprKind::Take { place } => place.as_ref(),
-            _ => expr,
-        };
-        if !matches!(place.kind, ExprKind::Field { .. }) || self.ensure_at.is_some() {
-            return;
-        }
-        if let (Some(root), Some(path)) = Self::extract_root_and_fields(place) {
-            let symbol = self.root_symbol(place);
-            self.fields_consumed.push((root, path, symbol));
-        }
-    }
-
-    /// Which watched bindings were still ours before a walk.
-    fn watch_snapshot(&self) -> Option<WatchSnapshot> {
-        if self.ensure_watch.is_empty() {
-            return None;
-        }
-        Some(WatchSnapshot {
-            epoch: self.watch_epoch,
-            given_away: self.ensure_watch.iter().map(|w| self.is_given_away(&w.name)).collect(),
-            fields_consumed: self.fields_consumed.len(),
-        })
-    }
-
-    /// Does `expr` name the binding `name` resolved to `symbol`?
-    fn names_binding(&self, expr: &Expr, name: &str, symbol: Option<u32>) -> bool {
-        let mut found = false;
-        rask_ast::visit::walk_expr(expr, &mut |e| {
-            if let ExprKind::Ident(n) = &e.kind {
-                if n == name && Self::same_root(symbol, self.program.resolutions.get(&e.id).map(|s| s.0)) {
-                    found = true;
-                }
-            }
-        });
-        found
-    }
-
-    /// After walking `at`: a watched binding it gave away is consumed by
-    /// `at`, unless an operand inside it already said so.
-    fn watch_record(&mut self, before: Option<WatchSnapshot>, at: &Expr) {
-        let Some(before) = before else { return };
-        let watched = before.given_away.len().min(self.ensure_watch.len());
-        let fields: Vec<(String, Vec<String>, Option<u32>)> =
-            self.fields_consumed[before.fields_consumed.min(self.fields_consumed.len())..].to_vec();
-        let mut hits: Vec<(usize, String, WatchVerdict)> = Vec::new();
-        for i in 0..watched {
-            let w = &self.ensure_watch[i];
-            if self.watch_recorded.get(&(w.ensure, w.name.clone())).is_some_and(|e| *e > before.epoch) {
-                continue;
-            }
-            let whole = !before.given_away[i]
-                && self.is_given_away(&w.name)
-                && self.names_binding(at, &w.name, w.symbol);
-            if whole {
-                if let Some(verdict) = Self::watch_verdict(w, None) {
-                    hits.push((i, w.name.clone(), verdict));
-                }
-                continue;
-            }
-            // A field given away: what the ensure cleans up goes with it when
-            // the field holds it, and a part it still needs or reads is gone.
-            let field = fields.iter().find_map(|(root, path, symbol)| {
-                if *root != w.name || !Self::same_root(*symbol, w.symbol) {
-                    return None;
-                }
-                let verdict = Self::watch_verdict(w, Some(path))?;
-                Some((format!("{}.{}", root, path.join(".")), verdict))
-            });
-            if let Some((place, verdict)) = field {
-                hits.push((i, place, verdict));
-            }
-        }
-        if hits.is_empty() {
-            return;
-        }
-        self.watch_epoch += 1;
-        for (i, _place, verdict) in hits {
-            let w = self.ensure_watch[i].clone();
-            self.watch_recorded.insert((w.ensure, w.name.clone()), self.watch_epoch);
-            match verdict {
-                WatchVerdict::Cancels => {
-                    let entry = self.ensure_cancels.entry(at.id).or_default();
-                    if !entry.contains(&w.ensure) {
-                        entry.push(w.ensure);
-                    }
-                }
-                WatchVerdict::Refused => {}
-            }
-        }
-    }
-
-    /// What giving away `w`'s binding (`moved` is `None`) or the field at
-    /// `moved` does to its ensure. `None`: nothing the ensure touches.
-    fn watch_verdict(w: &EnsureWatch, moved: Option<&Vec<String>>) -> Option<WatchVerdict> {
-        let overlaps = |a: &Vec<String>, b: &Vec<String>| a.starts_with(b) || b.starts_with(a);
-        let whole: Vec<String> = Vec::new();
-        let moved = moved.unwrap_or(&whole);
-        match &w.subject {
-            Some(path) if path.starts_with(moved) => Some(match w.also_cleans.first() {
-                None => WatchVerdict::Cancels,
-                Some(_) => WatchVerdict::Refused,
-            }),
-            Some(path) if moved.starts_with(path) => Some(WatchVerdict::Refused),
-            _ => w.reads.iter().any(|r| overlaps(r, moved)).then_some(WatchVerdict::Refused),
-        }
-    }
-
-    /// The expression a statement hands its value from, where a move the
-    /// statement itself makes (`return v`, `let (a, b) = t`) is recorded.
-    fn moving_operand(stmt: &Stmt) -> Option<&Expr> {
-        match &stmt.kind {
-            StmtKind::Let { init, .. }
-            | StmtKind::Mut { init, .. }
-            | StmtKind::LetTuple { init, .. }
-            | StmtKind::MutTuple { init, .. }
-            | StmtKind::LetPattern { init, .. } => Some(init),
-            StmtKind::Return(Some(e)) | StmtKind::Expr(e) => Some(e),
-            StmtKind::Assign { value, .. } => Some(value),
-            StmtKind::Break { value: Some(e), .. } => Some(e),
-            _ => None,
-        }
-    }
-
-
     /// Register a resource as ensure-committed, recording where.
     fn register_ensure(&mut self, name: &str, _ensure_span: Span) {
         self.ensure_registered.insert(name.to_string());
@@ -6086,9 +5754,6 @@ impl<'a> OwnershipChecker<'a> {
     /// A consume inside an `ensure` body. The call runs at scope exit, so the
     /// value stays the frame's until then and is committed now (mem.linear/L4).
     fn commit_in_ensure(&mut self, consumed: &Expr, ensure_at: Span) {
-        if let (Some(root), path) = Self::extract_root_and_fields(consumed) {
-            self.ensure_consumes.push((root, path.unwrap_or_default()));
-        }
         match &consumed.kind {
             ExprKind::Ident(name) => {
                 // An `ensure` gives the value away as surely as the call does,
@@ -6428,7 +6093,6 @@ impl<'a> OwnershipChecker<'a> {
         if let ExprKind::Take { place } = &expr.kind {
             return self.pay_moved_field(place);
         }
-        self.note_field_consumed(expr);
         if !matches!(expr.kind, ExprKind::Field { .. }) {
             return false;
         }
@@ -6558,8 +6222,6 @@ pub fn check_ownership(
     result.lent_captures.extend(stdlib.lent_captures);
     result.generic_closure_captures.extend(stdlib.generic_closure_captures);
     result.quiet_loops.extend(stdlib.quiet_loops);
-    result.ensure_cancels.extend(stdlib.ensure_cancels);
-    result.ensure_subjects.extend(stdlib.ensure_subjects);
     result
 }
 

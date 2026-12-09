@@ -13,7 +13,7 @@
 //! the interpreter empties the name, so the last owner of a channel end is the
 //! one that drops it (#2037).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rask_ast::decl::{Decl, DeclKind, FnDecl, TypeParam};
 use rask_ast::expr::{Expr, ExprKind};
@@ -25,16 +25,23 @@ use rask_types::{Type, TypeDef};
 
 use crate::{CopyVerdict, TypeTable, TypedProgram};
 
-/// Every read in `bodies` that hands its value on. Run on the rewritten
-/// declarations: placed arguments are in parameter order there, which is the
-/// order `call_modes` lists.
-pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> HashSet<NodeId> {
+/// Places given away, by the identifier at their root: the field path under
+/// it (empty for the whole binding) and the expression that takes it, the
+/// one a backend has finished evaluating when the value is gone. `eat(p.a)`
+/// is `p` → `(["a"], eat(p.a))`; `let d = c` is `c` → `([], c)`.
+pub type Consumed = HashMap<NodeId, Vec<(Vec<String>, NodeId)>>;
+
+/// Every read in `bodies` that hands its value on, and every place given
+/// away. Run on the rewritten declarations: placed arguments are in parameter
+/// order there, which is the order `call_modes` lists.
+pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> (HashSet<NodeId>, Consumed) {
     let mut found = Found {
         typed,
         params: Vec::new(),
         copy_params: Vec::new(),
         scrutinees: HashSet::new(),
         out: HashSet::new(),
+        consumed: HashMap::new(),
     };
     for decls in bodies {
         for decl in decls.iter() {
@@ -60,7 +67,7 @@ pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> HashSet<NodeId> {
             }
         }
     }
-    found.out
+    (found.out, found.consumed)
 }
 
 struct Found<'a> {
@@ -72,6 +79,7 @@ struct Found<'a> {
     /// looked at in place, not moved into it.
     scrutinees: HashSet<NodeId>,
     out: HashSet<NodeId>,
+    consumed: Consumed,
 }
 
 impl Found<'_> {
@@ -92,31 +100,51 @@ impl Found<'_> {
         visit_body(body, self);
     }
 
-    /// A value going to a new owner: the name it reads, through the blocks
-    /// and branches that yield it.
-    fn hand_on(&mut self, e: &Expr) {
+    /// A value going to a new owner in `at`: the place it reads, through the
+    /// blocks and branches that yield it.
+    fn hand_on(&mut self, e: &Expr, at: NodeId) {
         match &e.kind {
             ExprKind::Ident(_) => {
                 if self.moves(e) {
                     self.out.insert(e.id);
+                    self.consumed.entry(e.id).or_default().push((Vec::new(), at));
                 }
             }
+            ExprKind::Field { .. } => self.give_place(e, at),
             ExprKind::Block(stmts) => {
                 if let Some(Stmt { kind: StmtKind::Expr(tail), .. }) = stmts.last() {
-                    self.hand_on(tail);
+                    self.hand_on(tail, at);
                 }
             }
             ExprKind::If { then_branch, else_branch, .. } | ExprKind::IfLet { then_branch, else_branch, .. } => {
-                self.hand_on(then_branch);
+                self.hand_on(then_branch, at);
                 if let Some(e) = else_branch {
-                    self.hand_on(e);
+                    self.hand_on(e, at);
                 }
             }
-            ExprKind::Match { arms, .. } => arms.iter().for_each(|a| self.hand_on(&a.body)),
+            ExprKind::Match { arms, .. } => arms.iter().for_each(|a| self.hand_on(&a.body, at)),
             // `make() catch e => fallback`: the fallback is the value when
             // the call fails.
-            ExprKind::Catch { clause, .. } => self.hand_on(&clause.body),
+            ExprKind::Catch { clause, .. } => self.hand_on(&clause.body, at),
             _ => {}
+        }
+    }
+
+    /// `p.a.b` given away in `at`, when it holds something that moves. The
+    /// root stays bound; only the field is gone.
+    fn give_place(&mut self, place: &Expr, at: NodeId) {
+        if !self.moves(place) {
+            return;
+        }
+        let mut path = Vec::new();
+        let mut root = place;
+        while let ExprKind::Field { object, field } = &root.kind {
+            path.push(field.clone());
+            root = object;
+        }
+        if matches!(root.kind, ExprKind::Ident(_)) {
+            path.reverse();
+            self.consumed.entry(root.id).or_default().push((path, at));
         }
     }
 
@@ -169,9 +197,11 @@ impl<'a> Visit<'a> for Found<'_> {
             StmtKind::Let { init, .. }
             | StmtKind::Mut { init, .. }
             | StmtKind::LetTuple { init, .. }
-            | StmtKind::MutTuple { init, .. } => self.hand_on(init),
-            StmtKind::Assign { value, op: None, .. } => self.hand_on(value),
-            StmtKind::Return(Some(value)) | StmtKind::Break { value: Some(value), .. } => self.hand_on(value),
+            | StmtKind::MutTuple { init, .. } => self.hand_on(init, init.id),
+            StmtKind::Assign { value, op: None, .. } => self.hand_on(value, value.id),
+            StmtKind::Return(Some(value)) | StmtKind::Break { value: Some(value), .. } => {
+                self.hand_on(value, value.id)
+            }
             _ => {}
         }
         true
@@ -183,22 +213,22 @@ impl<'a> Visit<'a> for Found<'_> {
                 if let Some(modes) = self.typed.call_modes.get(&e.id) {
                     for (arg, mode) in args.iter().zip(&modes.params) {
                         if *mode == ParamMode::Take {
-                            self.hand_on(&arg.expr);
+                            self.hand_on(&arg.expr, e.id);
                         }
                     }
                 }
             }
             ExprKind::MethodCall { object, method, args, .. } => {
                 if self.names_a_variant(object, method) {
-                    args.iter().for_each(|a| self.hand_on(&a.expr));
+                    args.iter().for_each(|a| self.hand_on(&a.expr, e.id));
                 } else if let Some(modes) = self.typed.call_modes.get(&e.id) {
                     // `b.finish()` with `func finish(take self)`.
                     if modes.takes_self {
-                        self.hand_on(object);
+                        self.hand_on(object, e.id);
                     }
                     for (arg, mode) in args.iter().zip(&modes.params) {
                         if *mode == ParamMode::Take {
-                            self.hand_on(&arg.expr);
+                            self.hand_on(&arg.expr, e.id);
                         }
                     }
                 }
@@ -209,17 +239,26 @@ impl<'a> Visit<'a> for Found<'_> {
                 }
             }
             ExprKind::Tuple(_) if self.scrutinees.contains(&e.id) => {}
-            ExprKind::Tuple(parts) | ExprKind::Array(parts) => parts.iter().for_each(|p| self.hand_on(p)),
+            ExprKind::Tuple(parts) | ExprKind::Array(parts) => parts.iter().for_each(|p| self.hand_on(p, e.id)),
             ExprKind::StructLit { fields, spread, .. } => {
-                fields.iter().for_each(|f| self.hand_on(&f.value));
+                fields.iter().for_each(|f| self.hand_on(&f.value, e.id));
                 if let Some(base) = spread {
                     let listed: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
                     if self.spread_takes(e, &listed) {
-                        self.hand_on(base);
+                        self.hand_on(base, e.id);
                     }
                 }
             }
-            ExprKind::Unary { op: rask_ast::expr::UnaryOp::Heap, operand } => self.hand_on(operand),
+            ExprKind::Unary { op: rask_ast::expr::UnaryOp::Heap, operand } => self.hand_on(operand, e.id),
+            // `take p.pending`: the payload leaves the place, `none` stays.
+            ExprKind::Take { place } => match &place.kind {
+                ExprKind::Ident(_) => {
+                    if self.moves(place) {
+                        self.consumed.entry(place.id).or_default().push((Vec::new(), e.id));
+                    }
+                }
+                _ => self.give_place(place, e.id),
+            },
             _ => {}
         }
         true

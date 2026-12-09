@@ -1433,6 +1433,7 @@ impl TypeChecker {
             quiet_loops: std::collections::HashSet::new(),
             ensure_cancels: std::collections::HashMap::new(),
             ensure_subjects: std::collections::HashMap::new(),
+            ensure_capture_cancels: std::collections::HashMap::new(),
             // The ownership pass works these out; the driver writes them back.
             task_bound_closures: std::collections::HashSet::new(),
             generic_closure_captures: HashMap::new(),
@@ -1800,7 +1801,13 @@ pub fn typecheck(
     // (`rewrite_checked_nodes`), so they're read after it here too.
     let mut bodies = bodies;
     typed.rewrite_checked_nodes(&mut bodies);
-    typed.moving_reads = crate::moving_reads::find(&typed, &[&decls[..], &bodies[..]]);
+    let all: [&[Decl]; 2] = [&decls[..], &bodies[..]];
+    let (moving_reads, consumed) = crate::moving_reads::find(&typed, &all);
+    typed.moving_reads = moving_reads;
+    let ensures = crate::ensure_cancels::find(&typed, &consumed, &all);
+    typed.ensure_cancels = ensures.cancels;
+    typed.ensure_subjects = ensures.subjects;
+    typed.ensure_capture_cancels = ensures.capture_cancels;
     (typed, errors)
 }
 

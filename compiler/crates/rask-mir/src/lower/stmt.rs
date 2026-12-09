@@ -1663,8 +1663,8 @@ impl<'a> MirLowerer<'a> {
                 // Marker for MIRI/analysis
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::EnsurePush { cleanup_block }));
 
-                // C1/C2: an ensure the ownership pass found something to
-                // cancel gets a flag, set where that happens.
+                // C1/C2: an ensure the checker found something to cancel
+                // gets a flag, set where that happens.
                 let flag = if self.ctx.ensure_cancels.values().any(|es| es.contains(&stmt.id)) {
                     let receiver = self.ctx.ensure_subjects.get(&stmt.id).cloned();
                     let slot = receiver.as_ref().and_then(|n| self.locals.get(n)).map(|(id, _)| *id);
@@ -2742,6 +2742,9 @@ impl<'a> MirLowerer<'a> {
                 if let Some(cause) = self.ctx.move_cause(init.id) {
                     self.builder.note_moving(id, cause);
                 }
+                // Read in place, so `lower_expr` never saw it: an ensure on
+                // the tuple stands down here.
+                self.mark_consumed_by(init);
                 (MirOperand::Local(id), ty)
             }
             None => self.lower_expr(init)?,
