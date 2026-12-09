@@ -2725,7 +2725,30 @@ impl<'a> MirLowerer<'a> {
             _ => false,
         };
 
-        let (init_op, init_mir_ty) = self.lower_expr(init)?;
+        // `let (a, b) = t` on a tuple that isn't Copy takes each part out of
+        // `t`'s own slot below, so `t` itself is read in place. Read as a move
+        // (a `mutate` parameter's or an addressed variable's), the whole
+        // tuple was taken first and the parts were then taken from the
+        // emptied slot: `list` came out empty.
+        let in_place = match &init.kind {
+            ExprKind::Ident(name)
+                if self.ctx.lookup_raw_type(init.id).is_some_and(|t| {
+                    matches!(&*t, rask_types::Type::Tuple(_)) && !self.ctx.is_copy(&t)
+                }) =>
+            {
+                self.locals.get(name).cloned().filter(|(_, ty)| matches!(ty, MirType::Tuple(_)))
+            }
+            _ => None,
+        };
+        let (init_op, init_mir_ty) = match in_place {
+            Some((id, ty)) => {
+                if let Some(cause) = self.ctx.move_cause(init.id) {
+                    self.builder.note_moving(id, cause);
+                }
+                (MirOperand::Local(id), ty)
+            }
+            None => self.lower_expr(init)?,
+        };
         // Extract tuple element types from type checker for type prefix tracking.
         // e.g. Channel<T>.buffered() → (Sender<T>, Receiver<T>)
         let tuple_elems: Option<Vec<rask_types::Type>> =
