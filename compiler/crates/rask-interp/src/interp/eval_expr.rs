@@ -1615,6 +1615,12 @@ impl Interpreter {
                 let (receiver, receiver_place) = match aliased {
                     Some(v) => (v, None),
                     None => match &object.kind {
+                        // A `take self` receiver goes to the method the way a
+                        // `take` argument does: the name is emptied with the
+                        // arguments' moves, so the method holds the last copy.
+                        ExprKind::Ident(_) if self.moving_reads.contains(&object.id) => {
+                            (self.eval_expr(object)?, None)
+                        }
                         ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. } => {
                             match self.locate(object)? {
                                 Located::Place(cell) => (cell.get().unwrap_or(Value::Unit), Some(cell)),

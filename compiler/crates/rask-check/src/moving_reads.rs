@@ -23,7 +23,7 @@ use rask_ast::visit::{visit_body, Visit};
 use rask_ast::NodeId;
 use rask_types::{Type, TypeDef};
 
-use crate::{CopyVerdict, TypedProgram};
+use crate::{CopyVerdict, TypeTable, TypedProgram};
 
 /// Every read in `bodies` that hands its value on. Run on the rewritten
 /// declarations: placed arguments are in parameter order there, which is the
@@ -146,14 +146,20 @@ impl Found<'_> {
     /// so `base` goes when one of them isn't Copy.
     fn spread_takes(&self, lit: &Expr, listed: &[String]) -> bool {
         let Some(ty) = self.typed.node_types.get(&lit.id) else { return false };
-        let (Type::Named(id) | Type::Generic { base: id, .. }) = ty else { return false };
-        let Some(TypeDef::Struct { fields, .. }) = self.typed.types.get(*id) else { return false };
+        let (id, args) = match ty {
+            Type::Named(id) => (id, &[][..]),
+            Type::Generic { base, args } => (base, &args[..]),
+            _ => return false,
+        };
+        let Some(TypeDef::Struct { fields, type_params, .. }) = self.typed.types.get(*id) else { return false };
+        // `Tri<i64>`'s `a: T` is an `i64` here, which copies.
+        let subst = TypeTable::generic_field_subst(type_params, args);
         let is_param = |n: &str| self.params.iter().any(|p| p == n);
         let copy_param = |n: &str| self.copy_params.iter().any(|p| p == n);
-        fields
-            .iter()
-            .filter(|(n, _)| !listed.contains(n))
-            .any(|(_, t)| self.typed.types.copy_verdict_with(t, &is_param, &copy_param) != CopyVerdict::Copy)
+        fields.iter().filter(|(n, _)| !listed.contains(n)).any(|(_, t)| {
+            let t = TypeTable::substitute_generic_field(t, &subst);
+            self.typed.types.copy_verdict_with(&t, &is_param, &copy_param) != CopyVerdict::Copy
+        })
     }
 }
 
@@ -165,7 +171,7 @@ impl<'a> Visit<'a> for Found<'_> {
             | StmtKind::LetTuple { init, .. }
             | StmtKind::MutTuple { init, .. } => self.hand_on(init),
             StmtKind::Assign { value, op: None, .. } => self.hand_on(value),
-            StmtKind::Return(Some(value)) => self.hand_on(value),
+            StmtKind::Return(Some(value)) | StmtKind::Break { value: Some(value), .. } => self.hand_on(value),
             _ => {}
         }
         true
@@ -186,6 +192,10 @@ impl<'a> Visit<'a> for Found<'_> {
                 if self.names_a_variant(object, method) {
                     args.iter().for_each(|a| self.hand_on(&a.expr));
                 } else if let Some(modes) = self.typed.call_modes.get(&e.id) {
+                    // `b.finish()` with `func finish(take self)`.
+                    if modes.takes_self {
+                        self.hand_on(object);
+                    }
                     for (arg, mode) in args.iter().zip(&modes.params) {
                         if *mode == ParamMode::Take {
                             self.hand_on(&arg.expr);
