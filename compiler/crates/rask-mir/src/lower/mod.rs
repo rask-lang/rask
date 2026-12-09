@@ -4842,6 +4842,7 @@ impl<'a> MirLowerer<'a> {
         let merge = self.builder.create_block();
         let copy_of: HashMap<BlockId, BlockId> =
             order.iter().map(|b| (*b, self.builder.create_block())).collect();
+        self.builder.note_cleanup_copies(copy_of.values().copied());
         let remap = |b: &BlockId| copy_of.get(b).copied().unwrap_or(*b);
 
         // Into the copy of the head from the block this was called in.

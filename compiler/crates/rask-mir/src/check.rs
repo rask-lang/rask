@@ -1139,12 +1139,6 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
     };
     // Giving `g` away cancels `e`: it is what the cleanup consumes, or holds it.
     let cancels = |e: &Ensure, g: &Place| e.consumed.iter().any(|c| c.0 == g.0 && within(&g.1, &c.1));
-    // Statements lowered from a cleanup's body, wherever the cleanup was
-    // copied to, carry spans inside the `ensure` statement's.
-    let in_cleanup_body = |at: Span| {
-        at.end > at.start
-            && ensures.iter().any(|e| e.at.file_id == at.file_id && e.at.start <= at.start && at.end <= e.at.end)
-    };
     // The ensures registered when each one was: by the time its body runs,
     // it and every later one have run, and these are what's left (LIFO).
     let earlier: std::cell::RefCell<HashMap<usize, std::collections::BTreeSet<usize>>> = Default::default();
@@ -1153,6 +1147,7 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
         // A cleanup's body at the function's exits; entering it leaves only
         // the ensures registered before it owed.
         let template = body_of.get(&bi);
+        let in_cleanup = template.is_some() || func.cleanup_copies.contains(&func.blocks[bi].id);
         if let Some(e) = template {
             let earlier = earlier.borrow();
             state.retain(|x| earlier.get(e).is_some_and(|b| b.contains(x)));
@@ -1179,7 +1174,6 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
                 }
                 _ => {}
             }
-            let in_cleanup = in_cleanup_body(stmt.span);
             let mut cancelled = Vec::new();
             for g in given(stmt) {
                 for &e in state.iter() {

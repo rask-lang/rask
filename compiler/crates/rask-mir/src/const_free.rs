@@ -183,6 +183,7 @@ fn build(owned: &[(String, Release, MirType)]) -> MirFunction {
         declared_params: Default::default(),
         inlined_params: Default::default(),
         borrowed_captures: Default::default(),
+        cleanup_copies: Default::default(),
         linear_locals: Default::default(),
         empty_values: Default::default(),
         views: Default::default(),

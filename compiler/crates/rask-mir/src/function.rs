@@ -324,6 +324,10 @@ pub struct MirFunction {
     /// still owns: everything but a task block's. The body may read them
     /// but not give them away (mem.closures/CM4).
     pub borrowed_captures: Vec<BorrowedCapture>,
+    /// Blocks that are a copy of a cleanup's body, run inline where a block
+    /// or a loop body ends. The cleanup's own blocks are found from its
+    /// `ensure_push`; these can't be, so lowering lists them.
+    pub cleanup_copies: std::collections::BTreeSet<BlockId>,
     /// The variables whose value has to be consumed exactly once (a
     /// resource, a `Heap`, a container of them), from the checker's type.
     /// The ownership check reports one still held where the function ends.
