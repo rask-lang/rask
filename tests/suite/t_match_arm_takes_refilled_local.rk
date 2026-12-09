@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `match` arm that binds the whole value takes it, so the variable can be
+// refilled afterwards. Inside a `for` over a sequence the body reaches its
+// variables by address, and the refill releases what is in the slot: the
+// match has to take the value out, or the refill freed what `keep` now
+// holds (and the check refused the refill as a use of a moved value).
+
+struct Bag {
+    items: Vec<string>,
+    tag: string,
+}
+
+func mk(n: i64) -> Bag {
+    mut v: Vec<string> = Vec.new()
+    v.push("item {n} long enough to live on the heap")
+    return Bag(items: v, tag: "t{n}")
+}
+
+enum Shape {
+    Named(string, Vec<i64>)
+    Blank
+}
+
+test "a whole-value arm takes the variable, which is then refilled" {
+    mut keep: Vec<Bag> = Vec.new()
+    mut s = mk(0)
+    mut m: Map<string, i64> = Map.new()
+    m.insert("a", 1)
+    for k in m.keys() {
+        match s {
+            other => keep.push(other),
+        }
+        s = mk(m[k])
+    }
+    assert keep.len() == 1
+    assert keep[0].tag == "t0"
+    assert s.tag == "t1"
+}
+
+test "a match value built from the variable" {
+    mut keep: Vec<Bag> = Vec.new()
+    mut s = mk(0)
+    mut m: Map<string, i64> = Map.new()
+    m.insert("a", 2)
+    for k in m.keys() {
+        keep.push(match s { y => y })
+        s = mk(m[k])
+    }
+    assert keep[0].tag == "t0"
+    assert s.tag == "t2"
+}
+
+test "an arm that keeps it and one that takes it" {
+    mut keep: Vec<Shape> = Vec.new()
+    mut s = Shape.Named("a", Vec.from([1]))
+    mut m: Map<string, i64> = Map.new()
+    m.insert("a", 1)
+    m.insert("b", 2)
+    for k in m.keys() {
+        match s {
+            Shape.Blank => {}
+            other => keep.push(other),
+        }
+        s = Shape.Named("m{k}", Vec.from([7]))
+    }
+    assert keep.len() == 2
+}

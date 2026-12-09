@@ -163,6 +163,13 @@ impl Found<'_> {
         self.typed.types.copy_verdict_with(ty, &is_param, &copy_param) != CopyVerdict::Copy
     }
 
+    /// An arm pattern that names the whole value: `other`, not `None` or
+    /// `_`.
+    fn binds_whole(&self, pat: &rask_ast::expr::Pattern) -> bool {
+        matches!(pat.kind, rask_ast::expr::PatternKind::Ident(_))
+            && !matches!(self.typed.pattern_targets.get(&pat.id), Some(rask_types::PatternTarget::Variant { .. }))
+    }
+
     /// `Shape.Circle(r)`: a variant built from its payload.
     fn names_a_variant(&self, object: &Expr, method: &str) -> bool {
         let Some(name) = object.name() else { return false };
@@ -236,6 +243,14 @@ impl<'a> Visit<'a> for Found<'_> {
             ExprKind::Match { scrutinee: s, .. } | ExprKind::IfLet { expr: s, .. } | ExprKind::IsPattern { expr: s, .. } => {
                 if matches!(s.kind, ExprKind::Tuple(_)) {
                     self.scrutinees.insert(s.id);
+                }
+                // `match s { other => keep.push(other) }`: the arm's binding
+                // is the value's new owner. After the match `s` is gone, or
+                // maybe gone, so it can only be refilled or dropped.
+                if let ExprKind::Match { arms, .. } = &e.kind {
+                    if arms.iter().any(|a| self.binds_whole(&a.pattern)) {
+                        self.hand_on(s, e.id);
+                    }
                 }
             }
             ExprKind::Tuple(_) if self.scrutinees.contains(&e.id) => {}
