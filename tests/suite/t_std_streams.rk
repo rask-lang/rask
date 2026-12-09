@@ -121,7 +121,6 @@ test "std.io — two handles at once" {
 func write_or_fail(text: string) -> void or IoError {
     mut out = io.stdout()
     ensure out.close()
-    ensure out.close()
     try out.write_text(text)
     return
 }
