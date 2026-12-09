@@ -97,12 +97,18 @@ impl Pass<'_> {
         // is the closure's parameter.
         let mut subject: Option<(rask_resolve::SymbolId, String, Vec<String>)> = None;
         let mut several = false;
+        let own = self.typed.ensure_locals.get(&ensure).cloned().unwrap_or(0..0);
         rask_ast::visit::walk_body_pruned(body, &mut |e| {
             if matches!(e.kind, ExprKind::Closure { .. }) {
                 return false;
             }
             let ExprKind::Ident(name) = &e.kind else { return true };
             let (Some(given), Some(symbol)) = (self.consumed.get(&e.id), self.symbol(e)) else { return true };
+            // `x` in `ensure { let x = c; x.close() }` is the body's own; `c`
+            // is what it cleans up.
+            if own.contains(&symbol.0) {
+                return true;
+            }
             for (path, _) in given {
                 match &mut subject {
                     None => subject = Some((symbol, name.clone(), path.clone())),

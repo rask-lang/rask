@@ -39,6 +39,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
 pub struct Resolver {
     symbols: SymbolTable,
     decl_symbols: HashMap<NodeId, SymbolId>,
+    ensure_locals: HashMap<NodeId, std::ops::Range<u32>>,
     scopes: ScopeTree,
     resolutions: HashMap<NodeId, SymbolId>,
     errors: Vec<ResolveError>,
@@ -138,6 +139,7 @@ impl Resolver {
         let mut resolver = Self {
             symbols: SymbolTable::new(),
             decl_symbols: HashMap::new(),
+            ensure_locals: HashMap::new(),
             scopes: ScopeTree::new(),
             resolutions: HashMap::new(),
             errors: Vec::new(),
@@ -605,6 +607,7 @@ impl Resolver {
                 symbols: resolver.symbols,
                 resolutions: resolver.resolutions,
                 decl_symbols: resolver.decl_symbols,
+                ensure_locals: resolver.ensure_locals,
                 external_decls,
                 file_packages,
                 package_deps,
@@ -2363,9 +2366,11 @@ impl Resolver {
             }
             StmtKind::Ensure { body, else_handler } => {
                 self.scopes.push(ScopeKind::Block);
+                let first = self.symbols.len() as u32;
                 for s in body {
                     self.resolve_stmt(s);
                 }
+                self.ensure_locals.insert(stmt.id, first..self.symbols.len() as u32);
                 self.scopes.pop();
                 if let Some((name, handler)) = else_handler {
                     self.scopes.push(ScopeKind::Block);

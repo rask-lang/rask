@@ -1122,6 +1122,25 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
     if ensures.is_empty() {
         return Vec::new();
     }
+    // Variables a cleanup body declares itself: `ensure { let x = c; x.close() }`
+    // consumes `x`, but `x` is the body's own, so giving `c` away leaves
+    // nothing else uncleaned. Every definition is inside a body or one of its
+    // inlined copies.
+    let in_body = |bi: usize| {
+        body_of.contains_key(&bi)
+            || func.cleanup_copies.get(&func.blocks[bi].id).and_then(|orig| index.get(orig)).is_some_and(|oi| body_of.contains_key(oi))
+    };
+    let mut inside = std::collections::HashSet::new();
+    let mut outside = std::collections::HashSet::new();
+    for (bi, b) in func.blocks.iter().enumerate() {
+        for s in &b.statements {
+            let Some(d) = uses::stmt_def(s) else { continue };
+            let set = if in_body(bi) { &mut inside } else { &mut outside };
+            set.insert(d);
+            set.extend(var(d));
+        }
+    }
+    let own = |l: LocalId| inside.contains(&l) && !outside.contains(&l) && !func.params.iter().any(|p| p.id == l);
     let name = |l: LocalId| func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone()).unwrap_or_default();
     let within = |outer: &[u32], inner: &[u32]| inner.starts_with(outer);
     let overlap = |a: &Place, b: &Place| a.0 == b.0 && (within(&a.1, &b.1) || within(&b.1, &a.1));
@@ -1133,7 +1152,7 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
         // What the cleanup consumes: giving it away cancels the cleanup,
         // unless that would leave something else it consumes alone.
         if e.consumed.iter().any(|c| c.0 == g.0 && within(&g.1, &c.1)) {
-            return e.consumed.iter().find(|o| !overlap(o, g)).map(|o| EnsureNeeds::AlsoCleans(name(o.0)));
+            return e.consumed.iter().find(|o| !overlap(o, g) && !own(o.0)).map(|o| EnsureNeeds::AlsoCleans(name(o.0)));
         }
         e.used.iter().any(|u| overlap(u, g)).then_some(EnsureNeeds::Reads)
     };

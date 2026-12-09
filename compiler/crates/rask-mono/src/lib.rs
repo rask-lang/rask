@@ -1170,6 +1170,7 @@ mod tests {
             c_macro_calls: std::collections::HashMap::new(),
             c_macro_bodies: std::collections::HashMap::new(),
             resolutions: std::collections::HashMap::new(),
+            ensure_locals: std::collections::HashMap::new(),
             types: rask_check::TypeTable::new(rask_ast::Target::LP64),
             node_types: std::collections::HashMap::new(),
             call_type_args: std::collections::HashMap::new(),

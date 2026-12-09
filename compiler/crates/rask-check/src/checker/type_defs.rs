@@ -622,6 +622,8 @@ pub struct TypedProgram {
     pub symbols: rask_resolve::SymbolTable,
     /// Symbol resolutions from name resolution.
     pub resolutions: HashMap<NodeId, SymbolId>,
+    /// The symbols each `ensure` body declares (`ResolvedProgram::ensure_locals`).
+    pub ensure_locals: HashMap<NodeId, std::ops::Range<u32>>,
     /// Type table with all type definitions.
     pub types: TypeTable,
     /// Computed type for each expression node.

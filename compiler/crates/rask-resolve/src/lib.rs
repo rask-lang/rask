@@ -58,6 +58,10 @@ pub struct ResolvedProgram {
     /// declaration's id. Names aren't unique — the stdlib's stubs and bodies
     /// both declare `Wrapping` — so this is the only reliable way back.
     pub decl_symbols: HashMap<NodeId, SymbolId>,
+    /// The symbols each `ensure` body declares, by the ensure statement's
+    /// id: `x` in `ensure { let x = c; x.close() }`. Symbol ids are handed
+    /// out in order, so they are the ones made while resolving the body.
+    pub ensure_locals: HashMap<NodeId, std::ops::Range<u32>>,
     /// Public type declarations from external packages, keyed by package name.
     /// The type checker registers these so cross-package types resolve.
     pub external_decls: HashMap<String, Vec<Decl>>,

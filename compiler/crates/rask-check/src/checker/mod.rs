@@ -1383,6 +1383,7 @@ impl TypeChecker {
         let program = TypedProgram {
             symbols: self.resolved.symbols,
             resolutions: self.resolved.resolutions,
+            ensure_locals: self.resolved.ensure_locals,
             types: self.types,
             node_types,
             call_type_args,
