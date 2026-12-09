@@ -2435,9 +2435,9 @@ impl<'a> MirLowerer<'a> {
                     // slot holds its handle, and the caller's unwinding frees
                     // what the slot holds. Taken, the handle goes to a local
                     // of this frame and the slot is left empty, as for an
-                    // aggregate below (#1937). Only a non-Copy parameter is
-                    // ever recorded as moved.
-                    if self.ctx.field_reuses.contains(&expr.id) && self.builder.is_param(id) {
+                    // aggregate below (#1937). Only a value that moves at
+                    // this instance: a generic `T` read as `i64` is a copy.
+                    if self.gives_away_mutate_param(expr.id, id) {
                         let dst = self.builder.alloc_temp(sty.clone());
                         let addr = self.builder.alloc_temp(MirType::Ptr);
                         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
@@ -2497,8 +2497,7 @@ impl<'a> MirLowerer<'a> {
                 // both held the value, and a panic before the refill freed
                 // it twice (#1937). Taken, the bytes go to a local of this
                 // frame and the slot is left empty.
-                if self.ctx.field_reuses.contains(&expr.id)
-                    && self.builder.is_param(id)
+                if self.gives_away_mutate_param(expr.id, id)
                     && self.meta(name).is_some_and(|m| m.assigns_through && m.scalar_through_ptr.is_none())
                     && matches!(
                         ty,
@@ -2550,6 +2549,14 @@ impl<'a> MirLowerer<'a> {
                 Err(LoweringError::UnresolvedVariable(name.to_string()))
             }
         }
+
+    /// A read of parameter `id` that gives its value away. Callers ask it of
+    /// `mutate` parameters, whose slot is the caller's.
+    fn gives_away_mutate_param(&self, node: rask_ast::NodeId, id: crate::LocalId) -> bool {
+        self.builder.is_param(id)
+            && self.ctx.moving_reads.contains(&node)
+            && self.ctx.lookup_raw_type(node).is_some_and(|t| !self.ctx.is_copy(&t))
+    }
 
     /// Take the value out of a variable the body reaches by address: the
     /// bytes go to a new local and the variable's own slot is left empty, so

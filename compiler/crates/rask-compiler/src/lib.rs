@@ -988,7 +988,6 @@ pub fn attach_ownership_facts(typed: &mut TypedProgram, decls: &[Decl], stdlib_d
     // Every body's, the stdlib's as well as the program's.
     typed.field_reuses = rask_ownership::field_reuses(typed, &[decls, stdlib_decls], &[stdlib_decls, decls]);
     typed.field_reuses.extend(facts.refills_after_move);
-    typed.field_reuses.extend(facts.mutate_param_moves);
 }
 
 /// The stdlib modules `decls` import. Another package's members are reached

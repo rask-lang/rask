@@ -1795,8 +1795,12 @@ pub fn typecheck(
     errors.extend(crate::repeat_copy::check(decls, &typed));
     errors.extend(crate::c_callbacks::check(decls, &typed));
     typed.attach_derived(decls);
-    // After the rewrite: placed arguments are in parameter order there.
-    typed.moving_reads = crate::moving_reads::find(&typed, &[decls]);
+    // After the rewrite: placed arguments are in parameter order there. The
+    // stdlib's bodies get the same rewrite where the backends take their copy
+    // (`rewrite_checked_nodes`), so they're read after it here too.
+    let mut bodies = bodies;
+    typed.rewrite_checked_nodes(&mut bodies);
+    typed.moving_reads = crate::moving_reads::find(&typed, &[&decls[..], &bodies[..]]);
     (typed, errors)
 }
 

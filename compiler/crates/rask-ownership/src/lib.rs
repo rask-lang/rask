@@ -63,16 +63,9 @@ pub struct OwnershipResult {
     /// with `field_reuses`.
     ///
     /// A non-Copy `mutate` parameter doesn't need this: a whole one given
-    /// away is taken (`mutate_param_moves`), leaving its slot empty, so the
+    /// away is taken (a moving read, `TypedProgram::moving_reads`), leaving its slot empty, so the
     /// write that refills it releases whatever the slot holds, on every path.
     pub refills_after_move: HashSet<rask_ast::NodeId>,
-    /// Uses of a non-Copy `mutate` parameter that give it away whole
-    /// (`store.push(w)`, `Holder(w: w)`), by the expression naming it.
-    /// The slot is the caller's, and its own unwinding releases what is in
-    /// it, so lowering reads these as a take: the bytes go to the new owner and
-    /// the slot is left empty. Otherwise a panic after the hand-over finds
-    /// the value in both places.
-    pub mutate_param_moves: HashSet<rask_ast::NodeId>,
     /// The captures each carrying closure takes out of its frame, by closure
     /// node. The non-Copy subset of `closure_captures` that the frame no
     /// longer owns afterwards; the interpreter empties those slots (#2037).
@@ -348,8 +341,6 @@ pub struct OwnershipChecker<'a> {
     lent_captures: HashMap<rask_ast::NodeId, Vec<String>>,
     /// See `OwnershipResult::refills_after_move`.
     refills_after_move: HashSet<rask_ast::NodeId>,
-    /// See `OwnershipResult::mutate_param_moves`.
-    mutate_param_moves: HashSet<rask_ast::NodeId>,
     /// See `OwnershipResult::moved_captures`.
     moved_captures: HashMap<rask_ast::NodeId, Vec<String>>,
     /// See `OwnershipResult::consuming_tasks`.
@@ -542,7 +533,6 @@ impl<'a> OwnershipChecker<'a> {
             task_bound_closures: HashSet::new(),
             lent_captures: HashMap::new(),
             refills_after_move: HashSet::new(),
-            mutate_param_moves: HashSet::new(),
             moved_captures: HashMap::new(),
             consuming_tasks: HashSet::new(),
             carrying_tasks: HashSet::new(),
@@ -678,7 +668,6 @@ impl<'a> OwnershipChecker<'a> {
             generic_closure_captures: self.generic_closure_captures,
             lent_captures: self.lent_captures,
             refills_after_move: self.refills_after_move,
-            mutate_param_moves: self.mutate_param_moves,
             moved_captures: self.moved_captures,
             consuming_tasks: self.consuming_tasks,
             quiet_loops: self.quiet_loops,
@@ -2211,15 +2200,6 @@ impl<'a> OwnershipChecker<'a> {
                         ExprKind::Ident(name) => {
                             let name = name.clone();
                             let sink = method.clone();
-                            // A `mutate` parameter consumed as a receiver
-                            // (`b.build()`) is given away the same as one
-                            // passed to a `take` parameter: taken, so the
-                            // write that refills the slot has nothing to free.
-                            if self.mutate_params.contains_key(&name)
-                                && !self.node_ty(&object.id).is_some_and(|t| self.is_copy(t))
-                            {
-                                self.mutate_param_moves.insert(object.id);
-                            }
                             self.consume_binding(&name, expr.span, Some(&sink));
                         }
                         // `w.conn.close()` — the receiver is a field, so the
@@ -5284,9 +5264,6 @@ impl<'a> OwnershipChecker<'a> {
             let is_copy = !self.owned_bindings.contains(name)
                 && ty.map(|t| self.is_copy(t)).unwrap_or(false);
             if !is_copy {
-                if self.mutate_params.contains_key(name) {
-                    self.mutate_param_moves.insert(arg_expr.id);
-                }
                 self.consume_binding(name, arg_expr.span, sink);
             }
         }
@@ -6602,7 +6579,6 @@ pub fn check_ownership(
     result.task_bound_closures.extend(stdlib.task_bound_closures);
     result.lent_captures.extend(stdlib.lent_captures);
     result.refills_after_move.extend(stdlib.refills_after_move);
-    result.mutate_param_moves.extend(stdlib.mutate_param_moves);
     result.generic_closure_captures.extend(stdlib.generic_closure_captures);
     result.quiet_loops.extend(stdlib.quiet_loops);
     result.ensure_cancels.extend(stdlib.ensure_cancels);
