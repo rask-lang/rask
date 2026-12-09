@@ -56,16 +56,6 @@ pub struct OwnershipResult {
     /// lent parameters of that frame. The environment holds the caller's
     /// value without owning it, so lowering marks those slots never to free.
     pub lent_captures: HashMap<rask_ast::NodeId, Vec<String>>,
-    /// Assignments to a whole binding whose value had moved out, on every
-    /// path (`Moved`) or on some (`MaybeMoved`): `let (a, b) = t; t = …`,
-    /// `keep.push(Holder(t: t)); t = …`. The slot holds nothing of its own
-    /// there, so writing over it releases nothing; lowering reads these
-    /// with `field_reuses`.
-    ///
-    /// A non-Copy `mutate` parameter doesn't need this: a whole one given
-    /// away is taken (a moving read, `TypedProgram::moving_reads`), leaving its slot empty, so the
-    /// write that refills it releases whatever the slot holds, on every path.
-    pub refills_after_move: HashSet<rask_ast::NodeId>,
     /// The captures each carrying closure takes out of its frame, by closure
     /// node. The non-Copy subset of `closure_captures` that the frame no
     /// longer owns afterwards; the interpreter empties those slots (#2037).
@@ -339,8 +329,6 @@ pub struct OwnershipChecker<'a> {
     task_bound_closures: HashSet<rask_ast::NodeId>,
     /// See `OwnershipResult::lent_captures`.
     lent_captures: HashMap<rask_ast::NodeId, Vec<String>>,
-    /// See `OwnershipResult::refills_after_move`.
-    refills_after_move: HashSet<rask_ast::NodeId>,
     /// See `OwnershipResult::moved_captures`.
     moved_captures: HashMap<rask_ast::NodeId, Vec<String>>,
     /// See `OwnershipResult::consuming_tasks`.
@@ -532,7 +520,6 @@ impl<'a> OwnershipChecker<'a> {
             closure_captures: HashMap::new(),
             task_bound_closures: HashSet::new(),
             lent_captures: HashMap::new(),
-            refills_after_move: HashSet::new(),
             moved_captures: HashMap::new(),
             consuming_tasks: HashSet::new(),
             carrying_tasks: HashSet::new(),
@@ -667,7 +654,6 @@ impl<'a> OwnershipChecker<'a> {
             task_bound_closures: self.task_bound_closures,
             generic_closure_captures: self.generic_closure_captures,
             lent_captures: self.lent_captures,
-            refills_after_move: self.refills_after_move,
             moved_captures: self.moved_captures,
             consuming_tasks: self.consuming_tasks,
             quiet_loops: self.quiet_loops,
@@ -1643,15 +1629,7 @@ impl<'a> OwnershipChecker<'a> {
                 // target here (the type checker already forbids assigning a
                 // `const`). Field/index targets are a genuine use of the root.
                 let reinit_target = match &target.kind {
-                    ExprKind::Ident(name) => {
-                        if matches!(
-                            self.bindings.get(name),
-                            Some(BindingState::Moved { .. } | BindingState::MaybeMoved { .. })
-                        ) {
-                            self.refills_after_move.insert(stmt.id);
-                        }
-                        true
-                    }
+                    ExprKind::Ident(_) => true,
                     _ => {
                         self.check_expr(target);
                         false
@@ -6578,7 +6556,6 @@ pub fn check_ownership(
     // A stdlib closure crosses to a task the same way a program's does.
     result.task_bound_closures.extend(stdlib.task_bound_closures);
     result.lent_captures.extend(stdlib.lent_captures);
-    result.refills_after_move.extend(stdlib.refills_after_move);
     result.generic_closure_captures.extend(stdlib.generic_closure_captures);
     result.quiet_loops.extend(stdlib.quiet_loops);
     result.ensure_cancels.extend(stdlib.ensure_cancels);

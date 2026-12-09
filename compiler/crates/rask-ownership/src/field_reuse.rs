@@ -297,9 +297,9 @@ pub(crate) fn refill_pairs(checker: &OwnershipChecker<'_>, stmts: &[Stmt]) -> Ve
             continue;
         }
         // `a = s.f` moves the field out as well as writing `a`. A whole
-        // binding moved out any way at all is the ownership checker's to
-        // report (`OwnershipResult::refills_after_move`): it tracks moves,
-        // where this only sees shapes.
+        // binding needs no pairing: one given away from a slot the frame
+        // doesn't own is taken (`TypedProgram::moving_reads`), and the
+        // release pass tracks the frame's own.
         let moved_by_assign = match &stmt.kind {
             StmtKind::Assign { target, value, .. }
                 if matches!(value.kind, ExprKind::Field { .. })
