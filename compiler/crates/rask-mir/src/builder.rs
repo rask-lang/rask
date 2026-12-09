@@ -423,7 +423,7 @@ impl BlockBuilder {
     }
 
     /// Blocks made as a copy of a cleanup's body (`MirFunction::cleanup_copies`).
-    pub fn note_cleanup_copies(&mut self, blocks: impl IntoIterator<Item = BlockId>) {
+    pub fn note_cleanup_copies(&mut self, blocks: impl IntoIterator<Item = (BlockId, BlockId)>) {
         self.function.cleanup_copies.extend(blocks);
     }
 

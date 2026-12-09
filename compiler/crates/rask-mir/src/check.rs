@@ -1147,7 +1147,11 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
         // A cleanup's body at the function's exits; entering it leaves only
         // the ensures registered before it owed.
         let template = body_of.get(&bi);
-        let in_cleanup = template.is_some() || func.cleanup_copies.contains(&func.blocks[bi].id);
+        // The ensure whose body this block is, as a template or a copy.
+        let owner = template.copied().or_else(|| {
+            func.cleanup_copies.get(&block.id).and_then(|orig| index.get(orig)).and_then(|oi| body_of.get(oi)).copied()
+        });
+        let in_cleanup = owner.is_some();
         if let Some(e) = template {
             let earlier = earlier.borrow();
             state.retain(|x| earlier.get(e).is_some_and(|b| b.contains(x)));
@@ -1160,15 +1164,14 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
                     state.insert(e);
                     continue;
                 }
-                // The pop opens a cleanup body: the last ensure owed is the
-                // one running. A template body already left it behind on
+                // The pop opens a cleanup body: its ensure is running, so no
+                // longer owed. A template body already left it behind on
                 // entry; a copy inlined at a block's or loop body's end
-                // leaves it here.
+                // leaves it here. Not "the last one owed": that one may
+                // have been cancelled already, leaving an outer ensure last.
                 MirStmtKind::EnsureHookPop { .. } => {
-                    if !(si == 0 && template.is_some()) {
-                        if let Some(&last) = state.iter().next_back() {
-                            state.remove(&last);
-                        }
+                    if let Some(e) = owner {
+                        state.remove(&e);
                     }
                     continue;
                 }

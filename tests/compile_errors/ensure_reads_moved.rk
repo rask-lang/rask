@@ -166,6 +166,19 @@ func read_after_cleanup() {
     ensure sink(tag)
 }
 
+// An inner ensure cancelled by hand still leaves the outer one owed.
+func closed_twice_after_inner_cancel() {
+    let c = Conn(id: 15)
+    ensure c.close("outer")
+    {
+        let d = Conn(id: 16)
+        ensure d.close("inner")
+        eat(d)
+    }
+    // ERROR: the first cleanup closes `c` too [E0977]
+    ensure c.close("again")
+}
+
 // Reading is fine, and so is giving away what the cleanup consumes.
 func read_only() {
     mut tag: Vec<string> = Vec.new()
