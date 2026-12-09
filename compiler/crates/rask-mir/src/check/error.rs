@@ -791,4 +791,6 @@ pub enum EnsureHold {
     /// The cleanup also consumes this other binding, which cancelling would
     /// leave alone.
     AlsoCleans(String),
+    /// Another cleanup, which runs first, consumes it too.
+    CleanedTwice,
 }

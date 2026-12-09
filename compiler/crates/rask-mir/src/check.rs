@@ -1029,6 +1029,9 @@ pub enum EnsureNeeds {
     /// The cleanup also consumes this other variable, which cancelling
     /// would leave alone.
     AlsoCleans(String),
+    /// Another cleanup consumes it too. That one runs first and gives it
+    /// away, so this one would find it gone.
+    CleanedTwice,
 }
 
 /// Variables given away while an `ensure` that needs them is owed. Giving
@@ -1139,6 +1142,7 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
     let earlier: std::cell::RefCell<HashMap<usize, std::collections::BTreeSet<usize>>> = Default::default();
     let run = |bi: usize, state: &mut std::collections::BTreeSet<usize>, report: &mut dyn FnMut(usize, LocalId, EnsureNeeds, Span)| {
         let block = &func.blocks[bi];
+        let in_cleanup = body_of.contains_key(&bi);
         if let Some(e) = body_of.get(&bi) {
             let earlier = earlier.borrow();
             state.retain(|x| earlier.get(e).is_some_and(|b| b.contains(x)));
@@ -1151,17 +1155,21 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
                     state.insert(e);
                     continue;
                 }
-                MirStmtKind::EnsureHookPop { .. } => {
-                    if let Some(&last) = state.iter().next_back() {
-                        state.remove(&last);
-                    }
-                    continue;
-                }
+                // The pop opens a cleanup body, and entering the body
+                // already left only the ensures registered before it.
+                MirStmtKind::EnsureHookPop { .. } => continue,
                 _ => {}
             }
             for g in given(stmt) {
                 for &e in state.iter() {
-                    if let Some(n) = judge(&ensures[e], &g) {
+                    // Giving away what an owed ensure consumes cancels it,
+                    // but not from inside another cleanup: that is the
+                    // same value cleaned up twice.
+                    let twice = || {
+                        (in_cleanup && ensures[e].consumed.iter().any(|c| c.0 == g.0 && within(&c.1, &g.1)))
+                            .then_some(EnsureNeeds::CleanedTwice)
+                    };
+                    if let Some(n) = judge(&ensures[e], &g).or_else(twice) {
                         report(e, g.0, n, stmt.span);
                     }
                 }

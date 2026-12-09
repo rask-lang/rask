@@ -129,6 +129,25 @@ func two_in_one() {
     eat(a)
 }
 
+// Two cleanups that consume one value: the second-written runs first and
+// gives it away, so the other would close nothing (#2179).
+func closed_twice() {
+    let c = Conn(id: 10)
+    ensure c.close("first")
+    // ERROR: the cleanup above already closes `c` [E0977]
+    ensure c.close("second")
+}
+
+// The later cleanup runs first, so the earlier one reads `tag` after it's gone.
+func read_after_cleanup() {
+    mut tag: Vec<string> = Vec.new()
+    tag.push("tag")
+    let c = Conn(id: 11)
+    ensure c.close("{tag.len()}")
+    // ERROR: the close above reads `tag` after this gives it away [E0977]
+    ensure sink(tag)
+}
+
 // Reading is fine, and so is giving away what the cleanup consumes.
 func read_only() {
     mut tag: Vec<string> = Vec.new()
