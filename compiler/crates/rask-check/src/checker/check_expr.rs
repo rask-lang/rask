@@ -3208,6 +3208,17 @@ impl TypeChecker {
                 // uncalled to anything reading targets (#1600).
                 if let Some(sym) = callee {
                     self.call_targets.insert(call_id, super::Callee::Free(sym));
+                    // `drop` takes the box it frees (mem.owned/OW3).
+                    if matches!(
+                        self.resolved.symbols.get(sym).map(|s| &s.kind),
+                        Some(rask_resolve::SymbolKind::BuiltinFunction {
+                            builtin: rask_resolve::BuiltinFunctionKind::Drop,
+                            ..
+                        })
+                    ) {
+                        self.call_modes
+                            .insert(call_id, super::CallModes { takes_self: false, params: vec![ParamMode::Take] });
+                    }
                 }
                 // std.fmt/D3/D4 on `print(x)` comes from the desugar pass, which
                 // rewrites each argument to `x.to_string()` — the same shape
@@ -3319,7 +3330,7 @@ impl TypeChecker {
         // Call-site annotations (mutate/own) are optional — IDE shows ghost
         // annotations but the compiler doesn't require them (spec decision).
         // Validate when present, but don't error on missing annotations.
-        self.check_call_annotations(func, args, span);
+        self.check_call_annotations(call_id, func, args, span);
 
         // For generic function calls, create fresh type vars for each type param
         // and build a substitution map (param name → fresh var). After getting
@@ -3488,7 +3499,7 @@ impl TypeChecker {
                 }
 
                 let value_params = params.clone();
-                self.check_value_call_annotations(func, args, &value_params);
+                self.check_value_call_annotations(call_id, func, args, &value_params);
 
                 // Propagate expected param types to arguments
                 let ret = *ret.clone();
@@ -3716,7 +3727,7 @@ impl TypeChecker {
     /// A stub added later with a `mutate` parameter will start enforcing at its
     /// call sites, which is the intent — noted because it turned on as a side
     /// effect of fixing the parameter list, not as a change written here.
-    fn check_call_annotations(&mut self, func: &Expr, args: &[CallArg], _span: Span) {
+    fn check_call_annotations(&mut self, call_id: NodeId, func: &Expr, args: &[CallArg], _span: Span) {
         use rask_resolve::SymbolKind;
 
         // Get the function's symbol ID
@@ -3740,6 +3751,17 @@ impl TypeChecker {
             _ => sym.name.clone(),
         };
 
+        self.call_modes.entry(call_id).or_insert_with(|| super::CallModes {
+            takes_self: false,
+            params: param_ids
+                .iter()
+                .map(|&id| match self.resolved.symbols.get(id).map(|p| &p.kind) {
+                    Some(SymbolKind::Parameter { is_take: true, .. }) => ParamMode::Take,
+                    Some(SymbolKind::Parameter { is_mutate: true, .. }) => ParamMode::Mutate,
+                    _ => ParamMode::Borrow,
+                })
+                .collect(),
+        });
         let params: Vec<Option<CallParam>> = param_ids
             .iter()
             .map(|&id| {
@@ -3766,16 +3788,20 @@ impl TypeChecker {
     /// value's type: its modes are the callee's modes (type.functions/FT1).
     /// A function type has no parameter names, so a message names the
     /// parameter by its type.
-    fn check_value_call_annotations(&mut self, func: &Expr, args: &[CallArg], params: &[FnParam]) {
+    fn check_value_call_annotations(&mut self, call_id: NodeId, func: &Expr, args: &[CallArg], params: &[FnParam]) {
         use rask_resolve::SymbolKind;
         if func.name().is_some() {
             let sym = self.resolved.resolutions.get(&func.id).and_then(|&id| self.resolved.symbols.get(id));
             // A declared function was checked by name, with its parameter
             // names in the messages; a constructor has no modes to check.
-            if !matches!(sym.map(|s| &s.kind), Some(SymbolKind::Variable { .. } | SymbolKind::Parameter { .. })) {
+            if !matches!(sym.map(|s| &s.kind), Some(SymbolKind::Variable { .. } | SymbolKind::Constant | SymbolKind::Parameter { .. })) {
                 return;
             }
         }
+        self.call_modes.entry(call_id).or_insert_with(|| super::CallModes {
+            takes_self: false,
+            params: params.iter().map(|p| p.mode).collect(),
+        });
         let callee_name = Self::argument_text(func).unwrap_or_else(|| "this function".to_string());
         let params: Vec<Option<CallParam>> = params
             .iter()
@@ -5811,7 +5837,7 @@ impl TypeChecker {
                     }
                     return Type::fn_borrowing(param_types, ret);
                 }
-                SymbolKind::Variable { .. } | SymbolKind::Parameter { .. } => {
+                SymbolKind::Variable { .. } | SymbolKind::Constant | SymbolKind::Parameter { .. } => {
                     if let Some(ty_str) = &sym.ty {
                         if let Ok(ty) = resolve_type_expr(ty_str, &self.types) {
                             return ty;

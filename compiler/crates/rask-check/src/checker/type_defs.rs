@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use rask_ast::NodeId;
+use rask_ast::ty::ParamMode;
 use rask_resolve::SymbolId;
 
 use super::type_table::TypeTable;
@@ -41,6 +42,14 @@ pub enum Callee {
         /// (`TypeTable::method_body`).
         body: Option<NodeId>,
     },
+}
+
+/// A call's parameter modes, in parameter order (the order `place_args`
+/// leaves the arguments in), and whether it takes its receiver.
+#[derive(Debug, Clone, Default)]
+pub struct CallModes {
+    pub takes_self: bool,
+    pub params: Vec<ParamMode>,
 }
 
 impl Callee {
@@ -188,7 +197,7 @@ impl TypedProgram {
                 }
                 Callee::Free(sym) => {
                     let local = self.symbols.get(*sym).is_some_and(|s| {
-                        matches!(s.kind, SymbolKind::Variable { .. } | SymbolKind::Parameter { .. })
+                        matches!(s.kind, SymbolKind::Variable { .. } | SymbolKind::Constant | SymbolKind::Parameter { .. })
                     });
                     if local {
                         out.value_calls.insert(*node);
@@ -716,11 +725,13 @@ pub struct TypedProgram {
     /// What each closure literal captures, by name. Worked out by the
     /// ownership pass; the interpreter's carrying closure holds these.
     pub closure_captures: HashMap<NodeId, Vec<String>>,
-    /// Reads that hand a binding to a new owner, and the captures each
-    /// carrying closure takes. Worked out by the ownership pass; the
-    /// interpreter empties those slots so a moved channel end closes when its
-    /// new owner is done with it (#2037).
+    /// Reads that hand a binding to a new owner (`moving_reads::find`).
+    /// The interpreter empties those slots so a moved channel end closes
+    /// when its new owner is done with it (#2037); lowering takes the value
+    /// out of a slot it reaches by address.
     pub moving_reads: std::collections::HashSet<NodeId>,
+    /// The captures each carrying closure takes. Worked out by the
+    /// ownership pass.
     pub moved_captures: HashMap<NodeId, Vec<String>>,
     /// Assignments whose new value is built out of the old one, so the slot's
     /// old value isn't released before the write (`rask_ownership`). Worked out
@@ -799,6 +810,9 @@ pub struct TypedProgram {
     /// parameter's argument comes from. The checker placed them where it knew
     /// the callee; `attach_derived` writes them into the call.
     pub arg_places: HashMap<NodeId, Vec<PlacedArg>>,
+    /// What each call's parameters do with their arguments, by call node:
+    /// the declared callee's modes, read where the checker resolved it.
+    pub call_modes: HashMap<NodeId, CallModes>,
     /// Placed calls whose arguments are bound first, by call.
     pub arg_hoists: HashMap<NodeId, ArgHoist>,
     /// Function name → inferred return type, for functions that don't declare one

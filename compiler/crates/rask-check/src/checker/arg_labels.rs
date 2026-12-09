@@ -190,6 +190,10 @@ impl TypeChecker {
     /// checks to report.
     pub(super) fn place_method_args(&mut self, call_node: Option<NodeId>, sig: &MethodSig, args: Vec<Type>) -> Vec<Type> {
         let Some(call) = call_node else { return args };
+        self.call_modes.entry(call).or_insert_with(|| super::CallModes {
+            takes_self: sig.self_param == rask_types::SelfParam::Take,
+            params: sig.params.iter().map(|(_, m)| *m).collect(),
+        });
         // A call can be resolved more than once; the first placement stands.
         if let Some(placed) = self.arg_places.get(&call) {
             return self.apply_placement(placed, args);

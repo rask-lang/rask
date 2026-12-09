@@ -17,6 +17,9 @@ pub enum SymbolKind {
         /// Whether this binding is mutable (let vs const).
         mutable: bool,
     },
+    /// A module-level `const`. Read like a variable, but nothing owns it:
+    /// reading one copies the value out, never moves it.
+    Constant,
     /// A function parameter.
     Parameter {
         /// Whether this parameter takes ownership.

@@ -972,14 +972,12 @@ pub fn ownership_diagnostics(
 }
 
 /// Work out the facts lowering, mono and the interpreter read from the
-/// ownership walk (which closures escape, which reads move, which ensures a
-/// move cancels, which writes build on the old value) and store them on
+/// ownership walk (which closures escape, which ensures a move cancels, which writes build on the old value) and store them on
 /// `typed`. The verdict itself comes from MIR (`ownership_diagnostics`).
 pub fn attach_ownership_facts(typed: &mut TypedProgram, decls: &[Decl], stdlib_decls: &[Decl]) {
     let facts = rask_ownership::check_ownership(typed, decls, stdlib_decls);
     typed.escaping_closures = facts.escaping_closures;
     typed.closure_captures = facts.closure_captures;
-    typed.moving_reads = facts.moving_reads;
     typed.moved_captures = facts.moved_captures;
     typed.ensure_cancels = facts.ensure_cancels;
     typed.ensure_subjects = facts.ensure_subjects;

@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+//! Which reads of a name hand its value to a new owner.
+//!
+//! `let b = a`, `consume(a)` into a `take` parameter, `return a`, `Pair(a, 1)`,
+//! `Heap(a)`: the value leaves `a` there, unless its type is Copy. This is a
+//! fact about where the read sits and the callee it sits in, so it is read off
+//! the checked tree and the modes the checker recorded for each call
+//! (`TypedProgram::call_modes`). Whether the program may do it is the
+//! ownership check's question, on MIR.
+//!
+//! Lowering reads these to take a value out of a slot it reaches by address;
+//! the interpreter empties the name, so the last owner of a channel end is the
+//! one that drops it (#2037).
+
+use std::collections::HashSet;
+
+use rask_ast::decl::{Decl, DeclKind, FnDecl, TypeParam};
+use rask_ast::expr::{Expr, ExprKind};
+use rask_ast::stmt::{Stmt, StmtKind};
+use rask_ast::ty::ParamMode;
+use rask_ast::visit::{visit_body, Visit};
+use rask_ast::NodeId;
+use rask_types::{Type, TypeDef};
+
+use crate::{CopyVerdict, TypedProgram};
+
+/// Every read in `bodies` that hands its value on. Run on the rewritten
+/// declarations: placed arguments are in parameter order there, which is the
+/// order `call_modes` lists.
+pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> HashSet<NodeId> {
+    let mut found = Found {
+        typed,
+        params: Vec::new(),
+        copy_params: Vec::new(),
+        scrutinees: HashSet::new(),
+        out: HashSet::new(),
+    };
+    for decls in bodies {
+        for decl in decls.iter() {
+            match &decl.kind {
+                DeclKind::Fn(f) => found.body(f, &[], &[]),
+                DeclKind::Struct(s) => s.methods.iter().for_each(|m| found.body(m, &[], &s.type_params)),
+                DeclKind::Enum(e) => e.methods.iter().for_each(|m| found.body(m, &[], &e.type_params)),
+                DeclKind::Interface(t) => t.methods.iter().for_each(|m| found.body(m, &[], &[])),
+                DeclKind::Impl(i) => {
+                    let header = crate::header_type_params(i, &typed.types);
+                    i.methods.iter().for_each(|m| found.body(m, &header, &i.where_bounds));
+                }
+                DeclKind::Test(t) => found.list(&t.body),
+                DeclKind::Benchmark(b) => found.list(&b.body),
+                DeclKind::Const(_)
+                | DeclKind::Import(_)
+                | DeclKind::Export(_)
+                | DeclKind::CImport(_)
+                | DeclKind::TypeAlias(_)
+                | DeclKind::Union(_)
+                | DeclKind::Extern(_)
+                | DeclKind::Annotation(_) => {}
+            }
+        }
+    }
+    found.out
+}
+
+struct Found<'a> {
+    typed: &'a TypedProgram,
+    /// The type parameters in scope, and which of them are bounded Copy.
+    params: Vec<String>,
+    copy_params: Vec<String>,
+    /// `match (a, b)`: a tuple built only to be matched on. Its parts are
+    /// looked at in place, not moved into it.
+    scrutinees: HashSet<NodeId>,
+    out: HashSet<NodeId>,
+}
+
+impl Found<'_> {
+    fn body(&mut self, f: &FnDecl, header: &[String], owner: &[TypeParam]) {
+        self.params = header.to_vec();
+        self.params.extend(owner.iter().map(|p| p.name.clone()));
+        self.params.extend(rask_ast::type_params::signature_type_param_names(f));
+        self.copy_params = owner
+            .iter()
+            .chain(&f.type_params)
+            .filter(|p| p.bounds.iter().any(|b| b.ty.name().is_some_and(|n| crate::bound_implies_copy(&n))))
+            .map(|p| p.name.clone())
+            .collect();
+        self.list(&f.body);
+    }
+
+    fn list(&mut self, body: &[Stmt]) {
+        visit_body(body, self);
+    }
+
+    /// A value going to a new owner: the name it reads, through the blocks
+    /// and branches that yield it.
+    fn hand_on(&mut self, e: &Expr) {
+        match &e.kind {
+            ExprKind::Ident(_) => {
+                if self.moves(e) {
+                    self.out.insert(e.id);
+                }
+            }
+            ExprKind::Block(stmts) => {
+                if let Some(Stmt { kind: StmtKind::Expr(tail), .. }) = stmts.last() {
+                    self.hand_on(tail);
+                }
+            }
+            ExprKind::If { then_branch, else_branch, .. } | ExprKind::IfLet { then_branch, else_branch, .. } => {
+                self.hand_on(then_branch);
+                if let Some(e) = else_branch {
+                    self.hand_on(e);
+                }
+            }
+            ExprKind::Match { arms, .. } => arms.iter().for_each(|a| self.hand_on(&a.body)),
+            // `make() catch e => fallback`: the fallback is the value when
+            // the call fails.
+            ExprKind::Catch { clause, .. } => self.hand_on(&clause.body),
+            _ => {}
+        }
+    }
+
+    /// Whether a read of this node's type moves: anything but Copy, a type
+    /// parameter without a Copy bound included (type.generics/G1a).
+    fn moves(&self, e: &Expr) -> bool {
+        // A module `const` has no owner to take it from: each read is a
+        // fresh copy of the value.
+        let constant = self.typed.resolutions.get(&e.id).and_then(|s| self.typed.symbols.get(*s));
+        if constant.is_some_and(|s| matches!(s.kind, rask_resolve::SymbolKind::Constant)) {
+            return false;
+        }
+        let Some(ty) = self.typed.node_types.get(&e.id) else { return false };
+        let is_param = |n: &str| self.params.iter().any(|p| p == n);
+        let copy_param = |n: &str| self.copy_params.iter().any(|p| p == n);
+        self.typed.types.copy_verdict_with(ty, &is_param, &copy_param) != CopyVerdict::Copy
+    }
+
+    /// `Shape.Circle(r)`: a variant built from its payload.
+    fn names_a_variant(&self, object: &Expr, method: &str) -> bool {
+        let Some(name) = object.name() else { return false };
+        let Some(id) = self.typed.types.get_type_id(name) else { return false };
+        matches!(self.typed.types.get(id), Some(TypeDef::Enum { variants, .. }) if variants.iter().any(|(v, _)| v == method))
+    }
+
+    /// `Config(port: 1, ..base)` moves out of `base` the fields it fills,
+    /// so `base` goes when one of them isn't Copy.
+    fn spread_takes(&self, lit: &Expr, listed: &[String]) -> bool {
+        let Some(ty) = self.typed.node_types.get(&lit.id) else { return false };
+        let (Type::Named(id) | Type::Generic { base: id, .. }) = ty else { return false };
+        let Some(TypeDef::Struct { fields, .. }) = self.typed.types.get(*id) else { return false };
+        let is_param = |n: &str| self.params.iter().any(|p| p == n);
+        let copy_param = |n: &str| self.copy_params.iter().any(|p| p == n);
+        fields
+            .iter()
+            .filter(|(n, _)| !listed.contains(n))
+            .any(|(_, t)| self.typed.types.copy_verdict_with(t, &is_param, &copy_param) != CopyVerdict::Copy)
+    }
+}
+
+impl<'a> Visit<'a> for Found<'_> {
+    fn stmt(&mut self, stmt: &'a Stmt) -> bool {
+        match &stmt.kind {
+            StmtKind::Let { init, .. }
+            | StmtKind::Mut { init, .. }
+            | StmtKind::LetTuple { init, .. }
+            | StmtKind::MutTuple { init, .. } => self.hand_on(init),
+            StmtKind::Assign { value, op: None, .. } => self.hand_on(value),
+            StmtKind::Return(Some(value)) => self.hand_on(value),
+            _ => {}
+        }
+        true
+    }
+
+    fn expr(&mut self, e: &'a Expr) -> bool {
+        match &e.kind {
+            ExprKind::Call { args, .. } => {
+                if let Some(modes) = self.typed.call_modes.get(&e.id) {
+                    for (arg, mode) in args.iter().zip(&modes.params) {
+                        if *mode == ParamMode::Take {
+                            self.hand_on(&arg.expr);
+                        }
+                    }
+                }
+            }
+            ExprKind::MethodCall { object, method, args, .. } => {
+                if self.names_a_variant(object, method) {
+                    args.iter().for_each(|a| self.hand_on(&a.expr));
+                } else if let Some(modes) = self.typed.call_modes.get(&e.id) {
+                    for (arg, mode) in args.iter().zip(&modes.params) {
+                        if *mode == ParamMode::Take {
+                            self.hand_on(&arg.expr);
+                        }
+                    }
+                }
+            }
+            ExprKind::Match { scrutinee: s, .. } | ExprKind::IfLet { expr: s, .. } | ExprKind::IsPattern { expr: s, .. } => {
+                if matches!(s.kind, ExprKind::Tuple(_)) {
+                    self.scrutinees.insert(s.id);
+                }
+            }
+            ExprKind::Tuple(_) if self.scrutinees.contains(&e.id) => {}
+            ExprKind::Tuple(parts) | ExprKind::Array(parts) => parts.iter().for_each(|p| self.hand_on(p)),
+            ExprKind::StructLit { fields, spread, .. } => {
+                fields.iter().for_each(|f| self.hand_on(&f.value));
+                if let Some(base) = spread {
+                    let listed: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
+                    if self.spread_takes(e, &listed) {
+                        self.hand_on(base);
+                    }
+                }
+            }
+            ExprKind::Unary { op: rask_ast::expr::UnaryOp::Heap, operand } => self.hand_on(operand),
+            _ => {}
+        }
+        true
+    }
+}

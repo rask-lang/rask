@@ -89,6 +89,7 @@ fn kind_label(kind: &rask_resolve::SymbolKind) -> &'static str {
         rask_resolve::SymbolKind::Variable { mutable } => {
             if *mutable { "Variable (mutable)" } else { "Variable" }
         }
+        rask_resolve::SymbolKind::Constant => "Constant",
         rask_resolve::SymbolKind::Parameter { .. } => "Parameter",
         rask_resolve::SymbolKind::Function { .. } => "Function",
         rask_resolve::SymbolKind::Struct { .. } => "Struct",

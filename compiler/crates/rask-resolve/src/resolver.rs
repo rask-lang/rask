@@ -875,7 +875,7 @@ impl Resolver {
                 DeclKind::Const(c) if c.is_pub => {
                     let sym_id = self.symbols.insert(
                         c.name.clone(),
-                        SymbolKind::Variable { mutable: false },
+                        SymbolKind::Constant,
                         c.ty.clone(),
                         Span::new(0, 0),
                         true,
@@ -949,7 +949,7 @@ impl Resolver {
                     self.check_shadows_import(&const_decl.name, decl.span);
                     let sym_id = self.symbols.insert(
                         const_decl.name.clone(),
-                        SymbolKind::Variable { mutable: false },
+                        SymbolKind::Constant,
                         const_decl.ty.clone(),
                         decl.span,
                         const_decl.is_pub,
@@ -2005,7 +2005,7 @@ impl Resolver {
         // A local with the import's name hides it: in `func f(time: i64)`,
         // reading `time` reads the parameter.
         let local = self.scopes.lookup(root).and_then(|id| self.symbols.get(id)).is_some_and(|sym| {
-            matches!(sym.kind, SymbolKind::Variable { .. } | SymbolKind::Parameter { .. })
+            matches!(sym.kind, SymbolKind::Variable { .. } | SymbolKind::Constant | SymbolKind::Parameter { .. })
         });
         if local {
             return;
@@ -3104,7 +3104,7 @@ impl Resolver {
                     // `MAX_RETRIES => …` compares against the constant
                     // (type.enums/PM9). Capitals never bind, so only a
                     // capitalised name can mean one.
-                    SymbolKind::Variable { mutable: false } => {
+                    SymbolKind::Variable { mutable: false } | SymbolKind::Constant => {
                         !rask_ast::expr::pattern_name_binds(name)
                     }
                     _ => false,
@@ -3206,7 +3206,7 @@ impl Resolver {
                     self.note_use(name, pattern.span);
                     // A constant read here is a use like any other.
                     if let Some(id) = self.scopes.lookup(name) {
-                        if matches!(self.symbols.get(id).map(|s| &s.kind), Some(SymbolKind::Variable { .. })) {
+                        if matches!(self.symbols.get(id).map(|s| &s.kind), Some(SymbolKind::Variable { .. } | SymbolKind::Constant)) {
                             self.resolutions.insert(pattern.id, id);
                         }
                     }

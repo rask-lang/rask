@@ -391,7 +391,9 @@ fn calls_a_closure(checker: &OwnershipChecker<'_>, stmt: &Stmt) -> bool {
                     .is_some_and(|sym| {
                         matches!(
                             sym.kind,
-                            rask_resolve::SymbolKind::Variable { .. } | rask_resolve::SymbolKind::Parameter { .. }
+                            rask_resolve::SymbolKind::Variable { .. }
+                                | rask_resolve::SymbolKind::Constant
+                                | rask_resolve::SymbolKind::Parameter { .. }
                         )
                     });
                 hit |= local;

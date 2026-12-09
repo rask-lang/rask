@@ -40,7 +40,7 @@ pub use unreachable::Leaves;
 pub use derive::WrapperFns;
 pub(crate) mod resolved_types;
 
-pub use type_defs::{CContext, Callee, ConformanceCall, LiteralConversion, LiteralValue, TypedProgram, WrapperMethod, PlacedArg, receiver_name, ErasedError};
+pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConversion, LiteralValue, TypedProgram, WrapperMethod, PlacedArg, receiver_name, ErasedError};
 pub use type_table::{primitive_spelling, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook};
 pub use operators::{operator_interface, OperatorTarget};
 pub use inference::{TypeConstraint, InferenceContext};
@@ -651,6 +651,9 @@ pub struct TypeChecker {
     /// Calls whose labels or defaults moved their arguments: call → where each
     /// parameter's argument comes from (`arg_labels`).
     pub(super) arg_places: HashMap<NodeId, Vec<arg_labels::Placement>>,
+    /// What each call's parameters do with their arguments. See
+    /// `TypedProgram::call_modes`.
+    pub(super) call_modes: HashMap<NodeId, type_defs::CallModes>,
     /// Placed calls whose arguments are bound to temporaries first
     /// (`arg_labels::plan_hoist`).
     pub(super) arg_hoists: HashMap<NodeId, arg_labels::ArgHoist>,
@@ -875,6 +878,7 @@ impl TypeChecker {
             type_test_patterns: std::collections::HashSet::new(),
             struct_shorthand_patterns: std::collections::HashSet::new(),
             arg_places: HashMap::new(),
+            call_modes: HashMap::new(),
             arg_hoists: HashMap::new(),
             pending_result_validations: Vec::new(),
             pending_catch_void_checks: Vec::new(),
@@ -1422,6 +1426,7 @@ impl TypeChecker {
             // Ownership fills this in; the checker has no say in it.
             escaping_closures: std::collections::HashSet::new(),
             closure_captures: HashMap::new(),
+            // Filled by `typecheck` once the bodies are rewritten.
             moving_reads: std::collections::HashSet::new(),
             moved_captures: HashMap::new(),
             field_reuses: std::collections::HashSet::new(),
@@ -1440,6 +1445,7 @@ impl TypeChecker {
             fn_sigs,
             type_test_patterns: self.type_test_patterns,
             struct_shorthand_patterns: self.struct_shorthand_patterns,
+            call_modes: self.call_modes,
             arg_hoists: self
                 .arg_hoists
                 .into_iter()
@@ -1789,6 +1795,8 @@ pub fn typecheck(
     errors.extend(crate::repeat_copy::check(decls, &typed));
     errors.extend(crate::c_callbacks::check(decls, &typed));
     typed.attach_derived(decls);
+    // After the rewrite: placed arguments are in parameter order there.
+    typed.moving_reads = crate::moving_reads::find(&typed, &[decls]);
     (typed, errors)
 }
 

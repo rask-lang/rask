@@ -101,6 +101,7 @@ fn identifier_completion(source: &str, offset: usize, cached: &CompilationResult
                 let kw = if *mutable { "mut" } else { "let" };
                 (CompletionItemKind::VARIABLE, kw.to_string())
             }
+            rask_resolve::SymbolKind::Constant => (CompletionItemKind::CONSTANT, "const".to_string()),
             rask_resolve::SymbolKind::Parameter { .. } => (CompletionItemKind::VARIABLE, "param".to_string()),
             rask_resolve::SymbolKind::EnumVariant { .. } => (CompletionItemKind::ENUM_MEMBER, "variant".to_string()),
             rask_resolve::SymbolKind::BuiltinType { .. } => (CompletionItemKind::CLASS, "type".to_string()),

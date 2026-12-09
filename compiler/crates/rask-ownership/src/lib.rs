@@ -73,12 +73,6 @@ pub struct OwnershipResult {
     /// the slot is left empty. Otherwise a panic after the hand-over finds
     /// the value in both places.
     pub mutate_param_moves: HashSet<rask_ast::NodeId>,
-    /// Names read whole and handed to a new owner (`let b = a`, `consume(a)`
-    /// with a `take` parameter), by the `Ident` expression. The interpreter
-    /// empties the slot there, so the last owner of a channel end is the one
-    /// that drops it: a `Sender` given away and still held by its old name
-    /// kept the channel open (#2037).
-    pub moving_reads: HashSet<rask_ast::NodeId>,
     /// The captures each carrying closure takes out of its frame, by closure
     /// node. The non-Copy subset of `closure_captures` that the frame no
     /// longer owns afterwards; the interpreter empties those slots (#2037).
@@ -356,8 +350,6 @@ pub struct OwnershipChecker<'a> {
     refills_after_move: HashSet<rask_ast::NodeId>,
     /// See `OwnershipResult::mutate_param_moves`.
     mutate_param_moves: HashSet<rask_ast::NodeId>,
-    /// See `OwnershipResult::moving_reads`.
-    moving_reads: HashSet<rask_ast::NodeId>,
     /// See `OwnershipResult::moved_captures`.
     moved_captures: HashMap<rask_ast::NodeId, Vec<String>>,
     /// See `OwnershipResult::consuming_tasks`.
@@ -551,7 +543,6 @@ impl<'a> OwnershipChecker<'a> {
             lent_captures: HashMap::new(),
             refills_after_move: HashSet::new(),
             mutate_param_moves: HashSet::new(),
-            moving_reads: HashSet::new(),
             moved_captures: HashMap::new(),
             consuming_tasks: HashSet::new(),
             carrying_tasks: HashSet::new(),
@@ -688,7 +679,6 @@ impl<'a> OwnershipChecker<'a> {
             lent_captures: self.lent_captures,
             refills_after_move: self.refills_after_move,
             mutate_param_moves: self.mutate_param_moves,
-            moving_reads: self.moving_reads,
             moved_captures: self.moved_captures,
             consuming_tasks: self.consuming_tasks,
             quiet_loops: self.quiet_loops,
@@ -1757,14 +1747,7 @@ impl<'a> OwnershipChecker<'a> {
             StmtKind::Return(expr) => {
                 if let Some(expr) = expr {
                     self.check_expr(expr);
-                    // `return x` hands `x` itself on, the move `handle_assignment`
-                    // makes for `let y = x`. Recorded as a moving read so that a
-                    // sequence loop's body, which reaches `x` through a capture,
-                    // takes it out of the frame rather than copying it.
                     let whole = self.moved_whole(expr);
-                    if whole.is_some() {
-                        self.moving_reads.insert(expr.id);
-                    }
                     self.consume_returned_resources(expr);
                     self.give_away_if_lent(expr, Some("return"));
                     // The value leaves with the return, before the scope's
@@ -3592,9 +3575,6 @@ impl<'a> OwnershipChecker<'a> {
                             BindingState::PointerDead { .. } => {}
                         }
                     }
-                    if matches!(expr.kind, ExprKind::Ident(_)) {
-                        self.moving_reads.insert(expr.id);
-                    }
                     self.mark_moved(source_name, span);
                 }
             }
@@ -5307,7 +5287,6 @@ impl<'a> OwnershipChecker<'a> {
                 if self.mutate_params.contains_key(name) {
                     self.mutate_param_moves.insert(arg_expr.id);
                 }
-                self.moving_reads.insert(arg_expr.id);
                 self.consume_binding(name, arg_expr.span, sink);
             }
         }
