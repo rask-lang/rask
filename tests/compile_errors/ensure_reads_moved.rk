@@ -138,6 +138,24 @@ func closed_twice() {
     ensure c.close("second")
 }
 
+// The same with the second in a block: it runs at the block's end.
+func closed_twice_in_block() {
+    let c = Conn(id: 12)
+    ensure c.close("outer")
+    {
+        // ERROR: the outer cleanup closes `c` too [E0977]
+        ensure c.close("inner")
+    }
+}
+
+// A field, then the whole that holds it: `p.close()` closes `p.a` as well.
+func field_then_whole() {
+    let p = Pair(a: Conn(id: 13), b: Conn(id: 14))
+    ensure p.a.close("a")
+    // ERROR: `p.a` would be closed twice [E0977]
+    ensure p.close()
+}
+
 // The later cleanup runs first, so the earlier one reads `tag` after it's gone.
 func read_after_cleanup() {
     mut tag: Vec<string> = Vec.new()

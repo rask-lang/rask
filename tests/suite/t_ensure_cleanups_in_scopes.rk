@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Several ensures in a nested block or a loop body run at that scope's end,
+// last first. A cleanup that reads a value an earlier one closes, or a value
+// given away after the scope ended, is fine (#2179).
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func peek(self) -> i64 {
+        return self.id
+    }
+    func close(take self) {
+        println("close {self.id}")
+    }
+}
+
+func eat(take c: Conn) {
+    c.close()
+}
+
+func sink(take v: Vec<string>) -> u64 {
+    return v.len()
+}
+
+func main() {
+    for i in 0..2 {
+        let c = Conn(id: i)
+        ensure c.close()
+        ensure println("peek {c.peek()}")
+    }
+    {
+        let c = Conn(id: 5)
+        ensure c.close()
+        ensure println("peek {c.peek()}")
+    }
+    mut v: Vec<string> = Vec.new()
+    v.push("a")
+    {
+        ensure println("len {v.len()}")
+    }
+    println("n {sink(v)}")
+    // A cancelled ensure doesn't count against the next one on a new value.
+    mut c = Conn(id: 7)
+    ensure c.close()
+    eat(c)
+    c = Conn(id: 8)
+    ensure c.close()
+    println("body")
+}

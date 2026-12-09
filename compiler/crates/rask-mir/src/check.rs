@@ -1137,13 +1137,23 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
         }
         e.used.iter().any(|u| overlap(u, g)).then_some(EnsureNeeds::Reads)
     };
+    // Giving `g` away cancels `e`: it is what the cleanup consumes, or holds it.
+    let cancels = |e: &Ensure, g: &Place| e.consumed.iter().any(|c| c.0 == g.0 && within(&g.1, &c.1));
+    // Statements lowered from a cleanup's body, wherever the cleanup was
+    // copied to, carry spans inside the `ensure` statement's.
+    let in_cleanup_body = |at: Span| {
+        at.end > at.start
+            && ensures.iter().any(|e| e.at.file_id == at.file_id && e.at.start <= at.start && at.end <= e.at.end)
+    };
     // The ensures registered when each one was: by the time its body runs,
     // it and every later one have run, and these are what's left (LIFO).
     let earlier: std::cell::RefCell<HashMap<usize, std::collections::BTreeSet<usize>>> = Default::default();
     let run = |bi: usize, state: &mut std::collections::BTreeSet<usize>, report: &mut dyn FnMut(usize, LocalId, EnsureNeeds, Span)| {
         let block = &func.blocks[bi];
-        let in_cleanup = body_of.contains_key(&bi);
-        if let Some(e) = body_of.get(&bi) {
+        // A cleanup's body at the function's exits; entering it leaves only
+        // the ensures registered before it owed.
+        let template = body_of.get(&bi);
+        if let Some(e) = template {
             let earlier = earlier.borrow();
             state.retain(|x| earlier.get(e).is_some_and(|b| b.contains(x)));
         }
@@ -1155,24 +1165,40 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
                     state.insert(e);
                     continue;
                 }
-                // The pop opens a cleanup body, and entering the body
-                // already left only the ensures registered before it.
-                MirStmtKind::EnsureHookPop { .. } => continue,
+                // The pop opens a cleanup body: the last ensure owed is the
+                // one running. A template body already left it behind on
+                // entry; a copy inlined at a block's or loop body's end
+                // leaves it here.
+                MirStmtKind::EnsureHookPop { .. } => {
+                    if !(si == 0 && template.is_some()) {
+                        if let Some(&last) = state.iter().next_back() {
+                            state.remove(&last);
+                        }
+                    }
+                    continue;
+                }
                 _ => {}
             }
+            let in_cleanup = in_cleanup_body(stmt.span);
+            let mut cancelled = Vec::new();
             for g in given(stmt) {
                 for &e in state.iter() {
                     // Giving away what an owed ensure consumes cancels it,
                     // but not from inside another cleanup: that is the
                     // same value cleaned up twice.
-                    let twice = || {
-                        (in_cleanup && ensures[e].consumed.iter().any(|c| c.0 == g.0 && within(&c.1, &g.1)))
+                    let n = judge(&ensures[e], &g).or_else(|| {
+                        (in_cleanup && ensures[e].consumed.iter().any(|c| overlap(c, &g)))
                             .then_some(EnsureNeeds::CleanedTwice)
-                    };
-                    if let Some(n) = judge(&ensures[e], &g).or_else(twice) {
-                        report(e, g.0, n, stmt.span);
+                    });
+                    match n {
+                        Some(n) => report(e, g.0, n, stmt.span),
+                        None if cancels(&ensures[e], &g) => cancelled.push(e),
+                        None => {}
                     }
                 }
+            }
+            for e in cancelled {
+                state.remove(&e);
             }
         }
         if let MirTerminatorKind::Return { value: Some(op) } | MirTerminatorKind::CleanupReturn { value: Some(op), .. } =
