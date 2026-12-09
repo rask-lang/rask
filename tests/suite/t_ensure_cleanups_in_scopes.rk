@@ -25,7 +25,7 @@ func sink(take v: Vec<string>) -> u64 {
     return v.len()
 }
 
-func main() {
+test "two ensures in a loop body and a block run last first" {
     for i in 0..2 {
         let c = Conn(id: i)
         ensure c.close()
@@ -36,17 +36,23 @@ func main() {
         ensure c.close()
         ensure println("peek {c.peek()}")
     }
+}
+
+test "a value read by a block's ensure can be given away after the block" {
     mut v: Vec<string> = Vec.new()
     v.push("a")
     {
         ensure println("len {v.len()}")
     }
-    println("n {sink(v)}")
-    // A cancelled ensure doesn't count against the next one on a new value.
+    assert sink(v) == 1
+}
+
+// A cancelled ensure doesn't count against the next one on a new value.
+test "a cancelled ensure doesn't clash with the next one" {
     mut c = Conn(id: 7)
     ensure c.close()
     eat(c)
     c = Conn(id: 8)
     ensure c.close()
-    println("body")
+    assert c.peek() == 8
 }
