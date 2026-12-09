@@ -1197,6 +1197,7 @@ mod tests {
             quiet_loops: std::collections::HashSet::new(),
             ensure_cancels: std::collections::HashMap::new(),
             ensure_subjects: std::collections::HashMap::new(),
+            ensure_capture_cancels: std::collections::HashMap::new(),
             task_bound_closures: std::collections::HashSet::new(),
             generic_closure_captures: std::collections::HashMap::new(),
             try_chain_placement: std::collections::HashMap::new(),

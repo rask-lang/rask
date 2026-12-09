@@ -92,12 +92,17 @@ impl Pass<'_> {
     /// statements after it in its block.
     fn watch(&mut self, ensure: NodeId, body: &[Stmt], rest: &[Stmt]) {
         // What the body consumes, by binding. Two parts of one binding: the
-        // ensure cleans up what holds both.
+        // ensure cleans up what holds both. A closure in the body consumes
+        // in its own frame: `c` in `ensure pool.consume(|take c| c.close())`
+        // is the closure's parameter.
         let mut subject: Option<(rask_resolve::SymbolId, String, Vec<String>)> = None;
         let mut several = false;
-        rask_ast::visit::walk_body(body, &mut |e| {
-            let ExprKind::Ident(name) = &e.kind else { return };
-            let (Some(given), Some(symbol)) = (self.consumed.get(&e.id), self.symbol(e)) else { return };
+        rask_ast::visit::walk_body_pruned(body, &mut |e| {
+            if matches!(e.kind, ExprKind::Closure { .. }) {
+                return false;
+            }
+            let ExprKind::Ident(name) = &e.kind else { return true };
+            let (Some(given), Some(symbol)) = (self.consumed.get(&e.id), self.symbol(e)) else { return true };
             for (path, _) in given {
                 match &mut subject {
                     None => subject = Some((symbol, name.clone(), path.clone())),
@@ -108,6 +113,7 @@ impl Pass<'_> {
                     Some(_) => several = true,
                 }
             }
+            true
         });
         // A cleanup of two bindings can't stand down for one of them without
         // skipping the other.
