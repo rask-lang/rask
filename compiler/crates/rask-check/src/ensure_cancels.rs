@@ -31,8 +31,7 @@ pub struct EnsureFacts {
     /// Ensure → the binding its cleanup consumes, when it consumes one.
     pub subjects: HashMap<NodeId, String>,
     /// Closure (a task's block too) → the ensures whose subject it names. It cancels
-    /// them when it takes that capture, which the ownership pass decides
-    /// (`moved_captures`).
+    /// them when it takes that capture (`closures::find`'s `moved`).
     pub capture_cancels: HashMap<NodeId, Vec<NodeId>>,
 }
 
@@ -97,7 +96,7 @@ impl Pass<'_> {
         // is the closure's parameter.
         let mut subject: Option<(rask_resolve::SymbolId, String, Vec<String>)> = None;
         let mut several = false;
-        let own = self.typed.ensure_locals.get(&ensure).cloned().unwrap_or(0..0);
+        let own = self.typed.body_locals.get(&ensure).cloned().unwrap_or(0..0);
         rask_ast::visit::walk_body_pruned(body, &mut |e| {
             if matches!(e.kind, ExprKind::Closure { .. }) {
                 return false;

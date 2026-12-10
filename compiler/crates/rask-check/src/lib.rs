@@ -11,6 +11,7 @@ mod unused_results;
 mod size_fences;
 mod bodies;
 pub mod lent_items;
+pub mod closures;
 pub mod ensure_cancels;
 pub mod quiet_loops;
 pub mod moving_reads;

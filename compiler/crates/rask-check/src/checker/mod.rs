@@ -1383,7 +1383,7 @@ impl TypeChecker {
         let program = TypedProgram {
             symbols: self.resolved.symbols,
             resolutions: self.resolved.resolutions,
-            ensure_locals: self.resolved.ensure_locals,
+            body_locals: self.resolved.body_locals,
             types: self.types,
             node_types,
             call_type_args,
@@ -1434,8 +1434,6 @@ impl TypeChecker {
             quiet_loops: std::collections::HashSet::new(),
             ensure_cancels: std::collections::HashMap::new(),
             ensure_subjects: std::collections::HashMap::new(),
-            ensure_capture_cancels: std::collections::HashMap::new(),
-            // The ownership pass works these out; the driver writes them back.
             task_bound_closures: std::collections::HashSet::new(),
             generic_closure_captures: HashMap::new(),
             lent_captures: HashMap::new(),
@@ -1806,9 +1804,29 @@ pub fn typecheck(
     let (moving_reads, consumed) = crate::moving_reads::find(&typed, &all);
     typed.moving_reads = moving_reads;
     let ensures = crate::ensure_cancels::find(&typed, &consumed, &all);
+    let closures = crate::closures::find(&typed, &typed.moving_reads, &ensures.subjects, &all);
     typed.ensure_cancels = ensures.cancels;
     typed.ensure_subjects = ensures.subjects;
-    typed.ensure_capture_cancels = ensures.capture_cancels;
+    typed.escaping_closures = closures.escaping;
+    typed.closure_captures = closures.captures;
+    typed.lent_captures = closures.lent;
+    typed.moved_captures = closures.moved;
+    typed.task_bound_closures = closures.task_bound;
+    typed.generic_closure_captures = closures.generic;
+    // A closure or task cancels an ensure where it takes the ensure's
+    // subject as a capture.
+    for (at, ensures) in ensures.capture_cancels {
+        let taken = typed.moved_captures.get(&at);
+        for ensure in ensures {
+            let subject = typed.ensure_subjects.get(&ensure);
+            if subject.is_some_and(|s| taken.is_some_and(|t| t.contains(s))) {
+                let entry = typed.ensure_cancels.entry(at).or_default();
+                if !entry.contains(&ensure) {
+                    entry.push(ensure);
+                }
+            }
+        }
+    }
     typed.quiet_loops = crate::quiet_loops::find(&typed, &all);
     (typed, errors)
 }

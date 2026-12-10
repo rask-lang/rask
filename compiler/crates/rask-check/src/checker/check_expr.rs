@@ -2299,8 +2299,8 @@ impl TypeChecker {
                     self.ctx.add_constraint(TypeConstraint::Equal(Type::Bool, ty, a.expr.span));
                 }
                 // What the block captures, and whether any of it may not cross
-                // to another task, is the ownership pass's to answer: it knows
-                // each closure's captures (`check_task_crossing`).
+                // to another task, is answered later: `closures::find` works
+                // out the captures, MIR's task view rejects the crossing.
                 let body_ty = self.infer_expr(body);
                 let result = match self.ctx.apply(&body_ty) {
                     Type::Fn { ret, .. } => *ret,

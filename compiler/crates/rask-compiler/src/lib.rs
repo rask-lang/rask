@@ -971,31 +971,10 @@ pub fn ownership_diagnostics(
     }
 }
 
-/// Work out the facts lowering, mono and the interpreter read from the
-/// ownership walk (which closures escape and what they take, which writes build on the old value) and store them on
-/// `typed`. The verdict itself comes from MIR (`ownership_diagnostics`).
+/// Work out which writes build on the old value (`field_reuses`) and store
+/// them on `typed`. Every other fact lowering reads comes from the checker;
+/// the verdict itself comes from MIR (`ownership_diagnostics`).
 pub fn attach_ownership_facts(typed: &mut TypedProgram, decls: &[Decl], stdlib_decls: &[Decl]) {
-    let facts = rask_ownership::check_ownership(typed, decls, stdlib_decls);
-    typed.escaping_closures = facts.escaping_closures;
-    typed.closure_captures = facts.closure_captures;
-    typed.moved_captures = facts.moved_captures;
-    typed.task_bound_closures = facts.task_bound_closures;
-    typed.generic_closure_captures = facts.generic_closure_captures;
-    typed.lent_captures = facts.lent_captures;
-    // A closure or task cancels an ensure where it takes the ensure's subject
-    // as a capture.
-    for (at, ensures) in std::mem::take(&mut typed.ensure_capture_cancels) {
-        let taken = typed.moved_captures.get(&at);
-        for ensure in ensures {
-            let subject = typed.ensure_subjects.get(&ensure);
-            if subject.is_some_and(|s| taken.is_some_and(|t| t.contains(s))) {
-                let entry = typed.ensure_cancels.entry(at).or_default();
-                if !entry.contains(&ensure) {
-                    entry.push(ensure);
-                }
-            }
-        }
-    }
     // Every body's, the stdlib's as well as the program's.
     typed.field_reuses = rask_ownership::field_reuses(typed, &[decls, stdlib_decls], &[stdlib_decls, decls]);
 }
