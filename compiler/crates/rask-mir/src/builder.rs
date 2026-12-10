@@ -43,6 +43,7 @@ impl BlockBuilder {
             declared_params: Default::default(),
             inlined_params: Default::default(),
             borrowed_captures: Default::default(),
+            cleanup_copies: Default::default(),
             linear_locals: Default::default(),
             empty_values: Default::default(),
             views: Default::default(),
@@ -419,6 +420,11 @@ impl BlockBuilder {
 
     pub fn borrow_capture(&mut self, capture: crate::BorrowedCapture) {
         self.function.borrowed_captures.push(capture);
+    }
+
+    /// Blocks made as a copy of a cleanup's body (`MirFunction::cleanup_copies`).
+    pub fn note_cleanup_copies(&mut self, blocks: impl IntoIterator<Item = (BlockId, BlockId)>) {
+        self.function.cleanup_copies.extend(blocks);
     }
 
     pub fn declare_param(&mut self, param: crate::function::DeclaredParam) {

@@ -1438,7 +1438,6 @@ dependencies = [
  "rask-mir",
  "rask-miri",
  "rask-mono",
- "rask-ownership",
  "rask-parser",
  "rask-resolve",
  "rask-stdlib",
@@ -1632,17 +1631,6 @@ dependencies = [
  "rask-check",
  "rask-layout",
  "rask-parser",
- "rask-resolve",
- "rask-stdlib",
- "rask-types",
-]
-
-[[package]]
-name = "rask-ownership"
-version = "0.7.0"
-dependencies = [
- "rask-ast",
- "rask-check",
  "rask-resolve",
  "rask-stdlib",
  "rask-types",

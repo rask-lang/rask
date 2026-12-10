@@ -27,7 +27,14 @@ pub fn check(decls: &[Decl], typed: &TypedProgram) -> Vec<TypeError> {
                     let Some(sym) = typed.resolutions.get(&x.id).and_then(|s| typed.symbols.get(*s)) else {
                         return;
                     };
-                    let local = matches!(sym.kind, SymbolKind::Variable { .. } | SymbolKind::Parameter { .. });
+                    // A module const counts too: MIR lowering gives a closure
+                    // its own copy of a const it reads, which is a capture.
+                    // Workaround until a closure body can load a const itself
+                    // (#2177).
+                    let local = matches!(
+                        sym.kind,
+                        SymbolKind::Variable { .. } | SymbolKind::Constant | SymbolKind::Parameter { .. }
+                    );
                     let inside = e.span.start <= sym.span.start && sym.span.end <= e.span.end;
                     if local && !inside && captured.is_none() {
                         captured = Some(sym.name.clone());

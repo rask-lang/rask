@@ -111,6 +111,7 @@ fn classify(kind: &SymbolKind) -> (u32, u32) {
             let mods = if *mutable { 0 } else { MOD_READONLY };
             (TYPE_VARIABLE, mods)
         }
+        SymbolKind::Constant => (TYPE_VARIABLE, MOD_READONLY),
         SymbolKind::Parameter { .. } => (TYPE_PARAMETER, 0),
         SymbolKind::Function { .. } => (TYPE_FUNCTION, 0),
         SymbolKind::ExternFunction { .. } => (TYPE_FUNCTION, 0),

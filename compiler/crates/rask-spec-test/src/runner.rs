@@ -247,8 +247,6 @@ fn check_front_end(code: &str) -> Result<(), (FailStage, String)> {
         return Err((FailStage::Typecheck, format!("{:?}", type_errors)));
     }
 
-    let mut typed = typed;
-    rask_compiler::attach_ownership_facts(&mut typed, &parse_result.decls, &stdlib_decls);
     let modules = rask_compiler::builtin_modules(&parse_result.decls);
     let found: Vec<_> = rask_compiler::ownership_diagnostics(&parse_result.decls, &typed, modules, &cfg, &[])
         .into_iter()

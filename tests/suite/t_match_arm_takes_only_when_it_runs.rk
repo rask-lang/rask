@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `match` arm that binds the whole value gives the variable away only when
+// that arm runs. The other arms leave the variable holding its value.
+
+enum State {
+    Idle
+    Busy(Vec<string>)
+}
+
+func advance(take s: State) -> State {
+    return State.Idle
+}
+
+// A `mutate` parameter matched with a whole-value arm: on the `Idle` arm the
+// caller's value stays where it is.
+func step(mutate state: State) -> string {
+    match state {
+        State.Idle => return "idle",
+        s => {
+            state = advance(s)
+            return "advanced"
+        }
+    }
+}
+
+enum Tok {
+    Word(string)
+    Num(i64)
+}
+
+func show(t: Tok) -> string {
+    return match t {
+        Tok.Word(s) => "word {s}",
+        Tok.Num(n) => "num {n}",
+    }
+}
+
+func long(n: i64) -> string {
+    return "long-heap-string-number-{n}-xxxxxxxxxxxxxxxxxxxx"
+}
+
+func run(start: i64) -> string {
+    mut out: Vec<Tok> = Vec.new()
+    mut t = Tok.Num(start)
+    if start > 5 {
+        t = Tok.Word(long(start))
+    }
+    match t {
+        Tok.Num(n) => {}
+        other => {
+            out.push(other)
+            t = Tok.Num(0)
+        }
+    }
+    return "{show(t)} {out.len()}"
+}
+
+test "a mutate parameter keeps its value on the other arms" {
+    mut st = State.Busy(["job"])
+    assert step(mutate st) == "advanced"
+    assert step(mutate st) == "idle"
+}
+
+test "a local keeps its value on the other arms" {
+    assert run(1) == "num 1 0"
+    assert run(9) == "num 0 1"
+}
+
+test "inside a sequence loop the other arms keep the value too" {
+    mut m: Map<string, i64> = Map.new()
+    m.insert("a", 1)
+    m.insert("b", 9)
+    mut kept: Vec<Tok> = Vec.new()
+    mut t = Tok.Num(1)
+    for k in m.keys() {
+        match t {
+            Tok.Num(n) => {
+                t = Tok.Word(long(m[k]))
+            }
+            other => {
+                kept.push(other)
+                t = Tok.Num(m[k])
+            }
+        }
+    }
+    assert kept.len() == 1
+}
+
+struct Bag {
+    items: Vec<string>,
+    tag: string,
+}
+
+func bag(n: i64) -> Bag {
+    mut v: Vec<string> = Vec.new()
+    v.push(long(n))
+    return Bag(items: v, tag: "t{n}")
+}
+
+// A guarded arm binds the value only once its guard passes. A failed guard
+// goes on to `_` with `s` still holding its value, and the refill below
+// replaces it.
+func keep_tagged(skip: string) -> string {
+    mut keep: Vec<Bag> = Vec.new()
+    mut s = bag(0)
+    for n in [1, 2, 3] {
+        match s {
+            other if other.tag != skip => keep.push(other),
+            _ => {}
+        }
+        s = bag(n)
+    }
+    return "{keep.len()} {s.tag}"
+}
+
+test "a guarded arm gives the value away only when its guard passes" {
+    assert keep_tagged("none") == "3 t3"
+    assert keep_tagged("t1") == "2 t3"
+}
+
+test "a guarded arm that only reads leaves the value in place" {
+    mut s = bag(5)
+    mut seen = 0
+    for n in [1, 2] {
+        match s {
+            other if other.tag == "t5" => {
+                seen += other.items.len()
+            }
+            _ => {}
+        }
+        s = bag(n)
+    }
+    assert seen == 1
+    assert s.tag == "t2"
+}

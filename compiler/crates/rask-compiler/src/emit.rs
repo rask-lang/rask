@@ -1057,6 +1057,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         EnsureNeeds::Reads => rask_mir::check::error::EnsureHold::Reads,
                         EnsureNeeds::PartOf(w) => rask_mir::check::error::EnsureHold::PartOf(w),
                         EnsureNeeds::AlsoCleans(o) => rask_mir::check::error::EnsureHold::AlsoCleans(o),
+                        EnsureNeeds::CleanedTwice => rask_mir::check::error::EnsureHold::CleanedTwice,
                     };
                     (K::EnsureReadsMoved { name, why, ensure_at }, at)
                 }

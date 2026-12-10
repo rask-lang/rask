@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `break tx` hands `tx` to the loop's value, like `let s = tx` would. The
+// interpreter kept the old name holding the sender too, so the channel
+// stayed open and draining it never ended (#2037).
+
+import async.{Channel, Receiver, Sender}
+
+func drain(rx: Receiver<i64>) -> i64 {
+    mut total = 0
+    while rx.receive() is i64 as m {
+        total += m
+    }
+    return total
+}
+
+func produce(take tx: Sender<i64>) {
+    tx.send(6) catch _ => panic("send")
+}
+
+test "a sender broken out of a loop has one owner" {
+    let (tx, rx) = Channel<i64>.buffered(16)
+    let s = loop {
+        break tx
+    }
+    produce(s)
+    assert drain(rx) == 6
+}

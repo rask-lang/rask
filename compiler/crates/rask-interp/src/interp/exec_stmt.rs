@@ -255,10 +255,15 @@ impl Interpreter {
             }
 
             StmtKind::Break { label, value } => {
+                let moves_from = self.pending_moves.len();
                 let val = match value {
                     Some(expr) => self.eval_expr(expr)?,
                     None => Value::Unit,
                 };
+                // `break tx` hands `tx` to the loop's value. The statement
+                // leaves by `Err`, which `exec_stmt` reads as "left before
+                // the hand-over", so the move completes here.
+                self.complete_moves(moves_from);
                 Err(RuntimeDiagnostic::new(
                     RuntimeError::Break(val, label.clone()),
                     stmt.span,

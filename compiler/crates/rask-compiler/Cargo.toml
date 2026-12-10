@@ -14,7 +14,6 @@ rask-resolve = { path = "../rask-resolve" }
 rask-types = { path = "../rask-types" }
 rask-layout = { path = "../rask-layout" }
 rask-check = { path = "../rask-check" }
-rask-ownership = { path = "../rask-ownership" }
 rask-effects = { path = "../rask-effects" }
 rask-diagnostics = { path = "../rask-diagnostics" }
 rask-stdlib = { path = "../rask-stdlib" }

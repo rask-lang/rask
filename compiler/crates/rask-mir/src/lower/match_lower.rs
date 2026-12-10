@@ -297,13 +297,7 @@ impl<'a> MirLowerer<'a> {
                     flat_err_ty.clone(), false, &scrutinee_ty,
                 );
             } else if let PatternKind::Ident(name) = &arm.pattern.kind {
-                let bind_local = self.builder.alloc_local(name.clone(), scrutinee_ty.clone());
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                    dst: bind_local,
-                    rvalue: MirRValue::Use(scrutinee_op.clone()),
-                }));
-                self.carry_view(bind_local, name, &scrutinee_op, arm.pattern.span);
-                self.locals.insert(name.clone(), (bind_local, scrutinee_ty.clone()));
+                self.bind_whole(&arm.pattern, arm.guard.is_some(), name, &scrutinee_op, &scrutinee_ty);
                 self.pattern_bound(&arm.pattern, scrutinee, &scrutinee_ty);
             }
 
@@ -315,7 +309,7 @@ impl<'a> MirLowerer<'a> {
                 self.builder.switch_to_block(guard_pass);
             }
 
-            let (body_val, arm_ty) = self.lower_expr(&arm.body)?;
+            let (body_val, arm_ty) = self.lower_arm_body(arm)?;
             if i == 0 {
                 result_ty = arm_ty;
             }
@@ -613,7 +607,7 @@ impl<'a> MirLowerer<'a> {
             } else {
                 Vec::new()
             };
-            self.bind_enum_row_name(&row.pat, &scrutinee_op, &scrutinee_ty);
+            self.bind_enum_row_name(&row.pat, arm.guard.is_some(), &scrutinee_op, &scrutinee_ty);
 
             // Where the value goes when this row turns out not to take it
             // after all: a literal in its variant pattern didn't match, or the
@@ -703,7 +697,7 @@ impl<'a> MirLowerer<'a> {
                 self.builder.switch_to_block(guard_pass_block);
             }
 
-            let (body_val, arm_ty) = self.lower_expr(&arm.body)?;
+            let (body_val, arm_ty) = self.lower_arm_body(arm)?;
             if i == 0 {
                 result_ty = arm_ty;
             }
@@ -898,7 +892,7 @@ impl<'a> MirLowerer<'a> {
 
     /// A plain name as the whole pattern is a catch-all that also *names* the
     /// value.
-    fn bind_enum_row_name(&mut self, pat: &Pattern, scrutinee_op: &MirOperand, scrutinee_ty: &MirType) {
+    fn bind_enum_row_name(&mut self, pat: &Pattern, guarded: bool, scrutinee_op: &MirOperand, scrutinee_ty: &MirType) {
         use rask_ast::expr::PatternKind;
         // A plain binding pattern is a catch-all that also *names* the
         // value — `match n { x if x < 0 => … }`. The switch above routes it
@@ -913,14 +907,7 @@ impl<'a> MirLowerer<'a> {
         if let PatternKind::Ident(name) = &pat.kind {
             let names_a_variant = !self.pattern_binds(pat);
             if !names_a_variant {
-                let bind_local =
-                    self.builder.alloc_local(name.clone(), scrutinee_ty.clone());
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                    dst: bind_local,
-                    rvalue: MirRValue::Use(scrutinee_op.clone()),
-                }));
-                self.carry_view(bind_local, name, &scrutinee_op, pat.span);
-                self.locals.insert(name.clone(), (bind_local, scrutinee_ty.clone()));
+                self.bind_whole(pat, guarded, name, &scrutinee_op, &scrutinee_ty);
             }
         }
     }
@@ -1062,13 +1049,7 @@ impl<'a> MirLowerer<'a> {
             }
 
             if let PatternKind::Ident(name) = &arm.pattern.kind {
-                let bind_local = self.builder.alloc_local(name.clone(), MirType::Buffer);
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                    dst: bind_local,
-                    rvalue: MirRValue::Use(scrutinee_op.clone()),
-                }));
-                self.carry_view(bind_local, name, &scrutinee_op, arm.pattern.span);
-                self.locals.insert(name.clone(), (bind_local, MirType::Buffer));
+                self.bind_whole(&arm.pattern, arm.guard.is_some(), name, &scrutinee_op, &MirType::Buffer);
             }
 
             if let Some(guard_expr) = &arm.guard {
@@ -1082,7 +1063,7 @@ impl<'a> MirLowerer<'a> {
                 self.builder.switch_to_block(guard_pass);
             }
 
-            let (body_val, arm_ty) = self.lower_expr(&arm.body)?;
+            let (body_val, arm_ty) = self.lower_arm_body(arm)?;
             if i == 0 || result_ty == MirType::Void {
                 result_ty = arm_ty;
             }
@@ -1290,7 +1271,7 @@ impl<'a> MirLowerer<'a> {
                 self.builder.switch_to_block(guard_pass);
             }
 
-            let (body_val, arm_ty) = self.lower_expr(&arm.body)?;
+            let (body_val, arm_ty) = self.lower_arm_body(arm)?;
             if i == 0 { result_ty = arm_ty; }
 
             if self.builder.current_block_unterminated() {
@@ -1371,14 +1352,7 @@ impl<'a> MirLowerer<'a> {
             self.bind_field_reads(&reads);
             // A whole-value catch-all (`p => …`) binds the struct itself.
             if let PatternKind::Ident(name) = &arm.pattern.kind {
-                let bind_local = self.builder.alloc_local(name.clone(), scrutinee_ty.clone());
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                    dst: bind_local,
-                    rvalue: MirRValue::Use(scrutinee_op.clone()),
-                }));
-                self.carry_view(bind_local, name, &scrutinee_op, arm.pattern.span);
-                self.locals
-                    .insert(name.clone(), (bind_local, scrutinee_ty.clone()));
+                self.bind_whole(&arm.pattern, arm.guard.is_some(), name, &scrutinee_op, &scrutinee_ty);
             }
 
             self.pattern_bound(&arm.pattern, scrutinee, &scrutinee_ty);
@@ -1394,7 +1368,7 @@ impl<'a> MirLowerer<'a> {
                 self.builder.switch_to_block(guard_pass);
             }
 
-            let (body_val, arm_ty) = self.lower_expr(&arm.body)?;
+            let (body_val, arm_ty) = self.lower_arm_body(arm)?;
             if i == 0 {
                 result_ty = arm_ty;
             }
@@ -1564,13 +1538,7 @@ impl<'a> MirLowerer<'a> {
             // Bind the scrutinee to a catch-all identifier if present.
             if let (PatternKind::Ident(name), true) = (&arm.pattern.kind, is_catch_all) {
                 // Scalar matches don't involve enums — just bind the value.
-                let bind_local = self.builder.alloc_local(name.clone(), scrutinee_ty.clone());
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                    dst: bind_local,
-                    rvalue: MirRValue::Use(scrutinee_op.clone()),
-                }));
-                self.carry_view(bind_local, name, &scrutinee_op, arm.pattern.span);
-                self.locals.insert(name.clone(), (bind_local, scrutinee_ty.clone()));
+                self.bind_whole(&arm.pattern, arm.guard.is_some(), name, &scrutinee_op, &scrutinee_ty);
             }
 
             if let Some(guard_expr) = &arm.guard {
@@ -1584,7 +1552,7 @@ impl<'a> MirLowerer<'a> {
                 self.builder.switch_to_block(guard_pass);
             }
 
-            let (body_val, arm_ty) = self.lower_expr(&arm.body)?;
+            let (body_val, arm_ty) = self.lower_arm_body(arm)?;
             if i == 0 { result_ty = arm_ty; }
 
             if self.builder.current_block_unterminated() {
@@ -1755,6 +1723,65 @@ impl<'a> MirLowerer<'a> {
         LoweringError::InvalidConstruct(format!(
             "pattern `{name}` names no variant of the matched value's type `{scrutinee_ty:?}`"
         ))
+    }
+
+    /// An arm whose pattern takes the whole scrutinee (`other => eat(other)`)
+    /// is where an ensure on the scrutinee stands down: here, past the guard,
+    /// before the body runs and can leave by `return` or `try`.
+    ///
+    /// A guarded arm whose pattern names the whole value binds it here,
+    /// once the guard has passed (`bind_whole` gave the guard a view).
+    fn lower_arm_body(&mut self, arm: &rask_ast::expr::MatchArm) -> Result<TypedOperand, LoweringError> {
+        self.mark_consumed_at(arm.pattern.id);
+        if let (Some(_), rask_ast::expr::PatternKind::Ident(name)) = (&arm.guard, &arm.pattern.kind) {
+            if let Some((view, ty)) = self.guard_views.remove(&arm.pattern.id) {
+                let scrutinee_op = MirOperand::Local(view);
+                self.bind_whole(&arm.pattern, false, name, &scrutinee_op, &ty);
+            }
+        }
+        self.lower_expr(&arm.body)
+    }
+
+    /// Bind `name` to the whole scrutinee, for an arm whose pattern is that
+    /// one name (`other => …`).
+    ///
+    /// An arm that takes the scrutinee variable (`TypedProgram::moving_reads`
+    /// holds the pattern) takes it out of a slot that isn't the frame's own,
+    /// leaving the slot empty; the other arms leave it alone.
+    /// `match t { Tok.Num(n) => …, other => out.push(other) }` gives `t`
+    /// away only when `other` is the arm that runs.
+    ///
+    /// A guarded arm's guard gets an unnamed view, and `lower_arm_body`
+    /// binds the name for real once the guard has passed. Binding it before
+    /// the guard handed the value to `other` even when the guard failed and
+    /// a later arm ran: `match s { other if ok(other) => keep(other), _ => {} }`
+    /// left `s` given away on the `_` arm.
+    fn bind_whole(&mut self, pat: &Pattern, guarded: bool, name: &str, scrutinee_op: &MirOperand, ty: &MirType) {
+        if guarded {
+            let view = self.builder.alloc_temp(ty.clone());
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: view,
+                rvalue: MirRValue::Use(scrutinee_op.clone()),
+            }));
+            self.carry_view(view, name, scrutinee_op, pat.span);
+            self.locals.insert(name.to_string(), (view, ty.clone()));
+            self.guard_views.insert(pat.id, (view, ty.clone()));
+            return;
+        }
+        let taken = if self.ctx.moving_reads.contains(&pat.id) { self.take_matched_var() } else { None };
+        let bind_local = self.builder.alloc_local(name.to_string(), ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: bind_local,
+            rvalue: MirRValue::Use(taken.unwrap_or_else(|| scrutinee_op.clone())),
+        }));
+        self.carry_view(bind_local, name, scrutinee_op, pat.span);
+        self.locals.insert(name.to_string(), (bind_local, ty.clone()));
+    }
+
+    fn take_matched_var(&mut self) -> Option<MirOperand> {
+        let (read, name, id, ty) = self.matched_var.clone()?;
+        let ty = self.meta(&name).and_then(|m| m.scalar_through_ptr.clone()).unwrap_or(ty);
+        self.take_given_away(read, id, &name, &ty).map(|(op, _)| op)
     }
 
     /// Called once a pattern's names are bound out of `scrutinee`.

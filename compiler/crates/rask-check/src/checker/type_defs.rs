@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use rask_ast::NodeId;
+use rask_ast::ty::ParamMode;
 use rask_resolve::SymbolId;
 
 use super::type_table::TypeTable;
@@ -41,6 +42,14 @@ pub enum Callee {
         /// (`TypeTable::method_body`).
         body: Option<NodeId>,
     },
+}
+
+/// A call's parameter modes, in parameter order (the order `place_args`
+/// leaves the arguments in), and whether it takes its receiver.
+#[derive(Debug, Clone, Default)]
+pub struct CallModes {
+    pub takes_self: bool,
+    pub params: Vec<ParamMode>,
 }
 
 impl Callee {
@@ -188,7 +197,7 @@ impl TypedProgram {
                 }
                 Callee::Free(sym) => {
                     let local = self.symbols.get(*sym).is_some_and(|s| {
-                        matches!(s.kind, SymbolKind::Variable { .. } | SymbolKind::Parameter { .. })
+                        matches!(s.kind, SymbolKind::Variable { .. } | SymbolKind::Constant | SymbolKind::Parameter { .. })
                     });
                     if local {
                         out.value_calls.insert(*node);
@@ -613,6 +622,11 @@ pub struct TypedProgram {
     pub symbols: rask_resolve::SymbolTable,
     /// Symbol resolutions from name resolution.
     pub resolutions: HashMap<NodeId, SymbolId>,
+    /// The symbols each `ensure` body or closure declares
+    /// (`ResolvedProgram::body_locals`).
+    pub body_locals: HashMap<NodeId, std::ops::Range<u32>>,
+    /// `ResolvedProgram::statement_symbols`.
+    pub statement_symbols: HashMap<NodeId, SymbolId>,
     /// Type table with all type definitions.
     pub types: TypeTable,
     /// Computed type for each expression node.
@@ -709,51 +723,49 @@ pub struct TypedProgram {
     /// answers for itself.
     pub generic_shared_takes: HashMap<NodeId, String>,
     /// CM1: closure literals that outlive the frame that built them, so their
-    /// captures travel with them instead of being pointed at. Worked out by the
-    /// ownership pass and written back here, because lowering and the
-    /// interpreter both have to agree with it.
+    /// captures travel with them instead of being pointed at. Lowering and the
+    /// interpreter both read it, so they agree (`closures::find`, like the
+    /// other closure facts below).
     pub escaping_closures: std::collections::HashSet<NodeId>,
-    /// What each closure literal captures, by name. Worked out by the
-    /// ownership pass; the interpreter's carrying closure holds these.
+    /// What each closure literal captures, by name; the interpreter's
+    /// carrying closure holds these.
     pub closure_captures: HashMap<NodeId, Vec<String>>,
-    /// Reads that hand a binding to a new owner, and the captures each
-    /// carrying closure takes. Worked out by the ownership pass; the
-    /// interpreter empties those slots so a moved channel end closes when its
-    /// new owner is done with it (#2037).
+    /// Reads that hand a binding to a new owner (`moving_reads::find`).
+    /// The interpreter empties those slots so a moved channel end closes
+    /// when its new owner is done with it (#2037); lowering takes the value
+    /// out of a slot it reaches by address. A `match` arm that binds the
+    /// whole scrutinee variable is here by its pattern's id: the value
+    /// leaves when that arm is entered, not when the scrutinee is read.
     pub moving_reads: std::collections::HashSet<NodeId>,
+    /// The captures each carrying closure takes.
     pub moved_captures: HashMap<NodeId, Vec<String>>,
     /// Assignments whose new value is built out of the old one, so the slot's
-    /// old value isn't released before the write (`rask_ownership`). Worked out
-    /// by the ownership pass and written back here, like `escaping_closures`.
+    /// old value isn't released before the write (`field_reuses::find`).
     pub field_reuses: std::collections::HashSet<NodeId>,
     /// `for` loops over links whose body can't delete anything, by source
     /// expression: lowering walks those without recording the list with its
-    /// rack (mem.racks/RK16). Written back by the ownership pass.
+    /// rack (mem.racks/RK16). Worked out by `quiet_loops::find`.
     pub quiet_loops: std::collections::HashSet<NodeId>,
     /// Consuming expression → the `ensure` statements it cancels
-    /// (`rask_ownership::EnsureCancels`, ctrl.ensure/C1). Written back by the
-    /// ownership pass.
+    /// (`ensure_cancels::find`, ctrl.ensure/C1).
     pub ensure_cancels: std::collections::HashMap<NodeId, Vec<NodeId>>,
     /// `ensure` statement → the binding its cleanup consumes
-    /// (ctrl.ensure/C6). Written back by the ownership pass.
+    /// (ctrl.ensure/C6).
     pub ensure_subjects: std::collections::HashMap<NodeId, String>,
     /// Closure literals that capture a link or a `Local` box, so they may not
     /// reach another task (mem.ownership/T2, conc.sync/SH7). A task block that
     /// names one of these by itself is rejected at compile time; one that
     /// captures such a closure value is refused when the task starts, from a
-    /// flag the closure carries (#1356). Worked out by the ownership pass and
-    /// written back here, like `escaping_closures`.
+    /// flag the closure carries (#1356).
     pub task_bound_closures: std::collections::HashSet<NodeId>,
     /// Closure literals in a generic body — task blocks' own included — that
     /// capture a name whose type mentions a type parameter, with each such
     /// capture's name and type. Whether one is task-bound depends on the
     /// instantiation, and both backends decide it from the substituted types
     /// through `TypeTable::generic_closure_task_bound`.
-    /// Written back by the ownership pass.
     pub generic_closure_captures: HashMap<NodeId, Vec<(String, Type)>>,
     /// For each closure that outlives its frame, the captures that are lent
-    /// parameters of that frame (mem.closures/CM3): held, not owned. Written
-    /// back by the ownership pass.
+    /// parameters of that frame (mem.closures/CM3): held, not owned.
     pub lent_captures: HashMap<NodeId, Vec<String>>,
     /// ER16a: `try` node → the postfix-chain step it attaches to, when that
     /// isn't the operand itself. `try read_file(p).len()` maps the `try` to the
@@ -799,6 +811,9 @@ pub struct TypedProgram {
     /// parameter's argument comes from. The checker placed them where it knew
     /// the callee; `attach_derived` writes them into the call.
     pub arg_places: HashMap<NodeId, Vec<PlacedArg>>,
+    /// What each call's parameters do with their arguments, by call node:
+    /// the declared callee's modes, read where the checker resolved it.
+    pub call_modes: HashMap<NodeId, CallModes>,
     /// Placed calls whose arguments are bound first, by call.
     pub arg_hoists: HashMap<NodeId, ArgHoist>,
     /// Function name → inferred return type, for functions that don't declare one

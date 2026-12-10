@@ -1066,16 +1066,13 @@ impl<'a> MirLowerer<'a> {
                                     .lookup_raw_type(target.id)
                                     .is_some_and(|t| self.ctx.is_copy(&t));
                             let renew = in_place || held_param;
-                            // A container `mutate` parameter given away whole is
-                            // taken (`lower_ident`), leaving its slot empty, so
-                            // the write that refills it can always release what
-                            // the slot holds: the old handle on a path that
-                            // never gave it away, nothing on one that did
-                            // (#1903).
-                            let reuses_old = reuses_old
-                                && !(scalar_mutate.is_some()
-                                    && assigns_through
-                                    && self.builder.is_param(local_id));
+                            // A whole variable given away is taken when the
+                            // slot isn't the frame's own (a `mutate` parameter,
+                            // an addressed variable: `moving_reads`), leaving
+                            // it empty. So the write that refills it can always
+                            // release what the slot holds: the old value on a
+                            // path that never gave it away, nothing on one
+                            // that did (#1903).
                             // `c = c` (or `c = { c }`): the value is the slot.
                             // Renewing would release it and then copy the
                             // released bytes back.
@@ -1090,7 +1087,7 @@ impl<'a> MirLowerer<'a> {
                                 // one released. The checker refuses to keep a
                                 // borrowed closure in a variable, so whatever
                                 // the caller's slot holds is its own.
-                                self.released_on_overwrite(target, reuses_old, scalar_mutate.as_ref().unwrap_or(&dst_ty), true)
+                                self.released_on_overwrite(target, false, scalar_mutate.as_ref().unwrap_or(&dst_ty), true)
                             } else {
                                 None
                             };
@@ -1150,7 +1147,7 @@ impl<'a> MirLowerer<'a> {
                             // the checker refuses to keep a borrowed one in a
                             // variable, so the one replaced is the variable's.
                             let replaced = if self.addressed_locals.contains(&local_id) {
-                                self.released_on_overwrite(target, reuses_old, &dst_ty, true)
+                                self.released_on_overwrite(target, false, &dst_ty, true)
                             } else {
                                 None
                             };
@@ -1666,8 +1663,8 @@ impl<'a> MirLowerer<'a> {
                 // Marker for MIRI/analysis
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::EnsurePush { cleanup_block }));
 
-                // C1/C2: an ensure the ownership pass found something to
-                // cancel gets a flag, set where that happens.
+                // C1/C2: an ensure the checker found something to cancel
+                // gets a flag, set where that happens.
                 let flag = if self.ctx.ensure_cancels.values().any(|es| es.contains(&stmt.id)) {
                     let receiver = self.ctx.ensure_subjects.get(&stmt.id).cloned();
                     let slot = receiver.as_ref().and_then(|n| self.locals.get(n)).map(|(id, _)| *id);
@@ -2009,7 +2006,7 @@ impl<'a> MirLowerer<'a> {
     ///
     /// A Copy array, from any place: `let t = s.one` then `s.one = …` changed
     /// what `t` read. A whole `mutate` array parameter too, which is moved
-    /// out and refilled (`OwnershipResult::refills_after_move`). Not a non-Copy array
+    /// out (taken, `TypedProgram::moving_reads`) and refilled. Not a non-Copy array
     /// read out of a field or an element: unpaired with a refill that read
     /// is a view of the slot (mem.borrowing/S1), and the checker stops it
     /// being read once the slot is written over.
@@ -2725,7 +2722,33 @@ impl<'a> MirLowerer<'a> {
             _ => false,
         };
 
-        let (init_op, init_mir_ty) = self.lower_expr(init)?;
+        // `let (a, b) = t` on a tuple that isn't Copy takes each part out of
+        // `t`'s own slot below, so `t` itself is read in place. Read as a move
+        // (a `mutate` parameter's or an addressed variable's), the whole
+        // tuple was taken first and the parts were then taken from the
+        // emptied slot: `list` came out empty.
+        let in_place = match &init.kind {
+            ExprKind::Ident(name)
+                if self.ctx.lookup_raw_type(init.id).is_some_and(|t| {
+                    matches!(&*t, rask_types::Type::Tuple(_)) && !self.ctx.is_copy(&t)
+                }) =>
+            {
+                self.locals.get(name).cloned().filter(|(_, ty)| matches!(ty, MirType::Tuple(_)))
+            }
+            _ => None,
+        };
+        let (init_op, init_mir_ty) = match in_place {
+            Some((id, ty)) => {
+                if let Some(cause) = self.ctx.move_cause(init.id) {
+                    self.builder.note_moving(id, cause);
+                }
+                // Read in place, so `lower_expr` never saw it: an ensure on
+                // the tuple stands down here.
+                self.mark_consumed_by(init);
+                (MirOperand::Local(id), ty)
+            }
+            None => self.lower_expr(init)?,
+        };
         // Extract tuple element types from type checker for type prefix tracking.
         // e.g. Channel<T>.buffered() → (Sender<T>, Receiver<T>)
         let tuple_elems: Option<Vec<rask_types::Type>> =

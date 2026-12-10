@@ -11,6 +11,12 @@ mod unused_results;
 mod size_fences;
 mod bodies;
 pub mod lent_items;
+pub mod closures;
+pub mod ensure_cancels;
+pub mod quiet_loops;
+pub mod field_reuses;
+mod writes;
+pub mod moving_reads;
 mod repeat_copy;
 mod c_callbacks;
 
@@ -18,7 +24,7 @@ mod c_callbacks;
 // have always used for it.
 use rask_types::{GenericArg, Type, TypeId};
 pub use copy_rule::{CopyVerdict, MoveCause};
-pub use checker::{typecheck, CContext, ConformanceCall, LiteralConversion, LiteralValue, TypeChecker, TypedProgram, WrapperFns, WrapperMethod, TypeTable, CustomDecode, CustomEncode, WireHook, ArgProblem, TypeError, TypeArgSite, MapKeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, InferenceContext, TypeConstraint, Callee, ErasedError, receiver_name, BoundFrom, OperatorTarget, operator_interface, primitive_spelling, TaskBound, header_type_params, bind_header_pattern, bind_header_patterns, header_pattern_names, UnsafeCategory, resolve_type_expr};
+pub use checker::{typecheck, CContext, ConformanceCall, LiteralConversion, LiteralValue, TypeChecker, TypedProgram, WrapperFns, WrapperMethod, TypeTable, CustomDecode, CustomEncode, WireHook, ArgProblem, TypeError, TypeArgSite, MapKeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, InferenceContext, TypeConstraint, Callee, ErasedError, receiver_name, BoundFrom, OperatorTarget, operator_interface, primitive_spelling, TaskBound, CallModes, header_type_params, bind_header_pattern, bind_header_patterns, header_pattern_names, UnsafeCategory, resolve_type_expr};
 /// What `TypeTable::copy_size` and its kin take for "no type parameters in scope".
 pub use rask_layout::no_params;
 pub use interfaces::{

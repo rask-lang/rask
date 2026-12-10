@@ -1,4 +1,4 @@
-Pipeline: `.rk → Lexer → Parser → Desugar → Resolve → TypeCheck → Comptime → Ownership → MIR → Codegen/Interp`.
+Pipeline: `.rk → Lexer → Parser → Desugar → Resolve → TypeCheck → Comptime → MIR (ownership check) → Codegen/Interp`.
 [COMPILER.md](COMPILER.md) walks through the crates. What follows is what the
 code won't tell you.
 

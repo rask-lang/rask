@@ -17,6 +17,9 @@ pub enum SymbolKind {
         /// Whether this binding is mutable (let vs const).
         mutable: bool,
     },
+    /// A module-level `const`. Read like a variable, but nothing owns it:
+    /// reading one copies the value out, never moves it.
+    Constant,
     /// A function parameter.
     Parameter {
         /// Whether this parameter takes ownership.
@@ -419,6 +422,11 @@ impl SymbolTable {
     }
 
     /// Insert a new symbol and return its ID.
+    /// How many symbols there are, which is the id the next one gets.
+    pub fn len(&self) -> usize {
+        self.symbols.len()
+    }
+
     pub fn insert(&mut self, name: String, kind: SymbolKind, ty: Option<TypeExpr>, span: Span, is_pub: bool) -> SymbolId {
         let id = SymbolId(self.symbols.len() as u32);
         self.symbols.push(Symbol {

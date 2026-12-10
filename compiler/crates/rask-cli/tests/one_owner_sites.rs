@@ -66,8 +66,8 @@ const RATCHETS: &[Ratchet] = &[
     },
     Ratchet {
         name: "pass entry point variants",
-        today: 4,
-        target: 4,
+        today: 3,
+        target: 3,
         why: "a second public entry to a pass (`_with_stdlib`, `_package`, …). \
               One entry per pass, taking an input struct, called only by the \
               driver (rask-lang/rask#1568)",
@@ -221,7 +221,6 @@ fn pass_entry_points(crates: &Path) -> Vec<String> {
         "rask-desugar/src/lib.rs",
         "rask-resolve/src/lib.rs",
         "rask-check/src/lib.rs",
-        "rask-ownership/src/lib.rs",
         "rask-effects/src/lib.rs",
         "rask-comptime/src/lib.rs",
     ];

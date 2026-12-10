@@ -1294,8 +1294,10 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
             }
 
             EnsureReadsMoved { name, why, ensure_at } => {
-                let (title, label, help) = match why {
+                let given = format!("`{}` is given away here", name);
+                let (primary, title, label, help) = match why {
                     EnsureHold::Reads => (
+                        given.clone(),
                         format!("`{}` is given away while an `ensure` still reads it", name),
                         format!("this cleanup still runs at scope exit and reads `{}`", name),
                         format!(
@@ -1305,19 +1307,27 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         ),
                     ),
                     EnsureHold::PartOf(whole) => (
+                        given.clone(),
                         format!("`{}` is given away while an `ensure` still cleans up `{}`", name, whole),
                         format!("this cleanup consumes `{}` at scope exit, `{}` included", whole, name),
                         format!("give away all of `{}`, which cancels the cleanup, or ensure the parts one by one", whole),
                     ),
                     EnsureHold::AlsoCleans(other) => (
+                        given.clone(),
                         format!("`{}` is given away while an `ensure` also cleans up `{}`", name, other),
                         format!("cancelling this cleanup would leave `{}` with nothing to clean it up", other),
                         format!("give `{}` and `{}` their own `ensure`", name, other),
                     ),
+                    EnsureHold::CleanedTwice => (
+                        format!("this cleanup runs first and gives `{}` away", name),
+                        format!("`{}` is cleaned up by two `ensure`s", name),
+                        format!("this cleanup runs second and would find `{}` gone", name),
+                        format!("keep one `ensure` for `{}`", name),
+                    ),
                 };
                 Diagnostic::error(title)
                     .with_code("E0977")
-                    .with_primary(self.span, format!("`{}` is given away here", name))
+                    .with_primary(self.span, primary)
                     .with_secondary(*ensure_at, label)
                     .with_help(help)
                     .with_why("an `ensure` is cancelled by giving away what it cleans up (ctrl.ensure/C6); \

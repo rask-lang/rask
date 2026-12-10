@@ -728,7 +728,6 @@ fn check_loaded_scoped(
     name_template_instances(&mut diags[round_start..], &rounds.instances);
     typed.template_copies =
         rounds.copies_of.iter().map(|(copy, of)| (*copy, (of.template, of.type_args.clone()))).collect();
-    attach_ownership_facts(&mut typed, &parse_result.decls, &stdlib_decls);
 
     // --- Effects (non-blocking metadata) ---
     let call_targets = typed.call_targets();
@@ -969,28 +968,6 @@ pub fn ownership_diagnostics(
             .map(|e| Diagnostic::error(format!("internal compiler error: {e}")))
             .collect(),
     }
-}
-
-/// Work out the facts lowering, mono and the interpreter read from the
-/// ownership walk (which closures escape, which reads move, which ensures a
-/// move cancels, which writes build on the old value) and store them on
-/// `typed`. The verdict itself comes from MIR (`ownership_diagnostics`).
-pub fn attach_ownership_facts(typed: &mut TypedProgram, decls: &[Decl], stdlib_decls: &[Decl]) {
-    let facts = rask_ownership::check_ownership(typed, decls, stdlib_decls);
-    typed.escaping_closures = facts.escaping_closures;
-    typed.closure_captures = facts.closure_captures;
-    typed.moving_reads = facts.moving_reads;
-    typed.moved_captures = facts.moved_captures;
-    typed.ensure_cancels = facts.ensure_cancels;
-    typed.ensure_subjects = facts.ensure_subjects;
-    typed.task_bound_closures = facts.task_bound_closures;
-    typed.generic_closure_captures = facts.generic_closure_captures;
-    typed.lent_captures = facts.lent_captures;
-    typed.quiet_loops = facts.quiet_loops;
-    // Every body's, the stdlib's as well as the program's.
-    typed.field_reuses = rask_ownership::field_reuses(typed, &[decls, stdlib_decls], &[stdlib_decls, decls]);
-    typed.field_reuses.extend(facts.refills_after_move);
-    typed.field_reuses.extend(facts.mutate_param_moves);
 }
 
 /// The stdlib modules `decls` import. Another package's members are reached
@@ -1384,7 +1361,6 @@ fn check_package_scoped(
     name_template_instances(&mut diags[round_start..], &rounds.instances);
     typed.template_copies =
         rounds.copies_of.iter().map(|(copy, of)| (*copy, (of.template, of.type_args.clone()))).collect();
-    attach_ownership_facts(&mut typed, &pkg_ctx.all_decls, &stdlib_decls);
 
     // --- Effects ---
     let call_targets = typed.call_targets();

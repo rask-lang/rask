@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A spread copies the fields it fills when they're Copy, so the base is
+// still there after. For a generic struct the field's type is the type
+// argument: `Tri<i64>`'s `b: T` is an `i64`. Read off the declaration as a
+// bare `T`, it counted as a move, so native took `base` out on the first
+// turn of the loop and read zeros after (242 came out as 32).
+
+struct Tri<T> {
+    a: T
+    b: T
+    c: T
+}
+
+func sum_over(text: string) -> i64 {
+    let base = Tri(a: 1, b: 2, c: 3)
+    mut sum = 0
+    for line in text.lines() {
+        let t = Tri(a: 9, ..base)
+        sum += t.a + t.b + t.c
+    }
+    return sum + base.b * 100
+}
+
+test "a spread from a generic struct leaves the base in place" {
+    assert sum_over("x\ny\nz") == 242
+}
+
+test "the base is still readable after a spread" {
+    let base = Tri(a: 1, b: 2, c: 3)
+    let t = Tri(a: 9, ..base)
+    assert base.a == 1
+    assert t.a == 9
+    assert t.c == 3
+}

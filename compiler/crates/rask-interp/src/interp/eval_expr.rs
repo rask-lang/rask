@@ -1615,6 +1615,12 @@ impl Interpreter {
                 let (receiver, receiver_place) = match aliased {
                     Some(v) => (v, None),
                     None => match &object.kind {
+                        // A `take self` receiver goes to the method the way a
+                        // `take` argument does: the name is emptied with the
+                        // arguments' moves, so the method holds the last copy.
+                        ExprKind::Ident(_) if self.moving_reads.contains(&object.id) => {
+                            (self.eval_expr(object)?, None)
+                        }
                         ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. } => {
                             match self.locate(object)? {
                                 Located::Place(cell) => (cell.get().unwrap_or(Value::Unit), Some(cell)),
@@ -2441,6 +2447,8 @@ impl Interpreter {
 
             ExprKind::Match { scrutinee, arms } => {
                 let value = self.eval_expr(scrutinee)?;
+                // Looked up before an arm's bindings can shadow the name.
+                let scrutinee_slot = scrutinee.name().and_then(|n| self.env.slot_of(n)).cloned();
 
                 for arm in arms {
                     if let Some(bindings) = self.match_pattern(&arm.pattern, &value) {
@@ -2457,6 +2465,19 @@ impl Interpreter {
                             self.env.pop_scope();
                             taken?;
                             continue;
+                        }
+                        // `other => eat(other)`: the arm took the scrutinee,
+                        // so an ensure on it stands down before the body can
+                        // leave by `return` or `try`.
+                        if let Some(ensures) = self.ensure_cancels.get(&arm.pattern.id) {
+                            self.cancelled_ensures.extend(ensures.iter().copied());
+                        }
+                        // The arm's binding is the value's new owner: the
+                        // scrutinee variable holds nothing from here (#2037).
+                        if self.moving_reads.contains(&arm.pattern.id) {
+                            if let Some(slot) = &scrutinee_slot {
+                                slot.set(Value::Unit);
+                            }
                         }
                         let result = self.eval_branch(expr, &arm.body);
                         self.env.pop_scope();

@@ -39,6 +39,8 @@ fn edit_distance(a: &str, b: &str) -> usize {
 pub struct Resolver {
     symbols: SymbolTable,
     decl_symbols: HashMap<NodeId, SymbolId>,
+    body_locals: HashMap<NodeId, std::ops::Range<u32>>,
+    statement_symbols: HashMap<NodeId, SymbolId>,
     scopes: ScopeTree,
     resolutions: HashMap<NodeId, SymbolId>,
     errors: Vec<ResolveError>,
@@ -138,6 +140,8 @@ impl Resolver {
         let mut resolver = Self {
             symbols: SymbolTable::new(),
             decl_symbols: HashMap::new(),
+            body_locals: HashMap::new(),
+            statement_symbols: HashMap::new(),
             scopes: ScopeTree::new(),
             resolutions: HashMap::new(),
             errors: Vec::new(),
@@ -605,6 +609,8 @@ impl Resolver {
                 symbols: resolver.symbols,
                 resolutions: resolver.resolutions,
                 decl_symbols: resolver.decl_symbols,
+                body_locals: resolver.body_locals,
+                statement_symbols: resolver.statement_symbols,
                 external_decls,
                 file_packages,
                 package_deps,
@@ -875,7 +881,7 @@ impl Resolver {
                 DeclKind::Const(c) if c.is_pub => {
                     let sym_id = self.symbols.insert(
                         c.name.clone(),
-                        SymbolKind::Variable { mutable: false },
+                        SymbolKind::Constant,
                         c.ty.clone(),
                         Span::new(0, 0),
                         true,
@@ -949,7 +955,7 @@ impl Resolver {
                     self.check_shadows_import(&const_decl.name, decl.span);
                     let sym_id = self.symbols.insert(
                         const_decl.name.clone(),
-                        SymbolKind::Variable { mutable: false },
+                        SymbolKind::Constant,
                         const_decl.ty.clone(),
                         decl.span,
                         const_decl.is_pub,
@@ -2005,7 +2011,7 @@ impl Resolver {
         // A local with the import's name hides it: in `func f(time: i64)`,
         // reading `time` reads the parameter.
         let local = self.scopes.lookup(root).and_then(|id| self.symbols.get(id)).is_some_and(|sym| {
-            matches!(sym.kind, SymbolKind::Variable { .. } | SymbolKind::Parameter { .. })
+            matches!(sym.kind, SymbolKind::Variable { .. } | SymbolKind::Constant | SymbolKind::Parameter { .. })
         });
         if local {
             return;
@@ -2191,6 +2197,7 @@ impl Resolver {
                 if let Err(e) = self.scopes.define(name.clone(), sym_id, stmt.span) {
                     self.errors.push(e);
                 }
+                self.statement_symbols.insert(stmt.id, sym_id);
                 self.record_local_binding(sym_id, *name_span);
             }
             StmtKind::Let { name, name_span, ty, init } => {
@@ -2211,6 +2218,7 @@ impl Resolver {
                 if let Err(e) = self.scopes.define(name.clone(), sym_id, stmt.span) {
                     self.errors.push(e);
                 }
+                self.statement_symbols.insert(stmt.id, sym_id);
                 self.record_local_binding(sym_id, *name_span);
             }
             StmtKind::MutTuple { patterns, init } => {
@@ -2363,9 +2371,11 @@ impl Resolver {
             }
             StmtKind::Ensure { body, else_handler } => {
                 self.scopes.push(ScopeKind::Block);
+                let first = self.symbols.len() as u32;
                 for s in body {
                     self.resolve_stmt(s);
                 }
+                self.body_locals.insert(stmt.id, first..self.symbols.len() as u32);
                 self.scopes.pop();
                 if let Some((name, handler)) = else_handler {
                     self.scopes.push(ScopeKind::Block);
@@ -2418,8 +2428,11 @@ impl Resolver {
                 }
                 self.scopes.pop();
             }
-            StmtKind::Discard { .. } => {
-                // Name is resolved during type checking — nothing to do here
+            // An unknown name is the checker's to report.
+            StmtKind::Discard { name, .. } => {
+                if let Some(sym_id) = self.scopes.lookup(name) {
+                    self.statement_symbols.insert(stmt.id, sym_id);
+                }
             }
         }
     }
@@ -2978,13 +2991,14 @@ impl Resolver {
                 for ty in params.iter().filter_map(|p| p.ty.as_ref()).chain(ret_ty) {
                     self.check_type_annotation(ty, expr.span);
                 }
+                let first = self.symbols.len() as u32;
                 for param in params {
                     let sym_id = self.symbols.insert(
                         param.name.clone(),
                         SymbolKind::Parameter {
-                            is_take: false,
-                            is_mutate: false,
-                                    is_deleting: false,
+                            is_take: param.is_take,
+                            is_mutate: param.is_mutate,
+                            is_deleting: false,
                         },
                         param.ty.clone(),
                         param.name_span,
@@ -2995,6 +3009,7 @@ impl Resolver {
                     }
                 }
                 self.resolve_expr(body);
+                self.body_locals.insert(expr.id, first..self.symbols.len() as u32);
                 self.scopes.pop();
             }
             ExprKind::Spawn { receiver, args, body, .. } => {
@@ -3104,7 +3119,7 @@ impl Resolver {
                     // `MAX_RETRIES => …` compares against the constant
                     // (type.enums/PM9). Capitals never bind, so only a
                     // capitalised name can mean one.
-                    SymbolKind::Variable { mutable: false } => {
+                    SymbolKind::Variable { mutable: false } | SymbolKind::Constant => {
                         !rask_ast::expr::pattern_name_binds(name)
                     }
                     _ => false,
@@ -3206,7 +3221,7 @@ impl Resolver {
                     self.note_use(name, pattern.span);
                     // A constant read here is a use like any other.
                     if let Some(id) = self.scopes.lookup(name) {
-                        if matches!(self.symbols.get(id).map(|s| &s.kind), Some(SymbolKind::Variable { .. })) {
+                        if matches!(self.symbols.get(id).map(|s| &s.kind), Some(SymbolKind::Variable { .. } | SymbolKind::Constant)) {
                             self.resolutions.insert(pattern.id, id);
                         }
                     }

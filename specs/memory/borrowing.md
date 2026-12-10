@@ -2,7 +2,7 @@
 <!-- status: decided -->
 <!-- summary: Block-scoped views of fields and elements; a growable source can't free a viewed element; `with` for writes -->
 <!-- depends: memory/ownership.md, memory/value-semantics.md -->
-<!-- implemented-by: compiler/crates/rask-ownership/, compiler/crates/rask-interp/ -->
+<!-- implemented-by: compiler/crates/rask-mir/, compiler/crates/rask-interp/ -->
 
 # Borrowing
 

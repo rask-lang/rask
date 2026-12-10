@@ -249,8 +249,7 @@ impl<'a> MirLowerer<'a> {
     ///
     /// `carries` mirrors `mem.closures/CM1`: a closure that outlives its frame
     /// carries its captures and starts heap-allocated; one that stays puts its
-    /// environment on the stack. `closure_carries` reads the answer off the
-    /// ownership pass.
+    /// environment on the stack. `closure_carries` reads the checker's answer.
     /// `closure_id` is the closure expression's own node, which carries the
     /// checker's `Fn` type — the return type an unannotated closure would
     /// otherwise have to guess.
@@ -300,7 +299,7 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// CM1: whether this closure outlives the frame that built it, as the
-    /// ownership pass worked out.
+    /// checker worked out (`closures::find`).
     pub(super) fn closure_carries(&self, closure_id: Option<NodeId>) -> bool {
         closure_id.is_some_and(|id| self.ctx.escaping_closures.contains(&id))
     }
@@ -375,7 +374,7 @@ impl<'a> MirLowerer<'a> {
         //
         // One that outlives its frame carries the values instead — pointing
         // into a dead frame is exactly what it must not do. Which one a closure
-        // is comes from the ownership pass (`escaping_closures`, CM1), not from
+        // is comes from the checker (`escaping_closures`, CM1), not from
         // a word at the literal. Same split the interpreter draws between
         // `capture_shared` and `capture_snapshot`.
         //

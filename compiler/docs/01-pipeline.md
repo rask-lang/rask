@@ -187,21 +187,19 @@ for the deep dive.
 - `call_type_args`: which concrete types were used at generic call sites
 
 
-## Stage 6: Ownership facts (`rask-ownership`)
+## Ownership
 
-The ownership errors don't come from here. The MIR check
-(`rask-mir/src/check`) reports them, on the MIR built for every function, and
-its error types live in `rask-mir/src/check/error.rs` and their messages in
+There's no ownership stage of its own. The errors come from the MIR check
+(`rask-mir/src/check`), on the MIR built for every function: its error types
+live in `rask-mir/src/check/error.rs` and their messages in
 `rask-mir/src/diagnostic.rs`.
 
-What this stage still does is walk the syntax tree and work out facts that
-lowering, mono and the interpreter need before any MIR exists: which closures
-outlive their frame and what they capture, which reads move a value, which
-`ensure`s a move cancels, which writes refill a slot that was moved out of.
-They're stored on `TypedProgram` (`attach_ownership_facts` in
-`rask-compiler`).
-
-It's on its way out: #2171 moves each fact onto MIR and then deletes the walk.
+Some facts are needed before any MIR exists, by lowering, mono and the
+interpreter alike: which reads move a value, which `ensure`s a move cancels,
+which closures outlive their frame and what they capture, which writes refill
+a slot that was moved out of. The checker works those out once types are
+settled (`moving_reads`, `ensure_cancels`, `closures`, `quiet_loops` and
+`field_reuses` in `rask-check`) and stores them on `TypedProgram`.
 
 **The access model it all rests on:**
 - **Block-scoped** (fixed sources): `let ref = point.x` — view lasts until
@@ -214,7 +212,7 @@ into a collection, then mutate it on the next line." Rust requires explicit
 lifetimes for this; Rask doesn't.
 
 
-## Stage 7: Monomorphization (`rask-mono`)
+## Stage 6: Monomorphization (`rask-mono`)
 
 Eliminates generics by creating concrete copies.
 
@@ -228,7 +226,7 @@ See [Code Generation](04-codegen.md) for the deep dive.
 - `StructLayout` / `EnumLayout` (field offsets, sizes, alignment)
 
 
-## Stage 8: MIR Lowering (`rask-mir`)
+## Stage 7: MIR Lowering (`rask-mir`)
 
 Flattens tree-shaped AST into a control-flow graph of basic blocks.
 
@@ -238,7 +236,7 @@ Flattens tree-shaped AST into a control-flow graph of basic blocks.
 See [Code Generation](04-codegen.md) for the deep dive.
 
 
-## Stage 9: Code Generation (`rask-codegen`)
+## Stage 8: Code Generation (`rask-codegen`)
 
 Translates MIR to native machine code via Cranelift, then links with the C
 runtime.

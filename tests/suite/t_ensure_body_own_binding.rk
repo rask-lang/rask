@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An ensure body that moves its subject into a name of its own still cleans
+// up one value. Giving the subject away cancels it; nothing is left behind.
+
+struct Conn {
+    id: i64
+    name: string
+}
+
+extend Conn {
+    func close(take self, mutate log: Vec<string>) {
+        log.push("close {self.id}")
+    }
+}
+
+func eat(take c: Conn, mutate log: Vec<string>) {
+    log.push("eat {c.id}")
+}
+
+func given_away(mutate log: Vec<string>) {
+    let c = Conn(id: 1, name: "conn one with a long heap name")
+    ensure {
+        let x = c
+        x.close(mutate log)
+    }
+    eat(c, mutate log)
+}
+
+func kept(mutate log: Vec<string>) {
+    let c = Conn(id: 2, name: "conn two with a long heap name")
+    ensure {
+        let x = c
+        x.close(mutate log)
+    }
+    log.push("kept {c.id}")
+}
+
+test "giving the subject away cancels a body that renames it" {
+    mut log: Vec<string> = Vec.new()
+    given_away(mutate log)
+    assert log.len() == 1
+    assert log[0] == "eat 1"
+}
+
+test "the body runs when the subject is still there" {
+    mut log: Vec<string> = Vec.new()
+    kept(mutate log)
+    assert log.len() == 2
+    assert log[1] == "close 2"
+}
