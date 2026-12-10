@@ -41,57 +41,42 @@ use rask_ast::stmt::{Stmt, StmtKind};
 use rask_ast::visit::{self, Visit};
 use rask_ast::NodeId;
 use rask_ast::ty::ParamMode;
-use rask_check::TypedProgram;
+use rask_types::TypeDef;
 
-use crate::OwnershipChecker;
+use crate::CopyVerdict;
 
-/// The assignments in `bodies` whose value takes the place they write.
-/// `signatures` are read for `take` parameters, the same as the checker reads
-/// them.
-pub fn field_reuses(program: &TypedProgram, bodies: &[&[Decl]], signatures: &[&[Decl]]) -> HashSet<NodeId> {
-    let mut checker = OwnershipChecker::new(program);
-    for decls in signatures {
-        checker.collect_signatures(decls);
-    }
-    checker.infer_replaces(signatures);
-    let mut finder = Finder { checker: &checker, found: HashSet::new() };
+use crate::bodies::Body;
+use crate::writes::Writes;
+use crate::TypedProgram;
+
+/// The assignments in `bodies` whose value takes the place they write. Run
+/// on the rewritten declarations, like the other facts lowering reads.
+pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> HashSet<NodeId> {
+    let writes = Writes::infer(typed, bodies);
+    let mut found = HashSet::new();
     for decls in bodies {
-        for decl in decls.iter() {
-            visit::visit_decl(decl, &mut finder);
-            for body in decl_bodies(decl) {
-                finder.refills_in(body);
-                visit::walk_body(body, &mut |e| {
-                    if let ExprKind::Block(stmts) = &e.kind {
-                        finder.refills_in(stmts);
-                    }
-                });
-            }
+        for body in crate::bodies::bodies(decls, typed) {
+            let mut finder = Finder { typed, writes: &writes, body: &body, found: &mut found };
+            visit::visit_body(body.stmts, &mut finder);
+            finder.refills_in(body.stmts);
+            visit::walk_body(body.stmts, &mut |e| {
+                if let ExprKind::Block(stmts) = &e.kind {
+                    finder.refills_in(stmts);
+                }
+            });
         }
     }
-    finder.found
+    found
 }
 
-/// The statement lists a declaration holds directly.
-fn decl_bodies(decl: &Decl) -> Vec<&[Stmt]> {
-    use rask_ast::decl::DeclKind;
-    match &decl.kind {
-        DeclKind::Fn(f) => vec![&f.body[..]],
-        DeclKind::Struct(s) => s.methods.iter().map(|m| &m.body[..]).collect(),
-        DeclKind::Enum(e) => e.methods.iter().map(|m| &m.body[..]).collect(),
-        DeclKind::Interface(t) => t.methods.iter().map(|m| &m.body[..]).collect(),
-        DeclKind::Impl(i) => i.methods.iter().map(|m| &m.body[..]).collect(),
-        DeclKind::Test(t) => vec![&t.body[..]],
-        DeclKind::Benchmark(b) => vec![&b.body[..]],
-        _ => Vec::new(),
-    }
+struct Finder<'f, 'd> {
+    typed: &'f TypedProgram,
+    writes: &'f Writes<'f>,
+    body: &'f Body<'d>,
+    found: &'f mut HashSet<NodeId>,
 }
 
-struct Finder<'c, 'a> {
-    checker: &'c OwnershipChecker<'a>,
-    found: HashSet<NodeId>,
-}
-
-impl<'c, 'a, 'e> Visit<'e> for Finder<'c, 'a> {
+impl<'e> Visit<'e> for Finder<'_, '_> {
     fn expr(&mut self, _expr: &'e Expr) -> bool {
         true
     }
@@ -114,6 +99,15 @@ impl<'c, 'a, 'e> Visit<'e> for Finder<'c, 'a> {
 }
 
 impl Finder<'_, '_> {
+    /// A read of `e` moves it: anything but Copy, a type parameter without
+    /// a Copy bound included.
+    fn moves_value(&self, e: &Expr) -> bool {
+        let Some(ty) = self.typed.node_types.get(&e.id) else { return true };
+        let is_param = |n: &str| self.body.is_param(n);
+        let copy_param = |n: &str| self.body.is_copy_param(n);
+        self.typed.types.copy_verdict_with(ty, &is_param, &copy_param) != CopyVerdict::Copy
+    }
+
     /// Assignments in one statement list that refill a field an earlier `let`
     /// of the same list moved out of, and the field reads that moved them.
     /// Only the same list: a move inside a branch leaves the slot full on the
@@ -123,7 +117,7 @@ impl Finder<'_, '_> {
     /// at the refill as before; that convention is the callee's, and a
     /// whole-variable `b = …` after `eat(b)` relies on it.
     fn refills_in(&mut self, stmts: &[Stmt]) {
-        for (take, refill) in refill_pairs(self.checker, stmts) {
+        for (take, refill) in refill_pairs(self, stmts) {
             self.found.insert(take);
             self.found.insert(refill);
         }
@@ -160,6 +154,13 @@ impl Finder<'_, '_> {
         (!whole && !parts.is_empty() && !place.iter().any(|s| s == "[]")).then_some(parts)
     }
 
+    /// `Shape.Circle(r)`: a variant built from its payload.
+    fn names_a_variant(&self, object: &Expr, method: &str) -> bool {
+        let Some(name) = object.name() else { return false };
+        let Some(id) = self.typed.types.get_type_id(name) else { return false };
+        matches!(self.typed.types.get(id), Some(TypeDef::Enum { variants, .. }) if variants.iter().any(|(v, _)| v == method))
+    }
+
     /// Whether `value`, or anything in it, takes ownership of `place`.
     fn takes(&self, value: &Expr, place: &[String]) -> bool {
         if self.moves(value, place) {
@@ -178,46 +179,32 @@ impl Finder<'_, '_> {
     /// moves it. A Copy part is copied: `Cursor(at: c.at, …)` takes nothing
     /// from `c`, and the old `c` still has everything to release.
     fn moves(&self, e: &Expr, place: &[String]) -> bool {
-        overlaps(e, place)
-            && !self.checker.node_ty(&e.id).is_some_and(|t| self.checker.is_copy(t))
+        overlaps(e, place) && self.moves_value(e)
     }
 
-    /// The direct parts of `e` it takes ownership of.
+    /// The direct parts of `e` it takes ownership of: what a call hands to
+    /// `take` parameters, by the modes the checker recorded for it.
     fn owned_children<'e>(&self, e: &'e Expr) -> Vec<&'e Expr> {
-        let c = self.checker;
+        let taken = |args: &'e [rask_ast::expr::CallArg], params: &[ParamMode]| {
+            args.iter().zip(params).filter(|(_, m)| **m == ParamMode::Take).map(|(a, _)| &a.expr).collect::<Vec<_>>()
+        };
         match &e.kind {
             ExprKind::StructLit { fields, spread, .. } => {
                 fields.iter().map(|f| &f.value).chain(spread.as_deref()).collect()
             }
             ExprKind::Tuple(elems) | ExprKind::Array(elems) => elems.iter().collect(),
             ExprKind::Unary { op: UnaryOp::Heap, operand } => vec![operand.as_ref()],
-            ExprKind::Call { func, args } => {
-                let takes = match func.name() {
-                    Some("drop") if c.is_builtin_call(func) => Some(vec![true]),
-                    Some(name) => c.fn_take_params.get(name).cloned(),
-                    None => None,
-                };
-                let Some(takes) = takes else { return Vec::new() };
-                args.iter()
-                    .enumerate()
-                    .filter(|(i, _)| takes.get(*i).copied().unwrap_or(false))
-                    .map(|(_, a)| &a.expr)
-                    .collect()
-            }
+            ExprKind::Call { args, .. } => match self.typed.call_modes.get(&e.id) {
+                Some(modes) => taken(args, &modes.params),
+                None => Vec::new(),
+            },
             ExprKind::MethodCall { object, method, args, .. } => {
-                if c.names_a_variant(object, method) {
+                if self.names_a_variant(object, method) {
                     return args.iter().map(|a| &a.expr).collect();
                 }
-                let modes = c.method_param_modes(e.id, object, method);
-                let mut out: Vec<&Expr> = args
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| {
-                        matches!(modes.as_ref().and_then(|m| m.get(*i)), Some(ParamMode::Take))
-                    })
-                    .map(|(_, a)| &a.expr)
-                    .collect();
-                if c.is_take_self_method(object, method) {
+                let Some(modes) = self.typed.call_modes.get(&e.id) else { return Vec::new() };
+                let mut out = taken(args, &modes.params);
+                if modes.takes_self {
                     out.push(object.as_ref());
                 }
                 out
@@ -284,8 +271,8 @@ fn overlaps(e: &Expr, place: &[String]) -> bool {
 /// runs, so the read has to stay a view of a slot that's still full, and the
 /// checker holds it to that (mem.borrowing/S5). A Copy field is copied, never
 /// emptied.
-pub(crate) fn refill_pairs(checker: &OwnershipChecker<'_>, stmts: &[Stmt]) -> Vec<(NodeId, NodeId)> {
-    let moves = |e: &Expr| !checker.node_ty(&e.id).is_some_and(|t| checker.is_copy(t));
+fn refill_pairs(f: &Finder<'_, '_>, stmts: &[Stmt]) -> Vec<(NodeId, NodeId)> {
+    let moves = |e: &Expr| f.moves_value(e);
     let mut pairs = Vec::new();
     // Each field a `let` moved out of, with the read that moved it.
     // With the index of every element step it went through: a refill only
@@ -342,13 +329,13 @@ pub(crate) fn refill_pairs(checker: &OwnershipChecker<'_>, stmts: &[Stmt]) -> Ve
             _ => {
                 // A closure called here may read the field while it's empty,
                 // and which fields it reads isn't known here.
-                if calls_a_closure(checker, stmt) {
+                if calls_a_closure(f.typed, stmt) {
                     emptied.clear();
                     continue;
                 }
                 // Anything else that writes the field, or the value around it,
                 // breaks the pair: what the refill would put back went first.
-                let written = places_written(checker, stmt);
+                let written = places_written(f.writes, stmt);
                 emptied.retain(|(p, _, keys)| {
                     !written.iter().any(|w| {
                         let n = w.len().min(p.len());
@@ -367,7 +354,7 @@ pub(crate) fn refill_pairs(checker: &OwnershipChecker<'_>, stmts: &[Stmt]) -> Ve
 
 /// Whether `stmt` calls through a local or a parameter, a closure value, or
 /// hands one to a call that can.
-fn calls_a_closure(checker: &OwnershipChecker<'_>, stmt: &Stmt) -> bool {
+fn calls_a_closure(typed: &TypedProgram, stmt: &Stmt) -> bool {
     let mut hit = false;
     visit::walk_stmt(stmt, &mut |e| {
         // A closure value handed to a call can be called by it.
@@ -377,17 +364,16 @@ fn calls_a_closure(checker: &OwnershipChecker<'_>, stmt: &Stmt) -> bool {
         };
         if args
             .iter()
-            .any(|a| matches!(checker.node_ty(&a.expr.id), Some(rask_types::Type::Fn { .. })))
+            .any(|a| matches!(typed.node_types.get(&a.expr.id), Some(rask_types::Type::Fn { .. })))
         {
             hit = true;
         }
         if let ExprKind::Call { func, .. } = &e.kind {
             if let ExprKind::Ident(_) = &func.kind {
-                let local = checker
-                    .program
+                let local = typed
                     .resolutions
                     .get(&func.id)
-                    .and_then(|s| checker.program.symbols.get(*s))
+                    .and_then(|s| typed.symbols.get(*s))
                     .is_some_and(|sym| {
                         matches!(
                             sym.kind,
@@ -405,18 +391,18 @@ fn calls_a_closure(checker: &OwnershipChecker<'_>, stmt: &Stmt) -> bool {
 
 /// The places `stmt` may write over: assignment targets anywhere in it, and
 /// each path a call in it may replace under a place it writes through
-/// (`OwnershipChecker::call_writes`).
-fn places_written(checker: &OwnershipChecker<'_>, stmt: &Stmt) -> Vec<Vec<String>> {
-    struct Writes<'c, 'a> {
-        checker: &'c OwnershipChecker<'a>,
+/// (`Writes::call_writes`).
+fn places_written(writes: &Writes<'_>, stmt: &Stmt) -> Vec<Vec<String>> {
+    struct Written<'c, 't> {
+        writes: &'c Writes<'t>,
         out: Vec<Vec<String>>,
     }
-    impl<'e> Visit<'e> for Writes<'_, '_> {
+    impl<'e> Visit<'e> for Written<'_, '_> {
         fn expr(&mut self, e: &'e Expr) -> bool {
             if let ExprKind::Take { place } = &e.kind {
                 self.out.extend(self.written(place, Vec::new()));
             }
-            for (place, under) in self.checker.call_writes(e) {
+            for (place, under) in self.writes.call_writes(e) {
                 self.out.extend(self.written(place, under));
             }
             true
@@ -428,16 +414,16 @@ fn places_written(checker: &OwnershipChecker<'_>, stmt: &Stmt) -> Vec<Vec<String
             true
         }
     }
-    impl Writes<'_, '_> {
+    impl Written<'_, '_> {
         /// As a path `place_path` spells, so it compares with a `let`'s.
         fn written(&self, place: &Expr, under: Vec<String>) -> Option<Vec<String>> {
-            let (root, mut p) = self.checker.written_place(place)?;
+            let (root, mut p) = self.writes.place_of(place, false)?;
             p.insert(0, root);
             p.extend(under);
             Some(p)
         }
     }
-    let mut w = Writes { checker, out: Vec::new() };
+    let mut w = Written { writes, out: Vec::new() };
     visit::visit_stmt(stmt, &mut w);
     w.out
 }

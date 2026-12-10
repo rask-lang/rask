@@ -736,8 +736,7 @@ pub struct TypedProgram {
     /// The captures each carrying closure takes.
     pub moved_captures: HashMap<NodeId, Vec<String>>,
     /// Assignments whose new value is built out of the old one, so the slot's
-    /// old value isn't released before the write (`rask_ownership::field_reuses`,
-    /// written back by the driver).
+    /// old value isn't released before the write (`field_reuses::find`).
     pub field_reuses: std::collections::HashSet<NodeId>,
     /// `for` loops over links whose body can't delete anything, by source
     /// expression: lowering walks those without recording the list with its

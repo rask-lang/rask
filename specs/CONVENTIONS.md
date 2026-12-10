@@ -11,7 +11,7 @@ Every spec file should have these HTML comment headers at the top:
 <!-- status: decided -->
 <!-- summary: Single owner, move semantics, scoped borrowing -->
 <!-- depends: memory/value-semantics.md -->
-<!-- implemented-by: compiler/crates/rask-ownership/, compiler/crates/rask-interp/ -->
+<!-- implemented-by: compiler/crates/rask-mir/, compiler/crates/rask-interp/ -->
 ```
 
 | Field | Required | Description |

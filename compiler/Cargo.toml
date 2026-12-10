@@ -10,7 +10,6 @@ members = [
     "crates/rask-check",
     "crates/rask-layout",
     "crates/rask-comptime",
-    "crates/rask-ownership",
     "crates/rask-mono",
     "crates/rask-template",
     "crates/rask-mir",

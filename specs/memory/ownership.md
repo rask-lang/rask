@@ -2,7 +2,7 @@
 <!-- status: decided -->
 <!-- summary: Single owner, value transfer for large types, handle-based indirection -->
 <!-- depends: memory/value-semantics.md -->
-<!-- implemented-by: compiler/crates/rask-ownership/, compiler/crates/rask-interp/ -->
+<!-- implemented-by: compiler/crates/rask-mir/, compiler/crates/rask-interp/ -->
 
 # Ownership
 

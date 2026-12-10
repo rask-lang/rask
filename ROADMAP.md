@@ -130,7 +130,8 @@ is just a move. The syntax-tree walk in `rask-ownership` is deleted.
 check gives the verdict the fixture expects. Baseline 2026-12-04, with only the
 move rule ported: **1081 of 1170** (suite 1078 of 1078, compile_errors 3 of 92;
 29 of 422 ownership markers answered). 2026-12-05: **1230 of 1230**, and
-`rask check` gives the MIR verdict.
+`rask check` gives the MIR verdict. 2026-12-10: the facts the walk still worked out for lowering
+moved into the checker, and `rask-ownership` is gone (#2171).
 
 **C. Comptime and `rask run` execute MIR.** Folds in #1556. `rask-miri` is a
 2,000-line sketch with no memory model; whether this part runs MIR over real

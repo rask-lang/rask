@@ -2,7 +2,7 @@
 <!-- status: decided -->
 <!-- summary: Rack<T> holds nodes with stable identity; Link<T> is a reference storable in a field. Delete nulls every edge pointing at the node -->
 <!-- depends: memory/shared-rack-heap.md, memory/linear.md, memory/parameters.md, memory/borrowing.md -->
-<!-- implemented-by: compiler/crates/rask-ownership/, compiler/crates/rask-interp/, compiler/crates/rask-mir/, compiler/crates/rask-codegen/, compiler/runtime/rack.c -->
+<!-- implemented-by: compiler/crates/rask-interp/, compiler/crates/rask-mir/, compiler/crates/rask-codegen/, compiler/runtime/rack.c -->
 
 # Racks and Links
 

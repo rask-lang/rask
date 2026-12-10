@@ -728,7 +728,6 @@ fn check_loaded_scoped(
     name_template_instances(&mut diags[round_start..], &rounds.instances);
     typed.template_copies =
         rounds.copies_of.iter().map(|(copy, of)| (*copy, (of.template, of.type_args.clone()))).collect();
-    attach_ownership_facts(&mut typed, &parse_result.decls, &stdlib_decls);
 
     // --- Effects (non-blocking metadata) ---
     let call_targets = typed.call_targets();
@@ -969,14 +968,6 @@ pub fn ownership_diagnostics(
             .map(|e| Diagnostic::error(format!("internal compiler error: {e}")))
             .collect(),
     }
-}
-
-/// Work out which writes build on the old value (`field_reuses`) and store
-/// them on `typed`. Every other fact lowering reads comes from the checker;
-/// the verdict itself comes from MIR (`ownership_diagnostics`).
-pub fn attach_ownership_facts(typed: &mut TypedProgram, decls: &[Decl], stdlib_decls: &[Decl]) {
-    // Every body's, the stdlib's as well as the program's.
-    typed.field_reuses = rask_ownership::field_reuses(typed, &[decls, stdlib_decls], &[stdlib_decls, decls]);
 }
 
 /// The stdlib modules `decls` import. Another package's members are reached
@@ -1370,7 +1361,6 @@ fn check_package_scoped(
     name_template_instances(&mut diags[round_start..], &rounds.instances);
     typed.template_copies =
         rounds.copies_of.iter().map(|(copy, of)| (*copy, (of.template, of.type_args.clone()))).collect();
-    attach_ownership_facts(&mut typed, &pkg_ctx.all_decls, &stdlib_decls);
 
     // --- Effects ---
     let call_targets = typed.call_targets();

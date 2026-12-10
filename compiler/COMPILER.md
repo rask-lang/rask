@@ -29,11 +29,10 @@ compiler/crates/
 ├── rask-resolve/        Stage 4: Connect names to definitions
 ├── rask-types/          The type data every stage after the checker reads
 ├── rask-check/          Stage 5: Figure out every expression's type
-├── rask-ownership/      Stage 6: Ownership facts lowering and the interpreter read
-├── rask-mono/           Stage 7: Eliminate generics
-├── rask-mir/            Stage 8: Flatten into basic blocks (MIR)
-├── rask-codegen/        Stage 9: Generate machine code (Cranelift)
-├── rask-interp/         Alternative to 7-9: interpret the AST directly
+├── rask-mono/           Stage 6: Eliminate generics
+├── rask-mir/            Stage 7: Flatten into basic blocks (MIR)
+├── rask-codegen/        Stage 8: Generate machine code (Cranelift)
+├── rask-interp/         Alternative to 6-8: interpret the AST directly
 ├── rask-cli/            The `rask` command—dispatches to everything
 ├── rask-diagnostics/    Error formatting (shared by all stages)
 ├── rask-stdlib/         Built-in type methods (print, Vec, etc.)
@@ -63,13 +62,11 @@ rask_desugar::desugar(&mut parse_result.decls);
 let resolved = rask_resolve::resolve(&parse_result.decls)?;
 // 5. Type check
 let typed = rask_types::typecheck(resolved, &parse_result.decls)?;
-// 6. Work out ownership facts (the verdict comes from MIR)
-rask_ownership::check_ownership(&typed, &parse_result.decls);
-// 7. Execute
+// 6. Execute
 rask_interp::Interpreter::with_args(args).run(&parse_result.decls)?;
 ```
 
-After stage 6, the pipeline forks:
+After stage 5, the pipeline forks:
 
 ```
                     Source Code

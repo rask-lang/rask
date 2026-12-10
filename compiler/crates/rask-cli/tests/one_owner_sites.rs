@@ -221,7 +221,6 @@ fn pass_entry_points(crates: &Path) -> Vec<String> {
         "rask-desugar/src/lib.rs",
         "rask-resolve/src/lib.rs",
         "rask-check/src/lib.rs",
-        "rask-ownership/src/lib.rs",
         "rask-effects/src/lib.rs",
         "rask-comptime/src/lib.rs",
     ];

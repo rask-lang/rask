@@ -1828,6 +1828,7 @@ pub fn typecheck(
         }
     }
     typed.quiet_loops = crate::quiet_loops::find(&typed, &all);
+    typed.field_reuses = crate::field_reuses::find(&typed, &all);
     (typed, errors)
 }
 

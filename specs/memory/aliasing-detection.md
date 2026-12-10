@@ -2,7 +2,7 @@
 <!-- status: decided -->
 <!-- summary: Local borrow analysis prevents aliasing conflicts in expression-scoped closures -->
 <!-- depends: memory/borrowing.md, memory/closures.md -->
-<!-- implemented-by: compiler/crates/rask-ownership/ -->
+<!-- implemented-by: compiler/crates/rask-mir/ -->
 
 # Aliasing Detection
 
