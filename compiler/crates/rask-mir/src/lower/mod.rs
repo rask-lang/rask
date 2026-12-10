@@ -850,7 +850,7 @@ pub struct MirContext<'a> {
     /// the new one's now, so nothing is released before the write (ownership).
     pub field_reuses: &'a std::collections::HashSet<NodeId>,
     /// `for` loops over links that no delete can reach, by source expression
-    /// (ownership): walked without recording the list or keeping a cursor.
+    /// (`rask_check::quiet_loops`): walked without recording the list or keeping a cursor.
     pub quiet_loops: &'a std::collections::HashSet<NodeId>,
     /// Names read whole and handed to a new owner, by the `Ident` expression
     /// (`rask_check::moving_reads`). Inside a sequence loop's body such a read takes the

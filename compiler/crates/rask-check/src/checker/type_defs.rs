@@ -741,7 +741,7 @@ pub struct TypedProgram {
     pub field_reuses: std::collections::HashSet<NodeId>,
     /// `for` loops over links whose body can't delete anything, by source
     /// expression: lowering walks those without recording the list with its
-    /// rack (mem.racks/RK16). Written back by the ownership pass.
+    /// rack (mem.racks/RK16). Worked out by `quiet_loops::find`.
     pub quiet_loops: std::collections::HashSet<NodeId>,
     /// Consuming expression → the `ensure` statements it cancels
     /// (`ensure_cancels::find`, ctrl.ensure/C1).

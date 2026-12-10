@@ -65,10 +65,6 @@ pub struct OwnershipResult {
     /// its captures the way any task does; `check_ownership` runs again with
     /// these left out of the borrowing ones.
     pub consuming_tasks: HashSet<rask_ast::NodeId>,
-    /// The source expressions of `for` loops over links whose body can't
-    /// delete anything, so lowering walks the list without recording it with
-    /// its rack or keeping a cursor (mem.racks/RK16).
-    pub quiet_loops: HashSet<rask_ast::NodeId>,
 }
 
 /// W2 tracking: active `with` block binding info.
@@ -258,7 +254,6 @@ pub struct OwnershipChecker<'a> {
     /// parameters the body's possible stores hang on.
     summarizing: std::cell::Cell<bool>,
     link_param_hits: std::cell::RefCell<std::collections::BTreeSet<String>>,
-    quiet_loops: HashSet<rask_ast::NodeId>,
     /// Method names some declaration gives no Rask body (`@native`,
     /// `@builtin`): a call that could reach one of them can't be summarised.
     bodyless_methods: HashSet<String>,
@@ -459,7 +454,6 @@ impl<'a> OwnershipChecker<'a> {
             current_param_spans: Vec::new(),
             summarizing: std::cell::Cell::new(false),
             link_param_hits: std::cell::RefCell::new(std::collections::BTreeSet::new()),
-            quiet_loops: HashSet::new(),
             bodyless_methods: HashSet::new(),
             type_params_in_scope: Vec::new(),
             current_fn: None,
@@ -586,7 +580,6 @@ impl<'a> OwnershipChecker<'a> {
             lent_captures: self.lent_captures,
             moved_captures: self.moved_captures,
             consuming_tasks: self.consuming_tasks,
-            quiet_loops: self.quiet_loops,
         }
     }
 
@@ -1693,7 +1686,6 @@ impl<'a> OwnershipChecker<'a> {
             }
             StmtKind::For { label, binding, mutate, iter, body, .. } => {
                 self.check_expr(iter);
-                self.note_quiet_loop(iter, body);
                 let binding_names: Vec<String> = binding.names().iter().map(|s| s.to_string()).collect();
                 let saved_decls = self.enter_scope();
                 for name in &binding_names {
@@ -6221,7 +6213,6 @@ pub fn check_ownership(
     result.task_bound_closures.extend(stdlib.task_bound_closures);
     result.lent_captures.extend(stdlib.lent_captures);
     result.generic_closure_captures.extend(stdlib.generic_closure_captures);
-    result.quiet_loops.extend(stdlib.quiet_loops);
     result
 }
 

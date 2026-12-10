@@ -982,7 +982,6 @@ pub fn attach_ownership_facts(typed: &mut TypedProgram, decls: &[Decl], stdlib_d
     typed.task_bound_closures = facts.task_bound_closures;
     typed.generic_closure_captures = facts.generic_closure_captures;
     typed.lent_captures = facts.lent_captures;
-    typed.quiet_loops = facts.quiet_loops;
     // A closure or task cancels an ensure where it takes the ensure's subject
     // as a capture.
     for (at, ensures) in std::mem::take(&mut typed.ensure_capture_cancels) {

@@ -557,12 +557,4 @@ impl<'a> OwnershipChecker<'a> {
         }
         quiet
     }
-
-    /// Every `for` whose body can't see a delete, by the loop's source
-    /// expression. Lowering walks those without registering the list.
-    pub(crate) fn note_quiet_loop(&mut self, iter: &Expr, body: &[Stmt]) {
-        if self.expr_holds_link(iter) && self.loop_is_quiet(body) {
-            self.quiet_loops.insert(iter.id);
-        }
-    }
 }

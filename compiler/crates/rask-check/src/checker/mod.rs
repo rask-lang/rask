@@ -1809,6 +1809,7 @@ pub fn typecheck(
     typed.ensure_cancels = ensures.cancels;
     typed.ensure_subjects = ensures.subjects;
     typed.ensure_capture_cancels = ensures.capture_cancels;
+    typed.quiet_loops = crate::quiet_loops::find(&typed, &all);
     (typed, errors)
 }
 
