@@ -1384,6 +1384,7 @@ impl TypeChecker {
             symbols: self.resolved.symbols,
             resolutions: self.resolved.resolutions,
             body_locals: self.resolved.body_locals,
+            statement_symbols: self.resolved.statement_symbols,
             types: self.types,
             node_types,
             call_type_args,
@@ -1804,7 +1805,7 @@ pub fn typecheck(
     let (moving_reads, consumed) = crate::moving_reads::find(&typed, &all);
     typed.moving_reads = moving_reads;
     let ensures = crate::ensure_cancels::find(&typed, &consumed, &all);
-    let closures = crate::closures::find(&typed, &typed.moving_reads, &ensures.subjects, &all);
+    let closures = crate::closures::find(&typed, &typed.moving_reads, &ensures.subject_symbols, &all);
     typed.ensure_cancels = ensures.cancels;
     typed.ensure_subjects = ensures.subjects;
     typed.escaping_closures = closures.escaping;
@@ -1815,10 +1816,10 @@ pub fn typecheck(
     typed.generic_closure_captures = closures.generic;
     // A closure or task cancels an ensure where it takes the ensure's
     // subject as a capture.
-    for (at, ensures) in ensures.capture_cancels {
-        let taken = typed.moved_captures.get(&at);
-        for ensure in ensures {
-            let subject = typed.ensure_subjects.get(&ensure);
+    for (at, cancelled) in ensures.capture_cancels {
+        let taken = closures.moved_symbols.get(&at);
+        for ensure in cancelled {
+            let subject = ensures.subject_symbols.get(&ensure);
             if subject.is_some_and(|s| taken.is_some_and(|t| t.contains(s))) {
                 let entry = typed.ensure_cancels.entry(at).or_default();
                 if !entry.contains(&ensure) {

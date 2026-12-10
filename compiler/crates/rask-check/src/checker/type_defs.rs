@@ -625,6 +625,8 @@ pub struct TypedProgram {
     /// The symbols each `ensure` body or closure declares
     /// (`ResolvedProgram::body_locals`).
     pub body_locals: HashMap<NodeId, std::ops::Range<u32>>,
+    /// `ResolvedProgram::statement_symbols`.
+    pub statement_symbols: HashMap<NodeId, SymbolId>,
     /// Type table with all type definitions.
     pub types: TypeTable,
     /// Computed type for each expression node.
@@ -731,7 +733,9 @@ pub struct TypedProgram {
     /// Reads that hand a binding to a new owner (`moving_reads::find`).
     /// The interpreter empties those slots so a moved channel end closes
     /// when its new owner is done with it (#2037); lowering takes the value
-    /// out of a slot it reaches by address.
+    /// out of a slot it reaches by address. A `match` arm that binds the
+    /// whole scrutinee variable is here by its pattern's id: the value
+    /// leaves when that arm is entered, not when the scrutinee is read.
     pub moving_reads: std::collections::HashSet<NodeId>,
     /// The captures each carrying closure takes.
     pub moved_captures: HashMap<NodeId, Vec<String>>,

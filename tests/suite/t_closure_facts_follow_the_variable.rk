@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// What a closure or task captures, gives away or hands back is decided per
+// variable, not per name: an inner binding spelled like a capture is a
+// different variable.
+
+import memory.Link
+import memory.Rack
+
+func long(n: i64) -> string {
+    return "long-heap-string-number-{n}-xxxxxxxxxxxxxxxxxxxx"
+}
+
+func cleanup(take v: Vec<string>) -> usize {
+    return v.len()
+}
+
+// The task's own `v` is cleaned up; the captured `v` is only read, so the
+// task borrows the frame and `v` is still there after the join.
+func ensure_on_inner() -> usize {
+    let v: Vec<string> = [long(1)]
+    using Multitasking {
+        let h = spawn {
+            let n = v.len()
+            let v: Vec<string> = [long(2), long(3)]
+            ensure cleanup(v)
+            n
+        }
+        let got = h.join()!
+        return got + v.len()
+    }
+}
+
+func discard_inner() -> usize {
+    let v: Vec<string> = [long(1)]
+    using Multitasking {
+        let h = spawn {
+            let n = v.len()
+            let v: Vec<string> = [long(2), long(3)]
+            discard v
+            n
+        }
+        let got = h.join()!
+        return got + v.len()
+    }
+}
+
+func keep(take f: func() -> usize) -> func() -> usize {
+    return f
+}
+
+func escaping_inner() -> usize {
+    let v: Vec<string> = [long(1)]
+    using Multitasking {
+        let h = spawn {
+            let n = v.len()
+            let v: Vec<string> = [long(2), long(3)]
+            let f = keep(|| v.len())
+            n + f()
+        }
+        let got = h.join()!
+        return got + v.len()
+    }
+}
+
+struct Big {
+    items: Vec<string>
+    n: i64
+}
+
+// `return big.items` hands the capture back like a tail value does.
+func return_capture() -> usize {
+    using Multitasking {
+        let big = Big(items: [long(1), long(2)], n: 3)
+        let h = spawn {
+            return big.items
+        }
+        let got = h.join()!
+        return got.len()
+    }
+}
+
+// An inner `let f = 5` doesn't hide the closure the outer `f` holds.
+func make(c: bool) -> func() -> usize {
+    let v: Vec<string> = [long(1), long(2)]
+    let f = || v.len()
+    if c {
+        let f = 5
+        assert f == 5
+    }
+    return f
+}
+
+func clobber() -> i64 {
+    let a: Vec<i64> = [9, 9, 9, 9, 9, 9, 9, 9, 9, 9]
+    return a[3]
+}
+
+struct Node {
+    id: i32
+}
+
+// The loop calls the outer `f`, which deletes; the inner `f` that only
+// prints is a different closure.
+func loop_calls_outer() -> string {
+    mut nodes: Rack<Node> = Rack.new()
+    mut kids: Vec<Link<Node>> = Vec.new()
+    for i in 0..6 {
+        kids.push(nodes.insert(Node(id: i)))
+    }
+    let f = |l: Link<Node>| {
+        nodes.delete(l)
+    }
+    if kids.len() > 100 {
+        let f = |l: Link<Node>| {
+            println("quiet")
+        }
+        f(kids[0])
+    }
+    mut seen: Vec<i32> = Vec.new()
+    for c in kids {
+        seen.push(c.id)
+        f(c)
+    }
+    return "{seen.len()} {nodes.len()}"
+}
+
+test "an ensure on an inner binding leaves the capture borrowed" {
+    assert ensure_on_inner() == 2
+}
+
+test "discarding an inner binding leaves the capture borrowed" {
+    assert discard_inner() == 2
+}
+
+test "a closure carrying an inner binding leaves the capture borrowed" {
+    assert escaping_inner() == 4
+}
+
+test "a task returning a capture's field takes it" {
+    assert return_capture() == 2
+}
+
+test "an inner binding doesn't hide an escaping closure" {
+    let g = make(true)
+    assert clobber() == 9
+    assert g() == 2
+}
+
+test "a loop calling a closure sees the closure the name holds there" {
+    assert loop_calls_outer() == "6 0"
+}

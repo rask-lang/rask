@@ -30,6 +30,8 @@ pub struct EnsureFacts {
     pub cancels: HashMap<NodeId, Vec<NodeId>>,
     /// Ensure → the binding its cleanup consumes, when it consumes one.
     pub subjects: HashMap<NodeId, String>,
+    /// `subjects`, by symbol.
+    pub subject_symbols: HashMap<NodeId, rask_resolve::SymbolId>,
     /// Closure (a task's block too) → the ensures whose subject it names. It cancels
     /// them when it takes that capture (`closures::find`'s `moved`).
     pub capture_cancels: HashMap<NodeId, Vec<NodeId>>,
@@ -124,6 +126,7 @@ impl Pass<'_> {
         // skipping the other.
         let Some((symbol, name, path)) = subject.filter(|_| !several) else { return };
         self.facts.subjects.insert(ensure, name);
+        self.facts.subject_symbols.insert(ensure, symbol);
         let mut scan = Scan { pass: self, ensure, symbol, path };
         visit_body(rest, &mut scan);
     }

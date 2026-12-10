@@ -40,6 +40,7 @@ pub struct Resolver {
     symbols: SymbolTable,
     decl_symbols: HashMap<NodeId, SymbolId>,
     body_locals: HashMap<NodeId, std::ops::Range<u32>>,
+    statement_symbols: HashMap<NodeId, SymbolId>,
     scopes: ScopeTree,
     resolutions: HashMap<NodeId, SymbolId>,
     errors: Vec<ResolveError>,
@@ -140,6 +141,7 @@ impl Resolver {
             symbols: SymbolTable::new(),
             decl_symbols: HashMap::new(),
             body_locals: HashMap::new(),
+            statement_symbols: HashMap::new(),
             scopes: ScopeTree::new(),
             resolutions: HashMap::new(),
             errors: Vec::new(),
@@ -608,6 +610,7 @@ impl Resolver {
                 resolutions: resolver.resolutions,
                 decl_symbols: resolver.decl_symbols,
                 body_locals: resolver.body_locals,
+                statement_symbols: resolver.statement_symbols,
                 external_decls,
                 file_packages,
                 package_deps,
@@ -2194,6 +2197,7 @@ impl Resolver {
                 if let Err(e) = self.scopes.define(name.clone(), sym_id, stmt.span) {
                     self.errors.push(e);
                 }
+                self.statement_symbols.insert(stmt.id, sym_id);
                 self.record_local_binding(sym_id, *name_span);
             }
             StmtKind::Let { name, name_span, ty, init } => {
@@ -2214,6 +2218,7 @@ impl Resolver {
                 if let Err(e) = self.scopes.define(name.clone(), sym_id, stmt.span) {
                     self.errors.push(e);
                 }
+                self.statement_symbols.insert(stmt.id, sym_id);
                 self.record_local_binding(sym_id, *name_span);
             }
             StmtKind::MutTuple { patterns, init } => {
@@ -2423,8 +2428,11 @@ impl Resolver {
                 }
                 self.scopes.pop();
             }
-            StmtKind::Discard { .. } => {
-                // Name is resolved during type checking — nothing to do here
+            // An unknown name is the checker's to report.
+            StmtKind::Discard { name, .. } => {
+                if let Some(sym_id) = self.scopes.lookup(name) {
+                    self.statement_symbols.insert(stmt.id, sym_id);
+                }
             }
         }
     }

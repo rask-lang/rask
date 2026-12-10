@@ -1690,7 +1690,13 @@ impl<'a> MirLowerer<'a> {
             // Match expression (spec L2)
             ExprKind::Match { scrutinee, arms } => {
                 let is_stmt = self.discards_value(expr);
-                self.lower_match(scrutinee, arms, is_stmt)
+                let var = scrutinee.name().and_then(|n| {
+                    self.locals.get(n).map(|(id, ty)| (scrutinee.id, n.to_string(), *id, ty.clone()))
+                });
+                let outer = std::mem::replace(&mut self.matched_var, var);
+                let lowered = self.lower_match(scrutinee, arms, is_stmt);
+                self.matched_var = outer;
+                lowered
             }
 
             // Block expression
@@ -2431,32 +2437,10 @@ impl<'a> MirLowerer<'a> {
                     if let Some(cause) = self.ctx.move_cause(expr.id) {
                         self.builder.note_moving(id, cause);
                     }
-                    // A container `mutate` parameter given away whole: the
-                    // slot holds its handle, and the caller's unwinding frees
-                    // what the slot holds. Taken, the handle goes to a local
-                    // of this frame and the slot is left empty, as for an
-                    // aggregate below (#1937). Only a value that moves at
-                    // this instance: a generic `T` read as `i64` is a copy.
-                    if self.gives_away_mutate_param(expr.id, id) {
-                        let dst = self.builder.alloc_temp(sty.clone());
-                        let addr = self.builder.alloc_temp(MirType::Ptr);
-                        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                            dst: addr,
-                            rvalue: MirRValue::BinaryOp {
-                                op: crate::operand::BinOp::Add,
-                                left: MirOperand::Local(id),
-                                right: MirOperand::Constant(MirConst::Int(0)),
-                            },
-                        }));
-                        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-                            dst: Some(dst),
-                            func: crate::runtime_ops::field_take(),
-                            args: vec![
-                                MirOperand::Local(addr),
-                                MirOperand::Constant(MirConst::Int(rask_layout::size_of(&sty, self.ctx.target()) as i64)),
-                            ],
-                        }));
-                        return Ok((MirOperand::Local(dst), sty));
+                    if self.ctx.moving_reads.contains(&expr.id) {
+                        if let Some(taken) = self.take_given_away(expr.id, id, name, &sty) {
+                            return Ok(taken);
+                        }
                     }
                     let tmp = self.builder.alloc_temp(sty.clone());
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
@@ -2475,55 +2459,10 @@ impl<'a> MirLowerer<'a> {
                 if let Some(cause) = self.ctx.move_cause(expr.id) {
                     self.builder.note_moving(id, cause);
                 }
-                // A variable the body reaches by address, given away: a `for`
-                // body over a sequence moving one of the loop's variables. The
-                // frame still frees its own slot on every way out, and only
-                // the body knows the value left. `let n = eat(g); return n`
-                // freed `g` in `eat` and again in the frame. Taken, the bytes
-                // go to the new owner and the frame's slot is left empty, on
-                // whichever path the body leaves by. Only a value that moves
-                // at this instance: a generic `T` read as `string` is a copy
-                // with a reference of its own, and taking the frame's too
-                // leaked one.
-                if self.addressed_locals.contains(&id)
-                    && self.ctx.moving_reads.contains(&expr.id)
-                    && self.ctx.lookup_raw_type(expr.id).is_some_and(|t| !self.ctx.is_copy(&t))
-                {
-                    return Ok((MirOperand::Local(self.take_through_address(id, &ty)), ty));
-                }
-                // A `mutate` parameter given away whole: the slot is the
-                // caller's, and it is the caller's unwinding that releases
-                // what is in it. Read in place, the new owner and the slot
-                // both held the value, and a panic before the refill freed
-                // it twice (#1937). Taken, the bytes go to a local of this
-                // frame and the slot is left empty.
-                if self.gives_away_mutate_param(expr.id, id)
-                    && self.meta(name).is_some_and(|m| m.assigns_through && m.scalar_through_ptr.is_none())
-                    && matches!(
-                        ty,
-                        MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_)
-                            | MirType::Array { .. } | MirType::Option(_) | MirType::Result { .. }
-                    )
-                {
-                    let addr = self.builder.alloc_temp(MirType::Ptr);
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                        dst: addr,
-                        rvalue: MirRValue::BinaryOp {
-                            op: crate::operand::BinOp::Add,
-                            left: MirOperand::Local(id),
-                            right: MirOperand::Constant(MirConst::Int(0)),
-                        },
-                    }));
-                    let dst = self.builder.alloc_temp(ty.clone());
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-                        dst: Some(dst),
-                        func: crate::runtime_ops::field_take(),
-                        args: vec![
-                            MirOperand::Local(addr),
-                            MirOperand::Constant(MirConst::Int(rask_layout::size_of(&ty, self.ctx.target()) as i64)),
-                        ],
-                    }));
-                    return Ok((MirOperand::Local(dst), ty));
+                if self.ctx.moving_reads.contains(&expr.id) {
+                    if let Some(taken) = self.take_given_away(expr.id, id, name, &ty) {
+                        return Ok(taken);
+                    }
                 }
                 Ok((MirOperand::Local(id), ty))
             } else if name == "None" {
@@ -2550,12 +2489,70 @@ impl<'a> MirLowerer<'a> {
             }
         }
 
-    /// A read of parameter `id` that gives its value away. Callers ask it of
-    /// `mutate` parameters, whose slot is the caller's.
-    fn gives_away_mutate_param(&self, node: rask_ast::NodeId, id: crate::LocalId) -> bool {
-        self.builder.is_param(id)
-            && self.ctx.moving_reads.contains(&node)
-            && self.ctx.lookup_raw_type(node).is_some_and(|t| !self.ctx.is_copy(&t))
+    /// Variable `id` (`name`), read at `read`, given away where its slot
+    /// isn't the frame's own: taken, the bytes go to a new local and the
+    /// slot is left empty. `None` when the slot keeps the value. `ty` is the
+    /// value's type: for a scalar `mutate` parameter, the type behind it.
+    ///
+    /// A variable the body reaches by address: a `for` body over a sequence
+    /// moving one of the loop's variables. The frame still frees its own
+    /// slot on every way out, and only the body knows the value left.
+    /// `let n = eat(g); return n` freed `g` in `eat` and again in the frame.
+    ///
+    /// A `mutate` parameter given away whole: the slot is the caller's, and
+    /// it is the caller's unwinding that releases what is in it. Read in
+    /// place, the new owner and the slot both held the value, and a panic
+    /// before the refill freed it twice (#1937). A container's slot holds
+    /// its handle, and the handle is what's taken.
+    ///
+    /// Only a value that moves at this instance: a generic `T` read as
+    /// `string` is a copy with a reference of its own, and taking the
+    /// frame's too leaked one.
+    pub(super) fn take_given_away(
+        &mut self,
+        read: rask_ast::NodeId,
+        id: crate::LocalId,
+        name: &str,
+        ty: &MirType,
+    ) -> Option<TypedOperand> {
+        if self.ctx.lookup_raw_type(read).is_none_or(|t| self.ctx.is_copy(&t)) {
+            return None;
+        }
+        if self.addressed_locals.contains(&id) {
+            return Some((MirOperand::Local(self.take_through_address(id, ty)), ty.clone()));
+        }
+        let held = self.builder.is_param(id)
+            && self.meta(name).is_some_and(|m| {
+                m.scalar_through_ptr.is_some()
+                    || m.assigns_through
+                        && matches!(
+                            ty,
+                            MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_)
+                                | MirType::Array { .. } | MirType::Option(_) | MirType::Result { .. }
+                        )
+            });
+        if !held {
+            return None;
+        }
+        let addr = self.builder.alloc_temp(MirType::Ptr);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: addr,
+            rvalue: MirRValue::BinaryOp {
+                op: crate::operand::BinOp::Add,
+                left: MirOperand::Local(id),
+                right: MirOperand::Constant(MirConst::Int(0)),
+            },
+        }));
+        let dst = self.builder.alloc_temp(ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(dst),
+            func: crate::runtime_ops::field_take(),
+            args: vec![
+                MirOperand::Local(addr),
+                MirOperand::Constant(MirConst::Int(rask_layout::size_of(ty, self.ctx.target()) as i64)),
+            ],
+        }));
+        Some((MirOperand::Local(dst), ty.clone()))
     }
 
     /// Take the value out of a variable the body reaches by address: the

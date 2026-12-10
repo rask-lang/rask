@@ -2447,6 +2447,8 @@ impl Interpreter {
 
             ExprKind::Match { scrutinee, arms } => {
                 let value = self.eval_expr(scrutinee)?;
+                // Looked up before an arm's bindings can shadow the name.
+                let scrutinee_slot = scrutinee.name().and_then(|n| self.env.slot_of(n)).cloned();
 
                 for arm in arms {
                     if let Some(bindings) = self.match_pattern(&arm.pattern, &value) {
@@ -2469,6 +2471,13 @@ impl Interpreter {
                         // leave by `return` or `try`.
                         if let Some(ensures) = self.ensure_cancels.get(&arm.pattern.id) {
                             self.cancelled_ensures.extend(ensures.iter().copied());
+                        }
+                        // The arm's binding is the value's new owner: the
+                        // scrutinee variable holds nothing from here (#2037).
+                        if self.moving_reads.contains(&arm.pattern.id) {
+                            if let Some(slot) = &scrutinee_slot {
+                                slot.set(Value::Unit);
+                            }
                         }
                         let result = self.eval_branch(expr, &arm.body);
                         self.env.pop_scope();

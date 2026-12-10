@@ -20,6 +20,7 @@ use rask_ast::expr::{ArgMode, Expr, ExprKind};
 use rask_ast::stmt::{Stmt, StmtKind};
 use rask_ast::visit::{self, visit_body, Visit};
 use rask_ast::NodeId;
+use rask_resolve::SymbolId;
 use rask_types::{SelfParam, Type, TypeDef, TypeId};
 
 use crate::TypedProgram;
@@ -68,10 +69,11 @@ struct Pass<'a> {
     typed: &'a TypedProgram,
     out: HashSet<NodeId>,
     type_params: Vec<String>,
-    /// Names bound to a closure literal, as of the statement being visited.
-    closure_literals: HashMap<String, &'a Expr>,
-    /// Names bound to a declared function.
-    named_fn_values: HashSet<String>,
+    /// Variables bound to a closure literal, as of the statement being
+    /// visited. By symbol: an inner `let f` doesn't stand for the outer one.
+    closure_literals: HashMap<SymbolId, &'a Expr>,
+    /// Variables bound to a declared function.
+    named_fn_values: HashSet<SymbolId>,
 }
 
 impl<'a> Pass<'a> {
@@ -97,18 +99,23 @@ impl<'a> Pass<'a> {
         visit_body(body, self);
     }
 
-    /// `name` now holds `value`.
-    fn bind(&mut self, name: &str, value: &'a Expr) {
+    /// `symbol` now holds `value`.
+    fn bind(&mut self, symbol: Option<SymbolId>, value: &'a Expr) {
+        let Some(symbol) = symbol else { return };
         if matches!(value.kind, ExprKind::Closure { .. }) {
-            self.closure_literals.insert(name.to_string(), value);
+            self.closure_literals.insert(symbol, value);
         } else {
-            self.closure_literals.remove(name);
+            self.closure_literals.remove(&symbol);
         }
         if self.declared_fn(value) {
-            self.named_fn_values.insert(name.to_string());
+            self.named_fn_values.insert(symbol);
         } else {
-            self.named_fn_values.remove(name);
+            self.named_fn_values.remove(&symbol);
         }
+    }
+
+    fn symbol(&self, e: &Expr) -> Option<SymbolId> {
+        self.typed.resolutions.get(&e.id).copied()
     }
 
     fn ty(&self, e: &Expr) -> Option<&'a Type> {
@@ -181,9 +188,11 @@ impl<'a> Pass<'a> {
         match &f.kind {
             ExprKind::Closure { .. } => true,
             _ if self.declared_fn(f) => true,
-            ExprKind::Ident(name) if self.named_fn_values.contains(name) => true,
-            ExprKind::Ident(name) if depth < MAX_DEPTH => {
-                let Some(ExprKind::Closure { body: inner, .. }) = self.closure_literals.get(name).map(|l| &l.kind) else {
+            ExprKind::Ident(_) if self.symbol(f).is_some_and(|s| self.named_fn_values.contains(&s)) => true,
+            ExprKind::Ident(_) if depth < MAX_DEPTH => {
+                let Some(ExprKind::Closure { body: inner, .. }) =
+                    self.symbol(f).and_then(|s| self.closure_literals.get(&s)).map(|l| &l.kind)
+                else {
                     return false;
                 };
                 let as_stmt = Stmt { id: inner.id, kind: StmtKind::Expr((**inner).clone()), span: inner.span };
@@ -334,10 +343,12 @@ impl<'a> Visit<'a> for Pass<'a> {
 
     fn stmt(&mut self, stmt: &'a Stmt) -> bool {
         match &stmt.kind {
-            StmtKind::Let { name, init, .. } | StmtKind::Mut { name, init, .. } => self.bind(name, init),
+            StmtKind::Let { init, .. } | StmtKind::Mut { init, .. } => {
+                self.bind(self.typed.statement_symbols.get(&stmt.id).copied(), init)
+            }
             StmtKind::Assign { target, value, .. } => {
-                if let ExprKind::Ident(name) = &target.kind {
-                    self.bind(name, value);
+                if let ExprKind::Ident(_) = &target.kind {
+                    self.bind(self.symbol(target), value);
                 }
             }
             StmtKind::For { iter, body, .. } => {

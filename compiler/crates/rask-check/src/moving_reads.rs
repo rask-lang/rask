@@ -11,7 +11,8 @@
 //!
 //! Lowering reads these to take a value out of a slot it reaches by address;
 //! the interpreter empties the name, so the last owner of a channel end is the
-//! one that drops it (#2037).
+//! one that drops it (#2037). A `match` arm binding the whole scrutinee
+//! variable is recorded by its pattern: only that arm takes the value.
 
 use std::collections::{HashMap, HashSet};
 
@@ -249,10 +250,22 @@ impl<'a> Visit<'a> for Found<'_> {
                 // maybe gone, so it can only be refilled or dropped.
                 // The hand-over is each such arm's pattern: an arm that
                 // returns or fails a `try` has already taken the value.
+                // A variable handed on this way is taken by the arm, not by
+                // the read: `match t { Tok.Num(n) => …, other => … }` keeps
+                // `t` when the `Tok.Num` arm runs. The arm's pattern id is
+                // the moving read; a guarded arm takes it once the guard
+                // has passed.
                 if let ExprKind::Match { arms, .. } = &e.kind {
                     let whole: Vec<_> = arms.iter().filter(|a| self.binds_whole(&a.pattern)).map(|a| a.pattern.id).collect();
                     for at in whole {
-                        self.hand_on(s, at);
+                        if matches!(s.kind, ExprKind::Ident(_)) {
+                            if self.moves(s) {
+                                self.out.insert(at);
+                                self.consumed.entry(s.id).or_default().push((Vec::new(), at));
+                            }
+                        } else {
+                            self.hand_on(s, at);
+                        }
                     }
                 }
             }

@@ -44,6 +44,9 @@ pub struct Closures {
     /// The captures a carrying closure takes out of its frame: the ones that
     /// don't copy and aren't lent. The frame no longer owns them.
     pub moved: HashMap<NodeId, Vec<String>>,
+    /// `moved`, by symbol: an ensure stands down for the capture it cleans
+    /// up, not for another binding spelled the same.
+    pub moved_symbols: HashMap<NodeId, Vec<SymbolId>>,
     /// Closures that capture a link or a `Local` box, so they may not reach
     /// another task (T2, conc.sync/SH7).
     pub task_bound: HashSet<NodeId>,
@@ -54,12 +57,12 @@ pub struct Closures {
 }
 
 /// The closure facts for every closure literal in `bodies`. `moving_reads`
-/// and `ensure_subjects` say what a task's block gives away, which decides
+/// and `ensure_subjects` (each ensure's subject, by symbol) say what a task's block gives away, which decides
 /// whether a task joined where it was spawned borrows its frame.
 pub fn find(
     typed: &TypedProgram,
     moving_reads: &HashSet<NodeId>,
-    ensure_subjects: &HashMap<NodeId, String>,
+    ensure_subjects: &HashMap<NodeId, SymbolId>,
     bodies: &[&[Decl]],
 ) -> Closures {
     let mut out = Closures::default();
@@ -81,7 +84,7 @@ struct Capture<'a> {
 struct Frame<'a, 'b> {
     typed: &'a TypedProgram,
     moving_reads: &'b HashSet<NodeId>,
-    ensure_subjects: &'b HashMap<NodeId, String>,
+    ensure_subjects: &'b HashMap<NodeId, SymbolId>,
     body: &'b Body<'a>,
 }
 
@@ -89,7 +92,7 @@ impl<'a, 'b> Frame<'a, 'b> {
     fn run(
         typed: &'a TypedProgram,
         moving_reads: &'b HashSet<NodeId>,
-        ensure_subjects: &'b HashMap<NodeId, String>,
+        ensure_subjects: &'b HashMap<NodeId, SymbolId>,
         body: &'b Body<'a>,
         out: &mut Closures,
     ) {
@@ -146,7 +149,10 @@ impl<'a, 'b> Frame<'a, 'b> {
             frame.task_crossing(c.id, caps, out);
         }
         out.escaping.extend(escapes.escaping);
-        out.moved.extend(moved);
+        for (id, caps) in moved {
+            out.moved.insert(id, caps.iter().map(|(n, _)| n.clone()).collect());
+            out.moved_symbols.insert(id, caps.into_iter().map(|(_, s)| s).collect());
+        }
     }
 
     /// Every closure literal in the body, task blocks' included.
@@ -210,17 +216,17 @@ impl<'a, 'b> Frame<'a, 'b> {
         &self,
         captures: &HashMap<NodeId, Vec<Capture<'a>>>,
         escaping: &HashSet<NodeId>,
-    ) -> HashMap<NodeId, Vec<String>> {
+    ) -> HashMap<NodeId, Vec<(String, SymbolId)>> {
         let mut out = HashMap::new();
         for (id, caps) in captures {
             if !escaping.contains(id) {
                 continue;
             }
-            let moved: Vec<String> = caps
+            let moved: Vec<(String, SymbolId)> = caps
                 .iter()
                 .filter(|k| !self.lent(k.symbol))
                 .filter(|k| !self.typed.node_types.get(&k.first.id).is_some_and(|t| self.copies(t)))
-                .map(|k| k.name.clone())
+                .map(|k| (k.name.clone(), k.symbol))
                 .collect();
             if !moved.is_empty() {
                 out.insert(*id, moved);
@@ -256,46 +262,47 @@ impl<'a, 'b> Frame<'a, 'b> {
         &self,
         task: &'a Expr,
         caps: &[Capture<'a>],
-        moved: &HashMap<NodeId, Vec<String>>,
+        moved: &HashMap<NodeId, Vec<(String, SymbolId)>>,
     ) -> bool {
-        let named = |n: &str| caps.iter().any(|c| c.name == n);
         let symbols: HashSet<SymbolId> = caps.iter().map(|c| c.symbol).collect();
         let ExprKind::Closure { body, .. } = &task.kind else { return false };
 
-        struct Gives<'c, F: Fn(&str) -> bool> {
-            subjects: &'c HashMap<NodeId, String>,
-            moved: &'c HashMap<NodeId, Vec<String>>,
+        // By symbol: an inner `let v` spelled like a capture is the task's own.
+        struct Gives<'c> {
+            subjects: &'c HashMap<NodeId, SymbolId>,
+            statements: &'c HashMap<NodeId, SymbolId>,
+            moved: &'c HashMap<NodeId, Vec<(String, SymbolId)>>,
             task: NodeId,
-            named: F,
+            symbols: &'c HashSet<SymbolId>,
             found: bool,
         }
-        impl<'a, F: Fn(&str) -> bool> Visit<'a> for Gives<'_, F> {
+        impl<'a> Visit<'a> for Gives<'_> {
             fn expr(&mut self, e: &'a Expr) -> bool {
                 if e.id != self.task && matches!(e.kind, ExprKind::Closure { .. }) {
-                    if self.moved.get(&e.id).is_some_and(|m| m.iter().any(|n| (self.named)(n))) {
+                    if self.moved.get(&e.id).is_some_and(|m| m.iter().any(|(_, s)| self.symbols.contains(s))) {
                         self.found = true;
                     }
                 }
                 !self.found
             }
             fn stmt(&mut self, s: &'a Stmt) -> bool {
-                match &s.kind {
-                    StmtKind::Discard { name, .. } if (self.named)(name) => self.found = true,
-                    StmtKind::Ensure { .. } => {
-                        if self.subjects.get(&s.id).is_some_and(|n| (self.named)(n)) {
-                            self.found = true;
-                        }
-                    }
-                    _ => {}
+                let given = match &s.kind {
+                    StmtKind::Discard { .. } => self.statements.get(&s.id),
+                    StmtKind::Ensure { .. } => self.subjects.get(&s.id),
+                    _ => None,
+                };
+                if given.is_some_and(|g| self.symbols.contains(g)) {
+                    self.found = true;
                 }
                 !self.found
             }
         }
         let mut gives = Gives {
             subjects: self.ensure_subjects,
+            statements: &self.typed.statement_symbols,
             moved,
             task: task.id,
-            named,
+            symbols: &symbols,
             found: false,
         };
         visit::visit_expr(task, &mut gives);
@@ -307,27 +314,54 @@ impl<'a, 'b> Frame<'a, 'b> {
             if self.moving_reads.contains(&e.id) && self.local(e).is_some_and(|s| symbols.contains(&s)) {
                 taken = true;
             }
+            // `other => keep(other)` takes the scrutinee in its arm.
+            if let ExprKind::Match { scrutinee, arms } = &e.kind {
+                if arms.iter().any(|a| self.moving_reads.contains(&a.pattern.id))
+                    && self.local(scrutinee).is_some_and(|s| symbols.contains(&s))
+                {
+                    taken = true;
+                }
+            }
         });
         taken || self.hands_back(body, &symbols)
     }
 
-    /// The block's value is a capture, or a field path under one, that
-    /// doesn't copy: it leaves with the task's result.
+    /// The block's value, or a `return`'s, is a capture or a field path
+    /// under one that doesn't copy: it leaves with the task's result.
     fn hands_back(&self, body: &Expr, symbols: &HashSet<SymbolId>) -> bool {
+        struct Returns<'a>(Vec<&'a Expr>);
+        impl<'a> Visit<'a> for Returns<'a> {
+            fn expr(&mut self, e: &'a Expr) -> bool {
+                !matches!(e.kind, ExprKind::Closure { .. })
+            }
+            fn stmt(&mut self, s: &'a Stmt) -> bool {
+                if let StmtKind::Return(Some(v)) = &s.kind {
+                    self.0.push(v);
+                }
+                true
+            }
+        }
+        let mut values = Returns(Vec::new());
+        visit::visit_expr(body, &mut values);
         let tail = match &body.kind {
             ExprKind::Block(stmts) => match stmts.last() {
-                Some(Stmt { kind: StmtKind::Expr(v), .. }) => v,
-                _ => return false,
+                Some(Stmt { kind: StmtKind::Expr(v), .. }) => Some(v),
+                _ => None,
             },
-            _ => body,
+            _ => Some(body),
         };
-        if !matches!(tail.kind, ExprKind::Ident(_) | ExprKind::Field { .. }) {
+        values.0.extend(tail);
+        values.0.into_iter().any(|v| self.hands_on_capture(v, symbols))
+    }
+
+    fn hands_on_capture(&self, value: &Expr, symbols: &HashSet<SymbolId>) -> bool {
+        if !matches!(value.kind, ExprKind::Ident(_) | ExprKind::Field { .. }) {
             return false;
         }
-        if self.typed.node_types.get(&tail.id).is_none_or(|t| self.copies(t)) {
+        if self.typed.node_types.get(&value.id).is_none_or(|t| self.copies(t)) {
             return false;
         }
-        let mut root = tail;
+        let mut root = value;
         while let ExprKind::Field { object, .. } = &root.kind {
             root = object;
         }
@@ -386,8 +420,9 @@ struct Escapes<'f, 'a, 'b> {
     task_bodies: HashSet<NodeId>,
 }
 
-/// The closures each name may hold, as of the statement being walked.
-type Named = HashMap<String, Vec<NodeId>>;
+/// The closures each variable may hold, as of the statement being walked.
+/// By symbol: an inner `let f = 5` doesn't hide the outer closure `f`.
+type Named = HashMap<SymbolId, Vec<NodeId>>;
 
 impl Escapes<'_, '_, '_> {
     fn stmts(&mut self, body: &[Stmt], named: &mut Named) {
@@ -396,13 +431,18 @@ impl Escapes<'_, '_, '_> {
         }
     }
 
-    fn rebind(&self, name: &str, value: &Expr, named: &mut Named) {
+    fn rebind(&self, symbol: Option<SymbolId>, value: &Expr, named: &mut Named) {
+        let Some(symbol) = symbol else { return };
         let carried = self.closure_ids_of(value, named);
         if carried.is_empty() {
-            named.remove(name);
+            named.remove(&symbol);
         } else {
-            named.insert(name.to_string(), carried);
+            named.insert(symbol, carried);
         }
+    }
+
+    fn symbol(&self, e: &Expr) -> Option<SymbolId> {
+        self.frame.typed.resolutions.get(&e.id).copied()
     }
 
     fn stmt(&mut self, stmt: &Stmt, named: &mut Named) {
@@ -410,7 +450,7 @@ impl Escapes<'_, '_, '_> {
             StmtKind::Let { name, init, .. } | StmtKind::Mut { name, init, .. } => {
                 self.places.remove(name);
                 self.expr(init, named);
-                self.rebind(name, init, named);
+                self.rebind(self.frame.typed.statement_symbols.get(&stmt.id).copied(), init, named);
             }
             StmtKind::Assign { target, value, .. } => {
                 self.expr(value, named);
@@ -419,7 +459,7 @@ impl Escapes<'_, '_, '_> {
                 // that outlives the assignment; a plain name is a rebind,
                 // unless it names storage outside the frame.
                 match &target.kind {
-                    ExprKind::Ident(name) if !self.places.contains(name) => self.rebind(name, value, named),
+                    ExprKind::Ident(name) if !self.places.contains(name) => self.rebind(self.symbol(target), value, named),
                     _ => self.mark(value, named),
                 }
             }
@@ -522,10 +562,8 @@ impl Escapes<'_, '_, '_> {
                 self.escaping.insert(body.id);
                 self.task_bodies.insert(body.id);
                 visit::walk_expr(body, &mut |x| {
-                    if let ExprKind::Ident(n) = &x.kind {
-                        if let Some(ids) = named.get(n) {
-                            self.escaping.extend(ids.iter().copied());
-                        }
+                    if let Some(ids) = self.symbol(x).and_then(|s| named.get(&s)) {
+                        self.escaping.extend(ids.iter().copied());
                     }
                 });
                 true
@@ -604,7 +642,7 @@ impl Escapes<'_, '_, '_> {
     fn closure_ids_of(&self, expr: &Expr, named: &Named) -> Vec<NodeId> {
         match &expr.kind {
             ExprKind::Closure { .. } => vec![expr.id],
-            ExprKind::Ident(name) => named.get(name).cloned().unwrap_or_default(),
+            ExprKind::Ident(_) => self.symbol(expr).and_then(|s| named.get(&s)).cloned().unwrap_or_default(),
             ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => args
                 .iter()
                 .flat_map(|a| self.closure_ids_of(&a.expr, named))

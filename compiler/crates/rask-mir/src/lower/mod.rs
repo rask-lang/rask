@@ -2476,6 +2476,13 @@ pub struct MirLowerer<'a> {
     /// place (`BindPlace`). A whole-value write to one replaces what the
     /// storage holds, so the old value is released there.
     pub(crate) addressed_locals: std::collections::HashSet<LocalId>,
+    /// The variable the innermost `match` being lowered reads, when its
+    /// scrutinee is one: the scrutinee's node, the name, and its local. An
+    /// arm binding the whole value takes it from there (`lower_arm_body`).
+    /// A guarded whole-name arm's view of the scrutinee, by arm pattern:
+    /// what its guard reads before the arm binds the name (`bind_whole`).
+    pub(crate) guard_views: HashMap<rask_ast::NodeId, (LocalId, MirType)>,
+    pub(crate) matched_var: Option<(rask_ast::NodeId, String, LocalId, MirType)>,
     /// The `BindPlace` part of `addressed_locals`: storage a collection or a
     /// box owns. A closure written over one is given back there; a capture's
     /// old closure is the creating frame's to drop. For an element of a vector
@@ -5102,6 +5109,8 @@ impl<'a> MirLowerer<'a> {
             task_sources: Vec::new(),
             c_callback: false,
             addressed_locals: std::collections::HashSet::new(),
+            guard_views: HashMap::new(),
+            matched_var: None,
             placed_locals: HashMap::new(),
             linear_bindings: HashMap::new(),
             seq_exits: None,
