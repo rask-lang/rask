@@ -1,0 +1,260 @@
+<!-- SPDX-License-Identifier: (MIT OR Apache-2.0) -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Rask — a language where references can't be stored</title>
+<meta name="description" content="Rask is a systems language with no garbage collector and no lifetime annotations. One rule makes it work: references can't be stored.">
+<meta property="og:title" content="Rask">
+<meta property="og:description" content="A systems language with no garbage collector and no lifetime annotations. One rule makes it work: references can't be stored.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://rask-lang.dev/">
+<link rel="icon" type="image/png" href="/book/assets/rask32.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="/tokens.css?v=1bdc284fbe43">
+<script src="/rask-vocabulary.js?v=1bdc284fbe43"></script>
+<link rel="stylesheet" href="landing.css?v=1bdc284fbe43">
+</head>
+<body>
+
+<header class="page masthead">
+    <a class="brand" href="/">
+        <img src="/book/assets/rask48.png" alt="">
+        rask
+    </a>
+    <nav>
+        <a href="/book/">Docs</a>
+        <a href="/app/">Playground</a>
+        <a href="/blog/">Blog</a>
+        <a href="https://github.com/rask-lang/rask">GitHub</a>
+    </nav>
+</header>
+
+<main>
+
+<div class="page hero">
+    <div>
+        <span class="pill">runs real programs, nothing is stable yet</span>
+        <h1>No garbage collector. No lifetime annotations.</h1>
+        <p>Rask is a systems language with one rule: you can&rsquo;t store a reference. Borrow a value for a call or an expression, but not in a struct field and not as a return value. Nothing outlives what it points at, so there are no lifetimes to write.</p>
+        <div class="actions">
+            <a class="btn solid" href="/book/learn/README.html">Take the tour</a>
+            <a class="btn outline" href="/book/">Read the book</a>
+        </div>
+        <p class="install">Install: <code>curl -fsSL https://rask-lang.dev/install.sh | sh</code></p>
+    </div>
+
+    <div>
+        <div id="try-rask" class="try-box"></div>
+        <noscript><p class="prose">This one needs JavaScript. The <a href="/app/">playground</a> does too.</p></noscript>
+    </div>
+</div>
+
+<section class="page">
+    <h2>Why</h2>
+    <p class="lede prose">The languages with no garbage collector are hard to learn. The ones that are easy to learn have one. Rask is meant to be easy to learn and have none.</p>
+
+    <div class="tabs">
+        <input type="radio" name="from" id="from-rust" checked>
+        <input type="radio" name="from" id="from-go">
+        <input type="radio" name="from" id="from-python">
+        <div class="tab-bar">
+            <span>Coming from</span>
+            <label for="from-rust">Rust</label>
+            <label for="from-go">Go</label>
+            <label for="from-python">Python</label>
+        </div>
+
+        <div class="idea tab-panel panel-rust">
+            <div>
+                <p>Careful Rust already avoids lifetimes: no references in structs, indices instead, clone when it isn&rsquo;t hot. The compiler doesn&rsquo;t know that rule, so every codebase half-follows it. Rask makes it the rule.</p>
+                <ul>
+                    <li>No <code>'a</code>. A reference can&rsquo;t be stored, so there is nothing to annotate.</li>
+                    <li>No <code>&amp;</code> and <code>&amp;mut</code>. A parameter only looks unless it says <code>mutate</code> or <code>take</code>, and <code>mutate</code> is written at the call too.</li>
+                    <li>One <code>string</code> that copies like an integer, where Rust has <code>String</code> and <code>&amp;str</code>.</li>
+                    <li><code>T or E</code> with no <code>Ok()</code> and <code>Err()</code> around the values.</li>
+                </ul>
+                <p class="cost">It costs you returning a reference, and a <code>.clone()</code> to copy anything over 16 bytes.</p>
+            </div>
+            <figure class="window runnable">
+                <figcaption><span>cart.rk</span></figcaption>
+<pre><code>struct Cart {
+    items: Vec&lt;string&gt;
+    total: i64
+}
+
+func add(
+    mutate cart: Cart,
+    item: string,
+    kr: i64,
+) {
+    cart.items.push(item)
+    cart.total += kr
+}
+
+func summary(cart: Cart) -&gt; string {
+    let n = cart.items.len()
+    return "{n} items, {cart.total} kr"
+}
+
+func main() {
+    mut cart = Cart(
+        items: Vec.new()
+        total: 0
+    )
+    add(mutate cart, "coffee", 45)
+    add(mutate cart, "beans", 120)
+
+    println(summary(cart))
+}</code></pre>
+            </figure>
+        </div>
+
+        <div class="idea tab-panel panel-go">
+            <div>
+                <p>If you write Go, Rask will feel familiar: it is quick to learn, and tasks and channels work with no <code>async</code>. What changes is that there is no garbage collector, and that a nil pointer or an ignored <code>err</code> is a compile error instead of something that fails later. It is also meant for more than servers and backends.</p>
+                <ul>
+                    <li>No garbage collector. A value is freed when its owner goes out of scope.</li>
+                    <li>No nil. A value that may be missing is a <code>T?</code>, and using it unchecked is a compile error.</li>
+                    <li>An error can&rsquo;t be dropped by accident. Ignoring one is written out: <code>catch _ =&gt;</code>.</li>
+                    <li>A file you forget to close is a compile error. So is a task you start and never join.</li>
+                </ul>
+                <p class="cost">It costs you thinking about who owns a value: a large one moves when you hand it over, and copying it is a <code>.clone()</code>.</p>
+            </div>
+            <figure class="window runnable">
+                <figcaption><span>contact.rk</span></figcaption>
+<pre><code>struct User {
+    name: string
+    email: string?
+}
+
+func contact(user: User) -&gt; string {
+    return user.email
+        ?? "{user.name} has no email"
+}
+
+func main() {
+    let ola = User(
+        name: "Ola"
+        email: "ola@fjord.no"
+    )
+    let kari = User(
+        name: "Kari"
+        email: none
+    )
+    println(contact(ola))
+    println(contact(kari))
+}</code></pre>
+            </figure>
+        </div>
+
+        <div class="idea tab-panel panel-python">
+            <div>
+                <p>If you write Python, you are used to code that is quick to write and reads like plain words. Rask aims for the same: <code>i64 or ParseError</code>, <code>mutate cart</code>. What changes is that it compiles to a native program, so it runs fast, and that a missing value or an unhandled error is reported while you write, not when the program runs.</p>
+                <ul>
+                    <li>Types are checked before the program runs, and a local rarely needs one written.</li>
+                    <li>No <code>None</code> turning up three calls later. A missing value is a <code>T?</code> you have to handle.</li>
+                    <li>Errors are in the signature, <code>-&gt; i64 or ParseError</code>, not exceptions from somewhere below.</li>
+                    <li>The result is a native program with no interpreter to ship.</li>
+                </ul>
+                <p class="cost">It costs you writing types on struct fields and parameters, and <code>mut</code> on a name that changes.</p>
+            </div>
+            <figure class="window runnable">
+                <figcaption><span>counts.rk</span></figcaption>
+<pre><code>func main() {
+    let orders = ["tea", "milk", "tea"]
+
+    mut counts = Map.new()
+    for drink in orders {
+        let seen = counts.get(drink) ?? 0
+        counts.insert(drink, seen + 1)
+    }
+
+    for drink in ["tea", "juice"] {
+        let count = counts.get(drink) ?? 0
+        println("{drink}: {count}")
+    }
+}</code></pre>
+            </figure>
+        </div>
+    </div>
+
+    <div class="ledger">
+        <div class="get">
+            <h3>You get</h3>
+            <ul>
+                <li>No lifetime annotations, anywhere</li>
+                <li>Signatures you read in one pass</li>
+                <li>Allocations visible at the call site</li>
+                <li>Deterministic cleanup, no GC pauses</li>
+                <li>No memory leaks in safe code, by design</li>
+            </ul>
+        </div>
+        <div class="give">
+            <h3>You give up</h3>
+            <ul>
+                <li>References in struct fields</li>
+                <li>Returning a reference from a function</li>
+                <li>Implicit copies of anything large</li>
+                <li>Pointer-chasing a graph you built by hand</li>
+            </ul>
+        </div>
+    </div>
+
+    <p class="prose">Raw pointers are behind <code>unsafe</code>, same as in Rust, for talking to C. If you want a hand-built pointer graph with no ceremony at all, C and C++ are the honest answer.</p>
+</section>
+
+<section class="page">
+    <h2>Finding a race with sim mode</h2>
+    <p class="lede prose">Sim mode runs a test&rsquo;s tasks on one thread and lets a seed decide which task runs next, so an unlucky ordering can be found and then replayed. Here two tasks take money out of one account at the same time and sometimes overdraw it. A normal test run catches this about once in eight runs. <code>rask test --sim</code> catches it within a few seeds and gives you one that reproduces it every time.</p>
+    <div class="actions">
+        <a class="btn outline" href="/showcase/sim/">See how</a>
+    </div>
+</section>
+
+<section class="page">
+    <h2>Status</h2>
+
+    <div class="status-grid">
+        <div>
+            <h3>Works today</h3>
+            <ul>
+                <li>Compiles to native programs, and runs in the browser playground</li>
+                <li>Structs, enums, generics, interfaces</li>
+                <li>Tasks, channels and thread pools</li>
+                <li>Packages, a test runner, a formatter, a linter and editor support</li>
+            </ul>
+        </div>
+        <div>
+            <h3>Know before you try</h3>
+            <ul>
+                <li><strong>Not memory-safe yet.</strong> The design is. The compiler still has bugs that leak or corrupt memory</li>
+                <li>Linux x86-64 and macOS on Apple silicon only</li>
+                <li>Breaking changes land whenever a design turns out wrong</li>
+            </ul>
+        </div>
+    </div>
+
+    <p class="prose">It&rsquo;s not stable. Ideas and complaints are both welcome on <a href="https://github.com/rask-lang/rask/issues">GitHub issues</a>.</p>
+</section>
+
+</main>
+
+<script type="module" src="try.js?v=1bdc284fbe43"></script>
+
+<footer class="page">
+    <nav>
+        <a href="/book/">Docs</a>
+        <a href="/app/">Playground</a>
+        <a href="/blog/">Blog</a>
+        <a href="https://github.com/rask-lang/rask">GitHub</a>
+        <a href="https://github.com/rask-lang/rask/blob/main/LANGUAGE_CARD.md">Language card</a>
+    </nav>
+    <span>MIT or Apache-2.0, your choice.</span>
+</footer>
+
+</body>
+</html>
