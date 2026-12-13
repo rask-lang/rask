@@ -129,7 +129,7 @@ enum Input {
 }
 
 enum Output {
-    Host(Vec[u8])       // materialized back to the host
+    Host(Vec<u8>)       // materialized back to the host
     Resident(Token)     // kept on-device; opaque token, feedable as a later Input
 }
 ```
