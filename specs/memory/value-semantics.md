@@ -309,7 +309,7 @@ So the cost is real and small: Go needs no line where Rask now needs one, on a t
 | Criterion | Justification |
 |-----------|---------------|
 | ABI boundary | Most ABIs pass ≤16 bytes in registers (x86-64 SysV, ARM AAPCS, RISC-V) |
-| Common type coverage | Covers `(i64, i64)`, `Point3D{x, y, z: f32}`, `RGBA`, small enums |
+| Common type coverage | Covers `(i64, i64)`, `Point3D{x, y, z: f32}`, `RGBA`, payload-free enums |
 | Cache line fraction | 16 bytes = 1/4 cache line; small enough to not pollute cache |
 
 **Compared with other languages.** Rust has the same shape: `#[derive(Clone, Copy)]`, with no size cap. Hylo asks for an explicit `.copy()` even on a `Point2D`. Swift and Go copy any struct at any size without a word. Rask sits with Rust on who decides (the type's author) and keeps its own cap on how big a hidden copy may be.
