@@ -85,7 +85,7 @@ match event {
 
 | Rule | Description |
 |------|-------------|
-| **E4: Copy eligibility** | An enum moves unless declared `@copies`, the same as a struct (`mem.value/CP1`). `@copies` requires every payload to copy and a total size ≤16 bytes. A payload-free enum is no exception |
+| **E4: Copy eligibility** | A payload-free enum copies (`mem.value/VS5a`). An enum with payloads moves unless declared `@copies`, the same as a struct (`mem.value/CP1`); `@copies` requires every payload to copy and a total size ≤16 bytes |
 | **E5: Move semantics** | Non-Copy enums move on assignment; source invalidated |
 
 Cloneable derived automatically if all variants implement Cloneable.

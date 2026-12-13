@@ -8,7 +8,7 @@
 
 Atomic types provide safe, data-race-free shared memory access. Every operation is sequentially consistent unless the call asks for something weaker.
 
-There is one atomic type and one way to spell it: `Atomic<T>`. It takes any payload the hardware can treat as a single word — integers, floats, `bool`, pointers, and user structs that are Copy, padding-free, and word-sized. There are no named variants: no `Atomic<u64>`, no `Atomic<bool>` — a reader never has to wonder whether a named form and the generic form differ. Which operations exist follows from the payload: everything gets load/store/swap/CAS, integers additionally count, floats additionally add — a struct payload gets no `fetch_add` because adding two structs means nothing.
+There is one atomic type and one way to spell it: `Atomic<T>`. It takes any payload the hardware can treat as a single word — integers, floats, `bool`, pointers, and user structs that are `@copies`, padding-free, and word-sized. There are no named variants: no `Atomic<u64>`, no `Atomic<bool>` — a reader never has to wonder whether a named form and the generic form differ. Which operations exist follows from the payload: everything gets load/store/swap/CAS, integers additionally count, floats additionally add — a struct payload gets no `fetch_add` because adding two structs means nothing.
 
 ## Core Rules
 
@@ -38,6 +38,7 @@ Struct payloads are the point of the generality ([#497](https://github.com/rask-
 
 <!-- test: skip -->
 ```rask
+@copies
 struct Slot {
     index: u32,
     gen: u32,

@@ -1,12 +1,12 @@
 <!-- id: mem.value -->
 <!-- status: decided -->
-<!-- summary: All types are values; builtin values copy, a struct or enum moves unless declared @copies (16 bytes at most) -->
+<!-- summary: All types are values; builtin values and payload-free enums copy, a struct or data-carrying enum moves unless declared @copies (16 bytes at most) -->
 <!-- depends: memory/ownership.md -->
 <!-- implemented-by: compiler/crates/rask-check/, compiler/crates/rask-interp/ -->
 
 # Value Semantics
 
-All types are values with single ownership. Builtin values copy: numbers, `bool`, `char`, `string`, links. A struct or enum moves unless its declaration says `@copies`, and `@copies` is only allowed on a type of 16 bytes or less whose fields all copy.
+All types are values with single ownership. Builtin values copy: numbers, `bool`, `char`, `string`, links. So does an enum that is only a set of names. A struct, or an enum that carries data, moves unless its declaration says `@copies`, and `@copies` is only allowed on a type whose fields all copy, within 16 bytes.
 
 ## Copy vs Move
 
@@ -18,13 +18,14 @@ All types are values with single ownership. Builtin values copy: numbers, `bool`
 
 | Rule | Description |
 |------|-------------|
-| **VS1: What copies** | Three kinds of type copy: the copying builtins (VS2), a struct or enum declared `@copies` (CP1), and a tuple, fixed array or `T?` whose parts all copy and whose size is ≤16 bytes. Everything else moves. Sizes are the layout's, padding and tags included (`compiler.layout`): `(u8, i64)` is 16 |
+| **VS1: What copies** | Four kinds of type copy: the copying builtins (VS2), a payload-free enum (VS5a), a struct or enum declared `@copies` (CP1), and a tuple, fixed array, `T?` or `Lanes<T, N>` whose parts all copy and whose size is ≤16 bytes. Everything else moves, including every `T or E` and every union. Sizes are the layout's, padding and tags included (`compiler.layout`): `(u8, i64)` is 16 |
 | **VS2: Copying builtins** | Numbers, `bool`, `char`, the unit value, `string`, `bytes`, `Link<T>` and raw pointers always copy |
 | **VS3: Collections never Copy** | Vec, Rack, Map are never Copy (heap memory, mutable). `string` is not a collection: it's a language primitive with compiler-special refcount semantics. No user-defined type can replicate string's refcounted Copy behavior. This is a deliberate exception, not a pattern |
 | **VS3.1: Interface objects never Copy** | `any Interface` is never Copy (owns heap data; copying would create two owners) |
 | **VS3.2: Function values never Copy** | A `func(…) -> R` value owns its environment, so it moves and copies by `.clone()` (`mem.closures/CV1`, `CV2`). A tuple or optional holding one moves, and a struct holding one can't be `@copies` |
 | **VS4: Sync types never Copy** | Shared, Mutex, Atomic are never Copy |
-| **VS5: Declared, not derived** | A struct or enum copies only if its declaration says so. Its size and fields never make it copy on their own. Tuples, arrays and optionals have no declaration to annotate, so they follow their parts (VS1) |
+| **VS5: Declared, not derived** | A struct, or an enum with a payload, copies only if its declaration says so. Its size and fields never make it copy on their own. Tuples, arrays and optionals have no declaration to annotate, so they follow their parts (VS1) |
+| **VS5a: A payload-free enum copies** | An enum none of whose variants carries data is a set of named numbers, and copies like one. No annotation |
 
 <!-- test: skip -->
 ```rask
@@ -46,17 +47,17 @@ let p = Point(x: 1, y: 2)
 let q = p                  // Copies. Both usable
 ```
 
-Most code never notices that a struct moves. A parameter borrows by default, and `let pos = entity.pos` is a read-only view of the field, so reading, passing and comparing all leave the original where it was. The move shows up when one value is stored in two places, or stored and then used again. That is where `@copies` or `.clone()` comes in.
+Reading, passing and comparing a struct never run into this. A parameter borrows by default, and `let pos = entity.pos` is a read-only view of the field, so the original stays where it was. The move shows up when one value is stored in two places, stored and then used again, or stored from something borrowed: `Task(owner: email)` where `email` is a parameter. That is where `@copies` or `.clone()` comes in.
 
 ## Copying Types (`@copies`)
 
 | Rule | Description |
 |------|-------------|
-| **CP1: Opt-in at the declaration** | `@copies` on a struct or enum makes every value of that type copy on assignment, on passing and on return |
+| **CP1: Opt-in at the declaration** | `@copies` on a struct, or on an enum with payloads, makes its values copy on assignment, on passing and on return |
 | **CP2: Every field copies** | Each field, and each payload of each variant, must itself be a type that copies. A field of an unannotated struct type doesn't qualify, however small it is |
 | **CP3: 16 bytes at most** | The type's size is ≤16 bytes (VS6). `@copies` can't lift the cap: a larger type moves and duplicates by `.clone()` |
 | **CP4: Fails at the definition** | A `@copies` type that breaks CP2 or CP3 is an error on the declaration, naming the field and the sizes. Use sites never see it |
-| **CP5: Generic types promise every instantiation** | `@copies` on a generic type means every instantiation copies. One that doesn't fit, or whose type argument moves, is an error naming the type arguments. A generic type that should hold anything leaves `@copies` off |
+| **CP5: Generic types copy where the instantiation qualifies** | A `@copies` generic type copies at an instantiation whose fields all copy within 16 bytes, and moves at one that doesn't, the way a tuple of the same parts would. No instantiation is an error. CP4 still rejects a declaration that can't qualify at any type argument: a field of a fixed type that moves, or fixed fields that are already over 16 bytes |
 | **CP6: Not with `@resource`** | A `@resource` type is never copied (`mem.linear/L1`), so the pair is an error |
 
 <!-- test: parse -->
@@ -68,8 +69,7 @@ struct Point3D {
     z: f32
 }
 
-@copies
-enum Direction { North, East, South, West }
+enum Direction { North, East, South, West }   // payload-free: copies, nothing to write
 
 @copies
 enum Shape {
@@ -78,7 +78,9 @@ enum Shape {
 }
 ```
 
-An enum follows the same rule as a struct, including one with no payloads. `Direction` above would move without the annotation.
+`Shape` carries data, so it follows the struct rule and would move without the annotation.
+
+The standard library's small value types (`Duration`, `Instant`, `SystemTime`, `StringView`, `BytesView`) are ordinary `@copies` declarations. Nothing about them is special.
 
 A nominal type copies when its underlying type does (`type.aliases/T3`): `type UserId = u64` copies, and the `u64` is on the same line to say why.
 
@@ -98,7 +100,7 @@ let t3 = t2.clone()            // OK: explicit clone
 | Annotate | Leave alone |
 |----------|-------------|
 | Math and geometry values: points, vectors, colors | IDs, tokens, capabilities |
-| Small tags and states that get stored and compared a lot | Anything that might grow past 16 bytes |
+| A one-field wrapper that should act like what it wraps | Anything that might grow past 16 bytes |
 | A two-word value an interpreter passes around everywhere | Types that are only built, passed and read |
 
 **`@copies` on a public type is API.** Adding it breaks no caller. Removing it, or growing the type past the cap, breaks every caller that relied on the copy, and CP4 makes the author meet that error first, on the declaration.
@@ -117,7 +119,7 @@ let t3 = t2.clone()            // OK: explicit clone
 | Anything else | Move (ownership transfer) | Zero |
 | `.clone()` | Deep duplicate | Explicit, visible |
 
-**What fits:** `(i64, i64)`, `Point3D{x, y, z: f32}`, `RGBA{r, g, b, a: u8}`, `string`, small enums.
+**What fits:** `(i64, i64)`, `Point3D{x, y, z: f32}`, `RGBA{r, g, b, a: u8}`, `string`, an enum with small payloads.
 
 ## Copy Interface and Generics
 
@@ -147,6 +149,9 @@ func try_duplicate<T>(value: T) -> (T, T) {
 | `(i64, i64, i64)` | No | Tuple of copying parts, but 24 bytes |
 | `@copies struct Point{x: i32, y: i32}` | Yes | Declared `@copies` |
 | `struct UserId{id: u64}` | No | Not declared `@copies` |
+| `enum Direction { North, South }` | Yes | Payload-free enum |
+| `enum Shape { Circle(f32), Rect(f32, f32) }` | No | Carries data, not declared `@copies` |
+| `i32 or ParseError` | No | A `T or E` always moves |
 | `(UserId, i32)` | No | One part moves |
 | `StringView` | Yes | The standard library declares it `@copies` (see `std.strings/V1`) |
 | `Vec<i32>` | No | Collection type, never Copy |
@@ -156,7 +161,7 @@ func try_duplicate<T>(value: T) -> (T, T) {
 
 | Interface | Operation | When available | Cost |
 |-------|-----------|----------------|------|
-| `Copy` | Implicit copy on assign/pass | A copying builtin, a `@copies` type, or a small tuple, array or optional of them | Bitwise copy (cheap) |
+| `Copy` | Implicit copy on assign/pass | A copying builtin, a payload-free enum, a `@copies` type, or a small tuple, array or optional of them | Bitwise copy (cheap) |
 | `Cloneable` | Explicit `.clone()` call | If all fields are Cloneable | May allocate (visible cost) |
 
 All Copy types are also Cloneable. Not all Cloneable types are Copy.
@@ -176,14 +181,15 @@ let p2 = p1                                // Implicit copy
 
 let p3 = Pair(first: 1i64, second: 2i64)  // Pair<i64>: 16 bytes, copies
 
-let p5 = Pair(first: "a", second: "b")    // ERROR: Pair<string> is 32 bytes, and Pair promised to copy
+let p5 = Pair(first: "a", second: "b")    // Pair<string>: 32 bytes
+let p6 = p5                                // Moves, like (string, string) would
 ```
 
-A `Pair<T>` without `@copies` takes any `T` and always moves.
+A `Pair<T>` without `@copies` always moves, whatever `T` is.
 
 ## Error Messages
 
-A move error says why the type moves: no `@copies` on its declaration, owns heap memory, `@resource`. For a struct or enum that would qualify, the help names both ways out.
+A move error says why the type moves: no `@copies` on its declaration, owns heap memory, `@resource`. For a struct or enum that would qualify, the help names both ways out, the annotation first. A `.clone()` at every use of an 8-byte struct would make cheap copies look like the expensive ones.
 
 ```
 ERROR [E0800]: use of moved value: `p`
@@ -194,7 +200,7 @@ ERROR [E0800]: use of moved value: `p`
    |               ^ value used here after move
 
 NOTE: `Point` moves: its declaration has no `@copies`
-HELP: add `p.clone()` here, or declare `Point` as `@copies` (8 bytes, every field copies)
+HELP: declare `Point` as `@copies` (8 bytes, every field copies), or add `p.clone()` here
 ```
 
 When the type can't be `@copies`, the note says what stops it and the help offers `.clone()` alone:
@@ -242,9 +248,10 @@ FIX: remove @copies, or take the field out.
 | Struct of two `i32` fields, no annotation | VS5 | Moves |
 | `@copies` struct with all copying fields but >16 bytes | CP3 | Error at the declaration |
 | `@copies` struct with a field of an unannotated struct type | CP2 | Error at the declaration, naming the field's type |
-| `@copies` on a generic type, one bad instantiation | CP5 | Error naming the type arguments |
+| `@copies` on a generic type, one instantiation over 16 bytes | CP5 | That instantiation moves. The move error names its size |
 | `@copies @resource` | CP6 | Error |
-| Payload-free enum, no annotation | VS5 | Moves |
+| Payload-free enum, no annotation | VS5a | Copies |
+| Payload-free enum gains its first payload | VS5 | It now moves. Uses that stored a second copy get a move error whose note says the enum carries data and has no `@copies` |
 | `(Point, Point)` where `Point` is `@copies` and 8 bytes | VS1 | Copies: 16 bytes, both parts copy |
 | `(Point, Point)` after `Point` grows to 12 bytes | VS1 | Moves: 24 bytes. A tuple has no declaration to fail at, so this is the one place a size change still shows up at use sites |
 | `Point?` where `Point` is unannotated | VS1 | Moves |
@@ -272,13 +279,24 @@ FIX: remove @copies, or take the field out.
 2. The safe behaviour was the opt-in. An 8-byte capability token copied freely unless its author knew to write `@unique`. Forgetting an annotation should cost a compile error, not a duplicated token.
 3. It was three concepts (the automatic rule, `@unique`, `@small`) for a job one annotation does.
 
-I had rejected this design once. The argument was that Go copies structs at any size, so asking for an annotation on every `Point` and `Vec3` would make Rask noisier than Go on the most basic code in the language. That argument was a prediction, and when I checked it, it was wrong. I switched the compiler to move every struct and enum and ran it over the examples, the projects, the benchmarks and the test suite. Every example compiled unchanged, apart from two that reach one standard-library enum that wants the annotation. So did every project except the scripting VM, whose 16-byte `Value` is stored and reused everywhere, and that took one `@copies`. A few of the benchmark solutions needed a `.clone()` or an annotation. The standard library needed fixing in about a dozen places those programs reach, mostly builder methods on small value types. The tests that broke were mostly the ones written to test copying.
+I had rejected this design once. The argument was that Go copies structs at any size, so asking for an annotation on every `Point` and `Vec3` would make Rask noisier than Go on the most basic code in the language. That argument was a prediction, so I measured it. I switched the compiler to move every struct and data-carrying enum and ran it over the examples, the projects, the benchmarks and the test suite.
 
-The reason is that the prediction counted declarations and the cost is paid at uses. Parameters borrow, and a field read is a view, so most code that handles a small struct never asks whether it copies. The types that do get stored twice are the ones an author would call value-like anyway, and they get one line each.
+- Four of the five validation programs compiled unchanged: the grep clone, the text editor, the game loop and the sensor processor.
+- The HTTP API server needed one annotation, on `EmailAddress { raw: string }`, which is built into a `User` from a borrowed parameter.
+- The scripting VM needed one, on its 16-byte `Value`, which is stored and reused everywhere.
+- Every other example and project compiled unchanged. A couple of benchmark solutions needed a `.clone()` or an annotation.
+- The standard library needed fixing in about a dozen places those programs reach, mostly builder methods on small value types.
+- The tests that broke were mostly the ones written to test copying.
 
-**Enums follow structs, payload-free ones too.** I could have let an enum with no payloads copy automatically. Then adding a payload to one variant would turn copies into moves in other files, which is the problem this change removes. One rule with no exceptions is also easier to hold: if you declared it, it moves until you say otherwise.
+So the cost is real and small: Go needs no line where Rask now needs one, on a type or two per program. The prediction overshot because it counted declarations and the cost is paid at uses. Parameters borrow and a field read is a view, so most code that handles a small struct never asks whether it copies. What does ask is storing: `e.prev = e.pos`, `Entity(pos: at, prev: at)`, `return v[0]`, a swap. A type used that way is one its author would call a plain value, and it gets one line.
 
-**CP5 (generic types promise).** The alternative is a `@copies struct Pair<T>` that copies where the instantiation fits and moves where it doesn't. That brings back a type whose behaviour depends on something other than its declaration. I'd rather `@copies` mean one thing. The cost is that one generic type can't serve both as a small value and as a general container. I think that's two types.
+**Payload-free enums copy (VS5a).** My first draft made every enum move, on the grounds that one rule with no exception is easier to hold, and that an automatic copy would turn into a move the day a variant gained a payload. The HTTP server is the counterexample. With plain enums moving it needed four annotations instead of one, and three of them were `Priority`, `Status` and `AuthError`: tags that get stored from a borrowed request into a record (`h.status = s`). `[Cell.Empty; 64]` stopped compiling too. The cost landed on every tag enum in every program, to guard against a rare edit that already breaks every place that builds or matches the changed variant. A set of names is a number, and numbers copy.
+
+**`min`, `max` and `clamp` take their arguments (`std.math/G1`).** They used to borrow two values and return one of them, which only works for a type that copies. Under this rule that would have failed for every struct without `@copies`, with the error inside the standard library. Taking the arguments is what "give me the larger of these" means for a value that moves.
+
+**CP5 (generic types copy where they qualify).** A generic struct is a tuple with names, and a tuple copies by its parts. I first wrote `@copies` on a generic type as a promise about every instantiation, with an error for one that didn't fit. That put an error about a library's annotation in the code of whoever wrote `Vec2<i128>`, and it meant a generic math type could never be `@copies` at all, since no bound says "fits in 16 bytes". An instantiation that moves is the smaller cost, and its type arguments are written at the use.
+
+**Nominal types follow what they wrap.** `type UserId = u64` copies and `struct UserId { id: u64 }` moves. The two spellings now differ on purpose. A nominal type says "a `u64` under another name", with the `u64` on the same line. A struct is a new thing, and new things move. A token that must not be duplicated is a struct.
 
 **Tuples, arrays and optionals stay structural.** They have no declaration, and their whole shape is written at every use: `(i64, i64, i64)` is visibly three words. The cliff that remains is a tuple of someone else's `@copies` type that grows. I accept that one. It needs a named type to be put in an anonymous one and then to change size.
 
@@ -299,8 +317,6 @@ The reason is that the prediction counted declarations and the cost is paid at u
 **Platform ABI considerations:** The 16-byte cap is a *semantic* boundary, not an ABI boundary. On Windows x64 (8-byte register limit), 9-16 byte types still copy but are passed by hidden reference. The ABI detail is invisible to the programmer.
 
 **A value fits on the stack (VS12):** A local, a temporary, an argument and the copy you get reading a `Vec` element all live in a stack frame natively, and a task runs on a 1 MiB stack. So `let z = [0i64; 10000000]` compiled, ran on the interpreter (which has no stack limit) and overflowed natively (#2066). Moving big values to the heap behind the program's back would make the backends agree, at the cost of a hidden allocation, which is exactly what Rask avoids elsewhere. So the limit is part of the type instead: a value is at most 64 KiB, a sixteenth of a task's stack, and anything bigger is a `Vec` or a `Heap` you can see. This catches a single value that can't fit. It can't catch a frame with a dozen large locals, or recursion too deep for the stack; those stop with the stack overflow panic described in [mem.stack](stack.md).
-
-**Pointer width (VS7a):** A struct of three pointers is 24 bytes on a 64-bit target and 12 on a 32-bit one. If VS1 measured the real layout, it would move on one and copy on the other, and the same source would have use-after-move errors on only one of them. So VS1 measures every type as if pointers were 8 bytes, whatever the target, and the layout in memory uses the real width. On a 32-bit target some small types are therefore moved when copying would be cheap. I'd rather pay that than have a program's meaning depend on where it's built.
 
 **Pointer width (VS7a):** A struct of three pointers is 24 bytes on a 64-bit target and 12 on a 32-bit one. If the cap measured the real layout, a tuple of them would move on one and copy on the other, and a `@copies` struct of them would compile on only one. So the cap measures every type as if pointers were 8 bytes, whatever the target, and the layout in memory uses the real width. On a 32-bit target some small types therefore can't copy when copying would be cheap. I'd rather pay that than have a program's meaning depend on where it's built.
 

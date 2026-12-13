@@ -436,7 +436,7 @@ Visibility in patterns: `extend` blocks see all fields; same package sees packag
 | Struct over 16 bytes | — | Can't be `@copies`; moves, explicit `.clone()` for a second value |
 | Struct in Vec | — | Allowed if non-linear |
 | Linear field | — | Struct becomes linear; must be consumed |
-| Generic instantiation | — | Bounds checked; a `@copies` generic struct must fit at every instantiation (`mem.value/CP5`) |
+| Generic instantiation | — | Bounds checked; a `@copies` generic struct copies at the instantiations that qualify and moves at the rest (`mem.value/CP5`) |
 
 ## Examples
 

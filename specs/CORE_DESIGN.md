@@ -232,7 +232,7 @@ Each mechanism has its own spec with full details. This section gives the shape 
 
 **Ownership.** Every value has exactly one owner. Assignment transfers ownership (move) for non-copy types. After a move, the source binding is invalid. To keep access while passing, explicitly `.clone()`. `discard` explicitly drops a value and invalidates its binding. See [ownership.md](memory/ownership.md).
 
-**Value semantics.** Builtin values (numbers, `string`, links) copy implicitly. A struct or enum moves unless its declaration says `@copies`, which is allowed only at 16 bytes or less with all-Copy fields. The cap is fixed (not configurable) for semantic stability across platforms. `@resource` requires exactly-once consumption. See [value-semantics.md](memory/value-semantics.md).
+**Value semantics.** Builtin values (numbers, `string`, links) and payload-free enums copy implicitly. A struct, or an enum with payloads, moves unless its declaration says `@copies`, which is allowed only at 16 bytes or less with all-Copy fields. The cap is fixed (not configurable) for semantic stability across platforms. `@resource` requires exactly-once consumption. See [value-semantics.md](memory/value-semantics.md).
 
 **Borrowing.** References are block-scoped for fixed-layout sources (struct fields, arrays — valid until end of enclosing block). Growable sources (Vec, Map, string) use inline access: expression-scoped for one-liners, `with...as` blocks for multi-statement operations. Cannot be stored in structs, returned, or sent cross-task. See [borrowing.md](memory/borrowing.md).
 
