@@ -143,6 +143,37 @@ extend Pair {
     }
 }
 
+enum Slot {
+    Has(Conn),
+    Empty,
+}
+
+extend Slot {
+    func close(take self) {
+        match self {
+            Slot.Has(c) => c.close("slot"),
+            Slot.Empty => {}
+        }
+    }
+}
+
+// A payload a pattern binds is a part too.
+func payload_of_what_is_cleaned_up() {
+    let s = Slot.Has(Conn(id: 19))
+    ensure s.close()
+    match s {
+        // ERROR: `c` is part of what the ensure closes [E0977]
+        Slot.Has(c) => eat(c),
+        Slot.Empty => {}
+    }
+}
+
+// Returning a number read out of the resource gives none of it away.
+func number_out_of_what_is_cleaned_up(take c: Conn) -> i64 {
+    ensure c.close("done")
+    return c.id
+}
+
 func two() -> (Conn, Conn) {
     return (Conn(id: 6), Conn(id: 7))
 }

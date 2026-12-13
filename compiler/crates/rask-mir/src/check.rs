@@ -1089,9 +1089,13 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
     let path_of = &frame.path_of;
     let place = |l: LocalId| path_of.get(&l).cloned().or_else(|| var(l).map(|v| (v, Vec::new())));
     // What a statement gives away.
-    // Temporaries holding a linear field's value: the reads lowering
-    // marked, and plain copies of them on the way to where they go.
+    // Parts whose value moves: linear field reads lowering marked, names a
+    // pattern bound out of a variable whose type isn't Copy (`Slot.Has(c)`),
+    // and plain copies of either on the way to where they go.
     let mut moving_parts: std::collections::BTreeSet<LocalId> = func.moving_parts.keys().copied().collect();
+    moving_parts.extend(
+        path_of.keys().filter(|l| func.moving_locals.contains_key(l) || func.linear_locals.contains_key(l)).copied(),
+    );
     loop {
         let mut grew = false;
         for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
@@ -1196,10 +1200,16 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
     let name = |l: LocalId| func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone()).unwrap_or_default();
     let within = |outer: &[u32], inner: &[u32]| inner.starts_with(outer);
     let overlap = |a: &Place, b: &Place| a.0 == b.0 && (within(&a.1, &b.1) || within(&b.1, &a.1));
-    // A part as written, for messages: `p.a`, not `p`.
-    let shown: HashMap<&Place, &String> =
-        func.moving_parts.iter().filter_map(|(l, text)| path_of.get(l).map(|p| (p, text))).collect();
-    let place_name = |g: &Place| shown.get(g).map(|s| s.to_string()).unwrap_or_else(|| name(g.0));
+    // A part as written, for messages: `p.a`, not `p`, or the name a
+    // pattern bound for it: `c` of `Slot.Has(c)`.
+    let mut shown: HashMap<&Place, String> =
+        func.moving_parts.iter().filter_map(|(l, text)| path_of.get(l).map(|p| (p, text.clone()))).collect();
+    for l in &moving_parts {
+        if let (Some(p), Some(n)) = (path_of.get(l), func.locals.iter().find(|x| x.id == *l).and_then(|x| x.name.clone())) {
+            shown.entry(p).or_insert(n);
+        }
+    }
+    let place_name = |g: &Place| shown.get(g).cloned().unwrap_or_else(|| name(g.0));
     let judge = |e: &Ensure, g: &Place| -> Option<EnsureNeeds> {
         // Part of something the cleanup consumes whole.
         if e.consumed.iter().any(|c| c.0 == g.0 && within(&c.1, &g.1) && c.1 != g.1) {
@@ -1277,6 +1287,7 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
             &block.terminator.kind
         {
             let g = uses::operand_local(op)
+                .filter(|l| moving_parts.contains(l))
                 .and_then(|l| path_of.get(&l).cloned())
                 .or_else(|| frame.op_variable(op).map(|v| (v, Vec::new())));
             if let Some(g) = g {
