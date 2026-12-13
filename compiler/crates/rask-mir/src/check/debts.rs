@@ -55,7 +55,13 @@ impl Owed {
     }
 }
 
-pub(super) fn unpaid(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> {
+/// `never` holds the edges the move check found never taken (block index,
+/// successor); debts aren't carried along them.
+pub(super) fn unpaid(
+    frame: &Frame,
+    index: &HashMap<BlockId, usize>,
+    never: &std::collections::HashSet<(usize, BlockId)>,
+) -> Vec<Finding> {
     let func = frame.func;
     let debts = &func.field_debts;
     if debts.is_empty() {
@@ -136,6 +142,9 @@ pub(super) fn unpaid(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Find
         }
         for s in cfg::successors(&func.blocks[bi].terminator) {
             let Some(&si) = index.get(&s) else { continue };
+            if never.contains(&(bi, s)) {
+                continue;
+            }
             let changed = match &mut entry[si] {
                 Some(e) => e.join(&owed),
                 slot @ None => {
