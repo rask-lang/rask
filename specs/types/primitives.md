@@ -550,5 +550,5 @@ That settles a question the old design couldn't answer. `truncate to` was the on
 
 - [Integer Overflow](integer-overflow.md) — Overflow behavior (`type.integer-overflow`)
 - [Binary Structs](binary.md) — Endian-explicit types in binary parsing (`type.binary`)
-- [SIMD Types](simd.md) — `Vec[T, N]` and shorthand `f32x4` etc. (`type.simd`)
+- [SIMD Types](simd.md) — `Lanes<T, N>` and shorthand `f32x4` etc. (`type.simd`)
 - C interop: primitives have C-compatible layout (`struct.c-interop`)

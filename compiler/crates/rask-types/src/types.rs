@@ -202,7 +202,7 @@ pub enum Type {
     /// is bound to at a call. `total([1, 2, 3])` binds `N` to `Len(3)`, and
     /// `[i64; N]` read at that binding is `[i64; 3]`.
     Len(usize),
-    /// SIMD vector type: Vec[T, N] with shorthand aliases (f32x8, i32x4, etc.)
+    /// SIMD vector type: Lanes<T, N> with shorthand aliases (f32x8, i32x4, etc.)
     SimdVector {
         elem: Box<Type>,
         lanes: usize,
