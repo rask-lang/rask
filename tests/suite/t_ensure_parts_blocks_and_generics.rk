@@ -2,8 +2,8 @@
 // ctrl.ensure/C1 and C6 where the ownership check used to refuse correct
 // programs: a cleanup reading a field inside a block (#2180), an ensure on one
 // field cancelled by giving the whole struct away, at function, block or
-// loop level (#2189), and `take self`
-// given away past an ensure in a generic type's method (#2188).
+// loop level (#2189), and a value given away past an ensure in a generic
+// type's method, through `self` (#2188) or a static call (#2194).
 
 import sync.Atomic
 
@@ -154,6 +154,18 @@ extend GBox<T> {
     func finish(take self) {
         ensure self.done()
     }
+
+    func swallow(take c: Conn, extra: i64) -> i64 {
+        return c.close() + extra
+    }
+
+    // A static call to the type's own function under the ensure: giving
+    // `c` away cancels it (#2194).
+    func pass_conn(take self, take c: Conn) -> GBox<T> {
+        ensure GBox<T>.swallow(c, 1)
+        eat(c)
+        return self
+    }
 }
 
 test "ctrl.ensure — a cleanup reading a field runs before the one that takes the struct" {
@@ -196,4 +208,8 @@ test "ctrl.ensure/C6 — a generic method gives self away past its ensure" {
     assert b.val == 1
     b.finish()
     assert DONE.load() == 1
+    CLOSED.store(0)
+    let k = GBox(val: 2).pass_conn(Conn(id: 9))
+    assert CLOSED.load() == 1
+    assert k.val == 2
 }

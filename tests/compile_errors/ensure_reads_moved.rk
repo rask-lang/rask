@@ -213,6 +213,19 @@ extend GBox<T> {
         let me = self
         return me
     }
+
+    func swallow(take c: Conn, why: Vec<string>) {
+        eat(c)
+    }
+
+    // A static call to the type's own function: `swallow` takes `c` and
+    // only reads `why` (#2194).
+    func reads_static(take self, take why: Vec<string>, take c: Conn) -> GBox<T> {
+        ensure GBox<T>.swallow(c, why)
+        // ERROR: the cleanup reads `why` [E0977]
+        sink(why)
+        return self
+    }
 }
 
 func main() {}

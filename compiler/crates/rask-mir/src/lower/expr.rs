@@ -6525,6 +6525,19 @@ impl<'a> MirLowerer<'a> {
                             } else {
                                 ret_ty
                             };
+                            // A generic body checked at its own type parameters
+                            // calls `GBox$T_swallow`, which no lowered function
+                            // carries, so its modes come from the checker (#2194).
+                            let shape = shape.or_else(|| {
+                                if !self.ctx.stand_in || self.signature(&func_name).is_some() {
+                                    return None;
+                                }
+                                let modes = self.ctx.typed.and_then(|t| t.call_modes.get(&expr.id))?;
+                                let given: Vec<usize> = modes.params.iter().enumerate()
+                                    .filter(|(_, m)| **m == rask_ast::ty::ParamMode::Take).map(|(i, _)| i).collect();
+                                Some(rask_stdlib::mir_metadata::CallShape::of_modes(
+                                    rask_stdlib::mir_metadata::Receiver::Absent, &given))
+                            });
                             let result_local = self.builder.alloc_temp(ret_ty.clone());
                             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                                 dst: Some(result_local),
