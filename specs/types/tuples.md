@@ -85,7 +85,7 @@ FIX: Valid indices are .0 and .1.
 
 **TU5 (positional access):** `.0`, `.1` instead of named fields. If you need names, use a struct — `type.structs/S1` requires named fields precisely because tuples fill the anonymous gap. Two tools, clear boundary.
 
-**TU7 (Copy):** Follows from `mem.value-semantics` — tuples under 16 bytes with Copy elements are automatically Copy. Structural, no annotation needed.
+**TU7 (Copy):** Follows from `mem.value/VS1`: a tuple of 16 bytes or less whose elements all copy is Copy. A tuple has no declaration to put `@copies` on, so this stays structural. A struct element copies only if its type is `@copies`.
 
 ### Patterns & Guidance
 

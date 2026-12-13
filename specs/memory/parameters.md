@@ -228,7 +228,7 @@ See `mem.borrowing/F1`–`F4` for the full disjoint field borrowing rules.
 
 ## Interaction with Copy Types
 
-For Copy types (≤16 bytes), `borrow` and `take` both copy the value in — the
+For Copy types, `borrow` and `take` both copy the value in — the
 caller keeps its original either way, and the mode is only a statement of intent.
 `mutate` is the exception, and it is not a size question: the caller sees the
 write for an `i32` exactly as it does for a struct.

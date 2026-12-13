@@ -89,7 +89,6 @@ func example(data: Data, flag: bool) {
 
 | Feature | Interaction |
 |---------|-------------|
-| `@unique` types | Clone elision does NOT apply — `@unique` clone has semantic meaning (explicit duplication intent) |
 | `@resource` types | Not applicable — resource types aren't Clone |
 | Inline closures | Clone inside inline closure eligible if outer scope proves last-use |
 | `with` blocks | Clone of collection element inside `with` block — source is frozen, so last-use analysis unaffected |

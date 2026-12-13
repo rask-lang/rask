@@ -73,7 +73,7 @@ Same for `MirTerminator`. Every IR node carries provenance.
 
 | Rule | Description |
 |------|-------------|
-| **CC1: Capture inference** | Compiler infers capture strategy per variable: copy (≤16 bytes Copy), move (large/non-Copy), or mutable borrow (`mutate` keyword in capture list). No annotation except `mutate` |
+| **CC1: Capture inference** | Compiler infers capture strategy per variable: copy (Copy types), move (everything else), or mutable borrow (`mutate` keyword in capture list). No annotation except `mutate` |
 | **CC2: Escape analysis determines allocation** | Non-escaping closures (inline callbacks, iterator adapters) are stack-allocated. Escaping closures (stored, returned, sent cross-task) are heap-allocated |
 | **CC3: MIR representation** | `ClosureCreate` builds the environment. `ClosureCall` invokes through it. `ClosureDrop` frees heap closures. Already in MIR |
 | **CC4: Cross-function pass** | Closure escape analysis is a cross-function pass (PC2) — needs to see all call sites to determine whether a closure escapes |

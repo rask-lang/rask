@@ -252,6 +252,6 @@ exist to avoid. L7 keeps the cleanup written down and moves it one line up.
 
 ### What linearity does not cover
 
-- **Uniqueness without must-consume.** `@unique` prevents implicit copying but allows silent drop. Use when you want single-owner semantics without cleanup guarantees.
+- **Uniqueness without must-consume.** A struct without `@copies` is never copied implicitly but can be dropped silently. That's single-owner semantics without a cleanup guarantee, and it's what every struct has by default.
 - **Reference counting.** `string` is Copy+refcounted — not linear, and shouldn't be. Linearity is for values where silent drop would lose information (I/O handles, heap allocations with non-trivial cleanup, transactions).
 - **Borrows of linear values.** A `mutate` borrow of a `@resource` value is fine (L3) — borrowing doesn't consume.

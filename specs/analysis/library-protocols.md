@@ -183,7 +183,7 @@ Walking the list in bare-metal.md section 4 and the "where Rask pays more" list:
 | Hardware spinlock wrapper | crate, `unsafe impl Sync` | same shape, the `write` body takes and releases the lock in an `unsafe` block |
 | ISR-to-main SPSC queue | crate with `UnsafeCell` and atomics | a struct of `Atomic` indices and an array, `Access` for the slots |
 | DMA buffer handoff | `embedded-dma` + `'static` | `Transfer` is `@resource`, `wait` consumes it, `Vec<Transfer>` stays linear |
-| Peripheral ownership | `Peripherals::take()` at runtime | `@unique` struct handed to `main`, checked at compile time (bare-metal.md §2) |
+| Peripheral ownership | `Peripherals::take()` at runtime | a move-only struct handed to `main`, checked at compile time (bare-metal.md §2) |
 | Pin typestate | zero-sized generic markers | `take self -> Pin<Output>`; a state left mid-way is a compile error, not a leak |
 
 `Critical` stops being a sixth strategy the compiler has to grow. It's a package.

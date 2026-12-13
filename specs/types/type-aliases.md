@@ -93,8 +93,8 @@ type alias Handler = func(i32) -> string
 | Case | Rule | Handling |
 |------|------|----------|
 | Type wrapping type | T2 | `type A = u64`, `type B = A` — B and A are different types; B wraps A |
-| Copy semantics | T3 | Follows underlying: if `u64` copies, `UserId` copies (unless `@unique`) |
-| `@unique` on type | T3 | `@unique type Token = u64` — move-only even though u64 copies |
+| Copy semantics | T3 | Follows underlying: if `u64` copies, `UserId` copies. `@copies` isn't written on a nominal type |
+| Move-only ID | T3 | Use a struct: `struct Token { id: u64 }` moves (`mem.value/VS5`) |
 | `@resource` on type | T3 | `@resource type FileHandle = i32` — must consume |
 | `with` empty list | T11 | `type X = T implements ` — same as no `with` clause |
 | Comptime | T7 | Constructor and extraction work in comptime context |
@@ -220,7 +220,7 @@ let email = try Email.parse(input)
 | Distinct domain type | `type UserId = u64` (nominal, default) |
 | Shorthand for long types | `type alias Matrix = Vec<Vec<f64>>` (transparent) |
 | Custom data + behavior | `struct UserId { value: u64 }` (full struct) |
-| Prevent copying | `@unique type Token = u64` |
+| Prevent copying | `struct Token { id: u64 }` (a struct moves by default) |
 | Must-consume resource | `@resource struct File { fd: i32 }` |
 
 ### IDE Integration
@@ -234,5 +234,5 @@ let email = try Email.parse(input)
 
 - `type.structs` — Full struct wrappers (when you need more than a single underlying value)
 - `type.generics` — Generic type parameters
-- `mem.value/U1–U2` — `@unique` marker (prevents copying)
+- `mem.value/CP1` — `@copies`, and why a struct moves without it
 - `mem.resource` — `@resource` marker (must-consume)

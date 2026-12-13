@@ -228,7 +228,7 @@ one — but "the ceremony being zero is worth nothing until the type bridges wor
 ## On "just do it"
 
 C3's real advantage is that you can write a whole program without thinking about ownership
-once. Rask can't offer that — values move, and above 16 bytes you type `.clone()`. That's
+once. Rask can't offer that — values move, and outside the small copying types you type `.clone()`. That's
 the fee for the safety, and it's settled (`mem.value/VS1`).
 
 Where the feel is genuinely at risk isn't the fee, it's concept count at first contact. A

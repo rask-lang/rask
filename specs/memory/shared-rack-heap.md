@@ -91,7 +91,7 @@ Don't nest them without a reason. `Shared<Shared<T>>` and similar compositions u
 
 | Property | `Shared<T>` | `Shared<T, Mutex>` | `Shared<T, Local>` | Rack + Link | Heap |
 |----------|------|--------|-------|------|------|
-| Copy | No (@unique) | No (@unique) | No (@unique) | No | No |
+| Copy | No | No | No | No | No |
 | Sendable cross-task | Yes | Yes | No (SH7) | By `snapshot()` | If `T: Send` |
 | Blocking access | Yes (writers) | Yes | No | No | — |
 | Linear (must consume) | No | No | No | If `T` is linear | Yes |

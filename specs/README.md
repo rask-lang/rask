@@ -8,7 +8,7 @@ Organized by what each category does.
 
 0. [DAY_ONE.md](DAY_ONE.md) — The reading set: the thirteen concepts on one page
 1. [memory/ownership.md](memory/ownership.md) — Single ownership, move semantics
-2. [memory/value-semantics.md](memory/value-semantics.md) — Copy vs move, 16-byte threshold
+2. [memory/value-semantics.md](memory/value-semantics.md) — Copy vs move, `@copies`
 3. [memory/borrowing.md](memory/borrowing.md) — One rule: views last as long as source is stable
 4. [types/primitives.md](types/primitives.md) — Basic types
 5. [control/control-flow.md](control/control-flow.md) — if, loops, expressions
@@ -115,7 +115,7 @@ Quick navigation by task or concept:
 | Spec | Description |
 |------|-------------|
 | [ownership.md](memory/ownership.md) | Core ownership rules, cross-task transfer |
-| [value-semantics.md](memory/value-semantics.md) | Copy vs move, 16-byte threshold, move-only types |
+| [value-semantics.md](memory/value-semantics.md) | Copy vs move, `@copies`, the 16-byte cap |
 | [linear.md](memory/linear.md) | Consume-exactly-once rules (L1–L8) — shared by `@resource` and `Heap<T>` |
 | [shared-rack-heap.md](memory/shared-rack-heap.md) | `with`-scoped access across `Shared<T, S>`, Rack+Link, Heap — and why the set is closed |
 | [borrowing.md](memory/borrowing.md) | Views last as long as source is stable |

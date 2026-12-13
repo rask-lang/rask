@@ -33,7 +33,6 @@ and its only methods are volatile. `ReadReg<T>` and `WriteReg<T>` are the one-wa
 <!-- test: skip -->
 ```rask
 @device
-@unique
 struct Uart0 {
     @offset(0x00) data: WriteReg<u32>
     @offset(0x18) status: ReadReg<UartStatus>
@@ -68,9 +67,9 @@ Two drivers writing the same UART is the real bug, and it isn't a memory-safety 
 `unsafe` doesn't catch it. Embedded Rust makes it a runtime check: `Peripherals::take()`
 returns the devices the first time and `None` after.
 
-Rask can make it an ownership fact. `@unique` already makes a small struct move-only
-(`mem.value-semantics/U1`). A device struct holds `Reg` fields, which aren't
-`Cloneable`, so `.clone()` isn't available either (U2). That leaves one copy, and moving
+Rask can make it an ownership fact. A struct is move-only unless it's declared
+`@copies` (`mem.value/VS5`). A device struct holds `Reg` fields, which aren't
+`Cloneable`, so `.clone()` isn't available either. That leaves one copy, and moving
 it is the only way to hand it on. Where the one copy comes from is the entry function:
 
 <!-- test: skip -->
@@ -258,8 +257,9 @@ The only new primitive is volatile access on a raw pointer, in `unsafe`:
 address, with its unsafe calls inside its methods. Building one is `unsafe`, since that's
 where the "this address is this register" claim is made. Using one is safe.
 
-`Reg` has to be `@unique`. It's 8 bytes, so without that it would copy implicitly, and
+`Reg` must not be `@copies`. It's 8 bytes and would qualify, and then
 `let r = uart.data` would leave two handles on one register and undo section 2.
+Moving is what a struct does by default, so there is nothing to write.
 Read-only and write-only registers are separate types (`ReadReg<T>`, `WriteReg<T>`),
 not a mode parameter. A method that doesn't exist reads better than one that fails a
 bound.
