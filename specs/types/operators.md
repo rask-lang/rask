@@ -164,7 +164,7 @@ interface Equal {
 | **ORD1: Comparable interface** | `<`, `>`, `<=`, `>=` derived from `compare()` returning `Ordering` |
 | **ORD2: Derivable** | Structs and enums auto-derive lexicographic ordering (first field, then second, etc.). Override with explicit `Type implements Comparable` |
 | **ORD4: Mixed-signedness comparison** | `==`, `!=`, `<`, `<=`, `>`, `>=` work between any two integer primitives, answered by **value** — a negative signed operand is below every unsigned one, so `5u64 > -1i32` is true and `u64::MAX > 1i32` is true. Arithmetic and the bitwise operators cross signedness only where one type holds every value of the other (`type.primitives/CV1a`): `u32 + i64` is an `i64`, but `u64 + i32` has no type that holds both, while the comparison has an obviously-correct answer. Shifts keep the value's type and can't cross signedness. Integer primitives only — not floats, not user types — and `Comparable` itself is unchanged and stays same-type |
-| **ORD3: Float ordering** | `f32`/`f64` implement `Comparable`. `compare()` is a **total** order so sorting is well-defined; the operators `<`, `>`, `<=`, `>=` stay IEEE, so every comparison against `NaN` is `false` |
+| **ORD3: Float ordering** | `f32`/`f64` implement `Comparable`. `compare()` is a **total** order so sorting is well-defined: `-0.0` below `0.0`, and every NaN, whatever its sign or payload, equal to every other and above `+inf`. IEEE's totalOrder would put a negative NaN first, and x86 makes `0.0 / 0.0` negative where ARM makes it positive, so the same sort would differ by machine (`determinism/D12`). The operators `<`, `>`, `<=`, `>=` stay IEEE, so every comparison against `NaN` is `false` |
 
 <!-- test: skip -->
 ```rask
