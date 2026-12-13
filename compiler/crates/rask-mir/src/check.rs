@@ -965,10 +965,28 @@ impl Frame<'_> {
             .map_or(Span::new(0, 0), |s| s.span)
     }
 
-    /// Whether any variable the `blocks` hand on is already gone.
+    /// The variables one statement hands on, whole or a part of them:
+    /// `p` for `eat(p)` and for `p.a.close()`.
+    fn hands_on_any_of(&self, kind: &MirStmtKind) -> Vec<LocalId> {
+        let mut out = self.moves(kind);
+        let root = |a: &MirOperand| uses::operand_local(a).and_then(|l| self.path_of.get(&l)).map(|p| p.0);
+        match kind {
+            MirStmtKind::Call { func, args, .. } => {
+                out.extend(args.iter().enumerate().filter(|(i, _)| self.gives(func, *i)).filter_map(|(_, a)| root(a)));
+            }
+            MirStmtKind::ClosureCall { args, modes, .. } => {
+                out.extend(args.iter().zip(modes).filter(|(_, m)| **m == ParamMode::Take).filter_map(|(a, _)| root(a)));
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// Whether any variable the `blocks` hand on, whole or in part, is
+    /// already gone: `ensure p.a.close()` stands down once `p` went (#2189).
     fn consumes_gone(&self, index: &HashMap<BlockId, usize>, blocks: &std::collections::HashSet<BlockId>, state: &State) -> bool {
         blocks.iter().filter_map(|b| index.get(b)).any(|&bi| {
-            self.func.blocks[bi].statements.iter().flat_map(|s| self.moves(&s.kind)).any(|v| state.contains_key(&v))
+            self.func.blocks[bi].statements.iter().flat_map(|s| self.hands_on_any_of(&s.kind)).any(|v| state.contains_key(&v))
         })
     }
 
@@ -1014,7 +1032,7 @@ impl Frame<'_> {
     /// Whether the `blocks` hand on any variable at all.
     fn consumes_any(&self, index: &HashMap<BlockId, usize>, blocks: &std::collections::HashSet<BlockId>) -> bool {
         blocks.iter().filter_map(|b| index.get(b)).any(|&bi| {
-            self.func.blocks[bi].statements.iter().any(|s| !self.moves(&s.kind).is_empty())
+            self.func.blocks[bi].statements.iter().any(|s| !self.hands_on_any_of(&s.kind).is_empty())
         })
     }
 }
@@ -1363,10 +1381,21 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
     // the value it was given; one assigned on each branch of an `if` or
     // `match` is where the branches leave the expression's value, so what
     // goes into it is handed on.
+    //
+    // A cleanup body copied to a block's end (`MirFunction::cleanup_copies`)
+    // is the same assignment as its original, not a second one: counting it
+    // twice made `p.b` read into a temporary for `p.b.peek()` look like a
+    // branch's result, so the read moved it (#2180).
     let mut defs: HashMap<LocalId, usize> = HashMap::new();
-    for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
-        if let Some(d) = uses::stmt_def(stmt) {
-            *defs.entry(d).or_default() += 1;
+    let mut counted: std::collections::HashSet<(BlockId, usize)> = std::collections::HashSet::new();
+    for b in &func.blocks {
+        let orig = func.cleanup_copies.get(&b.id).copied().unwrap_or(b.id);
+        for (i, stmt) in b.statements.iter().enumerate() {
+            if let Some(d) = uses::stmt_def(stmt) {
+                if counted.insert((orig, i)) {
+                    *defs.entry(d).or_default() += 1;
+                }
+            }
         }
     }
     // An inlined closure's result local is where its answer leaves the

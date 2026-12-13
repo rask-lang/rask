@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// ctrl.ensure/C1 and C6 where the ownership check used to refuse correct
+// programs: a cleanup reading a field inside a block (#2180), an ensure on one
+// field cancelled by giving the whole struct away (#2189), and `take self`
+// given away past an ensure in a generic type's method (#2188).
+
+import sync.Atomic
+
+const CLOSED: Atomic<i64> = Atomic<i64>.new(0)
+const DONE: Atomic<i64> = Atomic<i64>.new(0)
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func peek(self) -> i64 {
+        return self.id
+    }
+
+    func close(take self) -> i64 {
+        CLOSED.fetch_add(1)
+        return self.id
+    }
+}
+
+struct Pair {
+    a: Conn
+    b: Conn
+}
+
+extend Pair {
+    func close(take self) -> i64 {
+        return self.a.close() + self.b.close()
+    }
+}
+
+func eat_pair(take p: Pair) -> i64 {
+    return p.close()
+}
+
+// The later ensure runs first and only reads `p.b`; then `p.close()` takes
+// the whole pair. The block's end runs both inline.
+func field_read_in_block() -> i64 {
+    mut seen = 0
+    let p = Pair(a: Conn(id: 1), b: Conn(id: 2))
+    {
+        ensure p.close()
+        ensure { seen = p.b.peek() }
+    }
+    return seen
+}
+
+func field_read_each_round() -> i64 {
+    mut total = 0
+    for i in 0..3 {
+        let p = Pair(a: Conn(id: 10 + i), b: Conn(id: 20 + i))
+        ensure p.close()
+        ensure { total += p.b.peek() }
+        if i == 1 {
+            break
+        }
+    }
+    return total
+}
+
+func one_field_then_whole() -> i64 {
+    let p = Pair(a: Conn(id: 3), b: Conn(id: 4))
+    ensure p.a.close()
+    return eat_pair(p)
+}
+
+func one_field_then_rebound() -> i64 {
+    let p = Pair(a: Conn(id: 5), b: Conn(id: 6))
+    ensure p.a.close()
+    let q = p
+    return q.close()
+}
+
+func both_fields_then_whole_on_one_path(give: bool) -> i64 {
+    let p = Pair(a: Conn(id: 7), b: Conn(id: 8))
+    ensure p.a.close()
+    ensure p.b.close()
+    if give {
+        return eat_pair(p)
+    }
+    return 0
+}
+
+struct GBox<T> {
+    val: T
+}
+
+extend GBox<T> {
+    func done(take self) {
+        DONE.fetch_add(1)
+    }
+
+    func pass(take self) -> GBox<T> {
+        ensure self.done()
+        let me = self
+        return me
+    }
+
+    func finish(take self) {
+        ensure self.done()
+    }
+}
+
+test "ctrl.ensure — a cleanup reading a field runs before the one that takes the struct" {
+    CLOSED.store(0)
+    assert field_read_in_block() == 2
+    assert CLOSED.load() == 2
+    CLOSED.store(0)
+    assert field_read_each_round() == 41
+    assert CLOSED.load() == 4
+}
+
+test "ctrl.ensure/C6 — giving the whole struct away cancels an ensure on its field" {
+    CLOSED.store(0)
+    assert one_field_then_whole() == 7
+    assert CLOSED.load() == 2
+    CLOSED.store(0)
+    assert one_field_then_rebound() == 11
+    assert CLOSED.load() == 2
+    CLOSED.store(0)
+    assert both_fields_then_whole_on_one_path(true) == 15
+    assert CLOSED.load() == 2
+    CLOSED.store(0)
+    assert both_fields_then_whole_on_one_path(false) == 0
+    assert CLOSED.load() == 2
+}
+
+test "ctrl.ensure/C6 — a generic method gives self away past its ensure" {
+    DONE.store(0)
+    let b = GBox(val: 1).pass()
+    assert DONE.load() == 0
+    assert b.val == 1
+    b.finish()
+    assert DONE.load() == 1
+}

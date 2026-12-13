@@ -195,4 +195,24 @@ func latch_given_away() {
     eat(latch)
 }
 
+// In a generic type's method too: `look` only reads `self`, so the cleanup
+// still needs it when `done` has stood down (#2188).
+struct GBox<T> {
+    val: T
+}
+
+extend GBox<T> {
+    func done(take self) {}
+
+    func look(self) {}
+
+    func reads_self(take self) -> GBox<T> {
+        ensure self.done()
+        ensure self.look()
+        // ERROR: the second cleanup reads `self` [E0977]
+        let me = self
+        return me
+    }
+}
+
 func main() {}

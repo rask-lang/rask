@@ -7193,6 +7193,26 @@ impl<'a> MirLowerer<'a> {
         {
             func.shape = Some(rask_stdlib::mir_metadata::CallShape::borrows_receiver());
         }
+        // A stand-in calls its own type's methods at its type parameters, and
+        // no copy of the callee is lowered under that symbol, so nothing
+        // answers for it by name: the checker's record of the call's modes
+        // says what it does with what it's handed. Without it,
+        // `ensure self.done()` in `extend GBox<T>` read `self` instead of
+        // consuming it, and giving `self` away was refused (#2188).
+        if func.shape.is_none() && self.ctx.stand_in && self.signature(&final_name).is_none() {
+            if let Some(modes) = self.ctx.typed.and_then(|t| t.call_modes.get(&expr.id)) {
+                use rask_stdlib::mir_metadata::{CallShape, Receiver};
+                let receiver = if modes.takes_self { Receiver::Consumed } else { Receiver::Borrowed };
+                let given: Vec<usize> = modes
+                    .params
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| **m == rask_ast::ty::ParamMode::Take)
+                    .map(|(i, _)| i + 1)
+                    .collect();
+                func.shape = Some(CallShape::of_modes(receiver, &given));
+            }
+        }
         func.elidable_clone = method == "clone"
             && final_args.len() == 1
             && self
