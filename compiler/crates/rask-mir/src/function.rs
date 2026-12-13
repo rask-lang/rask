@@ -327,7 +327,7 @@ pub struct MirFunction {
     /// Blocks that are a copy of a cleanup's body, run inline where a block
     /// or a loop body ends, each mapped to the block it copies. The cleanup's
     /// own blocks are found from its `ensure_push`; these can't be, so
-    /// lowering lists them.
+    /// lowering lists them. A copy of a copy maps to the first original.
     pub cleanup_copies: std::collections::BTreeMap<BlockId, BlockId>,
     /// The variables whose value has to be consumed exactly once (a
     /// resource, a `Heap`, a container of them), from the checker's type.

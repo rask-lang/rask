@@ -873,7 +873,7 @@ impl Frame<'_> {
             let consumed: Vec<LocalId> = blocks
                 .iter()
                 .filter_map(|b| index.get(b))
-                .flat_map(|&bi| self.func.blocks[bi].statements.iter().flat_map(|s| self.moves(&s.kind)))
+                .flat_map(|&bi| self.func.blocks[bi].statements.iter().flat_map(|s| self.hands_on_any_of(&s.kind)))
                 .collect();
             let partly: Vec<(LocalId, Span)> = consumed
                 .iter()
@@ -965,28 +965,40 @@ impl Frame<'_> {
             .map_or(Span::new(0, 0), |s| s.span)
     }
 
-    /// The variables one statement hands on, whole or a part of them:
-    /// `p` for `eat(p)` and for `p.a.close()`.
-    fn hands_on_any_of(&self, kind: &MirStmtKind) -> Vec<LocalId> {
-        let mut out = self.moves(kind);
+    /// The variables one statement hands on whole, then those it hands on
+    /// a part of: `p` for `eat(p)`, and `p` for `p.a.close()`.
+    fn hands_on(&self, kind: &MirStmtKind) -> (Vec<LocalId>, Vec<LocalId>) {
+        let whole = self.moves(kind);
         let root = |a: &MirOperand| uses::operand_local(a).and_then(|l| self.path_of.get(&l)).map(|p| p.0);
-        match kind {
+        let part = match kind {
             MirStmtKind::Call { func, args, .. } => {
-                out.extend(args.iter().enumerate().filter(|(i, _)| self.gives(func, *i)).filter_map(|(_, a)| root(a)));
+                args.iter().enumerate().filter(|(i, _)| self.gives(func, *i)).filter_map(|(_, a)| root(a)).collect()
             }
             MirStmtKind::ClosureCall { args, modes, .. } => {
-                out.extend(args.iter().zip(modes).filter(|(_, m)| **m == ParamMode::Take).filter_map(|(a, _)| root(a)));
+                args.iter().zip(modes).filter(|(_, m)| **m == ParamMode::Take).filter_map(|(a, _)| root(a)).collect()
             }
-            _ => {}
-        }
-        out
+            _ => Vec::new(),
+        };
+        (whole, part)
     }
 
-    /// Whether any variable the `blocks` hand on, whole or in part, is
-    /// already gone: `ensure p.a.close()` stands down once `p` went (#2189).
+    fn hands_on_any_of(&self, kind: &MirStmtKind) -> Vec<LocalId> {
+        let (mut whole, part) = self.hands_on(kind);
+        whole.extend(part);
+        whole
+    }
+
+    /// Whether anything the `blocks` hand on is already gone, which cancels
+    /// the cleanup they make up. A part counts as gone only once its whole
+    /// variable went: `ensure p.a.close()` stands down after `eat_pair(p)`
+    /// (#2189) and still runs after `eat(p.b)`, which leaves `p` settled.
     fn consumes_gone(&self, index: &HashMap<BlockId, usize>, blocks: &std::collections::HashSet<BlockId>, state: &State) -> bool {
         blocks.iter().filter_map(|b| index.get(b)).any(|&bi| {
-            self.func.blocks[bi].statements.iter().flat_map(|s| self.hands_on_any_of(&s.kind)).any(|v| state.contains_key(&v))
+            self.func.blocks[bi].statements.iter().any(|s| {
+                let (whole, part) = self.hands_on(&s.kind);
+                whole.iter().any(|v| state.contains_key(v))
+                    || part.iter().any(|v| matches!(state.get(v), Some(Gone::Moved(_) | Gone::Maybe(_) | Gone::MaybePaid(_))))
+            })
         })
     }
 
@@ -1623,7 +1635,22 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         });
     }
     found.extend(commit_windows(&frame, &index, &entry));
-    found.extend(debts::unpaid(&frame, &index));
+    // The edges the walk above found never taken, so the part-by-part
+    // debts follow the same paths: a block's copy of `ensure p.a.close()`
+    // after `p` went whole isn't run, and paying `p.a` there was a false
+    // second close (#2189).
+    let mut never: std::collections::HashSet<(usize, BlockId)> = std::collections::HashSet::new();
+    for (bi, e) in entry.iter().enumerate() {
+        let Some(e) = e else { continue };
+        let mut state = e.clone();
+        run_block(&frame, bi, &mut state, &mut |_| {});
+        for s in cfg::successors(&func.blocks[bi].terminator) {
+            if frame.never_taken(&index, bi, s, &state) {
+                never.insert((bi, s));
+            }
+        }
+    }
+    found.extend(debts::unpaid(&frame, &index, &never));
     // `let b = make_body(w)` before `ensure w.destroy()` puts `w`'s cleanup
     // after `b`'s, so it runs first and `b`'s reads a destroyed `w`. That is
     // the window's mistake, said there once.

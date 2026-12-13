@@ -423,8 +423,14 @@ impl BlockBuilder {
     }
 
     /// Blocks made as a copy of a cleanup's body (`MirFunction::cleanup_copies`).
+    /// A copy of a copy maps to the first original: an ensure inside
+    /// another ensure's body is copied once with the inner body, then again
+    /// with the outer one.
     pub fn note_cleanup_copies(&mut self, blocks: impl IntoIterator<Item = (BlockId, BlockId)>) {
-        self.function.cleanup_copies.extend(blocks);
+        for (copy, orig) in blocks {
+            let first = self.function.cleanup_copies.get(&orig).copied().unwrap_or(orig);
+            self.function.cleanup_copies.insert(copy, first);
+        }
     }
 
     pub fn declare_param(&mut self, param: crate::function::DeclaredParam) {

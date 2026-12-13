@@ -72,4 +72,26 @@ func maybe_move_plain(fast: bool) {
     }
 }
 
+struct TxPair {
+    a: Tx
+    b: Tx
+}
+
+func commit_both(take p: TxPair) {
+    p.a.commit()
+    p.b.commit()
+}
+
+// --- The struct given away on one path, under an ensure on its field (C4) ---
+// ERROR: consumption of 'p' depends on which path ran [E0821]
+func maybe_consume_whole_of_part(fast: bool) {
+    let p = TxPair(a: Tx(id: 4), b: Tx(id: 5))
+    ensure p.a.rollback()
+    ensure p.b.rollback()
+    if fast {
+        commit_both(p)
+    }
+    let done = 1
+}
+
 func main() {}

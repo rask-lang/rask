@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // ctrl.ensure/C1 and C6 where the ownership check used to refuse correct
 // programs: a cleanup reading a field inside a block (#2180), an ensure on one
-// field cancelled by giving the whole struct away (#2189), and `take self`
+// field cancelled by giving the whole struct away, at function, block or
+// loop level (#2189), and `take self`
 // given away past an ensure in a generic type's method (#2188).
 
 import sync.Atomic
@@ -38,6 +39,10 @@ extend Pair {
 
 func eat_pair(take p: Pair) -> i64 {
     return p.close()
+}
+
+func eat(take c: Conn) -> i64 {
+    return c.close()
 }
 
 // The later ensure runs first and only reads `p.b`; then `p.close()` takes
@@ -88,6 +93,49 @@ func both_fields_then_whole_on_one_path(give: bool) -> i64 {
     return 0
 }
 
+func one_field_then_whole_in_block() -> i64 {
+    mut total = 0
+    let p = Pair(a: Conn(id: 1), b: Conn(id: 2))
+    {
+        ensure p.a.close()
+        total += eat_pair(p)
+    }
+    return total
+}
+
+// Round 1 gives the pair away whole and its ensure stands down; the other
+// rounds give `p.b` away and the ensure closes `p.a`.
+func one_field_then_whole_on_one_round() -> i64 {
+    mut total = 0
+    for i in 0..3 {
+        let p = Pair(a: Conn(id: 10 + i), b: Conn(id: 20 + i))
+        ensure p.a.close()
+        if i == 1 {
+            total += eat_pair(p)
+            continue
+        }
+        total += eat(p.b)
+    }
+    return total
+}
+
+// An ensure inside another ensure's body reads a field before the
+// outermost one takes the pair: the inner body is copied twice.
+func field_read_in_nested_cleanup() -> i64 {
+    mut seen = 0
+    let p = Pair(a: Conn(id: 1), b: Conn(id: 2))
+    {
+        ensure p.close()
+        ensure {
+            {
+                ensure { seen += p.b.peek() }
+                seen += p.a.peek()
+            }
+        }
+    }
+    return seen
+}
+
 struct GBox<T> {
     val: T
 }
@@ -115,6 +163,9 @@ test "ctrl.ensure — a cleanup reading a field runs before the one that takes t
     CLOSED.store(0)
     assert field_read_each_round() == 41
     assert CLOSED.load() == 4
+    CLOSED.store(0)
+    assert field_read_in_nested_cleanup() == 3
+    assert CLOSED.load() == 2
 }
 
 test "ctrl.ensure/C6 — giving the whole struct away cancels an ensure on its field" {
@@ -130,6 +181,12 @@ test "ctrl.ensure/C6 — giving the whole struct away cancels an ensure on its f
     CLOSED.store(0)
     assert both_fields_then_whole_on_one_path(false) == 0
     assert CLOSED.load() == 2
+    CLOSED.store(0)
+    assert one_field_then_whole_in_block() == 3
+    assert CLOSED.load() == 2
+    CLOSED.store(0)
+    assert one_field_then_whole_on_one_round() == 11 + 21 + 20 + 22
+    assert CLOSED.load() == 6
 }
 
 test "ctrl.ensure/C6 — a generic method gives self away past its ensure" {
