@@ -18,7 +18,7 @@ thiserror.workspace = true
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 flate2 = "1"
 rand = "0.8"
-reqwest = { version = "0.12", features = ["blocking"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "charset", "http2", "system-proxy", "rustls-tls-native-roots"] }
 sha2 = "0.10"
 tar = "0.4"
 tokio = { version = "1", features = ["rt"] }
