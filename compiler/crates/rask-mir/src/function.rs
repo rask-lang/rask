@@ -367,6 +367,10 @@ pub struct MirFunction {
     /// is read, ahead of the store that builds the literal, or the field
     /// `take self.link` reads before it leaves `none` behind.
     pub taking_temps: std::collections::BTreeSet<LocalId>,
+    /// Temporaries holding a linear field read, with the path as written
+    /// (`p.a`, for messages). Handing one on gives that part of the
+    /// variable away; handing on a Copy field's value gives nothing.
+    pub moving_parts: std::collections::BTreeMap<LocalId, String>,
     /// Linear variables that owe field by field: each resource inside a
     /// plain struct is its own debt, paid when that field is given away.
     pub field_debts: Vec<FieldDebt>,

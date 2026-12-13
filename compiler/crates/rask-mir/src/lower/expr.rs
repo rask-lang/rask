@@ -1723,11 +1723,13 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Field { .. } | ExprKind::Index { .. } if self.through_pointer(expr) => {
                 let read = self.read_pointer_place(expr)?;
                 self.note_field_view(expr, &read.0);
+                self.note_moving_part(expr, &read.0);
                 Ok(read)
             }
             ExprKind::Field { object, field } => {
                 let read = self.lower_field(expr, object, field)?;
                 self.note_field_view(expr, &read.0);
+                self.note_moving_part(expr, &read.0);
                 Ok(read)
             }
 
@@ -3243,6 +3245,22 @@ impl<'a> MirLowerer<'a> {
     /// `expr` is a field read that landed in temporary `op`: when the
     /// field isn't Copy, the temporary is a view of it (mem.borrowing/S1),
     /// which the ownership check follows.
+    /// A linear field read (`p.a` for a resource field) moves the part out
+    /// wherever its value is handed on; any other field read copies or is
+    /// a view. The ownership check reads this to tell `let x = p.a` from
+    /// `let n = p.id`.
+    fn note_moving_part(&mut self, expr: &Expr, op: &MirOperand) {
+        let MirOperand::Local(t) = op else { return };
+        if !matches!(expr.kind, ExprKind::Field { .. }) || !self.builder.is_temp(*t) {
+            return;
+        }
+        if self.ctx.lookup_raw_type(expr.id).is_some_and(|ty| self.ctx.type_defs.is_linear_value(&ty)) {
+            let (base, fields) = Self::peel_field_path(expr);
+            let shown = base.name().into_iter().map(|n| n.to_string()).chain(fields.iter().map(|f| f.to_string())).collect::<Vec<_>>().join(".");
+            self.builder.note_moving_part(*t, shown);
+        }
+    }
+
     fn note_field_view(&mut self, expr: &Expr, op: &MirOperand) {
         let MirOperand::Local(t) = op else { return };
         if !matches!(expr.kind, ExprKind::Field { .. }) || !self.builder.is_temp(*t) {

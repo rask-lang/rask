@@ -320,6 +320,7 @@ mod tests {
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
+            moving_parts: Default::default(),
             field_debts: Default::default(),
             instance: None,
             scopes: Default::default(),

@@ -757,32 +757,32 @@ impl Frame<'_> {
             .collect()
     }
 
-    /// The variables one statement hands on.
-    fn moves(&self, kind: &MirStmtKind) -> Vec<LocalId> {
+    /// The operands one statement hands to a new owner: arguments a call
+    /// keeps, the value assigned to a variable, a store's value.
+    fn handed_on<'k>(&self, kind: &'k MirStmtKind) -> Vec<&'k MirOperand> {
         match kind {
-            MirStmtKind::Call { func, args, .. } => args
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| self.gives(func, *i))
-                .filter_map(|(_, a)| self.op_variable(a))
-                .collect(),
-            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } if self.keeps(*dst) => {
-                self.op_variable(op).filter(|v| v != dst).into_iter().collect()
+            MirStmtKind::Call { func, args, .. } => {
+                args.iter().enumerate().filter(|(i, _)| self.gives(func, *i)).map(|(_, a)| a).collect()
             }
-            MirStmtKind::ClosureCall { args, modes, .. } => args
-                .iter()
-                .zip(modes)
-                .filter(|(_, m)| **m == ParamMode::Take)
-                .filter_map(|(a, _)| self.op_variable(a))
-                .collect(),
-            MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => {
-                self.variable(*interface_object).into_iter().collect()
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } if self.keeps(*dst) => vec![op],
+            MirStmtKind::ClosureCall { args, modes, .. } => {
+                args.iter().zip(modes).filter(|(_, m)| **m == ParamMode::Take).map(|(a, _)| a).collect()
             }
             MirStmtKind::Assign { dst, .. } | MirStmtKind::Store { addr: dst, .. } if self.func.copies_in.contains(dst) => {
                 Vec::new()
             }
-            MirStmtKind::Assign { rvalue: MirRValue::WrapSome(op), .. } => self.op_variable(op).into_iter().collect(),
-            MirStmtKind::Store { value, .. } => self.op_variable(value).into_iter().collect(),
+            MirStmtKind::Assign { rvalue: MirRValue::WrapSome(op), .. } => vec![op],
+            MirStmtKind::Store { value, .. } => vec![value],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The variables one statement hands on.
+    fn moves(&self, kind: &MirStmtKind) -> Vec<LocalId> {
+        match kind {
+            MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => {
+                self.variable(*interface_object).into_iter().collect()
+            }
             // A closure that keeps its own copy of a capture (`own`, `spawn`,
             // one that escapes) takes it; the free pass reads the same flags.
             // A task carrying off what this frame only borrows is reported
@@ -796,7 +796,14 @@ impl Frame<'_> {
                     .filter_map(|c| self.variable(c.local_id))
                     .collect()
             }
-            _ => Vec::new(),
+            // `x = x` hands nothing on.
+            _ => {
+                let dst = match kind {
+                    MirStmtKind::Assign { dst, .. } => Some(*dst),
+                    _ => None,
+                };
+                self.handed_on(kind).into_iter().filter_map(|op| self.op_variable(op)).filter(|v| Some(*v) != dst).collect()
+            }
         }
     }
 }
@@ -1082,18 +1089,33 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
     let path_of = &frame.path_of;
     let place = |l: LocalId| path_of.get(&l).cloned().or_else(|| var(l).map(|v| (v, Vec::new())));
     // What a statement gives away.
+    // Temporaries holding a linear field's value: the reads lowering
+    // marked, and plain copies of them on the way to where they go.
+    let mut moving_parts: std::collections::BTreeSet<LocalId> = func.moving_parts.keys().copied().collect();
+    loop {
+        let mut grew = false;
+        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+            if let MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(b)) } = &stmt.kind {
+                if moving_parts.contains(b) && !frame.keeps(*dst) {
+                    grew |= moving_parts.insert(*dst);
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
     let given = |stmt: &crate::MirStmt| -> Vec<Place> {
-        // A part handed to a call is that part, not the whole it was read
-        // out of.
-        let parts: Vec<Place> = match &stmt.kind {
-            MirStmtKind::Call { func: callee, args, .. } => args
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| frame.gives(callee, *i))
-                .filter_map(|(_, a)| uses::operand_local(a).and_then(|l| path_of.get(&l).cloned()))
-                .collect(),
-            _ => Vec::new(),
-        };
+        // A part handed on (`eat(p.a)`, `let x = p.a`, `Wrap(c: p.a)`) is
+        // that part, not the whole it was read out of. A Copy field's value
+        // hands nothing on.
+        let parts: Vec<Place> = frame
+            .handed_on(&stmt.kind)
+            .into_iter()
+            .filter_map(uses::operand_local)
+            .filter(|l| moving_parts.contains(l))
+            .filter_map(|l| path_of.get(&l).cloned())
+            .collect();
         let mut out: Vec<Place> = frame
             .moves(&stmt.kind)
             .into_iter()
@@ -1174,6 +1196,10 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
     let name = |l: LocalId| func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone()).unwrap_or_default();
     let within = |outer: &[u32], inner: &[u32]| inner.starts_with(outer);
     let overlap = |a: &Place, b: &Place| a.0 == b.0 && (within(&a.1, &b.1) || within(&b.1, &a.1));
+    // A part as written, for messages: `p.a`, not `p`.
+    let shown: HashMap<&Place, &String> =
+        func.moving_parts.iter().filter_map(|(l, text)| path_of.get(l).map(|p| (p, text))).collect();
+    let place_name = |g: &Place| shown.get(g).map(|s| s.to_string()).unwrap_or_else(|| name(g.0));
     let judge = |e: &Ensure, g: &Place| -> Option<EnsureNeeds> {
         // Part of something the cleanup consumes whole.
         if e.consumed.iter().any(|c| c.0 == g.0 && within(&c.1, &g.1) && c.1 != g.1) {
@@ -1191,7 +1217,7 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
     // The ensures registered when each one was: by the time its body runs,
     // it and every later one have run, and these are what's left (LIFO).
     let earlier: std::cell::RefCell<HashMap<usize, std::collections::BTreeSet<usize>>> = Default::default();
-    let run = |bi: usize, state: &mut std::collections::BTreeSet<usize>, report: &mut dyn FnMut(usize, LocalId, EnsureNeeds, Span)| {
+    let run = |bi: usize, state: &mut std::collections::BTreeSet<usize>, report: &mut dyn FnMut(usize, &Place, EnsureNeeds, Span)| {
         let block = &func.blocks[bi];
         // A cleanup's body at the function's exits; entering it leaves only
         // the ensures registered before it owed.
@@ -1237,7 +1263,7 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
                             .then_some(EnsureNeeds::CleanedTwice)
                     });
                     match n {
-                        Some(n) => report(e, g.0, n, stmt.span),
+                        Some(n) => report(e, &g, n, stmt.span),
                         None if cancels(&ensures[e], &g) => cancelled.push(e),
                         None => {}
                     }
@@ -1256,7 +1282,7 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
             if let Some(g) = g {
                 for &e in state.iter() {
                     if let Some(n) = judge(&ensures[e], &g) {
-                        report(e, g.0, n, block.terminator.span);
+                        report(e, &g, n, block.terminator.span);
                     }
                 }
             }
@@ -1292,7 +1318,7 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
         let Some(e) = e else { continue };
         let mut state = e.clone();
         run(bi, &mut state, &mut |e, v, needs, at| {
-            let f = Finding::EnsureNeedsMoved { name: name(v), needs, ensure_at: ensures[e].at, at };
+            let f = Finding::EnsureNeedsMoved { name: place_name(v), needs, ensure_at: ensures[e].at, at };
             if !found.contains(&f) {
                 found.push(f);
             }

@@ -57,6 +57,7 @@ impl BlockBuilder {
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
+            moving_parts: Default::default(),
             field_debts: Default::default(),
             instance: None,
             scopes: Default::default(),
@@ -301,6 +302,11 @@ impl BlockBuilder {
 
     pub fn note_field_debt(&mut self, debt: crate::FieldDebt) {
         self.function.field_debts.push(debt);
+    }
+
+    /// `local` holds a field read whose value moves.
+    pub fn note_moving_part(&mut self, local: LocalId, shown: String) {
+        self.function.moving_parts.insert(local, shown);
     }
 
     pub fn note_taking_temp(&mut self, local: LocalId) {

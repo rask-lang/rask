@@ -114,6 +114,35 @@ func part_of_what_is_cleaned_up() {
     eat(p.a)
 }
 
+// A `let` takes the part just as a call does (#2193).
+func part_bound_by_let() {
+    let p = Pair(a: Conn(id: 15), b: Conn(id: 16))
+    ensure p.close()
+    // ERROR: `p.a` is part of what the ensure closes [E0977]
+    let x = p.a
+    eat(x)
+}
+
+// The same from a later cleanup, which runs first.
+func part_taken_by_later_cleanup() {
+    let p = Pair(a: Conn(id: 17), b: Conn(id: 18))
+    ensure p.close()
+    ensure {
+        // ERROR: `p.b` is part of what the first ensure closes [E0977]
+        let t = p.b
+        eat(t)
+    }
+}
+
+extend Pair {
+    func part_of_self(take self) {
+        ensure self.close()
+        // ERROR: `self.a` is part of what the ensure closes [E0977]
+        let x = self.a
+        eat(x)
+    }
+}
+
 func two() -> (Conn, Conn) {
     return (Conn(id: 6), Conn(id: 7))
 }
