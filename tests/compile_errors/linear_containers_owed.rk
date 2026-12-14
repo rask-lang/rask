@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Compile Error: a container of linear values is owed (mem.resource-types/RC1, RC5)
 //
-// A `Vec` of values that must be consumed is owed itself. A generic body that
-// drops elements is refused once a call makes the element linear, at the call.
+// A `Vec` or `Rack` of values that must be consumed is owed itself. A generic
+// body that drops elements is refused once a call makes the element linear, at
+// the call.
+
+import memory.Link
+import memory.Rack
 
 @resource
 struct File {
@@ -27,6 +31,15 @@ func never_consumed() {
     let other: Vec<File> = Vec.new()     // ERROR: E0805
 }
 
+// ── RC2: so is a Rack of them ──────────────────────────────────────
+
+func rack_never_consumed() {
+    mut files: Rack<File> = Rack.new()
+    ensure files.consume(|take f| f.close())
+    files.insert(File.open())
+    let other: Rack<File> = Rack.new()   // ERROR: E0805
+}
+
 // ── RC5 in a generic body ──────────────────────────────────────────
 
 // A generic body is checked against each type it's called with.
@@ -36,6 +49,14 @@ func wipe<T>(mutate v: Vec<T>) {
 
 func wiped(mutate files: Vec<File>) {
     wipe(mutate files)                   // ERROR: E0849
+}
+
+func unlink<T>(mutate r: Rack<T>, take n: Link<T>) {
+    r.delete(n)
+}
+
+func unlinked(mutate files: Rack<File>, take f: Link<File>) {
+    unlink(mutate files, f)              // ERROR: E0849
 }
 
 func main() -> void {

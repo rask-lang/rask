@@ -295,7 +295,7 @@ impl TypeChecker {
             self.span_types.insert((param.name_span.start, param.name_span.end, param.name_span.file_id), ty.clone());
             sig_params.push((param.name.clone(), ty.clone()));
             // RC1/RC3: a `Vec`/`Map` parameter can't hold linear elements.
-            self.note_linear_container_site(param.name_span, ty);
+            self.note_container_site(param.name_span, ty);
         }
         // A written `Self` is still the bare name here; the signature says
         // which type it is.
@@ -371,7 +371,7 @@ impl TypeChecker {
         let resolved_ret_ty = self.ctx.apply(&ret_ty);
 
         // RC1/RC3: a `Vec`/`Map` return type can't hold linear elements.
-        self.note_linear_container_site(f.span, resolved_ret_ty.clone());
+        self.note_container_site(f.span, resolved_ret_ty.clone());
 
         // Empty body with non-Unit return type is a missing return (unless it's
         // an interface method declaration with no body — those are handled separately).

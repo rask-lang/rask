@@ -3793,59 +3793,67 @@ impl ToDiagnostic for crate::TypeError {
                 )
             }
 
-            LinearInContainer { container, elem, span } => {
-                let label = format!("`{}` cannot hold linear value `{}`", container, elem);
-                Diagnostic::error(label.clone())
-                    .with_code("E0820")
-                    .with_primary(*span, label)
-                    .with_why(format!(
-                        "`Rack.delete` frees the node rather than handing it back, so nothing \
-                         can consume `{}`, and it has to be consumed exactly once \
-                         [mem.resource-types/RC2]",
-                        elem
-                    ))
-                    .with_fix(format!(
-                        "keep them in a `Vec<{}>` (which hands each back with `pop` or \
-                         `remove`), or in a field typed `{}?` and match to consume it",
-                        elem, elem
-                    ))
-            }
-            LinearElementLost { container, method, elem, copies, span } => {
-                let (label, why, fix) = if *copies {
-                    (
+            LinearElementLost { container, method, elem, kind, span } => {
+                use rask_ast::decl::ElementLoss as L;
+                let rack = container == "Rack";
+                let (label, why, fix) = match kind {
+                    L::Copies => (
                         format!("`{}` would copy a `{}` out of this `{}`", method, elem, container),
                         format!(
                             "`{}` must be consumed exactly once, so there can't be a second one \
                              [mem.resource-types/RC5]",
                             elem
                         ),
-                        "look at it where it lives — `with v[i] as x { … }`, `for x in v`, or \
-                         `v.read(i, |x| …)` — or take it out with `remove(i)` or `pop()`"
-                            .to_string(),
-                    )
-                } else {
-                    let what = if method == "=" {
-                        "assigning over an element".to_string()
-                    } else {
-                        format!("`{}`", method)
-                    };
-                    (
-                        format!("{} would drop a `{}` still in this `{}`", what, elem, container),
-                        format!(
-                            "`{}` must be consumed, and nothing consumes what {} throws away \
-                             [mem.resource-types/RC5]",
-                            elem, what
-                        ),
-                        if method == "=" {
-                            "take the old one out first and consume it: `let old = v.remove(i)`, \
-                             then `v.insert(i, new)`"
+                        if rack {
+                            "look at a node where it lives (`with rack[n] as x { … }`), or take it \
+                             out with `take(n)`"
                                 .to_string()
                         } else {
-                            "take each one out and consume it: `while v.pop()? as x { … }`, or \
-                             `v.consume(|take x| …)` for all of them"
+                            "look at it where it lives — `with v[i] as x { … }`, `for x in v`, or \
+                             `v.read(i, |x| …)` — or take it out with `remove(i)` or `pop()`"
                                 .to_string()
                         },
-                    )
+                    ),
+                    L::Stages => (
+                        format!("`{}` would buffer changes to a `{}` of `{}`", method, container, elem),
+                        format!(
+                            "a buffer nobody applies drops the nodes recorded in it, and a staged \
+                             delete drops one when it applies. `{}` must be consumed \
+                             [mem.racks/RK23]",
+                            elem
+                        ),
+                        "change this rack directly: `insert` to add a node, `take(n)` to get one \
+                         back and consume it"
+                            .to_string(),
+                    ),
+                    L::Drops => {
+                        let what = if method == "=" {
+                            "assigning over an element".to_string()
+                        } else {
+                            format!("`{}`", method)
+                        };
+                        (
+                            format!("{} would drop a `{}` still in this `{}`", what, elem, container),
+                            format!(
+                                "`{}` must be consumed, and nothing consumes what {} throws away \
+                                 [mem.resource-types/RC5]",
+                                elem, what
+                            ),
+                            if method == "=" {
+                                "take the old one out first and consume it: `let old = v.remove(i)`, \
+                                 then `v.insert(i, new)`"
+                                    .to_string()
+                            } else if rack {
+                                "take the node out and consume it: `rack.take(n)` hands it back, \
+                                 and `rack.consume(|take x| …)` hands back all of them"
+                                    .to_string()
+                            } else {
+                                "take each one out and consume it: `while v.pop()? as x { … }`, or \
+                                 `v.consume(|take x| …)` for all of them"
+                                    .to_string()
+                            },
+                        )
+                    }
                 };
                 Diagnostic::error(label.clone())
                     .with_code("E0823")

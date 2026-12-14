@@ -85,6 +85,61 @@ end. It walks the vector through a cursor that a removal moves back.
 | **RK13: Position is what crosses a boundary** | Wherever a graph has to leave this allocation, links are written as the slot numbers they point at and resolved back to addresses on arrival. `snapshot()` does this in-process, which is what `corresponding()` translates through; `mem.relocatable` does it against a byte buffer. Both are one pass over nodes plus edges, at the copy, never at a read |
 | **RK14: A node is a struct** | `Rack<T>` requires `T` to be a struct (E0326). Edges are `Link<T>?` fields and RK3 is about nulling them, so a node with no fields — an `i32`, a `string`, an enum — has nothing for a rack to do and is a slower `Vec<T>`. Checked where the node type is settled, so `Rack.new()` filled by its inserts is caught too |
 
+## Taking a node back out
+
+`delete` frees a node. `take` hands it back, for a node that still has
+something to do: a handle to close, a buffer to reuse.
+
+| Rule | Description |
+|------|-------------|
+| **RK22: `take` hands the node back** | `rack.take(n)` removes the node and returns it by value. Everything else is `delete`: every incoming edge is `none` before it returns (RK3), and the link dies (RK5). The node's own edges leave with it and are ordinary stored links from then on (RK15). A link into a different rack panics, since there is no node to answer with |
+| **RK23: A rack of resources is owed** | When the node type must be consumed (`mem.linear`), so must the rack (`mem.resources/RC2`). `take` gets one node out and `consume` gets all of them. `delete` and `clear` would drop a node, `snapshot` would copy one, and a `Staged` buffer would hold nodes nobody has to apply, so each is refused on such a rack (`mem.resources/RC5`) |
+
+This is how one handle gets shared. The rack owns it, everyone else holds a
+link, and taking it out tells all of them at once:
+
+<!-- test: skip -->
+```rask
+@resource
+struct Texture {
+    raw: *u8
+}
+
+extend Texture {
+    func free(take self) {
+        unsafe { SDL_DestroyTexture(self.raw) }
+    }
+}
+
+struct Sprite {
+    tex: Link<Texture>?
+    x: i32
+    y: i32
+}
+
+func unload(mutate textures: Rack<Texture>, take t: Link<Texture>) {
+    textures.take(t).free()      // every sprite's `tex` reads `none` from here
+}
+
+func run() {
+    mut textures: Rack<Texture> = Rack.new()
+    ensure textures.consume(|take t| t.free())
+    // …
+}
+```
+
+A sprite can't free the texture: a `take self` method isn't callable through a
+link (RK2). It can't use one that was freed either, because its edge is `none`
+by then and the `?` makes it look. The free is one visible call on the one
+owner. A reference count gives the same sharing and frees at whichever release
+happens to be last. I'd rather read where it happens.
+
+`consume` hands the nodes over in slot order, the order `for n in rack` walks
+them (RK12). For a rack that has only grown that is oldest first, as
+`Vec.consume` is. A slot freed by a `take` is reused, so after one the order
+says nothing about age: nodes that have to leave in a particular order are
+taken one by one first.
+
 ## Crossing a task boundary
 
 A link is an address, so it means nothing in another task's address space. A
@@ -245,6 +300,11 @@ Ask in order (`analysis.storage-consolidation`):
 Step 3 is plural by construction. A one-node graph has no edges — a single node
 can only point at itself — so there is nothing for RK3 to maintain and no reason
 to reach for a rack. `Heap<T>` if it needs the heap, `Shared<T>` if it's shared.
+
+The exception is a value that must be consumed and that several things point
+at. A `Shared` holding one can't be cloned (`conc.sync/SH9`), so there is no
+second handle to give out. A rack of one node is the answer there: the links
+are the handles, and `take` is the consume (RK22).
 
 ## Deferred
 

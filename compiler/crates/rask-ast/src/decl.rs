@@ -242,6 +242,7 @@ impl FnDecl {
             drops_elements: has("drops_elements"),
             empties: has("empties"),
             copies_elements: has("copies_elements"),
+            stages_elements: has("stages_elements"),
             moves_out: has("moves_out"),
             places_node: has("places_node"),
             eager_callback: has("eager_callback"),
@@ -291,6 +292,10 @@ pub struct DeclaredEffects {
     /// a container whose elements must be consumed: a copy would be a second
     /// owner (RC5).
     pub copies_elements: bool,
+    /// Hands out a buffer that holds elements for later without owing them
+    /// (`Rack.staged`). Refused on a container whose elements must be
+    /// consumed: a buffer nobody applies would drop what it holds (RC5).
+    pub stages_elements: bool,
     /// Takes an element out of its receiver and hands it to the caller, who
     /// now owns it (`pop`, `remove`, `replace`, and `Map.insert`'s displaced
     /// value). Without it, a result typed by the receiver's own parameter is
@@ -328,7 +333,32 @@ pub struct DeclaredEffects {
     pub releases: bool,
 }
 
+/// How a method would lose an element that must be consumed
+/// (mem.resources/RC5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ElementLoss {
+    /// Throws it away (`clear`, a rack's `delete`).
+    Drops,
+    /// Makes a second one (`get`, `clone`, a rack's `snapshot`).
+    Copies,
+    /// Parks it in a buffer nothing has to apply (`Rack.staged`).
+    Stages,
+}
+
 impl DeclaredEffects {
+    /// What the method would do to an element that must be consumed.
+    pub fn loses_elements(&self) -> Option<ElementLoss> {
+        if self.drops_elements {
+            Some(ElementLoss::Drops)
+        } else if self.copies_elements {
+            Some(ElementLoss::Copies)
+        } else if self.stages_elements {
+            Some(ElementLoss::Stages)
+        } else {
+            None
+        }
+    }
+
     /// Says nothing: what an operation lowering makes up starts from.
     pub const NONE: Self = Self {
         grows: false,
@@ -337,6 +367,7 @@ impl DeclaredEffects {
         drops_elements: false,
         empties: false,
         copies_elements: false,
+        stages_elements: false,
         moves_out: false,
         places_node: false,
         eager_callback: false,

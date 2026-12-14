@@ -754,12 +754,28 @@ fn fix_container(v: &Value, rack_id: u32, dead: &Arc<Mutex<StructData>>) {
 }
 
 /// Delete a node: unlink every edge pointing at it, then free the slot.
-///
-/// Returns the node's value, owned — `@resource` fields inside it stay linear,
-/// same as `pool.remove`. Returns `None` if the node is not in this rack.
+/// `None` if the node is not in this rack.
 pub fn delete_node(
     rack: &Arc<Mutex<RackData>>,
     node: &Arc<Mutex<StructData>>,
+) -> Option<()> {
+    remove_node(rack, node, false).map(|_| ())
+}
+
+/// Remove a node and hand its value back (mem.racks/RK22). Edges into it are
+/// nulled as a delete nulls them; its own edges leave with it, still recorded
+/// under the struct that holds them.
+pub fn take_node(
+    rack: &Arc<Mutex<RackData>>,
+    node: &Arc<Mutex<StructData>>,
+) -> Option<Value> {
+    remove_node(rack, node, true)
+}
+
+fn remove_node(
+    rack: &Arc<Mutex<RackData>>,
+    node: &Arc<Mutex<StructData>>,
+    keep: bool,
 ) -> Option<Value> {
     let (rack_id, holders) = {
         let mut guard = rack.lock().unwrap();
@@ -778,8 +794,10 @@ pub fn delete_node(
     // The dying node's own edges go before its incoming ones are walked: its
     // targets must stop naming it, or a later delete of one of them walks a
     // record for a node that no longer exists.
-    forget_own_edges(&Value::Struct(Arc::clone(node)));
-    mark_owned_vecs_freed(&Value::Struct(Arc::clone(node)));
+    if !keep {
+        forget_own_edges(&Value::Struct(Arc::clone(node)));
+        mark_owned_vecs_freed(&Value::Struct(Arc::clone(node)));
+    }
 
     DELETES.fetch_add(1, Ordering::Relaxed);
     HOLDERS_VISITED.fetch_add(holders.len(), Ordering::Relaxed);

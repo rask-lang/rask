@@ -439,6 +439,16 @@ impl TypeChecker {
             );
         }
 
+        // A fixed array reads like a `Vec` of its element type
+        // (`resolve_array_method`), so `Vec`'s declaration answers for it.
+        // Left to the union of every stdlib type's mutating names, `Rack.take`
+        // made `[1, 2, 3].take(2)` a mutation of a `let`.
+        if matches!(resolved, Type::Array { .. }) {
+            return Some(
+                rask_stdlib::lookup_method("Vec", method_name).map_or(SelfParam::Value, stub_mode),
+            );
+        }
+
         // A primitive receiver is `Type::String` / `Type::I64` / … rather than
         // a `Named`, so the stub lookup above never ran for one. `Vec.reverse`
         // is `mutate self`, so `let s = "abc"` then `s.reverse()` — which takes

@@ -171,8 +171,6 @@ A chain can be split across statements inside one block — `let s = v.filter(p)
 
 **Lazy, not resumable.** There is no `next()`, no `peek`, no `zip`. A push source keeps its position on the call stack, so it can't hand one back or hold two at once — anything needing that uses indices (`type.sequence/SEQ38`, `SEQ39`).
 
-`Vec<Linear>` is illegal — lists of must-consume values go in `Rack<T>` or are consumed via `take_all()`.
-
 ## Strings
 
 `string`: UTF-8, immutable, refcounted, Copy (`std.strings`). Interpolation is the one way to combine strings — no `+`, no concat function. `StringBuilder` for loops (`push`, `push_char`, zero-copy `build()`), `join` for lists.
@@ -332,7 +330,9 @@ duck interface Sketchy { func poke(self) }       // opt-in shape-matching — pr
 
 ## Resources and cleanup
 
-`@resource` types are linear: must be consumed exactly once — the compiler rejects a path where a file might not close (`mem.resource-types`, `mem.linear`). A `Vec` or `Map` holding them is owed too: commit it with `ensure files.consume(|take f| f.close())` and drain with `while files.pop()? as f { try f.close() }`. Methods that would drop or copy an element (`clear`, `get`) aren't available on it.
+`@resource` types are linear: must be consumed exactly once — the compiler rejects a path where a file might not close (`mem.resource-types`, `mem.linear`). A `Vec`, `Map` or `Rack` holding them is owed too: commit it with `ensure files.consume(|take f| f.close())` and drain with `while files.pop()? as f { try f.close() }`. Methods that would drop or copy an element (`clear`, `get`, a rack's `delete`) aren't available on it. A handle several things use lives in a rack and they hold its link: `rack.take(link)` hands the value back and sets every link to it to `none` (`mem.racks/RK22`).
+
+`@local` on a struct or enum keeps its values on the task that made them: moving one into a `spawn` is a compile error (`mem.resources/RL1`). It's for C handles that share state behind them, like a statement and its connection.
 
 <!-- test: parse -->
 ```rask

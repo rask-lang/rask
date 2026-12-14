@@ -10,6 +10,7 @@
 // the frame waits (conc.async/B1, B3), so a `Local` box on its side only is
 // fine there. These detach theirs.
 
+import memory.Rack
 import sync.Shared
 import sync.Local
 
@@ -35,6 +36,21 @@ func hidden_in_a_field() {
             with c.hits.write() as n { n += 1 }   // ERROR: E0346
         }
         h.detach()
+    }
+}
+
+// A rack moves to another task whole, links and all, unless a node holds a
+// box that can't go (#2207).
+func hidden_in_a_rack() {
+    using Multitasking {
+        mut boxes: Rack<Counter> = Rack.new()
+        let kept = Shared.local(0)
+        let _ = boxes.insert(Counter(hits: kept.clone()))
+        let h = spawn {
+            let _ = boxes.len()                   // ERROR: E0346
+        }
+        h.detach()
+        with kept.write() as n { n += 1 }
     }
 }
 

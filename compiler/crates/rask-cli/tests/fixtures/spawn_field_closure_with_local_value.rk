@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure that captured a `@local` value, stored in a struct field, read
+// back out and called in a task block. The block shows nothing of what the
+// closure holds, so the spawn refuses it when the task starts
+// (mem.resources/RL1).
+
+@local
+struct Cursor {
+    row: i64
+}
+
+struct Job {
+    run: func() -> i64
+}
+
+func make_job(c: Cursor) -> Job {
+    return Job(run: || { return c.row })
+}
+
+func main() {
+    using Multitasking {
+        let job = make_job(Cursor(row: 5))
+        println("before")
+        let run = job.run.clone()
+        let h = spawn { run() }
+        h.detach()
+    }
+}

@@ -221,10 +221,10 @@ func read_config(file: File) -> Config or FileError {
 | Rule | Collection | Resource allowed? | Reason |
 |------|------------|-------------------|--------|
 | **RC1** | `Vec<Resource>` | Yes, and the `Vec` is owed | It must be consumed like the resources in it: moved, or `consume`d |
-| **RC2** | `Rack<Resource>` | No | `delete` frees the node rather than handing it back, so nothing can consume one |
+| **RC2** | `Rack<Resource>` | Yes, and the `Rack` is owed | Same as `Vec`. `take(link)` hands a node back (`mem.racks/RK22`) |
 | **RC3** | `Map<K, Resource>` | Yes, and the `Map` is owed | Same as `Vec`. `insert` hands back the value it replaces, so that one is owed too |
 | **RC4** | `Resource?` | Yes | Must match and consume |
-| **RC5: Nothing loses an element** | `Vec`, `Map` | | A method that would drop an element (`clear`, `remove_where`, writing over `v[i]`) or hand out a copy of one (`get`, `first`, `clone`) is refused, and so is a `for` over `take_all()`, which drops the rest on an early exit. The method says which it does (`@drops_elements`, `@copies_elements`); the element's linearity rules it out. A generic body is checked against each type it's called with |
+| **RC5: Nothing loses an element** | `Vec`, `Map`, `Rack` | | A method that would drop an element (`clear`, `remove_where`, writing over `v[i]`, a rack's `delete`) or hand out a copy of one (`get`, `first`, `clone`, a rack's `snapshot`) is refused, and so is a `for` over `take_all()`, which drops the rest on an early exit. The method says which it does (`@drops_elements`, `@copies_elements`); the element's linearity rules it out. A generic body is checked against each type it's called with |
 
 A container of things that must be consumed must be consumed itself, the way a
 `Heap` must. Elements come out one at a time with `pop` and `remove`, which hand
@@ -257,7 +257,92 @@ drained vector, and a `try` out of it drops what's left.
 Looking is fine. `for f in files`, `with files[i] as f` and `files.read(i, …)`
 lend an element where it lives.
 
-## Error Messages
+A rack is the container to reach for when more than one thing needs the same
+resource. The rack owns it and the others hold a `Link`, which reads the node
+where it lives and can't consume it. `rack.take(link)` is the one way out, and
+it sets every other link to `none` on the way (`mem.racks/RK22`). The `ensure`
+is the same `consume`:
+
+<!-- test: skip -->
+```rask
+mut conns: Rack<Connection> = Rack.new()
+ensure conns.consume(|take c| c.close())
+let a = conns.insert(try Connection.open(addr))
+try a.send(request)              // through the link, in place
+try conns.take(a).close()        // out of the rack, and closed
+```
+
+The cost is at the other holders. A link kept in a field is optional
+(`mem.racks/RK7`), so a struct that keeps one looks before every use, even when
+the connection lives as long as `main` and the `none` arm can't happen:
+
+<!-- test: skip -->
+```rask
+struct Users { db: Link<Connection>? }
+
+extend Users {
+    func find(self, id: i64) -> User or DbError {
+        if self.db? as db { return try db.query_one(FIND, id) }
+        return DbError.Closed
+    }
+}
+```
+
+Passing the connection as a parameter has no such check. Reach for the rack
+when the holders really do outlive the call.
+
+## Staying on one task
+
+A resource moves to another task like any value: `spawn` takes it, the frame
+it left can't name it any more, and one owner means one task at a time. That
+is enough for a handle that isn't thread-safe. It isn't enough for handles
+that share state the compiler can't see: a statement and its database
+connection, a widget and its window. Each is its own value, so nothing stops
+one of them moving while the other stays, and then two tasks are inside the
+same C object.
+
+| Rule | Description |
+|------|-------------|
+| **RL1: `@local` stays on its task** | A struct or enum declared `@local` can't be moved to another task, wherever it sits: the value itself, a field, an option or enum payload, a container element or rack node, a channel end that carries it, a closure capture, or inside a locking `Shared`. It is refused exactly where a `Shared<T, Local>` is (`conc.sync/SH7`), for the same reason: it reaches state no lock guards |
+| **RL2: It restricts, it promises nothing** | `@local` needs no `unsafe`. It only removes programs. It goes on any struct or enum, with or without `@resource` |
+| **RL3: One task at a time, not one thread** | A task the frame waits for may borrow a `@local` value, as long as the code beside it and every other such task name none (`conc.async/B3`). So no two tasks are ever inside `@local` state together, but the borrowing task runs on another thread while the owner waits |
+
+<!-- test: skip -->
+```rask
+@resource
+@local
+struct Connection { raw: *u8 }
+
+@resource
+@local
+struct Statement { raw: *u8 }
+
+func worker(take stmt: Statement) -> Handle<void> {
+    return spawn { stmt.step() }      // error: `Statement` is `@local`
+}
+```
+
+Mark every type in the family. A statement made from a `@local` connection is
+only kept beside it if `Statement` says so too.
+
+The mark is coarse. A `Session` that owns the connection and every statement
+made from it could move whole, safely, and is refused anyway. A pool of
+`@local` connections behind a `Shared` can't be handed to request tasks either:
+one task owns them and the others ask it over a channel. A handle that is safe
+on any thread as long as one task has it at a time doesn't want the mark.
+
+RL3 is the rule a C library means by "one thread at a time per handle", which
+is what SQLite, libcurl easy handles and most parsers ask for. It is not
+thread affinity. A handle that must only ever be touched from the thread that
+made it (a window, a GL context) isn't covered, nor is state a library keeps
+per thread, nor an API that only works on the main thread. Keep those on
+`main` or a `Thread.spawn` of their own, and don't lend them to a task.
+
+I chose the `Local` box's rule over affinity because it was already there:
+one check, one runtime flag, one thing to learn. Affinity would refuse the
+borrow too, which is the one way a `@local` value gets used in a parallel
+section at all.
+
 ## Error Messages
 
 **Resource not consumed [L1]:**
@@ -298,7 +383,8 @@ ERROR [mem.linear/L2]: resource already consumed
 | Resource + panic | L4 | `ensure` runs during unwind |
 | Conditional consumption | L1 | Both branches must consume |
 | Loop with resource | L1 | Can't create resource in loop without consuming each iteration |
-| `Rack<Resource>` anywhere | RC2 | Compile error at the type (E0820) |
+| `rack.delete(n)` on a `Rack<Resource>` | RC5 | Compile error (E0823); `rack.take(n)` hands it back |
+| `@local` value in a `spawn` | RL1 | Compile error at the spawn |
 
 **Conditional consumption:**
 <!-- test: parse -->
@@ -375,7 +461,9 @@ func serve_all(take conns: Vec<Connection>) -> void or Error {
 
 **RC1–RC5 (a container of obligations is an obligation):** a drop can't return errors and there are no destructors, so a `Vec` holding linear elements can't be allowed to drop them. RC1 used to say it can't hold them either, which made "a variable number of open files" a program the language couldn't write. `Heap` already had the answer: the box is linear because what it holds is. A `Vec` is the same, and the methods that would lose an element are the ones that go. I chose `pop` as the drain over `for x in v.take_all()`: an early exit from a `pop` loop leaves the rest in `v`, where the `ensure` or the caller still sees them. With `take_all` they'd be in a temporary nobody can name.
 
-A rack is still out (RC2). `delete` answers nothing, so there is no call that consumes a node.
+A rack was the last one out, because `delete` answers nothing and so no call consumed a node. `take` is that call. It also turned out to be the answer to a question I'd been asking about C bindings: how do two things share a handle that has to be freed exactly once, visibly, with nobody left holding a dead copy? I looked at a handle type that frees itself, which is a destructor with a C function in it (rask-lang/rask#2206), and it broke what `ensure` is for. A rack already does the hard half: it knows every link, and nulls them. All it lacked was a way to get the node back.
+
+**RL1–RL3 (`@local`):** I said in `mem.unsafe` that Rask needs no `Send`, and I still think so: a value has one owner, so moving it moves all of it. The gap is two values that are secretly one. `@local` closes it from the binding's side, by keeping the whole family where it was made. It's the rule `Shared<T, Local>` and `Link` already follow, with a name a struct can ask for. It is one task at a time and not thread affinity (RL3): a task the frame waits for may borrow one. It refuses some programs that would have been fine, like moving a connection together with everything made from it. Telling those apart means tracking which values belong together, and that is the machinery I left out.
 
 There used to be an R5 as well: a `Pool<Resource>` dropped non-empty panicked at run time, because the compiler couldn't statically track what a pool held. That was the only runtime rule in this spec, and it went with the pool. Everything here is a compile error now.
 

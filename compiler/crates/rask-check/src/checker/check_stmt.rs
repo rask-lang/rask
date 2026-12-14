@@ -144,7 +144,7 @@ impl TypeChecker {
                 // The statement's own type is what it binds.
                 self.node_types.insert(stmt.id, binding_ty.clone());
                 // RC1/RC3: a `Vec`/`Map` binding can't hold linear elements.
-                self.note_linear_container_site(*name_span, binding_ty);
+                self.note_container_site(*name_span, binding_ty);
                 // E5: Cannot store sync access result in a variable
                 self.check_sync_access_in_binding(init);
                 self.clear_expression_borrows();
@@ -206,7 +206,7 @@ impl TypeChecker {
                 // The statement's own type is what it binds.
                 self.node_types.insert(stmt.id, binding_ty.clone());
                 // RC1/RC3: a `Vec`/`Map` binding can't hold linear elements.
-                self.note_linear_container_site(*name_span, binding_ty);
+                self.note_container_site(*name_span, binding_ty);
                 // E5: Cannot store sync access result in a variable
                 self.check_sync_access_in_binding(init);
                 self.clear_expression_borrows();

@@ -5770,20 +5770,17 @@ impl<'a> MirLowerer<'a> {
             return;
         }
         let Some(typed) = self.ctx.typed else { return };
-        let effect = typed.declared_effects(expr.id);
-        if !(effect.drops_elements || effect.copies_elements) {
-            return;
-        }
+        let Some(kind) = typed.declared_effects(expr.id).loses_elements() else { return };
         let Some(callee) = self.ctx.call_targets.get(&expr.id) else { return };
         let rask_check::Callee::Method { recv: rask_types::Type::Generic { base, args }, .. } = &*callee else { return };
-        if !matches!(self.ctx.type_defs.type_name(*base).as_str(), "Vec" | "Map") {
+        if !rask_check::TypeTable::is_obligation_container(&self.ctx.type_defs.type_name(*base)) {
             return;
         }
         let holds = |a: &rask_types::GenericArg| matches!(a, rask_types::GenericArg::Type(t) if self.ctx.type_defs.holds_linear_value(t));
         if args.iter().any(holds) {
             self.builder.note_element_loss(crate::ElementLoss {
                 method: method.to_string(),
-                copies: effect.copies_elements,
+                kind,
                 at: expr.span,
             });
         }

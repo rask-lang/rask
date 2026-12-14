@@ -73,6 +73,7 @@ pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer)] = &[
     // Types and memory
     ("resource", ArgForm::Exprs, Writer::Anyone),
     ("unique", ArgForm::Exprs, Writer::Anyone),
+    ("local", ArgForm::Exprs, Writer::Anyone), // mem.resources/RL1
     ("small", ArgForm::Exprs, Writer::Anyone),
     ("layout", ArgForm::Exprs, Writer::Anyone),
     ("packed", ArgForm::Exprs, Writer::Anyone),
@@ -107,6 +108,9 @@ pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer)] = &[
     // before is in it afterwards
     ("empties", ArgForm::Exprs, Writer::Stdlib),
     ("copies_elements", ArgForm::Exprs, Writer::Stdlib),
+    // Hands out a buffer that holds elements for later and owes none of them
+    // (`Rack.staged`)
+    ("stages_elements", ArgForm::Exprs, Writer::Stdlib),
     // A sequence terminal that keeps the items it's handed (`to_vec`,
     // `reduce`), or the one it answers with (`find`, `max_by_key`). Callers
     // may hand it only items the chain owns (type.sequence/SEQ47), so its
