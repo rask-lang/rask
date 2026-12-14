@@ -2445,8 +2445,8 @@ impl ToDiagnostic for crate::TypeError {
                         .with_why("the header is the claim and the block is the evidence — a conformance is only declared once the methods are there [type.generics/G1]"),
                     // The copy rule, not a method list: nothing to implement.
                     Ctx::CopyBound => d
-                        .with_fix("pass a type that copies (scalars, `string`, and small structs, tuples and enums of those), or have the function `take` its argument instead of requiring `Copy`")
-                        .with_why("a value copies when everything in it does and it fits in 16 bytes; `T: Copy` is what lets a function keep a copy of a value it only borrowed [mem.value/VS1]"),
+                        .with_fix("pass a type that copies (numbers, `bool`, `char`, `string`, an enum without payloads, or a type declared `@copies`), or have the function `take` its argument instead of requiring `Copy`")
+                        .with_why("a struct or an enum with payloads copies only when it is declared `@copies`, and a tuple or array never does; `T: Copy` is what lets a function keep a copy of a value it only borrowed [mem.value/VS5]"),
                     Ctx::InterfaceObjectCast => d
                         .with_fix(format!(
                             "implement the interface before boxing:\n    {} implements {} {{ … }}",

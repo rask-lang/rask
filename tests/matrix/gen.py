@@ -524,10 +524,6 @@ def skips():
             "mem.closures/CP1 — a closure can't return the parameter it borrowed (E0872)",
         ("closure_param", "map"):
             "mem.closures/CP1 — a closure can't return the parameter it borrowed (E0872)",
-        ("closure_param", "struct"):
-            "mem.closures/CP1 — a closure can't return the parameter it borrowed (E0872)",
-        ("closure_param", "tuple"):
-            "mem.closures/CP1 — a closure can't return the parameter it borrowed (E0872)",
         # Carrying a capture doesn't make it the closure's to give away
         # (CM4, #1318): every call would hand out the same value.
         ("escaping_closure", "vec"):
@@ -540,8 +536,9 @@ def skips():
     # A function value moves (mem.closures/CV1), and so does a `Shared` box,
     # so they meet the same three rules as a Vec: a closure can't hand out
     # what it borrowed or captured. `closure_take_param` is the spelling that
-    # can.
-    for payload in ("closure", "funcref", "sequence", "shared"):
+    # can. A struct moves unless it is `@copies` and a tuple always moves
+    # (mem.value/VS5, VS5c), so they meet them too.
+    for payload in ("closure", "funcref", "sequence", "shared", "struct", "tuple"):
         rules[("closure", payload)] = \
             "mem.closures/CM1 — a borrowing closure can't hand out what it borrowed (E0907)"
         rules[("closure_param", payload)] = \

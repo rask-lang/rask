@@ -23,3 +23,21 @@ test "pushing clones of one tuple leaves it usable" {
     assert v[2].0 == "xx"
     assert t.1 == 2
 }
+
+// The issue's own shape: a tuple of numbers, cloned through a generic and out
+// of a loop binding. Under the old rule this tuple copied, so neither path
+// reached the clone the fix changed.
+test "cloning a tuple of numbers gives a second tuple" {
+    let x = (1i64, 2i64, 3i64)
+    let y = dup(x)
+    assert y.2 == 3
+    assert x.0 == 1
+    mut v: Vec<(i64, i64, i64)> = Vec.new()
+    v.push((1, 2, 3))
+    mut keep: Vec<(i64, i64, i64)> = Vec.new()
+    for t in v {
+        keep.push(t.clone())
+    }
+    assert keep.len() == 1
+    assert keep[0].1 == 2
+}
