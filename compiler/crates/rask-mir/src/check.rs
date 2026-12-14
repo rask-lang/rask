@@ -1467,8 +1467,10 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
             if named(*dst) || root.contains_key(dst) {
                 continue;
             }
+            // `&s` is the variable's address, not the variable: handing the
+            // address on (`let sp = &s`) moves nothing out of `s`.
             let src = match rvalue {
-                MirRValue::Use(MirOperand::Local(s)) | MirRValue::Ref(s) => *s,
+                MirRValue::Use(MirOperand::Local(s)) => *s,
                 _ => continue,
             };
             let r = root.get(&src).copied().unwrap_or(src);

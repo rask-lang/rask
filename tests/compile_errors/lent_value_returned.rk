@@ -39,11 +39,20 @@ func stale() -> Vec<i64> {
     return m.get("a key long enough to need the heap") ?? Vec.new()
 }
 
-// --- an optional element: `string?` is 24 bytes and moves, though `string`
-// is Copy. Judged by the `string` inside, the return went through and the
-// caller got a string the vector went on to free ---
+// --- an optional element: `Row?` moves because `Row` does (mem.value/VS5b).
+// Judged by anything but the optional's own rule, the return went through and
+// the caller got a buffer the vector went on to free ---
+struct Row {
+    cells: Vec<i64>
+}
+
+func first_row_or_none(rows: Vec<Row?>) -> Row? {
+    // ERROR: `rows[…]` hands back what `rows` still holds [E0879]
+    return rows[0]
+}
+
+// Fine: `string?` copies, because `string` does (mem.value/VS5b).
 func first_name(names: Vec<string?>) -> string? {
-    // ERROR: `names[…]` hands back what `names` still holds [E0879]
     return names[0]
 }
 
