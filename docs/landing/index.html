@@ -192,6 +192,7 @@ func main() {
                 <li>Allocations visible at the call site</li>
                 <li>Deterministic cleanup, no GC pauses</li>
                 <li>A file left open or a task never joined is a compile error</li>
+                <li>Concurrency tests that replay from a seed</li>
                 <li>No memory leaks in safe code, by design</li>
             </ul>
         </div>
@@ -212,10 +213,38 @@ func main() {
 </section>
 
 <section class="page">
-    <h2>Finding a race with sim mode</h2>
-    <p class="lede prose">Sim mode runs a test&rsquo;s tasks on one thread and lets a seed decide which task runs next, so an unlucky ordering can be found and then replayed. Here two tasks take money out of one account at the same time and sometimes overdraw it. A normal test run catches this about once in eight runs. <code>rask test --sim</code> catches it within a few seeds and gives you one that reproduces it every time.</p>
-    <div class="actions">
-        <a class="btn outline" href="/showcase/sim/">See how</a>
+    <h2>Concurrency bugs that replay</h2>
+    <p class="lede prose">TigerBeetle and FoundationDB test their databases in a simulator: every task on one thread, a fake clock, injected disk and network faults, and every choice drawn from one seed. Both teams built that simulator themselves and wrote their I/O to fit it. In Rask it&rsquo;s a flag on the test runner, <code>rask test --sim</code>, and the code under test doesn&rsquo;t change.</p>
+
+    <div class="idea">
+        <div>
+            <ul>
+                <li>A seed picks which task runs at every switch. Same seed, same order, so a failing test prints a command that reproduces it every time.</li>
+                <li><code>--seeds 1000</code> tries a thousand orderings in one go.</li>
+                <li>The clock is virtual. A test that sleeps for 30 days finishes at once.</li>
+                <li>A test can ask for faults: I/O errors, dropped connections, a wall clock that jumps. The seed picks which files and sockets go bad.</li>
+            </ul>
+            <p>Here two tasks take money from one account and sometimes overdraw it. A normal test run catches it about once in eight runs, and running it again usually passes. Under sim, seed 1 fails, and keeps failing until you fix the bug.</p>
+            <p class="cost">Tests that spawn raw OS threads don&rsquo;t run under sim, and C code that does its own I/O isn&rsquo;t simulated.</p>
+            <div class="actions">
+                <a class="btn outline" href="/showcase/sim/">Watch the race step by step</a>
+            </div>
+        </div>
+        <figure class="window terminal">
+            <figcaption><span>terminal</span></figcaption>
+<pre><span class="prompt">$</span> rask test --sim --seed 1 bank.rk
+
+sim: seed 1
+
+<span class="bad">FAIL:</span> an account never goes below zero
+  <span class="bad">bank.rk:37: alice is at -60</span>
+  output:
+  &#9474; sees 100, sending 80
+  &#9474; sees 100, sending 80
+  replay: <span class="replay">rask test --sim --seed 1 -f 'an account never goes below zero' bank.rk</span>
+
+1 tests, 0 passed, 1 failed</pre>
+        </figure>
     </div>
 </section>
 
