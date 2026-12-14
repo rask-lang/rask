@@ -31,7 +31,39 @@ extend Rack<T> {
     /// than a runtime check.
     @native("rask_rack_delete")
     @shrinks
+    @drops_elements
     public func delete(mutate self, take link: Link<T>) -> void {}
+
+    /// Remove a node and hand it back. Every edge pointing at it becomes
+    /// `none` first, as with `delete`, and the link is revoked the same way.
+    /// This is how a node that must be consumed leaves the rack
+    /// (mem.racks/RK22). Panics if the link names a node in another rack.
+    @native("rask_rack_take", panics: true)
+    @shrinks
+    @moves_out
+    public func take(mutate self, take link: Link<T>) -> T {}
+
+    /// Hand every node to `f`, in slot order, and free the rack. `f`
+    /// owes what it's handed, so this is how a rack of resources is consumed
+    /// whole, and what an `ensure` commits it with (mem.racks/RK23):
+    /// `ensure textures.consume(|take t| t.free())`. Every node is handed
+    /// over even after one fails, and the first failure is the answer.
+    public func consume<E>(take self, f: func(take T) -> void or E) -> void or E {
+        mut failed: E? = none
+        mut links = self.nodes()
+        links.reverse()
+        while links.pop()? as link {
+            f(self.take(link)) catch e => {
+                if failed is none {
+                    failed = e
+                }
+            }
+        }
+        if failed? as e {
+            return e
+        }
+        return
+    }
 
     /// Number of live nodes.
     @native("rask_rack_len")
@@ -53,6 +85,7 @@ extend Rack<T> {
     @native("rask_rack_clear")
     @shrinks
     @empties
+    @drops_elements
     public func clear(mutate self) -> void {}
 
     /// An independent copy of the whole graph, with every edge inside it
@@ -64,6 +97,7 @@ extend Rack<T> {
     /// O(nodes + edges). The same walk `delete` does, rewriting instead of
     /// nulling.
     @native("rask_rack_snapshot")
+    @copies_elements
     public func snapshot(self) -> Rack<T> {}
 
     /// This snapshot's copy of the node `link` names, or `none` if that node
@@ -78,6 +112,7 @@ extend Rack<T> {
     /// inserts, deletes and relinks in one each; `apply` makes them, after
     /// the join.
     @native("rask_rack_staged")
+    @stages_elements
     public func staged(self) -> Staged<T> {}
 
     /// Make every change `ops` recorded, in key order, deletes last

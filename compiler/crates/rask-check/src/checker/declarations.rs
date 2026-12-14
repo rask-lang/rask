@@ -1926,7 +1926,7 @@ impl TypeChecker {
         for (f, (fspan, fty)) in s.fields.iter().zip(&field_tys) {
             self.pending_result_validations.push((fty.clone(), *fspan));
             // RC1/RC3: a `Vec`/`Map` field can't hold linear elements.
-            self.note_linear_container_site(*fspan, fty.clone());
+            self.note_container_site(*fspan, fty.clone());
             // SH10: a `Shared` field is checked for a box cycle once every
             // type is registered.
             if !self.types.direct_shared_payloads(fty).is_empty() {
@@ -2147,7 +2147,7 @@ impl TypeChecker {
             for (fspan, fty) in field_types {
                 self.pending_result_validations.push((fty.clone(), *fspan));
                 // RC1/RC3: a `Vec`/`Map` payload can't hold linear elements.
-                self.note_linear_container_site(*fspan, fty.clone());
+                self.note_container_site(*fspan, fty.clone());
                 // SH10: a `Shared` payload is checked for a box cycle once
                 // every type is registered.
                 if !self.types.direct_shared_payloads(fty).is_empty() {
@@ -2328,7 +2328,7 @@ impl TypeChecker {
             // RC1/RC3: `alias Files = Vec<File>` is itself a rejected type.
             if self.types.alias_target(&a.name).is_some() {
                 if let Ok(target) = resolve_type_expr(&a.target, &self.types) {
-                    self.note_linear_container_site(span, target);
+                    self.note_container_site(span, target);
                 }
             }
         } else {
@@ -2337,7 +2337,7 @@ impl TypeChecker {
             // ER3/ER4: validate nested `T or E` in the alias target (deferred).
             self.pending_result_validations.push((underlying.clone(), span));
             // RC1/RC3: a nominal alias to a `Vec`/`Map` of linear values.
-            self.note_linear_container_site(span, underlying.clone());
+            self.note_container_site(span, underlying.clone());
             self.types.register_type(TypeDef::NominalAlias {
                 name: a.name.clone(),
                 type_params: a.type_params.iter().map(|p| p.name.clone()).collect(),

@@ -280,22 +280,13 @@ impl TypeChecker {
         }
     }
 
-    /// RC1/RC3: record a site whose type must not be a `Vec`/`Map` of linear
-    /// values. Validated after constraint solving (see
-    /// `validate_pending_linear_containers`) so inferred element types are
-    /// concrete. `ty` may still contain type vars here — they're resolved later.
-    pub(super) fn note_linear_container_site(&mut self, span: Span, ty: Type) {
-        self.pending_linear_containers.push((span, ty));
+    /// Record a site whose type is checked once its element types are
+    /// settled: a rack's node must be a struct (mem.racks/RK14) and a map's
+    /// key hashable. `ty` may still contain type vars here.
+    pub(super) fn note_container_site(&mut self, span: Span, ty: Type) {
+        self.pending_container_sites.push((span, ty));
     }
 
-    /// RC1/RC3: reject any recorded site whose resolved type embeds a `Vec<T>`
-    /// or `Map<K, V>` with a linear element/key. One error per span.
-    ///
-    /// Also HA1/HA4: a Map key has to be Hashable. Same list of sites and the
-    /// same reason for deferring — a `Map.new()` key type isn't known until the
-    /// inserts have been seen. `Map<f64, V>` was accepted, and then a NaN key
-    /// found its own entry natively and missed on the interpreter (#306), which
-    /// is the contract violation HA4 names.
     /// conc.sync/SH10: a `Shared` field or payload whose box can hold the
     /// owner's type again. Two such boxes pointing at each other keep both
     /// counts above zero for good (#1672). Checked here rather than at the
@@ -330,7 +321,7 @@ impl TypeChecker {
         for (span, recv, method) in pending {
             let recv = self.ctx.apply(&recv);
             let Type::Generic { base, args } = &recv else { continue };
-            if !matches!(self.types.type_name(*base).as_str(), "Vec" | "Map") {
+            if !super::TypeTable::is_obligation_container(&self.types.type_name(*base)) {
                 continue;
             }
             let elem = args.iter().rev().find_map(|a| match a {
@@ -338,18 +329,18 @@ impl TypeChecker {
                 _ => None,
             });
             let Some(elem) = elem else { continue };
-            let effect = if method == "=" {
-                Some(rask_ast::decl::DeclaredEffects { drops_elements: true, ..Default::default() })
+            let kind = if method == "=" {
+                Some(rask_ast::decl::ElementLoss::Drops)
             } else {
                 match self.types.get(*base) {
                     Some(rask_types::TypeDef::Struct { methods, .. }) => {
-                        methods.iter().find(|m| m.name == method).map(|m| m.effect)
+                        methods.iter().find(|m| m.name == method).and_then(|m| m.effect.loses_elements())
                     }
                     _ => None,
                 }
             };
-            let Some(effect) = effect else { continue };
-            if !(effect.drops_elements || effect.copies_elements) || reported.contains(&span) {
+            let Some(kind) = kind else { continue };
+            if reported.contains(&span) {
                 continue;
             }
             reported.push(span);
@@ -357,7 +348,7 @@ impl TypeChecker {
                 container: self.types.type_name(*base),
                 method,
                 elem,
-                copies: effect.copies_elements,
+                kind,
                 span,
             });
         }
@@ -368,7 +359,7 @@ impl TypeChecker {
     pub(super) fn validate_pending_owned_loops(&mut self) {
         for (span, ty) in std::mem::take(&mut self.pending_owned_loops) {
             let ty = self.ctx.apply(&ty);
-            if matches!(super::receiver_name(&ty, &self.types).as_deref(), Some("Vec" | "Map"))
+            if super::receiver_name(&ty, &self.types).is_some_and(|n| super::TypeTable::is_obligation_container(&n))
                 && self.types.holds_linear_value(&ty)
             {
                 self.errors.push(TypeError::OwnedLoopOverLinear { container: ty, span });
@@ -376,15 +367,17 @@ impl TypeChecker {
         }
     }
 
-    pub(super) fn validate_pending_linear_containers(&mut self) {
-        let pending = std::mem::take(&mut self.pending_linear_containers);
-        let mut reported: Vec<Span> = Vec::new();
+    /// RK14 and HA1/HA4 at every recorded site, one error per span. Deferred
+    /// because a `Rack.new()` node type or a `Map.new()` key type isn't known
+    /// until the inserts have been seen. `Map<f64, V>` was accepted once, and
+    /// a NaN key found its own entry natively and missed on the interpreter
+    /// (#306).
+    pub(super) fn validate_pending_container_sites(&mut self) {
+        let pending = std::mem::take(&mut self.pending_container_sites);
         let mut bad_key_reported: Vec<Span> = Vec::new();
         let mut rack_reported: Vec<Span> = Vec::new();
         for (span, ty) in pending {
             let ty = self.ctx.apply(&ty);
-            // RK14 rides on the same sites: `Rack.new()`'s node type is often
-            // only known once the inserts have been seen.
             if let Some(node) = self.types.find_rack_of_non_struct(&ty) {
                 if !rack_reported.contains(&span) {
                     rack_reported.push(span);
@@ -396,17 +389,6 @@ impl TypeChecker {
                     bad_key_reported.push(span);
                     self.errors.push(TypeError::UnhashableMapKey { key, fix, span });
                 }
-            }
-            if let Some((container, elem)) = self.types.find_linear_container(&ty) {
-                if reported.contains(&span) {
-                    continue;
-                }
-                reported.push(span);
-                self.errors.push(TypeError::LinearInContainer {
-                    container,
-                    elem,
-                    span,
-                });
             }
         }
     }

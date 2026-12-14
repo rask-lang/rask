@@ -620,7 +620,7 @@ impl Interpreter {
                     }
                 };
                 match crate::rack::delete_node(s, &node) {
-                    Some(_owned) => Ok(Value::Unit),
+                    Some(()) => Ok(Value::Unit),
                     // The node is already gone. Under the model a link to a
                     // dead node cannot exist, so reaching this means the link
                     // came from somewhere the fixup walk could not see.
@@ -628,6 +628,16 @@ impl Interpreter {
                         "rack.delete(): link target is not in this rack".to_string(),
                     )),
                 }
+            }
+            "take" => {
+                let node = args.first().and_then(link_node).ok_or_else(|| {
+                    RuntimeError::TypeError("rack.take() expects a Link".to_string())
+                })?;
+                crate::rack::take_node(s, &node).ok_or_else(|| {
+                    RuntimeError::Panic(
+                        "take: the link doesn't name a node in this rack [mem.racks/RK22]".to_string(),
+                    )
+                })
             }
             "len" => Ok(Value::int(s.lock().unwrap().len as i64)),
             "is_empty" => Ok(Value::Bool(s.lock().unwrap().len == 0)),

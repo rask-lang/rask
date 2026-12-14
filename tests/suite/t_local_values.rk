@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// mem.resources/RL1-RL3: what a `@local` value may still do. The refusals are
+// in tests/compile_errors/local_value_sent.rk.
+
+import memory.Rack
+
+@resource
+@local
+struct Conn {
+    fd: i64
+}
+
+extend Conn {
+    func close(take self) {}
+
+    func step(self) -> i64 {
+        return self.fd
+    }
+}
+
+@local
+struct Cursor {
+    row: i64
+}
+
+func total(cursors: Vec<Cursor>) -> i64 {
+    mut sum = 0
+    for c in cursors {
+        sum += c.row
+    }
+    return sum
+}
+
+test "a local value is an ordinary value on its own task" {
+    let conn = Conn(fd: 4)
+    ensure conn.close()
+    mut cursors: Vec<Cursor> = Vec.new()
+    cursors.push(Cursor(row: 1))
+    cursors.push(Cursor(row: 2))
+    assert total(cursors) + conn.step() == 7
+}
+
+test "a task makes and closes its own" {
+    using Multitasking {
+        let h = spawn {
+            let conn = Conn(fd: 9)
+            ensure conn.close()
+            conn.step()
+        }
+        assert h.join()! == 9
+    }
+}
+
+test "a joined task borrows one the frame leaves alone" {
+    using Multitasking {
+        let conn = Conn(fd: 5)
+        ensure conn.close()
+        let h = spawn { conn.step() }
+        let plain = 1
+        assert h.join()! + plain == 6
+        assert conn.step() == 5
+    }
+}
+
+test "a rack of local resources is consumed where it was made" {
+    mut closed = 0
+    mut conns: Rack<Conn> = Rack.new()
+    ensure conns.consume(|take c| c.close())
+    let a = conns.insert(Conn(fd: 1))
+    let _ = conns.insert(Conn(fd: 2))
+    let out = conns.take(a)
+    ensure out.close()
+    closed += out.step()
+    assert closed == 1
+    assert conns.len() == 1
+}

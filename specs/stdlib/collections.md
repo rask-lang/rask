@@ -14,7 +14,7 @@ Vec, Map, Set and OrderedMap with optional capacity constraints, inline element 
 | **C1: Value ownership** | Collections own their data. No lifetime parameters |
 | **C2: Panic on alloc failure** | Growth operations (`push`, `insert`, `push_all`) panic on OOM. Fallible variants (`try_push`, `try_insert`, `try_push_all`) return `T or E` with the rejected value |
 | **C3: Inline access** | Element access via `[]` is inline (expression-scoped). Multi-statement access via `with` |
-| **C4: No linear resources** | `Vec<Linear>`, `Map<K, Linear>` and `Rack<Linear>` are compile errors. Hold it in a `T?` and match to consume it (`mem.resources/RC4`) |
+| **C4: A collection of resources is owed** | A `Vec`, `Map` or `Rack` holding values that must be consumed must be consumed itself: moved, or handed over with `consume`. Methods that would drop an element or copy one out are refused on it (`mem.resources/RC1`–RC5) |
 
 | Type | Purpose | Creation |
 |------|---------|----------|
@@ -611,18 +611,15 @@ There's no way to adopt a buffer C allocated as a `Vec`. Rask would free it with
 ## Error Messages
 
 ```
-ERROR [std.collections/C4]: linear resource type in Vec
+ERROR [std.collections/C4]: `clear` would drop a `File` still in this `Vec`
    |
-3  |  let files: Vec<File> = Vec.new()
-   |               ^^^^^^^^^ File is a linear resource
+5  |  files.clear()
+   |  ^^^^^^^^^^^^^ `clear` would drop a `File` still in this `Vec`
 
-WHY: Collection drop calls T.drop() for each element, but linear resource
-     drop can fail (returns an error type), and collection drop can't propagate errors.
+WHY: `File` must be consumed, and nothing consumes what `clear` throws away.
 
-FIX: hold it in an optional and match to consume it:
-
-  mut slot: File? = open("log.txt")
-  if slot? as f { try f.close() }
+FIX: take each one out and consume it: `while files.pop()? as f { … }`, or
+     `files.consume(|take f| …)` for all of them
 ```
 
 ```
@@ -650,7 +647,7 @@ FIX: Use try_push to handle capacity limits:
 | `vec.remove(n)` where `n >= len()` | V5 | Panic (bounds check) |
 | `with vec[i] as e1, vec[i] as e2` | D1 | Panic (duplicate index) |
 | ZST in `Vec<void>` | — | `len()` tracks count, no storage allocated |
-| `Vec<LinearResource>` | C4 | Compile error |
+| `Vec<LinearResource>` dropped with elements in it | C4 | Compile error: it must be consumed |
 | `Map<f32, V>` or `Map<f64, V>` | K1 | Compile-time warning (NaN breaks lookups) |
 | Panic inside `with` | — | Collection left in valid state |
 | `sort()` on empty Vec | SO1 | No-op |
@@ -667,7 +664,7 @@ FIX: Use try_push to handle capacity limits:
 
 **C3 (inline access):** Collections can grow/shrink, invalidating any held views. Inline expression access kills this bug class. Multi-statement access uses `with`. See `mem.borrowing/B2`.
 
-**C4 (no linear resources):** collection drop can't propagate errors from linear resource cleanup, and no container can hand an element back to be consumed — a `Rack.delete` frees the node rather than returning it. `Pool<T>` was the one exception, because `remove` answered `T?`, and it went with the pool (rask-lang/rask#908). What's left is the optional itself: `T?`, matched to consume.
+**C4 (a collection of resources is owed):** collection drop can't propagate errors from a resource's cleanup, so a collection may not drop one. It used to follow that a collection couldn't hold one, which left "a variable number of open files" unwritable. Now the collection carries the obligation instead, the way a `Heap` does: `pop`, `remove` and a rack's `take` hand an element back, and `consume` hands back all of them (`mem.resources/RC1`–RC5).
 
 ### Patterns & Guidance
 

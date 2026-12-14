@@ -82,7 +82,7 @@ pub struct PlainTake {
 #[derive(Debug, Clone)]
 pub struct ElementLoss {
     pub method: String,
-    pub copies: bool,
+    pub kind: rask_ast::decl::ElementLoss,
     pub at: rask_ast::Span,
 }
 
@@ -239,6 +239,8 @@ pub struct TaskBoundVar {
     pub ty: String,
     /// A link on its own, or an optional one.
     pub bare_link: bool,
+    /// The `@local` type that keeps it here, by name.
+    pub marked: Option<String>,
 }
 
 /// A task spawned with copies of its captures: its block outlives the

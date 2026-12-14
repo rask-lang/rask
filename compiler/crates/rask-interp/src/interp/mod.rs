@@ -377,10 +377,12 @@ pub(crate) struct YieldFrame {
     pub(crate) lent: std::collections::HashSet<String>,
 }
 
-/// What every spawn form says when the task would hold a link or a `Local`
-/// box. Worded as native's `rask_task_adopt_closure` words it.
-pub(crate) const TASK_BOUND_SPAWN: &str = "spawn: this task would hold a link or a `Local` box, and \
-another task would then reach what this one still can [mem.ownership/T2, conc.sync/SH7]. \
+/// What every spawn form says when the task would hold a link, a `Local`
+/// box or a `@local` value. Worded as native's `rask_closure_refuse_crossing`
+/// words it.
+pub(crate) const TASK_BOUND_SPAWN: &str = "spawn: this task would hold a link, a `Local` box or a \
+`@local` value, and another task would then reach what this one still can \
+[mem.ownership/T2, conc.sync/SH7, mem.resources/RL1]. \
 Copy the values the task needs out before spawning, or use a Mutex or Readers box";
 
 impl Interpreter {

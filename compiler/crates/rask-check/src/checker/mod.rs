@@ -627,7 +627,7 @@ pub struct TypeChecker {
     /// RC1/RC3: container-typed sites (bindings, params, returns, fields, alias
     /// targets) validated after solving, so an inferred `Vec.new()` element that
     /// unifies to a resource is caught. (Span, container type).
-    pub(super) pending_linear_containers: Vec<(rask_ast::Span, Type)>,
+    pub(super) pending_container_sites: Vec<(rask_ast::Span, Type)>,
     /// RC5: method calls on a `Vec` or `Map`, with the receiver as resolved
     /// then. Checked after solving, once the element type is settled, for a
     /// method that would drop or copy an element that must be consumed.
@@ -869,7 +869,7 @@ impl TypeChecker {
             method_calls: Vec::new(),
             closure_param_expectations: HashMap::new(),
             closure_return_expectations: HashMap::new(),
-            pending_linear_containers: Vec::new(),
+            pending_container_sites: Vec::new(),
             pending_element_uses: Vec::new(),
             pending_owned_loops: Vec::new(),
             pending_noreturn_bodies: Vec::new(),
@@ -1108,7 +1108,7 @@ impl TypeChecker {
         // RC1/RC3: reject Vec/Map holding linear elements now that inferred
         // element types (`Vec.new()` + `push`, `collect`, generic returns) are
         // concrete.
-        self.validate_pending_linear_containers();
+        self.validate_pending_container_sites();
         self.validate_pending_element_uses();
         self.validate_pending_owned_loops();
         for (function_name, body, span) in std::mem::take(&mut self.pending_noreturn_bodies) {

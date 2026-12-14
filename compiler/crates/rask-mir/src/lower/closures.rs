@@ -357,7 +357,11 @@ impl<'a> MirLowerer<'a> {
             let Some(reason) = self.ctx.type_defs.task_bound(&checked) else { continue };
             let bare_link = ty.as_link().is_some() || matches!(ty, MirType::Option(inner) if inner.as_link().is_some());
             let ty = self.ctx.type_defs.display_type_names(&checked).to_string();
-            self.builder.note_task_bound(*outer, crate::TaskBoundVar { reason, ty, bare_link });
+            let marked = match reason {
+                rask_check::TaskBound::Marked(id) => Some(self.ctx.type_defs.type_name(id)),
+                _ => None,
+            };
+            self.builder.note_task_bound(*outer, crate::TaskBoundVar { reason, ty, bare_link, marked });
         }
 
         // 2. Generate unique name for the closure function

@@ -7,8 +7,8 @@
 //! `take`. Anything else — a link out of iteration or an edge, a `clear`,
 //! handing the rack to a `deleting` parameter — deletes nodes the caller
 //! never named, so the parameter the rack came in through must be declared
-//! `deleting`. A rack the body owns outright is exempt: nobody else holds
-//! links into it.
+//! `deleting`. A rack the body owns outright is exempt, one it made or one
+//! a caller gave it by `take`: nobody else holds links into it.
 //!
 //! ```text
 //! func drop_all(mutate g: Graph) {
@@ -38,7 +38,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let undeclared = |l: LocalId| -> Option<String> {
         let root = frame.place(l).root;
         let i = func.params.iter().position(|p| p.id == root)?;
-        if deleting.is_some_and(|d| d.get(i) == Some(&true)) {
+        if deleting.is_some_and(|d| d.get(i) == Some(&true)) || func.param_modes.get(i) == Some(&ParamMode::Take) {
             return None;
         }
         func.params[i].name.clone()

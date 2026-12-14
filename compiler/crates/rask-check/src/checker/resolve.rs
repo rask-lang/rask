@@ -812,7 +812,7 @@ impl TypeChecker {
             }
         }
 
-        if matches!(super::receiver_name(&ty, &self.types).as_deref(), Some("Vec" | "Map")) {
+        if super::receiver_name(&ty, &self.types).is_some_and(|n| super::TypeTable::is_obligation_container(&n)) {
             self.pending_element_uses.push((span, ty.clone(), method.clone()));
         }
 

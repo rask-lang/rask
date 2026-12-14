@@ -271,9 +271,8 @@ so a box could hold a clone of a box that holds a clone of it, and a refcount
 can't see a cycle. That was the one place outside a rack where the language
 could build a cycle, and it leaked (rask-lang/rask#1672). It is now a type
 error, `conc.sync/SH10`: a `Shared` field whose payload can hold a box of
-the owning type again, by value or through further boxes, is rejected the
-way `mem.resource-types/RC2` rejects a linear node in a `Rack`. The rule
-is on the shape, so a tree of boxes is rejected along with the cycle it
+the owning type again, by value or through further boxes, is rejected. The
+rule is on the shape, so a tree of boxes is rejected along with the cycle it
 could become, and the answer in both cases is the one the design already
 gives for values that point at each other: put them in a rack and share the
 rack.

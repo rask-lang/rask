@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// mem.resources/RL1: a struct or enum declared `@local` stays on the task
+// that made it (E0993).
+//
+// The mark is for handles that share state the compiler can't see, like a
+// statement and its database connection. Each is its own value, so without
+// the mark one could move to another task while the other stayed. It is
+// refused wherever it sits: a field, an option, an enum payload, a vector
+// element, a rack node, a channel end.
+//
+// A task joined in the block that spawned it borrows its frame, and may use a
+// `@local` value as long as the code beside it names none (RL3, E0961). The
+// functions at the end are the legal shapes and must compile.
+
+import async.Handle
+import async.Sender
+import memory.Rack
+import sync.Shared
+
+@resource
+@local
+struct Conn {
+    fd: i64
+}
+
+extend Conn {
+    func close(take self) {}
+
+    func step(self) -> i64 {
+        return self.fd
+    }
+}
+
+@resource
+@local
+struct Stmt {
+    id: i64
+}
+
+extend Stmt {
+    func close(take self) {}
+
+    func step(self) -> i64 {
+        return self.id
+    }
+}
+
+// Not a resource: the mark stands alone.
+@local
+struct Cursor {
+    row: i64
+}
+
+@local
+enum Mode {
+    Idle,
+    Busy(i64),
+}
+
+@resource
+struct Session {
+    conn: Conn
+}
+
+extend Session {
+    func close(take self) {
+        self.conn.close()
+    }
+}
+
+struct Maybe {
+    cursor: Cursor?
+}
+
+enum Slot {
+    Empty,
+    Full(Cursor),
+}
+
+func use_cursor(c: Cursor) -> i64 {
+    return c.row
+}
+
+func direct(take conn: Conn) -> Handle<i64> {
+    using Multitasking {
+        return spawn {
+            ensure conn.close()   // ERROR: `Conn` is declared `@local` [E0993]
+            conn.step()
+        }
+    }
+}
+
+func in_a_field(take s: Session) -> Handle<void> {
+    using Multitasking {
+        return spawn {
+            s.close()             // ERROR: a `Session` holds a `Conn` [E0993]
+        }
+    }
+}
+
+func not_a_resource(c: Cursor) -> Handle<i64> {
+    using Multitasking {
+        return spawn {
+            use_cursor(c)         // ERROR: `Cursor` is declared `@local` [E0993]
+        }
+    }
+}
+
+func an_enum(m: Mode) -> Handle<i64> {
+    using Multitasking {
+        return spawn {
+            match m {             // ERROR: `Mode` is declared `@local` [E0993]
+                Mode.Idle => 0,
+                Mode.Busy(n) => n,
+            }
+        }
+    }
+}
+
+func in_an_option(m: Maybe) -> Handle<bool> {
+    using Multitasking {
+        return spawn {
+            m.cursor?             // ERROR: a `Maybe` holds a `Cursor` [E0993]
+        }
+    }
+}
+
+func in_a_payload(s: Slot) -> Handle<i64> {
+    using Multitasking {
+        return spawn {
+            match s {             // ERROR: a `Slot` holds a `Cursor` [E0993]
+                Slot.Empty => 0,
+                Slot.Full(c) => c.row,
+            }
+        }
+    }
+}
+
+func in_a_vector(take cursors: Vec<Cursor>) -> Handle<usize> {
+    using Multitasking {
+        return spawn {
+            cursors.len()         // ERROR: a `Vec<Cursor>` holds a `Cursor` [E0993]
+        }
+    }
+}
+
+func in_a_rack(take cursors: Rack<Cursor>) -> Handle<usize> {
+    using Multitasking {
+        return spawn {
+            cursors.len()         // ERROR: a `Rack<Cursor>` holds a `Cursor` [E0993]
+        }
+    }
+}
+
+// A channel end that carries one could hand it to whoever holds the other end.
+func down_a_channel(take tx: Sender<Cursor>) -> Handle<void> {
+    using Multitasking {
+        return spawn {
+            tx.send(Cursor(row: 1))!   // ERROR: a `Sender<Cursor>` holds a `Cursor` [E0993]
+        }
+    }
+}
+
+// A lock guards the box, not what the value inside reaches.
+func behind_a_lock() {
+    using Multitasking {
+        let box = Shared.new(Cursor(row: 1))
+        let h = spawn {
+            with box.read() as c { let _ = c.row }   // ERROR: a `Shared<Cursor, Readers>` holds a `Cursor` [E0993]
+        }
+        h.detach()
+    }
+}
+
+func look<T>(x: T) {}
+
+// Decided for each type the body is built for: `i64` crosses, `Cursor` doesn't.
+func send_it<T>(x: T) -> Handle<void> {
+    using Multitasking {
+        return spawn { look(x) }   // ERROR: `Cursor` is declared `@local` [E0993]
+    }
+}
+
+func sends() {
+    let a = send_it(7)
+    a.detach()
+    let b = send_it(Cursor(row: 2))
+    b.detach()
+}
+
+// A statement and its connection are one family. The task and the frame
+// would both be inside it.
+func split_family() -> i64 {
+    using Multitasking {
+        let conn = Conn(fd: 5)
+        ensure conn.close()
+        let stmt = Stmt(id: 6)
+        ensure stmt.close()
+        let h = spawn { stmt.step() }
+        let n = conn.step()       // ERROR: both sides name a `@local` value [E0961]
+        return h.join()! + n
+    }
+}
+
+func split_between_tasks() -> i64 {
+    using Multitasking {
+        let conn = Conn(fd: 5)
+        ensure conn.close()
+        let stmt = Stmt(id: 6)
+        ensure stmt.close()
+        let a = spawn { stmt.step() }
+        let b = spawn { conn.step() }   // ERROR: two tasks, one family [E0961]
+        return a.join()! + b.join()!
+    }
+}
+
+// --- these compile ---
+
+// Made and closed inside the task.
+func made_inside() -> i64 {
+    using Multitasking {
+        let h = spawn {
+            let conn = Conn(fd: 9)
+            ensure conn.close()
+            conn.step()
+        }
+        return h.join()!
+    }
+}
+
+// Lent to a task the frame waits for, with nothing `@local` named beside it.
+func lent_whole() -> i64 {
+    using Multitasking {
+        let conn = Conn(fd: 5)
+        ensure conn.close()
+        let h = spawn { conn.step() }
+        let plain = 1
+        return h.join()! + plain
+    }
+}
+
+func main() {}

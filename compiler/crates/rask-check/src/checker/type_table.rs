@@ -18,6 +18,8 @@ pub enum TaskBound {
     Link,
     /// Only ever answered by `side_bound` and `holds_rack`.
     Rack,
+    /// A struct or enum declared `@local` (mem.resources/RL1).
+    Marked(TypeId),
 }
 
 /// Which question `task_bound_inner` answers.
@@ -2110,6 +2112,11 @@ impl TypeTable {
                 if self.is_transitive_resource_by_id(*base) {
                     return true;
                 }
+                // A link names a node and owns nothing: a struct with a
+                // `Link<File>` field owes no close (mem.racks/RK23).
+                if Self::is_nonlinear_wrapper(&self.type_name(*base)) {
+                    return false;
+                }
                 args.iter().any(|a| match a {
                     rask_types::GenericArg::Type(t) => self.type_is_transitive_resource(t),
                 })
@@ -2134,6 +2141,9 @@ impl TypeTable {
                     if self.is_transitive_resource_by_id(id) {
                         return true;
                     }
+                }
+                if Self::is_nonlinear_wrapper(base_name) {
+                    return false;
                 }
                 args.iter().any(|a| match a {
                     rask_types::GenericArg::Type(t) => self.type_is_transitive_resource(t),
@@ -2387,9 +2397,10 @@ impl TypeTable {
     }
 
     /// Why a value of this type has to stay on the task that made it, if it
-    /// does: it's a `Local` box, which takes no lock (conc.sync/SH7), or it
-    /// carries a link (`mem.ownership/T2`). A `Readers` or `Mutex` box may
-    /// cross whatever it holds.
+    /// does: it's a `Local` box, which takes no lock (conc.sync/SH7), its
+    /// declaration says `@local` (mem.resources/RL1), or it carries a link
+    /// (`mem.ownership/T2`). A `Readers` or `Mutex` box may cross whatever
+    /// else it holds.
     ///
     /// The one test for it. The checker asks at a `spawn` and for every
     /// closure literal; monomorphization asks again for a closure in a generic
@@ -2420,8 +2431,9 @@ impl TypeTable {
         self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Racks).is_some()
     }
 
-    /// Whether a value of this type is or holds a `Local` box, however deep,
-    /// whatever links or racks sit beside it (conc.async/B3).
+    /// Whether a value of this type is or holds a `Local` box or a `@local`
+    /// value, however deep, whatever links or racks sit beside it
+    /// (conc.async/B3).
     pub fn holds_local_box(&self, ty: &Type) -> bool {
         self.task_bound_inner(ty, &mut Vec::new(), BoundMode::LocalBoxes).is_some()
     }
@@ -2469,16 +2481,19 @@ impl TypeTable {
         }
     }
 
-    /// The walk behind `task_bound`: the first `Local` box or `Link` anywhere
-    /// in the type — itself, in an option or a container, in a field of a
-    /// struct or enum it holds, inside a locking `Shared`. A link is a node's
-    /// address (`mem.ownership/T2`) and a `Local` box takes no lock
-    /// (`conc.sync/SH7`), and either keeps the whole value on its task however
-    /// deep it sits. The top of the type used to be the only place a `Local`
-    /// box was looked for, so one field down crossed a spawn unseen (#1669).
+    /// The walk behind `task_bound`: the first `Local` box, `@local` type or
+    /// `Link` anywhere in the type — itself, in an option or a container, in a
+    /// field of a struct or enum it holds, inside a locking `Shared`. A link is
+    /// a node's address (`mem.ownership/T2`), a `Local` box takes no lock
+    /// (`conc.sync/SH7`) and a `@local` value reaches state no lock guards
+    /// (`mem.resources/RL1`); any of them keeps the whole value on its task
+    /// however deep it sits. The top of the type used to be the only place a
+    /// `Local` box was looked for, so one field down crossed a spawn unseen
+    /// (#1669).
     ///
-    /// A `Rack` isn't walked: moving the whole rack takes its nodes' links with
-    /// the nodes they point at, which is how `snapshot()` hands a graph over.
+    /// A `Rack`'s nodes are walked for boxes and marks only. Their links move
+    /// with the nodes they point at, which is how `snapshot()` hands a graph
+    /// over; a `Local` box in a node is as lockless there as anywhere (#2207).
     fn task_bound_inner(&self, ty: &Type, seen: &mut Vec<TypeId>, mode: BoundMode) -> Option<TaskBound> {
         if let Some(args) = self.shared_args(ty) {
             if matches!(mode, BoundMode::Task | BoundMode::Side | BoundMode::LocalBoxes)
@@ -2489,7 +2504,18 @@ impl TypeTable {
         }
         let generic = |base: &str, args: &[GenericArg], seen: &mut Vec<TypeId>| match base {
             "Link" => (!matches!(mode, BoundMode::Racks | BoundMode::LocalBoxes)).then_some(TaskBound::Link),
-            "Rack" => matches!(mode, BoundMode::Side | BoundMode::Racks).then_some(TaskBound::Rack),
+            "Rack" => match mode {
+                BoundMode::Side | BoundMode::Racks => Some(TaskBound::Rack),
+                BoundMode::Store => None,
+                // What was seen outside the rack was asked about its links
+                // too, so the nodes get a list of their own.
+                BoundMode::Task => args.iter().find_map(|a| match a {
+                    GenericArg::Type(t) => self.task_bound_inner(t, &mut Vec::new(), BoundMode::LocalBoxes),
+                }),
+                BoundMode::LocalBoxes => args.iter().find_map(|a| match a {
+                    GenericArg::Type(t) => self.task_bound_inner(t, seen, mode),
+                }),
+            },
             // A buffer's links aren't edges, and it can't delete anything; it
             // still may not cross to another task, where its rack isn't.
             "Staged" if mode != BoundMode::Task => None,
@@ -2525,7 +2551,13 @@ impl TypeTable {
             return None;
         }
         seen.push(id);
+        let stays = matches!(mode, BoundMode::Task | BoundMode::Side | BoundMode::LocalBoxes);
         match self.types.get(id.0 as usize) {
+            Some(TypeDef::Struct { attrs, .. } | TypeDef::Enum { attrs, .. })
+                if stays && attrs.iter().any(|a| a.is("local")) =>
+            {
+                Some(TaskBound::Marked(id))
+            }
             Some(TypeDef::Struct { fields, .. }) => {
                 fields.iter().find_map(|(_, t)| self.task_bound_inner(t, seen, mode))
             }
@@ -2701,13 +2733,14 @@ impl TypeTable {
         false
     }
 
-    /// mem.resources/RC1, RC3: a `Vec` or `Map` holding something that must be
-    /// consumed must be consumed itself, the way a `Heap` must. There are no
-    /// destructors, so dropping one would drop what it holds. It's emptied by
-    /// `pop` and `remove`, which hand the element back, and only the `none`
-    /// answer from `pop` proves it empty (the ownership pass reads that).
-    fn is_obligation_container(name: &str) -> bool {
-        matches!(name, "Vec" | "Map")
+    /// mem.resources/RC1–RC3: a `Vec`, `Map` or `Rack` holding something that
+    /// must be consumed must be consumed itself, the way a `Heap` must. There
+    /// are no destructors, so dropping one would drop what it holds. It's
+    /// emptied by `pop`, `remove` and a rack's `take`, which hand the element
+    /// back, and only the `none` answer from `pop` proves it empty (the
+    /// ownership pass reads that).
+    pub fn is_obligation_container(name: &str) -> bool {
+        matches!(name, "Vec" | "Map" | "Rack")
     }
 
     fn container_holds_linear(&self, args: &[GenericArg]) -> bool {
@@ -2716,8 +2749,7 @@ impl TypeTable {
     }
 
     /// Container wrappers that hold values without becoming linear themselves.
-    /// A `Link` is a copyable reference; `Vec`/`Map`/`Rack` are handled by the
-    /// outer walk.
+    /// A `Link` is a copyable reference.
     ///
     /// The channel ends are here because `conc.async/CH1` says so outright:
     /// they can go out of scope without an explicit close. Without them,
@@ -2729,21 +2761,12 @@ impl TypeTable {
         matches!(
             name,
             "Link"
-                | "Rack"
                 | "Channel"
                 | "Sender"
                 | "Receiver"
         )
     }
 
-    /// RC1-RC3: find the first `Vec<T>`, `Map<K, V>` or `Rack<T>` anywhere in
-    /// `ty` whose element, key or node is a linear value. None of the three can
-    /// consume what it holds, so a linear one is rejected at the type. Returns the
-    /// container spelling ("Vec"/"Map") and the offending element type.
-    ///
-    /// Walks the whole type tree so nested forms (`Vec<Vec<File>>`,
-    /// `Map<string, File>` inside a tuple, a `Vec<File>` return of a `func`
-    /// type) are caught at their innermost violation.
     /// HA1/HA4: a Map key has to be Hashable. `Some((ty, fix))` names the key
     /// that isn't, plus which way out to offer.
     ///
@@ -2829,43 +2852,6 @@ impl TypeTable {
         nested.into_iter().find_map(|t| self.find_unhashable_map_key(t))
     }
 
-    pub fn find_linear_container(&self, ty: &Type) -> Option<(String, Type)> {
-        // Check this node if it's a Vec/Map, then always recurse into children so
-        // nested violations surface at their innermost container.
-        match ty {
-            Type::Generic { base, args } => {
-                // `type_name` includes generic params ("Vec<T>"); strip them.
-                let full = self.type_name(*base);
-                let name = full.as_str();
-                if let Some(hit) = self.container_violation(name, args) {
-                    return Some(hit);
-                }
-                self.first_container_in_args(args)
-            }
-            Type::UnresolvedGeneric { name, args } => {
-                let base = name;
-                if let Some(hit) = self.container_violation(base, args) {
-                    return Some(hit);
-                }
-                self.first_container_in_args(args)
-            }
-            Type::Tuple(elems) | Type::Union(elems) => {
-                elems.iter().find_map(|t| self.find_linear_container(t))
-            }
-            Type::Array { elem, .. } | Type::RawPtr(elem) => {
-                self.find_linear_container(elem)
-            }
-            Type::Result { ok, err } => {
-                self.find_linear_container(ok).or_else(|| self.find_linear_container(err))
-            }
-            Type::Fn { params, ret } => params
-                .iter()
-                .find_map(|p| self.find_linear_container(&p.ty))
-                .or_else(|| self.find_linear_container(ret)),
-            _ => None,
-        }
-    }
-
     /// mem.racks/RK14: the node type of a `Rack<T>` inside `ty` whose `T` is
     /// settled and isn't a struct.
     ///
@@ -2918,36 +2904,6 @@ impl TypeTable {
             }
             Type::Var(_) | Type::Error | Type::Never => true,
             _ => false,
-        }
-    }
-
-    fn first_container_in_args(&self, args: &[GenericArg]) -> Option<(String, Type)> {
-        args.iter().find_map(|a| match a {
-            GenericArg::Type(t) => self.find_linear_container(t),
-        })
-    }
-
-    /// If `name`/`args` describe a `Vec<T>`, `Map<K, V>` or `Rack<T>` with a
-    /// linear element, key or node, return the violation. The check is
-    /// head-only; the caller recurses.
-    fn container_violation(&self, name: &str, args: &[GenericArg]) -> Option<(String, Type)> {
-        let elem = |i: usize| match args.get(i) {
-            Some(GenericArg::Type(t)) => Some(t.as_ref()),
-            _ => None,
-        };
-        match name {
-            // RC2: `delete` frees the node, it doesn't hand it back, so there
-            // is no way to consume one. `Pool.remove` answered
-            // `T?`, which is what made a pool the one container a linear value
-            // could live in — and that went with the pool (rask-lang/rask#908).
-            "Rack" => {
-                let e = elem(0)?;
-                if self.holds_linear_value(e) {
-                    return Some(("Rack".to_string(), e.clone()));
-                }
-                None
-            }
-            _ => None,
         }
     }
 
