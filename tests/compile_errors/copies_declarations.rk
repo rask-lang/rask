@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// mem.value/CP2–CP6: a `@copies` declaration that can't copy is an error on
+// the declaration, naming the field. Without that, the type would silently
+// move and the errors would land at call sites far away.
+
+// ERROR: 24 bytes of i64, over the 16-byte cap [CP3] [E0374]
+@copies
+struct TooBig {
+    a: i64
+    b: i64
+    c: i64
+}
+
+// ERROR: two strings are 32 bytes, so the cap isn't about field count [CP3] [E0374]
+@copies
+struct WideNames {
+    first: string
+    last: string
+}
+
+struct Plain {
+    x: i32
+}
+
+// ERROR: a field of a type without `@copies` moves, however small [CP2] [E0375]
+@copies
+struct HoldsPlain {
+    p: Plain
+}
+
+// ERROR: a Vec owns heap memory [CP2] [E0375]
+@copies
+enum Tagged {
+    Empty
+    Names(Vec<string>)
+}
+
+// ERROR: a generic whose fixed fields alone are over the cap can never copy [CP5] [E0374]
+@copies
+struct Wide<T> {
+    a: i64
+    b: i64
+    c: i64
+    x: T
+}
+
+// ERROR: a resource is never copied [CP6] [E0351]
+@copies
+@resource
+struct Conn {
+    fd: i32
+}
+
+func main() {
+    println("unreachable")
+}

@@ -1,36 +1,38 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// Month one: ownership, moves, and the 16-byte copy threshold.
+// Month one: ownership, moves, and which structs copy.
 //
-// A value at or under 16 bytes copies on assignment; above it, assignment moves
-// and you write `.clone()` when you want an independent copy. That's the
-// transparency principle — the cost is visible in the source — and the threshold
-// is deliberate, not a limitation.
+// A struct declared `@copies` copies on assignment; it may hold plain data of
+// 16 bytes at most (mem.value/CP2, CP3). Every other struct moves, and you
+// write `.clone()` when you want an independent copy. That's the transparency
+// principle: the cost is visible in the source.
 //
 // Covers: a small struct copying (both halves independent afterwards), a large
 // struct needing `.clone()`, sizes either side of the boundary, moving into a
 // function via `take`, a collection's elements, and that a `let` binding can
 // still be moved (transfer of ownership isn't mutation).
 
-// 8 bytes — copies.
+// 8 bytes, `@copies` — copies.
+@copies
 struct Small {
     a: i32
     b: i32
 }
 
-// 16 bytes exactly — the boundary, still copies.
+// 16 bytes exactly — the most a `@copies` struct may be.
+@copies
 struct Boundary {
     a: i64
     b: i64
 }
 
-// 24 bytes — over the threshold, moves.
+// 24 bytes — too big to be `@copies`, so it moves.
 struct Large {
     a: i64
     b: i64
     c: i64
 }
 
-// A string is 16 bytes but owns a heap buffer.
+// Not declared `@copies`, so it moves; `.clone()` gives a second one.
 struct Named {
     name: string
 }

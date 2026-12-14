@@ -19,6 +19,7 @@ extend Ranked {
 }
 
 // Descending on purpose, so a field-by-field order gives the wrong answer.
+@copies
 struct Fixed {
     raw: i64
 }

@@ -43,22 +43,21 @@ func test_double_move() {
     let b = v          // ERROR: v already moved to a [E0800]
 }
 
-// --- @unique prevents copy on small types (U1) ---
-@unique
+// --- A small struct without @copies moves (VS5) ---
 struct Token { id: i32 }
 
-func test_unique_no_copy() {
+func test_small_struct_moves() {
     mut t = Token(id: 1)
-    mut t2 = t           // moves, not copies (despite being small)
+    mut t2 = t           // moves: 4 bytes, but no @copies
     println("{t.id}")    // ERROR: t was moved [E0800]
 }
 
-// --- @unique transitive propagation (U4) ---
+// --- A struct holding a moving field moves too ---
 struct Wrapper { tok: Token, label: string }
 
-func test_unique_transitive() {
+func test_holder_moves() {
     mut w = Wrapper(tok: Token(id: 1), label: "test")
-    mut w2 = w           // moves (Wrapper contains @unique Token)
+    mut w2 = w           // moves
     println("{w.label}")  // ERROR: w was moved [E0800]
 }
 

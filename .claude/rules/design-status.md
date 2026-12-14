@@ -11,7 +11,7 @@ paths:
 
 | Area | Decision | Spec |
 |------|----------|------|
-| Ownership | Single owner, move semantics, 16-byte copy threshold | [memory/](../../specs/memory/) |
+| Ownership | Single owner, move semantics. Builtins and payload-free enums copy; a struct or data-carrying enum copies only if declared `@copies` (16 bytes at most). Tuples and arrays move; `T?` copies when `T` does | [memory/](../../specs/memory/) |
 | Value size | A value is at most 64 KiB, so it fits a task's stack. Bigger is a compile error; use `Vec` or `Heap`. No hidden heap spill | [value-semantics.md](../../specs/memory/value-semantics.md) |
 | Borrowing | Block-scoped (fixed sources); growable sources: read-only `let` views, writes inline or `with` | [borrowing.md](../../specs/memory/borrowing.md) |
 | Closures | Capture mode is inferred — a closure that outlives its frame carries what it captured, one that stays points at it. No `own` keyword. A closure value is move-only; `.clone()` copies its environment | [closures.md](../../specs/memory/closures.md) |

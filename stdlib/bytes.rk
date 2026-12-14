@@ -148,6 +148,7 @@ func bytes_slice_of(data: bytes, base: usize, start: usize, end: usize) -> Bytes
 // buffer and keeps all of it alive, which is the cost the name says.
 
 @reads_as(data)
+@copies
 public struct BytesView {
     data: bytes
 }

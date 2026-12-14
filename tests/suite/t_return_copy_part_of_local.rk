@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 
-// Returning a Copy part of a local (an array element, a field, a tuple slot)
+// Returning a copying (`@copies`) part of a local (an array element, a field, a tuple slot)
 // hands back a copy, and the local is released whole. Natively the return was
 // read as handing on the whole local, so the parts left behind were never
 // released: `return v[0]` leaked `v[1]`'s string (#2067). Each function
 // calls itself on a branch never taken, which keeps it from being inlined into
 // the test, where the bug didn't show.
 
+@copies
 struct One {
     s: string
 }

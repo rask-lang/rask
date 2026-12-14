@@ -86,8 +86,9 @@ pub enum TypeDef {
         fields: Vec<(String, Type)>,
         methods: Vec<MethodSig>,
         is_resource: bool,
-        /// U1–U4: marked @unique — no implicit copy even if small enough
-        is_unique: bool,
+        /// Declared `@copies` (mem.value/CP1): its values copy where every
+        /// field is plain data and the whole fits in 16 bytes.
+        copies: bool,
         /// B1–G4: @binary struct for wire-format parsing/building
         is_binary: bool,
         /// V5: fields marked `private` — accessible only inside extend blocks
@@ -133,6 +134,9 @@ pub enum TypeDef {
         /// a transitively-linear type. Computed by a fixed-point pass after
         /// declaration collection.
         is_transitive_resource: bool,
+        /// Declared `@copies` (mem.value/CP1). A payload-free enum copies
+        /// without it (VS5a).
+        copies: bool,
         /// E16: as on a struct. The spec writes the rule for structs, but an
         /// enum auto-derives the same way (E17) and a payload can be just as
         /// wrong to serialize, so the opt-out has to reach both.

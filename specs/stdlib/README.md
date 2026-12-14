@@ -132,7 +132,7 @@ Always available without import:
 
 | Interface | Description |
 |-------|-------------|
-| `Copy` | Implicitly copyable (≤16 bytes) |
+| `Copy` | Implicitly copyable: builtins and `@copies` types |
 | `Cloneable` | Explicitly cloneable |
 | `Equal` | Equality (`==`, `!=`) |
 | `Comparable` | Ordering (`<`, `>`, `<=`, `>=`) |

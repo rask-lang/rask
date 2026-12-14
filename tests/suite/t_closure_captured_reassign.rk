@@ -46,7 +46,7 @@ test "a captured array reassigned after the closure was made" {
         return t[0].len()
     }
     assert c() == text(0).len()
-    t = a
+    t = a.clone()
     assert c() == text(1).len()
     assert t[0] == text(1)
     assert a[0] == text(1)
@@ -61,7 +61,7 @@ test "a captured array reassigned in a loop" {
     mut total = 0
     for i in 0..3 {
         if i == 1 {
-            t = a
+            t = a.clone()
         } else {
             t = [text(20 + i)]
         }

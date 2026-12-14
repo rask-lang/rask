@@ -79,15 +79,15 @@ These are always available — no import needed. They work on any `Comparable` t
 
 | Rule | Description |
 |------|-------------|
-| **G1: min** | `min(a, b)` returns the smaller of two values. `T: Comparable` |
-| **G2: max** | `max(a, b)` returns the larger of two values. `T: Comparable` |
-| **G3: clamp** | `clamp(value, lo, hi)` restricts value to [lo, hi]. `T: Comparable` |
+| **G1: min** | `min(a, b)` returns the smaller of two values. `T: Comparable`. It takes both arguments and hands one back, so a value that moves is moved in; a number or a `string` is copied in as usual |
+| **G2: max** | `max(a, b)` returns the larger of two values. Same as G1 |
+| **G3: clamp** | `clamp(value, lo, hi)` restricts value to [lo, hi]. `T: Comparable`. Takes all three |
 
 <!-- surface -->
 ```rask
-func min<T: Comparable>(a: T, b: T) -> T
-func max<T: Comparable>(a: T, b: T) -> T
-func clamp<T: Comparable>(value: T, lo: T, hi: T) -> T
+func min<T: Comparable>(take a: T, take b: T) -> T
+func max<T: Comparable>(take a: T, take b: T) -> T
+func clamp<T: Comparable>(take value: T, take lo: T, take hi: T) -> T
 ```
 
 <!-- test: skip -->

@@ -1870,58 +1870,69 @@ impl ToDiagnostic for crate::TypeError {
             RepeatNotCopy { ty, cause, span } => {
                 use crate::MoveCause;
                 let because = match cause {
-                    MoveCause::SizeExceedsThreshold { size, .. } => {
-                        format!("`{ty}` is {size} bytes, over the 16-byte copy threshold")
-                    }
-                    MoveCause::OwnsHeapMemory { .. } => format!("`{ty}` owns heap memory"),
-                    MoveCause::Unique { .. } => format!("`{ty}` is @unique"),
                     MoveCause::Resource { .. } => format!("`{ty}` is a resource"),
                     MoveCause::HeapBox => format!("`{ty}` is a Heap box"),
-                    MoveCause::Unknown => format!("`{ty}` moves rather than copies"),
+                    MoveCause::NotDeclaredCopies { type_name, fits: Some(size) } => format!(
+                        "`{type_name}` has no `@copies`; declaring it would make it plain data ({size} bytes, every field copies)"
+                    ),
+                    cause => match cause.note_and_help("x") {
+                        Some((note, _)) => note,
+                        None => format!("`{ty}` moves rather than copies"),
+                    },
                 };
-                Diagnostic::error(format!("`[x; n]` repeats a `{ty}`, which isn't Copy"))
+                Diagnostic::error(format!("`[x; n]` repeats a `{ty}`, which isn't plain data"))
                     .with_code("E0979")
                     .with_primary(*span, because)
                     .with_help("build each element on its own: push them into a `Vec` in a loop")
-                    .with_why("every slot of `[x; n]` gets a copy of the same `x`, and a value that moves would end up with n owners [mem.value/VS11]")
+                    .with_why("every slot of `[x; n]` gets a copy of the same `x`, so `x` must be plain data: a type that copies, or a tuple, array or optional of one. A value that owns something would end up with n owners [mem.value/VS11, VS5d]")
             }
 
-            SmallTypeTooBig { type_name, size, field, span } => {
-                let (label, fix) = match field {
-                    Some((field, field_size)) => (
-                        format!("{} bytes — `{}` is the {}-byte field that took it over 16", size, field, field_size),
-                        format!("shrink or move out `{}` — or drop `@small` and let the move errors at the call sites stand", field),
+            CopiesTooBig { type_name, size, field, generic, attr_span, span } => {
+                let label = match (field.is_some(), generic) {
+                    (true, false) => format!("with this field {type_name} is {size} bytes (limit is 16)"),
+                    (true, true) => format!(
+                        "with this field {type_name}'s fixed fields alone are {size} bytes (limit is 16)"
                     ),
-                    None => (
-                        format!("{} bytes, and the limit is 16", size),
-                        "shrink the type — or drop `@small` and let the move errors at the call sites stand".to_string(),
-                    ),
+                    (false, _) => format!("{type_name} is {size} bytes (limit is 16)"),
                 };
-                Diagnostic::error(format!("`@small` type `{}` outgrew the copy threshold", type_name))
+                Diagnostic::error(format!("`@copies` type `{type_name}` is over the 16-byte cap"))
                     .with_code("E0374")
                     .with_primary(*span, label)
-                    .with_fix(fix)
-                    .with_why("`@small` asserts one thing: the type stays within the 16-byte copy threshold (mem.value/SM1). It buys the *location* of the error — without it, growing past 16 bytes flips every assignment from copy to move and those errors land wherever the type is used, with only the move note pointing back at a field nobody was looking at [mem.value/SM2, VS1, VS6]")
+                    .with_secondary(*attr_span, "declared to copy here")
+                    .with_why("a copy is hidden work, so only a type of 16 bytes or less may copy. The cap is fixed; `@copies` can't raise it [mem.value/CP3, VS6]")
+                    .with_fix(format!(
+                        "shrink the type, or remove @copies and let {type_name} move. Call sites that relied on copying will then ask for `.clone()`"
+                    ))
             }
 
-            SmallInstanceTooBig { type_name, base_name, size, field, span } => {
-                let label = match field {
-                    Some((field, field_size, field_ty)) => format!(
-                        "{} bytes at `{}` — `{}` is a `{}` there, {} of them",
-                        size, type_name, field, field_ty, field_size
-                    ),
-                    None => format!("{} bytes at `{}`, and the limit is 16", size, type_name),
+            CopiesFieldMoves { type_name, field_ty, cause, attr_span, span } => {
+                let because = match cause {
+                    crate::MoveCause::OwnsHeapMemory { .. } => format!("`{field_ty}` owns heap memory"),
+                    crate::MoveCause::NotDeclaredCopies { type_name: inner, .. } => {
+                        format!("`{inner}` has no `@copies`")
+                    }
+                    crate::MoveCause::Resource { .. } => format!("`{field_ty}` is a resource"),
+                    crate::MoveCause::HeapBox => format!("`{field_ty}` is a Heap box"),
+                    cause => match cause.note_and_help("x") {
+                        Some((note, _)) => note,
+                        None => format!("`{field_ty}` moves"),
+                    },
                 };
-                Diagnostic::error(format!("`@small` type `{}` outgrew the copy threshold at `{}`", base_name, type_name))
+                Diagnostic::error(format!("`@copies` type `{type_name}` has a field that moves"))
                     .with_code("E0375")
-                    .with_primary(*span, label)
-                    .with_fix(format!(
-                        "don't instantiate `{}` with a type that big — or drop `@small`, \
-                         since the fence can't hold for every type argument",
-                        base_name
-                    ))
-                    .with_why("`@small` is read at the definition but it's a promise about every instantiation. The same source text is 16 bytes at one type argument and 32 at another, and only the second one breaks the promise — so the check runs per instantiation, like any other generic bound [mem.value/SM3, type.generics/G2]")
+                    .with_primary(*span, because)
+                    .with_secondary(*attr_span, "declared to copy here")
+                    .with_why("a `@copies` type holds plain data only: types that copy, or tuples, arrays and optionals of them. Copying a value that owns something would give it two owners [mem.value/CP2, VS5d]")
+                    .with_fix("remove @copies, or take the field out.")
             }
+
+            CopiesResource { type_name, span } => Diagnostic::error(format!(
+                "`@copies` type `{type_name}` is also a `@resource`"
+            ))
+            .with_code("E0351")
+            .with_primary(*span, "a resource can't copy")
+            .with_why("a `@resource` value is consumed exactly once, so a second copy would be a second close [mem.value/CP6, mem.linear/L1]")
+            .with_fix("remove @copies"),
 
             OverlappingArgumentBorrow { callee, written, other, span } => {
                 let same = written == other;
@@ -2434,8 +2445,8 @@ impl ToDiagnostic for crate::TypeError {
                         .with_why("the header is the claim and the block is the evidence — a conformance is only declared once the methods are there [type.generics/G1]"),
                     // The copy rule, not a method list: nothing to implement.
                     Ctx::CopyBound => d
-                        .with_fix("pass a type that copies (scalars, `string`, and small structs, tuples and enums of those), or have the function `take` its argument instead of requiring `Copy`")
-                        .with_why("a value copies when everything in it does and it fits in 16 bytes; `T: Copy` is what lets a function keep a copy of a value it only borrowed [mem.value/VS1]"),
+                        .with_fix("pass a type that copies (numbers, `bool`, `char`, `string`, an enum without payloads, or a type declared `@copies`), or have the function `take` its argument instead of requiring `Copy`")
+                        .with_why("a struct or an enum with payloads copies only when it is declared `@copies`, and a tuple or array never does; `T: Copy` is what lets a function keep a copy of a value it only borrowed [mem.value/VS5]"),
                     Ctx::InterfaceObjectCast => d
                         .with_fix(format!(
                             "implement the interface before boxing:\n    {} implements {} {{ … }}",

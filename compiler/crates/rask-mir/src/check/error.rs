@@ -13,7 +13,7 @@ pub struct OwnershipError {
 /// Why a value was moved instead of copied.
 #[derive(Debug, Clone)]
 pub enum MoveReason {
-    /// The type itself moves: its size, heap memory, `@unique`, `@resource`.
+    /// The type itself moves: no `@copies`, its size, heap memory, `@resource`.
     Type(rask_check::MoveCause),
     /// A `Link<T>` whose node was deleted. Not a move at all: the pointer stayed
     /// put and the thing it pointed at was freed, so every name for it is dead.

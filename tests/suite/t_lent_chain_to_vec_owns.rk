@@ -8,6 +8,7 @@
 // (#1419). Now every pushed item takes one reference, the closure parameter
 // gives its own back, and the vector releases what it holds.
 
+@copies
 struct Tag {
     name: string
 }
@@ -35,7 +36,7 @@ test "take and skip share nothing with the source" {
     assert words[2] == heap("gamma", 3)
 }
 
-test "a Copy struct holding a string" {
+test "a `@copies` struct holding a string" {
     let tags: Vec<Tag> = [Tag(name: heap("tag", 1)), Tag(name: "x")]
     let long_tags = tags.filter(|t| t.name.len() > 3).to_vec()
     let some_tags = tags.skip(1).to_vec()

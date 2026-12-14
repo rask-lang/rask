@@ -6,7 +6,7 @@
 
 # Structs and Product Types
 
-Named product types with value semantics, structural Copy, `extend` blocks for methods, `private` keyword for encapsulation.
+Named product types with value semantics, `@copies` to opt into copying, `extend` blocks for methods, `private` keyword for encapsulation.
 
 ## Struct Definition
 
@@ -68,21 +68,26 @@ match r {
 
 | Property | Rule |
 |----------|------|
-| Copy | Struct is Copy if: all fields Copy AND size <=16 bytes AND not `@unique` |
+| Copy | A struct moves unless declared `@copies`. `@copies` requires every field to copy and a size of 16 bytes or less |
 | Move | Non-Copy structs move on assignment; source invalidated |
 | Cloneable | Auto-derived if all fields implement Cloneable |
 
 <!-- test: parse -->
 ```rask
-@unique
 struct UserId {
-    id: u64    // 8 bytes, would be Copy, but forced move-only
+    id: u64    // moves: duplicating an ID takes an explicit .clone()
+}
+
+@copies
+struct Point {
+    x: i32
+    y: i32     // copies: every Point is a plain value
 }
 ```
 
-`@unique` prevents accidental copying of values like IDs, tokens, handles where duplicates would be logic errors. Forces explicit `.clone()` when intentional.
+Moving is the default because the fields can't say whether a second copy is harmless. An ID, a token or a handle is a few bytes of numbers too, and duplicating one by accident is a logic error. `@copies` is the author saying this type is a plain value.
 
-See `mem.ownership` for complete Copy/move semantics.
+See `mem.value` for the full copy and move rules.
 
 ## Methods
 
@@ -428,10 +433,10 @@ Visibility in patterns: `extend` blocks see all fields; same package sees packag
 | Single field | S1 | Valid, no special treatment |
 | Recursive field | S2 | MUST use `Heap<T>` or `Link<T>` for indirection |
 | Self-referential | S2 | Use `Link<Self>?` and put the nodes in a `Rack<Self>` |
-| Large struct (>16 bytes) | — | Move semantics; explicit `.clone()` for copy |
+| Struct over 16 bytes | — | Can't be `@copies`; moves, explicit `.clone()` for a second value |
 | Struct in Vec | — | Allowed if non-linear |
 | Linear field | — | Struct becomes linear; must be consumed |
-| Generic instantiation | — | Bounds checked; Copy determined per instantiation |
+| Generic instantiation | — | Bounds checked; a `@copies` generic struct copies at the instantiations that qualify and moves at the rest (`mem.value/CP5`) |
 
 ## Examples
 
@@ -515,8 +520,8 @@ extend FileHandle {
 
 ### See Also
 
-- `mem.ownership` — Copy/move semantics, 16-byte threshold
-- `mem.value-semantics` — Value semantics foundation
+- `mem.ownership` — Move semantics
+- `mem.value` — What copies: `@copies` and the 16-byte cap
 - `mem.borrowing` — View scoping, disjoint field borrowing (`mem.borrowing/F1`–`F4`)
 - `type.generics` — Generic bounds and instantiation
 - `struct.modules` — C interop details

@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Taking a variable's address doesn't move it. The move check treated the
+// temporary holding `&s` as standing for `s`, so `let sp = &s` moved `s`
+// and the next write to it was "use after move". A struct that copied hid
+// it; one that moves showed it.
+
+struct Trio {
+    a: i64
+    b: i64
+    c: i64
+}
+
+test "a moving struct is still usable after its address is taken" {
+    mut s = Trio(a: 1, b: 2, c: 3)
+    let sp = &s
+    s.a = 7
+    assert unsafe (*sp).a == 7
+    assert s.a == 7
+}

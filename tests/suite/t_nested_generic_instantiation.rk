@@ -20,6 +20,9 @@
 //     value's runtime name `Wrap` and answered false, so reading a generic
 //     struct back out of a Map always took the else branch.
 
+// `@copies`, so `Wrap<i64>` copies and `unwrap_or` (`T: Copy`) takes it;
+// `Wrap<Big>` is over 16 bytes and moves (mem.value/CP5).
+@copies
 struct Wrap<T> {
     value: T
 }

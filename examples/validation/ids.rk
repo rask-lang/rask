@@ -35,6 +35,8 @@ extend UserId {
 // needs. Equality is case-insensitive: "Bo@x.io" and "bo@x.io" are the same
 // account. That's a real semantic override, not field-wise equality.
 
+// One string, so it can be `@copies` and passes around like the string it wraps.
+@copies
 struct EmailAddress {
     public raw: string
 }

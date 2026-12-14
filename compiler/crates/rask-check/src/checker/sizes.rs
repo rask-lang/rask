@@ -151,7 +151,19 @@ impl crate::TypeTable {
         Some(compute_enum_layout(def, args, &cache))
     }
 
-    /// `struct_layout` as the copy rule measures it. What a `@small` error
+    /// The size of struct or enum `id` at `args`, as the copy rule measures
+    /// it. Laid out directly, so an instance of zero bytes (a generic sized
+    /// with every argument at unit) answers 0 where `copy_size` would guess a
+    /// word.
+    pub fn decl_size_for_copy_rule(&self, id: TypeId, args: &[Type]) -> Option<u32> {
+        match self.get(id)? {
+            TypeDef::Struct { .. } => self.struct_layout_for_copy_rule(id, args).map(|l| l.size),
+            TypeDef::Enum { .. } => self.enum_layout_in(id, args, LayoutCache::for_copy_rule()).map(|l| l.size),
+            _ => None,
+        }
+    }
+
+    /// `struct_layout` as the copy rule measures it. What a `@copies` error
     /// explains itself with, so it has to agree with `copy_size`.
     fn struct_layout_for_copy_rule(&self, id: TypeId, args: &[Type]) -> Option<StructLayout> {
         self.struct_layout_in(id, args, LayoutCache::for_copy_rule())
@@ -171,7 +183,7 @@ impl crate::TypeTable {
     }
 
     /// The field of struct `ty` that runs past byte `limit` first, in memory
-    /// order: its name, its size, and its type. What a `@small` error names.
+    /// order: its name, its size, and its type. What a `@copies` error names.
     pub fn first_field_past(&self, ty: &Type, limit: u32, is_param: IsParam) -> Option<FieldLayout> {
         let (id, args) = match settle(ty, Unsolved::Refuse, is_param)? {
             Type::Named(id) => (id, Vec::new()),

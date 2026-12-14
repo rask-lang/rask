@@ -10,6 +10,7 @@ struct Wrapper<T> {
     value: T
 }
 
+@copies
 struct Point {
     x: i32
     y: i32

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //
-// A copy of a Copy struct shared the source's strings without taking a
+// A copy of a `@copies` struct shared the source's strings without taking a
 // reference. Anything that released them while the copy lived freed what
 // the copy read: `let p = items[0]` then `items[0].text = t` printed
 // garbage natively, and so did a copy of a `with` binding, a `mutate`
@@ -8,6 +8,7 @@
 // through a temporary only worked because `v[i] = x` on such an element
 // leaked the old value instead of releasing it (#1438).
 
+@copies
 struct Line {
     text: string
 }

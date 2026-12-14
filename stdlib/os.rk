@@ -138,6 +138,7 @@ extend os {
 }
 
 /// I/O configuration for subprocess stdin/stdout/stderr.
+@copies
 public enum Stdio {
     Inherit
     Piped
@@ -402,6 +403,7 @@ extend Process {
 }
 
 /// Portable signal types.
+@copies
 public enum Signal {
     Interrupt
     Terminate

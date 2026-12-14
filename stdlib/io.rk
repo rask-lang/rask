@@ -161,6 +161,7 @@ public interface Writer {
 }
 
 /// Where a seek measures from (std.io/K2).
+@copies
 public enum SeekFrom {
     Start(i64)
     End(i64)

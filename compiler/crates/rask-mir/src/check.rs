@@ -455,6 +455,10 @@ struct Frame<'a> {
     /// A temporary lowering made to hold a variable's value or address,
     /// mapped to that variable.
     root: HashMap<LocalId, LocalId>,
+    /// The temporaries in `root` that hold the variable's address (`&s`).
+    /// Copying one copies the address, which moves nothing out of `s`
+    /// (`let sp = &s`); a take through it (`rask_field_take(t, …)`) does.
+    addresses: std::collections::HashSet<LocalId>,
     /// Temporaries assigned more than once: an `if` or `match` result.
     joins: std::collections::HashSet<LocalId>,
     /// `a = p + 0` on a parameter reached by pointer: `a` is its slot.
@@ -760,6 +764,17 @@ impl Frame<'_> {
     /// The operands one statement hands to a new owner: arguments a call
     /// keeps, the value assigned to a variable, a store's value.
     fn handed_on<'k>(&self, kind: &'k MirStmtKind) -> Vec<&'k MirOperand> {
+        let ops = self.handed_on_any(kind);
+        match kind {
+            MirStmtKind::Assign { .. } | MirStmtKind::Store { .. } => ops
+                .into_iter()
+                .filter(|op| !uses::operand_local(op).is_some_and(|l| self.addresses.contains(&l)))
+                .collect(),
+            _ => ops,
+        }
+    }
+
+    fn handed_on_any<'k>(&self, kind: &'k MirStmtKind) -> Vec<&'k MirOperand> {
         match kind {
             MirStmtKind::Call { func, args, .. } => {
                 args.iter().enumerate().filter(|(i, _)| self.gives(func, *i)).map(|(_, a)| a).collect()
@@ -1457,6 +1472,7 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
         .chain(func.inlined_params.iter().map(|q| q.result))
         .collect();
     let mut root = HashMap::new();
+    let mut addresses = std::collections::HashSet::new();
     let named = |l: LocalId| {
         func.locals.iter().any(|x| x.id == l && x.name.is_some()) || joins.contains(&l) || func.taking_temps.contains(&l)
     };
@@ -1467,13 +1483,17 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
             if named(*dst) || root.contains_key(dst) {
                 continue;
             }
-            let src = match rvalue {
-                MirRValue::Use(MirOperand::Local(s)) | MirRValue::Ref(s) => *s,
+            let (src, by_address) = match rvalue {
+                MirRValue::Use(MirOperand::Local(s)) => (*s, addresses.contains(s)),
+                MirRValue::Ref(s) => (*s, true),
                 _ => continue,
             };
             let r = root.get(&src).copied().unwrap_or(src);
             if func.moving_locals.contains_key(&r) {
                 root.insert(*dst, r);
+                if by_address {
+                    addresses.insert(*dst);
+                }
                 grew = true;
             }
         }
@@ -1485,6 +1505,7 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
         func,
         modes,
         root,
+        addresses,
         joins,
         slot_of: HashMap::new(),
         part_of: HashMap::new(),

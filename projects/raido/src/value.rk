@@ -20,6 +20,8 @@ const TAG_ENUM: i64 = 6
 const TAG_REF: i64 = 7
 const TAG_EXTERN: i64 = 8
 
+// Two words of plain data, passed around like a number.
+@copies
 struct Value {
     tag: i64
     bits: i64

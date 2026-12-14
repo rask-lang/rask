@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// A name declared `let so: string? = mk()` holds a `string?`, which is 24
-// bytes and so moves (mem.value/VS1). The ownership pass read the type of
-// the initializer instead (`mk()` answers a `string`, which copies), so
-// `push(so)` didn't count as a move, a second `push(so)` passed, and the
-// vector held one string in two slots (#1905).
+// A name declared `let p: Pt? = …` holds a `Pt?`, which moves because `Pt`
+// does (mem.value/VS5b). The ownership pass once read the type of the
+// initializer instead, so `push(p)` didn't count as a move, a second
+// `push(p)` passed, and the vector held one value in two slots (#1905).
+// `string?` copies, because `string` does, so pushing one twice is fine.
 
 struct Pt {
     s: string
@@ -13,15 +13,6 @@ func mk(i: i64) -> string {
     return "item-{i}-long-enough-to-live-on-the-heap"
 }
 
-func twice_string() -> usize {
-    mut ks: Vec<string?> = Vec.new()
-    let so: string? = mk(2)
-    ks.push(so)
-    // ERROR: `so` was moved into the first push [E0800]
-    ks.push(so)
-    return ks.len()
-}
-
 func twice_struct() -> usize {
     mut ps: Vec<Pt?> = Vec.new()
     let p: Pt? = Pt(s: mk(3))
@@ -29,6 +20,15 @@ func twice_struct() -> usize {
     // ERROR: `p` was moved into the first push [E0800]
     ps.push(p)
     return ps.len()
+}
+
+// Fine: `string?` copies, so the second push gets its own reference.
+func twice_string() -> usize {
+    mut ks: Vec<string?> = Vec.new()
+    let so: string? = mk(2)
+    ks.push(so)
+    ks.push(so)
+    return ks.len()
 }
 
 // Fine: a clone is a separate value.

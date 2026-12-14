@@ -22,13 +22,15 @@ struct Holder {
     public inner: (i64, i64)
 }
 
+// A tuple moves (mem.value/VS5c) and a parameter is only borrowed, so
+// handing it back means a clone.
 func roundtrip(t: (i64, bool)) -> (i64, bool) {
-    return t
+    return t.clone()
 }
 
 func unwrap_it(o: (i64, bool)?) -> (i64, bool) {
     if o? as v {
-        return v
+        return v.clone()
     }
     return (7, false)
 }

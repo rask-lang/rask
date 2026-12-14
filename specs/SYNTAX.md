@@ -457,13 +457,14 @@ let c = Config(host: "localhost")        // port=8080, verbose=false
 let c2 = Config(host: "x", port: 443)
 ```
 
-**Unique structs** (can't be copied, can be dropped):
+**Copying structs** (a struct moves unless it says otherwise):
 ```rask
-@unique
-struct UserId {
-    id: u64
+@copies
+struct Point {
+    x: i32
+    y: i32
 }
-// Prevents accidental duplication — each instance is unique
+// Every Point copies on assignment. Needs plain-data fields and 16 bytes or less
 ```
 
 **Linear structs** (must consume exactly once):
@@ -483,8 +484,8 @@ extend File {
 
 | Attribute | Copy | Drop | Use Case |
 |-----------|------|------|----------|
-| (none) | If ≤16 bytes | Yes | Normal values |
-| `@unique` | Never | Yes | Unique IDs, tokens |
+| (none) | Never (moves, `.clone()` to duplicate) | Yes | Most types, IDs, tokens |
+| `@copies` | Always | Yes | Points, colors, small wrappers |
 | `@resource` | Never | Never | Files, connections |
 
 ### Enums (Sum Types)
@@ -1160,7 +1161,7 @@ test "addition" {
 | `@packed` | Struct | Remove padding |
 | `@align(N)` | Struct | Minimum N-byte alignment |
 | `@binary` | Struct | Wire format with bit-level fields |
-| `@unique` | Struct | Disable implicit copy |
+| `@copies` | Struct, Enum with payloads | Values copy implicitly (≤16 bytes, all fields plain data) |
 | `@resource` | Struct | Must consume, cannot copy or drop |
 | `@no_encode` | Struct | Prevent auto-derive of `Encode` (`std.encoding/E16`) |
 | `@no_decode` | Struct | Prevent auto-derive of `Decode` (`std.encoding/E16`) |

@@ -64,8 +64,10 @@ public func format(template: string) -> string {}
 
 /// The smaller of two values. Works on any Comparable type — numbers,
 /// strings (lexicographic), custom types. No `.min()` method or
-/// `math.min` — this is the one way (std.math/G1).
-public func min<T: Comparable>(a: T, b: T) -> T {
+/// `math.min` — this is the one way (std.math/G1). Takes both, since it
+/// hands one back: a number or a string is copied in, a type that moves is
+/// moved in.
+public func min<T: Comparable>(take a: T, take b: T) -> T {
     if a < b {
         return a
     }
@@ -73,7 +75,7 @@ public func min<T: Comparable>(a: T, b: T) -> T {
 }
 
 /// The larger of two values (std.math/G2).
-public func max<T: Comparable>(a: T, b: T) -> T {
+public func max<T: Comparable>(take a: T, take b: T) -> T {
     if a > b {
         return a
     }
@@ -81,7 +83,7 @@ public func max<T: Comparable>(a: T, b: T) -> T {
 }
 
 /// Restrict a value to [lo, hi] (std.math/G3).
-public func clamp<T: Comparable>(value: T, lo: T, hi: T) -> T {
+public func clamp<T: Comparable>(take value: T, take lo: T, take hi: T) -> T {
     if value < lo {
         return lo
     }
@@ -95,6 +97,7 @@ public func clamp<T: Comparable>(value: T, lo: T, hi: T) -> T {
 
 /// A byte-index range. Used for source spans, text ranges, slicing.
 /// 16 bytes, Copy.
+@copies
 public struct Span {
     public start: usize
     public end: usize

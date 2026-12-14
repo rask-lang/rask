@@ -8,6 +8,7 @@
 // printed garbage. The interpreter shared the element for `v.get(i)` and
 // for a tuple literal, so the write showed through the copy there (#1442).
 
+@copies
 struct Line {
     text: string
 }

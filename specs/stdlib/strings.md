@@ -11,7 +11,7 @@ Immutable refcounted `string` type with UTF-8 validation, inline slicing for zer
 
 | Rule | Description |
 |------|-------------|
-| **S1: Immutable, refcounted, Copy** | `string` is UTF-8, immutable, 16 bytes (tagged union — see S8). Under VS1 threshold → implicit Copy |
+| **S1: Immutable, refcounted, Copy** | `string` is UTF-8, immutable, 16 bytes (tagged union — see S8). A copying builtin (`mem.value/VS2`) |
 | **S2: Inline slicing** | `s[i..j]` is a `StringSlice`: the bytes it covers and where they sit in `s`. It lives for the expression that makes it. The bracket is the `Slice` operator (`type.operators/IX4`), which `string`, `StringView` and `StringSlice` each conform to |
 | **S3: Public APIs use string** | Prefer `string` parameters in public APIs — callers shouldn't need to know your storage strategy. `StringView` is a storage and return type for parsing layers; `Span` is fine anywhere — it's a general-purpose range type |
 | **S4: UTF-8 required** | Strings must contain valid UTF-8. Validated at construction |
@@ -944,7 +944,7 @@ for (i, c) in text.char_indices() {
 
 ### Integration
 
-- `string` and `StringView` implement `Displayable`, `Hashable`, `Comparable` interfaces. Copy is structural (S1, V1)
+- `string` and `StringView` implement `Displayable`, `Hashable`, `Comparable` interfaces. `string` copies as a builtin (S1); `StringView` is declared `@copies` (V1)
 - All types (`string`, `StringView`, `Span`, `StringBuilder`) are in core prelude
 - String builders can contain linear resources; `build()` consumes builder to preserve linearity
 - String literals ≤ 15 bytes produce SSO values (inline, no allocation). Longer literals use static storage with sentinel refcount. Comptime interpolation follows the same rule based on result length

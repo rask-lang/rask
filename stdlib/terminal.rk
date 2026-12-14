@@ -9,6 +9,7 @@ import sync.MemoryOrder
 
 /// A colour for text or its background. Bright variants are the second eight of
 /// the 16-colour palette; `Ansi` indexes the 256-colour one.
+@copies
 public enum Color {
     Black
     Red
@@ -67,6 +68,7 @@ public enum ColorMode {
 const COLOR_MODE: Atomic<i64> = Atomic<i64>.new(0)
 
 /// A text style: colours and attributes, built once and applied where you print.
+@copies
 public struct Style {
     fg: Color?
     bg: Color?

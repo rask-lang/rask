@@ -10,7 +10,7 @@ This page is a budget. If it stops fitting on a page, the language got bigger �
 
 ## The thirteen
 
-1. **Values are owned.** Assignment moves big values, copies small ones (≤16 bytes, all-Copy fields). Binding an element out of a collection (`let r = rows[i]`) gives a read-only view when it isn't Copy. Closures always move. `.clone()` keeps both — the visible cost. Use a moved value and the compiler names what moved and why.
+1. **Values are owned.** Assignment copies numbers, `bool`, `char`, `string` and plain enums, and moves everything else. A small struct copies too if its declaration says `@copies`. Tuples and arrays move. Binding an element out of a collection (`let r = rows[i]`) gives a read-only view when it isn't Copy. Closures always move. `.clone()` keeps both — the visible cost. Use a moved value and the compiler names what moved and why.
 
 2. **`let` and `mut`.** Immutable and mutable bindings. Newlines end statements. An `if`, `else`, loop or function body is a block in braces, on one line or several (`if x > 0 { return x }`). A match arm, a closure and `ensure` take an expression. A colon only joins a name to its type or value.
 

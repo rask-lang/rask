@@ -11,6 +11,7 @@
 import sync.Shared
 import sync.Mutex
 
+@copies
 struct Pt { x: i64, y: i64 }
 
 func run(nums: Vec<i64>, pts: Vec<Pt>, sum: Shared<i64, Mutex>) {

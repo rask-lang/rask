@@ -18,7 +18,7 @@ Every operation gives the same bits on every machine (`determinism/D12`). A wide
 | **T3: Lane count** | A power of two, known at compile time. Anything else is a compile error |
 | **T4** | Deleted. It was `native`, a lane count the compiler picked per target (4 `f32` lanes on SSE and NEON, 8 on AVX2, 16 on AVX-512). A loop that steps by the native width adds its floats in a different order on each machine, so the same program summed the same data to different bits. See DT2 |
 | **T5: Any width runs everywhere** | A lane count wider than the hardware's registers is legal on every target. The compiler splits it into register-sized pieces (an `f32x16` is four `f32x4`s on NEON) and joins them back in lane order. Only speed differs |
-| **T6: Copy follows size** | A `Lanes<T, N>` is Copy when it is 16 bytes or smaller (`f32x4`, `i64x2`) and moves otherwise (`f32x8`), like any value (`mem.value-semantics`). Reusing a wider one after a use needs `.clone()` |
+| **T6: Copy follows size** | A `Lanes<T, N>` is Copy when it is 16 bytes or smaller (`f32x4`, `i64x2`) and moves otherwise (`f32x8`): the 16-byte cap of `mem.value/VS6`, applied to a builtin whose width is in its name. Reusing a wider one after a use needs `.clone()` |
 
 **Shorthand aliases:** `f32x4 = Lanes<f32, 4>`, `i32x8 = Lanes<i32, 8>`, `boolx4 = Lanes<bool, 4>`. Pattern: `{type}x{lanes}`.
 

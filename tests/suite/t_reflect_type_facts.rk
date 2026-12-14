@@ -185,18 +185,27 @@ test "mem.relocatable/FL1 — an optional follows its payload" {
 
 // ── #791: size_of, align_of, is_copy ─────────────────────────────────
 //
-// One size: what the value is laid out in, padding included. The Copy rule's
-// 16-byte threshold measures the same number, so is_copy can't contradict it.
+// One size: what the value is laid out in, padding included. The 16 bytes a
+// `@copies` type may take measure the same number, so is_copy can't
+// contradict it.
 
+@copies
 struct Small {
     x: i32
     y: i32
 }
 
+@copies
 struct Padded {
     a: u8
     b: i64
     c: u8
+}
+
+// Plain data that fits, but not declared `@copies`, so it moves.
+struct Unmarked {
+    x: i32
+    y: i32
 }
 
 @layout(C)
@@ -242,9 +251,11 @@ test "std.reflect — an enum is its tag and its widest payload" {
     assert reflect.align_of<Tagged>() == 8
 }
 
-test "mem.value/VS1 — is_copy is all-Copy fields within 16 bytes" {
+test "mem.value/VS5 — is_copy is what `@copies` and the builtins say" {
     assert reflect.is_copy<Small>()
     assert reflect.is_copy<Padded>()
+    assert !reflect.is_copy<Unmarked>()
+    assert !reflect.is_copy<(i32, i32)>()
     assert !reflect.is_copy<InOrder>()
     assert !reflect.is_copy<Big>()
     assert reflect.is_copy<string>()

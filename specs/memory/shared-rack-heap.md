@@ -29,7 +29,7 @@ One shape, one syntax, three access disciplines. No user-defined type gets a fou
 ```rask
 shared.read().timeout          // Shared (expression-scoped read access)
 shared.write().push(item)      // Shared (expression-scoped write access)
-shared.get()                   // Shared (Copy types only)
+shared.get()                   // Shared (Copy types only; a tuple or array goes through read())
 node.health -= 10              // Link — a stored reference, no ceremony
 ```
 
@@ -91,7 +91,7 @@ Don't nest them without a reason. `Shared<Shared<T>>` and similar compositions u
 
 | Property | `Shared<T>` | `Shared<T, Mutex>` | `Shared<T, Local>` | Rack + Link | Heap |
 |----------|------|--------|-------|------|------|
-| Copy | No (@unique) | No (@unique) | No (@unique) | No | No |
+| Copy | No | No | No | No | No |
 | Sendable cross-task | Yes | Yes | No (SH7) | By `snapshot()` | If `T: Send` |
 | Blocking access | Yes (writers) | Yes | No | No | — |
 | Linear (must consume) | No | No | No | If `T` is linear | Yes |

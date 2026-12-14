@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// What copies under mem.value: builtins, payload-free enums, `@copies` types,
+// a generic `@copies` type at an instantiation that qualifies (CP5), and an
+// optional of something that copies. Each value is used again after being
+// handed off, which only compiles if the hand-off copied.
+
+@copies
+struct Point {
+    x: f32
+    y: f32
+    z: f32
+}
+
+@copies
+struct Pair<T> {
+    a: T
+    b: T
+}
+
+@copies
+enum Shape {
+    Dot
+    Circle(radius: f64)
+}
+
+enum Dir { North, South }
+
+func shift(p: Point) -> Point {
+    return Point(x: p.x + 1.0, y: p.y, z: p.z)
+}
+
+func sum(take p: Pair<i64>) -> i64 {
+    return p.a + p.b
+}
+
+func area(take s: Shape) -> f64 {
+    return match s {
+        Shape.Dot => 0.0,
+        Shape.Circle(radius) => radius * radius,
+    }
+}
+
+func name(take d: Dir) -> string {
+    return match d {
+        Dir.North => "north",
+        Dir.South => "south",
+    }
+}
+
+func len_of(take s: string?) -> usize {
+    if s? as t {
+        return t.len()
+    }
+    return 0
+}
+
+func main() {
+    let p = Point(x: 1.0, y: 2.0, z: 3.0)
+    let moved = shift(p)
+    println("{p.x} {moved.x}")
+
+    // Pair<i64> is 16 bytes of plain data, so it copies.
+    let pair = Pair<i64>(a: 10, b: 20)
+    println("{sum(pair)} {pair.a}")
+
+    let s = Shape.Circle(radius: 2.0)
+    println("{area(s)} {area(s)}")
+
+    let d = Dir.North
+    println("{name(d)} {name(d)}")
+
+    let word: string? = "abc"
+    println("{len_of(word)} {len_of(word)}")
+}

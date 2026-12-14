@@ -2161,7 +2161,33 @@ impl<'a> MirLowerer<'a> {
     /// (#2055). Storing a value that is still needed afterwards is a copy to
     /// the release pass, so each turn takes a reference of its own, the way
     /// the unrolled stores do.
-    fn fill_in_a_loop(&mut self, array: crate::LocalId, val: MirOperand, elem_size: u32, inline: bool, len: u32) {
+    /// What `[x; n]` stores in one slot: `x` itself when it copies, else a
+    /// copy of it holding references of its own (`t = x; rc_inc_contents(t)`,
+    /// which the release pass reads as a fresh value, not `x` handed on).
+    fn slot_copy(&mut self, val: &MirOperand, array_ty: &MirType, copy_per_slot: bool) -> MirOperand {
+        let (true, MirOperand::Local(src), MirType::Array { elem, .. }) = (copy_per_slot, val, array_ty) else {
+            return val.clone();
+        };
+        let t = self.builder.alloc_temp((**elem).clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: t,
+            rvalue: MirRValue::Use(MirOperand::Local(*src)),
+        }));
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::RcIncContents { local: t, for_hand_off: false }));
+        MirOperand::Local(t)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fill_in_a_loop(
+        &mut self,
+        array: crate::LocalId,
+        val: MirOperand,
+        array_ty: &MirType,
+        copy_per_slot: bool,
+        elem_size: u32,
+        inline: bool,
+        len: u32,
+    ) {
         let i = self.builder.alloc_temp(MirType::I64);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: i,
@@ -2189,12 +2215,13 @@ impl<'a> MirLowerer<'a> {
         }));
 
         self.builder.switch_to_block(body);
+        let value = self.slot_copy(&val, array_ty, copy_per_slot);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ArrayStore {
             base: array,
             index: MirOperand::Local(i),
             elem_size,
             inline,
-            value: val,
+            value,
         }));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: i,
@@ -2254,6 +2281,12 @@ impl<'a> MirLowerer<'a> {
             // Expand to a fixed-size array, the same as a literal.
             if let Some(len) = self.constant_array_length(count) {
                 let (val, elem_ty) = self.lower_expr(value)?;
+                // An element that moves (a tuple or array of strings, plain
+                // data under VS11) can't be stored n times as itself: n slots
+                // would share its one reference and the array's release would
+                // free it n times. Each slot gets a copy with references of
+                // its own, and the value itself is released where it dies.
+                let copy_per_slot = self.ctx.lookup_raw_type(value.id).is_some_and(|t| !self.ctx.is_copy(&t));
                 let elem_size = rask_layout::size_of(&elem_ty, self.ctx.target());
                 let inline = elem_ty.stored_inline_in_array();
                 let array_ty = MirType::Array { elem: Box::new(elem_ty), len };
@@ -2265,16 +2298,17 @@ impl<'a> MirLowerer<'a> {
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result_local }));
                 if len <= REPEAT_UNROLLED_UP_TO {
                     for i in 0..len {
+                        let value = self.slot_copy(&val, &array_ty, copy_per_slot);
                         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
                             addr: result_local,
                             offset: i * elem_size,
-                            value: val.clone(),
+                            value,
                             store_size: elem_size,
                             field: None,
                         }));
                     }
                 } else {
-                    self.fill_in_a_loop(result_local, val, elem_size, inline, len);
+                    self.fill_in_a_loop(result_local, val, &array_ty, copy_per_slot, elem_size, inline, len);
                 }
                 return Ok((MirOperand::Local(result_local), array_ty));
             }

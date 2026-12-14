@@ -1943,6 +1943,46 @@ impl<'a> MirContext<'a> {
         }
     }
 
+    /// Which struct and enum layouts copy, by the checker's rule
+    /// (mem.value/VS5): a layout copies when the type it lays out does, at
+    /// its type arguments. A generic declaration's shared layout still names
+    /// its parameters and doesn't copy, unless it is an enum that carries no
+    /// data; neither does a layout with no type behind it.
+    pub fn copy_layouts(&self, fields: &crate::FieldTypes) -> crate::CopyLayouts {
+        let copies = |key: &Option<rask_layout::LayoutKey>| {
+            let Some(key) = key else { return false };
+            let params = match self.type_defs.get(key.id) {
+                Some(rask_types::TypeDef::Struct { type_params, .. })
+                | Some(rask_types::TypeDef::Enum { type_params, .. }) => type_params.len(),
+                _ => return false,
+            };
+            if key.args.len() != params {
+                return false;
+            }
+            let ty = if key.args.is_empty() {
+                Type::Named(key.id)
+            } else {
+                Type::Generic {
+                    base: key.id,
+                    args: key.args.iter().map(|t| rask_types::GenericArg::Type(Box::new(t.clone()))).collect(),
+                }
+            };
+            self.type_defs.is_copy(&ty)
+        };
+        let mut layouts = crate::CopyLayouts::for_target(fields.target);
+        for (id, l) in self.struct_layouts.iter().enumerate() {
+            if copies(&l.key) {
+                layouts.structs.insert(id as u32);
+            }
+        }
+        for (id, l) in self.enum_layouts.iter().enumerate() {
+            if copies(&l.key) || l.variants.iter().all(|v| v.fields.is_empty()) {
+                layouts.enums.insert(id as u32);
+            }
+        }
+        layouts
+    }
+
     /// The MIR type of a checked type.
     ///
     /// A container is `Container(kind)` wherever it sits, so what frees it is

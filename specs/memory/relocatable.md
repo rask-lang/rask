@@ -222,7 +222,7 @@ FIX: Add a migration step, or keep the old field and add a new one.
 |------|------|----------|
 | Empty rack `to_bytes()` | RB1 | Valid — produces header and no nodes |
 | `from_bytes()` with corrupted data | RB2 | Returns `DecodeError` |
-| Flat struct with `@unique` annotation | FL1 | Still flat — `@unique` affects copy semantics, not memory layout |
+| Flat struct with or without `@copies` | FL1 | Flat either way: `@copies` affects copy semantics, not memory layout |
 | A link held across a round trip | RB3 | Dangles — the graph survives, the reference doesn't. Find the node by an id it declares |
 | Mmap file from different platform | MM3 | Undefined — no cross-platform guarantee |
 | A rack with a flat node type | MM0 | Still not mmappable — the node header holds addresses |
@@ -270,7 +270,7 @@ reloaded value passed its check again on the way in.
 ### See Also
 
 - [Racks and Links](racks.md) — `slot_index`, the node directory, `snapshot()` and `corresponding()` (`mem.racks`)
-- [Value Semantics](value-semantics.md) — Copy vs move, 16-byte threshold (`mem.value`)
+- [Value Semantics](value-semantics.md) — Copy vs move, `@copies` (`mem.value`)
 - [Linearity](linear.md) — Why linear values are the Tier-3 opaque case (`mem.linear`)
 - [Shared, Rack and Heap](shared-rack-heap.md) — Their relocatability tiers (`mem.shared-rack-heap`)
 - [Resource Types](resource-types.md) — Why resources are Tier-3 opaque (`mem.resources`)

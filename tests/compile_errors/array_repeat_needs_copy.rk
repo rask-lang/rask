@@ -4,8 +4,9 @@
 // `[row("a", 2); 3]` compiled and put the same `Row` in all three slots, so
 // the array's release freed its one `tags` buffer three times and native
 // segfaulted (#2050). A `Shared` is a counted reference, and copying it into
-// slots takes no references, so it doesn't repeat either. Copy values still
-// repeat.
+// slots takes no references, so it doesn't repeat either. Plain data still
+// repeats (mem.value/VS5d): a tuple of numbers moves, but each slot owning
+// its own bytes is all a repeat needs. A tuple still isn't `T: Copy`.
 
 import sync.Shared
 
@@ -33,10 +34,12 @@ func main() {
     let v = [row("a", 2); 3]
     let zeros = [0i64; 4]
     let names = ["x"; 3]
-    let pairs = fill_copy((1, 2))
+    let pairs = [(1, 2); 2]
+    // ERROR: a tuple moves (VS5c), so it doesn't meet `T: Copy` [E0333]
+    let copied = fill_copy((1, 2))
     let sh = Shared.new(1)
     // ERROR: `Shared<i64, Readers>` isn't Copy [E0979]
     let boxes = [sh; 2]
     println("{boxes.len()}")
-    println("{v.len()} {zeros.len()} {names.len()} {pairs.len()}")
+    println("{v.len()} {zeros.len()} {names.len()} {pairs.len()} {copied.len()}")
 }

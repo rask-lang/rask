@@ -67,7 +67,7 @@ Only W12 is built. A name nothing answers to is an error rather than a silent no
 
 | Rule | Code | ID | Check |
 |------|------|----|-------|
-| **W6: implicit_copy** | W0904 | `implicit_copy` | Implicit copy of types at the 16-byte threshold |
+| **W6: implicit_copy** | W0904 | `implicit_copy` | Implicit copy of a 16-byte value, the largest that copies |
 | **W7: shadowing** | W0905 | `shadowing` | Variable shadows an outer binding in the same function |
 | **W8: type_narrowing** | W0906 | `type_narrowing` | Pattern match could use a more specific type |
 | **W12: blocking_print** | W0910 | `blocking_print` | Printing counts as blocking for `comp.effects/CW2`, so a `println` in a loop of a program that spawns gets the warning `fs.read_text` would. Off by default: a terminal that stops reading is rare, and the warning on every print buried the ones that matter |
@@ -203,7 +203,7 @@ NOTE: use connect_with_options instead
 
 **SB1-SB3 (three categories):** A hard line between errors, warnings, and lints. Errors are non-negotiable — running broken code is worse than not running code. Warnings flag code that probably isn't what you meant. Lints enforce how code should look.
 
-**W6 (implicit_copy) off by default:** Implicit copy is a core ergonomic feature. Most code shouldn't care. But game loops and embedded code sometimes need to audit every copy. See `mem.value-semantics` for the 16-byte threshold design.
+**W6 (implicit_copy) off by default:** Implicit copy is a core ergonomic feature. Most code shouldn't care. But game loops and embedded code sometimes need to audit every copy. See `mem.value` for what copies and the 16-byte cap.
 
 **W7 (shadowing) off by default:** Shadowing is a deliberate language feature. Some teams want to see it, especially in long functions where it causes confusion, but flagging it by default would be noisy.
 
@@ -226,8 +226,8 @@ Both share the `@allow` attribute and diagnostic output format. Different ID nam
 ### Future
 
 - **`unused_field`** — struct field never read outside the defining module
-- **`unnecessary_clone`** — `.clone()` on a type already Copy (16 bytes or less)
-- **`large_move`** — moving a type significantly above the 16-byte threshold
+- **`unnecessary_clone`** — `.clone()` on a type already Copy
+- **`large_move`** — moving a type significantly above the 16-byte cap
 
 ### See Also
 

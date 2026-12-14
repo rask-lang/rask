@@ -7,6 +7,7 @@ func mk(i: i64) -> string {
     return "item-{i}-long-enough-to-live-on-the-heap"
 }
 
+@copies
 struct Pt {
     s: string
 }
@@ -15,8 +16,9 @@ func stash(p: Pt, mutate keep: Vec<Pt>) {
     keep.push(p)
 }
 
+// An array moves (VS5c), so keeping a borrowed one takes a clone.
 func stash_arr(p: [string; 1], mutate keep: Vec<[string; 1]>) {
-    keep.push(p)
+    keep.push(p.clone())
 }
 
 test "a borrowed Copy parameter the callee keeps stays the caller's" {
@@ -46,9 +48,9 @@ test "a closure parameter the closure keeps stays the caller's" {
     assert keep[1].s == mk(1)
 }
 
-test "copying a Copy array into a new binding" {
+test "cloning an array into a new binding" {
     let s = [mk(3)]
-    let w = s
+    let w = s.clone()
     assert w[0] == mk(3)
     assert s[0] == mk(3)
 }

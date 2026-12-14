@@ -486,6 +486,7 @@ extend File {
 /// How `fs.open_with` opens a file (F5). Every setter hands back a new value,
 /// so a chain reads left to right: `OpenOptions.new().write(true).create(true)`.
 /// All off to start with.
+@copies
 public struct OpenOptions {
     reading: bool
     writing: bool

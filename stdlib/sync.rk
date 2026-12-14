@@ -117,6 +117,7 @@ extend Shared<T, S> {
 ///
 /// One field, so it is the same word the atomic holds; the wrapper costs
 /// nothing at run time.
+@copies
 public struct CasFailed<T> {
     public found: T
 }

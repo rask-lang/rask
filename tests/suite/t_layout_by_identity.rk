@@ -35,6 +35,7 @@ struct Room {
     name: string
 }
 
+@copies
 struct Edge {
     id: i64
     to: Link<Room>?

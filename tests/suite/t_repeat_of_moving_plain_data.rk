@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// mem.value/VS11: `[x; n]` puts a copy of `x` in every slot. A tuple or array
+// of strings is plain data but moves (VS5c), and the repeat stored it n times
+// as itself: every slot shared one reference, the array's release freed the
+// string n times, and the freed buffer came back as the next string built.
+
+func mk(i: i64) -> string {
+    return "item-{i}-long-enough-to-live-on-the-heap"
+}
+
+func build(i: i64) -> [[string; 1]; 3] {
+    return [[mk(i)]; 3]
+}
+
+test "a repeated array of strings gives each slot its own reference" {
+    mut keep: Vec<string> = Vec.new()
+    for i in 0..5 {
+        let g = build(i)
+        keep.push(g[2][0])
+        keep.push(mk(100 + i))
+    }
+    assert keep[0] == mk(0)
+    assert keep[8] == mk(4)
+    assert keep[9] == mk(104)
+}
+
+test "a repeated tuple of a string, unrolled and in a loop" {
+    let pairs = [(mk(4), 1); 2]
+    let many = [(mk(5), 2); 64]
+    assert pairs[1].0 == mk(4)
+    assert many[63].0 == mk(5)
+    assert many[0].1 == 2
+}

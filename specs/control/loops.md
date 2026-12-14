@@ -64,7 +64,7 @@ for e in entities.nodes() {
 | Rule | Description |
 |------|-------------|
 | **LP4: Read-only** | Value mode yields borrowed elements (cannot mutate) |
-| **LP5: Copy-out small fields** | Access fields: `item.field` copies if field ≤16 bytes |
+| **LP5: Copy-out fields** | Access fields: `item.field` copies if the field's type is Copy |
 | **LP6: No take parameters** | Cannot pass borrowed items to `take` parameters |
 | **LP7: Take ownership** | Use `collection.take_all()` for consuming iteration |
 

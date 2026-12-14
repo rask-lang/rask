@@ -15,10 +15,12 @@ interface Component {
     func store(self, mutate w: World, i: usize)
 }
 
+@copies
 struct Pos {
     x: f64
 }
 
+@copies
 struct Vel {
     x: f64
 }

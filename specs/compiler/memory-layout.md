@@ -548,4 +548,4 @@ That many elements belong in a `Vec`.
 - `type.enums` — Enum semantics and discriminant rules
 - `type.interfaces` — Interface objects and `any` compatibility
 - `mem.closures` — Closure capture semantics
-- `mem.value` — Copy vs move threshold (16 bytes)
+- `mem.value` — Copy vs move, the 16-byte copy cap

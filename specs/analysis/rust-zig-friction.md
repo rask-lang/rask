@@ -48,7 +48,7 @@ What's traded is elsewhere: reads are free but an edge *write* touches the targe
 
 **Holding into a growable collection is still restricted — the restriction just got smaller.** `vec[i]` is valid for one expression; multi-statement access needs `with` (`mem.borrowing/B2`). This is the borrow checker's reallocation rule in scoped, teachable form. A developer who wants to keep a reference across an arbitrary region of code will still feel friction; it's shrunk and localized, not deleted.
 
-**Clone ceremony is bought, not owed.** Explicit `.clone()` above the 16-byte threshold is exactly what the essay files under syntactic friction. It's the transparency principle paying its bill — the cost is visible because it exists — and it's settled (`mem.value/VS1`).
+**Clone ceremony is bought, not owed.** Explicit `.clone()` on everything but small plain values is exactly what the essay files under syntactic friction. It's the transparency principle paying its bill — the cost is visible because it exists — and it's settled (`mem.value/VS1`).
 
 ## What the surveys say, as opposed to one essayist
 

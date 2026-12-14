@@ -17,6 +17,7 @@
 // one; `for x in (0.0..1.0).step(0.1)` is the fused loop and stays that.
 
 /// A half-open or inclusive range, ascending or descending, with a step.
+@copies
 public struct Range<T> {
     /// The first value, whichever direction the range runs.
     public start: T

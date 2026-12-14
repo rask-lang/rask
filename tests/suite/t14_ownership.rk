@@ -36,8 +36,9 @@ test "string survives function pass" {
     assert upper == "test"
 }
 
-// --- Small structs copy (<=16 bytes, all fields Copy) (VS1) ---
+// --- A small struct declared `@copies` copies (VS5, CP2) ---
 
+@copies
 struct Point {
     x: i32
     y: i32

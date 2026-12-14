@@ -135,9 +135,10 @@ test "D1: digests are arrays, compared with ==" {
     assert a != c
     assert a.len() == 32
     assert digest.sha1(bytes_of("x")).len() == 20
-    // 16 bytes is at the Copy threshold: the copy leaves the original usable.
+    // A digest is an array, and an array moves (mem.value/VS5c): `.clone()`
+    // gives a second one and leaves the original usable.
     let m = digest.md5(bytes_of("x"))
-    let m2 = m
+    let m2 = m.clone()
     assert m == m2
     assert m.len() == 16
 }

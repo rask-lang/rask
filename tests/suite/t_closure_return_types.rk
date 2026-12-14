@@ -9,6 +9,7 @@
 // Never, which took the numeric literal off the defaulting list. Integers hid it
 // because i64 was the right guess for them anyway.
 
+@copies
 struct Pair {
     public a: i64
     public b: i64

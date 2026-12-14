@@ -7,11 +7,13 @@
 // still got the field-order minimum. A u64 above i64::MAX came out smallest
 // natively, since the loop compared signed words (#1406).
 
+@copies
 struct Pair {
     a: i64
     b: i64
 }
 
+@copies
 struct Desc {
     raw: i64
 }

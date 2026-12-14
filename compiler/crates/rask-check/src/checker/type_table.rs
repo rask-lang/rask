@@ -466,6 +466,7 @@ impl TypeTable {
             ],
             methods: vec![],
             is_transitive_resource: false,
+            copies: false,
             no_encode: false,
             no_decode: false,
             attrs: Vec::new(),
@@ -483,6 +484,7 @@ impl TypeTable {
             ],
             methods: vec![],
             is_transitive_resource: false,
+            copies: false,
             no_encode: false,
             no_decode: false,
             attrs: Vec::new(),
@@ -504,6 +506,7 @@ impl TypeTable {
                 .collect(),
             methods: vec![],
             is_transitive_resource: false,
+            copies: false,
             no_encode: false,
             no_decode: false,
             attrs: Vec::new(),
@@ -2951,14 +2954,6 @@ impl TypeTable {
             (None, None) => a == b,
             _ => false,
         }
-    }
-
-    /// Check if a TypeId refers to a `@unique` struct.
-    pub fn is_unique_type_by_id(&self, id: TypeId) -> bool {
-        if let Some(TypeDef::Struct { is_unique, .. }) = self.types.get(id.0 as usize) {
-            return *is_unique;
-        }
-        false
     }
 
     /// Check if a TypeId refers to a `@binary` struct.

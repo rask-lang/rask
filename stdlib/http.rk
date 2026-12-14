@@ -12,6 +12,7 @@ import io.IoError
 
 // ─── Types ───────────────────────────────────────────────────────
 
+@copies
 public enum Method {
     Get
     Head

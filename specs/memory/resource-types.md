@@ -480,15 +480,15 @@ There used to be an R5 as well: a `Pool<Resource>` dropped non-empty panicked at
 
 Resource types are "visible RAII" — you see it, the compiler guarantees it.
 
-**Unique vs resource types:**
+**Move-only vs resource types:**
 
-| Aspect | Unique (`@unique`) | Resource (`@resource`) |
-|--------|--------------------|--------------------|
-| Implicit copy | Disabled | Disabled |
+| Aspect | Plain struct (no `@copies`) | Resource (`@resource`) |
+|--------|-----------------------------|--------------------|
+| Implicit copy | No | No |
 | Can drop | Yes | No (must consume) |
 | Explicit clone | Allowed | Not allowed |
-| Use case | Semantic safety | Resource safety |
-| Example | Unique ID | File handle |
+| Use case | IDs, tokens, most data | Resource safety |
+| Example | `struct UserId` | `@resource struct File` |
 
 **Resources in errors — helper pattern:**
 
@@ -539,6 +539,6 @@ func process_files(paths: Vec<string>) -> void or Error {
 
 - [Linearity](linear.md) — Rule set (L1–L8) shared by `@resource` and `Heap<T>` (`mem.linear`)
 - [Heap Values](heap.md) — `Heap<T>`, the other linear value (`mem.heap`)
-- [Value Semantics](value-semantics.md) — Copy vs move, `@unique` (`mem.value`)
+- [Value Semantics](value-semantics.md) — Copy vs move, `@copies` (`mem.value`)
 - [Ownership Rules](ownership.md) — Single-owner model (`mem.ownership`)
 - [Ensure](../control/ensure.md) — Deferred execution (`ctrl.ensure`)

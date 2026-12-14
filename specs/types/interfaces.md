@@ -334,4 +334,4 @@ extend App {
 - [Generics](generics.md) — Code specialization, interface bounds (`type.generics`)
 - [Enums](enums.md) — Closed-set alternative (`type.enums`)
 - [Ownership](../memory/ownership.md) — Value ownership model (`mem.ownership`)
-- [Value Semantics](../memory/value-semantics.md) — Copy vs move, 16-byte threshold (`mem.value`)
+- [Value Semantics](../memory/value-semantics.md) — Copy vs move, `@copies` (`mem.value`)

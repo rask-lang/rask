@@ -91,7 +91,7 @@ extend Crc32 {
 
 | Rule | Description |
 |------|-------------|
-| **D1: Fixed-size output** | Digests are `[u8; N]` arrays, not `Vec<u8>`: the size is in the type and there's no heap allocation. Compare them with `==`, key a `Map` with them. MD5's 16 bytes are `Copy`; SHA-1's 20 and SHA-256's 32 are over the threshold and move |
+| **D1: Fixed-size output** | Digests are `[u8; N]` arrays, not `Vec<u8>`: the size is in the type and there's no heap allocation. Compare them with `==`, key a `Map` with them. A digest moves, like every array; `.clone()` gives a second one |
 | **D2: One-shot and incremental agree** | `digest.sha256(data)` and a `Sha256` fed the same bytes in any chunking give the same result. The one-shot is the builder with the loop written for you |
 | **D3: Not a MAC** | These are unkeyed. Authenticating a message needs HMAC, and appending a secret to a digest is the classic length-extension mistake. HMAC and signatures are a `crypto` package |
 | **D4: MD5 and SHA-1 are for reading old formats** | They exist because Git objects, legacy checksums and existing file formats use them. They are broken for anything adversarial and the docs say so at the function |

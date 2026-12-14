@@ -270,7 +270,7 @@ let tomorrow = now + time.Duration.seconds(86400)
 
 ### See Also
 
-- `mem.value-semantics` — Copy types <=16 bytes
+- `mem.value-semantics` — which types copy
 - `std.os` — `SysError` for platform-level failures
 - `std.testing` — Benchmarks use Duration/Instant internally
 - `std.http` — SystemTime used for HTTP Date headers

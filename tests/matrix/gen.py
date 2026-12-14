@@ -56,8 +56,9 @@ TYPES = {
     "f32":    dict(decl="f32",    val="2.5",           val2="1.5",    show="2.5"),
     "bool":   dict(decl="bool",   val="true",          val2="false",  show="true"),
     "string": dict(decl="string", val="\"hi\"",        val2="\"yo\"", show="hi"),
+    # Not `@copies`, so it moves (mem.value/VS5) and is owned like a Vec.
     "struct": dict(decl="Pay",    val="Pay(a: 42)", val2="Pay(a: 7)",
-                   show="Pay(42)", read="Pay({{{e}.a}})"),
+                   show="Pay(42)", read="Pay({{{e}.a}})", owned=True),
     "enum":   dict(decl="Colour", val="Colour.Red",    val2="Colour.Blue",
                    show="Red", read="{{{e}.name()}}"),
 
@@ -80,9 +81,10 @@ TYPES = {
         show="42", read="{{{e}[\"k\"]}}", owned=True),
 
     # A tuple — an aggregate with positional fields rather than named ones.
+    # A tuple always moves (mem.value/VS5c), so it is owned like a Vec.
     "tuple": dict(
         decl="(i64, bool)", val="(42, true)", val2="(7, false)",
-        show="42", read="{{{e}.0}}"),
+        show="42", read="{{{e}.0}}", owned=True),
 
     # A closure literal. Captures nothing, so it is legal wherever a function
     # value is; the capturing case is the `closure` carrier's job. Every
@@ -534,8 +536,9 @@ def skips():
     # A function value moves (mem.closures/CV1), and so does a `Shared` box,
     # so they meet the same three rules as a Vec: a closure can't hand out
     # what it borrowed or captured. `closure_take_param` is the spelling that
-    # can.
-    for payload in ("closure", "funcref", "sequence", "shared"):
+    # can. A struct moves unless it is `@copies` and a tuple always moves
+    # (mem.value/VS5, VS5c), so they meet them too.
+    for payload in ("closure", "funcref", "sequence", "shared", "struct", "tuple"):
         rules[("closure", payload)] = \
             "mem.closures/CM1 — a borrowing closure can't hand out what it borrowed (E0907)"
         rules[("closure_param", payload)] = \

@@ -53,8 +53,8 @@ these two copies in step" comments. Weigh whether the result is better, not how
 much it breaks.
 
 **Don't re-litigate:**
-- Types over 16 bytes need explicit `.clone()` even when all fields are Copy.
-  The cost is visible on purpose.
+- A struct or enum moves unless declared `@copies` (plain data, 16 bytes at
+  most); tuples and arrays always move. The cost is visible on purpose.
 - The compiler-provided types (`Shared` with `Local`/`Readers`/`Mutex`,
   `Rack`+`Link`, `Heap`, `Atomic*`, `string`) are a closed set users can't
   build or extend, with no unsafe hatch. The compiler may add to it.

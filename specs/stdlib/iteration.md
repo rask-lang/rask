@@ -26,7 +26,7 @@ Four iteration modes per collection: value (default, read-only), mutable (read-w
 
 | Rule | Description |
 |------|-------------|
-| **A1: Copy out** | `collection[i]` copies T when T: Copy (≤16 bytes) |
+| **A1: Copy out** | `collection[i]` copies T when T: Copy |
 | **A2: Field copy** | `collection[i].field` copies field when field: Copy |
 | **A3: Expression borrow** | `collection[i].method()` borrows for call, released at `;` |
 | **A4: No move** | `collection[i]` where T: !Copy never moves the element out. Bound with `let` it's a read-only view (mem.borrowing/E4); stored, returned or bound `mut` it's a compile error. Use `.clone()`, `remove` or `.take_all()` to get one of your own |
@@ -217,7 +217,7 @@ while files.pop()? as file { try file.close() }
 
 | Rule | Description |
 |------|-------------|
-| **K1: Keys copied** | `for (k, v) in map` copies keys (required K: Copy) to allow lookup. Non-Copy keys: use `.take_all()` |
+| **K1: Keys copied or lent** | `for (k, v) in map` hands the loop a copy of each key when `K` copies. A key that moves (a tuple, an unannotated struct) is lent for the iteration, as the value is: read it, pass it on, `.clone()` it to keep it |
 | **K2: Float key warning** | `Map<f32, V>` and `Map<f64, V>` produce a compile-time warning. NaN != NaN breaks map lookup invariants |
 
 <!-- test: skip -->
@@ -230,6 +230,11 @@ for (id, count) in counts {
 // OK: string keys (Copy), borrowed values
 for (key, value) in config {
     print(key, value)
+}
+
+// OK: a tuple key moves, so the loop lends it
+for (pos, tile) in tiles {
+    draw(pos.0, pos.1, tile)
 }
 ```
 
