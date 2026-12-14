@@ -73,6 +73,7 @@ pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer)] = &[
     // Types and memory
     ("resource", ArgForm::Exprs, Writer::Anyone),
     ("unique", ArgForm::Exprs, Writer::Anyone),
+    ("local", ArgForm::Exprs, Writer::Anyone), // mem.resources/RL1
     ("small", ArgForm::Exprs, Writer::Anyone),
     ("layout", ArgForm::Exprs, Writer::Anyone),
     ("packed", ArgForm::Exprs, Writer::Anyone),

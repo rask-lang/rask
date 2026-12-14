@@ -138,17 +138,18 @@ RaskTask *rask_task_new(void) {
 }
 
 // A closure bound to its task may not reach another one. The checker refuses
-// a link or a `Local` box a task block names; this catches the two it can't
-// see: a block in a generic body whose `T` turned out to be one (checked as
-// the task adopts the block), and a closure value the block captured, which
-// carries what it captured out of sight (checked by lowering for each one).
+// a link, a `Local` box or a `@local` value a task block names; this catches
+// the two it can't see: a block in a generic body whose `T` turned out to be
+// one (checked as the task adopts the block), and a closure value the block
+// captured, which carries what it captured out of sight (checked by lowering
+// for each one).
 void rask_closure_refuse_crossing(void *closure_base) {
     if (rask_closure_task_bound(closure_base)) {
-        rask_panic("spawn: this task would hold a link or a `Local` box, and "
-                   "another task would then reach what this one still can "
-                   "[mem.ownership/T2, conc.sync/SH7]. Copy the values the "
-                   "task needs out before spawning, or use a Mutex or Readers "
-                   "box");
+        rask_panic("spawn: this task would hold a link, a `Local` box or a "
+                   "`@local` value, and another task would then reach what "
+                   "this one still can [mem.ownership/T2, conc.sync/SH7, "
+                   "mem.resources/RL1]. Copy the values the task needs out "
+                   "before spawning, or use a Mutex or Readers box");
     }
 }
 

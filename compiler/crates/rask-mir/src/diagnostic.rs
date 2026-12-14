@@ -725,6 +725,26 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                          what makes it safe to reach for [conc.sync/SH7]",
                     )
             }
+            LocalValueSent { name, ty, marked } => {
+                let label = if ty == marked {
+                    format!("`{marked}` is declared `@local`")
+                } else {
+                    format!("a `{ty}` holds a `{marked}`, which is declared `@local`")
+                };
+                Diagnostic::error(format!("`{name}` stays on the task that made it"))
+                    .with_code("E0993")
+                    .with_primary(self.span, label)
+                    .with_fix(format!(
+                        "make the `{marked}` inside the task, or keep it here and send the \
+                         task what it needs from it"
+                    ))
+                    .with_why(
+                        "`@local` says a value reaches state no lock guards, usually \
+                         inside a C library, that other values reach too. Moved to \
+                         another task, it and the ones left behind could be used at the \
+                         same time [mem.resources/RL1]",
+                    )
+            }
             ParallelArgsConflict { what, other_span } => {
                 let d = Diagnostic::error("these arguments may run at the same time, and they race".to_string())
                     .with_code("E0964")
@@ -808,19 +828,21 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     )
             }
             SideTaskBound { name, other, other_span, .. } => {
-                Diagnostic::error("a task and the code beside it both name a value that has to stay on one thread".to_string())
+                Diagnostic::error("a task and the code beside it both name a value only one task may use at a time".to_string())
                     .with_code("E0961")
                     .with_primary(self.span, side_label(name, "used here", "", " is used here"))
                     .with_secondary(*other_span, side_label(other, "and here, maybe at the same time", "and ", " here, maybe at the same time"))
                     .with_fix(
-                        "use the `Local` box, or the function value, on one side only; a \
-                         box both sides need can be `Shared.new(…)`, which locks",
+                        "use the `Local` box, the `@local` value or the function value on \
+                         one side only; a box both sides need can be `Shared.new(…)`, \
+                         which locks",
                     )
                     .with_why(
-                        "a `Local` box takes no lock, and a function value the checker \
-                         can't see into may touch the same graph or box the other block \
-                         uses. On one side that's one thread at a time; across both it's a \
-                         race [conc.async/B3]",
+                        "a `Local` box takes no lock, two `@local` values may reach the \
+                         same state behind them, and a function value the checker can't \
+                         see into may touch the same graph or box the other block uses. \
+                         On one side that's one thread at a time; across both it's a race \
+                         [conc.async/B3, mem.resources/RL3]",
                     )
             }
             LinkSent { name, ty, bare_link } => {

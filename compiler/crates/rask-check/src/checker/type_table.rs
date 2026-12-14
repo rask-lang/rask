@@ -18,6 +18,8 @@ pub enum TaskBound {
     Link,
     /// Only ever answered by `side_bound` and `holds_rack`.
     Rack,
+    /// A struct or enum declared `@local` (mem.resources/RL1).
+    Marked(TypeId),
 }
 
 /// Which question `task_bound_inner` answers.
@@ -2392,9 +2394,10 @@ impl TypeTable {
     }
 
     /// Why a value of this type has to stay on the task that made it, if it
-    /// does: it's a `Local` box, which takes no lock (conc.sync/SH7), or it
-    /// carries a link (`mem.ownership/T2`). A `Readers` or `Mutex` box may
-    /// cross whatever it holds.
+    /// does: it's a `Local` box, which takes no lock (conc.sync/SH7), its
+    /// declaration says `@local` (mem.resources/RL1), or it carries a link
+    /// (`mem.ownership/T2`). A `Readers` or `Mutex` box may cross whatever
+    /// else it holds.
     ///
     /// The one test for it. The checker asks at a `spawn` and for every
     /// closure literal; monomorphization asks again for a closure in a generic
@@ -2425,8 +2428,9 @@ impl TypeTable {
         self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Racks).is_some()
     }
 
-    /// Whether a value of this type is or holds a `Local` box, however deep,
-    /// whatever links or racks sit beside it (conc.async/B3).
+    /// Whether a value of this type is or holds a `Local` box or a `@local`
+    /// value, however deep, whatever links or racks sit beside it
+    /// (conc.async/B3).
     pub fn holds_local_box(&self, ty: &Type) -> bool {
         self.task_bound_inner(ty, &mut Vec::new(), BoundMode::LocalBoxes).is_some()
     }
@@ -2474,16 +2478,19 @@ impl TypeTable {
         }
     }
 
-    /// The walk behind `task_bound`: the first `Local` box or `Link` anywhere
-    /// in the type — itself, in an option or a container, in a field of a
-    /// struct or enum it holds, inside a locking `Shared`. A link is a node's
-    /// address (`mem.ownership/T2`) and a `Local` box takes no lock
-    /// (`conc.sync/SH7`), and either keeps the whole value on its task however
-    /// deep it sits. The top of the type used to be the only place a `Local`
-    /// box was looked for, so one field down crossed a spawn unseen (#1669).
+    /// The walk behind `task_bound`: the first `Local` box, `@local` type or
+    /// `Link` anywhere in the type — itself, in an option or a container, in a
+    /// field of a struct or enum it holds, inside a locking `Shared`. A link is
+    /// a node's address (`mem.ownership/T2`), a `Local` box takes no lock
+    /// (`conc.sync/SH7`) and a `@local` value reaches state no lock guards
+    /// (`mem.resources/RL1`); any of them keeps the whole value on its task
+    /// however deep it sits. The top of the type used to be the only place a
+    /// `Local` box was looked for, so one field down crossed a spawn unseen
+    /// (#1669).
     ///
-    /// A `Rack` isn't walked: moving the whole rack takes its nodes' links with
-    /// the nodes they point at, which is how `snapshot()` hands a graph over.
+    /// A `Rack`'s nodes are walked for boxes and marks only. Their links move
+    /// with the nodes they point at, which is how `snapshot()` hands a graph
+    /// over; a `Local` box in a node is as lockless there as anywhere (#2207).
     fn task_bound_inner(&self, ty: &Type, seen: &mut Vec<TypeId>, mode: BoundMode) -> Option<TaskBound> {
         if let Some(args) = self.shared_args(ty) {
             if matches!(mode, BoundMode::Task | BoundMode::Side | BoundMode::LocalBoxes)
@@ -2494,7 +2501,18 @@ impl TypeTable {
         }
         let generic = |base: &str, args: &[GenericArg], seen: &mut Vec<TypeId>| match base {
             "Link" => (!matches!(mode, BoundMode::Racks | BoundMode::LocalBoxes)).then_some(TaskBound::Link),
-            "Rack" => matches!(mode, BoundMode::Side | BoundMode::Racks).then_some(TaskBound::Rack),
+            "Rack" => match mode {
+                BoundMode::Side | BoundMode::Racks => Some(TaskBound::Rack),
+                BoundMode::Store => None,
+                // What was seen outside the rack was asked about its links
+                // too, so the nodes get a list of their own.
+                BoundMode::Task => args.iter().find_map(|a| match a {
+                    GenericArg::Type(t) => self.task_bound_inner(t, &mut Vec::new(), BoundMode::LocalBoxes),
+                }),
+                BoundMode::LocalBoxes => args.iter().find_map(|a| match a {
+                    GenericArg::Type(t) => self.task_bound_inner(t, seen, mode),
+                }),
+            },
             // A buffer's links aren't edges, and it can't delete anything; it
             // still may not cross to another task, where its rack isn't.
             "Staged" if mode != BoundMode::Task => None,
@@ -2530,7 +2548,13 @@ impl TypeTable {
             return None;
         }
         seen.push(id);
+        let stays = matches!(mode, BoundMode::Task | BoundMode::Side | BoundMode::LocalBoxes);
         match self.types.get(id.0 as usize) {
+            Some(TypeDef::Struct { attrs, .. } | TypeDef::Enum { attrs, .. })
+                if stays && attrs.iter().any(|a| a.is("local")) =>
+            {
+                Some(TaskBound::Marked(id))
+            }
             Some(TypeDef::Struct { fields, .. }) => {
                 fields.iter().find_map(|(_, t)| self.task_bound_inner(t, seen, mode))
             }

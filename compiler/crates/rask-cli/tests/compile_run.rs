@@ -3043,16 +3043,33 @@ fn error_resource_unconsumed_in_test_body() {
 // is what makes it safe to reach for: taking one to a second task doesn't
 // compile. The default and both explicit locks pass, so the test also pins down
 // that the error is about `Local` and not about `spawn`.
+// A `@local` value moved to another task (mem.resources/RL1, E0993), and a
+// `@local` family named on both sides of a joined task (RL3, E0961).
+#[test]
+fn error_a_local_value_cannot_be_sent() {
+    let (failed, out) = compile_error_output("local_value_sent.rk");
+    assert!(failed, "sending a `@local` value must be rejected: {}", out);
+    assert_eq!(out.matches("error[E0993]").count(), 11, "one per carrying task: {}", out);
+    assert_eq!(out.matches("error[E0961]").count(), 2, "the two split families: {}", out);
+    assert!(
+        out.contains("a `Rack<Cursor>` holds a `Cursor`, which is declared `@local`"),
+        "the message has to name the marked type and what holds it: {}",
+        out
+    );
+    assert!(!out.contains("made_inside") && !out.contains("lent_whole"), "the legal shapes compile: {}", out);
+}
+
 #[test]
 fn error_a_task_local_shared_cannot_be_sent() {
     let (failed, out) = compile_error_output("local_shared_sent.rk");
     assert!(failed, "sending a `Local` box must be rejected: {}", out);
-    // The bare `Shared.local` capture and the one a struct field down (#1669);
-    // neither the default nor the `mutex` box is reported.
+    // The bare `Shared.local` capture, the one a struct field down (#1669)
+    // and the one in a rack node (#2207); neither the default nor the `mutex`
+    // box is reported.
     assert_eq!(
         out.matches("error[E0346]").count(),
-        2,
-        "exactly the two `Shared.local` captures, not the default or the `mutex` one: {}",
+        3,
+        "exactly the three `Shared.local` captures, not the default or the `mutex` one: {}",
         out
     );
     assert!(
@@ -5094,13 +5111,14 @@ fn a_task_bound_closure_is_refused_at_spawn() {
     for (fixture, line) in [
         ("spawn_returned_closure_with_link.rk", 23),
         ("spawn_field_closure_with_local_box.rk", 20),
+        ("spawn_field_closure_with_local_value.rk", 25),
     ] {
         for mode in ["--interp", "--native"] {
             let (stdout, stderr, code) = run_capture(mode, fixture);
             assert_ne!(code, 0, "{mode} {fixture}: the spawn has to fail; stdout: {stdout}");
             assert!(stdout.starts_with("before"), "{mode} {fixture}: {stdout}");
             assert!(
-                stderr.contains("this task would hold a link or a `Local` box"),
+                stderr.contains("this task would hold a link, a `Local` box or a `@local` value"),
                 "{mode} {fixture}: {stderr}",
             );
             assert!(stderr.contains(&format!("{fixture}:{line}:")), "{mode} {fixture}: {stderr}");
@@ -5120,7 +5138,7 @@ fn a_task_bound_closure_is_refused_at_spawn() {
             assert_ne!(code, 0, "{mode} {fixture}: the link spawn has to fail; stdout: {stdout}");
             assert_eq!(stdout, "1\nbefore\n", "{mode} {fixture}");
             assert!(
-                stderr.contains("this task would hold a link or a `Local` box"),
+                stderr.contains("this task would hold a link, a `Local` box or a `@local` value"),
                 "{mode} {fixture}: {stderr}",
             );
             assert!(stderr.contains(&format!("{fixture}:{line}:")), "{mode} {fixture}: {stderr}");
@@ -5160,7 +5178,7 @@ fn a_task_bound_closure_is_refused_at_spawn() {
             assert_ne!(code, 0, "{mode} {file}: the spawn has to fail; stdout: {stdout}");
             assert_eq!(stdout, "1\nbefore\n", "{mode} {file}");
             assert!(
-                stderr.contains("this task would hold a link or a `Local` box"),
+                stderr.contains("this task would hold a link, a `Local` box or a `@local` value"),
                 "{mode} {file}: {stderr}",
             );
             assert!(stderr.contains(&format!("{file}:{line}:")), "{mode} {file}: {stderr}");

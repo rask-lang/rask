@@ -248,6 +248,16 @@ pub enum OwnershipErrorKind {
         name: String,
     },
 
+    /// mem.resources/RL1: a value whose type, or a type inside it, is
+    /// declared `@local`, captured by a task block.
+    LocalValueSent {
+        name: String,
+        /// The variable's type as written.
+        ty: String,
+        /// The `@local` type.
+        marked: String,
+    },
+
     /// conc.async/B4: two arguments a callee may use at the same time conflict.
     ParallelArgsConflict {
         what: String,
