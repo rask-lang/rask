@@ -37,7 +37,7 @@ func grep(path: string, pat: string) -> void or io.IoError {
 
 What it costs:
 
-- More `.clone()` calls. Anything over 16 bytes copies only when you ask.
+- More `.clone()` calls. A struct copies only when declared `@copies`, and only small plain data may be.
 - Functions return owned values, never references.
 - Graphs live in a `Rack<T>`, and fields hold a `Link<T>`, not a pointer.
 

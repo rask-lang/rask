@@ -17,6 +17,7 @@ struct Arr {
     to: [Link<Leaf>?; 2]
 }
 
+@copies
 struct Cursor {
     at: Link<Leaf>?
 }

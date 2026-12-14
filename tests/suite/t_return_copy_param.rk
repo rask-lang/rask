@@ -7,7 +7,9 @@
 // two releases of one string, and the second result read freed memory
 // (#1447). The recursion keeps `id` from being inlined, which hid it.
 
+@copies
 struct Line { text: string }
+@copies
 struct Wrap { line: Line }
 
 func heap(s: string) -> string {

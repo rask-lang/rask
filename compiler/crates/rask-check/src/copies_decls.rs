@@ -31,7 +31,7 @@ pub fn check(decls: &[Decl], typed: &TypedProgram) -> Vec<TypeError> {
             found.push(TypeError::CopiesResource { type_name: name.to_string(), span: attr.span });
             continue;
         }
-        let Some(id) = typed.types.get_type_id(name) else { continue };
+        let Some(id) = typed.types.declared_type(decl.id) else { continue };
         let fields = declared_fields(decl, typed, id);
         let params: Vec<&str> = type_params.iter().map(|p| p.name.as_str()).collect();
         let is_param = |n: &str| params.contains(&n);

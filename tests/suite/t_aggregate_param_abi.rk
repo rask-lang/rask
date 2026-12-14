@@ -35,6 +35,7 @@ extend Priority {
     }
 }
 
+@copies
 struct Id { public value: u64 }
 
 struct Task {

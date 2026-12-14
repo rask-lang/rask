@@ -5,6 +5,7 @@
 // went in at the end of the block, after the vector's free that an earlier
 // pass had put ahead of the return, and it cloned strings already freed.
 
+@copies
 struct One {
     s: string
 }

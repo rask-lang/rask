@@ -9,9 +9,10 @@
 // write-back gives the slot its references back, and the caller gets the
 // same strings, so it needs references of its own.
 //
-// A struct of one string is Copy too, so `let tmp = lines[0]` is the same
+// A `@copies` struct of one string copies too, so `let tmp = lines[0]` is the same
 // case one level in; `t_copy_owns_its_strings.rk` has more of those.
 
+@copies
 struct Line {
     text: string
 }

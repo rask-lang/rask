@@ -5,6 +5,7 @@
 // (including `Config {}` when everything has one), nesting, structs in a Vec,
 // and equality. Methods are a week-one topic and live in `t_week_methods.rk`.
 
+@copies
 struct Point {
     x: i32
     y: i32

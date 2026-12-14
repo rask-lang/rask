@@ -5,11 +5,13 @@
 // `*p.add(i)`. Both read or write through the pointer, so both need `unsafe`
 // (mem.unsafe). A write lands in the memory pointed at.
 
+@copies
 struct Size {
     w: i32
     h: i32
 }
 
+@copies
 struct Frame {
     size: Size
     id: i64
@@ -67,6 +69,7 @@ test "p[i] steps by the element's size" {
     assert v[0].w == 1
 }
 
+@copies
 struct Guid {
     id: i32
     data: [u8; 4]

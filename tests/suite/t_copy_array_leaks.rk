@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// Copy arrays and structs holding strings, stored into fields and literals.
+// Cloned arrays and `@copies` structs holding strings, stored into fields and
+// literals.
 // Each of these answered correctly and leaked a string natively; the leak gate
 // runs this file.
 //
@@ -23,6 +24,7 @@ struct Hop {
     opt: [string; 1] or none
 }
 
+@copies
 struct Pt {
     s: string
 }
@@ -51,9 +53,9 @@ test "an element stored through a field, in a loop" {
 test "an optional array field written over and over" {
     let src = One(one: [mk(1)])
     mut h = Hop(opt: none)
-    h.opt = src.one
+    h.opt = src.one.clone()
     h.opt = [mk(5)]
-    h.opt = src.one
+    h.opt = src.one.clone()
     assert src.one[0] == mk(1)
 }
 

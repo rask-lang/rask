@@ -9,11 +9,13 @@
 
 import std.reflect
 
+@copies
 struct Point {
     x: i32
     y: i32
 }
 
+@copies
 struct Mixed {
     a: u8
     b: i64
@@ -24,6 +26,7 @@ struct Nested {
     flag: u8
 }
 
+@copies
 struct Pair<T> {
     first: T
     second: T
@@ -52,7 +55,7 @@ test "padding counts" {
     assert reflect.size_of<Mixed>() == 16
     assert reflect.align_of<Mixed>() == 8
     assert reflect.is_copy<Mixed>()
-    // 16 bytes of Mixed, then a byte, padded to 8: over the threshold.
+    // 16 bytes of Mixed, then a byte, padded to 8, and not `@copies`.
     assert reflect.size_of<Nested>() == 24
     assert !reflect.is_copy<Nested>()
 }
@@ -61,6 +64,7 @@ test "a generic instance has its own size" {
     assert reflect.size_of<Pair<u8>>() == 2
     assert reflect.size_of<Pair<i64>>() == 16
     assert reflect.size_of<Pair<string>>() == 32
+    // A `@copies` generic copies where it fits in 16 bytes (mem.value/CP5).
     assert reflect.is_copy<Pair<i64>>()
     assert !reflect.is_copy<Pair<string>>()
 }

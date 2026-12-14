@@ -18,6 +18,7 @@
 // An ordinary function was right only because it got inlined first, which is
 // why this file calls one that doesn't.
 
+@copies
 struct Pay {
     public a: i64
 }
@@ -68,11 +69,12 @@ test "an enum through a closure parameter" {
     assert f(x).name() == "Red"
 }
 
-// A tuple is an aggregate too, and word-sized here.
+// A tuple is an aggregate too. It moves (VS5c), so the closure only borrows
+// it and hands back a clone, like `Big` above.
 test "a tuple through a closure parameter" {
     let x = (42, 7)
     let f = |p: (i64, i64)| {
-        return p
+        return p.clone()
     }
     assert f(x).0 == 42
 }

@@ -425,7 +425,9 @@ impl TypeTable {
             return MoveCause::Unknown;
         }
         let plain = |t: &Type| self.plain_verdict_with(t, is_param, param_is_copy) == CopyVerdict::Copy;
-        let size = self.copy_size(ty, is_param);
+        // Sized only once every part is plain data: a type holding a `Vec`
+        // moves whatever its size, and sizing a generic body's type warns.
+        let size = || self.copy_size(ty, is_param);
         let (base, args) = match ty {
             Type::Named(id) => (*id, &[][..]),
             Type::Generic { base, args } => (*base, &args[..]),
@@ -433,12 +435,12 @@ impl TypeTable {
                 return MoveCause::Tuple {
                     type_name,
                     parts: parts.iter().map(|p| format!("{}", self.display_type_names(p))).collect(),
-                    fits: parts.iter().all(plain) && size <= 16,
+                    fits: parts.iter().all(plain) && size() <= 16,
                 }
             }
-            Type::Array { elem, .. } => return MoveCause::Array { type_name, fits: plain(elem) && size <= 16 },
+            Type::Array { elem, .. } => return MoveCause::Array { type_name, fits: plain(elem) && size() <= 16 },
             ty if ty.is_option() => return self.move_cause(ty.as_option().unwrap(), is_param, param_is_copy),
-            Type::SimdVector { .. } => return MoveCause::SizeExceedsThreshold { type_name, size },
+            Type::SimdVector { .. } => return MoveCause::SizeExceedsThreshold { type_name, size: size() },
             _ => return MoveCause::Unknown,
         };
         // The compiler-provided generics have no fields to blame.
@@ -460,13 +462,19 @@ impl TypeTable {
         };
         let subst = Self::generic_field_subst(type_params, args);
         let all_plain = field_types.iter().all(|t| plain(&Self::substitute_generic_field(t, &subst)));
-        match (copies, all_plain, size <= 16) {
-            (_, true, false) => MoveCause::SizeExceedsThreshold { type_name, size },
-            (false, true, true) => MoveCause::NotDeclaredCopies { type_name, fits: Some(size) },
-            (false, false, _) => MoveCause::NotDeclaredCopies { type_name, fits: None },
-            (true, false, _) => MoveCause::OwnsHeapMemory { type_name },
+        if !all_plain {
+            return if copies {
+                MoveCause::OwnsHeapMemory { type_name }
+            } else {
+                MoveCause::NotDeclaredCopies { type_name, fits: None }
+            };
+        }
+        let size = size();
+        match (copies, size <= 16) {
+            (_, false) => MoveCause::SizeExceedsThreshold { type_name, size },
+            (false, true) => MoveCause::NotDeclaredCopies { type_name, fits: Some(size) },
             // A `@copies` type of plain data within the cap copies.
-            (true, true, true) => MoveCause::Unknown,
+            (true, true) => MoveCause::Unknown,
         }
     }
 }

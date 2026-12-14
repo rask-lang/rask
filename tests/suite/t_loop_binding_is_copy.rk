@@ -23,12 +23,13 @@
 // Spec: mem.ownership — a Copy value is copied at every use, so there is
 // nothing to move and nothing to clone.
 
+@copies
 struct Point {
     public x: i64
     public y: i64
 }
 
-// Over 16 bytes, so genuinely not Copy and genuinely moved by a push.
+// Over 16 bytes, so it can't be `@copies` and a push moves it.
 struct Wide {
     public a: i64
     public b: i64
@@ -70,9 +71,9 @@ test "mem.ownership — a string binding, which is Copy by std.strings/S1" {
     assert seen[0] == "a word long enough to allocate"
 }
 
-// A small struct: Copy by the 16-byte threshold, so pushing one leaves the
+// A small struct declared `@copies`, so pushing one leaves the
 // binding readable.
-test "mem.ownership — a Copy struct binding" {
+test "mem.ownership — a `@copies` struct binding" {
     let pts: Vec<Point> = [Point(x: 1, y: 2), Point(x: 3, y: 4)]
     mut out: Vec<Point> = []
     mut sum = 0

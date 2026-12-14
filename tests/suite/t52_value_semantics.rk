@@ -1,26 +1,28 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// Value semantics: Copy vs move, explicit .clone() independence, the 16-byte
-// threshold. Spec: mem.value (VS1-VS7), mem.ownership (O1-O4).
+// Value semantics: copy vs move, explicit .clone() independence, the 16-byte
+// cap on `@copies`. Spec: mem.value (VS1-VS7, CP1-CP6), mem.ownership (O1-O4).
 //
 // Extends t14_ownership.rk (which covers read-only copy of primitives, string,
 // small structs, plus vec move/clone). This file adds mutation-independence
-// after clone, the >16-byte move boundary, and a 16-byte tuple copy.
+// after clone, the >16-byte move boundary, and a tuple that moves.
 //
 // Implicit-copy independence (`mut b = a; b.x = 1` leaves `a` untouched) is
 // exercised below — the interpreter used to alias the source storage (#401).
 
+@copies
 struct Point {
     x: i32
     y: i32
 }
 
-// Exactly 16 bytes: two i64. Copy-eligible (VS1, VS6).
+// Exactly 16 bytes: two i64. At the `@copies` cap (CP3).
+@copies
 struct Vec2 {
     x: i64
     y: i64
 }
 
-// 32 bytes > 16: move-only (VS1 size boundary).
+// 32 bytes > 16: over the cap, so it can't be `@copies` and moves (CP3).
 struct Big {
     a: i64
     b: i64
@@ -56,13 +58,14 @@ test "mem.value/VS1 — large struct clone is independent" {
     assert b.a == 99
 }
 
-// --- 16-byte tuple is Copy: both bindings usable (VS1, VS6) ---
+// --- A tuple moves, whatever its size; `.clone()` keeps both (VS5c) ---
 
-test "mem.value/VS6 — 16-byte tuple copies, both readable" {
+test "mem.value/VS5c — a tuple moves; a clone keeps both readable" {
     let t = (100i64, 200i64)
-    let u = t
-    assert t.0 == 100
-    assert u.1 == 200
+    let u = t.clone()
+    let w = t
+    assert u.0 == 100
+    assert w.1 == 200
 }
 
 // --- >16-byte struct moves; the new binding owns the value (mem.ownership/O2) ---

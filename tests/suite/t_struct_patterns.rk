@@ -10,6 +10,7 @@
 // A field pattern either tests a value or binds one, and a bound field takes the
 // same shorthand as construction: `y` means `y: y`.
 
+@copies
 struct Point {
     public x: i64
     public y: i64

@@ -37,7 +37,7 @@ func main() {
 
 ## Ownership and values
 
-Everything is a value with exactly one owner (`mem.ownership`). Assignment copies types ≤16 bytes whose fields are all Copy; larger types **move**, and the source binding becomes invalid. The threshold is fixed.
+Everything is a value with exactly one owner (`mem.ownership`). Numbers, `bool`, `char`, `string`, `bytes`, `Link<T>` and payload-free enums copy on assignment. A struct or enum copies only when declared `@copies`, which it may be when it holds plain data of 16 bytes at most. Everything else **moves**, tuples and fixed arrays included, and the source binding becomes invalid.
 
 <!-- test: parse -->
 ```rask
@@ -52,8 +52,9 @@ eat(v)                             // `v` is gone after this — the next use is
 ```
 
 - `string` is Copy (16 bytes, immutable, refcounted) — pass it freely, never `.clone()` it.
-- A `Link<T>` is one word and Copy — pushing one into a `Vec` leaves you holding it. Explicit `.clone()` for everything over 16 bytes is deliberate design; don't work around it (`mem.value-semantics`).
-- `discard x` drops early and invalidates the binding. `@unique` forces move-only.
+- A `Link<T>` is one word and Copy — pushing one into a `Vec` leaves you holding it. Explicit `.clone()` for everything that moves is deliberate design; don't work around it (`mem.value-semantics`).
+- `@copies` goes on the line before `struct`/`enum`. With it, `struct Point { x: i32, y: i32 }` copies; without it, `Point` moves. `T?` copies when `T` does.
+- `discard x` drops early and invalidates the binding.
 
 ## Borrowing and access
 

@@ -8,6 +8,7 @@ func mk(i: i64) -> string {
     return "item-{i}-long-enough-to-live-on-the-heap"
 }
 
+@copies
 struct Pt {
     s: string
 }

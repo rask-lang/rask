@@ -15,6 +15,7 @@
 // borrows it, so those return a `.clone()` (E0907, #1449). The result still
 // comes back through the closure call site.
 
+@copies
 struct Small {
     public a: i64
 }
@@ -32,11 +33,13 @@ struct Mixed {
 
 // Narrower than a word. The callee hands back a whole word regardless, so the
 // call site has to copy out only the bytes this actually has.
+@copies
 struct Pair8 {
     public a: u8
     public b: u8
 }
 
+@copies
 struct Pair32 {
     public a: i32
     public b: i32

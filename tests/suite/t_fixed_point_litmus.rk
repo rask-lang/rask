@@ -15,6 +15,7 @@
 // stands alone: the upper 32 bits are the integer part, the lower 32 the
 // fraction.
 
+@copies
 struct Fixed {
     raw: i64
 }

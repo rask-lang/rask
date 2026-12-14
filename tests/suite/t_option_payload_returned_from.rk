@@ -69,6 +69,7 @@ func first_name() -> string {
     return "none"
 }
 
+@copies
 struct One {
     s: string
 }

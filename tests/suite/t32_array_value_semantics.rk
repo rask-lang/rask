@@ -1,43 +1,44 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// A fixed-size array `[T; N]` is a value: binding it, assigning it or reading
-// it out of a field gives the new owner a copy of its own. The interpreter
-// used to hand out the same storage, so a write through one name showed up in
-// the other (#1908). A `Vec` is a handle and still moves, not copies.
+// A fixed-size array `[T; N]` is a value that moves (VS5c): binding it hands
+// it over, and `.clone()` gives the new owner a copy of its own. The
+// interpreter used to hand out the same storage, so a write through one name
+// showed up in the other (#1908). A `Vec` is a handle and moves too, but
+// keeps one storage.
 
 struct Holder {
     one: [i64; 2]
 }
 
 func zero_first(mutate a: [i64; 2]) -> i64 {
-    let t = a
+    let t = a.clone()
     a[0] = 0
     return t[0]
 }
 
 func take_copy(a: [i64; 2]) -> i64 {
-    mut b = a
+    mut b = a.clone()
     b[0] = 100
     return b[0]
 }
 
-test "binding an array copies it" {
+test "a cloned array is its own" {
     mut a = [1, 2]
-    mut b = a
+    mut b = a.clone()
     b[0] = 9
     assert a[0] == 1
     assert b[0] == 9
 }
 
-test "a copy taken inside a mutate parameter keeps the old value" {
+test "a clone taken inside a mutate parameter keeps the old value" {
     mut a = [5, 6]
     let old = zero_first(mutate a)
     assert old == 5
     assert a[0] == 0
 }
 
-test "a copy read from a field does not follow later writes to the field" {
+test "a clone read from a field does not follow later writes to the field" {
     mut s = Holder(one: [3, 4])
-    let t = s.one
+    let t = s.one.clone()
     s.one[0] = 77
     assert t[0] == 3
     assert s.one[0] == 77
@@ -49,10 +50,10 @@ test "a by-value array argument is the callee's own" {
     assert a[0] == 1
 }
 
-test "assigning an array to a field copies it" {
+test "assigning a clone to a field leaves the source its own" {
     mut a = [1, 2]
     mut s = Holder(one: [0, 0])
-    s.one = a
+    s.one = a.clone()
     a[1] = 50
     assert s.one[1] == 2
 }

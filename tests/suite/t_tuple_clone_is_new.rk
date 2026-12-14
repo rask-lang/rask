@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// #2205: a tuple moves (mem.value/VS5c), so `.clone()` must build a second
+// value with its own strings, not hand back the first one.
+
+func dup<K: Cloneable>(a: K) -> K {
+    return a.clone()
+}
+
+test "a generic clone of a tuple is a second value" {
+    let t = ("left", 1)
+    let u = dup(t)
+    assert u.0 == "left"
+    assert t.0 == "left"
+}
+
+test "pushing clones of one tuple leaves it usable" {
+    let t = ("x".repeat(2), 2)
+    mut v: Vec<(string, i64)> = Vec.new()
+    for _ in 0..3 {
+        v.push(t.clone())
+    }
+    assert v.len() == 3
+    assert v[2].0 == "xx"
+    assert t.1 == 2
+}

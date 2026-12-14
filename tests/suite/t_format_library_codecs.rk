@@ -23,6 +23,7 @@ extend Bad {
 }
 
 // A port that refuses 0, and keeps its number private.
+@copies
 struct Port {
     private value: u16
 }

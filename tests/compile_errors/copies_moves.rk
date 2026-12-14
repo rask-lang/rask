@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// What moves under mem.value: a struct without `@copies`, however small; a
+// generic `@copies` type at an instantiation that doesn't qualify (CP5); a
+// tuple; a fixed array. Each move error says why the type moves.
+
+struct Point {
+    x: i32
+    y: i32
+}
+
+@copies
+struct Pair<T> {
+    a: T
+    b: T
+}
+
+func take_point(take p: Point) {}
+func take_pair(take p: Pair<string>) {}
+func take_tuple(take t: (i32, i32)) {}
+func take_array(take a: [i32; 4]) {}
+
+func main() {
+    let p = Point(x: 1, y: 2)
+    take_point(p)
+    // ERROR: Point has no `@copies`, so it moved [VS5] [E0800]
+    take_point(p)
+
+    // Pair<string> is 32 bytes, so this instantiation moves.
+    let pair = Pair<string>(a: "x", b: "y")
+    take_pair(pair)
+    // ERROR: Pair<string> is over 16 bytes [CP5] [E0800]
+    take_pair(pair)
+
+    let t = (1i32, 2i32)
+    take_tuple(t)
+    // ERROR: a tuple always moves [VS5c] [E0800]
+    take_tuple(t)
+
+    let a = [1i32, 2, 3, 4]
+    take_array(a)
+    // ERROR: a fixed array always moves [VS5c] [E0800]
+    take_array(a)
+}

@@ -7,6 +7,7 @@
 // captures now hands the caller references of its own, so calling it twice
 // doesn't free the capture under the closure.
 
+@copies
 struct Line { text: string }
 
 enum Slot {

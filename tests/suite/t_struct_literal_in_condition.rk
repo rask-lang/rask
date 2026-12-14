@@ -17,6 +17,7 @@
 // written at all (#1236).
 import sequence.Sequence
 
+@copies
 struct Pay {
     public a: i64
 }

@@ -7,6 +7,7 @@
 // tag (0), `"{ORIGIN.x}"` called `x_to_string`, `CFG.name.len()` called
 // `name_len`.
 
+@copies
 struct Point {
     public x: i64
     public y: i64

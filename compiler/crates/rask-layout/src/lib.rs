@@ -124,7 +124,7 @@ impl LayoutCache {
         Self { sizes: HashMap::new(), niches: Default::default(), target }
     }
 
-    /// For the copy rule and `@small`: 64-bit pointers whatever the target.
+    /// For the copy rule and `@copies`: 64-bit pointers whatever the target.
     pub fn for_copy_rule() -> Self {
         Self::new(rask_ast::Target::LP64)
     }
@@ -1368,7 +1368,7 @@ fn type_arg_key(
 }
 
 /// The one size model: what a type occupies in memory, laid out by the rules
-/// above. The copy rule (mem.value/VS1), `@small`, `reflect.size_of` and the
+/// above. The copy rule (mem.value/VS1), `@copies`, `reflect.size_of` and the
 /// `transmute` size test all read it, and codegen lays values out by the same
 /// functions, so a type has one size everywhere.
 

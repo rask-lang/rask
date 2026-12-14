@@ -9,6 +9,7 @@
 // user types don't yet round-trip on both backends (filed separately), so this
 // file sticks to the operators that do.
 
+@copies
 struct Version {
     major: i64
     minor: i64

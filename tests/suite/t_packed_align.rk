@@ -8,6 +8,7 @@
 import std.reflect
 
 @packed
+@copies
 struct Wire {
     tag: u8
     len: u32

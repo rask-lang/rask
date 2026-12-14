@@ -17,6 +17,7 @@ extend Bad {
     }
 }
 
+@copies
 struct Port {
     value: u16
 }

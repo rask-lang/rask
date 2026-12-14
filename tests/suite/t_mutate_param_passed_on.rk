@@ -9,10 +9,12 @@ struct World {
     vel: Vec<Vel>
 }
 
+@copies
 struct Pos {
     x: f64
 }
 
+@copies
 struct Vel {
     x: f64
 }

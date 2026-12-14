@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //
-// A struct holding one string is Copy. Copying one out of a vector and handing
+// A `@copies` struct holding one string copies. Copying one out of a vector and handing
 // the copy to something that keeps it (`out.push(t)`, a struct literal, a
 // `return`) shared the element's string without taking a reference, so both
 // owners released it: a double free under valgrind (#1414). Writing an element
 // back over its own slot (`v[0].n = 1`, `for mutate`) moves nothing and must
 // not take one either, or the string leaks.
 
+@copies
 struct Tag {
     name: string
 }
 
+@copies
 struct Holder {
     tag: Tag
 }

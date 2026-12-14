@@ -541,7 +541,7 @@ impl TypeChecker {
             if !Self::is_wrapper(&ty) || !is_concrete(&ty) {
                 continue;
             }
-            if Self::clones_by_copy(&ty) {
+            if self.clone_is_the_value(&ty) {
                 self.copied_clones.insert(call);
                 self.copied_reads.insert(recv);
                 continue;
@@ -625,11 +625,11 @@ impl TypeChecker {
             hash: self.type_has_method(ty, "hash").then(|| derived_fn_name("hash", n)),
             compare: (matches!(ty, Type::Tuple(_)) && self.type_has_method(ty, "compare"))
                 .then(|| derived_fn_name("compare", n)),
-            clone: (!Self::clones_by_copy(ty) && self.type_has_method(ty, "clone"))
+            clone: (!self.clone_is_the_value(ty) && self.type_has_method(ty, "clone"))
                 .then(|| derived_fn_name("clone", n)),
             methods: Vec::new(),
         };
-        if Self::clones_by_copy(ty) && self.type_has_method(ty, "clone") {
+        if self.clone_is_the_value(ty) && self.type_has_method(ty, "clone") {
             fns.methods.push(("clone".to_string(), super::type_defs::WrapperMethod::IsCopy));
         }
         // Registered before the bodies are written: one holding another
@@ -801,10 +801,7 @@ impl TypeChecker {
     /// Not `if v? as x { x.clone() } else { none }`: an `if` doesn't widen its
     /// branches to `T?`. A `T or E` goes through `generic_result_clone`.
     fn clone_of(&mut self, v: Expr, ty: &Type, params: &[String], prelude: &mut Vec<Stmt>) -> Expr {
-        // A `(i64, i64, i64)` clones by copying its bytes, but at 24 bytes it
-        // isn't Copy: read bare out of `self`, it is a view the new value
-        // would share (#1843). Its `.clone()` is that byte copy.
-        if Self::clones_by_copy(ty) && self.types.is_copy(ty) {
+        if self.clone_is_the_value(ty) {
             return v;
         }
         if Self::is_wrapper(ty) && Self::names_param(ty, params) {
@@ -985,6 +982,15 @@ impl TypeChecker {
         {
             *decl = fn_id;
         }
+    }
+
+    /// Whether `x.clone()` can be `x` itself: the bytes are the whole value
+    /// and the type copies. A tuple of scalars clones by copying its bytes,
+    /// but a tuple moves (VS5c), so reading it bare is a view of the original
+    /// (#1843) or a move of a borrowed one (#2205). Its clone builds a new
+    /// tuple from the parts.
+    fn clone_is_the_value(&self, ty: &Type) -> bool {
+        Self::clones_by_copy(ty) && self.types.is_copy(ty)
     }
 
     /// Whether copying the bytes is the whole of a clone: scalars, and the
