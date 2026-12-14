@@ -134,6 +134,17 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
     lent.then_some(Lender::Param { declared_at: d.at, is_mutate: mode == ParamMode::Mutate, of_closure: d.of_closure })
 }
 
+/// Where a resource handed on out of a place still lives.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Holder {
+    /// Inside `root`, which `lender` only lent this frame.
+    Lent { root: String, lender: Lender },
+    /// An element of `container`, which still holds it.
+    Element { container: String },
+    /// A node of a rack, reached through link `link`.
+    Node { link: String },
+}
+
 /// Who a borrowed value belongs to, for a task that would carry it off.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Loaner {
@@ -164,6 +175,12 @@ pub enum Finding {
     /// `take`, or a closure's capture.
     /// `to` is the callee's symbol when a call took it.
     GaveAwayBorrowed { name: String, at: Span, owner: Lender, to: Option<String> },
+    /// A resource read out of a place the frame doesn't own (a field of a
+    /// borrowed parameter, a container's element, a rack node's field)
+    /// handed on: closed, given away or returned, while the owner still
+    /// holds it and will close it again. `to` is the callee's symbol when a
+    /// call took it, `returned` when a return did.
+    GaveAwayPart { path: String, at: Span, holder: Holder, to: Option<String>, returned: bool },
     /// A value the frame doesn't own returned: its owner and the caller
     /// would both hold it.
     ReturnedBorrowed { name: String, at: Span, owner: Lender },
@@ -1366,6 +1383,7 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         })
         .collect();
     found.extend(carried);
+    found.extend(lent_parts(func, modes));
     found.extend(owned_field_drops(func));
     found.extend(func.dropped_parts.iter().cloned().map(Finding::DroppedPart));
     found.extend(func.chain_bindings.iter().map(|b| Finding::BoundMidChain {
@@ -1620,6 +1638,108 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
     frame
 }
 
+/// A resource handed on out of a place this frame doesn't own: `s.c.close()`
+/// with `s` borrowed, `v[0].close()`, `link.c.close()`, `return s.c`. The
+/// owner still holds the resource and closes it again (#2217). Handing on a
+/// whole borrowed variable is `Frame::give`'s; this is every part below one,
+/// at any depth, traced back through the field reads to where it lives.
+fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
+    if func.moving_parts.is_empty() || func.blocks.is_empty() {
+        return Vec::new();
+    }
+    let frame = move_frame(func, modes);
+    let mut def: HashMap<LocalId, Option<&MirStmtKind>> = HashMap::new();
+    for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+        if let Some(d) = uses::stmt_def(stmt) {
+            def.entry(d).and_modify(|k| *k = None).or_insert(Some(&stmt.kind));
+        }
+    }
+    let def_of = |l: LocalId| def.get(&l).copied().flatten();
+    // A temporary copy of a value is that value.
+    let copied_from = |l: LocalId| match def_of(l) {
+        Some(MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(b)), .. }) if !frame.keeps(l) => Some(*b),
+        _ => None,
+    };
+    let holder = |start: LocalId| -> Option<(String, Holder)> {
+        let mut part = start;
+        while !func.moving_parts.contains_key(&part) {
+            part = copied_from(part)?;
+        }
+        let path = func.moving_parts[&part].clone();
+        let mut cur = part;
+        let mut below = false;
+        loop {
+            match def_of(cur) {
+                Some(MirStmtKind::Assign { rvalue: MirRValue::Field { base: MirOperand::Local(b), byte_offset, .. }, .. }) => {
+                    if func.local_ty(*b).is_some_and(|t| t.as_link().is_some()) {
+                        let link = frame.name_of(frame.root.get(b).copied().unwrap_or(*b));
+                        return Some((path, Holder::Node { link }));
+                    }
+                    // Loading a by-pointer `mutate` parameter reads the
+                    // whole value, not a field of it.
+                    below |= !(frame.by_pointer(*b) && *byte_offset == Some(0));
+                    cur = *b;
+                }
+                // `v[i].c` borrowed in place: the element's address plus the
+                // field's offset.
+                Some(MirStmtKind::Assign {
+                    rvalue: MirRValue::BinaryOp { op: BinOp::Add, left: MirOperand::Local(b), .. },
+                    ..
+                }) => {
+                    below = true;
+                    cur = *b;
+                }
+                Some(MirStmtKind::Call { func: callee, args, .. }) if callee.returns_a_view() => {
+                    let held = callee.viewed_argument().and_then(|i| args.get(i)).and_then(uses::operand_local);
+                    let container = held.map(|c| frame.name_of(frame.root.get(&c).copied().unwrap_or(c))).unwrap_or_default();
+                    return Some((path, Holder::Element { container }));
+                }
+                _ => match copied_from(cur) {
+                    Some(b) => cur = b,
+                    None => break,
+                },
+            }
+        }
+        if !below {
+            return None;
+        }
+        let lender = frame.lender(cur, true)?;
+        Some((path, Holder::Lent { root: frame.name_of(cur), lender }))
+    };
+    let mut found = Vec::new();
+    for b in &func.blocks {
+        for stmt in &b.statements {
+            let (handed, to): (Vec<&MirOperand>, Option<String>) = match &stmt.kind {
+                MirStmtKind::Call { func: callee, .. } => (frame.handed_on(&stmt.kind), Some(callee.name.clone())),
+                MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => {
+                    if let Some((path, holder)) = holder(*interface_object) {
+                        found.push(Finding::GaveAwayPart { path, at: stmt.span, holder, to: None, returned: false });
+                    }
+                    continue;
+                }
+                _ => (frame.handed_on(&stmt.kind), None),
+            };
+            let returned = match &stmt.kind {
+                MirStmtKind::Assign { dst, .. } => frame.returned.contains(dst),
+                MirStmtKind::Store { addr, .. } => frame.returns_payload(*addr),
+                _ => false,
+            };
+            for l in handed.into_iter().filter_map(uses::operand_local) {
+                if let Some((path, holder)) = holder(l) {
+                    found.push(Finding::GaveAwayPart { path, at: stmt.span, holder, to: to.clone(), returned });
+                }
+            }
+        }
+        if let MirTerminatorKind::Return { value: Some(MirOperand::Local(l)) } = &b.terminator.kind {
+            if let Some((path, holder)) = holder(*l) {
+                found.push(Finding::GaveAwayPart { path, at: b.terminator.span, holder, to: None, returned: true });
+            }
+        }
+    }
+    found.dedup();
+    found
+}
+
 fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
     if (func.moving_locals.is_empty() && func.linear_locals.is_empty()) || func.blocks.is_empty() {
         return Vec::new();
@@ -1715,7 +1835,9 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         Finding::DropOfOwnedField { at, .. } => (at.start, at.end),
         Finding::DroppedPart(p) => (p.at.start, p.at.end),
         Finding::BoundMidChain { at, .. } => (at.start, at.end),
-        Finding::GaveAwayBorrowed { at, .. } | Finding::ReturnedBorrowed { at, .. } => (at.start, 0),
+        Finding::GaveAwayBorrowed { at, .. }
+        | Finding::ReturnedBorrowed { at, .. }
+        | Finding::GaveAwayPart { at, .. } => (at.start, 0),
         Finding::MutateLeftEmpty { consumed_at, .. } => (consumed_at.start, 0),
         Finding::EnsureMaybeConsumed { ensure_at: at, .. }
         | Finding::CommitDeferred { at, .. }

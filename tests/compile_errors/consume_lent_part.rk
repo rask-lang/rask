@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a resource given away out of a place the function doesn't own (#2217)
+//
+// Reading a field or an element doesn't take it out. Each function below closes,
+// hands on or returns a `Conn` that its owner (the caller, the vector, the rack)
+// still holds and closes again: native closed it twice, the interpreter panicked.
+// Taking the whole thing first (`take`, `v.remove(i)`, `rack.take(link)`) is
+// what makes the parts yours.
+
+import memory.Link
+
+@resource
+struct Conn { id: i64 }
+
+extend Conn {
+    func close(take self) { println("close {self.id}") }
+}
+
+@resource
+struct Slot { c: Conn }
+
+extend Slot {
+    func close(take self) { self.c.close() }
+}
+
+@resource
+struct Outer { s: Slot }
+
+func shut(take c: Conn) { c.close() }
+
+func peek(s: Slot) {
+    // ERROR: `s` is borrowed [E0994]
+    s.c.close()
+}
+
+func peek_deep(o: Outer) {
+    // ERROR: two fields down is still borrowed [E0994]
+    o.s.c.close()
+}
+
+func hand_back(s: Slot) -> Conn {
+    // ERROR: returning it gives it away too [E0994]
+    return s.c
+}
+
+func peek_node(s: Link<Slot>) {
+    // ERROR: the rack still holds the node [E0994]
+    s.c.close()
+}
+
+func elements(v: Vec<Slot>) {
+    // ERROR: still in `v` [E0994]
+    v[0].c.close()
+    // ERROR: the whole element is still in `v` [E0994]
+    v[0].close()
+    for s in v {
+        // ERROR: the loop only lends each element [E0994]
+        s.c.close()
+    }
+}
+
+func nodes(a: Link<Slot>) {
+    // ERROR: binding it is taking it [E0994]
+    let c = a.c
+    c.close()
+    // ERROR: a `take` parameter takes it [E0994]
+    shut(a.c)
+}
+
+func main() {
+}

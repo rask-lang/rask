@@ -894,6 +894,26 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         (K::ConsumeBorrowedPart { name, from, matched_at, sink: None }, at)
                     }
                 },
+                Finding::GaveAwayPart { path, at, holder, to, returned } => {
+                    use rask_mir::check::Holder;
+                    use rask_mir::check::error::LentPlace as P;
+                    let place = match holder {
+                        Holder::Lent { root, lender } => match lender {
+                            Lender::Param { declared_at, is_mutate, of_closure } => {
+                                P::Param { root, declared_at, is_mutate, of_closure }
+                            }
+                            Lender::Capture { closure_at, .. } => P::Capture { root, closure_at },
+                            Lender::Const => P::Const { root },
+                            Lender::LoopItem { collection, loop_at } => P::LoopItem { root, collection, loop_at },
+                            Lender::SequenceItem { source, loop_at } => P::LoopItem { root, collection: source, loop_at },
+                            Lender::Part { from, matched_at, .. } => P::Part { root, from, matched_at },
+                        },
+                        Holder::Element { container } => P::Element { container },
+                        Holder::Node { link } => P::Node { link },
+                    };
+                    let sink = to.and_then(|t| written.get(t.as_str()).map(|w| w.to_string()));
+                    (K::ConsumeLentPart { path, place, sink, returned }, at)
+                }
                 Finding::ReturnedBorrowed { name, at, owner } => match owner {
                     Lender::Param { declared_at, is_mutate, of_closure } => (
                         K::BorrowedFieldEscapes {
