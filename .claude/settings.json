@@ -1,5 +1,6 @@
 {
   "autoCompactWindow": 250000,
+  "advisorModel": "fable",
   "hooks": {
     "SessionStart": [
       {
