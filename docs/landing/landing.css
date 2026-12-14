@@ -180,6 +180,12 @@ nav a:hover { color: var(--accent); }
     tab-size: 4;
 }
 
+/* A terminal transcript: the prompt and the failure in the code palette. */
+.terminal pre { white-space: pre-wrap; overflow-wrap: break-word; }
+.terminal .prompt { color: var(--c-cmt); user-select: none; }
+.terminal .bad { color: var(--c-bad); }
+.terminal .replay { color: var(--c-ty); }
+
 /* A runnable example, upgraded from a plain <pre> by try.js. The editor and
    the output reuse the Try box's parts; only the chrome is quieter. Run is a
    word in the caption, and the output stays hidden until it has something. */
