@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A `Rack` can hold values that must be consumed, and is owed itself
+// (mem.racks/RK22, RK23). `take` hands one node back and sets every link to
+// it to `none`; `consume` takes the lot, in slot order, and is what an
+// `ensure` commits the rack with.
+
+import memory.Link
+import memory.Rack
+
+@resource
+struct Tex {
+    id: i64
+}
+
+extend Tex {
+    func free(take self, mutate log: Vec<i64>) -> void {
+        log.push(self.id)
+    }
+
+    func name(self) -> i64 {
+        return self.id * 10
+    }
+}
+
+struct Sprite {
+    tex: Link<Tex>?
+    x: i64
+}
+
+func three(mutate log: Vec<i64>) -> void {
+    mut texes: Rack<Tex> = Rack.new()
+    ensure texes.consume(|take t| t.free(mutate log))
+    let a = texes.insert(Tex(id: 1))
+    let b = texes.insert(Tex(id: 2))
+    let c = texes.insert(Tex(id: 3))
+    let s = Sprite(tex: b, x: 0)
+    assert a.name() == 10
+    assert c.name() == 30
+    if s.tex? as t {
+        assert t.name() == 20
+    }
+    texes.take(b).free(mutate log)
+    assert s.tex is none
+    assert texes.len() == 2
+}
+
+test "take hands one back and nulls the links, the ensure takes the rest" {
+    mut log: Vec<i64> = Vec.new()
+    three(mutate log)
+    assert log.len() == 3
+    assert log[0] == 2
+    assert log[1] == 1
+    assert log[2] == 3
+}
+
+struct Refused {
+    id: i64
+}
+
+extend Refused {
+    func message(self) -> string {
+        return "refused"
+    }
+}
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self, mutate log: Vec<i64>) -> void or Refused {
+        log.push(self.id)
+        if self.id == 2 {
+            return Refused(id: self.id)
+        }
+        return
+    }
+}
+
+func close_all(mutate log: Vec<i64>) -> void or Refused {
+    mut conns: Rack<Conn> = Rack.new()
+    ensure conns.consume(|take c| c.close(mutate log))
+    for i in 1..4 {
+        conns.insert(Conn(id: i))
+    }
+    try conns.consume(|take c| c.close(mutate log))
+}
+
+test "consume hands every node over and answers with the first failure" {
+    mut log: Vec<i64> = Vec.new()
+    mut refused = 0
+    close_all(mutate log) catch e => {
+        refused = e.id
+    }
+    assert refused == 2
+    assert log.len() == 3
+    assert log[0] == 1
+    assert log[2] == 3
+}
+
+// A node that is no resource itself and holds one in a field.
+struct Slot {
+    conn: Conn
+    next: Link<Slot>?
+    peers: Vec<Link<Slot>>
+}
+
+func chain(mutate log: Vec<i64>) -> usize {
+    mut slots: Rack<Slot> = Rack.new()
+    ensure slots.consume(|take s| drop_slot(s, mutate log))
+    let a = slots.insert(Slot(conn: Conn(id: 5), next: none, peers: Vec.new()))
+    let b = slots.insert(Slot(conn: Conn(id: 6), next: a, peers: Vec.new()))
+    let c = slots.insert(Slot(conn: Conn(id: 7), next: a, peers: Vec.new()))
+    a.next = a
+    b.peers.push(a)
+    b.peers.push(c)
+    // The node leaves with its own edges, and they are still edges: deleting
+    // what they point at reaches them in the local.
+    let out = slots.take(b)
+    ensure drop_slot(out, mutate log)
+    assert out.next?
+    assert out.peers.len() == 2
+    let gone = slots.take(a)
+    ensure drop_slot(gone, mutate log)
+    // `a` pointed at itself, and can't leave holding a link to its old slot.
+    assert gone.next is none
+    assert out.next is none
+    assert out.peers.len() == 1
+    return out.peers.len()
+}
+
+func drop_slot(take s: Slot, mutate log: Vec<i64>) -> void {
+    s.conn.close(mutate log) catch _ => {}
+}
+
+test "a taken node keeps its edges, and they are still nulled" {
+    mut log: Vec<i64> = Vec.new()
+    assert chain(mutate log) == 1
+    assert log.len() == 3
+    // Ensures run newest first: `gone`, `out`, then what the rack still holds.
+    assert log[0] == 5
+    assert log[1] == 6
+    assert log[2] == 7
+}
+
+func reuse(mutate log: Vec<i64>) -> void {
+    mut texes: Rack<Tex> = Rack.new()
+    ensure texes.consume(|take t| t.free(mutate log))
+    let a = texes.insert(Tex(id: 1))
+    texes.insert(Tex(id: 2))
+    texes.take(a).free(mutate log)
+    // Lands in the slot `a` gave up, so it leaves first.
+    texes.insert(Tex(id: 3))
+}
+
+test "consume walks slots, not ages" {
+    mut log: Vec<i64> = Vec.new()
+    reuse(mutate log)
+    assert log.len() == 3
+    assert log[0] == 1
+    assert log[1] == 3
+    assert log[2] == 2
+}
+
+func each(mutate log: Vec<i64>) -> void {
+    mut texes: Rack<Tex> = Rack.new()
+    ensure texes.consume(|take t| t.free(mutate log))
+    for i in 1..5 {
+        texes.insert(Tex(id: i))
+    }
+    for n in texes.nodes() {
+        if n.id % 2 == 0 {
+            texes.take(n).free(mutate log)
+        }
+    }
+}
+
+test "take while walking the nodes" {
+    mut log: Vec<i64> = Vec.new()
+    each(mutate log)
+    assert log.len() == 4
+    assert log[0] == 2
+    assert log[1] == 4
+    assert log[2] == 1
+    assert log[3] == 3
+}

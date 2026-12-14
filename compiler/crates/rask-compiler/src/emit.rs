@@ -1251,7 +1251,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         param: inst.linear_param.as_ref().map(|p| p.0.clone()).unwrap_or_default(),
                         type_arg: inst.linear_param.as_ref().map(|p| p.1.clone()).unwrap_or_default(),
                         method: loss.method.clone(),
-                        copies: loss.copies,
+                        kind: loss.kind,
                         at: loss.at,
                     },
                     Blamed::Take(take) => K::TakeInGenericInstance {

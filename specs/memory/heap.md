@@ -208,20 +208,21 @@ drop(ptr2)
 
 ## Drop Behavior
 
-When `Heap<T>` is consumed via `drop()` or scope exit (after `ensure`):
+When `Heap<T>` is consumed with `drop()`:
 
-1. If `T` has a destructor, run it
-2. Deallocate memory via the allocator that allocated it
+1. Whatever the value owns is released: its strings, its `Vec`s, its own `Heap` fields
+2. The block goes back to the allocator that allocated it
 
 <!-- test: parse -->
 ```rask
-@resource
-struct File { handle: RawHandle }
+struct Entry { name: string, next: Heap<Entry>? }
 
-let file_ptr = Heap(try File.open("data.txt"))
-// ... use file ...
-drop(file_ptr)  // Runs File destructor, then frees memory
+let e = Heap(Entry(name: "a", next: none))
+// ... use e ...
+drop(e)  // Releases the string, then frees the block
 ```
+
+There are no destructors, so `drop` can't consume a `@resource` in the box. Dropping a box that holds one is an error, the same as `clear` on a `Vec` of them (`mem.resources/RC5`). Nothing moves a value back out of a box yet, so a resource belongs in a `T?`, a `Vec` or a `Rack`, not in a `Heap`.
 
 ## Error Messages
 

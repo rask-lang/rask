@@ -1827,26 +1827,14 @@ pub enum TypeError {
         span: Span,
     },
 
-    /// mem.resource-types/RC1, RC3: a `Vec<T>` or `Map<K, V>` element (or key)
-    /// is a linear value (`@resource`, transitively-linear, or an optional/
-    /// tuple/array built from one). Vec/Map drop can't consume linear elements,
-    /// so the type is rejected. `container` is "Vec" or "Map".
-    #[error("`{container}` cannot hold linear value `{elem}`")]
-    LinearInContainer {
-        container: String,
-        elem: Type,
-        span: Span,
-    },
-
-    /// mem.resources/RC5: `clear`, `get` and the like on a `Vec` or
-    /// `Map` whose elements must be consumed. `copies` is a copy out (`get`),
-    /// otherwise a drop (`clear`).
-    #[error("`{method}` would {} a `{elem}` in a `{container}`", if *copies { "copy" } else { "drop" })]
+    /// mem.resources/RC5: `clear`, `get` and the like on a `Vec`, `Map` or
+    /// `Rack` whose elements must be consumed.
+    #[error("`{method}` would lose a `{elem}` in a `{container}`")]
     LinearElementLost {
         container: String,
         method: String,
         elem: Type,
-        copies: bool,
+        kind: rask_ast::decl::ElementLoss,
         span: Span,
     },
 
@@ -2193,7 +2181,6 @@ impl TypeError {
             ConstantPatternType { ty, .. } => *ty = f(ty),
             IfWithoutElseValue { found, .. } => *found = f(found),
 
-            LinearInContainer { elem, .. } => *elem = f(elem),
             LinearElementLost { elem, .. } => *elem = f(elem),
             SharedCycle { payload, .. } => *payload = f(payload),
             RackNodeNotStruct { node, .. } => *node = f(node),

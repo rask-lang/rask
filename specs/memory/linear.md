@@ -154,16 +154,16 @@ Ensure the unhappy path, explicitly consume the happy path.
 
 ## Linearity in containers
 
-No container can hold a linear value. A `Vec` or a `Map` drop would need to consume each element, and drop can't return errors; a `Rack.delete` frees the node rather than handing it back, so nothing can consume one. `Pool<T>` used to be the exception — `remove` answered `T?` — and went with the pool (rask-lang/rask#908).
+A container that holds linear values is linear itself. There are no destructors, so dropping it would drop what it holds; it is moved, or emptied by a call that hands each element over (`consume`).
 
-| Container | Linear allowed? | Why |
-|-----------|-----------------|-----|
-| `Vec<T>` | No | Drop would need to consume each element |
-| `Map<K, V>` | No | Same as Vec |
-| `Rack<T>` | No | `delete` answers nothing, so a node can't be consumed |
-| `T?` | Yes | Must narrow (`? as v`) and consume the present case |
+| Container | Linear allowed? | How an element leaves |
+|-----------|-----------------|-----------------------|
+| `Vec<T>` | Yes, and the `Vec` is owed | `pop`, `remove`, `consume` |
+| `Map<K, V>` | Yes, and the `Map` is owed | `remove`, `consume`; `insert` hands back what it replaces |
+| `Rack<T>` | Yes, and the `Rack` is owed | `take(link)`, `consume` |
+| `T?` | Yes | Narrow (`? as v`) and consume the present case |
 
-See `mem.resource-types/RC1`–RC4 for where a linear value may live.
+A method that would drop an element or copy one out is refused on such a container. The rules are `mem.resources/RC1`–RC5.
 
 ## Error messages
 

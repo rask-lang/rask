@@ -82,7 +82,7 @@ pub struct PlainTake {
 #[derive(Debug, Clone)]
 pub struct ElementLoss {
     pub method: String,
-    pub copies: bool,
+    pub kind: rask_ast::decl::ElementLoss,
     pub at: rask_ast::Span,
 }
 

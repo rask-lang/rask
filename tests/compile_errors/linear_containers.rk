@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Compile Error: linear values in containers (mem.resource-types/RC1-RC5)
 //
-// A `Vec` or `Map` can hold values that must be consumed, and is then owed
-// itself: `pop` and `remove` hand elements back, `consume` takes the lot.
-// What it can't do is lose one. A method that would drop an element (`clear`,
-// `set`, writing over `v[i]`) or hand out a copy of one (`get`, `first`) is
-// refused on such a container, in a generic body too, once a call makes the
-// element linear, and so is a `for` over `take_all()`, which drops the rest on
-// an early exit. A `Rack` can't hold one at all: `delete` frees the node
-// rather than handing it back.
+// A `Vec`, `Map` or `Rack` can hold values that must be consumed, and is then
+// owed itself: `pop`, `remove` and a rack's `take` hand elements back,
+// `consume` takes the lot. What it can't do is lose one. A method that would
+// drop an element (`clear`, `set`, writing over `v[i]`, a rack's `delete`) or
+// hand out a copy of one (`get`, `first`, a rack's `snapshot`) is refused on
+// such a container, in a generic body too, once a call makes the element
+// linear, and so is a `for` over `take_all()`, which drops the rest on an
+// early exit. A rack of them can't buffer changes either: an applied `staged`
+// buffer deletes nodes.
 
+import memory.Link
 import memory.Rack
 import memory.Heap
 
@@ -97,16 +99,30 @@ func handled(mutate files: Vec<File>) -> i32 {
     return sum
 }
 
-// ── RC2: Rack ───────────────────────────────────────────────────────
+// ── RC2: a Rack hands nodes back, it never frees one ────────────────
 
-func rack_node() -> void {
-    let r: Rack<File> = Rack.new()         // ERROR: E0820
-    return
+func node_deleted(mutate files: Rack<File>, take f: Link<File>) {
+    files.delete(f)                      // ERROR: E0823
 }
 
-func rack_wrapper() -> void {
-    let r: Rack<Wrapper> = Rack.new()      // ERROR: E0820
-    return
+func rack_cleared(deleting files: Rack<File>) {
+    files.clear()                        // ERROR: E0823
+}
+
+func rack_copied(files: Rack<Wrapper>) -> usize {
+    let frozen = files.snapshot()        // ERROR: E0823
+    return frozen.len()
+}
+
+func rack_staged(files: Rack<File>) {
+    let buffer = files.staged()          // ERROR: E0823
+}
+
+// Fine: looked at through the link, taken out to be closed.
+func node_handled(mutate files: Rack<File>, take f: Link<File>) -> i32 {
+    let fd = f.fd
+    files.take(f).close()
+    return fd
 }
 
 func main() -> void {

@@ -1048,7 +1048,9 @@ static void fix_incoming(RaskRack *r, char *payload) {
     }
 }
 
-static void release_slot(RaskRack *r, char *payload) {
+// Give the node's slot back. With `out` the node moves there, still owning
+// what it owned; without, it is released where it sits.
+static void release_slot(RaskRack *r, char *payload, void *out) {
     RackNode *n = node_of(payload);
     int64_t index = n->slot_index;
 
@@ -1058,13 +1060,21 @@ static void release_slot(RaskRack *r, char *payload) {
     r->len--;
     r->epoch++;
 
-    forget_own_edges(r, payload);
-    fix_incoming(r, payload);
+    if (out) {
+        // Incoming first: a node that links to itself would otherwise leave
+        // holding a link to the slot it just gave up.
+        fix_incoming(r, payload);
+        forget_own_edges(r, payload);
+        memcpy(out, payload, (size_t)r->elem_size);
+    } else {
+        forget_own_edges(r, payload);
+        fix_incoming(r, payload);
+        // The node owned its strings and containers; the rack owned the node.
+        rask_owned_release_all(payload, r->owned, r->owned_count);
+    }
 
     n->rack = NULL;
     n->slot_index = -1;
-    // The node owned its strings and containers; the rack owned the node.
-    rask_owned_release_all(payload, r->owned, r->owned_count);
     memset(payload, 0, (size_t)r->elem_size);
 
     if (r->free_len == r->free_cap) {
@@ -1082,7 +1092,19 @@ void rask_rack_delete(RaskRack *r, void *link) {
     if (!r || rask_link_is_none(link)) return;
     if (!rask_rack_contains(r, link)) return;
     if (stats_enabled()) g_deletes++;
-    release_slot(r, (char *)link);
+    release_slot(r, (char *)link, NULL);
+}
+
+// The node `link` names, moved to `out` (mem.racks/RK22). Unlike `delete`,
+// a link that isn't into this rack can't be ignored: the caller is owed a
+// node.
+int64_t rask_rack_take(RaskRack *r, void *link, void *out) {
+    if (!r || !rask_rack_contains(r, link)) {
+        rask_panic("take: the link doesn't name a node in this rack [mem.racks/RK22]");
+    }
+    if (stats_enabled()) g_deletes++;
+    release_slot(r, (char *)link, out);
+    return 0;
 }
 
 void rask_rack_clear(RaskRack *r) {
@@ -1093,7 +1115,7 @@ void rask_rack_clear(RaskRack *r) {
     for (int64_t i = 0; i < r->high_water; i++) {
         if (i < r->dir_cap && r->directory[i]) {
             if (stats_enabled()) g_deletes++;
-            release_slot(r, (char *)r->directory[i]);
+            release_slot(r, (char *)r->directory[i], NULL);
         }
     }
 }
@@ -1671,7 +1693,7 @@ void rask_rack_apply(RaskRack *r, RaskStaged *s) {
         StagedOp *op = &s->ops[i];
         if (op->kind == STAGED_DELETE && rask_rack_contains(r, op->node)) {
             if (stats_enabled()) g_deletes++;
-            release_slot(r, (char *)op->node);
+            release_slot(r, (char *)op->node, NULL);
         }
     }
 #undef DOOMED

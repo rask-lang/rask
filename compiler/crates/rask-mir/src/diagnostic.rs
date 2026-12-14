@@ -446,9 +446,14 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why("`take` empties the box, which is only sound on the last handle. A `Shared` is single-handle only when its value must be consumed, and the body is checked against each type it's called with [conc.sync/SH9]")
             }
 
-            ElementLostInGenericInstance { chain, param, type_arg, method, copies, at } => {
+            ElementLostInGenericInstance { chain, param, type_arg, method, kind, at } => {
+                use rask_ast::decl::ElementLoss as L;
                 let func = chain.last().map(String::as_str).unwrap_or("?");
-                let verb = if *copies { "copies" } else { "drops" };
+                let verb = match kind {
+                    L::Drops => "drops",
+                    L::Copies => "copies",
+                    L::Stages => "buffers",
+                };
                 Diagnostic::error(format!(
                     "`{}` {} elements with `{}`, and this call gives it `{}` = `{}`",
                     func, verb, method, param, type_arg
@@ -457,7 +462,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_primary(self.span, format!("`{}` = `{}` here", param, type_arg))
                 .with_secondary(*at, format!("`{}` {} an element, in `{}`", method, verb, func))
                 .with_fix(format!(
-                    "call it with elements that needn't be consumed, or have `{}` take them out with `pop` or `remove` instead",
+                    "call it with elements that needn't be consumed, or have `{}` take them out instead (`pop`, `remove`, a rack's `take`)",
                     func
                 ))
                 .with_why(format!(

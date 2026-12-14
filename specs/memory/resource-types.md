@@ -221,10 +221,10 @@ func read_config(file: File) -> Config or FileError {
 | Rule | Collection | Resource allowed? | Reason |
 |------|------------|-------------------|--------|
 | **RC1** | `Vec<Resource>` | Yes, and the `Vec` is owed | It must be consumed like the resources in it: moved, or `consume`d |
-| **RC2** | `Rack<Resource>` | No | `delete` frees the node rather than handing it back, so nothing can consume one |
+| **RC2** | `Rack<Resource>` | Yes, and the `Rack` is owed | Same as `Vec`. `take(link)` hands a node back (`mem.racks/RK22`) |
 | **RC3** | `Map<K, Resource>` | Yes, and the `Map` is owed | Same as `Vec`. `insert` hands back the value it replaces, so that one is owed too |
 | **RC4** | `Resource?` | Yes | Must match and consume |
-| **RC5: Nothing loses an element** | `Vec`, `Map` | | A method that would drop an element (`clear`, `remove_where`, writing over `v[i]`) or hand out a copy of one (`get`, `first`, `clone`) is refused, and so is a `for` over `take_all()`, which drops the rest on an early exit. The method says which it does (`@drops_elements`, `@copies_elements`); the element's linearity rules it out. A generic body is checked against each type it's called with |
+| **RC5: Nothing loses an element** | `Vec`, `Map`, `Rack` | | A method that would drop an element (`clear`, `remove_where`, writing over `v[i]`, a rack's `delete`) or hand out a copy of one (`get`, `first`, `clone`, a rack's `snapshot`) is refused, and so is a `for` over `take_all()`, which drops the rest on an early exit. The method says which it does (`@drops_elements`, `@copies_elements`); the element's linearity rules it out. A generic body is checked against each type it's called with |
 
 A container of things that must be consumed must be consumed itself, the way a
 `Heap` must. Elements come out one at a time with `pop` and `remove`, which hand
@@ -257,7 +257,40 @@ drained vector, and a `try` out of it drops what's left.
 Looking is fine. `for f in files`, `with files[i] as f` and `files.read(i, …)`
 lend an element where it lives.
 
-## Error Messages
+A rack is the container to reach for when more than one thing needs the same
+resource. The rack owns it and the others hold a `Link`, which reads the node
+where it lives and can't consume it. `rack.take(link)` is the one way out, and
+it sets every other link to `none` on the way (`mem.racks/RK22`). The `ensure`
+is the same `consume`:
+
+<!-- test: skip -->
+```rask
+mut conns: Rack<Connection> = Rack.new()
+ensure conns.consume(|take c| c.close())
+let a = conns.insert(try Connection.open(addr))
+try a.send(request)              // through the link, in place
+try conns.take(a).close()        // out of the rack, and closed
+```
+
+The cost is at the other holders. A link kept in a field is optional
+(`mem.racks/RK7`), so a struct that keeps one looks before every use, even when
+the connection lives as long as `main` and the `none` arm can't happen:
+
+<!-- test: skip -->
+```rask
+struct Users { db: Link<Connection>? }
+
+extend Users {
+    func find(self, id: i64) -> User or DbError {
+        if self.db? as db { return try db.query_one(FIND, id) }
+        return DbError.Closed
+    }
+}
+```
+
+Passing the connection as a parameter has no such check. Reach for the rack
+when the holders really do outlive the call.
+
 ## Error Messages
 
 **Resource not consumed [L1]:**
@@ -298,7 +331,7 @@ ERROR [mem.linear/L2]: resource already consumed
 | Resource + panic | L4 | `ensure` runs during unwind |
 | Conditional consumption | L1 | Both branches must consume |
 | Loop with resource | L1 | Can't create resource in loop without consuming each iteration |
-| `Rack<Resource>` anywhere | RC2 | Compile error at the type (E0820) |
+| `rack.delete(n)` on a `Rack<Resource>` | RC5 | Compile error (E0823); `rack.take(n)` hands it back |
 
 **Conditional consumption:**
 <!-- test: parse -->
@@ -375,7 +408,7 @@ func serve_all(take conns: Vec<Connection>) -> void or Error {
 
 **RC1–RC5 (a container of obligations is an obligation):** a drop can't return errors and there are no destructors, so a `Vec` holding linear elements can't be allowed to drop them. RC1 used to say it can't hold them either, which made "a variable number of open files" a program the language couldn't write. `Heap` already had the answer: the box is linear because what it holds is. A `Vec` is the same, and the methods that would lose an element are the ones that go. I chose `pop` as the drain over `for x in v.take_all()`: an early exit from a `pop` loop leaves the rest in `v`, where the `ensure` or the caller still sees them. With `take_all` they'd be in a temporary nobody can name.
 
-A rack is still out (RC2). `delete` answers nothing, so there is no call that consumes a node.
+A rack was the last one out, because `delete` answers nothing and so no call consumed a node. `take` is that call. It also turned out to be the answer to a question I'd been asking about C bindings: how do two things share a handle that has to be freed exactly once, visibly, with nobody left holding a dead copy? I looked at a handle type that frees itself, which is a destructor with a C function in it (rask-lang/rask#2206), and it broke what `ensure` is for. A rack already does the hard half: it knows every link, and nulls them. All it lacked was a way to get the node back.
 
 There used to be an R5 as well: a `Pool<Resource>` dropped non-empty panicked at run time, because the compiler couldn't statically track what a pool held. That was the only runtime rule in this spec, and it went with the pool. Everything here is a compile error now.
 
