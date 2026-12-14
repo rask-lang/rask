@@ -2595,6 +2595,10 @@ pub struct MirLowerer<'a> {
     /// How many `ensure` bodies are being lowered. Their statements are the
     /// cleanup, not statements standing between an acquisition and it.
     in_ensure_body: u32,
+    /// The place an assignment being lowered writes back what its value was
+    /// built out of (`self.list = More(h, Heap(self.list))`, `field_reuses`):
+    /// a read of it there moves into the new value and returns home.
+    refilled_place: Option<String>,
     /// This body is a `test` block's, lowered as a void function by
     /// `extract_tests`. A `try` here has no caller to propagate to and ends the
     /// test instead (#932). Read off the synthetic declaration's `test_body`
@@ -5134,6 +5138,7 @@ impl<'a> MirLowerer<'a> {
             field_type_hint: None,
             catch_frames: Vec::new(),
             in_ensure_body: 0,
+            refilled_place: None,
             in_test_body: fn_decl.attrs.iter().any(|a| a.is("test_body")),
             keeps_own_items: ["keeps_items", "picks_item"].iter().any(|a| rask_ast::attr::has(&fn_decl.attrs, a)),
             pending_try_step: None,
