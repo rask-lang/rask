@@ -30,36 +30,40 @@ closing it means something.
 
 ## Where things stand
 
-Measured 2026-11-30 on `dfca0cb4`. Re-measure these rather than trusting them;
+Measured 2026-12-14 on `3892edb9`. Re-measure these rather than trusting them;
 each line names the command.
 
 | Measure | Now | Command |
 |---------|-----|---------|
-| Suite programs agreeing on both backends | 1071 green, 9 registered red (4 fail on both backends) | `tests/differential.sh` |
-| Programs that leak | 0, with 0 deferred; 6 not measured (build fails) | `tests/leak_gate.sh` |
+| Suite programs agreeing on both backends | 1095 green, 9 registered red (4 fail on both backends) | `tests/differential.sh` |
+| Programs that leak | 0 of 1098, 0 deferred; 6 not measured (build fails) | `tests/leak_gate.sh` |
 | Matrix cells clean on both backends | 281 of 281, 0 red, 25 pairs skipped | `tests/matrix/run.sh` |
-| Programs memcheck finds an error in | 1 known-bad (#1588), 0 new, 6 not measured | `tests/memcheck_gate.sh` |
-| Concurrency files TSan reports a race in | 0 of 141 | `tests/tsan_gate.sh` |
+| Programs memcheck finds an error in | 0 of 1098, 0 known-bad; 6 not measured | `tests/memcheck_gate.sh` |
+| Concurrency files TSan reports a race in | 0 of 146 | `tests/tsan_gate.sh` |
 | Soak programs within their thread budget | 6 of 6 | `tests/soak_gate.sh` |
-| Concurrency files clean under sim | 141 of 141 at 20 seeds locally (CI runs 100), 49 exempt | `tests/sim_gate.sh` |
+| Concurrency files clean under sim | 146 of 146 at 20 seeds locally (CI runs 100), 49 exempt | `tests/sim_gate.sh` |
 | Examples with a pinned golden | 38 of 38 | `tests/examples_gate.sh` |
 | Runtime builds under the other compiler | clean (3 warnings) | `tests/clang_gate.sh` |
 | Stdlib items a spec promises that exist and run on both backends | 873 of 873 | `tests/stdlib_coverage_gate.sh` |
-| v0.7 restated-fact sites | 4, 0 to go | `cargo test --release -p rask-cli --test one_owner_sites` |
-| Open bugs | 188 labelled `bug`, of 286 open issues | issue search |
-| Open design questions | 18 labelled `design` | issue search |
+| Restated-fact sites | 3, 0 to go | `cargo test --release -p rask-cli --test one_owner_sites` |
+| Open bugs | 207 labelled `bug`, of 305 open issues | issue search |
+| Open design questions | 21 labelled `design` | issue search |
 
-Prototypes (9 agree), projects (25 ok), formatter round-trips, the HTTP server,
-the agent benchmark (19 green) and `cargo test --release` (1737 passed, 0
-failed) were re-run too. All green. The tour, book and spellings gates were not
-re-run this pass.
+Prototypes (9 agree), projects (25 ok), packages (35 ok), formatter round-trips
+(1172 files), the HTTP server, the agent benchmark (65 green), the tour, the
+book (18 ok), the spellings gate and `cargo test --release` (1710 passed, 0
+failed) were run too. All green. The 32-bit and C ABI gates were not run this
+pass.
 
-**The bug count fell for the first time in three passes.** 197 became 188: 31
-filed since 2026-11-23, 40 closed. The leak ledger is empty: #1609 closed on
-11-24 and `known_leaks.txt` has no entries.
+**Every gate is green and the bug count went up, 188 to 207.** That is not
+bugs arriving faster: 46 were filed in the first half of December against 119
+in the first half of November. It is closing that slowed, 24 this month, while
+the work went into the rework. And at least 23 of the open ones look fixed and
+were never closed (see v0.8 below), so the count currently overstates.
 
 The six "not measured" programs are registered red files that don't build. The
-gates can't see them until they do.
+gates can't see them until they do. Of the nine registered red, seven are bugs
+(`known_divergences.txt`) and two are unbuilt features (`pending_features.txt`).
 
 ## Shipped
 
@@ -93,60 +97,92 @@ in git history and its issues; what's worth carrying forward is below.
 [#2123](https://github.com/rask-lang/rask/issues/2123) has the full case and
 the list of open issues each part should close.
 
-**Why this and not more patching.** About 130 of the 185 open bugs come from
-three causes, and patching holds the count level without shrinking it: 198, 225
-and 248 bugs were filed in September, October and November.
+**Why this and not more patching.** About 130 of the 185 bugs open on
+2026-12-02 came from three causes, and patching held the count level without
+shrinking it:
 
-- Who owns a value is decided twice. The checker proves it on the syntax tree
-  and the answer is thrown away. MIR has no moves and no parameter modes, so
-  native guesses the frees again in five passes, one per kind of value. 65
-  issues, 47 of them high.
+- Who owns a value was decided twice: proved by the checker on the syntax tree,
+  thrown away, then guessed again by native in five passes.
 - Every feature is built three times: the tree interpreter, the comptime
   evaluator and native each handle the whole surface syntax. The reference
   backend can't see a free, so the differential suite is blind to the largest
   bug class.
 - Things are found by spelling. Left over from v0.7.
 
-**Three parts, in order. Each has its own number, and the release is cut after
-any part whose number stops moving** (see Cadence).
+The first cause is dealt with. The other two haven't been started.
 
-**A. Native frees what the declarations say.** A MIR call carries its callee's
-identity and parameter modes (#1564), and each use of a value says whether it
-moves or copies. One pass places every free: an owned value is dropped where
-its scope ends unless it moved. The per-kind passes (`container_drop.rs`,
-`interface_drop.rs`, the drop half of `closures.rs`, the ownership half of
-`rc_insert.rs`) and the body-reading that feeds them are deleted.
-*Number:* suite programs clean under the leak and memcheck gates with the old
-passes switched off, out of all of them. Baseline 2026-12-03: **250 of 1080**.
-**Done** 2026-12-03 at **1074**, the other six being ledgered failures, and the
-old passes are deleted.
+### Done
 
-**B. The ownership check runs on the same MIR.** MIR gets built for every
-function before generics are expanded, which is the hard part: lowering is tied
-to concrete layouts today. The check then reads the same moves the free pass
-reads, so the two can't disagree, and a move in a `catch` arm or a match guard
-is just a move. The syntax-tree walk in `rask-ownership` is deleted.
-*Number:* programs in `tests/suite` and `tests/compile_errors` where the MIR
-check gives the verdict the fixture expects. Baseline 2026-12-04, with only the
-move rule ported: **1081 of 1170** (suite 1078 of 1078, compile_errors 3 of 92;
-29 of 422 ownership markers answered). 2026-12-05: **1230 of 1230**, and
-`rask check` gives the MIR verdict. 2026-12-10: the facts the walk still worked out for lowering
-moved into the checker, and `rask-ownership` is gone (#2171).
+**A. Native frees what the declarations say** (2026-12-03). A MIR call carries
+its callee and parameter modes, and one pass (`frees.rs`) places every free.
+The per-kind passes are deleted. The gate went from 250 of 1080 programs clean
+with the old passes off to all of them; today it is 1098 of 1098 measured.
+Not quite what was promised: `callee_keeps.rs` (400 lines) still reads callee
+bodies where a declared mode can't answer, such as a `for` body that keeps its
+item.
 
-**C. Comptime and `rask run` execute MIR.** Folds in #1556. `rask-miri` is a
-2,000-line sketch with no memory model; whether this part runs MIR over real
-memory against the C runtime or runs the native code in-process is decided when
-it starts. Either way there is one runtime, and it tracks allocations, so a
-double free is a named error on the reference path. `rask-interp` and
-`rask-comptime` are deleted.
-*Number:* suite programs whose `rask run` output comes from MIR.
+**B. The ownership check runs on the same MIR** (2026-12-05; `rask-ownership`
+deleted 2026-12-10, #2171). The MIR check gives the expected verdict on every
+suite and compile-error fixture, and `rask check` reports it.
+
+### Next, in this order
+
+**1. Close out A and B.** The gates say done and the issue list doesn't, and
+until they agree the bug count can't show whether the rework worked.
+
+- 45 of the 47 issues #2123 lists under part A are still open. Replaying their
+  repros on 2026-12-14: 23 run clean under the leak check and valgrind, 1 still
+  reads freed memory (#2042), and 21 couldn't be replayed as written (no code
+  block, no `main`, or a snippet the compiler now rejects). Only 19 of the 45 are named by a suite file. Each
+  needs its repro in the suite and then closing, or a reason it stays.
+- Part B's list is nearly closed (3 of 18 open: #882, #1757, #2049), but the
+  new check has a tail. 39 bugs filed since 2026-12-03 are open, 20 of them
+  labelled `ownership`: `ensure`, `mutate` parameters refilled after a hand-on,
+  closures. They are inside the theme, so they are v0.8's.
+
+*Number:* open issues on #2123's part A and part B lists, plus open `ownership`
+bugs filed since. Today 45 + 3 + 20 = **68**. Target 0, or a written reason
+per issue.
+
+**2. Identity.** #1564's other half, #1566, #1856, and packages told apart by
+declaration id instead of by renaming `Cat` to `Cat_libpkg`
+(`package_scope.rs` still does). This used to sit "beside" the parts. I moved
+it ahead of C for two reasons. It is the biggest block left: all 44 issues on
+#2123's identity and generic-instance lists are open. And C is cheaper after
+it: `rask-miri` looks a callee up by its name string today, so building C
+first means writing the spelling guesswork a third time and then deleting it.
+
+*Number:* open issues on those two lists. Today **44 of 44**.
+
+**3. C. Comptime and `rask run` execute MIR.** Not started: `rask-miri` is the
+same 2,000-line sketch with no memory model, and `rask-interp` (27,600 lines)
+and `rask-comptime` (3,500) are untouched. Folds in #1556. Whether it runs MIR
+over real memory against the C runtime or runs the native code in-process is
+decided when it starts. Either way there is one runtime, and it tracks
+allocations, so a double free is a named error on the reference path. Both old
+crates are deleted. All 35 issues on its lists (interpreter-only, comptime,
+match lowering) are open, 15 of which close by deletion.
+*Number:* suite programs whose `rask run` output comes from MIR. Today 0.
 *Cost, accepted:* no independent second implementation. A lowering bug is wrong
 on both paths and only an assertion catches it.
 
-**Beside it:** identity. #1564's other half, #1566, #1856, and packages told
-apart by declaration id instead of by renaming `Cat` to `Cat_libpkg`.
+**Cutting the release.** By the Cadence rule below, A and B hit their numbers
+and v0.8 could ship now as "ownership is decided once", leaving identity and C
+to v0.9. I'd cut it after step 1, so the release notes can say which bugs it
+closed.
 
 **Not in it:** speed. See the LLVM position below.
+
+### What came off this list
+
+- **Native guessing the frees.** Was the cause behind 65 issues. One pass
+  places them now and the five guessing passes are gone.
+- **Two ownership answers.** The syntax-tree walk is deleted; the check and the
+  free pass read the same moves.
+- **The known memcheck failure.** #1588 closed 2026-12-04; `known_memcheck.txt`
+  and `known_leaks.txt` are both empty.
+- **macOS link breaks waiting for release day.** `macos-build` links and runs
+  a program through ld64 on every PR (see Cadence).
 
 ## Cadence
 
@@ -162,19 +198,14 @@ release costs nothing — and it buys the only end-to-end test there is. v0.2.0'
 smoke step caught five bugs that twelve green gates had missed, and every one of
 them had been sitting in `main` for months.
 
-**Run the release build nightly, and throw the artifacts away.** Not a published
-nightly — there's nobody to download it. This is a gate: the `build` job's two
-legs on a schedule, each binary compiling a hello-world from an empty directory,
-nothing uploaded.
-
-It earns its place on a narrow but real gap. Of the five breaks that held v0.2.0
-up, three are now caught on every PR — two by the macOS runtime job, one by the
-clang gate. The other two only showed up when a packaged binary *linked a
-program* on macOS, and nothing does that outside the release workflow. So they
-waited for release day, having sat in `main` for months.
-
-macOS runners bill at 10×, so this is a real cost — roughly an hour of billed
-macOS time a night. Yesterday cost five pull requests and a day.
+**The nightly release build is no longer needed as written.** It was proposed
+because two of the five breaks that held v0.2.0 up only showed when a binary
+linked a program on macOS, and nothing did that outside the release workflow.
+The `macos-build` job now does it on every PR: runtime, compiler, a program
+linked through ld64 and run, the debug info checked, and the spawning suite
+files. What still waits for release day is the packaged binary finding its
+runtime from an empty directory. That is one step in `release.yml`, and
+releasing often covers it.
 
 A published rolling `nightly` prerelease is the obvious next step once someone
 wants to try `main` without building it. Not yet.
@@ -193,7 +224,7 @@ scheduled — only earned. What has to be true first:
   consecutive releases, measured with `git log specs/` rather than by feel. This
   is the real gate and the others are downstream of it: a language is 1.0 when
   it has stopped changing, not when it is popular.
-- Every design question closed rather than deferred. Eighteen are open, and each
+- Every design question closed rather than deferred. Twenty-one are open, and each
   one is a spec that hasn't stopped moving yet.
 - The stdlib at 100% of its own spec, measured.
 - No untracked bugs, and nothing registered red without an issue and a decision.
@@ -212,11 +243,11 @@ v1.0 needs and you arrive in the dozens; ship weekly and it's the hundreds.
 That's arithmetic, not ambition — 0.50 says nothing bad about a language, and
 0.9 would say nothing good.
 
-Don't plan past the next version. v0.9's contents are fiction today.
+Don't plan past the next version. v0.9 is whatever v0.8 doesn't close.
 
 ## Not in any version
 
-**Design questions**: eighteen open issues. They're upstream of features, they
+**Design questions**: twenty-one open issues. They're upstream of features, they
 have no gate, and putting them in a version is how a version stops closing. Work
 them between releases, or when one blocks a scheduled feature, and say which.
 
