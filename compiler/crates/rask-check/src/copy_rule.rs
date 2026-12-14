@@ -120,6 +120,48 @@ impl TypeTable {
         self.copy_verdict_for(ty, is_param, param_is_copy, true)
     }
 
+    /// Is `ty` plain data (mem.value/VS5d)? A type that copies, or a tuple,
+    /// fixed array or optional of plain data, or a `Lanes` of any width. It
+    /// is what a `@copies` type may hold (CP2) and what `[x; n]` may repeat
+    /// (VS11). A type parameter without a `Copy` bound is unknown, as for
+    /// `copy_verdict_with`.
+    pub fn plain_verdict_with(
+        &self,
+        ty: &Type,
+        is_param: rask_layout::IsParam,
+        param_is_copy: &dyn Fn(&str) -> bool,
+    ) -> CopyVerdict {
+        self.plain_verdict_for(ty, is_param, param_is_copy, false)
+    }
+
+    /// `plain_verdict_with`, where a type parameter without a `Copy` bound
+    /// moves (type.generics/G1a), as for `copy_verdict_params_move`.
+    pub fn plain_verdict_params_move(
+        &self,
+        ty: &Type,
+        is_param: rask_layout::IsParam,
+        param_is_copy: &dyn Fn(&str) -> bool,
+    ) -> CopyVerdict {
+        self.plain_verdict_for(ty, is_param, param_is_copy, true)
+    }
+
+    fn plain_verdict_for(
+        &self,
+        ty: &Type,
+        is_param: rask_layout::IsParam,
+        param_is_copy: &dyn Fn(&str) -> bool,
+        params_move: bool,
+    ) -> CopyVerdict {
+        let plain = |t: &Type| self.plain_verdict_for(t, is_param, param_is_copy, params_move);
+        match ty {
+            Type::Tuple(elems) => CopyVerdict::all(elems.iter().map(plain)),
+            Type::Array { elem, .. } => plain(elem),
+            ty if ty.is_option() => plain(ty.as_option().unwrap()),
+            Type::SimdVector { .. } => CopyVerdict::Copy,
+            _ => self.copy_verdict_for(ty, is_param, param_is_copy, params_move),
+        }
+    }
+
     fn copy_verdict_for(
         &self,
         ty: &Type,
@@ -158,6 +200,7 @@ impl TypeTable {
             }
         }
         let verdict = |t: &Type| self.copy_verdict_for(t, is_param, param_is_copy, params_move);
+        let plain = |t: &Type| self.plain_verdict_for(t, is_param, param_is_copy, params_move);
         let size = || self.copy_size(ty, is_param);
         match ty {
             Type::Unit | Type::None | Type::Bool | Type::Char => Copy,
@@ -173,13 +216,12 @@ impl TypeTable {
             // So is bytes, for the same reasons (std.bytes/BY1)
             Type::Bytes => Copy,
 
-            // Arrays, tuples and `T?`: Copy when every part is, up to 16 bytes.
-            // A `[T; N]` the body has no number for moves: the body has to be
-            // right at every `N`, and most of them are over 16 bytes.
-            Type::Array { len: rask_types::ArrayLen::Of(_), .. } => Move,
-            Type::Array { elem, .. } => verdict(elem).within(size()),
-            Type::Tuple(elems) => CopyVerdict::all(elems.iter().map(verdict)).within(size()),
-            ty if ty.is_option() => verdict(ty.as_option().unwrap()).within(size()),
+            // VS5c: a tuple or a fixed array has no declaration to say it
+            // copies, so it moves, whatever it holds.
+            Type::Array { .. } | Type::Tuple(_) => Move,
+            // VS5b: `T?` is `T` or nothing, so it copies exactly when `T`
+            // does, with no size test: `string?` copies at 24 bytes.
+            ty if ty.is_option() => verdict(ty.as_option().unwrap()),
 
             // Result: NOT Copy (usually contains error info)
             Type::Result { .. } => Move,
@@ -192,25 +234,35 @@ impl TypeTable {
             // and two names would free one block.
             Type::Named(type_id) if self.is_handle(*type_id) => Move,
 
-            // User-defined types: need to check size and fields
+            // VS5: a struct or a data-carrying enum copies only when declared
+            // `@copies`, and then only if its fields are plain data within 16
+            // bytes. The declaration check (CP4) rejects a non-generic one
+            // that isn't, so here that test only decides generic
+            // instantiations (CP5).
             Type::Named(type_id) => match self.get(*type_id) {
                 None => Unknown,
-                Some(rask_types::TypeDef::Struct { fields, is_unique, .. }) => {
-                    // U1: @unique disables implicit copy regardless of size
-                    if *is_unique { return Move; }
-                    CopyVerdict::all(fields.iter().map(|(_, t)| verdict(t))).within(size())
+                Some(rask_types::TypeDef::Struct { fields, copies, .. }) => {
+                    if !*copies {
+                        return Move;
+                    }
+                    CopyVerdict::all(fields.iter().map(|(_, t)| plain(t))).within(size())
                 }
-                Some(rask_types::TypeDef::Enum { variants, .. }) => {
-                    CopyVerdict::all(variants.iter().flat_map(|(_, data)| data.iter().map(verdict)))
-                        .within(size())
+                Some(rask_types::TypeDef::Enum { variants, copies, .. }) => {
+                    // VS5a: a set of names is a number.
+                    if variants.iter().all(|(_, data)| data.is_empty()) {
+                        return Copy;
+                    }
+                    if !*copies {
+                        return Move;
+                    }
+                    CopyVerdict::all(variants.iter().flat_map(|(_, data)| data.iter().map(plain))).within(size())
                 }
                 // A primitive is always Copy; it never reaches here as a
                 // `Named` anyway.
                 Some(rask_types::TypeDef::Primitive { .. }) => Copy,
                 Some(rask_types::TypeDef::Interface { .. }) => Move,
-                Some(rask_types::TypeDef::Union { fields, .. }) => {
-                    CopyVerdict::all(fields.iter().map(|(_, t)| verdict(t))).within(size())
-                }
+                // VS1: a union has no `@copies` to take.
+                Some(rask_types::TypeDef::Union { .. }) => Move,
                 Some(rask_types::TypeDef::NominalAlias { underlying, .. }) => verdict(underlying),
             },
 
@@ -226,26 +278,33 @@ impl TypeTable {
             // visible to the type system — its storage is the runtime's — so
             // field-based inference can't see it, and it moves.
             //
-            // A user-defined generic struct (`struct Wrapping<T> { value: T }`)
-            // *does* have real fields, so its Copy-ness depends on what T ends
-            // up being at this instantiation — same rule as a non-generic
-            // struct, just substituted first (W4).
+            // A `@copies` generic struct (`struct Wrapping<T> { value: T }`)
+            // copies at an instantiation whose fields are plain data within
+            // 16 bytes, and moves at one that isn't (mem.value/CP5).
             Type::Generic { base, args } => {
                 if self.is_handle(*base) {
                     return if self.type_name(*base) == "Link" { Copy } else { Move };
                 }
                 match self.get(*base) {
                     None => Unknown,
-                    Some(rask_types::TypeDef::Struct { type_params, fields, is_unique, .. }) => {
-                        if *is_unique { return Move; }
+                    Some(rask_types::TypeDef::Struct { type_params, fields, copies, .. }) => {
+                        if !*copies {
+                            return Move;
+                        }
                         let subst = Self::generic_field_subst(type_params, args);
-                        CopyVerdict::all(fields.iter().map(|(_, t)| verdict(&Self::substitute_generic_field(t, &subst))))
+                        CopyVerdict::all(fields.iter().map(|(_, t)| plain(&Self::substitute_generic_field(t, &subst))))
                             .within(size())
                     }
-                    Some(rask_types::TypeDef::Enum { type_params, variants, .. }) => {
+                    Some(rask_types::TypeDef::Enum { type_params, variants, copies, .. }) => {
+                        if variants.iter().all(|(_, data)| data.is_empty()) {
+                            return Copy;
+                        }
+                        if !*copies {
+                            return Move;
+                        }
                         let subst = Self::generic_field_subst(type_params, args);
                         CopyVerdict::all(variants.iter().flat_map(|(_, data)| {
-                            data.iter().map(|t| verdict(&Self::substitute_generic_field(t, &subst)))
+                            data.iter().map(|t| plain(&Self::substitute_generic_field(t, &subst)))
                         }))
                         .within(size())
                     }
@@ -263,7 +322,7 @@ impl TypeTable {
                 }
             }
 
-            // Function types are Copy (just a pointer)
+            // A function value owns its environment (mem.value/VS3.2).
             Type::Fn { .. } => Move,
 
             // An inference variable that never settled.
@@ -276,8 +335,8 @@ impl TypeTable {
             // Raw pointers are always Copy (just an address)
             Type::RawPtr(_) => Copy,
 
-            // SIMD vectors: NOT Copy (large, stack-allocated)
-            Type::SimdVector { .. } => Move,
+            // A `Lanes<T, N>` copies at 16 bytes or less (type.simd/T6).
+            Type::SimdVector { .. } => Copy.within(size()),
 
             // An unresolved `Link` is still a `Link`, however it was spelled.
             // The channel ends stay unresolved by name (`Sender<T>`), and each
@@ -318,12 +377,22 @@ impl TypeTable {
 /// Why a type moves rather than copies, for the message that says so.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum MoveCause {
-    /// All-Copy parts, wider than the 16-byte copy threshold.
+    /// A struct or data-carrying enum without `@copies` (mem.value/VS5).
+    /// `fits` is its size when `@copies` would be accepted: every field
+    /// plain data, 16 bytes at most.
+    NotDeclaredCopies { type_name: String, fits: Option<usize> },
+    /// Plain data, wider than the 16 bytes a copying type may be: a struct
+    /// that can't be `@copies`, a `@copies` generic at a big argument, a
+    /// wide `Lanes`.
     SizeExceedsThreshold { type_name: String, size: usize },
-    /// A part owns heap memory (`Vec`, `Map`, a moving field).
+    /// A tuple always moves (VS5c). `fits` says a `@copies` struct with
+    /// these field types would copy; `parts` names them for the suggestion.
+    Tuple { type_name: String, parts: Vec<String>, fits: bool },
+    /// A fixed array always moves (VS5c). `fits` as for `Tuple`.
+    Array { type_name: String, fits: bool },
+    /// A part owns heap memory (`Vec`, `Map`, a moving field of a `@copies`
+    /// generic at this instantiation).
     OwnsHeapMemory { type_name: String },
-    /// Declared `@unique`.
-    Unique { type_name: String },
     /// A linear value: consumed exactly once (mem.linear/L1).
     Resource { type_name: String },
     /// A `Heap<T>` box: consuming it frees the block (mem.heap).
@@ -333,7 +402,7 @@ pub enum MoveCause {
 }
 
 impl TypeTable {
-    /// Which part of the Copy rule makes `ty` move. `is_param` and
+    /// Which part of the copy rule makes `ty` move. `is_param` and
     /// `param_is_copy` are as for `copy_verdict_with`.
     pub fn move_cause(
         &self,
@@ -342,34 +411,34 @@ impl TypeTable {
         param_is_copy: &dyn Fn(&str) -> bool,
     ) -> MoveCause {
         let type_name = format!("{}", self.display_type_names(ty));
-        // Before size: a resource moves because it's linear, and blaming the
-        // copy threshold suggested `.clone()` on a value that has none.
+        // Before anything else: a resource moves because it's linear, and
+        // blaming a missing `@copies` suggested `.clone()` on a value that
+        // has none.
         if ty.heap_payload().is_some() {
             return MoveCause::HeapBox;
         }
         if self.is_linear_value(ty) {
             return MoveCause::Resource { type_name };
         }
-        // A type the rule can't place has nothing to blame, and sizing one
-        // would guess at its unresolved parts.
+        // A type the rule can't place has nothing to blame.
         if self.copy_verdict_with(ty, is_param, param_is_copy) != CopyVerdict::Move {
             return MoveCause::Unknown;
         }
-        let is_copy = |t: &Type| self.copy_verdict_with(t, is_param, param_is_copy) == CopyVerdict::Copy;
-        // All-Copy parts move only for their size; any moving part owns memory.
-        let by_parts = |all_copy: bool| {
-            if all_copy {
-                MoveCause::SizeExceedsThreshold { type_name: type_name.clone(), size: self.copy_size(ty, is_param) }
-            } else {
-                MoveCause::OwnsHeapMemory { type_name: type_name.clone() }
-            }
-        };
+        let plain = |t: &Type| self.plain_verdict_with(t, is_param, param_is_copy) == CopyVerdict::Copy;
+        let size = self.copy_size(ty, is_param);
         let (base, args) = match ty {
             Type::Named(id) => (*id, &[][..]),
             Type::Generic { base, args } => (*base, &args[..]),
-            Type::Tuple(parts) | Type::Union(parts) => return by_parts(parts.iter().all(is_copy)),
-            Type::Array { elem, .. } => return by_parts(is_copy(elem)),
-            Type::Result { ok, err } => return by_parts(is_copy(ok) && is_copy(err)),
+            Type::Tuple(parts) => {
+                return MoveCause::Tuple {
+                    type_name,
+                    parts: parts.iter().map(|p| format!("{}", self.display_type_names(p))).collect(),
+                    fits: parts.iter().all(plain) && size <= 16,
+                }
+            }
+            Type::Array { elem, .. } => return MoveCause::Array { type_name, fits: plain(elem) && size <= 16 },
+            ty if ty.is_option() => return self.move_cause(ty.as_option().unwrap(), is_param, param_is_copy),
+            Type::SimdVector { .. } => return MoveCause::SizeExceedsThreshold { type_name, size },
             _ => return MoveCause::Unknown,
         };
         // The compiler-provided generics have no fields to blame.
@@ -380,21 +449,87 @@ impl TypeTable {
                 MoveCause::Unknown
             };
         }
-        match self.get(base) {
-            Some(rask_types::TypeDef::Struct { is_unique: true, .. }) => MoveCause::Unique { type_name },
-            Some(rask_types::TypeDef::Struct { type_params, fields, .. }) => {
-                let subst = Self::generic_field_subst(type_params, args);
-                by_parts(fields.iter().all(|(_, t)| is_copy(&Self::substitute_generic_field(t, &subst))))
+        let (type_params, field_types, copies): (&[_], Vec<&Type>, bool) = match self.get(base) {
+            Some(rask_types::TypeDef::Struct { type_params, fields, copies, .. }) => {
+                (type_params.as_slice(), fields.iter().map(|(_, t)| t).collect(), *copies)
             }
-            Some(rask_types::TypeDef::Enum { type_params, variants, .. }) => {
-                let subst = Self::generic_field_subst(type_params, args);
-                by_parts(
-                    variants
-                        .iter()
-                        .all(|(_, data)| data.iter().all(|t| is_copy(&Self::substitute_generic_field(t, &subst)))),
-                )
+            Some(rask_types::TypeDef::Enum { type_params, variants, copies, .. }) => {
+                (type_params.as_slice(), variants.iter().flat_map(|(_, data)| data.iter()).collect(), *copies)
             }
-            _ => MoveCause::Unknown,
+            _ => return MoveCause::Unknown,
+        };
+        let subst = Self::generic_field_subst(type_params, args);
+        let all_plain = field_types.iter().all(|t| plain(&Self::substitute_generic_field(t, &subst)));
+        match (copies, all_plain, size <= 16) {
+            (_, true, false) => MoveCause::SizeExceedsThreshold { type_name, size },
+            (false, true, true) => MoveCause::NotDeclaredCopies { type_name, fits: Some(size) },
+            (false, false, _) => MoveCause::NotDeclaredCopies { type_name, fits: None },
+            (true, false, _) => MoveCause::OwnsHeapMemory { type_name },
+            // A `@copies` type of plain data within the cap copies.
+            (true, true, true) => MoveCause::Unknown,
+        }
+    }
+}
+
+impl MoveCause {
+    /// The note and help a move error carries, for the value named `name`
+    /// (mem.value, Error Messages). `None` when the cause has its own
+    /// wording at each site (`Resource`, `HeapBox`, `Unknown`).
+    pub fn note_and_help(&self, name: &str) -> Option<(String, String)> {
+        let clone = format!("add `{name}.clone()` if you need an independent copy");
+        Some(match self {
+            MoveCause::NotDeclaredCopies { type_name, fits: Some(size) } => (
+                format!("`{type_name}` moves: its declaration has no `@copies`"),
+                format!(
+                    "declare `{type_name}` as `@copies` ({size} bytes, every field copies), or add `{name}.clone()` here"
+                ),
+            ),
+            MoveCause::NotDeclaredCopies { type_name, fits: None } => {
+                (format!("`{type_name}` moves: its declaration has no `@copies`"), clone)
+            }
+            MoveCause::SizeExceedsThreshold { type_name, size } => (
+                format!(
+                    "`{type_name}` moves: it is {size} bytes, and only a type of 16 bytes or less can be `@copies`"
+                ),
+                clone,
+            ),
+            MoveCause::Tuple { type_name, parts, fits } => (
+                format!("`{type_name}` moves: a tuple always does"),
+                if *fits {
+                    let what = if parts.len() == 2 { "the pair" } else { "it" };
+                    format!(
+                        "add `{name}.clone()` here, or give {what} a name: a `@copies` struct with {}",
+                        field_list(parts)
+                    )
+                } else {
+                    clone
+                },
+            ),
+            MoveCause::Array { type_name, fits } => (
+                format!("`{type_name}` moves: a fixed array always does"),
+                if *fits {
+                    format!("add `{name}.clone()` here, or give it a name: a `@copies` struct holding the `{type_name}`")
+                } else {
+                    clone
+                },
+            ),
+            MoveCause::OwnsHeapMemory { type_name } => (format!("`{type_name}` moves: it owns heap memory"), clone),
+            MoveCause::Resource { .. } | MoveCause::HeapBox | MoveCause::Unknown => return None,
+        })
+    }
+}
+
+/// "two `i32` fields", or "fields of type `i32`, `bool`".
+fn field_list(parts: &[String]) -> String {
+    const COUNTS: [&str; 7] = ["", "one", "two", "three", "four", "five", "six"];
+    match parts.first() {
+        Some(first) if parts.iter().all(|p| p == first) && parts.len() < COUNTS.len() => {
+            let plural = if parts.len() == 1 { "" } else { "s" };
+            format!("{} `{first}` field{plural}", COUNTS[parts.len()])
+        }
+        _ => {
+            let names: Vec<String> = parts.iter().map(|p| format!("`{p}`")).collect();
+            format!("fields of type {}", names.join(", "))
         }
     }
 }

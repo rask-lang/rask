@@ -725,35 +725,37 @@ pub enum TypeError {
     /// (struct.c-interop/CB6).
     #[error("a closure handed to C as a function pointer captures `{captured}`")]
     CCallbackCaptures { captured: String, span: Span },
-    /// `[x; n]` of a value that moves (mem.value/VS11).
-    #[error("`[x; n]` repeats a `{ty}`, which isn't Copy")]
+    /// `[x; n]` of a value that isn't plain data (mem.value/VS11).
+    #[error("`[x; n]` repeats a `{ty}`, which isn't plain data")]
     RepeatNotCopy {
         /// The value's type as written: `T` in a generic body.
         ty: String,
         cause: crate::MoveCause,
         span: Span,
     },
-    /// A `@small` struct over the 16-byte copy threshold (mem.value/SM2).
-    #[error("`@small` type `{type_name}` outgrew the copy threshold")]
-    SmallTypeTooBig {
+    /// A `@copies` type over 16 bytes (mem.value/CP3). `field` is the one
+    /// that took it over; `generic` says the size counts fixed fields alone.
+    #[error("`@copies` type `{type_name}` is over the 16-byte cap")]
+    CopiesTooBig {
         type_name: String,
         size: usize,
-        /// The field that took it over, with its size.
-        field: Option<(String, usize)>,
+        field: Option<String>,
+        generic: bool,
+        attr_span: Span,
         span: Span,
     },
-    /// One instantiation of a generic `@small` struct over the threshold
-    /// (mem.value/SM3). `span` is the declaration's.
-    #[error("`@small` type `{base_name}` outgrew the copy threshold at `{type_name}`")]
-    SmallInstanceTooBig {
-        /// The instantiation, e.g. `Pair<string>`.
+    /// A `@copies` type with a field that isn't plain data (mem.value/CP2).
+    #[error("`@copies` type `{type_name}` has a field that moves")]
+    CopiesFieldMoves {
         type_name: String,
-        base_name: String,
-        size: usize,
-        /// The field that took it over, with its size and type there.
-        field: Option<(String, usize, String)>,
+        field_ty: String,
+        cause: crate::MoveCause,
+        attr_span: Span,
         span: Span,
     },
+    /// `@copies` together with `@resource` (mem.value/CP6).
+    #[error("`@copies` type `{type_name}` is also a `@resource`")]
+    CopiesResource { type_name: String, span: Span },
     /// `try`, `catch` or `?` on a value with no absent or error branch.
     #[error("`{op}` on `{found}`, which has no absent or error branch")]
     TryOnNonResult {
@@ -2327,12 +2329,13 @@ impl TypeError {
             | MissingDeletingMarker { .. }
             | MissingMutateMarker { .. }
             | OverlappingArgumentBorrow { .. }
-            | SmallTypeTooBig { .. }
+            | CopiesTooBig { .. }
+            | CopiesFieldMoves { .. }
+            | CopiesResource { .. }
             | KeepsLentItems { .. }
             | ZipOfLentItems { .. }
             | RepeatNotCopy { .. }
             | CCallbackCaptures { .. }
-            | SmallInstanceTooBig { .. }
             | WithNeedsElementOrBox { .. }
             | WithOverCall { .. }
             | UnsafeRequired { .. }

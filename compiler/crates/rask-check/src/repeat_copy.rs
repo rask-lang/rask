@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //! mem.value/VS11: `[x; n]` gives every slot a copy of the one `x`, so `x`
-//! has to be Copy. A `Vec` repeated three times was one buffer with three
-//! owners, freed three times (#2050).
+//! has to be plain data (VS5d). A `Vec` repeated three times was one buffer
+//! with three owners, freed three times (#2050).
 //!
 //! A generic body is judged once, for every type it could be called with: a
 //! type parameter without a `Copy` bound moves (type.generics/G1a).
@@ -9,7 +9,7 @@
 use rask_ast::decl::Decl;
 use rask_ast::expr::ExprKind;
 
-use crate::{CopyVerdict, TypeError, TypedProgram};
+use crate::{CopyVerdict, Type, TypeError, TypedProgram};
 
 pub fn check(decls: &[Decl], typed: &TypedProgram) -> Vec<TypeError> {
     let mut found = Vec::new();
@@ -20,12 +20,28 @@ pub fn check(decls: &[Decl], typed: &TypedProgram) -> Vec<TypeError> {
             rask_ast::visit::walk_stmt(stmt, &mut |e| {
                 let ExprKind::ArrayRepeat { value, .. } = &e.kind else { return };
                 let Some(ty) = typed.node_types.get(&value.id) else { return };
-                if typed.types.copy_verdict_params_move(ty, &is_param, &is_copy_param) != CopyVerdict::Move {
+                let plain = |t: &Type| typed.types.plain_verdict_params_move(t, &is_param, &is_copy_param);
+                if plain(ty) != CopyVerdict::Move {
                     return;
                 }
+                // Blame the part that isn't plain data: a tuple of plain
+                // parts is plain, so "a tuple always moves" isn't the reason.
+                let mut culprit = ty;
+                loop {
+                    let next = match culprit {
+                        Type::Tuple(parts) => parts.iter().find(|p| plain(p) == CopyVerdict::Move),
+                        Type::Array { elem, .. } => Some(&**elem),
+                        t if t.is_option() => t.as_option(),
+                        _ => None,
+                    };
+                    match next {
+                        Some(t) => culprit = t,
+                        None => break,
+                    }
+                }
                 found.push(TypeError::RepeatNotCopy {
-                    ty: typed.types.resolve_type_names(ty).to_string(),
-                    cause: typed.types.move_cause(ty, &is_param, &is_copy_param),
+                    ty: typed.types.resolve_type_names(culprit).to_string(),
+                    cause: typed.types.move_cause(culprit, &is_param, &is_copy_param),
                     span: value.span,
                 });
             });

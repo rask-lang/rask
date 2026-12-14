@@ -72,8 +72,7 @@ pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer)] = &[
     ("binary", ArgForm::Exprs, Writer::Anyone),
     // Types and memory
     ("resource", ArgForm::Exprs, Writer::Anyone),
-    ("unique", ArgForm::Exprs, Writer::Anyone),
-    ("small", ArgForm::Exprs, Writer::Anyone),
+    ("copies", ArgForm::Exprs, Writer::Anyone), // mem.value/CP1
     ("layout", ArgForm::Exprs, Writer::Anyone),
     ("packed", ArgForm::Exprs, Writer::Anyone),
     ("align", ArgForm::Exprs, Writer::Anyone),

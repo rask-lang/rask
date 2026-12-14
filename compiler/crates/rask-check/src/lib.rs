@@ -8,7 +8,7 @@ mod copy_rule;
 pub mod reflect;
 mod diagnostic;
 mod unused_results;
-mod size_fences;
+mod copies_decls;
 mod bodies;
 pub mod lent_items;
 pub mod closures;

@@ -523,11 +523,10 @@ pub fn rack_holding_structs(fields: &FieldTypes) -> std::collections::HashSet<u3
     }
 }
 
-/// The struct and enum layouts that are Copy (mem.value/VS1): sixteen bytes
-/// or fewer as laid out, and every field Copy. A string is Copy (the
-/// compiler counts it); a container, a heap block, a closure or an interface
-/// object isn't. The release pass reads this to tell a Copy value copied
-/// into a keeper from a value moved into one.
+/// The struct and enum layouts that copy (mem.value/VS5), as the checker
+/// decides it: lowering fills the sets from each layout's type
+/// (`LowerCtx::copy_layouts`). The release pass reads this to tell a value
+/// copied into a keeper from a value moved into one.
 #[derive(Debug, Clone, Default)]
 pub struct CopyLayouts {
     target: rask_ast::Target,
@@ -536,26 +535,8 @@ pub struct CopyLayouts {
 }
 
 impl CopyLayouts {
-    pub fn from_fields(fields: &FieldTypes) -> CopyLayouts {
-        let mut copy = CopyLayouts { target: fields.target, ..CopyLayouts::default() };
-        loop {
-            let before = copy.structs.len() + copy.enums.len();
-            for (id, tys) in fields.structs.iter().enumerate() {
-                let id = id as u32;
-                if !copy.structs.contains(&id) && tys.iter().all(|t| copy.is_copy(t)) {
-                    copy.structs.insert(id);
-                }
-            }
-            for (id, variants) in fields.variants.iter().enumerate() {
-                let id = id as u32;
-                if !copy.enums.contains(&id) && variants.iter().flatten().all(|t| copy.is_copy(t)) {
-                    copy.enums.insert(id);
-                }
-            }
-            if copy.structs.len() + copy.enums.len() == before {
-                return copy;
-            }
-        }
+    pub fn for_target(target: rask_ast::Target) -> CopyLayouts {
+        CopyLayouts { target, ..CopyLayouts::default() }
     }
 
     /// How many bytes a value of `ty` takes on the target these layouts were
@@ -564,18 +545,24 @@ impl CopyLayouts {
         rask_layout::size_of(ty, self.target)
     }
 
-    /// Is a value of `ty` Copy?
+    /// Does a value of `ty` copy? The checker's rule on MIR types: a tuple,
+    /// an array and a result move (VS5c), an optional copies exactly when
+    /// its payload does with no size test (VS5b), a `Lanes` copies at 16
+    /// bytes or less (type.simd/T6).
     pub fn is_copy(&self, ty: &MirType) -> bool {
-        if rask_layout::size_of(ty, self.target) > 16 {
-            return false;
-        }
         match ty {
-            MirType::Container(_) | MirType::Heap(_) | MirType::FuncPtr(_) | MirType::InterfaceObject { .. } => false,
             MirType::Struct(id) => self.structs.contains(&id.id),
             MirType::Enum(id) => self.enums.contains(&id.id),
-            MirType::Tuple(parts) | MirType::Union(parts) => parts.iter().all(|p| self.is_copy(p)),
-            MirType::Array { elem, .. } | MirType::Option(elem) => self.is_copy(elem),
-            MirType::Result { ok, err } => self.is_copy(ok) && self.is_copy(err),
+            MirType::Option(elem) => self.is_copy(elem),
+            MirType::SimdVector { .. } => self.size_of(ty) <= 16,
+            MirType::Container(_)
+            | MirType::Heap(_)
+            | MirType::FuncPtr(_)
+            | MirType::InterfaceObject { .. }
+            | MirType::Tuple(_)
+            | MirType::Array { .. }
+            | MirType::Result { .. }
+            | MirType::Union(_) => false,
             _ => true,
         }
     }

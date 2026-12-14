@@ -281,7 +281,6 @@ impl TypeChecker {
         // interface may name a type declared below it, so this waits until every
         // type is registered.
         self.validate_interface_signature_names(decls);
-        self.propagate_uniqueness();
         self.propagate_resource_linearity();
         self.auto_derive_interfaces();
         let annotations: Vec<String> = decls
@@ -1986,7 +1985,7 @@ impl TypeChecker {
             .collect();
 
         let is_resource = s.attrs.iter().any(|a| a.is("resource"));
-        let is_unique = s.attrs.iter().any(|a| a.is("unique"));
+        let copies = s.attrs.iter().any(|a| a.is("copies"));
         let is_binary = s.attrs.iter().any(|a| a.is("binary"));
         // E16: the owner's refusal, recorded on the type. The field-level
         // `@no_serialize` narrows the wire form; this says there isn't one.
@@ -2014,7 +2013,7 @@ impl TypeChecker {
             fields,
             methods,
             is_resource,
-            is_unique,
+            copies,
             is_binary,
             private_fields,
             skipped_fields,
@@ -2178,6 +2177,7 @@ impl TypeChecker {
             // ER42/L1: refined by `propagate_resource_linearity` once all
             // declarations are visible.
             is_transitive_resource: false,
+            copies: e.attrs.iter().any(|a| a.is("copies")),
             // E16, as on a struct.
             no_encode: e.attrs.iter().any(|a| a.is("no_encode")),
             no_decode: e.attrs.iter().any(|a| a.is("no_decode")),
@@ -2795,41 +2795,6 @@ impl TypeChecker {
             owner_patterns: owner_patterns.to_vec(),
             owner_bounds: Vec::new(),
             defaults,
-        }
-    }
-
-    // ------------------------------------------------------------------------
-    // U4: Transitive uniqueness — struct containing @unique field is itself unique.
-    // Fixed-point iteration: propagate until no changes.
-    // ------------------------------------------------------------------------
-
-    fn propagate_uniqueness(&mut self) {
-        use rask_types::TypeId;
-
-        loop {
-            let mut changed = false;
-            let type_count = self.types.types.len();
-            for idx in 0..type_count {
-                let id = TypeId(idx as u32);
-                let def = self.types.get(id).unwrap().clone();
-                if let TypeDef::Struct { fields, is_unique, .. } = &def {
-                    if *is_unique { continue; }
-                    let has_unique_field = fields.iter().any(|(_, ty)| {
-                        match ty {
-                            Type::Named(field_id) => self.types.is_unique_type_by_id(*field_id),
-                            Type::Generic { base, .. } => self.types.is_unique_type_by_id(*base),
-                            _ => false,
-                        }
-                    });
-                    if has_unique_field {
-                        if let Some(TypeDef::Struct { is_unique, .. }) = self.types.get_mut(id) {
-                            *is_unique = true;
-                            changed = true;
-                        }
-                    }
-                }
-            }
-            if !changed { break; }
         }
     }
 

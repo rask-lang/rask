@@ -200,7 +200,7 @@ fn run_passes(
     let calls_as_lowered = functions.iter().map(|f| (f.name.clone(), referred_to(f, input))).collect();
     let field_types = ctx.field_types();
     let rack_holders = rask_mir::rack_holding_structs(&field_types);
-    let copy_layouts = rask_mir::CopyLayouts::from_fields(&field_types);
+    let copy_layouts = ctx.copy_layouts(&field_types);
     let const_init_thunks: std::collections::HashSet<String> = ctx
         .const_slot_types
         .borrow()

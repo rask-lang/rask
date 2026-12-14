@@ -1791,7 +1791,7 @@ pub fn typecheck(
     errors.extend(crate::unused_results::unused_results(decls, &typed));
     errors.extend(crate::unused_results::unused_results(&bodies, &typed));
     typed.item_terminals = crate::lent_items::item_terminals(&[stdlib_decls, decls]);
-    errors.extend(crate::size_fences::check(decls, &typed));
+    errors.extend(crate::copies_decls::check(decls, &typed));
     errors.extend(crate::lent_items::check(decls, &typed));
     errors.extend(crate::repeat_copy::check(decls, &typed));
     errors.extend(crate::c_callbacks::check(decls, &typed));
