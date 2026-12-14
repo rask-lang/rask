@@ -97,6 +97,7 @@ public func clamp<T: Comparable>(take value: T, take lo: T, take hi: T) -> T {
 
 /// A byte-index range. Used for source spans, text ranges, slicing.
 /// 16 bytes, Copy.
+@copies
 public struct Span {
     public start: usize
     public end: usize

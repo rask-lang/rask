@@ -622,6 +622,7 @@ func slice_of(text: string, base: usize, start: usize, end: usize) -> StringSlic
 //   line[0..colon].trim().view()
 
 @reads_as(text)
+@copies
 public struct StringView {
     text: string
 }
@@ -708,6 +709,7 @@ extend string {
 // ─── Parsing and encoding errors ───────────────────────────────
 
 /// Why `parse<T>` failed.
+@copies
 public enum ParseError {
     Empty        // no digits found
     Invalid      // non-numeric character
@@ -725,6 +727,7 @@ extend ParseError {
 }
 
 /// Bytes were not valid UTF-8.
+@copies
 public enum Utf8Error {
     InvalidByte(usize)
 }
@@ -738,6 +741,7 @@ extend Utf8Error {
 }
 
 /// A string meant for C interop contained an embedded null byte.
+@copies
 public enum NullByteError {
     FoundAt(usize)
 }

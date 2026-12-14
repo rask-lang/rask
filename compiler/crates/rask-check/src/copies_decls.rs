@@ -58,12 +58,16 @@ pub fn check(decls: &[Decl], typed: &TypedProgram) -> Vec<TypeError> {
 
         // CP3: 16 bytes at most. A generic type is sized with every type
         // argument at zero bytes, so what's over is its fixed fields alone.
+        let unit_args: Vec<Type> = params.iter().map(|_| Type::Unit).collect();
         let ty = if params.is_empty() {
             Type::Named(id)
         } else {
-            Type::Generic { base: id, args: params.iter().map(|_| GenericArg::Type(Box::new(Type::Unit))).collect() }
+            Type::Generic { base: id, args: unit_args.iter().cloned().map(|t| GenericArg::Type(Box::new(t))).collect() }
         };
-        let size = typed.types.copy_size(&ty, &no_params);
+        let size = match typed.types.decl_size_for_copy_rule(id, &unit_args) {
+            Some(size) => size as usize,
+            None => typed.types.copy_size(&ty, &no_params),
+        };
         if size <= LIMIT as usize {
             continue;
         }

@@ -19,6 +19,7 @@ extend time {
 
 /// A span of time.
 @runtime_scalar(i64)
+@copies
 public struct Duration { }
 
 extend Duration {
@@ -65,6 +66,7 @@ extend Duration {
 
 /// A point in monotonic time.
 @runtime_scalar(i64)
+@copies
 public struct Instant { }
 
 extend Instant {
@@ -85,6 +87,7 @@ extend Instant {
 /// Nanoseconds since the epoch, which runs out in 2262. `unix_nanos` widens to
 /// `i128` on the way out because the spec asks for it, not because the range is
 /// there.
+@copies
 public struct SystemTime {
     nanos: i64
 }
@@ -165,6 +168,7 @@ extend SystemTime {
 }
 
 /// A wall-clock read failed because the clock went backward (NTP adjustment).
+@copies
 public enum TimeError {
     Backwards
 }
