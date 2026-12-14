@@ -16,6 +16,6 @@ public Tagged implements Hashable {
     }
 }
 
-public func tag(d: Doc) -> Tagged {
+public func tag(take d: Doc) -> Tagged {
     return Tagged(d)
 }

@@ -371,25 +371,19 @@ impl<'a> MirLowerer<'a> {
         // `[string; 2]` field leaked the strings it replaced. A box or a
         // `Heap` block in a field is the aggregate's the same way; left out,
         // `h.label = Tag(…)` leaked the box it replaced.
-        // An optional or a result whose payload is Copy: reading one out
-        // (`take self.spare`) copies it with references of its own, so what the
-        // slot holds is still its own to give back. A non-Copy payload may have
-        // moved out, and which paths it did is the ownership pass's to say
-        // (`field_reuses`), so those stay as they were.
-        let copy_payload = matches!(fty, MirType::Option(_) | MirType::Result { .. })
-            && self.ctx.lookup_raw_type(target.id).is_some_and(|t| match &*t {
-                rask_types::Type::Result { ok, err } => {
-                    self.ctx.is_copy(ok) && self.ctx.is_copy(err)
-                }
-                _ => false,
-            });
-        (copy_payload
-            || matches!(
-                fty,
-                MirType::Buffer | MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_)
-                    | MirType::Array { .. } | MirType::FuncPtr(_)
-                    | MirType::InterfaceObject { .. } | MirType::Heap(_)
-            ))
+        // An optional or a result holds what it wraps, so it gives that back
+        // the same way. Where the old value was moved out first (`let old =
+        // self.spare` before `self.spare = …`), the ownership pass marks the
+        // write (`field_reuses`) and `reuses_old` stops the release above.
+        // Limited to Copy payloads, `h.opt = [mk(5)]` over a `[string; 1]?`
+        // field leaked the string it replaced once arrays stopped copying.
+        matches!(
+            fty,
+            MirType::Buffer | MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_)
+                | MirType::Array { .. } | MirType::FuncPtr(_)
+                | MirType::InterfaceObject { .. } | MirType::Heap(_)
+                | MirType::Option(_) | MirType::Result { .. }
+        )
         .then(|| fty.clone())
     }
 
