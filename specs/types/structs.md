@@ -6,7 +6,7 @@
 
 # Structs and Product Types
 
-Named product types with value semantics, structural Copy, `extend` blocks for methods, `private` keyword for encapsulation.
+Named product types with value semantics, `@copies` to opt into copying, `extend` blocks for methods, `private` keyword for encapsulation.
 
 ## Struct Definition
 

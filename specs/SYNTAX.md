@@ -464,7 +464,7 @@ struct Point {
     x: i32
     y: i32
 }
-// Every Point copies on assignment. Needs all-Copy fields and 16 bytes or less
+// Every Point copies on assignment. Needs plain-data fields and 16 bytes or less
 ```
 
 **Linear structs** (must consume exactly once):
@@ -1161,7 +1161,7 @@ test "addition" {
 | `@packed` | Struct | Remove padding |
 | `@align(N)` | Struct | Minimum N-byte alignment |
 | `@binary` | Struct | Wire format with bit-level fields |
-| `@copies` | Struct, Enum with payloads | Values copy implicitly (≤16 bytes, all fields Copy) |
+| `@copies` | Struct, Enum with payloads | Values copy implicitly (≤16 bytes, all fields plain data) |
 | `@resource` | Struct | Must consume, cannot copy or drop |
 | `@no_encode` | Struct | Prevent auto-derive of `Encode` (`std.encoding/E16`) |
 | `@no_decode` | Struct | Prevent auto-derive of `Decode` (`std.encoding/E16`) |

@@ -31,7 +31,7 @@ const FIELD_COUNT = comptime reflect.fields<MyStruct>().len
 | `size_of<T>()` | `-> usize` | Size in bytes |
 | `align_of<T>()` | `-> usize` | Alignment in bytes |
 | `name_of<T>()` | `-> string` | Type name as string (e.g. `"Vec<i32>"`) |
-| `is_copy<T>()` | `-> bool` | Whether T copies implicitly (`mem.value/VS1`): a copying builtin, a `@copies` type, or a small tuple, array or optional of them |
+| `is_copy<T>()` | `-> bool` | Whether T copies implicitly (`mem.value/VS1`): a copying builtin, a payload-free enum, a `@copies` type, or an optional of one |
 | `is_resource<T>()` | `-> bool` | Whether T is a linear resource type |
 
 <!-- surface -->

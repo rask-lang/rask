@@ -6,7 +6,7 @@
 
 # Tuple Types
 
-Anonymous product types. Use when naming fields adds nothing — function returns, table-driven tests, temporary grouping. For anything with meaning, use a struct.
+Anonymous product types. Use when naming fields adds nothing — function returns, table-driven tests, temporary grouping. For anything with meaning, or anything you store and reuse, use a struct.
 
 ## Tuple Syntax
 
@@ -48,7 +48,7 @@ let (x, y) = point
 
 | Rule | Description |
 |------|-------------|
-| **TU7: Copy** | Tuples are Copy when all elements are Copy |
+| **TU7: Tuples move** | A tuple is never Copy, whatever it holds (`mem.value/VS5c`). Reading `.0` or destructuring copies an element that copies. A pair that should copy as a whole is a `@copies` struct |
 | **TU8: Cloneable** | Tuples are Cloneable when all elements are Cloneable |
 | **TU9: Equality** | `==` and `!=` work when all elements support equality |
 | **TU10: Layout** | Struct layout rules apply: elements in order, padded for alignment (see `comp.mem-layout`) |
@@ -85,7 +85,7 @@ FIX: Valid indices are .0 and .1.
 
 **TU5 (positional access):** `.0`, `.1` instead of named fields. If you need names, use a struct — `type.structs/S1` requires named fields precisely because tuples fill the anonymous gap. Two tools, clear boundary.
 
-**TU7 (Copy):** Follows from `mem.value/VS1`: a tuple of 16 bytes or less whose elements all copy is Copy. A tuple has no declaration to put `@copies` on, so this stays structural. A struct element copies only if its type is `@copies`.
+**TU7 (tuples move):** A tuple has no declaration to put `@copies` on, and I don't want its size deciding instead: `(f64, f64)` copying while `(f64, f64, f64)` moves is the rule structs just got rid of. A tuple is for values taken apart on the spot (`let (q, r) = divmod(a, b)`), and there it never needs to copy. The reasoning and the measured cost are in `mem.value`.
 
 ### Patterns & Guidance
 
