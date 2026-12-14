@@ -1169,6 +1169,9 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         format!("cannot give away `{}` — `{}` is still an element of `{}`", path, root, collection),
                         format!("`{}`", collection),
                     ),
+                    P::Element { container } if container.is_empty() => {
+                        (format!("cannot give away `{}` — it's still in its collection", path), "the collection".to_string())
+                    }
                     P::Element { container } => (
                         format!("cannot give away `{}` — it's still in `{}`", path, container),
                         format!("`{}`", container),
@@ -1183,7 +1186,9 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     P::Param { root, declared_at, is_mutate, of_closure } => {
                         let how = if *is_mutate { "a `mutate` parameter" } else { "a borrowed parameter" };
                         d = d.with_secondary(*declared_at, format!("`{}` is declared as {}", root, how));
-                        if *of_closure {
+                        if *is_mutate && !*returned {
+                            format!("put a new value back before returning: `{} = …` on every path — or take the whole value with `take {}: …`", path, root)
+                        } else if *of_closure {
                             format!("take the whole value: `|take {}: …|` — then its parts are yours to give away", root)
                         } else {
                             format!("take the whole value: `take {}: …` in the signature — then its parts are yours to give away", root)
@@ -1201,6 +1206,9 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     P::Part { root, from, matched_at } => {
                         d = d.with_secondary(*matched_at, format!("`{}` comes out of borrowed `{}` here", root, from));
                         format!("take `{}` in the signature: `take {}: …`", from, from)
+                    }
+                    P::Element { container } if container.is_empty() => {
+                        "take the element out of its collection first (`remove`, `pop`, or a `consume` walk) — then its fields are yours".to_string()
                     }
                     P::Element { container } => format!(
                         "take the element out first: `let e = {}.remove(i)` — then its fields are yours",

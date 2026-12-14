@@ -67,5 +67,34 @@ func nodes(a: Link<Slot>) {
     shut(a.c)
 }
 
+struct Refused { code: i64 }
+
+extend Refused {
+    public func message(self) -> string { return "refused" }
+}
+
+func reopen(take c: Conn) -> Conn or Refused {
+    c.close()
+    return Refused(code: 1)
+}
+
+func renew_none(mutate s: Slot) {
+    // ERROR: a `mutate` part needs a new value put back [E0994]
+    s.c.close()
+}
+
+func renew_some(mutate s: Slot, flip: bool) {
+    // ERROR: put back on one path only [E0994]
+    s.c.close()
+    if flip {
+        s.c = Conn(id: 2)
+    }
+}
+
+func renew_try(mutate s: Slot) -> void or Refused {
+    // ERROR: a failing `try` returns before the refill [E0994]
+    s.c = try reopen(s.c)
+}
+
 func main() {
 }

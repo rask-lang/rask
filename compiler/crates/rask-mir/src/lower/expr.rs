@@ -3261,21 +3261,13 @@ impl<'a> MirLowerer<'a> {
         if !matches!(expr.kind, ExprKind::Field { .. } | ExprKind::Index { .. }) || !self.builder.is_temp(*t) {
             return;
         }
-        if !self.ctx.lookup_raw_type(expr.id).is_some_and(|ty| self.ctx.type_defs.is_linear_value(&ty)) {
-            return;
-        }
-        let path = Self::place_text(expr);
-        let goes_back = self.refilled_place.as_ref().is_some_and(|r| {
-            path.strip_prefix(r.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
-        });
-        if !goes_back {
-            self.builder.note_moving_part(*t, path);
+        if self.ctx.lookup_raw_type(expr.id).is_some_and(|ty| self.ctx.type_defs.is_linear_value(&ty)) {
+            self.builder.note_moving_part(*t, Self::place_text(expr));
         }
     }
 
-    /// A field or element path as written: `p.a`, `v[i].c`. What isn't a
-    /// name or a literal index shows as `…`.
-    pub(super) fn place_text(expr: &Expr) -> String {
+    /// A field or element path as written, for messages: `p.a`, `v[i].c`.
+    fn place_text(expr: &Expr) -> String {
         match &expr.kind {
             ExprKind::Ident(n) => n.to_string(),
             ExprKind::Field { object, field } => format!("{}.{field}", Self::place_text(object)),

@@ -695,15 +695,7 @@ impl<'a> MirLowerer<'a> {
             self.builder.switch_to_block(dead);
         }
         let start = self.builder.position();
-        let refilled = match &stmt.kind {
-            StmtKind::Assign { target, .. } if self.ctx.field_reuses.contains(&stmt.id) => {
-                Some(Self::place_text(target)).filter(|t| !t.contains('…'))
-            }
-            _ => None,
-        };
-        let outer = std::mem::replace(&mut self.refilled_place, refilled);
         let result = self.lower_stmt_kind(stmt);
-        self.refilled_place = outer;
         if self.in_ensure_body == 0 {
             let kind = match &stmt.kind {
                 StmtKind::Ensure { .. } => crate::WindowKind::Ensure,
