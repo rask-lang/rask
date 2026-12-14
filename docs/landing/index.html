@@ -214,7 +214,7 @@ func main() {
 
 <section class="page">
     <h2>Concurrency bugs that replay</h2>
-    <p class="lede prose">TigerBeetle and FoundationDB test their databases in a simulator: every task on one thread, a fake clock, injected disk and network faults, and every choice drawn from one seed. Both teams built that simulator themselves and wrote their I/O to fit it. In Rask it&rsquo;s a flag on the test runner, <code>rask test --sim</code>, and the code under test doesn&rsquo;t change.</p>
+    <p class="lede prose"><code>rask test --sim</code> runs your concurrent code in a simulator: every task on one thread, a virtual clock, injected disk and network faults, and every choice drawn from one seed. It&rsquo;s how TigerBeetle and FoundationDB test their databases, except each of them built its own simulator and wrote its I/O around it. In Rask the simulator is part of the language. The runtime is swapped under your code, and the code doesn&rsquo;t change.</p>
 
     <div class="idea">
         <div>
