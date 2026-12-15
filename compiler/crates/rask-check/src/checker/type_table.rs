@@ -1755,7 +1755,7 @@ impl TypeTable {
 
     /// A type as a message reads it, `Port`, not an id.
     pub fn display_type(&self, ty: &Type) -> String {
-        format!("{}", self.resolve_type_names(ty))
+        format!("{}", self.display_type_names(ty))
     }
 
     /// E12b: does reading `wire` come back to `start`? A custom `decode` whose

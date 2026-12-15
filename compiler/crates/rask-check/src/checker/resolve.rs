@@ -758,11 +758,11 @@ impl TypeChecker {
         // second owner (conc.sync/SH9).
         if method == "clone" && args.is_empty() && self.types.is_linear_value(&ty) {
             self.errors.push(TypeError::CloneLinear {
-                ty: self.types.resolve_type_names(&ty).to_string(),
+                ty: self.types.display_type(&ty),
                 payload: self
                     .types
                     .shared_payload(&ty)
-                    .map(|p| self.types.resolve_type_names(p).to_string()),
+                    .map(|p| self.types.display_type(p)),
                 span,
             });
             let _ = self.unify(&ty, &ret, span);
@@ -880,7 +880,7 @@ impl TypeChecker {
                     let _ = self.resolve_method(node.clone(), method.clone(), args, ret, span, None);
                     return Err(TypeError::TakeSelfThroughLink {
                         method,
-                        node: self.types.resolve_type_names(&node).to_string(),
+                        node: self.types.display_type(&node),
                         span,
                     });
                 }
@@ -893,8 +893,8 @@ impl TypeChecker {
             let settled = self.ctx.apply(&ty);
             if let Some(handle) = self.types.uncloneable_handle(&settled) {
                 self.errors.push(TypeError::CloneHandle {
-                    ty: self.types.resolve_type_names(&settled).to_string(),
-                    handle: self.types.resolve_type_names(&handle).to_string(),
+                    ty: self.types.display_type(&settled),
+                    handle: self.types.display_type(&handle),
                     span,
                 });
                 return Ok(progress);
@@ -1637,7 +1637,7 @@ impl TypeChecker {
                             })
                             .collect();
                         return Err(TypeError::MethodNotForReceiver {
-                            ty: self.types.resolve_type_names(&self.ctx.apply(&ty)).to_string(),
+                            ty: self.types.display_type(&self.ctx.apply(&ty)),
                             method,
                             headers,
                             span,
@@ -3460,7 +3460,7 @@ impl TypeChecker {
         };
         Some(TypeError::CollectionNotOrderable {
             op: op.to_string(),
-            recv: self.types.resolve_type_names(&self.ctx.apply(recv)).to_string(),
+            recv: self.types.display_type(&self.ctx.apply(recv)),
             noun: collection.kind.noun().to_string(),
             span,
         })

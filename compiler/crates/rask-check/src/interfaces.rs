@@ -908,7 +908,7 @@ impl<'a> InterfaceChecker<'a> {
 
     /// How a field's type reads in a message — `*u8`, not `RawPtr(U8)`.
     fn display_ty(&self, ty: &Type) -> String {
-        format!("{}", self.types.resolve_type_names(ty))
+        self.types.display_type(ty)
     }
 
     fn nested_field(&self, ty: &Type) -> Option<(TypeId, Vec<Type>)> {

@@ -3960,6 +3960,30 @@ fn a_generic_struct_offers_its_conversion() {
     assert!(out.contains("convert it: `x.first()`"), "{out}");
 }
 
+/// A message names a type as the program wrote it, never with its internal id
+/// (`Fault`, not `Fault#190`) (#2166).
+#[test]
+fn messages_name_types_without_ids() {
+    let out = check_output(
+        "enum Fault {\n\
+         \x20   Slow(i64)\n\
+         \x20   Lost\n\
+         }\n\
+         func f(r: i64 or Fault) -> i64 {\n\
+         \x20   match r {\n\
+         \x20       i64 as v => { return v },\n\
+         \x20   }\n\
+         }\n\
+         func main() {\n\
+         \x20   println(\"{f(1)}\")\n\
+         }\n",
+    );
+    assert!(out.contains("missing Fault"), "{out}");
+    assert!(!out.contains('#'), "no internal ids: {out}");
+    let (_, mismatch) = compile_error_output("error_mismatch.rk");
+    assert!(!mismatch.contains("Error#"), "no internal ids: {mismatch}");
+}
+
 #[test]
 fn error_message_includes_line_number() {
     let output = check_output("func main() {\n    let x: i32 = \"hello\"\n}");

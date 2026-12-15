@@ -5245,9 +5245,9 @@ impl TypeChecker {
         }
     }
 
-    /// Format a type with resolved names (Named(id) → "TypeName").
+    /// A type as a message reads it, with the name the program wrote.
     pub(super) fn fmt_ty(&self, ty: &Type) -> String {
-        format!("{}", self.types.resolve_type_names(ty))
+        self.types.display_type(ty)
     }
 
     /// ER14 puts the handler's value where the `T` was, and a `T?` takes a
@@ -5414,7 +5414,8 @@ impl TypeChecker {
         match variants.len() {
             0 => false,
             1 => {
-                let enum_name = self.fmt_ty(&target);
+                // The interpreter files enum values under the merged name.
+                let enum_name = format!("{}", self.types.resolve_type_names(&target));
                 self.error_wraps.insert(
                     node,
                     rask_types::ErrorWrap { enum_ty: target.clone(), enum_name, variant: variants[0].clone() },
@@ -7320,7 +7321,7 @@ impl TypeChecker {
                 }
             }
             self.errors.push(TypeError::TakeFromSharedBox {
-                payload: self.types.resolve_type_names(&payload).to_string(),
+                payload: self.types.display_type(&payload),
                 span,
             });
         }

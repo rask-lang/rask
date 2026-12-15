@@ -46,7 +46,7 @@ pub fn check(decls: &[Decl], typed: &TypedProgram) -> Vec<TypeError> {
             moving_field = true;
             found.push(TypeError::CopiesFieldMoves {
                 type_name: name.to_string(),
-                field_ty: typed.types.resolve_type_names(ty).to_string(),
+                field_ty: typed.types.display_type(ty),
                 cause: typed.types.move_cause(ty, &is_param, &|_| false),
                 attr_span: attr.span,
                 span: whole(field),
