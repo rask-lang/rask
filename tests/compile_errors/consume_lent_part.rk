@@ -127,5 +127,53 @@ func default_and_close(s: Spare) {
     c.close()
 }
 
+@resource
+struct Dialed { c: Conn or Refused }
+
+extend Dialed {
+    func close(take self) {
+        if self.c is Conn as c {
+            c.close()
+        }
+    }
+}
+
+func unwrap_result_and_close(d: Dialed) {
+    // ERROR: unwrapping a result doesn't take it out either [E0994]
+    let c = d.c!
+    c.close()
+}
+
+@resource
+struct Nest { s: Spare? }
+
+extend Nest {
+    func close(take self) {
+        if self.s? as s {
+            s.close()
+        }
+    }
+}
+
+func chain_and_close(o: Nest) {
+    // ERROR: `?.` reads the part, it doesn't take it out [E0994]
+    let c = o.s?.c ?? Conn(id: 8)
+    c.close()
+}
+
+func with_element(v: Vec<Slot>) {
+    with v[0] as s {
+        // ERROR: `s` is the element where it sits in `v` [E0994]
+        s.c.close()
+    }
+}
+
+func with_entry(m: Map<string, Spare>) {
+    with m["a"] as s {
+        // ERROR: `s` is the entry where it sits in `m` [E0994]
+        s.c!.close()
+    }
+}
+
 func main() {
 }

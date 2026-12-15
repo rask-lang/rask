@@ -3271,6 +3271,7 @@ impl<'a> MirLowerer<'a> {
         match &expr.kind {
             ExprKind::Ident(n) => n.to_string(),
             ExprKind::Field { object, field } => format!("{}.{field}", Self::place_text(object)),
+            ExprKind::OptionalField { object, field } => format!("{}?.{field}", Self::place_text(object)),
             ExprKind::Index { object, index } => {
                 let i = match &index.kind {
                     ExprKind::Int(n, _) => n.to_string(),
@@ -5171,6 +5172,9 @@ impl<'a> MirLowerer<'a> {
             // OptionalField time, so chained `?.` can store an
             // `Option<Option<T>>` raw type for the inner expression. We
             // want the bare T to look up the field on.
+            // A linear field read out of the payload moves the part, as
+            // `o.f` would.
+            let mut moving = None;
             let mut payload_ty = self.extract_payload_type(object)
                 .unwrap_or_else(|| crate::fallback::unknown_type("lower/expr:2206"));
             while let MirType::Option(inner) = payload_ty {
@@ -5183,6 +5187,9 @@ impl<'a> MirLowerer<'a> {
                             .find(|(_, f)| f.name == *field)
                         {
                             let ft = self.ctx.type_to_mir(&fl.ty);
+                            if self.ctx.type_defs.is_linear_value(&fl.ty) {
+                                moving = Some(format!("{}?.{field}", Self::place_text(object)));
+                            }
                             (idx as u32, ft, Some(fl.offset), Some(fl.size))
                         } else {
                             (0, payload_ty.clone(), None, None)
@@ -5235,6 +5242,9 @@ impl<'a> MirLowerer<'a> {
                             access: field_size.map_or(FieldAccess::Word, FieldAccess::Sized),
                         },
                     }));
+                    if let Some(shown) = moving.take() {
+                        self.builder.note_moving_part(field_local, shown);
+                    }
                     (MirOperand::Local(field_local), field_ty.clone())
                 } else {
                     // Payload with no struct layout to find the field in. The

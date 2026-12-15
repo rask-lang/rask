@@ -1169,6 +1169,9 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         format!("cannot give away `{}` — `{}` is still an element of `{}`", path, root, collection),
                         format!("`{}`", collection),
                     ),
+                    P::Element { container, kind: crate::check::error::Holds::Shared } if container.is_empty() => {
+                        (format!("cannot give away `{}` — it's still in the `Shared`", path), "the `Shared`".to_string())
+                    }
                     P::Element { container, .. } if container.is_empty() => {
                         (format!("cannot give away `{}` — it's still in its collection", path), "the collection".to_string())
                     }
@@ -1216,7 +1219,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                                 c
                             ),
                             (H::Shared, true) => {
-                                "take the value out of the `Shared` first (`take`) — then its fields are yours".to_string()
+                                "take the value out of the `Shared` first with its `take()` — then its fields are yours".to_string()
                             }
                             (H::Vec, false) => format!("take the element out first: `let e = {}.remove(i)` — then its fields are yours", c),
                             (H::Map, false) => format!("take the entry out first: `let e = {}.remove(key)` — then its fields are yours", c),

@@ -1670,8 +1670,8 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
     // to it has a known offset.
     let holder = |start: LocalId| -> Option<(String, Holder, LocalId, Option<u32>)> {
         // Walk back to the part through temporary copies. Unwrapping an
-        // optional part (`s.c!`, `s.c? as c`) reads its payload, which is
-        // still the part. An `if`/`??` result may be the payload of one
+        // optional or result part (`s.c!`, `s.c? as c`, `try s.c`) reads its
+        // payload, which is still the part. An `if`/`??` result may be the payload of one
         // (`s.c ?? Conn(7)`); a part copied into it whole is reported where
         // it's copied in, since that assignment hands it on.
         let mut seen = HashSet::new();
@@ -1688,8 +1688,14 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
             for d in defs.get(&l).into_iter().flatten() {
                 match d {
                     MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(b)), .. } if !join => work.push(*b),
-                    MirStmtKind::Assign { rvalue: MirRValue::Field { base: MirOperand::Local(b), .. }, .. }
-                        if matches!(func.local_ty(*b), Some(MirType::Option(_))) =>
+                    // A result's error payload is read the same way, but it
+                    // isn't the part.
+                    MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(b), .. } }
+                        if match func.local_ty(*b) {
+                            Some(MirType::Option(_)) => true,
+                            Some(MirType::Result { ok, .. }) => func.local_ty(*dst) == Some(&**ok),
+                            _ => false,
+                        } =>
                     {
                         work.push(*b)
                     }
@@ -1726,6 +1732,13 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
                         _ => None,
                     };
                     cur = *b;
+                }
+                // `with v[i] as s`, `for mutate s in v`: `s` is the element
+                // where it sits.
+                Some(MirStmtKind::BindPlace { addr, .. }) => {
+                    below = true;
+                    at = None;
+                    cur = *addr;
                 }
                 Some(MirStmtKind::Call { func: callee, args, .. }) if callee.returns_a_view() => {
                     let held = callee.viewed_argument().and_then(|i| args.get(i)).and_then(uses::operand_local);
