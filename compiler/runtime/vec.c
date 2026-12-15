@@ -1543,9 +1543,15 @@ void rask_vec_sort_str(RaskVec *v) {
 //
 // The transform is the standard IEEE totalOrder key: for a negative value flip
 // every bit, for a non-negative one set only the sign bit. Ascending unsigned
-// order over the result is ascending float order, with -NaN first and +NaN last.
+// order over the result is ascending float order.
+//
+// Every NaN is first made the one positive quiet NaN, so all of them are equal
+// and sit above +inf (ORD3). IEEE's own totalOrder would put a negative NaN
+// first, and x86 makes `0.0 / 0.0` negative where ARM makes it positive, so the
+// same sort gave different answers by machine (#2197).
 static uint64_t rask_f64_order_key(double d) {
     uint64_t bits;
+    if (d != d) return 0x7ff8000000000000ULL | 0x8000000000000000ULL;
     memcpy(&bits, &d, sizeof bits);
     return (bits & 0x8000000000000000ULL) ? ~bits : (bits | 0x8000000000000000ULL);
 }

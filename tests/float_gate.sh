@@ -23,7 +23,7 @@
 
 set -uo pipefail
 
-PINNED=4263211506641661835
+PINNED=11655392250532655593
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RASK="$ROOT/compiler/target/release/rask"

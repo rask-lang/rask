@@ -530,7 +530,7 @@ impl Interpreter {
             // terminates with every element present. `<`/`>` stay IEEE below.
             "compare" => {
                 let b = self.expect_float(args, 0)?;
-                Ok(Value::ordering(a.total_cmp(&b)))
+                Ok(Value::ordering(crate::value::float_total_cmp(a, b)))
             }
             "abs" => Ok(Value::Float(k.round(a.abs()), k)),
             "floor" => Ok(Value::Float(k.round(a.floor()), k)),
