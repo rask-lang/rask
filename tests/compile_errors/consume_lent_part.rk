@@ -198,5 +198,39 @@ func is_read(d: Dialed) -> i64 {
     return 0
 }
 
+// A `mutate` parameter's part bound by a pattern: closing it is caught
+// where it's closed, and putting a new one back makes it fine.
+func mutate_is(mutate d: Dialed) {
+    if d.c is Conn as c {
+        // ERROR: `close` takes the caller's part [E0994]
+        c.close()
+    }
+}
+
+func mutate_arm(mutate s: Spare) {
+    match s.c {
+        none => {},
+        // ERROR: `close` takes the caller's part [E0994]
+        Conn as c => c.close(),
+    }
+}
+
+func mutate_arm_put_back(mutate s: Spare) {
+    match s.c {
+        none => {},
+        Conn as c => {
+            c.close()
+            s.c = Conn(id: 8)
+        },
+    }
+}
+
+func mutate_arm_read(mutate s: Spare) -> i64 {
+    match s.c {
+        none => return 0,
+        Conn as c => return c.id,
+    }
+}
+
 func main() {
 }

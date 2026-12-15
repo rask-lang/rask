@@ -1714,7 +1714,9 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
                 break l;
             }
             let join = frame.joins.contains(&l);
-            if !seen.insert(l) || (frame.keeps(l) && !join) {
+            // A pattern's binding of a part (`Conn as c`) is that part.
+            let bound = func.parts.iter().any(|p| p.local == l) && lender(func, l, false).is_none();
+            if !seen.insert(l) || (frame.keeps(l) && !join && !bound) {
                 continue;
             }
             for d in defs.get(&l).into_iter().flatten() {
@@ -1848,8 +1850,9 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
                     }
                     continue;
                 }
-                // `if d.c is Conn as c` binds a part where it sits: what
-                // `c` is later handed to is checked as `d`'s part (E0899).
+                // `if d.c is Conn as c` binds a part where it sits. What `c`
+                // is later handed to is traced back to it: as a borrowed
+                // `d`'s part (E0899), or by `holder` for any other root.
                 MirStmtKind::Assign { dst, .. } if func.parts.iter().any(|p| p.local == *dst) => continue,
                 _ => (frame.handed_on(&stmt.kind), None),
             };

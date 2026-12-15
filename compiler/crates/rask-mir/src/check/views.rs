@@ -279,6 +279,9 @@ struct Frame<'a> {
     /// storage it reads on one of them. Only who owns the value: the
     /// temporary's own bytes are written on the other paths.
     joined: HashMap<LocalId, LocalId>,
+    /// A join temporary mapped to the view on its lent path: `h.v ?? g.v ??
+    /// …` with only `g` lent is reported as `g.v`.
+    lent_view: HashMap<LocalId, LocalId>,
 }
 
 impl<'a> Frame<'a> {
@@ -298,7 +301,7 @@ impl<'a> Frame<'a> {
         }
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashSet::new(), copied_from: HashMap::new(), joined: HashMap::new() };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashSet::new(), copied_from: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new() };
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
             match &stmt.kind {
                 MirStmtKind::LoadCapture { dst, access: crate::CaptureAccess::Out, .. } => {
@@ -331,11 +334,17 @@ impl<'a> Frame<'a> {
                         if let Some(root) = from.map(|s| frame.owner_root(s)).filter(|r| super::lender(func, *r, false).is_some()) {
                             frame.joined.entry(*dst).or_insert(root);
                         }
+                        // `(h.v ?? g.v) ?? …`: the payload read keeps the
+                        // lent path's view.
+                        if let Some(v) = from.and_then(|s| frame.lent_view.get(&s).copied()) {
+                            frame.lent_view.entry(*dst).or_insert(v);
+                        }
                         // A field of a variable this frame owns moves out
                         // through the join; only a lent one stays a view.
                         if let MirRValue::Use(MirOperand::Local(s)) = rvalue {
                             if let Some(v) = frame.view_in(*s).filter(|v| frame.owner_of(*v).is_some()) {
                                 frame.copy_of.entry(*dst).or_insert(v);
+                                frame.lent_view.entry(*dst).or_insert(v);
                             }
                         }
                     }
@@ -467,6 +476,9 @@ impl<'a> Frame<'a> {
 
     /// The view `l` holds, directly or as a temporary copied from one.
     fn view_in(&self, l: LocalId) -> Option<LocalId> {
+        if let Some(v) = self.lent_view.get(&l) {
+            return Some(*v);
+        }
         if self.func.views.contains_key(&l) {
             return Some(l);
         }

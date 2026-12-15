@@ -91,6 +91,12 @@ func either_vec(h: Holder, pick: bool) -> Vec<i64> {
     return if pick { h.v! } else { Vec.new() }
 }
 
+// Only `g` is lent, so the error names `g.v`.
+func second_lent(take h: Holder, g: Holder) -> Vec<i64> {
+    // ERROR: E0872
+    return h.v ?? g.v ?? Vec.new()
+}
+
 // Fine: owned, so the payload is ours to hand on.
 func nested_vec_owned(take n: Nested) -> Vec<i64> {
     return n.h?.v ?? Vec.new()
