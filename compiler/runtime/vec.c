@@ -1488,8 +1488,13 @@ int64_t rask_vec_as_ptr(const RaskVec *v) {
 // on a million i64: 304ms here against 224ms for qsort, plus n*elem_size of
 // scratch. That is a lot to pay for a property nobody can observe, so they keep
 // qsort. Don't "unify" these without re-measuring.
+//
+// `ctx` is handed to every `cmp` call. A comparator is user code: it can sort
+// another Vec, or park its task and resume on another worker thread, so what
+// the comparison needs travels with this call, not in globals (#2083).
 static void rask_stable_sort(void *base, int64_t n, int64_t size,
-                             int (*cmp)(const void *, const void *)) {
+                             int (*cmp)(const void *, const void *, const void *),
+                             const void *ctx) {
     if (!base || n < 2 || size <= 0) return;
     char *src = (char *)base;
     char *buf = (char *)rask_alloc(rask_safe_mul(n, size));
@@ -1503,7 +1508,7 @@ static void rask_stable_sort(void *base, int64_t n, int64_t size,
             if (hi > n) hi = n;
             int64_t i = lo, j = mid, k = lo;
             while (i < mid && j < hi) {
-                if (cmp(src + i * size, src + j * size) <= 0)
+                if (cmp(src + i * size, src + j * size, ctx) <= 0)
                     memcpy(dst + k++ * size, src + i++ * size, (size_t)size);
                 else
                     memcpy(dst + k++ * size, src + j++ * size, (size_t)size);
@@ -1676,17 +1681,22 @@ typedef int64_t (*RaskCmpFn128)(int64_t env, __int128 a, __int128 b);
 typedef int64_t (*RaskCmpFnF64)(int64_t env, double a, double b);
 typedef int64_t (*RaskCmpFnF32)(int64_t env, float a, float b);
 
-static __thread int64_t rask_sort_comparator;
-static __thread int64_t rask_sort_pass;
-// The width of what `a` and `b` point at.
-static __thread int64_t rask_sort_size;
+// One `sort_by` or `sort_by_key` call's comparison.
+typedef struct {
+    int64_t comparator;
+    int64_t pass;
+    // The width of what `a` and `b` point at.
+    int64_t size;
+    // `sort_by_key` only: the keys the index permutation is ordered by.
+    const char *keys;
+} RaskSortCtx;
 
 // Call the comparator on the elements stored at `a` and `b`, the way
-// `rask_sort_pass` says it takes them; returns the Ordering tag.
-static int64_t rask_sort_call(const char *a, const char *b) {
-    int64_t env = CLOSURE_ENV(rask_sort_comparator);
-    void *code = (void *)(uintptr_t)CLOSURE_FUNC(rask_sort_comparator);
-    switch (rask_sort_pass) {
+// `s->pass` says it takes them; returns the Ordering tag.
+static int64_t rask_sort_call(const RaskSortCtx *s, const char *a, const char *b) {
+    int64_t env = CLOSURE_ENV(s->comparator);
+    void *code = (void *)(uintptr_t)CLOSURE_FUNC(s->comparator);
+    switch (s->pass) {
     case RASK_SORT_PASS_ADDRESS:
         return ((RaskCmpFn)code)(env, (int64_t)(uintptr_t)a, (int64_t)(uintptr_t)b);
     case RASK_SORT_PASS_WIDE: {
@@ -1702,7 +1712,7 @@ static int64_t rask_sort_call(const char *a, const char *b) {
     default: {
         // The comparator reads only the low bytes of the register its
         // parameter type names, so zero-filling the rest is enough.
-        size_t n = rask_sort_size > 0 && rask_sort_size < 8 ? (size_t)rask_sort_size : 8;
+        size_t n = s->size > 0 && s->size < 8 ? (size_t)s->size : 8;
         int64_t wa = 0, wb = 0;
         memcpy(&wa, a, n);
         memcpy(&wb, b, n);
@@ -1711,7 +1721,7 @@ static int64_t rask_sort_call(const char *a, const char *b) {
     }
 }
 
-static int rask_sort_by_adapter(const void *a, const void *b) {
+static int rask_sort_by_adapter(const void *a, const void *b, const void *ctx) {
     /* The comparator is declared `-> Ordering`, and an Ordering crosses this
        boundary as its tag: Less 0, Equal 1, Greater 2. The sort wants a sign, so
        the mapping is tag - 1.
@@ -1721,16 +1731,14 @@ static int rask_sort_by_adapter(const void *a, const void *b) {
        Equal for every pair reversed the whole vector. Ascending sorts still
        came out ascending, because (0, +, +) is monotone in the true ordering,
        which is why it went unnoticed. */
-    return (int)(rask_sort_call(a, b) - RASK_ORDERING_EQUAL);
+    return (int)(rask_sort_call((const RaskSortCtx *)ctx, a, b) - RASK_ORDERING_EQUAL);
 }
 
 void rask_vec_sort_by(RaskVec *v, int64_t comparator, int64_t pass) {
     vec_check_no_borrows(v, "sort_by");
     if (!v || v->len <= 1 || !comparator) return;
-    rask_sort_comparator = comparator;
-    rask_sort_pass = pass;
-    rask_sort_size = v->elem_size;
-    rask_stable_sort(v->data, v->len, v->elem_size, rask_sort_by_adapter);
+    RaskSortCtx ctx = { comparator, pass, v->elem_size, NULL };
+    rask_stable_sort(v->data, v->len, v->elem_size, rask_sort_by_adapter, &ctx);
 }
 
 // sort_by_key(vec, keys, comparator) — order `v` by a parallel Vec of keys.
@@ -1749,15 +1757,13 @@ void rask_vec_sort_by(RaskVec *v, int64_t comparator, int64_t pass) {
 // order, and `sort_by_key` has to guarantee that because the interpreter does.
 //
 // `keys` is read, not reordered. It belongs to the lowering, which drops it.
-static __thread const char *rask_key_data;
-static __thread int64_t     rask_key_size;
-
-static int rask_sort_keys_adapter(const void *pa, const void *pb) {
-    const char *ka = rask_key_data + *(const int64_t *)pa * rask_key_size;
-    const char *kb = rask_key_data + *(const int64_t *)pb * rask_key_size;
+static int rask_sort_keys_adapter(const void *pa, const void *pb, const void *ctx) {
+    const RaskSortCtx *s = (const RaskSortCtx *)ctx;
+    const char *ka = s->keys + *(const int64_t *)pa * s->size;
+    const char *kb = s->keys + *(const int64_t *)pb * s->size;
     // Same Ordering-tag-to-sign conversion `sort_by` needs: Less 0, Equal 1,
     // Greater 2.
-    return (int)(rask_sort_call(ka, kb) - RASK_ORDERING_EQUAL);
+    return (int)(rask_sort_call(s, ka, kb) - RASK_ORDERING_EQUAL);
 }
 
 void rask_vec_sort_by_keys(RaskVec *v, RaskVec *keys, int64_t comparator, int64_t pass) {
@@ -1772,13 +1778,8 @@ void rask_vec_sort_by_keys(RaskVec *v, RaskVec *keys, int64_t comparator, int64_
     int64_t *order = (int64_t *)rask_alloc(rask_safe_mul(n, (int64_t)sizeof(int64_t)));
     for (int64_t i = 0; i < n; i++) order[i] = i;
 
-    rask_sort_comparator = comparator;
-    rask_sort_pass = pass;
-    rask_key_data = keys->data;
-    rask_key_size = keys->elem_size;
-    rask_sort_size = keys->elem_size;
-    rask_stable_sort(order, n, (int64_t)sizeof(int64_t), rask_sort_keys_adapter);
-    rask_key_data = NULL;
+    RaskSortCtx ctx = { comparator, pass, keys->elem_size, keys->data };
+    rask_stable_sort(order, n, (int64_t)sizeof(int64_t), rask_sort_keys_adapter, &ctx);
 
     // Permute through a copy: moving elements one at a time would overwrite a
     // source that a later index still refers to.
