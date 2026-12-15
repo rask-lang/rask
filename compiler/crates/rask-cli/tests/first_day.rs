@@ -538,6 +538,24 @@ fn a_glob_import_warns_with_a_code_and_a_location() {
     assert!(all.contains("glob import `import libpkg.*`"), "{run:?}");
 }
 
+/// A dependency's public const is a comptime constant too, so it can fill an
+/// annotation argument written in the program (#2107).
+#[test]
+fn a_dependencys_const_fills_an_annotation_argument() {
+    let lib = "public const LIMIT: i64 = 7\n\npublic annotation @flavor {\n    n: i64 = 0\n}\n";
+    let main = |arg: &str| {
+        format!(
+            "import libpkg\nimport libpkg.LIMIT\n\nstruct Signup {{\n    @libpkg.flavor(n: {arg})\n    name: string\n}}\n\n\
+             func main() {{\n    println(\"{{libpkg.LIMIT}}\")\n}}\n"
+        )
+    };
+    let run = check_with_libpkg(lib, &main("LIMIT"));
+    assert_eq!(run.code, 0, "{run:?}");
+    let run = check_with_libpkg(&lib.replace("LIMIT: i64", "LIMIT: string").replace("= 7", "= \"x\""), &main("LIMIT"));
+    assert_ne!(run.code, 0, "{run:?}");
+    assert!(run.all().contains("is not a `i64` for field `n`"), "{run:?}");
+}
+
 /// Code after a `return` is usually a debugging leftover (tool.warnings/W4).
 #[test]
 fn unreachable_code_is_a_warning() {
