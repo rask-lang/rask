@@ -517,6 +517,14 @@ impl TypeChecker {
     /// `flatten`, and `c`'s `0` waits on `len`. Left to the retry after
     /// defaults, `c` became an `i64` and `c += r.len()` a mismatch (#2045).
     /// Calls on a still-open receiver stay queued for that retry.
+    /// Whether `open` is the type argument of a generic call, still unbound.
+    fn is_call_type_arg(&self, open: &Type) -> bool {
+        self.pending_call_type_args
+            .iter()
+            .flat_map(|(_, pairs)| pairs)
+            .any(|(_, t)| self.ctx.apply(t) == *open)
+    }
+
     pub(super) fn settle_deferred_before_defaults(&mut self) {
         const MAX_ROUNDS: usize = 8;
         for _ in 0..MAX_ROUNDS {
@@ -532,15 +540,24 @@ impl TypeChecker {
         // A coercion whose value nothing settled gets the one answer left: into
         // `T?` the value is the payload (#1026), into `any I` it is the
         // interface. Any other has nothing to check.
+        //
+        // Except a generic call's own type argument, returned bare: nothing
+        // but the target says what `T` is, so `T` is the target, the way it
+        // would be with no `?`. `f(claims.input("x"))` into an `x: u8?` builds
+        // a `u8?`, `none` included; taking the payload built only `u8`s and
+        // wrapped them (#1965).
         let shapes = std::mem::take(&mut self.deferred_shapes);
         for c in shapes {
             match c {
                 TypeConstraint::Coerce { value, target, span, .. } => {
-                    if !matches!(self.ctx.apply(&value), Type::Var(_)) {
+                    let open = self.ctx.apply(&value);
+                    if !matches!(open, Type::Var(_)) {
                         continue;
                     }
                     let target = self.ctx.apply(&target);
-                    if let Some(inner) = target.as_option().cloned() {
+                    if target.is_option() && self.is_call_type_arg(&open) {
+                        let _ = self.unify(&value, &target, span);
+                    } else if let Some(inner) = target.as_option().cloned() {
                         let _ = self.unify(&value, &inner, span);
                     } else if matches!(self.resolve_named(&target), Type::InterfaceObject { .. }) {
                         if let Err(e) = self.unify(&target, &value, span) {
