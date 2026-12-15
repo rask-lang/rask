@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `todo()` met while a `comptime` value is computed fails the build (E0383,
+// #1970). The error names the function holding the `todo()`, points at it, and
+// at the calls that led there; the primary label stays on the `comptime`
+// block, the thing that failed to compute. It used to say "not yet implemented
+// at comptime: no message" and point only at the block.
+
+func is_prime(n: i32) -> bool {
+    todo()
+}
+
+func count_primes() -> i32 {
+    mut found = 0
+    for n in 0..50 {
+        if is_prime(n) {
+            found += 1
+        }
+    }
+    return found
+}
+
+// ERROR: `is_prime` reached `todo()` [E0383]
+const PRIMES: i32 = comptime { count_primes() }
+
+func main() {
+    println("{PRIMES}")
+}

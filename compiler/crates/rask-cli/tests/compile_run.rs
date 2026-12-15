@@ -4812,6 +4812,22 @@ fn comptime_todo_is_a_compile_error() {
     let (ok, output) = compile_only_succeeds("comptime_todo.rk");
     assert!(!ok, "a comptime `todo()` must fail compilation: {}", output);
     assert!(output.contains("E0383") && output.contains("write the table"), "{}", output);
+    assert!(output.contains("the `comptime` block reached `todo(\"write the table\")`"), "{}", output);
+}
+
+#[test]
+fn comptime_todo_in_a_function_names_it_and_points_at_it() {
+    // #1970: "not yet implemented at comptime: no message", with the arrow on
+    // the `comptime` block and nothing about the function that holds the
+    // `todo()`.
+    let (ok, output) = compile_only_succeeds("comptime_todo_in_function.rk");
+    assert!(!ok, "{}", output);
+    assert!(output.contains("`is_prime` reached `todo(\"write is_prime\")`"), "{}", output);
+    assert!(!output.contains("no message"), "{}", output);
+    // The `todo()` itself, and the call inside `count_primes` that got there.
+    assert!(output.contains("6 |     todo(\"write is_prime\")"), "{}", output);
+    assert!(output.contains("is_prime(n)") && output.contains("`is_prime` is called here"), "{}", output);
+    assert!(output.contains("computed here"), "{}", output);
 }
 
 // ─── Panic semantics: ensure × panic (ctrl.panic, issue #299) ────
