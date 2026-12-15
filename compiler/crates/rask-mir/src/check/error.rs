@@ -730,9 +730,35 @@ pub enum LentPlace {
     /// Inside `root`, a part matched out of borrowed `from`.
     Part { root: String, from: String, matched_at: Span },
     /// An element of `container`, or inside one.
-    Element { container: String },
+    Element { container: String, kind: Holds },
     /// Inside the rack node `link` points at.
     Node { link: String },
+}
+
+/// What kind of thing holds an element, which decides how it comes out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Holds {
+    Vec,
+    Map,
+    Rack,
+    Shared,
+    /// Not known from the container's type.
+    Other,
+}
+
+impl Holds {
+    pub fn of(ty: Option<&crate::MirType>) -> Holds {
+        use crate::types::ContainerKind as K;
+        match ty {
+            Some(crate::MirType::Container(K::Vec)) => Holds::Vec,
+            Some(crate::MirType::Container(K::Map)) => Holds::Map,
+            Some(crate::MirType::Container(K::Rack)) => Holds::Rack,
+            Some(crate::MirType::Container(K::Handle(r))) if rask_stdlib::handles::SHARED_RELEASES.contains(r) => {
+                Holds::Shared
+            }
+            _ => Holds::Other,
+        }
+    }
 }
 
 /// Where a value is handed: every place it gets a new holder. The ownership

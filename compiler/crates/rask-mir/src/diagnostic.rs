@@ -1169,10 +1169,10 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         format!("cannot give away `{}` — `{}` is still an element of `{}`", path, root, collection),
                         format!("`{}`", collection),
                     ),
-                    P::Element { container } if container.is_empty() => {
+                    P::Element { container, .. } if container.is_empty() => {
                         (format!("cannot give away `{}` — it's still in its collection", path), "the collection".to_string())
                     }
-                    P::Element { container } => (
+                    P::Element { container, .. } => (
                         format!("cannot give away `{}` — it's still in `{}`", path, container),
                         format!("`{}`", container),
                     ),
@@ -1207,13 +1207,27 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         d = d.with_secondary(*matched_at, format!("`{}` comes out of borrowed `{}` here", root, from));
                         format!("take `{}` in the signature: `take {}: …`", from, from)
                     }
-                    P::Element { container } if container.is_empty() => {
-                        "take the element out of its collection first (`remove`, `pop`, or a `consume` walk) — then its fields are yours".to_string()
+                    P::Element { container, kind } => {
+                        use crate::check::error::Holds as H;
+                        let c = container.as_str();
+                        match (kind, c.is_empty()) {
+                            (H::Shared, false) => format!(
+                                "take the value out of the `Shared` first: `let v = {}.take()` — then its fields are yours",
+                                c
+                            ),
+                            (H::Shared, true) => {
+                                "take the value out of the `Shared` first (`take`) — then its fields are yours".to_string()
+                            }
+                            (H::Vec, false) => format!("take the element out first: `let e = {}.remove(i)` — then its fields are yours", c),
+                            (H::Map, false) => format!("take the entry out first: `let e = {}.remove(key)` — then its fields are yours", c),
+                            (H::Rack, false) => format!("take the node out first: `let n = {}.take(link)` — then its fields are yours", c),
+                            (H::Other, false) => format!(
+                                "take the element out of `{}` first (`remove`, `pop`, or a `consume` walk) — then its fields are yours",
+                                c
+                            ),
+                            _ => "take the element out of its collection first (`remove`, `pop`, or a `consume` walk) — then its fields are yours".to_string(),
+                        }
                     }
-                    P::Element { container } => format!(
-                        "take the element out first: `let e = {}.remove(i)` — then its fields are yours",
-                        container
-                    ),
                     P::Node { link } => format!(
                         "take the node out of its rack first: `let n = rack.take({})` — then its fields are yours",
                         link

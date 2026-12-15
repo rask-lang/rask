@@ -140,7 +140,7 @@ pub enum Holder {
     /// Inside `root`, which `lender` only lent this frame.
     Lent { root: String, lender: Lender },
     /// An element of `container`, which still holds it.
-    Element { container: String },
+    Element { container: String, kind: crate::check::error::Holds },
     /// A node of a rack, reached through link `link`.
     Node { link: String },
 }
@@ -1655,6 +1655,12 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         }
     }
     let def_of = |l: LocalId| def.get(&l).copied().flatten();
+    let mut defs: HashMap<LocalId, Vec<&MirStmtKind>> = HashMap::new();
+    for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+        if let Some(d) = uses::stmt_def(stmt) {
+            defs.entry(d).or_default().push(&stmt.kind);
+        }
+    }
     // A temporary copy of a value is that value.
     let copied_from = |l: LocalId| match def_of(l) {
         Some(MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(b)), .. }) if !frame.keeps(l) => Some(*b),
@@ -1663,10 +1669,34 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
     // `Some(byte offset)` of a part below a variable, when every step down
     // to it has a known offset.
     let holder = |start: LocalId| -> Option<(String, Holder, LocalId, Option<u32>)> {
-        let mut part = start;
-        while !func.moving_parts.contains_key(&part) {
-            part = copied_from(part)?;
-        }
+        // Walk back to the part through temporary copies. Unwrapping an
+        // optional part (`s.c!`, `s.c? as c`) reads its payload, which is
+        // still the part. An `if`/`??` result may be the payload of one
+        // (`s.c ?? Conn(7)`); a part copied into it whole is reported where
+        // it's copied in, since that assignment hands it on.
+        let mut seen = HashSet::new();
+        let mut work = vec![start];
+        let part = loop {
+            let l = work.pop()?;
+            if func.moving_parts.contains_key(&l) {
+                break l;
+            }
+            let join = frame.joins.contains(&l);
+            if !seen.insert(l) || (frame.keeps(l) && !join) {
+                continue;
+            }
+            for d in defs.get(&l).into_iter().flatten() {
+                match d {
+                    MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(b)), .. } if !join => work.push(*b),
+                    MirStmtKind::Assign { rvalue: MirRValue::Field { base: MirOperand::Local(b), .. }, .. }
+                        if matches!(func.local_ty(*b), Some(MirType::Option(_))) =>
+                    {
+                        work.push(*b)
+                    }
+                    _ => {}
+                }
+            }
+        };
         let path = func.moving_parts[&part].clone();
         let mut cur = part;
         let mut below = false;
@@ -1699,8 +1729,10 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
                 }
                 Some(MirStmtKind::Call { func: callee, args, .. }) if callee.returns_a_view() => {
                     let held = callee.viewed_argument().and_then(|i| args.get(i)).and_then(uses::operand_local);
-                    let container = held.map(|c| frame.name_of(frame.root.get(&c).copied().unwrap_or(c))).unwrap_or_default();
-                    return Some((path, Holder::Element { container }, cur, None));
+                    let root = held.map(|c| frame.root.get(&c).copied().unwrap_or(c));
+                    let container = root.map(|c| frame.name_of(c)).unwrap_or_default();
+                    let kind = crate::check::error::Holds::of(root.and_then(|c| func.local_ty(c)));
+                    return Some((path, Holder::Element { container, kind }, cur, None));
                 }
                 _ => match copied_from(cur) {
                     Some(b) => cur = b,

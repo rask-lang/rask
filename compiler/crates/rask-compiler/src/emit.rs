@@ -908,7 +908,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             Lender::SequenceItem { source, loop_at } => P::LoopItem { root, collection: source, loop_at },
                             Lender::Part { from, matched_at, .. } => P::Part { root, from, matched_at },
                         },
-                        Holder::Element { container } => P::Element { container },
+                        Holder::Element { container, kind } => P::Element { container, kind },
                         Holder::Node { link } => P::Node { link },
                     };
                     let sink = to.and_then(|t| written.get(t.as_str()).map(|w| w.to_string()));

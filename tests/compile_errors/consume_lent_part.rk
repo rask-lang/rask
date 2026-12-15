@@ -8,6 +8,7 @@
 // what makes the parts yours.
 
 import memory.Link
+import sync.{Shared, Mutex}
 
 @resource
 struct Conn { id: i64 }
@@ -94,6 +95,36 @@ func renew_some(mutate s: Slot, flip: bool) {
 func renew_try(mutate s: Slot) -> void or Refused {
     // ERROR: a failing `try` returns before the refill [E0994]
     s.c = try reopen(s.c)
+}
+
+func lock_and_close(m: Shared<Slot, Mutex>) {
+    with m.write() as s {
+        // ERROR: the `Shared` still holds the slot [E0994]
+        s.c.close()
+    }
+}
+
+@resource
+struct Spare { c: Conn? }
+
+extend Spare {
+    func close(take self) {
+        if self.c? as c {
+            c.close()
+        }
+    }
+}
+
+func unwrap_and_close(s: Spare) {
+    // ERROR: unwrapping doesn't take the optional out [E0994]
+    let c = s.c!
+    c.close()
+}
+
+func default_and_close(s: Spare) {
+    // ERROR: the result may be the one `s` holds [E0994]
+    let c = s.c ?? Conn(id: 7)
+    c.close()
 }
 
 func main() {
