@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A positional variant payload declared `T?` takes a plain `T`, the way a
+// named payload or a struct field does. It was E0308 (#2136).
+
+enum Po {
+    Num(i64?)
+    Two(i64?, i64)
+}
+
+enum Gn<Item> {
+    V(x: Item)
+}
+
+test "a positional optional payload takes a plain value" {
+    let p = Po.Num(5)
+    match p {
+        Po.Num(v) => assert (v ?? -1) == 5
+        _ => assert false
+    }
+    let t = Po.Two(4, 2)
+    match t {
+        Po.Two(a, b) => assert (a ?? -1) + b == 6
+        _ => assert false
+    }
+}
+
+test "a generic payload set to an optional takes a plain value" {
+    let g = Gn<Vec<i64>?>.V(x: Vec.from([1]))
+    match g {
+        Gn.V(x) => assert (x ?? Vec.new()).len() == 1
+    }
+}

@@ -4646,12 +4646,17 @@ impl TypeChecker {
                 // and the payload is what the reader has to match. Reversed, the
                 // fix line told them to change their expression to the type they
                 // had just written.
-                for (arg_ty, field_ty) in arg_types.iter().zip(instantiated.iter()) {
-                    self.ctx.add_constraint(TypeConstraint::Equal(
-                        field_ty.clone(),
+                //
+                // A payload is a field, so it widens like one: `Po.Num(5)` fills
+                // an `i64?` payload as `Po.Num(n: 5)` does (#2136).
+                for ((arg_ty, field_ty), arg) in arg_types.iter().zip(instantiated.iter()).zip(args) {
+                    self.coerce_into_node(
+                        CoercionSite::StructField,
                         arg_ty.clone(),
+                        field_ty.clone(),
+                        Some(arg.expr.id),
                         span,
-                    ));
+                    );
                 }
                 if arg_types.len() != instantiated.len() {
                     self.errors.push(TypeError::ArityMismatch {
