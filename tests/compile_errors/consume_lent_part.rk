@@ -176,11 +176,26 @@ func with_entry(m: Map<string, Spare>) {
 }
 
 func match_arm(s: Spare) {
-    // ERROR: the arm binds the part where it sits in `s` [E0994]
     match s.c {
         none => {},
+        // ERROR: the arm binds `s`'s part where it sits [E0899]
         Conn as c => c.close(),
     }
+}
+
+// Fine: binding a part only to read it.
+func match_arm_read(s: Spare) -> i64 {
+    match s.c {
+        none => return 0,
+        Conn as c => return c.id,
+    }
+}
+
+func is_read(d: Dialed) -> i64 {
+    if d.c is Conn as c {
+        return c.id
+    }
+    return 0
 }
 
 func main() {

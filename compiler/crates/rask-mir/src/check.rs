@@ -1848,6 +1848,9 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
                     }
                     continue;
                 }
+                // `if d.c is Conn as c` binds a part where it sits: what
+                // `c` is later handed to is checked as `d`'s part (E0899).
+                MirStmtKind::Assign { dst, .. } if func.parts.iter().any(|p| p.local == *dst) => continue,
                 _ => (frame.handed_on(&stmt.kind), None),
             };
             let returned = match &stmt.kind {
@@ -1855,15 +1858,7 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
                 MirStmtKind::Store { addr, .. } => frame.returns_payload(*addr),
                 _ => false,
             };
-            // `match s.c { Conn as c => … }` binds the payload straight
-            // into `c`: that read hands the part on.
-            let mut handed: Vec<LocalId> = handed.into_iter().filter_map(uses::operand_local).collect();
-            if let MirStmtKind::Assign { dst, rvalue } = &stmt.kind {
-                if frame.keeps(*dst) && !frame.joins.contains(dst) {
-                    handed.extend(payload_of(*dst, rvalue));
-                }
-            }
-            for l in handed {
+            for l in handed.into_iter().filter_map(uses::operand_local) {
                 if let Some((path, holder, root, at)) = holder(l) {
                     if !returned && replaced(bi, si, &holder, root, at) {
                         continue;
