@@ -1559,10 +1559,15 @@ impl Interpreter {
                                     expr.span
                                 ));
                             }
+                            // `Ev.One(big)` into a `One(Big?)` payload: the
+                            // argument takes the optional layers its declared
+                            // type has beyond its own, as a named payload does.
+                            let depths: Vec<_> = args.iter().map(|a| self.static_option_depth(&a.expr)).collect();
+                            let fields = self.wrap_variant_payload(name, vidx as u32, arg_vals, &depths, expr.id);
                             return Ok(Value::Enum {
                                 name: name.clone(),
                                 variant: method.clone(),
-                                fields: arg_vals,
+                                fields,
                                 variant_index: vidx as u32, origin: None,
                             });
                         }
