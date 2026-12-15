@@ -123,6 +123,7 @@ pub struct Resolver {
     /// The program's imports, for the unused-import warning
     /// (tool.warnings/W1).
     program_imports: Vec<crate::ProgramImport>,
+    glob_imports: Vec<crate::GlobImport>,
     /// Each name the program's code refers to, with the package the
     /// reference is in. An import counts as used when its package names it.
     /// Package-wide rather than per file, because that's how far an import
@@ -168,6 +169,7 @@ impl Resolver {
             write_only: HashSet::new(),
             allow_unused_variable: false,
             program_imports: Vec::new(),
+            glob_imports: Vec::new(),
             used_names: HashSet::new(),
             else_hidden_names: Vec::new(),
         };
@@ -617,6 +619,7 @@ impl Resolver {
                 field_type_pattern_names: resolver.field_type_pattern_names,
                 unused_locals,
                 unused_imports,
+                glob_imports: resolver.glob_imports,
             })
         } else {
             resolver.drop_failed_import_uses();
@@ -1464,12 +1467,7 @@ impl Resolver {
             return;
         }
 
-        if import_decl.is_glob {
-            eprintln!(
-                "warning: glob import `import {}.*` - imports all public symbols",
-                path.join(".")
-            );
-        }
+        self.record_glob_import(import_decl, span);
 
         // The package the path names, from the package this file is in:
         // `import pa.sub` binds `sub` (IM2), and so does `import sub` inside
@@ -2082,6 +2080,17 @@ impl Resolver {
         });
         for (name, span) in uses {
             self.note_use(&name, span);
+        }
+    }
+
+    /// Keep a glob import for its warning (modules/IM6). A dependency's own
+    /// globs are its author's to hear about, and the stdlib's never reach the
+    /// program.
+    fn record_glob_import(&mut self, import_decl: &ImportDecl, span: Span) {
+        let other_package = self.current_package.is_some()
+            && self.package_of(span) != self.current_package;
+        if import_decl.is_glob && !self.stdlib_mode && !other_package {
+            self.glob_imports.push(crate::GlobImport { path: import_decl.path.clone(), span });
         }
     }
 

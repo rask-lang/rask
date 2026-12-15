@@ -57,7 +57,7 @@ Package-visible default for items and fields, `private` keyword for extend-only 
 | **IM3: Alias** | `import pkg as p` → access as `p.Name` |
 | **IM4: Unqualified** | `import pkg.Name` → `Name` directly |
 | **IM5: Grouped** | `import pkg.{Name, Other}` for multiple unqualified |
-| **IM6: Glob** | `import pkg.*` — allowed but emits compiler warning |
+| **IM6: Glob** | `import pkg.*` — allowed but emits compiler warning (W0202). Works for a stdlib module too: `import math.*` is `import math.sin`, `import math.cos`, … for every public name; a name the program declares itself stays its own |
 | **IM7: Unused** | Unused imports warn (`tool.warnings/W1`, `unused_import`) — promote to error via `@deny` or `--deny-warnings` for CI/publish |
 | **IM8: No shadowing** | Shadowing imported name with local definition is compile error |
 

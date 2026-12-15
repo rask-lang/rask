@@ -515,6 +515,29 @@ fn an_unused_import_is_a_warning() {
     assert!(!used.all().contains("W0201"), "{used:?}");
 }
 
+/// A glob import warns (modules/IM6), as a diagnostic with a code and the
+/// import's line. It used to be a bare `eprintln!` with neither, printed for a
+/// dependency's own files too, and `import math.*` bound nothing (#2109).
+#[test]
+fn a_glob_import_warns_with_a_code_and_a_location() {
+    let run = check_program("import math.*\n\nfunc main() {\n    println(sin(0.0))\n}\n");
+    assert_eq!(run.code, 0, "{run:?}");
+    let all = run.all();
+    assert!(all.contains("warning[W0202]: glob import `import math.*`"), "{run:?}");
+    assert!(all.contains("main.rk:1:1"), "{run:?}");
+    assert!(!all.contains("W0201"), "the written-out imports are not the program's: {run:?}");
+
+    // A package glob warns once, and a dependency's own glob not at all.
+    let run = check_with_libpkg(
+        "import math.*\n\npublic func twice(n: i64) -> i64 {\n    return n * 2\n}\n",
+        "import libpkg.*\n\nfunc main() {\n    println(\"{twice(2)}\")\n}\n",
+    );
+    assert_eq!(run.code, 0, "{run:?}");
+    let all = run.all();
+    assert_eq!(all.matches("W0202").count(), 1, "{run:?}");
+    assert!(all.contains("glob import `import libpkg.*`"), "{run:?}");
+}
+
 /// Code after a `return` is usually a debugging leftover (tool.warnings/W4).
 #[test]
 fn unreachable_code_is_a_warning() {

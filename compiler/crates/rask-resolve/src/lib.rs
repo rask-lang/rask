@@ -98,6 +98,8 @@ pub struct ResolvedProgram {
     pub unused_locals: Vec<UnusedLocal>,
     /// The program's imports nothing refers to (tool.warnings/W1).
     pub unused_imports: Vec<UnusedImport>,
+    /// The program's glob imports, `import pkg.*` (modules/IM6).
+    pub glob_imports: Vec<GlobImport>,
 }
 
 /// A `let`/`mut` binding nothing reads.
@@ -118,6 +120,14 @@ pub(crate) struct ProgramImport {
     pub member_span: Option<Span>,
     /// The package the import is written in.
     pub package: Option<PackageId>,
+}
+
+/// An `import pkg.*` in the program's own files.
+#[derive(Debug, Clone)]
+pub struct GlobImport {
+    /// The package or module the glob opens, `math` in `import math.*`.
+    pub path: Vec<String>,
+    pub span: Span,
 }
 
 /// An import whose name nothing in its package uses.

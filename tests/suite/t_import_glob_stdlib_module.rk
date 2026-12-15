@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// #2109: `import math.*` bound the module and nothing in it, so `sin(0.0)` was
+// "undefined symbol" while `import math.sin` worked. A glob of a stdlib module
+// is every public name the module has, functions and types alike, exactly as if
+// each were imported by name. A name the program declares itself stays its own.
+
+import math.*
+import time.*
+
+func abs(x: f64) -> f64 {
+    return 100.0
+}
+
+test "a module function comes in bare" {
+    assert sin(0.0) == 0.0
+    assert cos(0.0) == 1.0
+}
+
+test "a module type comes in bare" {
+    let d = Duration.millis(1500)
+    assert d.as_millis() == 1500
+}
+
+test "the program's own function wins over the glob's" {
+    assert abs(-2.0) == 100.0
+}
