@@ -1207,7 +1207,9 @@ fn json_to_typed(
         let entries = object_entries(raw).ok_or_else(|| type_err(path, "an object", json))?;
         let mut pairs = MapData::with_capacity(entries.len());
         for (k, v) in entries {
-            let value = json_to_typed(&v, value_ty, &child_path(path, &k), cx)?;
+            // A map's entries are keys, not fields: `key a`, as native says it.
+            let at = if path.is_empty() { format!("key {}", k) } else { child_path(path, &k) };
+            let value = json_to_typed(&v, value_ty, &at, cx)?;
             pairs.insert(MapKey::string(k), value);
         }
         return Ok(Value::Map(Arc::new(Mutex::new(pairs))));
