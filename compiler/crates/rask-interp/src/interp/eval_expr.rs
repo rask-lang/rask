@@ -2359,6 +2359,9 @@ impl Interpreter {
                             Value::Struct(ref s) => {
                                 s.lock().unwrap().fields.get(field).cloned().unwrap_or(Value::Unit)
                             }
+                            Value::Tuple(ref items) if field.parse::<usize>().is_ok_and(|i| i < items.len()) => {
+                                items[field.parse::<usize>().unwrap()].clone()
+                            }
                             _ => {
                                 return Err(RuntimeDiagnostic::new(
                                     RuntimeError::TypeError(format!(
