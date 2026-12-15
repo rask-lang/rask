@@ -16,6 +16,7 @@ use rask_ast::ty::TypeExpr;
 use std::collections::HashMap;
 
 use super::errors::TypeError;
+use rask_ast::attr::Site;
 // Reasons, one per rule. A diagnostic that explains the wrong rule is worse
 // than one that explains none, so these travel with the error.
 
@@ -35,6 +36,8 @@ const CONST_WHY: &str =
     "attached values are embedded as constants and read identically in every instantiation, which only works for the comptime-constant types [type.annotations/AN1, ctrl.comptime/CT58]";
 const UNRESOLVED_WHY: &str =
     "a user annotation is an ordinary name: `@pkg.name` reaches one a dependency declares `public`, the same way `pkg.Type` reaches a type [type.annotations/AN5, structure.modules/IM1]";
+const PLACEMENT_WHY: &str =
+    "each compiler attribute is read off the declarations it is for; written anywhere else it would be parsed and ignored, and a program would believe it had asked for something it didn't get";
 const TYPE_POSITION_WHY: &str =
     "an annotation value cannot be constructed, so a slot typed as one could never be filled — annotations are read at comptime, never held [type.annotations/AN8]";
 
@@ -205,47 +208,54 @@ impl TypeChecker {
         for decl in decls {
             match &decl.kind {
                 DeclKind::Struct(s) => {
-                    self.check_attachment_site(&s.attrs, "struct", decl.span, &declared);
+                    self.check_attachment_site(&s.attrs, Site::Struct, decl.span, &declared);
                     for field in &s.fields {
-                        self.check_attachment_site(&field.attrs, "field", field.name_span, &declared);
+                        self.check_attachment_site(&field.attrs, Site::Field, field.name_span, &declared);
                         self.reject_annotation_type(&field.ty, "field type", field.ty_span, &declared);
                     }
                     for m in &s.methods {
-                        self.check_attachment_site(&m.attrs, "method", m.span, &declared);
+                        self.check_attachment_site(&m.attrs, Site::Method, m.span, &declared);
                         self.check_signature_types(m, &declared);
                     }
                 }
                 DeclKind::Enum(e) => {
-                    self.check_attachment_site(&e.attrs, "enum", decl.span, &declared);
+                    self.check_attachment_site(&e.attrs, Site::Enum, decl.span, &declared);
                     for variant in &e.variants {
-                        self.check_attachment_site(&variant.attrs, "variant", variant.name_span, &declared);
+                        self.check_attachment_site(&variant.attrs, Site::Variant, variant.name_span, &declared);
                         for field in &variant.fields {
                             self.reject_annotation_type(&field.ty, "variant field type", field.ty_span, &declared);
                         }
                     }
                     for m in &e.methods {
-                        self.check_attachment_site(&m.attrs, "method", m.span, &declared);
+                        self.check_attachment_site(&m.attrs, Site::Method, m.span, &declared);
                         self.check_signature_types(m, &declared);
                     }
                 }
                 DeclKind::Fn(f) => {
-                    self.check_attachment_site(&f.attrs, "func", decl.span, &declared);
+                    self.check_attachment_site(&f.attrs, Site::Func, decl.span, &declared);
                     self.check_signature_types(f, &declared);
                 }
                 DeclKind::Extern(e) => {
-                    // A C function says its effects on its declaration
-                    // (comp.effects/INF5), so those are the program's to write.
-                    let attrs: Vec<_> = e
-                        .attrs
-                        .iter()
-                        .filter(|a| !rask_ast::attr::extern_may_write(&a.name()))
-                        .cloned()
-                        .collect();
-                    self.check_attachment_site(&attrs, "func", decl.span, &declared);
+                    self.check_attachment_site(&e.attrs, Site::Extern, decl.span, &declared);
                 }
+                DeclKind::Union(u) => {
+                    self.check_attachment_site(&u.attrs, Site::Union, decl.span, &declared);
+                    for field in &u.fields {
+                        self.check_attachment_site(&field.attrs, Site::Field, field.name_span, &declared);
+                    }
+                }
+                DeclKind::Interface(t) => {
+                    self.check_attachment_site(&t.attrs, Site::Interface, decl.span, &declared);
+                    for m in &t.methods {
+                        self.check_attachment_site(&m.attrs, Site::Method, m.span, &declared);
+                    }
+                }
+                DeclKind::Const(c) => self.check_attachment_site(&c.attrs, Site::Const, decl.span, &declared),
+                DeclKind::Test(t) => self.check_attachment_site(&t.attrs, Site::Test, decl.span, &declared),
+                DeclKind::Benchmark(b) => self.check_attachment_site(&b.attrs, Site::Benchmark, decl.span, &declared),
                 DeclKind::Impl(i) => {
                     for m in &i.methods {
-                        self.check_attachment_site(&m.attrs, "method", m.span, &declared);
+                        self.check_attachment_site(&m.attrs, Site::Method, m.span, &declared);
                         self.check_signature_types(m, &declared);
                     }
                 }
@@ -372,14 +382,14 @@ impl TypeChecker {
         }
     }
 
-    /// `site` is only used for message wording ("attached twice to the same
-    /// field") — placement itself is not constrained: an annotation is data,
+    /// Where a user annotation sits is not constrained: an annotation is data,
     /// and where it is useful is the reader's business, not the compiler's
-    /// (Principle 5). A misplaced attachment is lint territory.
+    /// (Principle 5). A compiler attribute is refused anywhere the compiler
+    /// doesn't read it.
     fn check_attachment_site(
         &mut self,
         attrs: &[rask_ast::attr::Attr],
-        site: &str,
+        site: Site,
         span: Span,
         declared: &HashMap<&str, &AnnotationDecl>,
     ) {
@@ -404,28 +414,20 @@ impl TypeChecker {
                 continue;
             }
             let name = attr.path[0].as_str();
-            // Every site this sweep visits is a Rask declaration, never an
-            // `extern`: those let their own marks through before calling it.
-            // The stdlib may still write `@ambient` on a method whose body the
-            // compiler provides; `@memory_only` vouches for a body nobody can
-            // read, and a Rask function always has one.
-            if rask_ast::attr::extern_may_write(name)
-                && (name == "memory_only" || !self.types.stdlib_mode)
-            {
+            // A program may write a C function's effects on its `extern`, and
+            // nowhere else. The stdlib may write `@ambient` on a method whose
+            // body the compiler provides.
+            if rask_ast::attr::extern_may_write(name) && site != Site::Extern && !self.types.stdlib_mode {
                 self.errors.push(TypeError::BadAnnotation {
                     name: name.to_string(),
-                    problem: format!(
-                        "`@{}` goes on an `extern` declaration, not a {}",
-                        name,
-                        if site == "func" { "function" } else { site }
-                    ),
+                    problem: format!("`@{}` goes on an `extern` declaration, not {}", name, site.a()),
                     fix: "remove it; this function's effects are inferred from its body".to_string(),
                     why: EXTERN_ONLY_WHY,
                     span: attr_span(attr, span),
                 });
                 continue;
             }
-            if rask_ast::attr::stdlib_only(name) && !self.types.stdlib_mode {
+            if rask_ast::attr::stdlib_only(name) && !rask_ast::attr::extern_may_write(name) && !self.types.stdlib_mode {
                 self.errors.push(TypeError::BadAnnotation {
                     name: name.to_string(),
                     problem: format!("`@{}` is only for the stdlib's own declarations", name),
@@ -467,7 +469,7 @@ impl TypeChecker {
             if seen.contains(&name) {
                 self.errors.push(TypeError::BadAnnotation {
                     name: name.to_string(),
-                    problem: format!("attached twice to the same {}", site),
+                    problem: format!("attached twice to the same {}", site.noun()),
                     fix: "one attachment per item — repetition wants an array field".to_string(),
                     why: DUPLICATE_WHY,
                     span: attr_span(attr, span),
@@ -475,6 +477,19 @@ impl TypeChecker {
                 continue;
             }
             seen.push(name);
+
+            if let Some(goes_on) = rask_ast::attr::sites(name) {
+                if !goes_on.contains(&site) && !synthetic {
+                    self.errors.push(TypeError::BadAnnotation {
+                        name: name.to_string(),
+                        problem: format!("`@{}` goes on {}, not {}", name, list_sites(goes_on), site.a()),
+                        fix: format!("remove `@{}`; nothing reads it on {}", name, site.a()),
+                        why: PLACEMENT_WHY,
+                        span: attr_span(attr, span),
+                    });
+                    continue;
+                }
+            }
 
             if let Some(ann) = ann {
                 self.check_attachment_args(ann, attr, attr_span(attr, span));
@@ -572,4 +587,14 @@ fn type_name_parts(ty: &TypeExpr) -> Vec<String> {
 /// gave it one, else the item it is on.
 fn attr_span(attr: &rask_ast::attr::Attr, item: Span) -> Span {
     if attr.span.end > attr.span.start { attr.span } else { item }
+}
+
+/// "a struct or an enum", "a function or a method".
+fn list_sites(sites: &[Site]) -> String {
+    let nouns: Vec<String> = sites.iter().map(|s| s.a()).collect();
+    match nouns.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} or {}", rest.join(", "), last),
+    }
 }

@@ -50,8 +50,87 @@ pub enum Writer {
     StdlibOrExtern,
 }
 
-/// Every attribute name the compiler owns, how its arguments are written, and
-/// who may write it. The one list: the parser asks it which arguments are rule
+/// The kind of declaration an attribute is written on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Site {
+    Struct,
+    Field,
+    Enum,
+    Variant,
+    Union,
+    Interface,
+    /// A function outside any type.
+    Func,
+    /// A function in an `extend` block or an interface.
+    Method,
+    Extern,
+    Const,
+    Test,
+    Benchmark,
+    Param,
+}
+
+impl Site {
+    /// How a message names the site: "`@resource` goes on a struct, not a function".
+    pub fn noun(self) -> &'static str {
+        match self {
+            Site::Struct => "struct",
+            Site::Field => "field",
+            Site::Enum => "enum",
+            Site::Variant => "enum variant",
+            Site::Union => "union",
+            Site::Interface => "interface",
+            Site::Func => "function",
+            Site::Method => "method",
+            Site::Extern => "`extern` declaration",
+            Site::Const => "constant",
+            Site::Test => "test block",
+            Site::Benchmark => "benchmark block",
+            Site::Param => "parameter",
+        }
+    }
+
+    /// The noun with its article: "an enum", "a function".
+    pub fn a(self) -> String {
+        let noun = self.noun();
+        let article = if matches!(self, Site::Enum | Site::Interface | Site::Extern) { "an" } else { "a" };
+        format!("{} {}", article, noun)
+    }
+}
+
+const STRUCT: &[Site] = &[Site::Struct];
+const ENUM: &[Site] = &[Site::Enum];
+const TYPE: &[Site] = &[Site::Struct, Site::Enum];
+const C_RECORD: &[Site] = &[Site::Struct, Site::Union];
+const FIELD: &[Site] = &[Site::Field];
+const MESSAGE: &[Site] = &[Site::Enum, Site::Variant];
+const INTERFACE: &[Site] = &[Site::Interface];
+const FUNC: &[Site] = &[Site::Func];
+const FUNCS: &[Site] = &[Site::Func, Site::Method];
+const EFFECT: &[Site] = &[Site::Func, Site::Method, Site::Extern];
+const EXTERN: &[Site] = &[Site::Extern];
+const CONST: &[Site] = &[Site::Const];
+const PARAM: &[Site] = &[Site::Param];
+const ANY: &[Site] = &[
+    Site::Struct,
+    Site::Field,
+    Site::Enum,
+    Site::Variant,
+    Site::Union,
+    Site::Interface,
+    Site::Func,
+    Site::Method,
+    Site::Extern,
+    Site::Const,
+    Site::Test,
+    Site::Benchmark,
+    Site::Param,
+];
+
+/// Every attribute name the compiler owns, how its arguments are written,
+/// who may write it, and the declarations it goes on. Anywhere else nothing
+/// reads it, so the checker refuses it there: `@resource` on a function was
+/// parsed and dropped (#2213). The one list: the parser asks it which arguments are rule
 /// names, the checker refuses these names to user annotations
 /// (type.annotations/AN5) and the stdlib's to programs, and
 /// `every_attribute_the_compiler_reads_is_listed` fails the build when the
@@ -60,115 +139,115 @@ pub enum Writer {
 /// Names the specs decide but nothing reads yet are listed too, so a user
 /// annotation can't take one before it's built. `@embed_file` and the other
 /// `@name(…)` forms written in an expression aren't attributes and aren't here.
-pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer)] = &[
+pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer, &[Site])] = &[
     // Serialization (std.encoding)
-    ("rename", ArgForm::Exprs, Writer::Anyone),
-    ("no_serialize", ArgForm::Exprs, Writer::Anyone),
-    ("skip", ArgForm::Exprs, Writer::Anyone), // only to say it's now `@no_serialize`
-    ("default", ArgForm::Exprs, Writer::Anyone),
-    ("tag", ArgForm::Exprs, Writer::Anyone),
-    ("no_encode", ArgForm::Exprs, Writer::Anyone),
-    ("no_decode", ArgForm::Exprs, Writer::Anyone),
-    ("binary", ArgForm::Exprs, Writer::Anyone),
+    ("rename", ArgForm::Exprs, Writer::Anyone, FIELD),
+    ("no_serialize", ArgForm::Exprs, Writer::Anyone, FIELD),
+    ("skip", ArgForm::Exprs, Writer::Anyone, FIELD), // only to say it's now `@no_serialize`
+    ("default", ArgForm::Exprs, Writer::Anyone, FIELD),
+    ("tag", ArgForm::Exprs, Writer::Anyone, ENUM),
+    ("no_encode", ArgForm::Exprs, Writer::Anyone, TYPE),
+    ("no_decode", ArgForm::Exprs, Writer::Anyone, TYPE),
+    ("binary", ArgForm::Exprs, Writer::Anyone, STRUCT),
     // Types and memory
-    ("resource", ArgForm::Exprs, Writer::Anyone),
-    ("copies", ArgForm::Exprs, Writer::Anyone), // mem.value/CP1
-    ("local", ArgForm::Exprs, Writer::Anyone), // mem.resources/RL1
-    ("layout", ArgForm::Exprs, Writer::Anyone),
-    ("packed", ArgForm::Exprs, Writer::Anyone),
-    ("align", ArgForm::Exprs, Writer::Anyone),
-    ("message", ArgForm::Exprs, Writer::Anyone),
-    ("reads_as", ArgForm::Exprs, Writer::Anyone),  // type.reads-as
-    ("temporary", ArgForm::Exprs, Writer::Anyone), // type.temporary
+    ("resource", ArgForm::Exprs, Writer::Anyone, STRUCT),
+    ("copies", ArgForm::Exprs, Writer::Anyone, TYPE), // mem.value/CP1
+    ("local", ArgForm::Exprs, Writer::Anyone, TYPE), // mem.resources/RL1
+    ("layout", ArgForm::Exprs, Writer::Anyone, STRUCT),
+    ("packed", ArgForm::Exprs, Writer::Anyone, STRUCT),
+    ("align", ArgForm::Exprs, Writer::Anyone, STRUCT),
+    ("message", ArgForm::Exprs, Writer::Anyone, MESSAGE),
+    ("reads_as", ArgForm::Exprs, Writer::Anyone, STRUCT),  // type.reads-as
+    ("temporary", ArgForm::Exprs, Writer::Anyone, STRUCT), // type.temporary
     // Functions
-    ("entry", ArgForm::Exprs, Writer::Anyone),
-    ("no_alloc", ArgForm::Exprs, Writer::Anyone),
-    ("inline", ArgForm::Exprs, Writer::Anyone),
+    ("entry", ArgForm::Exprs, Writer::Anyone, FUNC),
+    ("no_alloc", ArgForm::Exprs, Writer::Anyone, FUNCS),
+    ("inline", ArgForm::Exprs, Writer::Anyone, FUNCS),
     // The function never comes back: it exits, panics or loops forever.
-    ("noreturn", ArgForm::Exprs, Writer::Anyone),
+    ("noreturn", ArgForm::Exprs, Writer::Anyone, FUNCS),
     // Raw-pointer checks (mem.unsafe, debug-mode safety)
-    ("checked_unsafe", ArgForm::Exprs, Writer::Anyone),
-    ("unchecked_unsafe", ArgForm::Exprs, Writer::Anyone),
-    ("test", ArgForm::Exprs, Writer::Anyone),
+    ("checked_unsafe", ArgForm::Exprs, Writer::Anyone, FUNCS),
+    ("unchecked_unsafe", ArgForm::Exprs, Writer::Anyone, FUNCS),
+    ("test", ArgForm::Exprs, Writer::Anyone, FUNC),
     // Stdlib declarations: where the body lives
-    ("native", ArgForm::Exprs, Writer::Stdlib),
-    ("builtin", ArgForm::Exprs, Writer::Stdlib),
-    ("unimplemented", ArgForm::Exprs, Writer::Stdlib),
+    ("native", ArgForm::Exprs, Writer::Stdlib, FUNCS),
+    ("builtin", ArgForm::Exprs, Writer::Stdlib, FUNCS),
+    ("unimplemented", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // Stdlib declarations: effects a body can't show (comp.advanced/EF1,
     // comp.effects/FX1)
-    ("grows", ArgForm::Exprs, Writer::Stdlib),
-    ("shrinks", ArgForm::Exprs, Writer::Stdlib),
+    ("grows", ArgForm::Exprs, Writer::Stdlib, FUNCS),
+    ("shrinks", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // Moves elements to other slots without changing how many there are
     // (`sort`, `swap`, `reverse`): a place held inside the receiver names a
     // different element afterwards (mem.borrowing/W2)
-    ("reorders", ArgForm::Exprs, Writer::Stdlib),
-    ("drops_elements", ArgForm::Exprs, Writer::Stdlib),
+    ("reorders", ArgForm::Exprs, Writer::Stdlib, FUNCS),
+    ("drops_elements", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // Leaves its receiver with no elements (`clear`): nothing it held
     // before is in it afterwards
-    ("empties", ArgForm::Exprs, Writer::Stdlib),
-    ("copies_elements", ArgForm::Exprs, Writer::Stdlib),
+    ("empties", ArgForm::Exprs, Writer::Stdlib, FUNCS),
+    ("copies_elements", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // Hands out a buffer that holds elements for later and owes none of them
     // (`Rack.staged`)
-    ("stages_elements", ArgForm::Exprs, Writer::Stdlib),
+    ("stages_elements", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // A sequence terminal that keeps the items it's handed (`to_vec`,
     // `reduce`), or the one it answers with (`find`, `max_by_key`). Callers
     // may hand it only items the chain owns (type.sequence/SEQ47), so its
     // body may keep its receiver's.
-    ("keeps_items", ArgForm::Exprs, Writer::Stdlib),
-    ("picks_item", ArgForm::Exprs, Writer::Stdlib),
-    ("moves_out", ArgForm::Exprs, Writer::Stdlib),
+    ("keeps_items", ArgForm::Exprs, Writer::Stdlib, FUNCS),
+    ("picks_item", ArgForm::Exprs, Writer::Stdlib, FUNCS),
+    ("moves_out", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // The last argument is a node going into a rack's storage, so the call
     // carries the node type's layout (mem.racks)
-    ("places_node", ArgForm::Exprs, Writer::Stdlib),
+    ("places_node", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // The C call's arguments in order, when it takes facts about a type
     // parameter the program never wrote: `@runtime_args(size(T), n, desc(T))`
-    ("runtime_args", ArgForm::Exprs, Writer::Stdlib),
+    ("runtime_args", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // An interface a type has by having its methods, with no
     // `implements` block: `Error`, `Displayable`, `Debug`, `Hashable`
     // (type.generics/G1, std.fmt/D5)
-    ("by_shape", ArgForm::Exprs, Writer::Stdlib),
+    ("by_shape", ArgForm::Exprs, Writer::Stdlib, INTERFACE),
     // The call runs its closure argument to completion and keeps nothing of it
-    ("eager_callback", ArgForm::Exprs, Writer::Stdlib),
+    ("eager_callback", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // The call keeps its closure argument to run later, when something else
     // applies it: the closure may not capture a link (mem.racks/RK20)
-    ("deferred_callback", ArgForm::Exprs, Writer::Stdlib),
-    ("blocks", ArgForm::Exprs, Writer::Stdlib),
-    ("prints", ArgForm::Exprs, Writer::Stdlib),
-    ("ambient", ArgForm::Exprs, Writer::StdlibOrExtern),
+    ("deferred_callback", ArgForm::Exprs, Writer::Stdlib, FUNCS),
+    ("blocks", ArgForm::Exprs, Writer::Stdlib, FUNCS),
+    ("prints", ArgForm::Exprs, Writer::Stdlib, FUNCS),
+    ("ambient", ArgForm::Exprs, Writer::StdlibOrExtern, EFFECT),
     // Stdlib declarations: the one half of a `MemoryOrder` an atomic operation
     // can apply. A load only reads, a store only writes (mem.atomics/AT6).
-    ("acquires", ArgForm::Exprs, Writer::Stdlib),
-    ("releases", ArgForm::Exprs, Writer::Stdlib),
+    ("acquires", ArgForm::Exprs, Writer::Stdlib, FUNCS),
+    ("releases", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // Stdlib declarations: a one-word value the runtime owns the storage of
-    ("handle", ArgForm::Exprs, Writer::Stdlib),
+    ("handle", ArgForm::Exprs, Writer::Stdlib, STRUCT),
     // Stdlib declarations: a value the runtime holds as this scalar, with no
     // fields for the compiler to lay out (`Duration` is an `i64` of nanoseconds)
-    ("runtime_scalar", ArgForm::Exprs, Writer::Stdlib),
+    ("runtime_scalar", ArgForm::Exprs, Writer::Stdlib, STRUCT),
     // Stdlib declarations: one the compiler needs by identity (`LangItem`)
-    ("lang", ArgForm::Exprs, Writer::Stdlib),
+    ("lang", ArgForm::Exprs, Writer::Stdlib, TYPE),
     // Attached by the compiler itself, never written
-    ("test_body", ArgForm::Exprs, Writer::Anyone),
-    ("claim", ArgForm::Exprs, Writer::Anyone), // type.claims/CL1
+    ("test_body", ArgForm::Exprs, Writer::Anyone, FUNC),
+    ("claim", ArgForm::Exprs, Writer::Anyone, FUNC), // type.claims/CL1
     // Comptime
-    ("comptime_quota", ArgForm::Exprs, Writer::Anyone),
+    ("comptime_quota", ArgForm::Exprs, Writer::Anyone, CONST),
     // Claims
-    ("claim_budget", ArgForm::Exprs, Writer::Anyone), // type.claims/D2
+    ("claim_budget", ArgForm::Exprs, Writer::Anyone, FUNC), // type.claims/D2
     // Lints and warnings (tool.lint, tool.warnings)
-    ("allow", ArgForm::RuleNames, Writer::Anyone),
-    ("warn", ArgForm::RuleNames, Writer::Anyone),
-    ("deny", ArgForm::RuleNames, Writer::Anyone),
+    ("allow", ArgForm::RuleNames, Writer::Anyone, ANY),
+    ("warn", ArgForm::RuleNames, Writer::Anyone, ANY),
+    ("deny", ArgForm::RuleNames, Writer::Anyone, ANY),
     // Decided, not built yet
-    ("deprecated", ArgForm::Exprs, Writer::Anyone),         // tool.warnings/W5
-    ("bits", ArgForm::Exprs, Writer::Anyone),               // struct.c-interop/TM7, on a field
-    ("inline_from", ArgForm::Exprs, Writer::Anyone),        // struct.c-interop/IN1, on an extern
-    ("context", ArgForm::Exprs, Writer::Anyone),            // struct.c-interop/CB3, on an extern
-    ("c_macro", ArgForm::Exprs, Writer::Anyone),            // struct.c-interop/PP4, on an extern
-    ("c_name", ArgForm::Exprs, Writer::Anyone),             // struct.c-interop/PP4, on a C struct or union
-    ("export", ArgForm::Exprs, Writer::Anyone),             // compiler.mangling
-    ("traced", ArgForm::Exprs, Writer::Anyone),             // type.errors/ER34
-    ("memory_only", ArgForm::Exprs, Writer::StdlibOrExtern), // comp.effects/INF5
-    ("call_text", ArgForm::Exprs, Writer::Anyone),          // ctrl.call-info (proposed)
-    ("call_location", ArgForm::Exprs, Writer::Anyone),      // ctrl.call-info (proposed)
+    ("deprecated", ArgForm::Exprs, Writer::Anyone, ANY),         // tool.warnings/W5
+    ("bits", ArgForm::Exprs, Writer::Anyone, FIELD),               // struct.c-interop/TM7, on a field
+    ("inline_from", ArgForm::Exprs, Writer::Anyone, EXTERN),        // struct.c-interop/IN1, on an extern
+    ("context", ArgForm::Exprs, Writer::Anyone, EXTERN),            // struct.c-interop/CB3, on an extern
+    ("c_macro", ArgForm::Exprs, Writer::Anyone, EXTERN),            // struct.c-interop/PP4, on an extern
+    ("c_name", ArgForm::Exprs, Writer::Anyone, C_RECORD),             // struct.c-interop/PP4, on a C struct or union
+    ("export", ArgForm::Exprs, Writer::Anyone, FUNC),             // compiler.mangling
+    ("traced", ArgForm::Exprs, Writer::Anyone, TYPE),             // type.errors/ER34
+    ("memory_only", ArgForm::Exprs, Writer::StdlibOrExtern, EXTERN), // comp.effects/INF5
+    ("call_text", ArgForm::Exprs, Writer::Anyone, PARAM),          // ctrl.call-info (proposed)
+    ("call_location", ArgForm::Exprs, Writer::Anyone, PARAM),      // ctrl.call-info (proposed)
 ];
 
 /// The largest `@align(N)` honoured, 2^29: LLVM's limit, so a layout this
@@ -222,19 +301,25 @@ pub fn layout_request(attrs: &[Attr]) -> Result<LayoutRequest, (Span, String)> {
 /// How the compiler-known attribute `name` takes its arguments, or `None` for
 /// a name the compiler doesn't own (a user annotation).
 pub fn compiler_attr(name: &str) -> Option<ArgForm> {
-    COMPILER_ATTRS.iter().find(|(n, ..)| *n == name).map(|(_, form, _)| *form)
+    COMPILER_ATTRS.iter().find(|(n, ..)| *n == name).map(|(_, form, ..)| *form)
 }
 
 /// Whether only the stdlib may write the attribute `name`.
 pub fn stdlib_only(name: &str) -> bool {
     COMPILER_ATTRS
         .iter()
-        .any(|(n, _, w)| *n == name && matches!(w, Writer::Stdlib | Writer::StdlibOrExtern))
+        .any(|(n, _, w, _)| *n == name && matches!(w, Writer::Stdlib | Writer::StdlibOrExtern))
 }
 
 /// Whether a program's `extern` declaration may write the attribute `name`.
 pub fn extern_may_write(name: &str) -> bool {
-    COMPILER_ATTRS.iter().any(|(n, _, w)| *n == name && *w == Writer::StdlibOrExtern)
+    COMPILER_ATTRS.iter().any(|(n, _, w, _)| *n == name && *w == Writer::StdlibOrExtern)
+}
+
+/// The declarations the compiler attribute `name` goes on, or `None` for a
+/// name the compiler doesn't own.
+pub fn sites(name: &str) -> Option<&'static [Site]> {
+    COMPILER_ATTRS.iter().find(|(n, ..)| *n == name).map(|(.., sites)| *sites)
 }
 
 /// One `@name` or `@name(args)` attached to a declaration, field or variant.
