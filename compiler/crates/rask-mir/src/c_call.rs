@@ -142,11 +142,21 @@ pub fn classify_struct_return(conv: CallConv, layout: &StructLayout, layouts: &[
 /// struct of float structs in integer registers everywhere (#1655).
 fn flatten_struct(layout: &StructLayout, base: u32, layouts: &[StructLayout], out: &mut Vec<AbiField>) {
     for f in &layout.fields {
-        flatten_field(&f.ty, base + f.offset, f.size, layouts, out);
+        flatten_field(&f.ty, f.is_float, base + f.offset, f.size, layouts, out);
     }
 }
 
-fn flatten_field(ty: &rask_types::Type, offset: u32, size: u32, layouts: &[StructLayout], out: &mut Vec<AbiField>) {
+/// `is_float` is the layout's word on whether the scalars here are floats
+/// (`FieldLayout::is_float`): it has seen through a nominal `type Meters =
+/// f64`, which `ty` can't.
+fn flatten_field(
+    ty: &rask_types::Type,
+    is_float: bool,
+    offset: u32,
+    size: u32,
+    layouts: &[StructLayout],
+    out: &mut Vec<AbiField>,
+) {
     use rask_types::Type as T;
     match ty {
         T::Array { len: rask_types::ArrayLen::Known(0), .. } => {}
@@ -154,14 +164,16 @@ fn flatten_field(ty: &rask_types::Type, offset: u32, size: u32, layouts: &[Struc
             let len = len.known().expect("a C struct field has a numbered length") as u32;
             let stride = size / len;
             for i in 0..len {
-                flatten_field(elem, offset + i * stride, stride, layouts, out);
+                flatten_field(elem, is_float, offset + i * stride, stride, layouts, out);
             }
         }
-        T::Named(_) | T::UnresolvedNamed(_) => match rask_layout::struct_for(ty, layouts) {
+        // A generic's instance, found by its arguments: `Two<f64>` inside
+        // another struct is two doubles, not one field of an unknown type.
+        T::Named(_) | T::Generic { .. } | T::UnresolvedNamed(_) => match rask_layout::struct_for(ty, layouts) {
             Some(inner) => flatten_struct(inner, offset, layouts, out),
-            None => out.push(AbiField { offset, size, is_float: is_float(ty) }),
+            None => out.push(AbiField { offset, size, is_float }),
         },
-        _ => out.push(AbiField { offset, size, is_float: is_float(ty) }),
+        _ => out.push(AbiField { offset, size, is_float }),
     }
 }
 
@@ -261,17 +273,6 @@ fn piece_is_all_float(fields: &[AbiField], start: u32) -> bool {
         }
     }
     touched
-}
-
-fn is_float(ty: &rask_types::Type) -> bool {
-    use rask_types::Type as T;
-    match ty {
-        T::F32 | T::F64 => true,
-        T::UnresolvedNamed(n) => {
-            matches!(n.as_str(), "f32" | "f64")
-        }
-        _ => false,
-    }
 }
 
 #[cfg(test)]
@@ -394,6 +395,16 @@ mod tests {
         })
     }
 
+    /// What the layout pass records as `FieldLayout::is_float` for a plain
+    /// type: a float, or an array of them.
+    fn floats(ty: &rask_types::Type) -> bool {
+        match ty {
+            rask_types::Type::F32 | rask_types::Type::F64 => true,
+            rask_types::Type::Array { elem, .. } => floats(elem),
+            _ => false,
+        }
+    }
+
     fn layout(name: &str, size: u32, fields: &[(&str, rask_types::Type, u32, u32)]) -> StructLayout {
         use rask_layout::FieldLayout;
         StructLayout {
@@ -416,6 +427,7 @@ mod tests {
                     is_public: true,
                     decl_index: i as u32,
                     is_type_param: false,
+                    is_float: floats(ty),
                     bits: None,
                 })
                 .collect(),
@@ -449,6 +461,30 @@ mod tests {
         let tri = named("Tri");
         assert_eq!(classify(CallConv::SysV64, &tri, &layouts), regs(&[(0, Vector), (8, Vector)]));
         assert_eq!(classify(CallConv::Aapcs64, &tri, &layouts), regs(&[(0, F32), (4, F32), (8, F32)]));
+    }
+
+    /// A generic struct nested in another is found by its arguments, and a
+    /// float behind a nominal type is the layout's word (`is_float`), not
+    /// something the field's type says (#1858).
+    #[test]
+    fn a_generic_field_is_read_by_its_arguments() {
+        use rask_types::{GenericArg, Type as T};
+        let two = rask_types::TypeId(7);
+        let args = vec![GenericArg::Type(Box::new(T::F64))];
+        let mut inner = layout("Vec2", 16, &[("x", T::F64, 0, 8), ("y", T::F64, 8, 8)]);
+        inner.key = Some(rask_layout::LayoutKey::instance(two, vec![T::F64]));
+        let mut outer = layout("Box", 16, &[("a", T::Generic { base: two, args }, 0, 16)]);
+        outer.key = Some(rask_layout::LayoutKey::of(id_of("Box")));
+        let layouts = [inner, outer];
+        assert_eq!(
+            classify(CallConv::SysV64, &named("Box"), &layouts),
+            regs(&[(0, Vector), (8, Vector)])
+        );
+
+        // A nominal over `f64`: `ty` is a name, the flag says float.
+        let mut meters = layout("Rect", 8, &[("w", T::Named(rask_types::TypeId(9)), 0, 8)]);
+        meters.fields[0].is_float = true;
+        assert_eq!(classify(CallConv::SysV64, &named("Rect"), &[meters]), regs(&[(0, Vector)]));
     }
 
     #[test]

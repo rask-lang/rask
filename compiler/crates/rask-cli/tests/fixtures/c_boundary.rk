@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Types that cross the C boundary by what they hold, not by what they're
+// called (#1858).
+//
+// A generic `@layout(C)` struct has one declaration, with fields of type `T`.
+// `Two<f64>` is C's `{ double; double }` and goes in the float registers; the
+// classifier used to read the declaration's `T`, counted two integers, and
+// passed it in rdi and rsi. A nominal type over `f64` is a `double` in C and
+// comes back in xmm0, where it used to be read from rax as an integer.
+
+@layout(C)
+struct Two<T> {
+    x: T
+    y: T
+}
+
+@layout(C)
+struct Wrap {
+    a: Two<f64>
+}
+
+@layout(C)
+struct WrapOf<T> {
+    a: Two<T>
+}
+
+type Meters = f64
+
+extern "C" func pt_sum(p: Two<f64>) -> f64
+extern "C" func ptf_sum(p: Two<f32>) -> f32
+extern "C" func pti_sum(p: Two<i32>) -> i32
+extern "C" func pt_make(a: f64, b: f64) -> Two<f64>
+
+extern "C" func wrap_sum(p: Wrap) -> f64
+extern "C" func wrap_of_sum(p: WrapOf<f64>) -> f64
+extern "C" func pt_sum_m(p: Two<Meters>) -> f64
+
+extern "C" func metres() -> Meters
+extern "C" func metres_doubled(m: Meters) -> Meters
+
+
+func main() {
+    unsafe {
+        println("pt {pt_sum(Two(x: 1.5, y: 2.0))}")
+        println("ptf {ptf_sum(Two(x: 1.5f32, y: 2.0f32))}")
+        println("pti {pti_sum(Two(x: 1, y: 2))}")
+        let back = pt_make(0.25, 4.0)
+        println("back {back.x} {back.y}")
+
+        println("wrap {wrap_sum(Wrap(a: Two(x: 1.5, y: 2.0)))}")
+        println("wrap of {wrap_of_sum(WrapOf(a: Two(x: 1.5, y: 2.0)))}")
+        println("pt metres {pt_sum_m(Two(x: Meters(1.5), y: Meters(2.0)))}")
+
+        let m = metres()
+        println("metres {m.value}")
+        println("doubled {metres_doubled(Meters(1.5)).value}")
+    }
+}

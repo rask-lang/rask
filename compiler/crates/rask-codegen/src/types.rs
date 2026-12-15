@@ -9,8 +9,9 @@ use crate::CodegenResult;
 /// The MIR type of a checked type in an extern function signature.
 ///
 /// Handles primitive types and raw pointers used in FFI declarations. A C
-/// scalar name (`c_int`) and an alias of one have been resolved to the
-/// primitive by the checker. Anything else crosses as a word.
+/// scalar name (`c_int`) and a nominal newtype over one have been resolved to
+/// the primitive before the signature gets here (`checked_extern_type`).
+/// Anything else crosses as a word.
 pub fn extern_type_to_mir(ty: &rask_types::Type) -> MirType {
     use rask_types::Type;
     match ty {

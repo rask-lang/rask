@@ -9370,6 +9370,29 @@ fn callbacks_and_variadics_reach_c() {
     }
 }
 
+/// What a type holds decides how it crosses to C, not what it's called: a
+/// generic `@layout(C)` struct nested in another, or given a newtype over
+/// `f64` as its argument, goes in the float registers; a newtype over `f64`
+/// comes back in xmm0 (#1858).
+#[test]
+fn c_boundary_types_cross_by_what_they_hold() {
+    let (text, ok) = run_with_c_object("c_boundary");
+    assert!(ok, "c_boundary.rk should run:\n{text}");
+    for expected in [
+        "pt 35\n",
+        "ptf 35\n",
+        "pti 30\n",
+        "back 0.25 4\n",
+        "wrap 35\n",
+        "wrap of 35\n",
+        "pt metres 35\n",
+        "metres 21.5\n",
+        "doubled 3\n",
+    ] {
+        assert!(text.contains(expected), "expected `{expected}` in:\n{text}");
+    }
+}
+
 /// A `*u8` passes through C's `...` beside an `i32`, an `i64`, an `f64` and a
 /// `usize`. The pointer used to be refused as a value `...` can't take (#1860).
 #[test]
