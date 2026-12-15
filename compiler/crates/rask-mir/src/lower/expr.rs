@@ -6455,8 +6455,9 @@ impl<'a> MirLowerer<'a> {
                             return Ok(Some(self.maybe_json_pretty(encoded, pretty)));
                         }
 
-                        // claims.input<T>(name) — build a claim's input (type.claims)
-                        if name == "claims" && method == "input" && args.len() == 1 {
+                        // claims.input<T>(name), claims.input_optional<T>(name) —
+                        // build a claim's input (type.claims) of the call's own type
+                        if name == "claims" && (method == "input" || method == "input_optional") && args.len() == 1 {
                             let Some(target) = self.ctx.lookup_raw_type(expr.id).filter(|t| !matches!(&**t, rask_types::Type::Var(_))) else {
                                 return Err(LoweringError::InvalidConstruct(
                                     "claims.input needs to know what to build".to_string(),

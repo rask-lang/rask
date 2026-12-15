@@ -15,6 +15,12 @@ extend claims {
     @builtin
     public func input<T: ClaimInput>(name: string) -> T {}
 
+    /// One input of type `T?`: `none` some of the time. For a parameter
+    /// written `T?`, which `input` can't build: its bare `T` going into a
+    /// `T?` slot is the payload, wrapped, so it is never `none`.
+    @builtin
+    public func input_optional<T: ClaimInput>(name: string) -> T? {}
+
     /// Fill the value at `dst` from the claim's choices, through the shape a
     /// decode of its type reads. What `input` lowers to.
     @native("rask_claim_fill")
