@@ -1125,6 +1125,99 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
+            ConsumeLentPart { path, place, sink, returned } => {
+                use crate::check::error::LentPlace as P;
+                let label = match (sink, returned) {
+                    (_, true) => "returning it hands it to the caller".to_string(),
+                    (Some(s), _) => format!("`{}` takes ownership of it", s),
+                    (None, _) => "this takes ownership of it".to_string(),
+                };
+                let (title, owner) = match place {
+                    P::Param { root, .. } | P::Part { root, .. } => {
+                        (format!("cannot give away `{}` — `{}` is borrowed, not owned", path, root), "the caller".to_string())
+                    }
+                    P::Capture { root, .. } => (
+                        format!("cannot give away `{}` — `{}` is borrowed, not owned", path, root),
+                        "the code that made the closure".to_string(),
+                    ),
+                    P::Const { root } => (format!("cannot give away `{}` — it's part of const `{}`", path, root), "the const".to_string()),
+                    P::LoopItem { root, collection, .. } => (
+                        format!("cannot give away `{}` — `{}` is still an element of `{}`", path, root, collection),
+                        format!("`{}`", collection),
+                    ),
+                    P::Element { container, kind: crate::check::error::Holds::Shared } if container.is_empty() => {
+                        (format!("cannot give away `{}` — it's still in the `Shared`", path), "the `Shared`".to_string())
+                    }
+                    P::Element { container, .. } if container.is_empty() => {
+                        (format!("cannot give away `{}` — it's still in its collection", path), "the collection".to_string())
+                    }
+                    P::Element { container, .. } => (
+                        format!("cannot give away `{}` — it's still in `{}`", path, container),
+                        format!("`{}`", container),
+                    ),
+                    P::Node { link } => (
+                        format!("cannot give away `{}` — it's still in the rack node `{}` points at", path, link),
+                        "the rack".to_string(),
+                    ),
+                };
+                let mut d = Diagnostic::error(title).with_code("E0994").with_primary(self.span, label);
+                let fix = match place {
+                    P::Param { root, declared_at, is_mutate, of_closure } => {
+                        let how = if *is_mutate { "a `mutate` parameter" } else { "a borrowed parameter" };
+                        d = d.with_secondary(*declared_at, format!("`{}` is declared as {}", root, how));
+                        if *is_mutate && !*returned {
+                            format!("put a new value back before returning: `{} = …` on every path — or take the whole value with `take {}: …`", path, root)
+                        } else if *of_closure {
+                            format!("take the whole value: `|take {}: …|` — then its parts are yours to give away", root)
+                        } else {
+                            format!("take the whole value: `take {}: …` in the signature — then its parts are yours to give away", root)
+                        }
+                    }
+                    P::Capture { root, closure_at } => {
+                        d = d.with_secondary(*closure_at, format!("the closure borrows `{}` from here", root));
+                        format!("consume `{}` outside the closure, where it's owned", path)
+                    }
+                    P::Const { .. } => "a const can't hand out a resource; keep it in a variable you own".to_string(),
+                    P::LoopItem { root, collection, loop_at } => {
+                        d = d.with_secondary(*loop_at, format!("`{}` only lends each element", collection));
+                        format!("walk with `{}.consume(|take {}| …)`, which hands each element over, or take it out first with `{}.remove(i)`", collection, root, collection)
+                    }
+                    P::Part { root, from, matched_at } => {
+                        d = d.with_secondary(*matched_at, format!("`{}` comes out of borrowed `{}` here", root, from));
+                        format!("take `{}` in the signature: `take {}: …`", from, from)
+                    }
+                    P::Element { container, kind } => {
+                        use crate::check::error::Holds as H;
+                        let c = container.as_str();
+                        match (kind, c.is_empty()) {
+                            (H::Shared, false) => format!(
+                                "take the value out of the `Shared` first: `let v = {}.take()` — then its fields are yours",
+                                c
+                            ),
+                            (H::Shared, true) => {
+                                "take the value out of the `Shared` first with its `take()` — then its fields are yours".to_string()
+                            }
+                            (H::Vec, false) => format!("take the element out first: `let e = {}.remove(i)` — then its fields are yours", c),
+                            (H::Map, false) => format!("take the entry out first: `let e = {}.remove(key)` — then its fields are yours", c),
+                            (H::Rack, false) => format!("take the node out first: `let n = {}.take(link)` — then its fields are yours", c),
+                            (H::Other, false) => format!(
+                                "take the element out of `{}` first (`remove`, `pop`, or a `consume` walk) — then its fields are yours",
+                                c
+                            ),
+                            _ => "take the element out of its collection first (`remove`, `pop`, or a `consume` walk) — then its fields are yours".to_string(),
+                        }
+                    }
+                    P::Node { link } => format!(
+                        "take the node out of its rack first: `let n = rack.take({})` — then its fields are yours",
+                        link
+                    ),
+                };
+                d.with_fix(fix).with_why(format!(
+                    "reading `{}` doesn't take it out: {} still holds it and will close it again, so consuming it here closes a real handle twice. A resource leaves the place that owns it whole, by `take` [mem.linear/L1, mem.parameters/PM1]",
+                    path, owner
+                ))
+            }
+
             ConsumeBorrowedPart { name, from, matched_at, sink } => {
                 let label = match sink {
                     Some(s) => format!("`{}` takes ownership, and `{}` isn't yours to give", s, name),

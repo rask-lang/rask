@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a resource given away out of a place the function doesn't own (#2217)
+//
+// Reading a field or an element doesn't take it out. Each function below closes,
+// hands on or returns a `Conn` that its owner (the caller, the vector, the rack)
+// still holds and closes again: native closed it twice, the interpreter panicked.
+// Taking the whole thing first (`take`, `v.remove(i)`, `rack.take(link)`) is
+// what makes the parts yours.
+
+import memory.Link
+import sync.{Shared, Mutex}
+
+@resource
+struct Conn { id: i64 }
+
+extend Conn {
+    func close(take self) { println("close {self.id}") }
+}
+
+@resource
+struct Slot { c: Conn }
+
+extend Slot {
+    func close(take self) { self.c.close() }
+}
+
+@resource
+struct Outer { s: Slot }
+
+func shut(take c: Conn) { c.close() }
+
+func peek(s: Slot) {
+    // ERROR: `s` is borrowed [E0994]
+    s.c.close()
+}
+
+func peek_deep(o: Outer) {
+    // ERROR: two fields down is still borrowed [E0994]
+    o.s.c.close()
+}
+
+func hand_back(s: Slot) -> Conn {
+    // ERROR: returning it gives it away too [E0994]
+    return s.c
+}
+
+func peek_node(s: Link<Slot>) {
+    // ERROR: the rack still holds the node [E0994]
+    s.c.close()
+}
+
+func elements(v: Vec<Slot>) {
+    // ERROR: still in `v` [E0994]
+    v[0].c.close()
+    // ERROR: the whole element is still in `v` [E0994]
+    v[0].close()
+    for s in v {
+        // ERROR: the loop only lends each element [E0994]
+        s.c.close()
+    }
+}
+
+func nodes(a: Link<Slot>) {
+    // ERROR: binding it is taking it [E0994]
+    let c = a.c
+    c.close()
+    // ERROR: a `take` parameter takes it [E0994]
+    shut(a.c)
+}
+
+struct Refused { code: i64 }
+
+extend Refused {
+    public func message(self) -> string { return "refused" }
+}
+
+func reopen(take c: Conn) -> Conn or Refused {
+    c.close()
+    return Refused(code: 1)
+}
+
+func renew_none(mutate s: Slot) {
+    // ERROR: a `mutate` part needs a new value put back [E0994]
+    s.c.close()
+}
+
+func renew_some(mutate s: Slot, flip: bool) {
+    // ERROR: put back on one path only [E0994]
+    s.c.close()
+    if flip {
+        s.c = Conn(id: 2)
+    }
+}
+
+func renew_try(mutate s: Slot) -> void or Refused {
+    // ERROR: a failing `try` returns before the refill [E0994]
+    s.c = try reopen(s.c)
+}
+
+func lock_and_close(m: Shared<Slot, Mutex>) {
+    with m.write() as s {
+        // ERROR: the `Shared` still holds the slot [E0994]
+        s.c.close()
+    }
+}
+
+@resource
+struct Spare { c: Conn? }
+
+extend Spare {
+    func close(take self) {
+        if self.c? as c {
+            c.close()
+        }
+    }
+}
+
+func unwrap_and_close(s: Spare) {
+    // ERROR: unwrapping doesn't take the optional out [E0994]
+    let c = s.c!
+    c.close()
+}
+
+func default_and_close(s: Spare) {
+    // ERROR: the result may be the one `s` holds [E0994]
+    let c = s.c ?? Conn(id: 7)
+    c.close()
+}
+
+@resource
+struct Dialed { c: Conn or Refused }
+
+extend Dialed {
+    func close(take self) {
+        if self.c is Conn as c {
+            c.close()
+        }
+    }
+}
+
+func unwrap_result_and_close(d: Dialed) {
+    // ERROR: unwrapping a result doesn't take it out either [E0994]
+    let c = d.c!
+    c.close()
+}
+
+@resource
+struct Nest { s: Spare? }
+
+extend Nest {
+    func close(take self) {
+        if self.s? as s {
+            s.close()
+        }
+    }
+}
+
+func chain_and_close(o: Nest) {
+    // ERROR: `?.` reads the part, it doesn't take it out [E0994]
+    let c = o.s?.c ?? Conn(id: 8)
+    c.close()
+}
+
+func with_element(v: Vec<Slot>) {
+    with v[0] as s {
+        // ERROR: `s` is the element where it sits in `v` [E0994]
+        s.c.close()
+    }
+}
+
+func with_entry(m: Map<string, Spare>) {
+    with m["a"] as s {
+        // ERROR: `s` is the entry where it sits in `m` [E0994]
+        s.c!.close()
+    }
+}
+
+func main() {
+}

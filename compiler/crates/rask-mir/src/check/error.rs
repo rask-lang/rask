@@ -465,6 +465,19 @@ pub enum OwnershipErrorKind {
         sink: Option<String>,
     },
 
+    /// A resource read out of a place the frame doesn't own and handed on:
+    /// `s.c.close()` with `s` borrowed, `v[0].close()`, `link.c.close()`,
+    /// `return s.c`. Whoever owns the place still holds the resource and
+    /// closes it again (#2217).
+    ConsumeLentPart {
+        /// The place as written: `s.c`, `v[0]`.
+        path: String,
+        place: LentPlace,
+        /// The callee that took it, when it has a name.
+        sink: Option<String>,
+        returned: bool,
+    },
+
     /// ctrl.loops/LP6: a value-mode loop's element given away. The loop lends
     /// each element; the collection still holds it.
     ConsumeLoopItem {
@@ -701,6 +714,51 @@ pub enum OwnershipErrorKind {
         inner: Box<OwnershipErrorKind>,
         inner_span: Span,
     },
+}
+
+/// Where a resource handed on by `ConsumeLentPart` still lives.
+#[derive(Debug, Clone)]
+pub enum LentPlace {
+    /// Inside parameter `root`, which isn't declared `take`.
+    Param { root: String, declared_at: Span, is_mutate: bool, of_closure: bool },
+    /// Inside `root`, a capture of the closure built at `closure_at`.
+    Capture { root: String, closure_at: Span },
+    /// Inside module const `root`.
+    Const { root: String },
+    /// Inside loop item `root`, which `collection` still holds.
+    LoopItem { root: String, collection: String, loop_at: Span },
+    /// Inside `root`, a part matched out of borrowed `from`.
+    Part { root: String, from: String, matched_at: Span },
+    /// An element of `container`, or inside one.
+    Element { container: String, kind: Holds },
+    /// Inside the rack node `link` points at.
+    Node { link: String },
+}
+
+/// What kind of thing holds an element, which decides how it comes out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Holds {
+    Vec,
+    Map,
+    Rack,
+    Shared,
+    /// Not known from the container's type.
+    Other,
+}
+
+impl Holds {
+    pub fn of(ty: Option<&crate::MirType>) -> Holds {
+        use crate::types::ContainerKind as K;
+        match ty {
+            Some(crate::MirType::Container(K::Vec)) => Holds::Vec,
+            Some(crate::MirType::Container(K::Map)) => Holds::Map,
+            Some(crate::MirType::Container(K::Rack)) => Holds::Rack,
+            Some(crate::MirType::Container(K::Handle(r))) if rask_stdlib::handles::SHARED_RELEASES.contains(r) => {
+                Holds::Shared
+            }
+            _ => Holds::Other,
+        }
+    }
 }
 
 /// Where a value is handed: every place it gets a new holder. The ownership
