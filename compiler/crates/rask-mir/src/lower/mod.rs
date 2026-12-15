@@ -6386,7 +6386,7 @@ impl<'a> MirLowerer<'a> {
                 // The same pattern, its fields in declaration order; a field it
                 // doesn't name is a `_` nothing looks up.
                 let as_constructor =
-                    Pattern::new(pattern.id, PatternKind::Constructor { name: name.clone(), fields: positional }, pattern.span);
+                    Pattern::new(pattern.id, PatternKind::Constructor { name: name.clone(), fields: positional, as_type: None }, pattern.span);
                 self.emit_subpattern_test(value, ty, checked, &as_constructor, fail)
             }
             PatternKind::Ident(name) | PatternKind::Constructor { name, .. } => {
@@ -6584,7 +6584,7 @@ impl<'a> MirLowerer<'a> {
                 // The same pattern, its fields in declaration order; a field it
                 // doesn't name is a `_` nothing looks up.
                 let as_constructor =
-                    Pattern::new(pattern.id, PatternKind::Constructor { name: name.clone(), fields: positional }, pattern.span);
+                    Pattern::new(pattern.id, PatternKind::Constructor { name: name.clone(), fields: positional, as_type: None }, pattern.span);
                 self.bind_pattern_fields(&as_constructor, value, payload_ty, is_niche, scrutinee_ty, checked);
             }
             // A struct or tuple pattern nested in a variant's field: read each
@@ -6603,7 +6603,7 @@ impl<'a> MirLowerer<'a> {
                     self.bind_field_value(MirOperand::Local(local), elem_ty, elem_checked.as_ref(), elem_pat);
                 }
             }
-            PatternKind::Constructor { name, fields } => {
+            PatternKind::Constructor { name, fields, .. } => {
                 // User enums carry a distinct type per field (e.g. `Circle(f64)`
                 // vs `Rectangle(f64, f64)`); `payload_ty` is only a single type
                 // (from extract_payload_type, which only understands Option/Result),

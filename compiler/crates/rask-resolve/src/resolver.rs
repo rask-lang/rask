@@ -3241,7 +3241,7 @@ impl Resolver {
             PatternKind::Literal(expr) => {
                 self.resolve_expr(expr);
             }
-            PatternKind::Constructor { name, fields } => {
+            PatternKind::Constructor { name, fields, .. } => {
                 self.note_use(name, pattern.span);
                 for field_pattern in fields {
                     self.resolve_pattern(field_pattern, mutable);

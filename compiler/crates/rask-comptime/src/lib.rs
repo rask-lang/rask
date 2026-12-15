@@ -3364,7 +3364,7 @@ impl ComptimeInterpreter {
                 let lit_val = self.eval_expr(lit)?;
                 Ok(lit_val == *value)
             }
-            PatternKind::Constructor { name, fields } => {
+            PatternKind::Constructor { name, fields, .. } => {
                 if let ComptimeValue::Enum { variant, data, .. } = value {
                     if variant != name {
                         return Ok(false);

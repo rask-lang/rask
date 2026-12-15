@@ -7044,7 +7044,7 @@ impl TypeChecker {
                 let parts: Vec<&'p Pattern> = match &head.kind {
                     _ if self.is_wild(head, enum_ty) => vec![&WILDCARD; n],
                     PatternKind::Ident(name) if names(name) => vec![&WILDCARD; n],
-                    PatternKind::Constructor { name, fields } if names(name) && fields.len() == n => {
+                    PatternKind::Constructor { name, fields, .. } if names(name) && fields.len() == n => {
                         fields.iter().collect()
                     }
                     // A wrong count is reported where the pattern is checked.

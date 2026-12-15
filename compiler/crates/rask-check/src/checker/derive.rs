@@ -1162,7 +1162,7 @@ impl TypeChecker {
             for field in &fields {
                 self.pattern_targets.insert(field.id, rask_types::PatternTarget::Binding);
             }
-            self.pat(PatternKind::Constructor { name: path.to_string(), fields })
+            self.pat(PatternKind::Constructor { name: path.to_string(), fields, as_type: None })
         };
         self.pattern_targets.insert(
             pattern.id,
