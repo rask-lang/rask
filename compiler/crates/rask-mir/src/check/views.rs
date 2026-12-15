@@ -308,6 +308,16 @@ impl<'a> Frame<'a> {
         for _ in 0..2 {
             for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
                 match &stmt.kind {
+                    // `h.v ?? Vec.new()`: lowering noted the `??` result
+                    // as a view of `h.v`, though it's assigned on both
+                    // sides. It is where the payload read puts it.
+                    MirStmtKind::Assign { dst, rvalue: rvalue @ MirRValue::Field { .. } }
+                        if !once(*dst) && func.views.contains_key(dst) && !frame.places.contains_key(dst) =>
+                    {
+                        if let Some(p) = frame.place_of_rvalue(rvalue, false) {
+                            frame.places.insert(*dst, p);
+                        }
+                    }
                     MirStmtKind::Assign { dst, rvalue } if once(*dst) => {
                         if let Some(p) = frame.place_of_rvalue(rvalue, named(*dst) && !func.views.contains_key(dst)) {
                             frame.places.insert(*dst, p);

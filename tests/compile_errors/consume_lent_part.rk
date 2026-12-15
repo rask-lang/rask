@@ -175,5 +175,13 @@ func with_entry(m: Map<string, Spare>) {
     }
 }
 
+func match_arm(s: Spare) {
+    // ERROR: the arm binds the part where it sits in `s` [E0994]
+    match s.c {
+        none => {},
+        Conn as c => c.close(),
+    }
+}
+
 func main() {
 }

@@ -65,6 +65,16 @@ func first_slot_arr(slots: Vec<Slot>) -> Vec<i64> {
     return Vec.new()
 }
 
+struct Holder {
+    v: Vec<i64>?
+}
+
+// `??` hands back the payload itself when it's there.
+func holder_vec(h: Holder) -> Vec<i64> {
+    // ERROR: E0872
+    return h.v ?? Vec.new()
+}
+
 func main() {
     let v = Val.Arr([1, 2])
     println("{v.arr_copy()!.len()}")
