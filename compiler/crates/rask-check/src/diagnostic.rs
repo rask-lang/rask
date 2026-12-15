@@ -3405,7 +3405,11 @@ impl ToDiagnostic for crate::TypeError {
             ClosureTailNotReturned { found, span } => {
                 Diagnostic::error("a closure with a `{ }` body returns only what `return` gives it".to_string())
                     .with_code("E0995")
-                    .with_primary(*span, format!("this `{}` is the last statement, and nothing returns it", found))
+                    .with_primary(*span, match found {
+                        // A literal nothing settled: `{ 7 }` has no type yet.
+                        rask_types::Type::Var(_) => "this value is the last statement, and nothing returns it".to_string(),
+                        _ => format!("this `{}` is the last statement, and nothing returns it", found),
+                    })
                     .with_fix("`return` it to give it back, or `let _ = …` to throw it away")
                     .with_why("an expression body is its own result; a block body is statements, like a function's, and leaves through `return` [mem.closures]")
             }
