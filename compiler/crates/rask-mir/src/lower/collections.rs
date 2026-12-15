@@ -517,7 +517,7 @@ impl<'a> MirLowerer<'a> {
                 let helper = match scalar {
                     JsonScalar::String => "rask_json_encode_string",
                     JsonScalar::Bool => "rask_bool_to_string",
-                    JsonScalar::F64 => "rask_f64_to_string",
+                    JsonScalar::F64 => "rask_json_encode_f64",
                     JsonScalar::I64 => "rask_json_encode_i64",
                     JsonScalar::U64 => "rask_json_encode_u64",
                 };

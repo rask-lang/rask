@@ -1172,6 +1172,7 @@ void         rask_json_buf_finish(RaskStr *out, RaskJsonBuf *buf);
 void         rask_json_encode_string(RaskStr *out, const RaskStr *s);
 void         rask_json_encode_i64(RaskStr *out, int64_t val);
 void         rask_json_encode_u64(RaskStr *out, uint64_t val);
+void         rask_json_encode_f64(RaskStr *out, double val);
 // The compact encoding of a struct, indented the way `json.encode_pretty` prints.
 void         rask_json_pretty(RaskStr *out, const RaskStr *compact);
 

@@ -1256,6 +1256,7 @@ RaskVec *rask_file_lines(int64_t file) {
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <math.h>
 
 
 // Split "host:port" on the last colon. Returns 0 when there is no colon or
@@ -1919,12 +1920,23 @@ void rask_json_buf_add_i64(RaskJsonBuf *buf, const RaskStr *key, int64_t val) {
     buf->field_count++;
 }
 
+// JSON has no NaN or infinity, so those are written as `null`, which is what
+// the interpreter writes (#1966). Everything else is the formatter `to_string`
+// uses.
+static void json_fmt_double(char *out, size_t size, double val) {
+    if (isnan(val) || isinf(val)) {
+        snprintf(out, size, "null");
+        return;
+    }
+    rask_fmt_double(out, size, val);
+}
+
 void rask_json_buf_add_f64(RaskJsonBuf *buf, const RaskStr *key, double val) {
     if (buf->field_count > 0) json_buf_append_cstr(buf, ",");
     json_buf_append_escaped(buf, rask_string_ptr(key), rask_string_len(key));
     char num[RASK_F64_BUF_SIZE + 1];
     num[0] = ':';
-    rask_fmt_double(num + 1, sizeof(num) - 1, val);
+    json_fmt_double(num + 1, sizeof(num) - 1, val);
     json_buf_append_cstr(buf, num);
     buf->field_count++;
 }
@@ -1992,7 +2004,7 @@ void rask_json_buf_array_add_u64(RaskJsonBuf *buf, uint64_t val) {
 void rask_json_buf_array_add_f64(RaskJsonBuf *buf, double val) {
     if (buf->field_count > 0) json_buf_append_cstr(buf, ",");
     char num[RASK_F64_BUF_SIZE];
-    rask_fmt_double(num, sizeof(num), val);
+    json_fmt_double(num, sizeof(num), val);
     json_buf_append_cstr(buf, num);
     buf->field_count++;
 }
@@ -2031,6 +2043,12 @@ void rask_json_encode_u64(RaskStr *out, uint64_t val) {
     char buf[32];
     int len = snprintf(buf, sizeof(buf), "%llu", (unsigned long long)val);
     rask_string_from_bytes(out, buf, (int64_t)len);
+}
+
+void rask_json_encode_f64(RaskStr *out, double val) {
+    char buf[RASK_F64_BUF_SIZE];
+    json_fmt_double(buf, sizeof(buf), val);
+    rask_string_from_bytes(out, buf, (int64_t)strlen(buf));
 }
 
 // ─── Error origin (ER15/ER16) ────────────────────────────────────
