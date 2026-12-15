@@ -632,61 +632,8 @@ impl TypeChecker {
     fn infer_expr_kind(&mut self, expr: &Expr, reach: super::BindingReach, is_stmt: bool) -> Type {
         let ty = match &expr.kind {
             // Literals
-            ExprKind::Int(value, suffix) => {
-                use rask_ast::token::IntSuffix;
-                let ty = match suffix {
-                    Some(IntSuffix::I8) => Type::I8,
-                    Some(IntSuffix::I16) => Type::I16,
-                    Some(IntSuffix::I32) => Type::I32,
-                    Some(IntSuffix::I64) => Type::I64,
-                    Some(IntSuffix::Isize) => Type::Isize,
-                    Some(IntSuffix::U8) => Type::U8,
-                    Some(IntSuffix::U16) => Type::U16,
-                    Some(IntSuffix::U32) => Type::U32,
-                    Some(IntSuffix::U64) => Type::U64,
-                    Some(IntSuffix::I128) => Type::I128,
-                    // Past `i128::MAX` only `u128` is left, so the magnitude
-                    // does pin the type. Below that it just rules types *out* —
-                    // `100000000000000000000` is as good a `u128` as an `i128`,
-                    // so it stays open like any other unsuffixed literal and
-                    // `validate_pending_int_literals` catches a bad landing.
-                    Some(IntSuffix::U128) | Some(IntSuffix::U128ByMagnitude) => Type::U128,
-                    Some(IntSuffix::Usize) => Type::Usize,
-                    None
-                    | Some(IntSuffix::U64ByMagnitude)
-                    | Some(IntSuffix::I128ByMagnitude) => {
-                        let var = self.ctx.fresh_literal_var(LiteralKind::Integer);
-                        // The default is i64 (type.primitives/L1), but a literal
-                        // too big for i64 has to land somewhere it fits, or
-                        // codegen silently keeps the low 64 bits.
-                        if let Type::Var(id) = var {
-                            self.ctx.record_literal_int(id, *value);
-                        }
-                        let bits = Self::int_literal_is_bit_pattern(*value, suffix);
-                        self.pending_literals.push((expr.id, PendingLiteral::Int(*value, bits), expr.span));
-                        var
-                    }
-                };
-                // Tokens carry an `i128`, so only the very top band — above
-                // `i128::MAX`, where just `u128` reaches — still arrives as a
-                // bit pattern. That shows up as a negative value under an
-                // unsigned suffix; `-1u128` parses as `neg(1)`, never as
-                // `Int(-1, u128)`, so the two cases don't collide.
-                let bit_pattern = Self::int_literal_is_bit_pattern(*value, suffix);
-                self.pending_int_literals.push((*value, bit_pattern, ty.clone(), expr.span));
-                ty
-            }
-            ExprKind::Float(value, suffix) => {
-                use rask_ast::token::FloatSuffix;
-                match suffix {
-                    Some(FloatSuffix::F32) => Type::F32,
-                    Some(FloatSuffix::F64) => Type::F64,
-                    None => {
-                        self.pending_literals.push((expr.id, PendingLiteral::Float(*value), expr.span));
-                        self.ctx.fresh_literal_var(LiteralKind::Float)
-                    }
-                }
-            }
+            ExprKind::Int { .. } => return self.infer_int_expr(expr),
+            ExprKind::Float { .. } => return self.infer_float_expr(expr),
             ExprKind::String(_) | ExprKind::StringInterp(_) => Type::String,
             ExprKind::Bytes(_) => Type::Bytes,
             ExprKind::Char(_) => Type::Char,
@@ -694,74 +641,12 @@ impl TypeChecker {
             // OPT3: `none` is `T?` with inner type inferred from context.
             ExprKind::None => Type::option(self.ctx.fresh_var()),
 
-            ExprKind::Ident(name) | ExprKind::GenericName { name, .. } => {
-                // `Holder<i64>.Empty`: the resolver points the name at the enum's
-                // symbol, whose type carries no arguments, so the variant
-                // reference came out with a fresh variable for `T` and the
-                // binding was "type is still open". A fieldless variant has no
-                // payload to infer from, so the written arguments are the only
-                // place `T` can come from (#782).
-                if let Some(ty) = self.spelled_out_enum(name, expr.written_type_args(), expr.span) {
-                    return ty;
-                }
-                if let Some(ty) = self.lookup_local(name) {
-                    ty
-                } else if let Some(type_id) = self
-                    .types
-                    .alias_target_name(name)
-                    .and_then(|target| self.types.get_type_id(&target))
-                {
-                    // A transparent alias used where a type name goes — the
-                    // receiver of `Zwibble.make(7)`, say. The resolver points
-                    // the name at the alias declaration, whose symbol carries no
-                    // type, so the node came back a fresh variable and stayed
-                    // one. An alias is the target under another spelling, so
-                    // answer the target (#1026).
-                    Type::Named(type_id)
-                } else if let Some(&sym_id) = self.resolved.resolutions.get(&expr.id) {
-                    // Declared tentatively by `field: Type` in a pattern, and
-                    // the pattern bound nothing under it.
-                    if let Some(tentative) = self.resolved.field_type_pattern_names.get(&sym_id) {
-                        self.errors.push(TypeError::NameNotBoundByTypePattern {
-                            name: name.clone(),
-                            ty: tentative.ty.clone(),
-                            span: expr.span,
-                        });
-                        return Type::Error;
-                    }
-                    let ty = self.get_symbol_type(sym_id);
-                    if self.callee_ident == Some(expr.id) {
-                        return ty;
-                    }
-                    self.instantiate_fn_value(expr.id, sym_id, ty, expr.span)
-                } else if let Some(type_id) = self.types.get_type_id(name) {
-                    // Imported type name (struct/enum) without resolver entry
-                    Type::Named(type_id)
-                } else {
-                    self.errors.push(TypeError::UndefinedName {
-                        name: name.clone(),
-                        span: expr.span,
-                    });
-                    Type::Error
-                }
-            }
+            ExprKind::Ident { .. } | ExprKind::GenericName { .. } => return self.infer_ident_expr(expr),
 
             // `&&` carries its left side's bindings to its right side and, when
             // the whole chain is a condition, on to the branch it guards. `||`
             // carries nothing: the side that held may not be the one that bound.
-            ExprKind::Binary { op: BinOp::And, left, right } => {
-                use super::BindingReach::*;
-                let own_scope = matches!(reach, Nowhere(_));
-                if own_scope {
-                    self.push_scope();
-                }
-                let left_ty = self.infer_cond(left, Onward);
-                let right_ty = self.infer_cond(right, reach);
-                if own_scope {
-                    self.pop_scope();
-                }
-                self.logical_operands(left_ty, right_ty, expr.span)
-            }
+            ExprKind::Binary { op: BinOp::And, .. } => return self.infer_and_expr(expr, reach),
             ExprKind::Binary { op: BinOp::Or, left, right } => {
                 let dead = super::BindingReach::Nowhere(super::DeadBinding::EitherSideOfOr);
                 let left_ty = self.infer_cond(left, dead);
@@ -772,2163 +657,435 @@ impl TypeChecker {
                 self.check_binary(*op, left, right, expr.span)
             }
 
-            ExprKind::Unary { op, operand } => {
-                let operand_ty = if matches!(op, rask_ast::expr::UnaryOp::Not) {
-                    let ty = self.infer_cond(operand, super::BindingReach::Nowhere(super::DeadBinding::UnderNot));
-                    self.reject_negated_absence_test(operand, expr.span);
-                    ty
-                } else {
-                    self.infer_expr(operand)
-                };
-                match op {
-                    // `&x` is `x`'s address, a `*T`. Only storage has one: a
-                    // variable, or a field or element inside one.
-                    rask_ast::expr::UnaryOp::Ref => {
-                        if !is_place(operand) {
-                            self.errors.push(TypeError::AddressOfValue { span: expr.span });
-                            return Type::Error;
-                        }
-                        Type::RawPtr(Box::new(operand_ty))
-                    }
-                    rask_ast::expr::UnaryOp::Deref => {
-                        // What `*x` means depends on what `x` is, not on the
-                        // `*`. mem.unsafe's rule is about raw pointers; on an
-                        // `Owned` it's an ordinary borrow that doesn't consume
-                        // (mem.owned/OW3), which is how owned.md's own examples
-                        // are written — and they didn't compile, because this
-                        // fired on the syntax alone (#737).
-                        //
-                        // An operand whose type isn't worked out yet still
-                        // demands `unsafe`: not knowing isn't the same as
-                        // knowing it's safe.
-                        let resolved = self.ctx.apply(&operand_ty);
-                        let needs_unsafe = matches!(resolved, Type::RawPtr(_) | Type::Var(_));
-                        // `*p = v` is one operation. The assignment reports it
-                        // as a deref *write*, which is the more precise of the
-                        // two; reporting the read here as well printed two
-                        // errors on the same span for the same `*`.
-                        if needs_unsafe && !self.in_assign_target {
-                            self.unsafe_ops.push((expr.span, super::UnsafeCategory::PointerDeref));
-                            if !self.in_unsafe {
-                                self.errors.push(TypeError::UnsafeRequired {
-                                    operation: "pointer dereference".to_string(),
-                                    span: expr.span,
-                                });
-                            }
-                        }
-                        // *ptr where ptr: *T yields T. An `Owned<T>` is already
-                        // `T` to the checker, so a borrow through it yields the
-                        // same type it started with.
-                        match resolved {
-                            // `*b` on a `Heap<T>` borrows the `T` in the block
-                            // (HP3). The wrapper used to be gone by now, so
-                            // this was the identity.
-                            ref t if t.heap_payload().is_some() => {
-                                t.heap_payload().expect("just checked").clone()
-                            }
-                            Type::RawPtr(inner) => *inner,
-                            // PT6: `*T?` may be the null address; the payload
-                            // is reached through `??` or `as`, not `*`.
-                            ref t if matches!(t.as_option(), Some(Type::RawPtr(_))) => {
-                                self.errors.push(TypeError::DerefOptionalPointer {
-                                    found: t.clone(),
-                                    span: expr.span,
-                                });
-                                match t.as_option() {
-                                    Some(Type::RawPtr(inner)) => (**inner).clone(),
-                                    _ => unreachable!("matched above"),
-                                }
-                            }
-                            // The operand's type isn't settled yet — it came
-                            // out of another call, as in `*nums.as_ptr()`.
-                            // Returning the open var left the whole binding
-                            // untypeable ("couldn't work out the type of
-                            // `value`"). Say "you're a pointer to something"
-                            // now and let solving fill the something in (#696).
-                            Type::Var(_) => {
-                                let pointee = self.ctx.fresh_var();
-                                self.ctx.add_constraint(TypeConstraint::Equal(
-                                    operand_ty,
-                                    Type::RawPtr(Box::new(pointee.clone())),
-                                    expr.span,
-                                ));
-                                pointee
-                            }
-                            _ => operand_ty,
-                        }
-                    }
-                    rask_ast::expr::UnaryOp::Not => {
-                        // `!` negates a bool. `T?` doesn't coerce to `T` (OPT5), so a
-                        // `bool?` operand must be rejected here rather than lifted through —
-                        // there's no way to tell "negate the payload" from "test for absence".
-                        let resolved = self.ctx.apply(&operand_ty);
-                        if resolved.is_option() {
-                            self.errors.push(TypeError::NotOnOptional {
-                                found: resolved,
-                                span: expr.span,
-                            });
-                            Type::Bool
-                        } else {
-                            self.ctx.add_constraint(TypeConstraint::Equal(
-                                Type::Bool,
-                                operand_ty,
-                                expr.span,
-                            ));
-                            Type::Bool
-                        }
-                    }
-                    // `Heap(x)` is a block holding an `x`. The type used to be
-                    // the payload's, which said nothing about the block —
-                    // HP5's transparency lives in `unify` now instead, so a
-                    // `T` still fits a `Heap<T>` slot and the other way round
-                    // (#1256).
-                    rask_ast::expr::UnaryOp::Heap => Type::UnresolvedGeneric {
-                        name: "Heap".to_string(),
-                        args: vec![GenericArg::Type(Box::new(operand_ty))],
-                    },
-                    _ => operand_ty,
-                }
-            }
+            ExprKind::Unary { .. } => return self.infer_unary_expr(expr),
 
             ExprKind::Call { func, args } => {
                 self.check_call(expr.id, func, args, expr.span)
             }
 
-            ExprKind::MethodCall {
-                object,
-                method,
-                args,
-                type_args,
-            } => {
-                let ty = self
-                    .check_method_call(expr.id, object, method, args, type_args.as_deref(), expr.span);
-                if method == "eq" && args.len() == 1 && self.operator_calls.contains(&expr.id) {
-                    self.pending_wrapper_eq.push((expr.id, object.id, args[0].expr.id));
-                }
-                if method == "clone" && args.is_empty() {
-                    self.pending_wrapper_clone.push((expr.id, object.id));
-                }
-                for arg in args {
-                    if let ExprKind::Field { field, .. } = &arg.expr.kind {
-                        self.pending_atomic_orders.push((expr.id, arg.expr.id, field.clone(), arg.expr.span));
-                    }
-                }
-                // ST1: `staged()` hands back a working copy and commits it when
-                // a scope exits, so it only means anything as the source of
-                // one. `let v = s.staged()` type-checked as an ordinary method
-                // call and then neither backend had anything to run: native
-                // stopped at "Function not found: Shared_staged", the
-                // interpreter knows the name only as a `with` source (#1156).
-                // The statement form was rejected already; every other position
-                // reached codegen.
-                if method == "staged"
-                    && args.is_empty()
-                    && !self.with_source_ids.contains(&expr.id)
-                    && self.staged_reported.insert(expr.id)
-                {
-                    if self.sync_type_of(object).is_some() {
-                        self.errors.push(TypeError::StagedOutsideWith {
-                            name: Self::sync_source_text(object)
-                                .unwrap_or_else(|| "shared".to_string()),
-                            span: expr.span,
-                        });
-                    }
-                }
-                ty
-            }
+            ExprKind::MethodCall { .. } => return self.infer_method_call_expr(expr),
 
             ExprKind::Field { object, field } => self.check_field_access(object, field, expr.span),
 
-            ExprKind::DynamicField { object, field_expr } => {
-                // CT49: `value.("x")` is a field access spelled with the name in
-                // quotes. When the name is right there in the source, check it as
-                // one — that gives the expression the field's real type, and makes
-                // a name that doesn't exist the same error `value.x` would give
-                // instead of something for MIR to trip over later (#930).
-                if let Some(name) = Self::literal_field_name(field_expr) {
-                    self.infer_expr(field_expr);
-                    return self.check_field_access(object, &name, expr.span);
-                }
-                // Anything else — a `comptime for` binding's `.name`, a binding
-                // holding a comptime string — is only known once the loop is
-                // unrolled, which happens after this pass. What *can* be
-                // decided here is whether it will ever be knowable: a name that
-                // came out of a call or an `if` never will (CT53). Native said
-                // so as a MIR lowering failure and the interpreter looked the
-                // field up at run time and carried on, so the same program ran
-                // on one backend and wouldn't build on the other (#996).
-                let _obj_ty = self.infer_expr(object);
-                let field_ty = self.infer_expr(field_expr);
-                // A `comptime` block names a field, so it has to produce a
-                // name. `b.(comptime { 42 })` is an i64, and saying "has to be
-                // known at compile time" to someone who has already written a
-                // `comptime` block is no help — the block ran fine, it just
-                // didn't answer with a string (#1090). Only when the type is
-                // settled: the other spellings this position allows are open
-                // here and resolve later.
-                if matches!(field_expr.kind, ExprKind::Comptime { .. }) {
-                    // An unsuffixed literal has no type until defaults land, so
-                    // ask again after solving rather than guessing now.
-                    self.pending_comptime_field_names.push((field_ty, field_expr.span));
-                }
-                if !self.comptime_field_name_shape(field_expr) {
-                    // The whole access, not the name inside it: an
-                    // interpolation reparses its expression and the
-                    // sub-expressions come back without source spans, so a
-                    // caret on `field_expr` lands at the top of the file.
-                    self.errors.push(TypeError::DynamicFieldNameNotComptime {
-                        span: expr.span,
-                    });
-                }
-                Type::Error
-            }
+            ExprKind::DynamicField { .. } => return self.infer_dynamic_field_expr(expr),
 
-            ExprKind::Index { object, index } => {
-                let raw_obj_ty = self.infer_expr(object);
-                let idx_ty = self.infer_expr(index);
+            ExprKind::Index { .. } => return self.infer_index_expr(expr),
 
-                // A range index never gets here: desugaring made it the `Slice`
-                // operator.
-                // Resolve type variables so Generic{} is visible
-                let obj_ty = self.ctx.apply(&raw_obj_ty);
-                // `p[i]` is `*p.add(i)`: C's indexing, and as unchecked, so it
-                // needs `unsafe`. A container still open records the flag for
-                // the solver.
-                if matches!(obj_ty, Type::RawPtr(_) | Type::Var(_)) {
-                    self.ptr_method_sites.insert(expr.span, self.in_unsafe);
-                }
-                if let Type::RawPtr(inner) = &obj_ty {
-                    self.unsafe_ops.push((expr.span, super::UnsafeCategory::PointerDeref));
-                    if !self.in_unsafe {
-                        self.errors.push(TypeError::UnsafeRequired {
-                            operation: "indexing a pointer".to_string(),
-                            span: expr.span,
-                        });
-                    }
-                    self.check_index_types(&obj_ty, &idx_ty, index.span);
-                    return (**inner).clone();
-                }
-                // A rejected index has no result to constrain, and registering
-                // one would report the same error a second time when the
-                // deferred check runs.
-                if self.check_index_types(&obj_ty, &idx_ty, index.span) {
-                    return Type::Error;
-                }
-                match self.index_result_type(&obj_ty) {
-                    Some(elem) => elem,
-                    None => {
-                        // Shape unknown here — `state.entities[h]` waits on the
-                        // field's type, which arrives as a deferred constraint of
-                        // its own. Record the relationship rather than handing
-                        // back a fresh variable with nothing tying it to the
-                        // container, which left `let e = state.entities[h]` with
-                        // an open type however the field later resolved (#632).
-                        let elem = self.ctx.fresh_var();
-                        self.ctx.add_constraint(TypeConstraint::Index {
-                            object: raw_obj_ty,
-                            // Carried so #310's index-type check can run again
-                            // once the container is known. The call above had an
-                            // unresolved container, so it classified nothing and
-                            // a field-reached index went unchecked.
-                            index: idx_ty.clone(),
-                            result: elem.clone(),
-                            span: expr.span,
-                        });
-                        elem
-                    }
-                }
-            }
+            ExprKind::If { .. } => return self.infer_if_expr(expr, is_stmt),
 
-            ExprKind::If {
-                cond,
-                then_branch,
-                else_branch,
-            } => {
-                // The condition's bindings reach the then-branch and no
-                // further: the else runs when a test failed.
-                self.push_scope();
-                let cond_ty = self.infer_cond(cond, super::BindingReach::Onward);
-                self.ctx
-                    .add_constraint(TypeConstraint::Equal(Type::Bool, cond_ty, expr.span));
-                let then_ty = self.infer_branch(then_branch, is_stmt);
-                self.pop_scope();
+            ExprKind::IfLet { .. } => return self.infer_if_let_expr(expr, is_stmt),
 
-                if let Some(else_branch) = else_branch {
-                    let else_ty = self.infer_branch(else_branch, is_stmt);
-                    let resolved_then = self.ctx.apply(&then_ty);
-                    let resolved_else = self.ctx.apply(&else_ty);
-                    // Never coerces to any type (CF32) — don't constrain
-                    if matches!(resolved_else, Type::Never) {
-                        then_ty
-                    } else if matches!(resolved_then, Type::Never) {
-                        else_ty
-                    } else if is_stmt {
-                        // Statement position: value is discarded, branches
-                        // don't need to agree. Return unit.
-                        Type::Unit
-                    } else {
-                        self.join_arms(
-                            vec![(then_ty, then_branch.id), (else_ty, else_branch.id)],
-                            expr.span,
-                        )
-                    }
-                } else {
-                    // CF7: with no `else`, the `if` is `void`, so a value from
-                    // the then-branch has nowhere to go. `let a = if c { 1 }`
-                    // printed `()` on the interpreter and 0 natively.
-                    if !is_stmt {
-                        let then_resolved = self.ctx.apply(&then_ty);
-                        if !matches!(then_resolved, Type::Never | Type::Error)
-                            && self.unify(&then_ty, &Type::Unit, expr.span).is_err()
-                        {
-                            self.errors.push(TypeError::IfWithoutElseValue {
-                                found: self.ctx.apply(&then_ty),
-                                span: expr.span,
-                            });
-                        }
-                    }
-                    Type::Unit
-                }
-            }
+            ExprKind::IsPattern { .. } => return self.infer_is_pattern_expr(expr, reach),
 
-            ExprKind::IfLet {
-                pattern,
-                then_branch,
-                else_branch,
-                expr: value,
-                else_binding,
-            } => {
-                let value_ty = self.infer_expr(value);
-                self.push_scope();
-                let bindings = self.check_pattern(pattern, &value_ty, expr.span);
-                self.reject_irrefutable_test(pattern, &bindings, &value_ty, expr.span);
-                self.reject_type_test_on_optional(value, pattern, &value_ty);
-                self.reject_value_test(value, pattern);
-                self.reject_pattern_hiding_constant(pattern);
-                for (name, ty) in bindings {
-                    if !name.is_empty() {
-                        self.define_local_bound(name, ty, super::BoundFrom::Payload);
-                    }
-                }
-                let then_ty = self.infer_branch(then_branch, is_stmt);
-                self.pop_scope();
-                if let Some(else_branch) = else_branch {
-                    // ER22: `else as e` binds what the test ruled out — the
-                    // scrutinee without the leaf the pattern named.
-                    let complement = else_binding
-                        .as_ref()
-                        .and_then(|name| self.complement_branch(pattern, &value_ty).map(|t| (name.clone(), t)));
-                    if let Some((name, ty)) = complement {
-                        self.else_binding_types.insert(expr.id, ty.clone());
-                        self.push_scope();
-                        self.define_local_bound(name, ty, super::BoundFrom::Payload);
-                    } else if let Some(name) = else_binding {
-                        self.errors.push(TypeError::ElseBindingNotResult {
-                            name: name.clone(),
-                            span: expr.span,
-                        });
-                    }
-                    let else_ty = self.infer_branch(else_branch, is_stmt);
-                    if else_binding.is_some() {
-                        self.pop_scope();
-                    }
-                    if !is_stmt {
-                        self.ctx.add_constraint(TypeConstraint::Equal(
-                            then_ty.clone(),
-                            else_ty,
-                            expr.span,
-                        ));
-                    }
-                }
-                // A statement's value is discarded, with or without an else.
-                if is_stmt {
-                    return Type::Unit;
-                }
-                then_ty
-            }
+            ExprKind::Match { .. } => return self.infer_match_expr(expr, is_stmt),
 
-            ExprKind::IsPattern { expr: value, pattern } => {
-                let value_ty = self.infer_expr(value);
-                // A binding reaches the rest of the `&&` chain and the branch it
-                // guards: `m is Msg.Text(t) && t.len() > 1`. The caller has
-                // pushed the scope that covers them; MIR reads the type from
-                // here rather than guessing it (#256, #425).
-                let bindings = self.check_pattern(pattern, &value_ty, expr.span);
-                self.reject_irrefutable_test(pattern, &bindings, &value_ty, expr.span);
-                self.reject_type_test_on_optional(value, pattern, &value_ty);
-                self.reject_value_test(value, pattern);
-                self.reject_pattern_hiding_constant(pattern);
-                let names = bindings.iter().map(|(n, _)| n.clone()).filter(|n| !n.is_empty()).collect();
-                self.note_dead_binding(reach, names, pattern.span);
-                for (name, ty) in bindings {
-                    self.define_local_bound(name, ty, super::BoundFrom::Payload);
-                }
-                Type::Bool
-            }
+            ExprKind::Block { .. } => return self.infer_block_expr(expr, is_stmt),
 
-            ExprKind::Match { scrutinee, arms } => {
-                let scrutinee_ty = self.infer_expr(scrutinee);
-                let mut arm_types: Vec<(Type, rask_ast::NodeId)> = Vec::new();
-                let mut every_arm_diverges = !arms.is_empty();
-                let mut reach = ArmReach::default();
-                for arm in arms {
-                    self.push_scope();
-                    let bindings = self.check_pattern(&arm.pattern, &scrutinee_ty, expr.span);
-                    // One name bound twice by an arm's pattern: `(a, a)`. Asked
-                    // here and not in the resolver, because only the checker
-                    // knows that `Red` in `(Red, Red)` tests a variant and
-                    // binds nothing, and an or-pattern's bindings are one
-                    // alternative's, not all of them.
-                    let mut seen: Vec<&str> = Vec::new();
-                    for (name, _) in &bindings {
-                        if name.is_empty() {
-                            continue;
-                        }
-                        if seen.contains(&name.as_str()) {
-                            self.errors.push(TypeError::RepeatedBinding { name: name.clone(), span: expr.span });
-                        }
-                        seen.push(name);
-                    }
-                    self.note_arm_reach(&mut reach, arm, &bindings);
-                    self.reject_pattern_hiding_constant(&arm.pattern);
-                    for (name, ty) in bindings {
-                        self.define_local_bound(name, ty, super::BoundFrom::Payload);
-                    }
-                    if let Some(guard) = &arm.guard {
-                        let guard_ty = self.infer_cond(guard, super::BindingReach::Onward);
-                        self.ctx.add_constraint(TypeConstraint::Equal(
-                            Type::Bool,
-                            guard_ty,
-                            expr.span,
-                        ));
-                    }
-                    let arm_ty = self.infer_branch(&arm.body, is_stmt);
-                    self.pop_scope();
-                    let resolved_arm_ty = self.ctx.apply(&arm_ty);
-                    // In statement position, arm types don't need to agree.
-                    if !is_stmt && !matches!(resolved_arm_ty, Type::Never) {
-                        every_arm_diverges = false;
-                        arm_types.push((arm_ty, arm.body.id));
-                    }
-                }
+            ExprKind::StructLit { .. } => return self.infer_struct_lit_expr(expr),
 
-                // Exhaustiveness check for enum scrutinees
-                self.check_match_exhaustiveness(&scrutinee_ty, arms, expr.span);
+            ExprKind::Array { .. } => return self.infer_array_expr(expr),
 
-                if is_stmt {
-                    Type::Unit
-                } else if every_arm_diverges {
-                    // Every arm returns, so nothing comes back out of the match
-                    // and no arm ever constrained the result. It stayed a fresh
-                    // variable, which is the same "no type" a genuine inference
-                    // failure leaves behind (#1026).
-                    Type::Never
-                } else {
-                    self.join_arms(arm_types, expr.span)
-                }
-            }
+            ExprKind::Tuple { .. } => return self.infer_tuple_expr(expr),
 
-            ExprKind::Block(stmts) => {
-                self.push_scope();
-                let result = if is_stmt {
-                    self.check_block_body_as_stmt(stmts)
-                } else {
-                    self.check_block_body(stmts)
-                };
-                self.pop_scope();
-                result
-            }
+            ExprKind::Range { .. } => return self.infer_range_expr(expr),
 
-            ExprKind::StructLit { name, type_args, fields, spread } => {
-                let built = {
-                // `Point(x: 1, x: 2)`: the last one won, silently.
-                let mut given: Vec<&str> = Vec::new();
-                for field in fields.iter() {
-                    if given.contains(&field.name.as_str()) {
-                        self.errors.push(TypeError::FieldGivenTwice {
-                            ty: name.clone(),
-                            field: field.name.clone(),
-                            span: field.value.span,
-                        });
-                    }
-                    given.push(&field.name);
-                }
-                // A struct-lit name may carry the module that exports it. Types are filed
-                // under the bare name, so `http.Response { … }` missed the
-                // lookup and skipped *everything* below — the field types went
-                // unchecked and FD4's "every field must be given" never fired,
-                // which left `headers` uninitialized in a literal the checker
-                // had accepted (the same last-segment rule as #1097, #1108 and
-                // #1113). `strip_module_qualifier` only strips a head that
-                // really is a module, so an enum variant's `A4.N { v: 5 }` is
-                // untouched.
-                let base_name = rask_stdlib::modules::strip_module_qualifier(name);
-                // Annotations are comptime data — attached with @name(...),
-                // read through reflect, never constructed as runtime values.
-                if self.annotation_types.contains(base_name) {
-                    self.errors.push(TypeError::BadAnnotation {
-                        name: base_name.to_string(),
-                        problem: "annotations cannot be constructed as runtime values".to_string(),
-                        fix: format!("attach it instead: @{}(...) — readers get the values through reflect", base_name),
-                        why: "an annotation is metadata, not a value: nothing constructs one, so nothing at runtime can hold one either [type.annotations/AN3, AN8]",
-                        span: expr.span,
-                    });
-                    return Type::Error;
-                }
-                let explicit_args: Option<Vec<GenericArg>> = if type_args.is_empty() {
-                    None
-                } else {
-                    match self.resolve_written(&TypeExpr::generic(base_name, type_args.clone()), expr.span) {
-                        Some(Type::Generic { args, .. }) => Some(args),
-                        _ => None,
-                    }
-                };
-                // The module's own type, even where the program declares one
-                // of the same name (#1470).
-                let module_type = name
-                    .split_once('.')
-                    .and_then(|(module, member)| self.types.module_type_id(module, member));
-                if let Some(ty) = module_type.map(Type::Named).or_else(|| self.types.lookup(base_name)) {
-                    // A runtime handle (`Vec`, `Map`, `File`) has no fields:
-                    // its storage is the runtime's, so a literal builds
-                    // nothing either backend can use (#2112).
-                    if let Type::Named(type_id) = &ty {
-                        if let Some(def) = self.types.get(*type_id) {
-                            if def.runtime_handle().is_some() && !rask_stdlib::is_stdlib_span(expr.span) {
-                                let has_new = matches!(def, TypeDef::Struct { methods, .. }
-                                    if methods.iter().any(|m| m.name == "new" && m.self_param == rask_types::SelfParam::None));
-                                self.errors.push(TypeError::HandleLiteral {
-                                    ty: base_name.to_string(),
-                                    written_args: type_args.iter().map(|t| t.to_string()).collect(),
-                                    has_new,
-                                    span: expr.span,
-                                });
-                                for f in fields { self.infer_expr(&f.value); }
-                                return Type::Error;
-                            }
-                        }
-                    }
-                    // UN1: a union is built from its one live member.
-                    if let Type::Named(type_id) = &ty {
-                        if let Some(TypeDef::Union { fields: members, .. }) = self.types.get(*type_id) {
-                            let members = members.clone();
-                            let given: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
-                            if given.len() != 1 || spread.is_some() {
-                                self.errors.push(TypeError::UnionMemberCount {
-                                    ty: base_name.to_string(),
-                                    given: given.clone(),
-                                    members: members.iter().map(|(n, _)| n.clone()).collect(),
-                                    span: expr.span,
-                                });
-                            }
-                            for field_init in fields {
-                                match members.iter().find(|(n, _)| n == &field_init.name) {
-                                    Some((_, want)) => {
-                                        let got = self.infer_expr_expecting(&field_init.value, want);
-                                        self.coerce_into(CoercionSite::StructField, got, want.clone(), field_init.value.span);
-                                    }
-                                    None => {
-                                        self.infer_expr(&field_init.value);
-                                        self.errors.push(TypeError::NoSuchField {
-                                            ty: ty.clone(),
-                                            field: field_init.name.clone(),
-                                            span: field_init.value.span,
-                                        });
-                                    }
-                                }
-                            }
-                            return ty;
-                        }
-                    }
-                    if let Type::Named(type_id) = &ty {
-                        let (struct_fields, type_params, private_fields) = match self.types.get(*type_id) {
-                            Some(TypeDef::Struct { fields: sf, type_params: tp, private_fields: pf, .. }) => {
-                                (sf.clone(), tp.clone(), pf.clone())
-                            }
-                            _ => (vec![], vec![], vec![]),
-                        };
-                        let is_struct = matches!(self.types.get(*type_id), Some(TypeDef::Struct { .. }));
-
-                        // A name the struct doesn't declare was inferred and
-                        // dropped, so `Pt { x: 1, xx: 2 }` compiled (#1476).
-                        if is_struct {
-                            for field_init in fields.iter() {
-                                if !struct_fields.iter().any(|(n, _)| n == &field_init.name) {
-                                    self.errors.push(TypeError::NoSuchField {
-                                        ty: ty.clone(),
-                                        field: field_init.name.clone(),
-                                        span: field_init.value.span,
-                                    });
-                                }
-                            }
-                        }
-
-                        // V5: check private fields in struct literal construction
-                        let is_self_type = self.current_self_type.as_ref()
-                            .is_some_and(|st| matches!(st, Type::Named(id) if id == type_id));
-                        if !is_self_type {
-                            for field_init in fields.iter() {
-                                if private_fields.contains(&field_init.name) {
-                                    self.errors.push(TypeError::PrivateFieldAccess {
-                                        ty: name.clone(),
-                                        field: field_init.name.clone(),
-                                        span: field_init.value.span,
-                                    });
-                                }
-                            }
-                            // `..base` writes every field nobody listed, the
-                            // private ones too: `Acct(name: "b", ..a)` built
-                            // an `Acct` outside its extend blocks.
-                            if let Some(base) = spread {
-                                if let Some(private) = private_fields
-                                    .iter()
-                                    .find(|p| !fields.iter().any(|f| &f.name == *p))
-                                {
-                                    self.errors.push(TypeError::PrivateFieldAccess {
-                                        ty: name.clone(),
-                                        field: private.clone(),
-                                        span: base.span,
-                                    });
-                                }
-                            }
-                        }
-
-                        // FD4: every declared field must be provided. Desugar already
-                        // filled in fields with declared defaults, so anything still
-                        // missing is a defaultless field. A spread (`..base`) supplies
-                        // all unlisted fields, so it satisfies the rest.
-                        if spread.is_none() {
-                            let missing: Vec<String> = struct_fields.iter()
-                                .filter(|(n, _)| !fields.iter().any(|fi| &fi.name == n))
-                                .map(|(n, _)| n.clone())
-                                .collect();
-                            if !missing.is_empty() {
-                                self.errors.push(TypeError::MissingFields {
-                                    ty: base_name.to_string(),
-                                    fields: missing,
-                                    span: expr.span,
-                                });
-                            }
-                        }
-
-                        if type_params.is_empty() {
-                            // Non-generic struct: constrain directly
-                            for field_init in fields {
-                                let expected_field = struct_fields.iter()
-                                    .find(|(n, _)| n == &field_init.name)
-                                    .map(|(_, t)| t.clone());
-                                let field_ty = if let Some(ref exp) = expected_field {
-                                    self.infer_expr_expecting(&field_init.value, exp)
-                                } else {
-                                    self.infer_expr(&field_init.value)
-                                };
-                                if let Some(expected) = expected_field {
-                                    // OPT6: optional fields widen bare values at
-                                    // initialization. Bind position keeps non-optional
-                                    // sums strict (ER11).
-                                    self.coerce_into(
-                                        CoercionSite::StructField,
-                                        field_ty,
-                                        expected,
-                                        field_init.value.span,
-                                    );
-                                }
-                            }
-                            ty
-                        } else {
-                            // Generic struct: use explicit args if written
-                            // (`Ring<i64> { }`), else fresh inference vars.
-                            let fresh_args: Vec<GenericArg> = match &explicit_args {
-                                Some(args) if args.len() == type_params.len() => args.clone(),
-                                _ => type_params.iter()
-                                    .map(|_| GenericArg::Type(Box::new(self.ctx.fresh_var())))
-                                    .collect(),
-                            };
-                            let subst = Self::build_type_param_subst(&type_params, &fresh_args);
-
-                            for field_init in fields {
-                                let substituted = struct_fields.iter()
-                                    .find(|(n, _)| n == &field_init.name)
-                                    .map(|(_, t)| Self::substitute_type_params(t, &subst));
-                                let field_ty = if let Some(ref sub) = substituted {
-                                    self.infer_expr_expecting(&field_init.value, sub)
-                                } else {
-                                    self.infer_expr(&field_init.value)
-                                };
-                                if let Some(sub) = substituted {
-                                    self.coerce_into(
-                                        CoercionSite::StructField,
-                                        field_ty,
-                                        sub,
-                                        field_init.value.span,
-                                    );
-                                }
-                            }
-
-                            let built = Type::Generic { base: *type_id, args: fresh_args };
-                            self.note_type_bounds(&built, expr.span);
-                            built
-                        }
-                    } else {
-                        ty
-                    }
-                } else if let Some((enum_path, variant_name)) = base_name.rsplit_once('.') {
-                    // Struct-style enum variant literal: `Shape.Circle { radius: 5.0 }`,
-                    // or through a module, `b.BinaryParseError.UnexpectedEnd { … }`
-                    // — the enum is the segment before the variant (#1461).
-                    let enum_name = enum_path.rsplit('.').next().unwrap_or(enum_path);
-                    // The value's type is the enum, not the variant, so methods
-                    // declared via `extend Enum` resolve.
-                    if let Some(type_id) = self.types.get_type_id(enum_name) {
-                        let variant_types = match self.types.get(type_id) {
-                            Some(TypeDef::Enum { variants, .. }) => variants.iter()
-                                .find(|(v, _)| v == variant_name)
-                                .map(|(_, tys)| tys.clone()),
-                            _ => None,
-                        };
-                        if let Some(field_types) = variant_types {
-                            // Same as `Slot.Full(x)`: a generic enum gets a fresh
-                            // variable per parameter, and the field values bind
-                            // them. Answering bare `Named` let `Slot.Pair { left:
-                            // "a", right: 5 }` bind `T` to two types (#1473).
-                            let params = self.enum_type_params(type_id);
-                            // `Slot<i64>.Pair { … }` writes them (E4a). A wrong
-                            // count is reported here, and the fields are still
-                            // checked against fresh variables.
-                            let written: Option<Vec<Type>> = match self.spelled_out_enum(enum_name, type_args, expr.span) {
-                                Some(Type::Generic { args, .. }) => Some(
-                                    args.into_iter()
-                                        .filter_map(|a| match a {
-                                            GenericArg::Type(t) => Some(*t),
-                                        })
-                                        .collect(),
-                                ),
-                                _ => None,
-                            };
-                            let (declared, result_ty) = if params.is_empty() {
-                                (self.instantiate_type_vars(&field_types), Type::Named(type_id))
-                            } else {
-                                let fresh: Vec<Type> = match written {
-                                    Some(w) if w.len() == params.len() => w,
-                                    _ => params.iter().map(|_| self.ctx.fresh_var()).collect(),
-                                };
-                                let subst: std::collections::HashMap<&str, Type> = params
-                                    .iter()
-                                    .map(|p| p.as_str())
-                                    .zip(fresh.iter().cloned())
-                                    .collect();
-                                let declared: Vec<Type> = field_types
-                                    .iter()
-                                    .map(|t| Self::substitute_type_params(t, &subst))
-                                    .collect();
-                                let ty = Type::Generic {
-                                    base: type_id,
-                                    args: fresh
-                                        .into_iter()
-                                        .map(|t| GenericArg::Type(Box::new(t)))
-                                        .collect(),
-                                };
-                                self.note_type_bounds(&ty, expr.span);
-                                (declared, ty)
-                            };
-                            let names = self.types.variant_field_names(type_id, variant_name)
-                                .map(<[String]>::to_vec)
-                                .unwrap_or_default();
-                            for field_init in fields.iter() {
-                                let want = names.iter()
-                                    .position(|n| n == &field_init.name)
-                                    .and_then(|i| declared.get(i).cloned());
-                                match want {
-                                    Some(want) => {
-                                        let got = self.infer_expr_expecting(&field_init.value, &want);
-                                        self.coerce_into(
-                                            CoercionSite::StructField,
-                                            got,
-                                            want,
-                                            field_init.value.span,
-                                        );
-                                    }
-                                    None => {
-                                        self.infer_expr(&field_init.value);
-                                        // Counting fields alone let a misspelt
-                                        // name stand in for the real one (#1476).
-                                        self.errors.push(TypeError::NoSuchField {
-                                            ty: result_ty.clone(),
-                                            field: field_init.name.clone(),
-                                            span: field_init.value.span,
-                                        });
-                                    }
-                                }
-                            }
-                            let missing: Vec<String> = names.iter()
-                                .filter(|n| !fields.iter().any(|fi| &fi.name == *n))
-                                .cloned()
-                                .collect();
-                            if !missing.is_empty() {
-                                self.errors.push(TypeError::MissingFields {
-                                    ty: base_name.to_string(),
-                                    fields: missing,
-                                    span: expr.span,
-                                });
-                            }
-                            result_ty
-                        } else {
-                            Type::UnresolvedNamed(name.clone())
-                        }
-                    } else {
-                        Type::UnresolvedNamed(name.clone())
-                    }
-                } else {
-                    // No type of that name. Left unresolved, the literal got as
-                    // far as lowering and failed there with an internal error.
-                    self.errors.push(TypeError::UndefinedName { name: name.clone(), span: expr.span });
-                    for field_init in fields {
-                        self.infer_expr(&field_init.value);
-                    }
-                    Type::Error
-                }
-                };
-                // `..base` supplies the fields nobody listed, so it has to be
-                // the type being built. Nothing inferred it: `Pt(x: 5, ..q)`
-                // with a `Qt` copied `q`'s fields across by name, and native
-                // read a string's bytes as an `i32`.
-                if let Some(base) = spread {
-                    let base_ty = self.infer_expr(base);
-                    if !matches!(built, Type::UnresolvedNamed(_) | Type::Error) {
-                        self.ctx.add_constraint(TypeConstraint::Equal(built.clone(), base_ty, base.span));
-                    }
-                }
-                // A declared struct is measured at its declaration; a generic
-                // one only has a size once its arguments are known.
-                if matches!(built, Type::Generic { .. }) {
-                    self.pending_value_sizes.push((built.clone(), expr.span, self.types.type_params_in_scope()));
-                }
-                built
-            }
-
-            ExprKind::Array(elements) => {
-                if elements.is_empty() {
-                    let elem_ty = self.ctx.fresh_var();
-                    Type::Array {
-                        elem: Box::new(elem_ty),
-                        len: 0.into(),
-                    }
-                } else {
-                    let elem_types: Vec<Type> =
-                        elements.iter().map(|e| self.infer_expr(e)).collect();
-                    // CV1a: the element type is the one every element fits, not
-                    // whichever element came first. `[small_u8, big_u64]` took
-                    // `u8` and silently narrowed the second — the interpreter
-                    // read 300 back and native read 44 (#649).
-                    let first_ty = self
-                        .widest_integer(&elem_types)
-                        .unwrap_or_else(|| elem_types[0].clone());
-                    for elem_ty in elem_types.into_iter().skip(1) {
-                        self.ctx.add_constraint(TypeConstraint::Equal(
-                            first_ty.clone(),
-                            elem_ty,
-                            expr.span,
-                        ));
-                    }
-                    Type::Array {
-                        elem: Box::new(first_ty),
-                        len: elements.len().into(),
-                    }
-                }
-            }
-
-            ExprKind::Tuple(elements) => {
-                let elem_types: Vec<_> = elements.iter().map(|e| self.infer_expr(e)).collect();
-                // Empty tuple () is Unit type
-                if elem_types.is_empty() {
-                    Type::Unit
-                } else {
-                    let ty = Type::Tuple(elem_types);
-                    self.pending_value_sizes.push((ty.clone(), expr.span, self.types.type_params_in_scope()));
-                    ty
-                }
-            }
-
-            ExprKind::Range { start, end, .. } => {
-                // The bounds share one type, and it's the type the loop variable
-                // takes. A bare `Range` threw that away, so `for i in 1..6` left
-                // `i` a free variable — and anything it fed too:
-                // `mut v = Vec.new()` filled by `v.push(i)` had no element type,
-                // so `v[0]` and everything downstream of it came out open (#620).
-                let elem = self.ctx.fresh_var();
-                for bound in [start, end].into_iter().flatten() {
-                    let bound_ty = self.infer_expr(bound);
-                    if let Err(e) = self.unify(&bound_ty, &elem, bound.span) {
-                        self.errors.push(e);
-                    }
-                }
-                self.pending_range_bounds.push((elem.clone(), expr.span));
-                // The stdlib's `Range<T>` itself, so a range held in a value
-                // is the declared struct to every later pass, not a name to
-                // look up (#2167).
-                let base = self
-                    .types
-                    .lang(rask_types::LangItem::Range)
-                    .expect("stdlib/range.rk declares `@lang(range)`");
-                Type::Generic { base, args: vec![GenericArg::Type(Box::new(elem))] }
-            }
-
-            ExprKind::Try { expr: inner } => {
-                // ER18: `try { … } catch e => …`. `catch` binds tighter than the
-                // `try` prefix, so the parse is `Try(Catch(Block))` — the arm
-                // below in `Catch` looks for the other nesting and never fired,
-                // which is how the handler ended up covering nothing (#950).
-                if let ExprKind::Catch { value: caught, clause } = &inner.kind {
-                    if matches!(caught.kind, ExprKind::Block(_)) {
-                        return self.check_try_block_with_handler(
-                            inner.id, caught, clause, expr.span,
-                        );
-                    }
-                }
-                // ER17: `try { … }` block form. Inner `try`s propagate on their
-                // own; the block's value is this expression's.
-                if matches!(&inner.kind, ExprKind::Block(_)) {
-                    return self.infer_expr(inner);
-                }
-                // ER16a: `try` attaches to the fallible step of a postfix chain,
-                // not to the whole of it — `try read_file(p).len()` is
-                // `(try read_file(p)).len()`. Mark every step below the outermost
-                // so the first one that comes back wrapped hands the rest of the
-                // chain its payload instead of the wrapper.
-                self.mark_try_chain_steps(inner);
-                let inner_ty = self.infer_expr(inner);
-                self.try_chain_steps.clear();
-                if let Some((step_id, err_ty)) = self.try_chain_unwrapped.take() {
-                    // The chain already left through that step; this `try` has
-                    // nothing further to peel.
-                    self.record_try_placement(expr.id, step_id, &err_ty, expr.span);
-                    return inner_ty;
-                }
-                let resolved = self.settle_number(&inner_ty);
-                match &resolved {
-                    // ER16 on an optional: the `none` leaves to the caller.
-                    Type::Result { ok, err } if **err == Type::None => {
-                        self.check_absence_can_leave(expr.span);
-                        *ok.clone()
-                    }
-                    Type::Result { ok, err } => {
-                        // ER47: a flat `T? or E` has two branches that could
-                        // leave. Only the `try … ??` composite says which.
-                        if ok.is_option() && !self.flat_try_sites.contains(&expr.id) {
-                            self.errors.push(TypeError::TryOnFlatShape {
-                                found: resolved.clone(),
-                                span: expr.span,
-                            });
-                            return Type::Error;
-                        }
-                        // ER18: inside `try { … } catch e => …` the handler
-                        // covers the block, so this error goes to it and not to
-                        // the enclosing function. It used to be matched against
-                        // the function's error type — `try { try s.parse<f64>() }
-                        // catch _e =>` in a `f64 or LowError` function propagated
-                        // a `ParseError` past its own handler — and the mismatch
-                        // was swallowed because a stdlib name deferred instead of
-                        // resolving (#950). The block can leave through the
-                        // handler whether or not the function has an error
-                        // branch, so `error_can_leave` doesn't apply either.
-                        if let Some(target) = self.try_block_errors.last().cloned() {
-                            self.propagate_try_error(expr.id, err, &target, expr.span);
-                            return *ok.clone();
-                        }
-                        if !self.error_can_leave(expr.span) {
-                            return Type::Error;
-                        }
-                        if let Some(return_ty) = &self.current_return_type {
-                            let resolved_ret = self.ctx.apply(return_ty);
-                            if self.accumulate_errors {
-                                self.inferred_errors.push(*err.clone());
-                            } else if let Type::Result { err: ret_err, .. } = &resolved_ret {
-                                let (err, ret_err) = (err.clone(), ret_err.clone());
-                                self.propagate_try_error(expr.id, &err, &ret_err, expr.span);
-                            } else if matches!(resolved_ret, Type::Var(_)) {
-                                // GC7: the return type is still inferred — `try`
-                                // says it has an error branch.
-                                let ret_ok = self.ctx.fresh_var();
-                                let ret_result = Type::Result {
-                                    ok: Box::new(ret_ok),
-                                    err: err.clone(),
-                                };
-                                let _ = self.unify(&resolved_ret, &ret_result, expr.span);
-                            }
-                        }
-                        *ok.clone()
-                    }
-                    Type::Var(_) => {
-                        // ER18 again, for an operand whose own type hasn't
-                        // settled yet — `try s.parse<f64>()` inside a `try { … }
-                        // catch`. The block's handler is the target, the same as
-                        // in the resolved case above.
-                        if let Some(target) = self.try_block_errors.last().cloned() {
-                            let ok_ty = self.ctx.fresh_var();
-                            let err_ty = self.ctx.fresh_var();
-                            let result_ty = Type::Result {
-                                ok: Box::new(ok_ty.clone()),
-                                err: Box::new(err_ty.clone()),
-                            };
-                            let _ = self.unify(&inner_ty, &result_ty, expr.span);
-                            self.propagate_try_error(expr.id, &err_ty, &target, expr.span);
-                            return ok_ty;
-                        }
-                        if let Some(return_ty) = &self.current_return_type {
-                            let resolved_ret = self.ctx.apply(return_ty);
-                            match &resolved_ret {
-                                _ if resolved_ret.is_option() => {
-                                    let inner_opt_ty = self.ctx.fresh_var();
-                                    let option_ty = Type::option(inner_opt_ty.clone());
-                                    let _ = self.unify(&inner_ty, &option_ty, expr.span);
-                                    inner_opt_ty
-                                }
-                                Type::Result { err: ret_err, .. } => {
-                                    let ok_ty = self.ctx.fresh_var();
-                                    let err_ty = self.ctx.fresh_var();
-                                    let result_ty = Type::Result {
-                                        ok: Box::new(ok_ty.clone()),
-                                        err: Box::new(err_ty.clone()),
-                                    };
-                                    let _ = self.unify(&inner_ty, &result_ty, expr.span);
-                                    if self.accumulate_errors {
-                                        self.inferred_errors.push(err_ty);
-                                    } else {
-                                        let ret_err = ret_err.clone();
-                                        self.propagate_try_error(expr.id, &err_ty, &ret_err, expr.span);
-                                    }
-                                    ok_ty
-                                }
-                                Type::Var(_) => {
-                                    // GC7: neither side is pinned yet. `try`
-                                    // implies a two-branch operand and return.
-                                    let ok_ty = self.ctx.fresh_var();
-                                    let err_ty = self.ctx.fresh_var();
-                                    let inner_result = Type::Result {
-                                        ok: Box::new(ok_ty.clone()),
-                                        err: Box::new(err_ty.clone()),
-                                    };
-                                    let _ = self.unify(&inner_ty, &inner_result, expr.span);
-                                    if self.accumulate_errors {
-                                        self.inferred_errors.push(err_ty.clone());
-                                    }
-                                    let ret_ok = self.ctx.fresh_var();
-                                    let ret_result = Type::Result {
-                                        ok: Box::new(ret_ok),
-                                        err: Box::new(err_ty),
-                                    };
-                                    let _ = self.unify(&resolved_ret, &ret_result, expr.span);
-                                    ok_ty
-                                }
-                                _ => {
-                                    self.errors.push(TypeError::TryInNonPropagatingContext {
-                                        return_ty: resolved_ret.clone(),
-                                        span: expr.span,
-                                    });
-                                    Type::Error
-                                }
-                            }
-                        } else if !self.in_test_body {
-                            self.errors.push(TypeError::TryOutsideFunction { span: expr.span });
-                            Type::Error
-                        } else {
-                            // A `test` or `benchmark` body, where the error
-                            // ends the test — the same answer the resolved
-                            // case above gives (`error_can_leave`).
-                            // A method call's result is often still a variable
-                            // here, and treating that as "outside a function"
-                            // rejected `try conn.read_text()` in a test while
-                            // accepting `try fs.read_text(p)` beside it.
-                            let ok_ty = self.ctx.fresh_var();
-                            let result_ty = Type::Result {
-                                ok: Box::new(ok_ty.clone()),
-                                err: Box::new(self.ctx.fresh_var()),
-                            };
-                            let _ = self.unify(&inner_ty, &result_ty, expr.span);
-                            ok_ty
-                        }
-                    }
-                    // The operand's own error was already reported — saying
-                    // `try` needs a Result and found `<error>` on top of it
-                    // just buries the real one.
-                    Type::Error => Type::Error,
-                    _ => {
-                        self.errors.push(TypeError::TryOnNonResult {
-                            found: resolved,
-                            op: "try",
-                            span: expr.span,
-                        });
-                        Type::Error
-                    }
-                }
-            }
+            ExprKind::Try { .. } => return self.infer_try_expr(expr),
 
             // ER14: `r catch e => body` / `r catch _ => body`. Results only.
-            ExprKind::Catch { value, ref clause } => {
-                // ER18: `try { … } catch e => …`. The handler covers the block,
-                // so what it binds is the enclosing function's error type — the
-                // block itself has an ordinary value type.
-                let is_try_block = match &value.kind {
-                    ExprKind::Try { expr: inner } => matches!(inner.kind, ExprKind::Block(_)),
-                    _ => false,
-                };
-                if is_try_block {
-                    return self.check_try_block_with_handler(expr.id, value, clause, expr.span);
-                }
-
-                let val_ty = self.infer_expr(value);
-                let resolved = self.settle_number(&val_ty);
-                let (ok_ty, err_ty) = match &resolved {
-                    Type::Result { err, .. } if **err == Type::None => {
-                        self.errors.push(TypeError::CatchOnOptional {
-                            found: resolved.clone(),
-                            span: expr.span,
-                        });
-                        return Type::Error;
-                    }
-                    Type::Result { ok, err } => (*ok.clone(), *err.clone()),
-                    Type::Var(_) => {
-                        let ok = self.ctx.fresh_var();
-                        let err = self.ctx.fresh_var();
-                        let shape = Type::Result {
-                            ok: Box::new(ok.clone()),
-                            err: Box::new(err.clone()),
-                        };
-                        if let Err(e) = self.unify(&val_ty, &shape, expr.span) {
-                            self.errors.push(e);
-                        }
-                        (ok, err)
-                    }
-                    Type::Error => return Type::Error,
-                    _ => {
-                        self.errors.push(TypeError::TryOnNonResult {
-                            found: resolved.clone(),
-                            op: "catch",
-                            span: expr.span,
-                        });
-                        return Type::Error;
-                    }
-                };
-
-                self.push_scope();
-                if !clause.is_discard() {
-                    self.define_local_bound(
-                        clause.binder.clone(),
-                        err_ty,
-                        super::BoundFrom::Payload,
-                    );
-                }
-                let body_ty = self.infer_expr(&clause.body);
-                self.pop_scope();
-                let resolved_body = self.ctx.apply(&body_ty);
-
-                // ER14a, three cases in order: a still-wrapped body with the
-                // same success type keeps the shape; `Never` and a bare `T`
-                // both collapse to `T`.
-                if matches!(resolved_body, Type::Never) {
-                    return ok_ty;
-                }
-                // `catch _ => none` is the acknowledged drop — the old `.ok()`.
-                // The layers don't stack: on a success type that's already
-                // optional, the drop lands on the outer one (OPT30).
-                if matches!(clause.body.kind, ExprKind::None) {
-                    let ok_ty = self.ctx.apply(&ok_ty);
-                    // On a flat `T? or E` the success side is already the `T?`
-                    // the whole expression produces, so it passes straight
-                    // through — marking it "keeps shape" would make both
-                    // backends re-wrap and hand back a `T??` (#634).
-                    //
-                    // Either way the `none` is that same optional. Its own node
-                    // was typed before we knew which, from nothing but the word
-                    // `none`, so it kept an empty payload variable unless it's
-                    // tied to the answer here.
-                    if ok_ty.is_option() {
-                        let _ = self.unify(&body_ty, &ok_ty, clause.body.span);
-                        return ok_ty;
-                    }
-                    self.fallback_keeps_shape.insert(expr.id);
-                    let result = Type::option(ok_ty);
-                    let _ = self.unify(&body_ty, &result, clause.body.span);
-                    return result;
-                }
-                // Still wrapped with the same success type — the shape carries
-                // on, and so does the chain.
-                // On an optional success type, a body is only a step of the
-                // chain when its own success side is that type. A `T?` body on
-                // `T?? or E` is the `T` itself, which widens below: comparing
-                // its `i64` with `i64?` reported `expected i64, found i64??`.
-                let ok_now = self.ctx.apply(&ok_ty);
-                let is_the_success_value = |body_ok: &Type| {
-                    ok_now.is_option() && !matches!(body_ok, Type::Var(_)) && *body_ok != ok_now
-                };
-                if let Type::Result { ok: body_ok, .. } = &resolved_body {
-                    let body_ok = self.ctx.apply(body_ok);
-                    if is_the_success_value(&body_ok) {
-                        return self.catch_widens_into(&clause.body, body_ty, ok_ty, expr.span);
-                    }
-                    if let Err(e) = self.unify(&body_ok, &ok_ty, expr.span) {
-                        self.errors.push(e);
-                    }
-                    self.fallback_keeps_shape.insert(expr.id);
-                    return resolved_body;
-                }
-                // A void body only fits a void success type, but here the
-                // success type is still a guess (`resolved` was a `Type::Var`
-                // above) — unifying eagerly would let this catch *decide* the
-                // type instead of being checked against it. Whichever catch
-                // ran first won that decision regardless of which one was
-                // actually right, so a later catch or use of the same value
-                // with a real type failed there instead (#876). Defer: settle
-                // this once everything else that could pin the type has run.
-                if matches!(resolved_body, Type::Unit)
-                    && matches!(self.ctx.apply(&ok_ty), Type::Var(_))
-                {
-                    self.pending_catch_void_checks.push((ok_ty.clone(), expr.span));
-                    return ok_ty;
-                }
-                // The handler's value stands in for the success value, so an
-                // erased success type boxes it. Without this `catch e => Tag(…)`
-                // on an `any Label or E` handed the bare struct on as the box.
-                // Asked once solving has settled both: after a method call
-                // the success type is still open here, and `f.make(-1) catch
-                // e => Tag(…)` was never boxed.
-                if !Self::is_any_cast(&clause.body) {
-                    self.pending_interface_coercions.push((clause.body.id, ok_ty.clone(), body_ty.clone()));
-                }
-                // `one(1) catch _ => 7` on an `i64? or E` was a mismatch.
-                if ok_now.is_option() && !resolved_body.is_option() {
-                    return self.catch_widens_into(&clause.body, body_ty, ok_ty, expr.span);
-                }
-                self.ctx.add_constraint(TypeConstraint::Equal(
-                    ok_ty.clone(),
-                    body_ty,
-                    expr.span,
-                ));
-                ok_ty
-            }
+            ExprKind::Catch { .. } => return self.infer_catch_expr(expr),
 
             // OPT32: `take slot` moves the payload out and leaves `none`.
-            ExprKind::Take { place } => {
-                let place_ty = self.infer_expr(place);
-                let resolved = self.ctx.apply(&place_ty);
-                if let Some(name) = Self::place_root_name(place) {
-                    if let Some(kind) = self.lookup_binding_kind(&name) {
-                        if kind.is_read_only() {
-                            self.errors.push(TypeError::TakeOnImmutablePlace {
-                                name,
-                                span: expr.span,
-                            });
-                        }
-                    }
-                }
-                match &resolved {
-                    Type::Result { err, .. } if **err == Type::None => resolved.clone(),
-                    Type::Var(_) => {
-                        // The place resolves later — `take conn.pending` waits
-                        // on the field's own constraint. Unifying it with `T?`
-                        // here *decided* the place was optional, so a place
-                        // that turned out to be a plain `i64` reported
-                        // "expected `_?`, found `i64`" from the field's
-                        // constraint: the guess this line made, not the
-                        // mistake. Ask again once the place has settled (#645).
-                        let result = self.ctx.fresh_var();
-                        self.ctx.add_constraint(TypeConstraint::TakePlace {
-                            place: place_ty.clone(),
-                            result: result.clone(),
-                            span: expr.span,
-                        });
-                        result
-                    }
-                    Type::Error => Type::Error,
-                    _ => {
-                        self.errors.push(TypeError::TakeOnNonOptional {
-                            found: resolved.clone(),
-                            span: expr.span,
-                        });
-                        Type::Error
-                    }
-                }
-            }
+            ExprKind::Take { .. } => return self.infer_take_expr(expr),
 
             // OPT9: postfix `?` is the presence test — a plain bool. It
             // narrows nothing; the payload comes from the `as v` bind.
-            ExprKind::IsPresent { expr: inner, binding } => {
-                let inner_ty = self.infer_expr(inner);
-                let resolved = self.settle_number(&inner_ty);
-                // OPT19: `x? as v` binds the payload. A binding, not a
-                // narrow: `x` keeps its own type everywhere.
-                if let Some(name) = binding {
-                    let payload = self.presence_payload(&resolved, expr.span);
-                    self.note_dead_binding(reach, vec![name.clone()], expr.span);
-                    self.define_local_bound(name.clone(), payload, super::BoundFrom::Payload);
-                }
-                match &resolved {
-                    // ER12: `?` marks absence. A result's other branch is an
-                    // error, which is tested with `is` and handled with `catch`.
-                    Type::Result { err, .. }
-                        if **err != Type::None
-                            && !matches!(**err, Type::Var(_) | Type::Error) =>
-                    {
-                        self.errors.push(TypeError::PresenceTestOnResult {
-                            found: resolved.clone(),
-                            span: expr.span,
-                        });
-                        Type::Error
-                    }
-                    Type::Result { .. } => Type::Bool,
-                    Type::Var(_) => {
-                        // Unresolved scrutinee — leave as bool, let later context constrain.
-                        Type::Bool
-                    }
-                    // The operand's own error was already reported — saying
-                    // `try` needs a Result and found `<error>` on top of it
-                    // just buries the real one.
-                    Type::Error => Type::Error,
-                    _ => {
-                        self.errors.push(TypeError::TryOnNonResult {
-                            found: resolved,
-                            op: "?",
-                            span: expr.span,
-                        });
-                        Type::Error
-                    }
-                }
-            }
+            ExprKind::IsPresent { .. } => return self.infer_is_present_expr(expr, reach),
 
-            ExprKind::Unwrap { expr: inner, .. } => {
-                let inner_ty = self.infer_expr(inner);
-                let resolved = self.settle_number(&inner_ty);
-                match &resolved {
-                    Type::Result { ok, err: _ } => {
-                        // Extract the ok type (works for T? and T or E)
-                        *ok.clone()
-                    }
-                    Type::Var(_) => {
-                        // Shape unknown here — `v.get(0)!` waits on the method's
-                        // return type. Record the relationship rather than
-                        // handing back a fresh variable with nothing tying it to
-                        // the operand, which left `let got = v.get(0)!` with an
-                        // open type no matter what the operand turned out to be.
-                        let payload = self.ctx.fresh_var();
-                        self.ctx.add_constraint(TypeConstraint::Unwrap {
-                            value: inner_ty.clone(),
-                            result: payload.clone(),
-                            span: expr.span,
-                        });
-                        payload
-                    }
-                    _ => {
-                        self.errors.push(TypeError::ForceUnwrapOnNonOptional {
-                            found: resolved,
-                            span: expr.span,
-                        });
-                        Type::Error
-                    }
-                }
-            }
+            ExprKind::Unwrap { .. } => return self.infer_unwrap_expr(expr),
 
-            ExprKind::Closure { params, ret_ty: declared_ret, body, .. } => {
-                // A closure's body is its own frame: the loops and the
-                // `ensure` around the closure's definition aren't around its
-                // calls.
-                let outer_loops = std::mem::take(&mut self.loop_forms);
-                let outer_floor = self.ensure_floor.take();
-                let closure_ty = {
-                // A slot type still naming a generic parameter (`func(T)` before
-                // substitution) says nothing the body can use yet.
-                let expected_params = self.closure_param_expectations.remove(&expr.id);
-                let param_types: Vec<_> = params
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| {
-                        match &p.ty {
-                            Some(t) => self.resolve_written(t, p.name_span).unwrap_or(Type::Error),
-                            None => match expected_params.as_ref().map(|e| &e[i]) {
-                                Some(want) if !want.contains(&|t| matches!(t,
-                                    Type::UnresolvedNamed(_) | Type::Error)) => want.clone(),
-                                _ => self.ctx.fresh_var(),
-                            },
-                        }
-                    })
-                    .collect();
-
-                // ESAD Phase 2: Check for aliasing violations in closure body
-                self.check_closure_aliasing(params, body);
-
-                // Bind each parameter to the same variable the closure's `Fn`
-                // type carries, so a caller that pins it (`map` unifying the
-                // param with the iterator's element type) also pins the body's
-                // view of it. Without this the body saw an unrelated variable:
-                // `views().iter().map(|r| r.id).collect()` could never work out
-                // `r.id`, so the element type of the collected Vec stayed open
-                // and the binding was reported as un-inferrable (#620).
-                self.push_scope();
-                for (p, ty) in params.iter().zip(&param_types) {
-                    if p.is_mutate || p.is_take {
-                        self.define_local(p.name.clone(), ty.clone());
-                    } else {
-                        self.define_local_param(p.name.clone(), ty.clone());
-                    }
-                }
-
-                // Save enclosing return type — `return` inside a closure
-                // returns from the closure, not the enclosing function
-                let outer_return_type = self.current_return_type.take();
-                let outer_try_blocks = std::mem::take(&mut self.try_block_errors);
-                let outer_accumulate = self.accumulate_errors;
-                let outer_inferred_errors = std::mem::take(&mut self.inferred_errors);
-                self.accumulate_errors = false;
-                // A slot that wants `T or E` gives the body its return type up
-                // front, as a declaration gives a function's. Unified after the
-                // fact instead, a body of type `void` met `void or E` as a
-                // mismatch, so a consumer that can't fail couldn't fill a slot
-                // whose error type was generic.
-                //
-                // A written return type is that declaration. Read only after the
-                // body was checked, a `try` in the body met an open return type
-                // and couldn't tell its error was being erased into `any I`, so
-                // nothing boxed it.
-                let declared_ty = declared_ret
-                    .as_ref()
-                    .map(|declared| self.resolve_written(declared, expr.span).unwrap_or(Type::Error));
-                let expected_ret = match &declared_ty {
-                    Some(declared) => Some(declared.clone()),
-                    None => self.closure_return_expectations.remove(&expr.id),
-                };
-                let closure_return_type = expected_ret.clone().unwrap_or_else(|| self.ctx.fresh_var());
-                self.current_return_type = Some(closure_return_type.clone());
-
-                let inferred_ret = self.infer_expr(body);
-
-                self.pop_scope();
-                self.current_return_type = outer_return_type;
-                self.try_block_errors = outer_try_blocks;
-                self.accumulate_errors = outer_accumulate;
-                self.inferred_errors = outer_inferred_errors;
-
-                // Unify the closure body type with the return type from
-                // return statements (if any). A body that's an error makes the
-                // return an error, not an open variable: `unify` leaves a
-                // variable alone against `Error`, and the binding holding the
-                // closure got "couldn't work out the type" on top (#1485).
-                if matches!(self.ctx.apply(&inferred_ret), Type::Error) {
-                    self.poison(&closure_return_type);
-                } else if let Some(want) = &expected_ret {
-                    if !matches!(self.ctx.apply(&inferred_ret), Type::Never) {
-                        self.coerce_into_node(
-                            CoercionSite::Return,
-                            inferred_ret.clone(),
-                            want.clone(),
-                            Some(body.id),
-                            body.span,
-                        );
-                    }
-                    // Nothing in the body could fail, so nothing says what `E`
-                    // is: it can't fail. Last resort, the way a diverging body
-                    // defaults its return below; a failure in the body wins.
-                    if let Type::Result { err, .. } = self.ctx.apply(want) {
-                        if let Type::Var(id) = self.ctx.apply(&err) {
-                            self.ctx.default_var_to(id, Type::Never);
-                        }
-                    }
-                } else if self.tail_fills_error_slot(&inferred_ret, &closure_return_type) {
-                    // A `try` in the body made the return `T or E` (GC7), and
-                    // the body's own value is the `T`. That's a `return v`
-                    // through the success side, so it coerces the way one
-                    // would. Unified instead, `i64` met `? or E`, failed in
-                    // silence, and left `?` open: `|| try parse(s)` was "type
-                    // is still open", and the same block under `spawn` crashed.
-                    self.coerce_into_node(
-                        CoercionSite::Return,
-                        inferred_ret.clone(),
-                        closure_return_type.clone(),
-                        Some(body.id),
-                        body.span,
-                    );
-                } else {
-                    let _ = self.unify(&inferred_ret, &closure_return_type, expr.span);
-                }
-
-                let ret_ty = if let Some(declared) = declared_ty {
-                    declared
-                } else {
-                    // A body that diverges returns nothing, so no constraint
-                    // reaches the return variable: `spawn { panic("boom") }`
-                    // finished inference with it open, and every consumer
-                    // downstream then invented a width for a value that never
-                    // exists. Register `Never` as the answer of last resort — a
-                    // `return` in the same body coerces later and wins.
-                    if matches!(inferred_ret, Type::Never) && !body_returns_a_value(body) {
-                        if let Type::Var(id) = self.ctx.apply(&closure_return_type) {
-                            self.ctx.default_var_to(id, Type::Never);
-                        }
-                    }
-                    closure_return_type
-                };
-
-                Type::Fn {
-                    params: params
-                        .iter()
-                        .zip(param_types)
-                        .map(|(p, ty)| FnParam { mode: ParamMode::from_flags(p.is_take, p.is_mutate), ty })
-                        .collect(),
-                    ret: Box::new(ret_ty),
-                }
-                };
-                self.loop_forms = outer_loops;
-                self.ensure_floor = outer_floor;
-                closure_ty
-            }
+            ExprKind::Closure { .. } => return self.infer_closure_expr(expr),
 
             // A task block. Its value is the task's result, so the expression
             // is a `Handle` of whatever the block produces (conc.async/H5).
-            ExprKind::Spawn { target, args, body, .. } => {
-                // `ThreadPool.spawn(requires_pool: false) { … }` (conc.async/S2):
-                // one flag, and only on the pool form.
-                let takes_flag = matches!(target, rask_ast::expr::SpawnTarget::Pool);
-                for (i, a) in args.iter().enumerate() {
-                    let ok_label = a.name.as_deref().is_none_or(|l| l == "requires_pool");
-                    if !takes_flag || !ok_label || i > 0 {
-                        self.errors.push(TypeError::ArgPlacement {
-                            callee: target.spelling().to_string(),
-                            problem: super::errors::ArgProblem::UnknownLabel(
-                                a.name.clone().unwrap_or_else(|| "_".to_string()),
-                            ),
-                            params: Some(if takes_flag { vec!["requires_pool".to_string()] } else { Vec::new() }),
-                            span: a.expr.span,
-                        });
-                        continue;
-                    }
-                    let ty = self.infer_expr(&a.expr);
-                    self.ctx.add_constraint(TypeConstraint::Equal(Type::Bool, ty, a.expr.span));
-                }
-                // What the block captures, and whether any of it may not cross
-                // to another task, is answered later: `closures::find` works
-                // out the captures, MIR's task view rejects the crossing.
-                let body_ty = self.infer_expr(body);
-                let result = match self.ctx.apply(&body_ty) {
-                    Type::Fn { ret, .. } => *ret,
-                    _ => self.ctx.fresh_var(),
-                };
-                let args = vec![GenericArg::Type(Box::new(result))];
-                match self.types.get_type_id("Handle") {
-                    Some(base) => Type::Generic { base, args },
-                    None => Type::UnresolvedGeneric { name: "Handle".to_string(), args },
-                }
-            }
+            ExprKind::Spawn { .. } => return self.infer_spawn_expr(expr),
 
-            ExprKind::Cast { expr: inner, ty } => {
-                let inner_ty = self.infer_expr(inner);
-                let target = self.resolve_written(ty, expr.span).unwrap_or(Type::Error);
+            ExprKind::Cast { .. } => return self.infer_cast_expr(expr),
 
-                // Validate interface satisfaction for `as any Interface` casts
-                if let Type::InterfaceObject { ref interface_name, decl } = target {
-                    if !matches!(inner_ty, Type::Var(_) | Type::Error) {
-                        if !crate::interfaces::implements_interface_object(&self.types, &inner_ty, interface_name, decl) {
-                            let ty_desc = match &inner_ty {
-                                Type::Named(id) => self.types.type_name(*id),
-                                other => format!("{}", other),
-                            };
-                            let namesake = self.types.conformance_target(&inner_ty)
-                                .is_some_and(|id| self.types.conforms_to_namesake(id, interface_name));
-                            let undeclared = crate::interfaces::InterfaceChecker::new(&self.types)
-                                .undeclared_conformance(&inner_ty, &TypeExpr::named(interface_name));
-                            self.errors.push(TypeError::InterfaceNotSatisfied {
-                                ty: ty_desc,
-                                interface_name: interface_name.clone(),
-                                context: super::InterfaceBoundContext::InterfaceObjectCast,
-                                missing: None,
-                                namesake,
-                                undeclared,
-                                span: expr.span,
-                            });
-                        }
-                    }
-                } else if is_scalar_ty(&target) || matches!(self.ctx.apply(&inner_ty), Type::Var(_)) {
-                    // CV1–CV4, CH5, BL3: `as` is lossless widening only. Defer the
-                    // check until literal defaults resolve `inner_ty` — for a
-                    // non-number target too, or `5 as string` slipped past
-                    // while the `5` was still a variable.
-                    self.pending_casts.push(PendingCast {
-                        source: inner_ty,
-                        target: target.clone(),
-                        target_name: ty.to_string(),
-                        convert: None,
-                        in_unsafe: self.in_unsafe,
-                        span: expr.span,
-                    });
-                } else if !matches!(target, Type::Error)
-                    && !matches!(inner_ty, Type::Var(_) | Type::Error)
-                    && inner_ty != target
-                {
-                    // A number or an interface object are the only two things `as`
-                    // converts to. To anything else it reinterprets the bits,
-                    // which is what `transmute` needs `unsafe` for.
-                    //
-                    // This branch used to not exist: a non-scalar target fell
-                    // off the end of the `if` with no check at all and the
-                    // expression was simply declared to have the target type,
-                    // so `[1, 2, 3] as Vec<i64>` lowered to a stack array whose
-                    // address was handed to `Vec_len` — and indexing it
-                    // segfaulted from ordinary safe code (#862).
-                    self.unsafe_ops.push((expr.span, super::UnsafeCategory::Transmute));
-                    if !self.in_unsafe {
-                        self.errors.push(TypeError::AsCastNotConvertible {
-                            src_ty: inner_ty.clone(),
-                            target_name: ty.to_string(),
-                            span: expr.span,
-                        });
-                    }
-                }
+            ExprKind::Convert { .. } => return self.infer_convert_expr(expr),
 
-                target
-            }
+            ExprKind::Loop { .. } => return self.infer_loop_expr(expr),
 
-            ExprKind::Convert { expr: inner, target, kind } => {
-                let inner_ty = self.infer_expr(inner);
-                let target_ty = self.resolve_written(target, expr.span).unwrap_or(Type::Error);
-                self.pending_casts.push(PendingCast {
-                    source: inner_ty,
-                    target: target_ty.clone(),
-                    target_name: target.to_string(),
-                    convert: Some(*kind),
-                    in_unsafe: self.in_unsafe,
-                    span: expr.span,
-                });
-                // CV7/CV10 yield `T?`. CV11/CV15/CV16 — and CV14 to an integer
-                // target — yield `T or ConvertError`. Everything else yields a
-                // bare `T`, which is the rule the spec states as "anything that
-                // can fail yields a result".
-                if kind.is_optional() {
-                    Type::option(target_ty)
-                } else if kind.yields_result(matches!(prim_of(&target_ty), Some(Prim::Int { .. }))) {
-                    Type::Result {
-                        ok: Box::new(target_ty),
-                        err: Box::new(self.convert_error_type()),
-                    }
-                } else {
-                    target_ty
-                }
-            }
-
-            ExprKind::Loop { body, label } => {
-                // Loop-as-expression gets its type from break values — each
-                // `break v` unifies into this.
-                let result = self.ctx.fresh_var();
-                self.loop_forms.push(super::LoopFrame {
-                    form: "loop",
-                    header: expr.span,
-                    label: label.clone(),
-                    value: Some(result.clone()),
-                });
-                for stmt in body {
-                    self.check_stmt(stmt);
-                }
-                self.loop_forms.pop();
-                result
-            }
-
-            ExprKind::Unsafe { body } => {
-                let was_unsafe = self.in_unsafe;
-                self.in_unsafe = true;
-                // Also #696: inferring the trailing expression twice built two
-                // sets of type vars for the same call and handed back the
-                // second, which nothing solved — `let v = unsafe p.as_ptr()`
-                // came out "type is still open here". The shared helper walks
-                // it once, same as every other block kind.
-                let result = self.check_block_body(body);
-                self.in_unsafe = was_unsafe;
-                result
-            }
+            ExprKind::Unsafe { .. } => return self.infer_unsafe_expr(expr),
 
             ExprKind::Comptime { body } => self.check_block_body(body),
 
 
-            ExprKind::UsingBlock { name, args, body } => {
-                // Validate context name
-                match name.as_str() {
-                    "Multitasking" | "ThreadPool" => {}
-                    _ => {
-                        self.errors.push(TypeError::UnknownContext {
-                            name: name.clone(),
-                            span: expr.span,
-                        });
-                    }
-                }
-                for arg in args {
-                    self.infer_expr(&arg.expr);
-                }
-                for stmt in body {
-                    self.check_stmt(stmt);
-                }
-                // Check if the block ends with a diverging statement (return/break/continue)
-                if let Some(last) = body.last() {
-                    match &last.kind {
-                        StmtKind::Return(_) | StmtKind::Break { .. } | StmtKind::Continue(_) => {
-                            return Type::Never;
-                        }
-                        _ => {}
-                    }
-                }
-                Type::Unit
+            ExprKind::UsingBlock { .. } => return self.infer_using_block_expr(expr),
+
+            ExprKind::WithAs { .. } => return self.infer_with_as_expr(expr),
+
+            ExprKind::ArrayRepeat { .. } => return self.infer_array_repeat_expr(expr),
+
+
+            ExprKind::NullCoalesce { .. } => return self.infer_null_coalesce_expr(expr),
+
+            ExprKind::OptionalField { .. } => return self.infer_optional_field_expr(expr),
+
+            ExprKind::Select { .. } => return self.infer_select_expr(expr),
+
+            ExprKind::Assert { .. } | ExprKind::Check { .. } => return self.infer_assert_expr(expr),
+        };
+
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_method_call_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::MethodCall { object, method, args, type_args } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            let ty = self
+                .check_method_call(expr.id, object, method, args, type_args.as_deref(), expr.span);
+            if method == "eq" && args.len() == 1 && self.operator_calls.contains(&expr.id) {
+                self.pending_wrapper_eq.push((expr.id, object.id, args[0].expr.id));
             }
-
-            ExprKind::WithAs { bindings, body } => {
-                self.push_scope();
-                // Guard element types by binding name, so the tail expression
-                // can be checked against the right one below — a binding's
-                // own name shadows anything outer, and there can be several.
-                let mut guard_elem_types: std::collections::HashMap<String, Type> =
-                    std::collections::HashMap::new();
-                for binding in bindings {
-                    // Before inferring it: the `staged()` check runs while the
-                    // source is inferred and asks this set whether the call has
-                    // a block to commit at.
-                    self.with_source_ids.insert(binding.source.id);
-                    let raw_ty = self.infer_expr(&binding.source);
-                    // Deciding whether to unwrap needs the source's concrete type.
-                    // A module-level const initialized with `Mutex.new(...)` is still
-                    // an unsolved type var here (module consts are solved only at the
-                    // end), so resolve pending constraints before inspecting it —
-                    // otherwise the wrapper isn't recognized and `v` stays a `Mutex`.
-                    self.solve_constraints();
-                    let source_ty = self.ctx.apply(&raw_ty);
-                    // `with box as v { ... }` binds `v` to the inner T, never the
-                    // wrapper (`conc.sync/R1`, `R2`).
-                    // Access is held for the block's duration and dropped when
-                    // `with` exits.
-                    //
-                    // Shared<T> is here too: bare `with shared as v` is rejected by
-                    // R4 elsewhere, but if it slips through, the body should still
-                    // see the payload rather than the wrapper.
-                    //
-                    // Pool is deliberately absent — a pool is reached by element
-                    // (`with pool[h] as e`), so the source is already the payload.
-                    // `b.read()` already answers with the payload, so stripping
-                    // a wrapper off *that* reads through a box the program still
-                    // holds: one `with` on a `Shared<Shared<i64, Local>, Local>`
-                    // bound the `i64`, and `.get()` on the binding was "no method
-                    // `get` on i64" (#1242). One `with` opens one box. Only the
-                    // bare form has a wrapper left to strip.
-                    let names_a_lock = matches!(
-                        &binding.source.kind,
-                        ExprKind::MethodCall { method, .. }
-                            if matches!(method.as_str(), "read" | "write" | "staged")
-                    );
-                    let unwraps = |name: &str| {
-                        !names_a_lock && name == "Shared"
-                    };
-                    let inner_of = |args: &[GenericArg]| match args.first() {
-                        Some(GenericArg::Type(inner)) => Some((**inner).clone()),
-                        _ => None,
-                    };
-                    let unwrapped = match &source_ty {
-                        Type::Generic { base, args } if !args.is_empty() => {
-                            let base_name = self.types.type_name(*base);
-                            unwraps(&base_name).then(|| inner_of(args)).flatten()
-                        }
-                        Type::UnresolvedGeneric { name, args } if !args.is_empty() => {
-                            unwraps(name).then(|| inner_of(args)).flatten()
-                        }
-                        _ => None,
-                    };
-                    let is_box = unwrapped.is_some();
-                    let elem_ty = unwrapped.unwrap_or_else(|| source_ty.clone());
-                    // conc.sync/R4: bare `with shared as v` names no lock, and the
-                    // two locks don't behave the same — a read binding permits
-                    // other readers and never writes back, a write binding blocks
-                    // them and does. Nothing enforced this: the interpreter got as
-                    // far as a runtime error whose message contradicted itself
-                    // ("expected Cell, Mutex, Shared … got Shared") and native
-                    // compiled it and read the wrong bytes, printing 0 for a field
-                    // that held 4 (#880).
-                    // ST3a: `staged()` under `Local`. The strategy is in the
-                    // type, so the compiler can decide it — and ctrl.panic/S7
-                    // says a condition fixed at the declaration is a diagnostic,
-                    // not a runtime message.
-                    // `source_ty` is the type of the whole `box.staged()` call —
-                    // the payload — so the strategy has to come off the receiver.
-                    let staged_recv = match &binding.source.kind {
-                        ExprKind::MethodCall { object, method, .. } if method == "staged" => {
-                            let ty = self
-                                .node_types
-                                .get(&object.id)
-                                .map(|t| self.resolve_named(&self.ctx.apply(t)));
-                            ty.map(|t| (object.as_ref(), t))
-                        }
-                        _ => None,
-                    };
-                    if let Some((recv, recv_ty)) = staged_recv {
-                        if Self::type_is_shared(&recv_ty, &self.types)
-                            && self.shared_strategy_name(&recv_ty) == "Local"
-                        {
-                            self.errors.push(TypeError::StagedOnLocal {
-                                name: Self::source_text_for(recv)
-                                    .unwrap_or_else(|| "shared".to_string()),
-                                span: binding.source.span,
-                            });
-                        }
-                    }
-                    // W9 (tool.warnings, W0907): two or more fields of the
-                    // locked value written without staging. Checked here rather
-                    // than in a syntactic pass because it must not fire under
-                    // `Local` — there is nothing to tear and `staged()` is an
-                    // error there (ST3a), so the suggestion would be one.
-                    self.check_torn_lock_update(binding, body);
-
-                    // The three sources `with` has: an element reached by key,
-                    // a box's payload, and the lock a box hands out. A plain
-                    // place is none of them — there is no key to re-resolve
-                    // (W2a-W2d) and no lock to hold, so the block does nothing
-                    // the field access already does. The interpreter said so at
-                    // run time and native compiled it, which is the divergence
-                    // in #1114; the grammar in mem.borrowing takes an index.
-                    //
-                    // A call is a source only when it is the lock a `Shared`
-                    // hands out. Any other call — `read`/`write` on a user type
-                    // included — returns a value, so the binding is a copy and
-                    // the write-back at block exit has nowhere to go. Both
-                    // backends used to compile that and drop every write (#1658).
-                    let indexes = matches!(&binding.source.kind, ExprKind::Index { .. });
-                    let lock_on_shared = match &binding.source.kind {
-                        ExprKind::MethodCall { object, .. } => {
-                            names_a_lock && self.expr_is_shared(object)
-                        }
-                        _ => false,
-                    };
-                    if !indexes && !is_box && !lock_on_shared {
-                        match &binding.source.kind {
-                            ExprKind::MethodCall { object, method, args, .. } => {
-                                let receiver_ty = self
-                                    .node_types
-                                    .get(&object.id)
-                                    .map(|t| self.render_type(&self.ctx.apply(t)))
-                                    .unwrap_or_else(|| "value".to_string());
-                                let receiver = Self::source_text_for(object)
-                                    .unwrap_or_else(|| "value".to_string());
-                                let call = if args.is_empty() {
-                                    format!("{}.{}()", receiver, method)
-                                } else {
-                                    format!("{}.{}(…)", receiver, method)
-                                };
-                                self.errors.push(TypeError::WithOverCall {
-                                    call,
-                                    receiver_ty,
-                                    result_ty: self.render_type(&self.ctx.apply(&source_ty)),
-                                    binding: binding.name.clone(),
-                                    span: binding.source.span,
-                                });
-                            }
-                            _ => {
-                                self.errors.push(TypeError::WithNeedsElementOrBox {
-                                    place: Self::source_text_for(&binding.source)
-                                        .unwrap_or_else(|| "this".to_string()),
-                                    ty: self.render_type(&self.ctx.apply(&source_ty)),
-                                    binding: binding.name.clone(),
-                                    span: binding.source.span,
-                                });
-                            }
-                        }
-                    }
-                    if !names_a_lock && Self::type_is_shared(&source_ty, &self.types) {
-                        self.errors.push(TypeError::BareSharedWith {
-                            name: Self::source_text_for(&binding.source)
-                                .unwrap_or_else(|| "shared".to_string()),
-                            binding: binding.name.clone(),
-                            span: binding.source.span,
-                        });
-                    }
-                    // Bindings are mutable, with one exception: conc.sync/R1 —
-                    // a shared read lock permits concurrent readers, so its
-                    // binding is read-only and never writes back. Mutation
-                    // through it is rejected at the mutation site.
-                    let is_read_lock = matches!(
-                        &binding.source.kind,
-                        ExprKind::MethodCall { object, method, .. }
-                            if method == "read" && self.expr_is_shared(object)
-                    );
-                    guard_elem_types.insert(binding.name.clone(), elem_ty.clone());
-                    // An element of a read-only binding is read-only too: the
-                    // block writes it back into the source. `with m[1] as p
-                    // { p.x = 9 }` on a `let m` changed `m`.
-                    let read_only_source = indexes
-                        && Self::root_ident_name(&binding.source).is_some_and(|root| {
-                            matches!(
-                                self.lookup_binding_kind(&root),
-                                Some(super::BindingKind::Let
-                                    | super::BindingKind::Param
-                                    | super::BindingKind::ModuleConst
-                                    | super::BindingKind::WithRead
-                                    | super::BindingKind::Bound(_))
-                            )
-                        });
-                    if is_read_lock {
-                        self.define_local_with_read(binding.name.clone(), elem_ty);
-                    } else if read_only_source {
-                        self.define_local_bound(
-                            binding.name.clone(),
-                            elem_ty,
-                            super::BoundFrom::ReadOnlySource,
-                        );
-                    } else {
-                        self.define_local(binding.name.clone(), elem_ty);
-                    }
-                }
-                // A guard is access to the box's payload for this block only,
-                // not a value (mem.shared-rack-heap, "Why scoped access, not guards") —
-                // the bare identifier can't be the block's own produced value
-                // when the payload is a struct/enum. A field read or a method
-                // call already produces an independent value, so only the
-                // plain identifier is checked. Reads `e` without walking it,
-                // so it stays outside the single walk below.
-                if let Some(last) = body.last() {
-                    if let StmtKind::Expr(e) = &last.kind {
-                        if let ExprKind::Ident(name) = &e.kind {
-                            if let Some(elem_ty) = guard_elem_types.get(name) {
-                                if let Some(type_name) = self.guard_escape_type_name(elem_ty) {
-                                    self.errors.push(TypeError::WithGuardEscapes {
-                                        name: name.clone(),
-                                        type_name,
-                                        span: e.span,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-                let result = self.check_block_body(body);
-                self.pop_scope();
-                result
+            if method == "clone" && args.is_empty() {
+                self.pending_wrapper_clone.push((expr.id, object.id));
             }
-
-            ExprKind::ArrayRepeat { value, count } => {
-                let elem_ty = self.infer_expr(value);
-                // A length is a `usize`: `[0; -1]` asked the interpreter for
-                // a capacity that overflowed and got native killed for memory.
-                let count_ty = self.infer_expr_expecting(count, &Type::Usize);
-                if let Err(e) = self.unify(&Type::Usize, &count_ty, count.span) {
-                    self.errors.push(e);
+            for arg in args {
+                if let ExprKind::Field { field, .. } = &arg.expr.kind {
+                    self.pending_atomic_orders.push((expr.id, arg.expr.id, field.clone(), arg.expr.span));
                 }
-                // A literal, or a module const naming one (`[0; N]`). A local
-                // of the same name is not the const; the const itself sits in
-                // the outermost scope as a `ModuleConst`. Anything else has no
-                // length to put in the type: a placeholder 0 unified with any
-                // array, and natively there was nothing to lower it to (#2057).
-                // A literal that doesn't fit a `usize` (`-1`) was just
-                // reported, and an array of that length has no layout, so the
-                // expression has no type to hand on (#2051).
-                let known = match &count.kind {
-                    ExprKind::Int(n, _) => match usize::try_from(*n) {
-                        Ok(n) => Some(n),
-                        Err(_) => return Type::Error,
-                    },
-                    ExprKind::Ident(name) if self.names_module_const(name) => self.types.const_length(name),
-                    _ => None,
-                };
-                // A `comptime N` parameter sizes it as `N`, which each instance
-                // has a number for.
-                let len = match (known, &count.kind) {
-                    (Some(n), _) => ArrayLen::Known(n),
-                    (None, ExprKind::Ident(name)) if self.current_comptime_params.contains(name) => {
-                        ArrayLen::Of(Box::new(Type::UnresolvedNamed(name.clone())))
-                    }
-                    (None, _) => {
-                        self.errors.push(TypeError::ArrayRepeatCount { span: count.span });
-                        return Type::Error;
-                    }
-                };
-                let ty = Type::Array { elem: Box::new(elem_ty), len };
-                self.pending_value_sizes.push((ty.clone(), expr.span, self.types.type_params_in_scope()));
-                ty
             }
-
-
-            ExprKind::NullCoalesce { value, default } => {
-                // ER16b: `try f() ?? v` is the composite for a flat `T? or E`.
-                // Tell the `try` it's the left half, so ER47 lets it through.
-                if matches!(value.kind, ExprKind::Try { .. }) {
-                    self.flat_try_sites.insert(value.id);
-                }
-                // `m[k] ?? d` is the mistake worth its own advice, and the
-                // syntax that identifies it is gone by the time the operand's
-                // type settles (#645).
-                if matches!(value.kind, ExprKind::Index { .. }) {
-                    self.coalesce_index_operands.insert(expr.id);
-                }
-                let val_ty = self.infer_expr(value);
-                let resolved_val = self.ctx.apply(&val_ty);
-
-                // ER12: `?` marks absence. A result's other branch is an error,
-                // and dropping it should say so.
-                if let Type::Result { err, .. } = &resolved_val {
-                    if **err != Type::None && !matches!(**err, Type::Var(_) | Type::Error) {
-                        self.errors.push(TypeError::CoalesceOnResult {
-                            found: resolved_val.clone(),
-                            span: expr.span,
-                        });
-                        return Type::Error;
-                    }
-                }
-
-                let def_ty = self.infer_expr(default);
-
-                // ER12 from the other side: `??` supplies the value for a
-                // miss, so an operand that can't miss leaves the fallback
-                // dead. Reported here, while the type is already concrete,
-                // rather than left to the solver — its unify against a
-                // synthesized `T or _` blamed a shape the program never had.
-                // Handing back the operand's own type also keeps the binding
-                // typed, so the second error about the binding stops (#662).
-                if !self.coalesce_operand_can_be_absent(&resolved_val) {
-                    self.errors.push(TypeError::CoalesceOnNonOptional {
-                        found: resolved_val.clone(),
-                        from_index: self.coalesce_index_operands.contains(&expr.id),
-                        value_span: value.span,
-                        default_span: default.span,
+            // ST1: `staged()` hands back a working copy and commits it when
+            // a scope exits, so it only means anything as the source of
+            // one. `let v = s.staged()` type-checked as an ordinary method
+            // call and then neither backend had anything to run: native
+            // stopped at "Function not found: Shared_staged", the
+            // interpreter knows the name only as a `with` source (#1156).
+            // The statement form was rejected already; every other position
+            // reached codegen.
+            if method == "staged"
+                && args.is_empty()
+                && !self.with_source_ids.contains(&expr.id)
+                && self.staged_reported.insert(expr.id)
+            {
+                if self.sync_type_of(object).is_some() {
+                    self.errors.push(TypeError::StagedOutsideWith {
+                        name: Self::sync_source_text(object)
+                            .unwrap_or_else(|| "shared".to_string()),
                         span: expr.span,
                     });
-                    return resolved_val;
                 }
-
-                // Which of ER14a's three cases applies turns on the right
-                // side's shape, and a method-call return type often isn't
-                // known yet. Hand the whole decision to the solver.
-                let result = self.ctx.fresh_var();
-                // A default that never finishes — `?? { continue }`,
-                // `?? return e` — can only leave the payload, and the operand's
-                // type already says what that is. Settled now rather than by the
-                // solver, because what comes next may need it: a `match` on the
-                // result with bare `Insert(a, b)` arms types `b` from it, and
-                // with a variable there `b` stayed one and native couldn't call
-                // a method on it.
-                if let (Some(inner), Type::Never) = (resolved_val.as_option(), self.ctx.apply(&def_ty)) {
-                    let inner = inner.clone();
-                    let _ = self.unify(&result, &inner, expr.span);
-                }
-                // The default stands in for the payload, so an erased payload
-                // type boxes it, the way a `catch` handler's value is boxed.
-                if !Self::is_any_cast(default) {
-                    self.pending_interface_coercions.push((default.id, result.clone(), def_ty.clone()));
-                }
-                self.ctx.add_constraint(TypeConstraint::Coalesce {
-                    node: expr.id,
-                    value: val_ty,
-                    default: def_ty,
-                    result: result.clone(),
-                    value_span: value.span,
-                    default_span: default.span,
-                    span: expr.span,
-                });
-                result
             }
+            ty
+        };
+        self.settle_expr_kind(expr, ty)
+    }
 
-            ExprKind::OptionalField { object, field } => {
-                let inferred = self.infer_expr(object);
-                let obj_ty = self.ctx.apply(&inferred);
-                let field_ty = self.ctx.fresh_var();
-                self.ctx.add_constraint(TypeConstraint::HasField {
-                    // The solver peels exactly one optional layer once the
-                    // object's type is known, and rejects a non-optional.
-                    through_chain: true,
-                    ty: obj_ty,
-                    field: field.clone(),
-                    expected: field_ty.clone(),
-                    span: expr.span,
-                    self_type: self.current_self_type.clone(),
-                });
-                // Flatten: a field that is already `T?` stays one layer deep
-                // (OPT10). That can't be decided here — `field_ty` is the fresh
-                // variable the `HasField` above will fill in, so asking "is it
-                // an option?" now always answers no and the chain came out
-                // `T??` (#938). Defer it: `OptionalChain` settles once the
-                // field's type does.
-                let result = self.ctx.fresh_var();
-                self.ctx.add_constraint(TypeConstraint::OptionalChain {
-                    field: field_ty,
-                    result: result.clone(),
-                    span: expr.span,
-                });
-                result
-            }
+    #[inline(never)]
+    fn infer_if_expr(&mut self, expr: &Expr, is_stmt: bool) -> Type {
+        let ExprKind::If { cond, then_branch, else_branch } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            // The condition's bindings reach the then-branch and no
+            // further: the else runs when a test failed.
+            self.push_scope();
+            let cond_ty = self.infer_cond(cond, super::BindingReach::Onward);
+            self.ctx
+                .add_constraint(TypeConstraint::Equal(Type::Bool, cond_ty, expr.span));
+            let then_ty = self.infer_branch(then_branch, is_stmt);
+            self.pop_scope();
 
-            ExprKind::Select { arms, .. } => {
-                if arms.is_empty() {
-                    self.errors.push(TypeError::GenericError(
-                        "select must have at least one arm".to_string(),
-                        expr.span,
-                    ));
-                    return Type::Unit;
-                }
-                let mut result_ty: Option<Type> = None;
-                for arm in arms {
-                    // A receive arm binds its value for the body only, so each
-                    // arm gets its own scope. Skipping the binding left `v` as a
-                    // free variable, which spread to the whole select's type and
-                    // came out as "couldn't work out the type of" the binding it
-                    // fed (#620).
-                    self.push_scope();
-                    match &arm.kind {
-                        rask_ast::expr::SelectArmKind::Recv { channel, binding } => {
-                            let chan_ty = self.infer_expr(channel);
-                            let elem = self.channel_end_element(&chan_ty, "Receiver", channel.span);
-                            self.define_local(binding.clone(), elem);
-                        }
-                        rask_ast::expr::SelectArmKind::Send { channel, value } => {
-                            let chan_ty = self.infer_expr(channel);
-                            let elem = self.channel_end_element(&chan_ty, "Sender", channel.span);
-                            let value_ty = self.infer_expr(value);
-                            let _ = self.unify(&elem, &value_ty, value.span);
-                        }
-                        rask_ast::expr::SelectArmKind::Default => {}
-                    }
-                    let body_ty = self.infer_expr(&arm.body);
-                    self.pop_scope();
-                    if let Some(ref prev) = result_ty {
-                        let _ = self.unify(prev, &body_ty, arm.body.span);
-                    } else {
-                        result_ty = Some(body_ty);
-                    }
-                }
-                let arms_ty = result_ty.unwrap_or(Type::Unit);
-                // A select that can wait can end without running an arm: every
-                // channel closed, or the task cancelled. One with a `_:` arm
-                // never waits, so it always runs one.
-                let has_default = arms
-                    .iter()
-                    .any(|a| matches!(a.kind, rask_ast::expr::SelectArmKind::Default));
-                if has_default {
-                    arms_ty
+            if let Some(else_branch) = else_branch {
+                let else_ty = self.infer_branch(else_branch, is_stmt);
+                let resolved_then = self.ctx.apply(&then_ty);
+                let resolved_else = self.ctx.apply(&else_ty);
+                // Never coerces to any type (CF32) — don't constrain
+                if matches!(resolved_else, Type::Never) {
+                    then_ty
+                } else if matches!(resolved_then, Type::Never) {
+                    else_ty
+                } else if is_stmt {
+                    // Statement position: value is discarded, branches
+                    // don't need to agree. Return unit.
+                    Type::Unit
                 } else {
-                    Type::Result { ok: Box::new(arms_ty), err: Box::new(self.select_error_type()) }
+                    self.join_arms(
+                        vec![(then_ty, then_branch.id), (else_ty, else_branch.id)],
+                        expr.span,
+                    )
                 }
-            }
-
-            ExprKind::Assert { condition, message } | ExprKind::Check { condition, message } => {
-                // Expected type first, found second — every other site in this
-                // file does that, and these two had it the other way round. So
-                // `assert opt()` reported "expected `i32?`, found `bool`",
-                // naming what the code wrote as the requirement and what
-                // `assert` requires as the mistake. `assert 1` read correctly
-                // only because an unsolved literal is filled in from the other
-                // side, which put the concrete type in the second slot by luck.
-                let cond_ty = self.infer_expr(condition);
-                self.ctx.add_constraint(TypeConstraint::Equal(
-                    Type::Bool,
-                    cond_ty,
-                    condition.span,
-                ));
-                if let Some(msg) = message {
-                    let msg_ty = self.infer_expr(msg);
-                    self.ctx.add_constraint(TypeConstraint::Equal(
-                        Type::String,
-                        msg_ty,
-                        msg.span,
-                    ));
+            } else {
+                // CF7: with no `else`, the `if` is `void`, so a value from
+                // the then-branch has nowhere to go. `let a = if c { 1 }`
+                // printed `()` on the interpreter and 0 natively.
+                if !is_stmt {
+                    let then_resolved = self.ctx.apply(&then_ty);
+                    if !matches!(then_resolved, Type::Never | Type::Error)
+                        && self.unify(&then_ty, &Type::Unit, expr.span).is_err()
+                    {
+                        self.errors.push(TypeError::IfWithoutElseValue {
+                            found: self.ctx.apply(&then_ty),
+                            span: expr.span,
+                        });
+                    }
                 }
                 Type::Unit
             }
         };
+        self.settle_expr_kind(expr, ty)
+    }
 
+    #[inline(never)]
+    fn infer_if_let_expr(&mut self, expr: &Expr, is_stmt: bool) -> Type {
+        let ExprKind::IfLet { pattern, then_branch, else_branch, expr: value, else_binding } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            let value_ty = self.infer_expr(value);
+            self.push_scope();
+            let bindings = self.check_pattern(pattern, &value_ty, expr.span);
+            self.reject_irrefutable_test(pattern, &bindings, &value_ty, expr.span);
+            self.reject_type_test_on_optional(value, pattern, &value_ty);
+            self.reject_value_test(value, pattern);
+            self.reject_pattern_hiding_constant(pattern);
+            for (name, ty) in bindings {
+                if !name.is_empty() {
+                    self.define_local_bound(name, ty, super::BoundFrom::Payload);
+                }
+            }
+            let then_ty = self.infer_branch(then_branch, is_stmt);
+            self.pop_scope();
+            if let Some(else_branch) = else_branch {
+                // ER22: `else as e` binds what the test ruled out — the
+                // scrutinee without the leaf the pattern named.
+                let complement = else_binding
+                    .as_ref()
+                    .and_then(|name| self.complement_branch(pattern, &value_ty).map(|t| (name.clone(), t)));
+                if let Some((name, ty)) = complement {
+                    self.else_binding_types.insert(expr.id, ty.clone());
+                    self.push_scope();
+                    self.define_local_bound(name, ty, super::BoundFrom::Payload);
+                } else if let Some(name) = else_binding {
+                    self.errors.push(TypeError::ElseBindingNotResult {
+                        name: name.clone(),
+                        span: expr.span,
+                    });
+                }
+                let else_ty = self.infer_branch(else_branch, is_stmt);
+                if else_binding.is_some() {
+                    self.pop_scope();
+                }
+                if !is_stmt {
+                    self.ctx.add_constraint(TypeConstraint::Equal(
+                        then_ty.clone(),
+                        else_ty,
+                        expr.span,
+                    ));
+                }
+            }
+            // A statement's value is discarded, with or without an else.
+            if is_stmt {
+                return Type::Unit;
+            }
+            then_ty
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_float_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::Float(value, suffix) = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            use rask_ast::token::FloatSuffix;
+            match suffix {
+                Some(FloatSuffix::F32) => Type::F32,
+                Some(FloatSuffix::F64) => Type::F64,
+                None => {
+                    self.pending_literals.push((expr.id, PendingLiteral::Float(*value), expr.span));
+                    self.ctx.fresh_literal_var(LiteralKind::Float)
+                }
+            }
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_and_expr(&mut self, expr: &Expr, reach: super::BindingReach) -> Type {
+        let ExprKind::Binary { op: BinOp::And, left, right } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            use super::BindingReach::*;
+            let own_scope = matches!(reach, Nowhere(_));
+            if own_scope {
+                self.push_scope();
+            }
+            let left_ty = self.infer_cond(left, Onward);
+            let right_ty = self.infer_cond(right, reach);
+            if own_scope {
+                self.pop_scope();
+            }
+            self.logical_operands(left_ty, right_ty, expr.span)
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_is_pattern_expr(&mut self, expr: &Expr, reach: super::BindingReach) -> Type {
+        let ExprKind::IsPattern { expr: value, pattern } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            let value_ty = self.infer_expr(value);
+            // A binding reaches the rest of the `&&` chain and the branch it
+            // guards: `m is Msg.Text(t) && t.len() > 1`. The caller has
+            // pushed the scope that covers them; MIR reads the type from
+            // here rather than guessing it (#256, #425).
+            let bindings = self.check_pattern(pattern, &value_ty, expr.span);
+            self.reject_irrefutable_test(pattern, &bindings, &value_ty, expr.span);
+            self.reject_type_test_on_optional(value, pattern, &value_ty);
+            self.reject_value_test(value, pattern);
+            self.reject_pattern_hiding_constant(pattern);
+            let names = bindings.iter().map(|(n, _)| n.clone()).filter(|n| !n.is_empty()).collect();
+            self.note_dead_binding(reach, names, pattern.span);
+            for (name, ty) in bindings {
+                self.define_local_bound(name, ty, super::BoundFrom::Payload);
+            }
+            Type::Bool
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_block_expr(&mut self, expr: &Expr, is_stmt: bool) -> Type {
+        let ExprKind::Block(stmts) = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            self.push_scope();
+            let result = if is_stmt {
+                self.check_block_body_as_stmt(stmts)
+            } else {
+                self.check_block_body(stmts)
+            };
+            self.pop_scope();
+            result
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_tuple_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::Tuple(elements) = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            let elem_types: Vec<_> = elements.iter().map(|e| self.infer_expr(e)).collect();
+            // Empty tuple () is Unit type
+            if elem_types.is_empty() {
+                Type::Unit
+            } else {
+                let ty = Type::Tuple(elem_types);
+                self.pending_value_sizes.push((ty.clone(), expr.span, self.types.type_params_in_scope()));
+                ty
+            }
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_range_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::Range { start, end, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            // The bounds share one type, and it's the type the loop variable
+            // takes. A bare `Range` threw that away, so `for i in 1..6` left
+            // `i` a free variable — and anything it fed too:
+            // `mut v = Vec.new()` filled by `v.push(i)` had no element type,
+            // so `v[0]` and everything downstream of it came out open (#620).
+            let elem = self.ctx.fresh_var();
+            for bound in [start, end].into_iter().flatten() {
+                let bound_ty = self.infer_expr(bound);
+                if let Err(e) = self.unify(&bound_ty, &elem, bound.span) {
+                    self.errors.push(e);
+                }
+            }
+            self.pending_range_bounds.push((elem.clone(), expr.span));
+            // The stdlib's `Range<T>` itself, so a range held in a value
+            // is the declared struct to every later pass, not a name to
+            // look up (#2167).
+            let base = self
+                .types
+                .lang(rask_types::LangItem::Range)
+                .expect("stdlib/range.rk declares `@lang(range)`");
+            Type::Generic { base, args: vec![GenericArg::Type(Box::new(elem))] }
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_loop_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::Loop { body, label } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            // Loop-as-expression gets its type from break values — each
+            // `break v` unifies into this.
+            let result = self.ctx.fresh_var();
+            self.loop_forms.push(super::LoopFrame {
+                form: "loop",
+                header: expr.span,
+                label: label.clone(),
+                value: Some(result.clone()),
+            });
+            for stmt in body {
+                self.check_stmt(stmt);
+            }
+            self.loop_forms.pop();
+            result
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_unsafe_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::Unsafe { body } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            let was_unsafe = self.in_unsafe;
+            self.in_unsafe = true;
+            // Also #696: inferring the trailing expression twice built two
+            // sets of type vars for the same call and handed back the
+            // second, which nothing solved — `let v = unsafe p.as_ptr()`
+            // came out "type is still open here". The shared helper walks
+            // it once, same as every other block kind.
+            let result = self.check_block_body(body);
+            self.in_unsafe = was_unsafe;
+            result
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_assert_expr(&mut self, expr: &Expr) -> Type {
+        let (ExprKind::Assert { condition, message } | ExprKind::Check { condition, message }) = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            // Expected type first, found second — every other site in this
+            // file does that, and these two had it the other way round. So
+            // `assert opt()` reported "expected `i32?`, found `bool`",
+            // naming what the code wrote as the requirement and what
+            // `assert` requires as the mistake. `assert 1` read correctly
+            // only because an unsolved literal is filled in from the other
+            // side, which put the concrete type in the second slot by luck.
+            let cond_ty = self.infer_expr(condition);
+            self.ctx.add_constraint(TypeConstraint::Equal(
+                Type::Bool,
+                cond_ty,
+                condition.span,
+            ));
+            if let Some(msg) = message {
+                let msg_ty = self.infer_expr(msg);
+                self.ctx.add_constraint(TypeConstraint::Equal(
+                    Type::String,
+                    msg_ty,
+                    msg.span,
+                ));
+            }
+            Type::Unit
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    /// What every expression's type goes through on its way out of
+    /// `infer_expr_kind`: an arm that returns early skips it, as it always
+    /// has, so the arms in their own functions below call it themselves.
+    fn settle_expr_kind(&mut self, expr: &Expr, ty: Type) -> Type {
         // ER16a: this is a step of a postfix chain under a `try`. If it came
         // back wrapped, this is the fallible step — the `try` attaches here and
         // the rest of the chain works on the payload. The wrappers carry no
@@ -2940,6 +1097,2093 @@ impl TypeChecker {
         // without this the call's type stays `T.Out` and every use of the
         // result reports against a type nobody wrote.
         self.resolve_assoc_projections(ty)
+    }
+
+    // The long arms of `infer_expr_kind`, one function each and never inlined
+    // back. A debug build gives every local of every arm its own stack slot, so
+    // while they were all in one function its frame was 61 KB and a method chain
+    // two dozen calls long overflowed a 2 MB thread stack (#2090). The arms
+    // that recurse the most (calls, methods, operators, blocks) are short and
+    // stay in the match, so what a deep expression costs per level is the
+    // frame of the small function.
+    #[inline(never)]
+    fn infer_int_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::Int(value, suffix) = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            use rask_ast::token::IntSuffix;
+            let ty = match suffix {
+                Some(IntSuffix::I8) => Type::I8,
+                Some(IntSuffix::I16) => Type::I16,
+                Some(IntSuffix::I32) => Type::I32,
+                Some(IntSuffix::I64) => Type::I64,
+                Some(IntSuffix::Isize) => Type::Isize,
+                Some(IntSuffix::U8) => Type::U8,
+                Some(IntSuffix::U16) => Type::U16,
+                Some(IntSuffix::U32) => Type::U32,
+                Some(IntSuffix::U64) => Type::U64,
+                Some(IntSuffix::I128) => Type::I128,
+                // Past `i128::MAX` only `u128` is left, so the magnitude
+                // does pin the type. Below that it just rules types *out* —
+                // `100000000000000000000` is as good a `u128` as an `i128`,
+                // so it stays open like any other unsuffixed literal and
+                // `validate_pending_int_literals` catches a bad landing.
+                Some(IntSuffix::U128) | Some(IntSuffix::U128ByMagnitude) => Type::U128,
+                Some(IntSuffix::Usize) => Type::Usize,
+                None
+                | Some(IntSuffix::U64ByMagnitude)
+                | Some(IntSuffix::I128ByMagnitude) => {
+                    let var = self.ctx.fresh_literal_var(LiteralKind::Integer);
+                    // The default is i64 (type.primitives/L1), but a literal
+                    // too big for i64 has to land somewhere it fits, or
+                    // codegen silently keeps the low 64 bits.
+                    if let Type::Var(id) = var {
+                        self.ctx.record_literal_int(id, *value);
+                    }
+                    let bits = Self::int_literal_is_bit_pattern(*value, suffix);
+                    self.pending_literals.push((expr.id, PendingLiteral::Int(*value, bits), expr.span));
+                    var
+                }
+            };
+            // Tokens carry an `i128`, so only the very top band — above
+            // `i128::MAX`, where just `u128` reaches — still arrives as a
+            // bit pattern. That shows up as a negative value under an
+            // unsigned suffix; `-1u128` parses as `neg(1)`, never as
+            // `Int(-1, u128)`, so the two cases don't collide.
+            let bit_pattern = Self::int_literal_is_bit_pattern(*value, suffix);
+            self.pending_int_literals.push((*value, bit_pattern, ty.clone(), expr.span));
+            ty
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_ident_expr(&mut self, expr: &Expr) -> Type {
+        let (ExprKind::Ident(name) | ExprKind::GenericName { name, .. }) = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            // `Holder<i64>.Empty`: the resolver points the name at the enum's
+            // symbol, whose type carries no arguments, so the variant
+            // reference came out with a fresh variable for `T` and the
+            // binding was "type is still open". A fieldless variant has no
+            // payload to infer from, so the written arguments are the only
+            // place `T` can come from (#782).
+            if let Some(ty) = self.spelled_out_enum(name, expr.written_type_args(), expr.span) {
+                return ty;
+            }
+            if let Some(ty) = self.lookup_local(name) {
+                ty
+            } else if let Some(type_id) = self
+                .types
+                .alias_target_name(name)
+                .and_then(|target| self.types.get_type_id(&target))
+            {
+                // A transparent alias used where a type name goes — the
+                // receiver of `Zwibble.make(7)`, say. The resolver points
+                // the name at the alias declaration, whose symbol carries no
+                // type, so the node came back a fresh variable and stayed
+                // one. An alias is the target under another spelling, so
+                // answer the target (#1026).
+                Type::Named(type_id)
+            } else if let Some(&sym_id) = self.resolved.resolutions.get(&expr.id) {
+                // Declared tentatively by `field: Type` in a pattern, and
+                // the pattern bound nothing under it.
+                if let Some(tentative) = self.resolved.field_type_pattern_names.get(&sym_id) {
+                    self.errors.push(TypeError::NameNotBoundByTypePattern {
+                        name: name.clone(),
+                        ty: tentative.ty.clone(),
+                        span: expr.span,
+                    });
+                    return Type::Error;
+                }
+                let ty = self.get_symbol_type(sym_id);
+                if self.callee_ident == Some(expr.id) {
+                    return ty;
+                }
+                self.instantiate_fn_value(expr.id, sym_id, ty, expr.span)
+            } else if let Some(type_id) = self.types.get_type_id(name) {
+                // Imported type name (struct/enum) without resolver entry
+                Type::Named(type_id)
+            } else {
+                self.errors.push(TypeError::UndefinedName {
+                    name: name.clone(),
+                    span: expr.span,
+                });
+                Type::Error
+            }
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_unary_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::Unary { op, operand } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            let operand_ty = if matches!(op, rask_ast::expr::UnaryOp::Not) {
+                let ty = self.infer_cond(operand, super::BindingReach::Nowhere(super::DeadBinding::UnderNot));
+                self.reject_negated_absence_test(operand, expr.span);
+                ty
+            } else {
+                self.infer_expr(operand)
+            };
+            match op {
+                // `&x` is `x`'s address, a `*T`. Only storage has one: a
+                // variable, or a field or element inside one.
+                rask_ast::expr::UnaryOp::Ref => {
+                    if !is_place(operand) {
+                        self.errors.push(TypeError::AddressOfValue { span: expr.span });
+                        return Type::Error;
+                    }
+                    Type::RawPtr(Box::new(operand_ty))
+                }
+                rask_ast::expr::UnaryOp::Deref => {
+                    // What `*x` means depends on what `x` is, not on the
+                    // `*`. mem.unsafe's rule is about raw pointers; on an
+                    // `Owned` it's an ordinary borrow that doesn't consume
+                    // (mem.owned/OW3), which is how owned.md's own examples
+                    // are written — and they didn't compile, because this
+                    // fired on the syntax alone (#737).
+                    //
+                    // An operand whose type isn't worked out yet still
+                    // demands `unsafe`: not knowing isn't the same as
+                    // knowing it's safe.
+                    let resolved = self.ctx.apply(&operand_ty);
+                    let needs_unsafe = matches!(resolved, Type::RawPtr(_) | Type::Var(_));
+                    // `*p = v` is one operation. The assignment reports it
+                    // as a deref *write*, which is the more precise of the
+                    // two; reporting the read here as well printed two
+                    // errors on the same span for the same `*`.
+                    if needs_unsafe && !self.in_assign_target {
+                        self.unsafe_ops.push((expr.span, super::UnsafeCategory::PointerDeref));
+                        if !self.in_unsafe {
+                            self.errors.push(TypeError::UnsafeRequired {
+                                operation: "pointer dereference".to_string(),
+                                span: expr.span,
+                            });
+                        }
+                    }
+                    // *ptr where ptr: *T yields T. An `Owned<T>` is already
+                    // `T` to the checker, so a borrow through it yields the
+                    // same type it started with.
+                    match resolved {
+                        // `*b` on a `Heap<T>` borrows the `T` in the block
+                        // (HP3). The wrapper used to be gone by now, so
+                        // this was the identity.
+                        ref t if t.heap_payload().is_some() => {
+                            t.heap_payload().expect("just checked").clone()
+                        }
+                        Type::RawPtr(inner) => *inner,
+                        // PT6: `*T?` may be the null address; the payload
+                        // is reached through `??` or `as`, not `*`.
+                        ref t if matches!(t.as_option(), Some(Type::RawPtr(_))) => {
+                            self.errors.push(TypeError::DerefOptionalPointer {
+                                found: t.clone(),
+                                span: expr.span,
+                            });
+                            match t.as_option() {
+                                Some(Type::RawPtr(inner)) => (**inner).clone(),
+                                _ => unreachable!("matched above"),
+                            }
+                        }
+                        // The operand's type isn't settled yet — it came
+                        // out of another call, as in `*nums.as_ptr()`.
+                        // Returning the open var left the whole binding
+                        // untypeable ("couldn't work out the type of
+                        // `value`"). Say "you're a pointer to something"
+                        // now and let solving fill the something in (#696).
+                        Type::Var(_) => {
+                            let pointee = self.ctx.fresh_var();
+                            self.ctx.add_constraint(TypeConstraint::Equal(
+                                operand_ty,
+                                Type::RawPtr(Box::new(pointee.clone())),
+                                expr.span,
+                            ));
+                            pointee
+                        }
+                        _ => operand_ty,
+                    }
+                }
+                rask_ast::expr::UnaryOp::Not => {
+                    // `!` negates a bool. `T?` doesn't coerce to `T` (OPT5), so a
+                    // `bool?` operand must be rejected here rather than lifted through —
+                    // there's no way to tell "negate the payload" from "test for absence".
+                    let resolved = self.ctx.apply(&operand_ty);
+                    if resolved.is_option() {
+                        self.errors.push(TypeError::NotOnOptional {
+                            found: resolved,
+                            span: expr.span,
+                        });
+                        Type::Bool
+                    } else {
+                        self.ctx.add_constraint(TypeConstraint::Equal(
+                            Type::Bool,
+                            operand_ty,
+                            expr.span,
+                        ));
+                        Type::Bool
+                    }
+                }
+                // `Heap(x)` is a block holding an `x`. The type used to be
+                // the payload's, which said nothing about the block —
+                // HP5's transparency lives in `unify` now instead, so a
+                // `T` still fits a `Heap<T>` slot and the other way round
+                // (#1256).
+                rask_ast::expr::UnaryOp::Heap => Type::UnresolvedGeneric {
+                    name: "Heap".to_string(),
+                    args: vec![GenericArg::Type(Box::new(operand_ty))],
+                },
+                _ => operand_ty,
+            }
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_dynamic_field_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::DynamicField { object, field_expr } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            // CT49: `value.("x")` is a field access spelled with the name in
+            // quotes. When the name is right there in the source, check it as
+            // one — that gives the expression the field's real type, and makes
+            // a name that doesn't exist the same error `value.x` would give
+            // instead of something for MIR to trip over later (#930).
+            if let Some(name) = Self::literal_field_name(field_expr) {
+                self.infer_expr(field_expr);
+                return self.check_field_access(object, &name, expr.span);
+            }
+            // Anything else — a `comptime for` binding's `.name`, a binding
+            // holding a comptime string — is only known once the loop is
+            // unrolled, which happens after this pass. What *can* be
+            // decided here is whether it will ever be knowable: a name that
+            // came out of a call or an `if` never will (CT53). Native said
+            // so as a MIR lowering failure and the interpreter looked the
+            // field up at run time and carried on, so the same program ran
+            // on one backend and wouldn't build on the other (#996).
+            let _obj_ty = self.infer_expr(object);
+            let field_ty = self.infer_expr(field_expr);
+            // A `comptime` block names a field, so it has to produce a
+            // name. `b.(comptime { 42 })` is an i64, and saying "has to be
+            // known at compile time" to someone who has already written a
+            // `comptime` block is no help — the block ran fine, it just
+            // didn't answer with a string (#1090). Only when the type is
+            // settled: the other spellings this position allows are open
+            // here and resolve later.
+            if matches!(field_expr.kind, ExprKind::Comptime { .. }) {
+                // An unsuffixed literal has no type until defaults land, so
+                // ask again after solving rather than guessing now.
+                self.pending_comptime_field_names.push((field_ty, field_expr.span));
+            }
+            if !self.comptime_field_name_shape(field_expr) {
+                // The whole access, not the name inside it: an
+                // interpolation reparses its expression and the
+                // sub-expressions come back without source spans, so a
+                // caret on `field_expr` lands at the top of the file.
+                self.errors.push(TypeError::DynamicFieldNameNotComptime {
+                    span: expr.span,
+                });
+            }
+            Type::Error
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_index_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::Index { object, index } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            let raw_obj_ty = self.infer_expr(object);
+            let idx_ty = self.infer_expr(index);
+
+            // A range index never gets here: desugaring made it the `Slice`
+            // operator.
+            // Resolve type variables so Generic{} is visible
+            let obj_ty = self.ctx.apply(&raw_obj_ty);
+            // `p[i]` is `*p.add(i)`: C's indexing, and as unchecked, so it
+            // needs `unsafe`. A container still open records the flag for
+            // the solver.
+            if matches!(obj_ty, Type::RawPtr(_) | Type::Var(_)) {
+                self.ptr_method_sites.insert(expr.span, self.in_unsafe);
+            }
+            if let Type::RawPtr(inner) = &obj_ty {
+                self.unsafe_ops.push((expr.span, super::UnsafeCategory::PointerDeref));
+                if !self.in_unsafe {
+                    self.errors.push(TypeError::UnsafeRequired {
+                        operation: "indexing a pointer".to_string(),
+                        span: expr.span,
+                    });
+                }
+                self.check_index_types(&obj_ty, &idx_ty, index.span);
+                return (**inner).clone();
+            }
+            // A rejected index has no result to constrain, and registering
+            // one would report the same error a second time when the
+            // deferred check runs.
+            if self.check_index_types(&obj_ty, &idx_ty, index.span) {
+                return Type::Error;
+            }
+            match self.index_result_type(&obj_ty) {
+                Some(elem) => elem,
+                None => {
+                    // Shape unknown here — `state.entities[h]` waits on the
+                    // field's type, which arrives as a deferred constraint of
+                    // its own. Record the relationship rather than handing
+                    // back a fresh variable with nothing tying it to the
+                    // container, which left `let e = state.entities[h]` with
+                    // an open type however the field later resolved (#632).
+                    let elem = self.ctx.fresh_var();
+                    self.ctx.add_constraint(TypeConstraint::Index {
+                        object: raw_obj_ty,
+                        // Carried so #310's index-type check can run again
+                        // once the container is known. The call above had an
+                        // unresolved container, so it classified nothing and
+                        // a field-reached index went unchecked.
+                        index: idx_ty.clone(),
+                        result: elem.clone(),
+                        span: expr.span,
+                    });
+                    elem
+                }
+            }
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_match_expr(&mut self, expr: &Expr, is_stmt: bool) -> Type {
+        let ExprKind::Match { scrutinee, arms } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            let scrutinee_ty = self.infer_expr(scrutinee);
+            let mut arm_types: Vec<(Type, rask_ast::NodeId)> = Vec::new();
+            let mut every_arm_diverges = !arms.is_empty();
+            let mut reach = ArmReach::default();
+            for arm in arms {
+                self.push_scope();
+                let bindings = self.check_pattern(&arm.pattern, &scrutinee_ty, expr.span);
+                // One name bound twice by an arm's pattern: `(a, a)`. Asked
+                // here and not in the resolver, because only the checker
+                // knows that `Red` in `(Red, Red)` tests a variant and
+                // binds nothing, and an or-pattern's bindings are one
+                // alternative's, not all of them.
+                let mut seen: Vec<&str> = Vec::new();
+                for (name, _) in &bindings {
+                    if name.is_empty() {
+                        continue;
+                    }
+                    if seen.contains(&name.as_str()) {
+                        self.errors.push(TypeError::RepeatedBinding { name: name.clone(), span: expr.span });
+                    }
+                    seen.push(name);
+                }
+                self.note_arm_reach(&mut reach, arm, &bindings);
+                self.reject_pattern_hiding_constant(&arm.pattern);
+                for (name, ty) in bindings {
+                    self.define_local_bound(name, ty, super::BoundFrom::Payload);
+                }
+                if let Some(guard) = &arm.guard {
+                    let guard_ty = self.infer_cond(guard, super::BindingReach::Onward);
+                    self.ctx.add_constraint(TypeConstraint::Equal(
+                        Type::Bool,
+                        guard_ty,
+                        expr.span,
+                    ));
+                }
+                let arm_ty = self.infer_branch(&arm.body, is_stmt);
+                self.pop_scope();
+                let resolved_arm_ty = self.ctx.apply(&arm_ty);
+                // In statement position, arm types don't need to agree.
+                if !is_stmt && !matches!(resolved_arm_ty, Type::Never) {
+                    every_arm_diverges = false;
+                    arm_types.push((arm_ty, arm.body.id));
+                }
+            }
+
+            // Exhaustiveness check for enum scrutinees
+            self.check_match_exhaustiveness(&scrutinee_ty, arms, expr.span);
+
+            if is_stmt {
+                Type::Unit
+            } else if every_arm_diverges {
+                // Every arm returns, so nothing comes back out of the match
+                // and no arm ever constrained the result. It stayed a fresh
+                // variable, which is the same "no type" a genuine inference
+                // failure leaves behind (#1026).
+                Type::Never
+            } else {
+                self.join_arms(arm_types, expr.span)
+            }
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_struct_lit_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::StructLit { name, type_args, fields, spread } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            let built = {
+            // `Point(x: 1, x: 2)`: the last one won, silently.
+            let mut given: Vec<&str> = Vec::new();
+            for field in fields.iter() {
+                if given.contains(&field.name.as_str()) {
+                    self.errors.push(TypeError::FieldGivenTwice {
+                        ty: name.clone(),
+                        field: field.name.clone(),
+                        span: field.value.span,
+                    });
+                }
+                given.push(&field.name);
+            }
+            // A struct-lit name may carry the module that exports it. Types are filed
+            // under the bare name, so `http.Response { … }` missed the
+            // lookup and skipped *everything* below — the field types went
+            // unchecked and FD4's "every field must be given" never fired,
+            // which left `headers` uninitialized in a literal the checker
+            // had accepted (the same last-segment rule as #1097, #1108 and
+            // #1113). `strip_module_qualifier` only strips a head that
+            // really is a module, so an enum variant's `A4.N { v: 5 }` is
+            // untouched.
+            let base_name = rask_stdlib::modules::strip_module_qualifier(name);
+            // Annotations are comptime data — attached with @name(...),
+            // read through reflect, never constructed as runtime values.
+            if self.annotation_types.contains(base_name) {
+                self.errors.push(TypeError::BadAnnotation {
+                    name: base_name.to_string(),
+                    problem: "annotations cannot be constructed as runtime values".to_string(),
+                    fix: format!("attach it instead: @{}(...) — readers get the values through reflect", base_name),
+                    why: "an annotation is metadata, not a value: nothing constructs one, so nothing at runtime can hold one either [type.annotations/AN3, AN8]",
+                    span: expr.span,
+                });
+                return Type::Error;
+            }
+            let explicit_args: Option<Vec<GenericArg>> = if type_args.is_empty() {
+                None
+            } else {
+                match self.resolve_written(&TypeExpr::generic(base_name, type_args.clone()), expr.span) {
+                    Some(Type::Generic { args, .. }) => Some(args),
+                    _ => None,
+                }
+            };
+            // The module's own type, even where the program declares one
+            // of the same name (#1470).
+            let module_type = name
+                .split_once('.')
+                .and_then(|(module, member)| self.types.module_type_id(module, member));
+            if let Some(ty) = module_type.map(Type::Named).or_else(|| self.types.lookup(base_name)) {
+                // A runtime handle (`Vec`, `Map`, `File`) has no fields:
+                // its storage is the runtime's, so a literal builds
+                // nothing either backend can use (#2112).
+                if let Type::Named(type_id) = &ty {
+                    if let Some(def) = self.types.get(*type_id) {
+                        if def.runtime_handle().is_some() && !rask_stdlib::is_stdlib_span(expr.span) {
+                            let has_new = matches!(def, TypeDef::Struct { methods, .. }
+                                if methods.iter().any(|m| m.name == "new" && m.self_param == rask_types::SelfParam::None));
+                            self.errors.push(TypeError::HandleLiteral {
+                                ty: base_name.to_string(),
+                                written_args: type_args.iter().map(|t| t.to_string()).collect(),
+                                has_new,
+                                span: expr.span,
+                            });
+                            for f in fields { self.infer_expr(&f.value); }
+                            return Type::Error;
+                        }
+                    }
+                }
+                // UN1: a union is built from its one live member.
+                if let Type::Named(type_id) = &ty {
+                    if let Some(TypeDef::Union { fields: members, .. }) = self.types.get(*type_id) {
+                        let members = members.clone();
+                        let given: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
+                        if given.len() != 1 || spread.is_some() {
+                            self.errors.push(TypeError::UnionMemberCount {
+                                ty: base_name.to_string(),
+                                given: given.clone(),
+                                members: members.iter().map(|(n, _)| n.clone()).collect(),
+                                span: expr.span,
+                            });
+                        }
+                        for field_init in fields {
+                            match members.iter().find(|(n, _)| n == &field_init.name) {
+                                Some((_, want)) => {
+                                    let got = self.infer_expr_expecting(&field_init.value, want);
+                                    self.coerce_into(CoercionSite::StructField, got, want.clone(), field_init.value.span);
+                                }
+                                None => {
+                                    self.infer_expr(&field_init.value);
+                                    self.errors.push(TypeError::NoSuchField {
+                                        ty: ty.clone(),
+                                        field: field_init.name.clone(),
+                                        span: field_init.value.span,
+                                    });
+                                }
+                            }
+                        }
+                        return ty;
+                    }
+                }
+                if let Type::Named(type_id) = &ty {
+                    let (struct_fields, type_params, private_fields) = match self.types.get(*type_id) {
+                        Some(TypeDef::Struct { fields: sf, type_params: tp, private_fields: pf, .. }) => {
+                            (sf.clone(), tp.clone(), pf.clone())
+                        }
+                        _ => (vec![], vec![], vec![]),
+                    };
+                    let is_struct = matches!(self.types.get(*type_id), Some(TypeDef::Struct { .. }));
+
+                    // A name the struct doesn't declare was inferred and
+                    // dropped, so `Pt { x: 1, xx: 2 }` compiled (#1476).
+                    if is_struct {
+                        for field_init in fields.iter() {
+                            if !struct_fields.iter().any(|(n, _)| n == &field_init.name) {
+                                self.errors.push(TypeError::NoSuchField {
+                                    ty: ty.clone(),
+                                    field: field_init.name.clone(),
+                                    span: field_init.value.span,
+                                });
+                            }
+                        }
+                    }
+
+                    // V5: check private fields in struct literal construction
+                    let is_self_type = self.current_self_type.as_ref()
+                        .is_some_and(|st| matches!(st, Type::Named(id) if id == type_id));
+                    if !is_self_type {
+                        for field_init in fields.iter() {
+                            if private_fields.contains(&field_init.name) {
+                                self.errors.push(TypeError::PrivateFieldAccess {
+                                    ty: name.clone(),
+                                    field: field_init.name.clone(),
+                                    span: field_init.value.span,
+                                });
+                            }
+                        }
+                        // `..base` writes every field nobody listed, the
+                        // private ones too: `Acct(name: "b", ..a)` built
+                        // an `Acct` outside its extend blocks.
+                        if let Some(base) = spread {
+                            if let Some(private) = private_fields
+                                .iter()
+                                .find(|p| !fields.iter().any(|f| &f.name == *p))
+                            {
+                                self.errors.push(TypeError::PrivateFieldAccess {
+                                    ty: name.clone(),
+                                    field: private.clone(),
+                                    span: base.span,
+                                });
+                            }
+                        }
+                    }
+
+                    // FD4: every declared field must be provided. Desugar already
+                    // filled in fields with declared defaults, so anything still
+                    // missing is a defaultless field. A spread (`..base`) supplies
+                    // all unlisted fields, so it satisfies the rest.
+                    if spread.is_none() {
+                        let missing: Vec<String> = struct_fields.iter()
+                            .filter(|(n, _)| !fields.iter().any(|fi| &fi.name == n))
+                            .map(|(n, _)| n.clone())
+                            .collect();
+                        if !missing.is_empty() {
+                            self.errors.push(TypeError::MissingFields {
+                                ty: base_name.to_string(),
+                                fields: missing,
+                                span: expr.span,
+                            });
+                        }
+                    }
+
+                    if type_params.is_empty() {
+                        // Non-generic struct: constrain directly
+                        for field_init in fields {
+                            let expected_field = struct_fields.iter()
+                                .find(|(n, _)| n == &field_init.name)
+                                .map(|(_, t)| t.clone());
+                            let field_ty = if let Some(ref exp) = expected_field {
+                                self.infer_expr_expecting(&field_init.value, exp)
+                            } else {
+                                self.infer_expr(&field_init.value)
+                            };
+                            if let Some(expected) = expected_field {
+                                // OPT6: optional fields widen bare values at
+                                // initialization. Bind position keeps non-optional
+                                // sums strict (ER11).
+                                self.coerce_into(
+                                    CoercionSite::StructField,
+                                    field_ty,
+                                    expected,
+                                    field_init.value.span,
+                                );
+                            }
+                        }
+                        ty
+                    } else {
+                        // Generic struct: use explicit args if written
+                        // (`Ring<i64> { }`), else fresh inference vars.
+                        let fresh_args: Vec<GenericArg> = match &explicit_args {
+                            Some(args) if args.len() == type_params.len() => args.clone(),
+                            _ => type_params.iter()
+                                .map(|_| GenericArg::Type(Box::new(self.ctx.fresh_var())))
+                                .collect(),
+                        };
+                        let subst = Self::build_type_param_subst(&type_params, &fresh_args);
+
+                        for field_init in fields {
+                            let substituted = struct_fields.iter()
+                                .find(|(n, _)| n == &field_init.name)
+                                .map(|(_, t)| Self::substitute_type_params(t, &subst));
+                            let field_ty = if let Some(ref sub) = substituted {
+                                self.infer_expr_expecting(&field_init.value, sub)
+                            } else {
+                                self.infer_expr(&field_init.value)
+                            };
+                            if let Some(sub) = substituted {
+                                self.coerce_into(
+                                    CoercionSite::StructField,
+                                    field_ty,
+                                    sub,
+                                    field_init.value.span,
+                                );
+                            }
+                        }
+
+                        let built = Type::Generic { base: *type_id, args: fresh_args };
+                        self.note_type_bounds(&built, expr.span);
+                        built
+                    }
+                } else {
+                    ty
+                }
+            } else if let Some((enum_path, variant_name)) = base_name.rsplit_once('.') {
+                // Struct-style enum variant literal: `Shape.Circle { radius: 5.0 }`,
+                // or through a module, `b.BinaryParseError.UnexpectedEnd { … }`
+                // — the enum is the segment before the variant (#1461).
+                let enum_name = enum_path.rsplit('.').next().unwrap_or(enum_path);
+                // The value's type is the enum, not the variant, so methods
+                // declared via `extend Enum` resolve.
+                if let Some(type_id) = self.types.get_type_id(enum_name) {
+                    let variant_types = match self.types.get(type_id) {
+                        Some(TypeDef::Enum { variants, .. }) => variants.iter()
+                            .find(|(v, _)| v == variant_name)
+                            .map(|(_, tys)| tys.clone()),
+                        _ => None,
+                    };
+                    if let Some(field_types) = variant_types {
+                        // Same as `Slot.Full(x)`: a generic enum gets a fresh
+                        // variable per parameter, and the field values bind
+                        // them. Answering bare `Named` let `Slot.Pair { left:
+                        // "a", right: 5 }` bind `T` to two types (#1473).
+                        let params = self.enum_type_params(type_id);
+                        // `Slot<i64>.Pair { … }` writes them (E4a). A wrong
+                        // count is reported here, and the fields are still
+                        // checked against fresh variables.
+                        let written: Option<Vec<Type>> = match self.spelled_out_enum(enum_name, type_args, expr.span) {
+                            Some(Type::Generic { args, .. }) => Some(
+                                args.into_iter()
+                                    .filter_map(|a| match a {
+                                        GenericArg::Type(t) => Some(*t),
+                                    })
+                                    .collect(),
+                            ),
+                            _ => None,
+                        };
+                        let (declared, result_ty) = if params.is_empty() {
+                            (self.instantiate_type_vars(&field_types), Type::Named(type_id))
+                        } else {
+                            let fresh: Vec<Type> = match written {
+                                Some(w) if w.len() == params.len() => w,
+                                _ => params.iter().map(|_| self.ctx.fresh_var()).collect(),
+                            };
+                            let subst: std::collections::HashMap<&str, Type> = params
+                                .iter()
+                                .map(|p| p.as_str())
+                                .zip(fresh.iter().cloned())
+                                .collect();
+                            let declared: Vec<Type> = field_types
+                                .iter()
+                                .map(|t| Self::substitute_type_params(t, &subst))
+                                .collect();
+                            let ty = Type::Generic {
+                                base: type_id,
+                                args: fresh
+                                    .into_iter()
+                                    .map(|t| GenericArg::Type(Box::new(t)))
+                                    .collect(),
+                            };
+                            self.note_type_bounds(&ty, expr.span);
+                            (declared, ty)
+                        };
+                        let names = self.types.variant_field_names(type_id, variant_name)
+                            .map(<[String]>::to_vec)
+                            .unwrap_or_default();
+                        for field_init in fields.iter() {
+                            let want = names.iter()
+                                .position(|n| n == &field_init.name)
+                                .and_then(|i| declared.get(i).cloned());
+                            match want {
+                                Some(want) => {
+                                    let got = self.infer_expr_expecting(&field_init.value, &want);
+                                    self.coerce_into(
+                                        CoercionSite::StructField,
+                                        got,
+                                        want,
+                                        field_init.value.span,
+                                    );
+                                }
+                                None => {
+                                    self.infer_expr(&field_init.value);
+                                    // Counting fields alone let a misspelt
+                                    // name stand in for the real one (#1476).
+                                    self.errors.push(TypeError::NoSuchField {
+                                        ty: result_ty.clone(),
+                                        field: field_init.name.clone(),
+                                        span: field_init.value.span,
+                                    });
+                                }
+                            }
+                        }
+                        let missing: Vec<String> = names.iter()
+                            .filter(|n| !fields.iter().any(|fi| &fi.name == *n))
+                            .cloned()
+                            .collect();
+                        if !missing.is_empty() {
+                            self.errors.push(TypeError::MissingFields {
+                                ty: base_name.to_string(),
+                                fields: missing,
+                                span: expr.span,
+                            });
+                        }
+                        result_ty
+                    } else {
+                        Type::UnresolvedNamed(name.clone())
+                    }
+                } else {
+                    Type::UnresolvedNamed(name.clone())
+                }
+            } else {
+                // No type of that name. Left unresolved, the literal got as
+                // far as lowering and failed there with an internal error.
+                self.errors.push(TypeError::UndefinedName { name: name.clone(), span: expr.span });
+                for field_init in fields {
+                    self.infer_expr(&field_init.value);
+                }
+                Type::Error
+            }
+            };
+            // `..base` supplies the fields nobody listed, so it has to be
+            // the type being built. Nothing inferred it: `Pt(x: 5, ..q)`
+            // with a `Qt` copied `q`'s fields across by name, and native
+            // read a string's bytes as an `i32`.
+            if let Some(base) = spread {
+                let base_ty = self.infer_expr(base);
+                if !matches!(built, Type::UnresolvedNamed(_) | Type::Error) {
+                    self.ctx.add_constraint(TypeConstraint::Equal(built.clone(), base_ty, base.span));
+                }
+            }
+            // A declared struct is measured at its declaration; a generic
+            // one only has a size once its arguments are known.
+            if matches!(built, Type::Generic { .. }) {
+                self.pending_value_sizes.push((built.clone(), expr.span, self.types.type_params_in_scope()));
+            }
+            built
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_array_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::Array(elements) = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            if elements.is_empty() {
+                let elem_ty = self.ctx.fresh_var();
+                Type::Array {
+                    elem: Box::new(elem_ty),
+                    len: 0.into(),
+                }
+            } else {
+                let elem_types: Vec<Type> =
+                    elements.iter().map(|e| self.infer_expr(e)).collect();
+                // CV1a: the element type is the one every element fits, not
+                // whichever element came first. `[small_u8, big_u64]` took
+                // `u8` and silently narrowed the second — the interpreter
+                // read 300 back and native read 44 (#649).
+                let first_ty = self
+                    .widest_integer(&elem_types)
+                    .unwrap_or_else(|| elem_types[0].clone());
+                for elem_ty in elem_types.into_iter().skip(1) {
+                    self.ctx.add_constraint(TypeConstraint::Equal(
+                        first_ty.clone(),
+                        elem_ty,
+                        expr.span,
+                    ));
+                }
+                Type::Array {
+                    elem: Box::new(first_ty),
+                    len: elements.len().into(),
+                }
+            }
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_try_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::Try { expr: inner } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            // ER18: `try { … } catch e => …`. `catch` binds tighter than the
+            // `try` prefix, so the parse is `Try(Catch(Block))` — the arm
+            // below in `Catch` looks for the other nesting and never fired,
+            // which is how the handler ended up covering nothing (#950).
+            if let ExprKind::Catch { value: caught, clause } = &inner.kind {
+                if matches!(caught.kind, ExprKind::Block(_)) {
+                    return self.check_try_block_with_handler(
+                        inner.id, caught, clause, expr.span,
+                    );
+                }
+            }
+            // ER17: `try { … }` block form. Inner `try`s propagate on their
+            // own; the block's value is this expression's.
+            if matches!(&inner.kind, ExprKind::Block(_)) {
+                return self.infer_expr(inner);
+            }
+            // ER16a: `try` attaches to the fallible step of a postfix chain,
+            // not to the whole of it — `try read_file(p).len()` is
+            // `(try read_file(p)).len()`. Mark every step below the outermost
+            // so the first one that comes back wrapped hands the rest of the
+            // chain its payload instead of the wrapper.
+            self.mark_try_chain_steps(inner);
+            let inner_ty = self.infer_expr(inner);
+            self.try_chain_steps.clear();
+            if let Some((step_id, err_ty)) = self.try_chain_unwrapped.take() {
+                // The chain already left through that step; this `try` has
+                // nothing further to peel.
+                self.record_try_placement(expr.id, step_id, &err_ty, expr.span);
+                return inner_ty;
+            }
+            let resolved = self.settle_number(&inner_ty);
+            match &resolved {
+                // ER16 on an optional: the `none` leaves to the caller.
+                Type::Result { ok, err } if **err == Type::None => {
+                    self.check_absence_can_leave(expr.span);
+                    *ok.clone()
+                }
+                Type::Result { ok, err } => {
+                    // ER47: a flat `T? or E` has two branches that could
+                    // leave. Only the `try … ??` composite says which.
+                    if ok.is_option() && !self.flat_try_sites.contains(&expr.id) {
+                        self.errors.push(TypeError::TryOnFlatShape {
+                            found: resolved.clone(),
+                            span: expr.span,
+                        });
+                        return Type::Error;
+                    }
+                    // ER18: inside `try { … } catch e => …` the handler
+                    // covers the block, so this error goes to it and not to
+                    // the enclosing function. It used to be matched against
+                    // the function's error type — `try { try s.parse<f64>() }
+                    // catch _e =>` in a `f64 or LowError` function propagated
+                    // a `ParseError` past its own handler — and the mismatch
+                    // was swallowed because a stdlib name deferred instead of
+                    // resolving (#950). The block can leave through the
+                    // handler whether or not the function has an error
+                    // branch, so `error_can_leave` doesn't apply either.
+                    if let Some(target) = self.try_block_errors.last().cloned() {
+                        self.propagate_try_error(expr.id, err, &target, expr.span);
+                        return *ok.clone();
+                    }
+                    if !self.error_can_leave(expr.span) {
+                        return Type::Error;
+                    }
+                    if let Some(return_ty) = &self.current_return_type {
+                        let resolved_ret = self.ctx.apply(return_ty);
+                        if self.accumulate_errors {
+                            self.inferred_errors.push(*err.clone());
+                        } else if let Type::Result { err: ret_err, .. } = &resolved_ret {
+                            let (err, ret_err) = (err.clone(), ret_err.clone());
+                            self.propagate_try_error(expr.id, &err, &ret_err, expr.span);
+                        } else if matches!(resolved_ret, Type::Var(_)) {
+                            // GC7: the return type is still inferred — `try`
+                            // says it has an error branch.
+                            let ret_ok = self.ctx.fresh_var();
+                            let ret_result = Type::Result {
+                                ok: Box::new(ret_ok),
+                                err: err.clone(),
+                            };
+                            let _ = self.unify(&resolved_ret, &ret_result, expr.span);
+                        }
+                    }
+                    *ok.clone()
+                }
+                Type::Var(_) => {
+                    // ER18 again, for an operand whose own type hasn't
+                    // settled yet — `try s.parse<f64>()` inside a `try { … }
+                    // catch`. The block's handler is the target, the same as
+                    // in the resolved case above.
+                    if let Some(target) = self.try_block_errors.last().cloned() {
+                        let ok_ty = self.ctx.fresh_var();
+                        let err_ty = self.ctx.fresh_var();
+                        let result_ty = Type::Result {
+                            ok: Box::new(ok_ty.clone()),
+                            err: Box::new(err_ty.clone()),
+                        };
+                        let _ = self.unify(&inner_ty, &result_ty, expr.span);
+                        self.propagate_try_error(expr.id, &err_ty, &target, expr.span);
+                        return ok_ty;
+                    }
+                    if let Some(return_ty) = &self.current_return_type {
+                        let resolved_ret = self.ctx.apply(return_ty);
+                        match &resolved_ret {
+                            _ if resolved_ret.is_option() => {
+                                let inner_opt_ty = self.ctx.fresh_var();
+                                let option_ty = Type::option(inner_opt_ty.clone());
+                                let _ = self.unify(&inner_ty, &option_ty, expr.span);
+                                inner_opt_ty
+                            }
+                            Type::Result { err: ret_err, .. } => {
+                                let ok_ty = self.ctx.fresh_var();
+                                let err_ty = self.ctx.fresh_var();
+                                let result_ty = Type::Result {
+                                    ok: Box::new(ok_ty.clone()),
+                                    err: Box::new(err_ty.clone()),
+                                };
+                                let _ = self.unify(&inner_ty, &result_ty, expr.span);
+                                if self.accumulate_errors {
+                                    self.inferred_errors.push(err_ty);
+                                } else {
+                                    let ret_err = ret_err.clone();
+                                    self.propagate_try_error(expr.id, &err_ty, &ret_err, expr.span);
+                                }
+                                ok_ty
+                            }
+                            Type::Var(_) => {
+                                // GC7: neither side is pinned yet. `try`
+                                // implies a two-branch operand and return.
+                                let ok_ty = self.ctx.fresh_var();
+                                let err_ty = self.ctx.fresh_var();
+                                let inner_result = Type::Result {
+                                    ok: Box::new(ok_ty.clone()),
+                                    err: Box::new(err_ty.clone()),
+                                };
+                                let _ = self.unify(&inner_ty, &inner_result, expr.span);
+                                if self.accumulate_errors {
+                                    self.inferred_errors.push(err_ty.clone());
+                                }
+                                let ret_ok = self.ctx.fresh_var();
+                                let ret_result = Type::Result {
+                                    ok: Box::new(ret_ok),
+                                    err: Box::new(err_ty),
+                                };
+                                let _ = self.unify(&resolved_ret, &ret_result, expr.span);
+                                ok_ty
+                            }
+                            _ => {
+                                self.errors.push(TypeError::TryInNonPropagatingContext {
+                                    return_ty: resolved_ret.clone(),
+                                    span: expr.span,
+                                });
+                                Type::Error
+                            }
+                        }
+                    } else if !self.in_test_body {
+                        self.errors.push(TypeError::TryOutsideFunction { span: expr.span });
+                        Type::Error
+                    } else {
+                        // A `test` or `benchmark` body, where the error
+                        // ends the test — the same answer the resolved
+                        // case above gives (`error_can_leave`).
+                        // A method call's result is often still a variable
+                        // here, and treating that as "outside a function"
+                        // rejected `try conn.read_text()` in a test while
+                        // accepting `try fs.read_text(p)` beside it.
+                        let ok_ty = self.ctx.fresh_var();
+                        let result_ty = Type::Result {
+                            ok: Box::new(ok_ty.clone()),
+                            err: Box::new(self.ctx.fresh_var()),
+                        };
+                        let _ = self.unify(&inner_ty, &result_ty, expr.span);
+                        ok_ty
+                    }
+                }
+                // The operand's own error was already reported — saying
+                // `try` needs a Result and found `<error>` on top of it
+                // just buries the real one.
+                Type::Error => Type::Error,
+                _ => {
+                    self.errors.push(TypeError::TryOnNonResult {
+                        found: resolved,
+                        op: "try",
+                        span: expr.span,
+                    });
+                    Type::Error
+                }
+            }
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_catch_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::Catch { value, ref clause } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            // ER18: `try { … } catch e => …`. The handler covers the block,
+            // so what it binds is the enclosing function's error type — the
+            // block itself has an ordinary value type.
+            let is_try_block = match &value.kind {
+                ExprKind::Try { expr: inner } => matches!(inner.kind, ExprKind::Block(_)),
+                _ => false,
+            };
+            if is_try_block {
+                return self.check_try_block_with_handler(expr.id, value, clause, expr.span);
+            }
+
+            let val_ty = self.infer_expr(value);
+            let resolved = self.settle_number(&val_ty);
+            let (ok_ty, err_ty) = match &resolved {
+                Type::Result { err, .. } if **err == Type::None => {
+                    self.errors.push(TypeError::CatchOnOptional {
+                        found: resolved.clone(),
+                        span: expr.span,
+                    });
+                    return Type::Error;
+                }
+                Type::Result { ok, err } => (*ok.clone(), *err.clone()),
+                Type::Var(_) => {
+                    let ok = self.ctx.fresh_var();
+                    let err = self.ctx.fresh_var();
+                    let shape = Type::Result {
+                        ok: Box::new(ok.clone()),
+                        err: Box::new(err.clone()),
+                    };
+                    if let Err(e) = self.unify(&val_ty, &shape, expr.span) {
+                        self.errors.push(e);
+                    }
+                    (ok, err)
+                }
+                Type::Error => return Type::Error,
+                _ => {
+                    self.errors.push(TypeError::TryOnNonResult {
+                        found: resolved.clone(),
+                        op: "catch",
+                        span: expr.span,
+                    });
+                    return Type::Error;
+                }
+            };
+
+            self.push_scope();
+            if !clause.is_discard() {
+                self.define_local_bound(
+                    clause.binder.clone(),
+                    err_ty,
+                    super::BoundFrom::Payload,
+                );
+            }
+            let body_ty = self.infer_expr(&clause.body);
+            self.pop_scope();
+            let resolved_body = self.ctx.apply(&body_ty);
+
+            // ER14a, three cases in order: a still-wrapped body with the
+            // same success type keeps the shape; `Never` and a bare `T`
+            // both collapse to `T`.
+            if matches!(resolved_body, Type::Never) {
+                return ok_ty;
+            }
+            // `catch _ => none` is the acknowledged drop — the old `.ok()`.
+            // The layers don't stack: on a success type that's already
+            // optional, the drop lands on the outer one (OPT30).
+            if matches!(clause.body.kind, ExprKind::None) {
+                let ok_ty = self.ctx.apply(&ok_ty);
+                // On a flat `T? or E` the success side is already the `T?`
+                // the whole expression produces, so it passes straight
+                // through — marking it "keeps shape" would make both
+                // backends re-wrap and hand back a `T??` (#634).
+                //
+                // Either way the `none` is that same optional. Its own node
+                // was typed before we knew which, from nothing but the word
+                // `none`, so it kept an empty payload variable unless it's
+                // tied to the answer here.
+                if ok_ty.is_option() {
+                    let _ = self.unify(&body_ty, &ok_ty, clause.body.span);
+                    return ok_ty;
+                }
+                self.fallback_keeps_shape.insert(expr.id);
+                let result = Type::option(ok_ty);
+                let _ = self.unify(&body_ty, &result, clause.body.span);
+                return result;
+            }
+            // Still wrapped with the same success type — the shape carries
+            // on, and so does the chain.
+            // On an optional success type, a body is only a step of the
+            // chain when its own success side is that type. A `T?` body on
+            // `T?? or E` is the `T` itself, which widens below: comparing
+            // its `i64` with `i64?` reported `expected i64, found i64??`.
+            let ok_now = self.ctx.apply(&ok_ty);
+            let is_the_success_value = |body_ok: &Type| {
+                ok_now.is_option() && !matches!(body_ok, Type::Var(_)) && *body_ok != ok_now
+            };
+            if let Type::Result { ok: body_ok, .. } = &resolved_body {
+                let body_ok = self.ctx.apply(body_ok);
+                if is_the_success_value(&body_ok) {
+                    return self.catch_widens_into(&clause.body, body_ty, ok_ty, expr.span);
+                }
+                if let Err(e) = self.unify(&body_ok, &ok_ty, expr.span) {
+                    self.errors.push(e);
+                }
+                self.fallback_keeps_shape.insert(expr.id);
+                return resolved_body;
+            }
+            // A void body only fits a void success type, but here the
+            // success type is still a guess (`resolved` was a `Type::Var`
+            // above) — unifying eagerly would let this catch *decide* the
+            // type instead of being checked against it. Whichever catch
+            // ran first won that decision regardless of which one was
+            // actually right, so a later catch or use of the same value
+            // with a real type failed there instead (#876). Defer: settle
+            // this once everything else that could pin the type has run.
+            if matches!(resolved_body, Type::Unit)
+                && matches!(self.ctx.apply(&ok_ty), Type::Var(_))
+            {
+                self.pending_catch_void_checks.push((ok_ty.clone(), expr.span));
+                return ok_ty;
+            }
+            // The handler's value stands in for the success value, so an
+            // erased success type boxes it. Without this `catch e => Tag(…)`
+            // on an `any Label or E` handed the bare struct on as the box.
+            // Asked once solving has settled both: after a method call
+            // the success type is still open here, and `f.make(-1) catch
+            // e => Tag(…)` was never boxed.
+            if !Self::is_any_cast(&clause.body) {
+                self.pending_interface_coercions.push((clause.body.id, ok_ty.clone(), body_ty.clone()));
+            }
+            // `one(1) catch _ => 7` on an `i64? or E` was a mismatch.
+            if ok_now.is_option() && !resolved_body.is_option() {
+                return self.catch_widens_into(&clause.body, body_ty, ok_ty, expr.span);
+            }
+            self.ctx.add_constraint(TypeConstraint::Equal(
+                ok_ty.clone(),
+                body_ty,
+                expr.span,
+            ));
+            ok_ty
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_take_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::Take { place } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            let place_ty = self.infer_expr(place);
+            let resolved = self.ctx.apply(&place_ty);
+            if let Some(name) = Self::place_root_name(place) {
+                if let Some(kind) = self.lookup_binding_kind(&name) {
+                    if kind.is_read_only() {
+                        self.errors.push(TypeError::TakeOnImmutablePlace {
+                            name,
+                            span: expr.span,
+                        });
+                    }
+                }
+            }
+            match &resolved {
+                Type::Result { err, .. } if **err == Type::None => resolved.clone(),
+                Type::Var(_) => {
+                    // The place resolves later — `take conn.pending` waits
+                    // on the field's own constraint. Unifying it with `T?`
+                    // here *decided* the place was optional, so a place
+                    // that turned out to be a plain `i64` reported
+                    // "expected `_?`, found `i64`" from the field's
+                    // constraint: the guess this line made, not the
+                    // mistake. Ask again once the place has settled (#645).
+                    let result = self.ctx.fresh_var();
+                    self.ctx.add_constraint(TypeConstraint::TakePlace {
+                        place: place_ty.clone(),
+                        result: result.clone(),
+                        span: expr.span,
+                    });
+                    result
+                }
+                Type::Error => Type::Error,
+                _ => {
+                    self.errors.push(TypeError::TakeOnNonOptional {
+                        found: resolved.clone(),
+                        span: expr.span,
+                    });
+                    Type::Error
+                }
+            }
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_is_present_expr(&mut self, expr: &Expr, reach: super::BindingReach) -> Type {
+        let ExprKind::IsPresent { expr: inner, binding } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            let inner_ty = self.infer_expr(inner);
+            let resolved = self.settle_number(&inner_ty);
+            // OPT19: `x? as v` binds the payload. A binding, not a
+            // narrow: `x` keeps its own type everywhere.
+            if let Some(name) = binding {
+                let payload = self.presence_payload(&resolved, expr.span);
+                self.note_dead_binding(reach, vec![name.clone()], expr.span);
+                self.define_local_bound(name.clone(), payload, super::BoundFrom::Payload);
+            }
+            match &resolved {
+                // ER12: `?` marks absence. A result's other branch is an
+                // error, which is tested with `is` and handled with `catch`.
+                Type::Result { err, .. }
+                    if **err != Type::None
+                        && !matches!(**err, Type::Var(_) | Type::Error) =>
+                {
+                    self.errors.push(TypeError::PresenceTestOnResult {
+                        found: resolved.clone(),
+                        span: expr.span,
+                    });
+                    Type::Error
+                }
+                Type::Result { .. } => Type::Bool,
+                Type::Var(_) => {
+                    // Unresolved scrutinee — leave as bool, let later context constrain.
+                    Type::Bool
+                }
+                // The operand's own error was already reported — saying
+                // `try` needs a Result and found `<error>` on top of it
+                // just buries the real one.
+                Type::Error => Type::Error,
+                _ => {
+                    self.errors.push(TypeError::TryOnNonResult {
+                        found: resolved,
+                        op: "?",
+                        span: expr.span,
+                    });
+                    Type::Error
+                }
+            }
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_unwrap_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::Unwrap { expr: inner, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            let inner_ty = self.infer_expr(inner);
+            let resolved = self.settle_number(&inner_ty);
+            match &resolved {
+                Type::Result { ok, err: _ } => {
+                    // Extract the ok type (works for T? and T or E)
+                    *ok.clone()
+                }
+                Type::Var(_) => {
+                    // Shape unknown here — `v.get(0)!` waits on the method's
+                    // return type. Record the relationship rather than
+                    // handing back a fresh variable with nothing tying it to
+                    // the operand, which left `let got = v.get(0)!` with an
+                    // open type no matter what the operand turned out to be.
+                    let payload = self.ctx.fresh_var();
+                    self.ctx.add_constraint(TypeConstraint::Unwrap {
+                        value: inner_ty.clone(),
+                        result: payload.clone(),
+                        span: expr.span,
+                    });
+                    payload
+                }
+                _ => {
+                    self.errors.push(TypeError::ForceUnwrapOnNonOptional {
+                        found: resolved,
+                        span: expr.span,
+                    });
+                    Type::Error
+                }
+            }
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_closure_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::Closure { params, ret_ty: declared_ret, body, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            // A closure's body is its own frame: the loops and the
+            // `ensure` around the closure's definition aren't around its
+            // calls.
+            let outer_loops = std::mem::take(&mut self.loop_forms);
+            let outer_floor = self.ensure_floor.take();
+            let closure_ty = {
+            // A slot type still naming a generic parameter (`func(T)` before
+            // substitution) says nothing the body can use yet.
+            let expected_params = self.closure_param_expectations.remove(&expr.id);
+            let param_types: Vec<_> = params
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    match &p.ty {
+                        Some(t) => self.resolve_written(t, p.name_span).unwrap_or(Type::Error),
+                        None => match expected_params.as_ref().map(|e| &e[i]) {
+                            Some(want) if !want.contains(&|t| matches!(t,
+                                Type::UnresolvedNamed(_) | Type::Error)) => want.clone(),
+                            _ => self.ctx.fresh_var(),
+                        },
+                    }
+                })
+                .collect();
+
+            // ESAD Phase 2: Check for aliasing violations in closure body
+            self.check_closure_aliasing(params, body);
+
+            // Bind each parameter to the same variable the closure's `Fn`
+            // type carries, so a caller that pins it (`map` unifying the
+            // param with the iterator's element type) also pins the body's
+            // view of it. Without this the body saw an unrelated variable:
+            // `views().iter().map(|r| r.id).collect()` could never work out
+            // `r.id`, so the element type of the collected Vec stayed open
+            // and the binding was reported as un-inferrable (#620).
+            self.push_scope();
+            for (p, ty) in params.iter().zip(&param_types) {
+                if p.is_mutate || p.is_take {
+                    self.define_local(p.name.clone(), ty.clone());
+                } else {
+                    self.define_local_param(p.name.clone(), ty.clone());
+                }
+            }
+
+            // Save enclosing return type — `return` inside a closure
+            // returns from the closure, not the enclosing function
+            let outer_return_type = self.current_return_type.take();
+            let outer_try_blocks = std::mem::take(&mut self.try_block_errors);
+            let outer_accumulate = self.accumulate_errors;
+            let outer_inferred_errors = std::mem::take(&mut self.inferred_errors);
+            self.accumulate_errors = false;
+            // A slot that wants `T or E` gives the body its return type up
+            // front, as a declaration gives a function's. Unified after the
+            // fact instead, a body of type `void` met `void or E` as a
+            // mismatch, so a consumer that can't fail couldn't fill a slot
+            // whose error type was generic.
+            //
+            // A written return type is that declaration. Read only after the
+            // body was checked, a `try` in the body met an open return type
+            // and couldn't tell its error was being erased into `any I`, so
+            // nothing boxed it.
+            let declared_ty = declared_ret
+                .as_ref()
+                .map(|declared| self.resolve_written(declared, expr.span).unwrap_or(Type::Error));
+            let expected_ret = match &declared_ty {
+                Some(declared) => Some(declared.clone()),
+                None => self.closure_return_expectations.remove(&expr.id),
+            };
+            let closure_return_type = expected_ret.clone().unwrap_or_else(|| self.ctx.fresh_var());
+            self.current_return_type = Some(closure_return_type.clone());
+
+            let inferred_ret = self.infer_expr(body);
+
+            self.pop_scope();
+            self.current_return_type = outer_return_type;
+            self.try_block_errors = outer_try_blocks;
+            self.accumulate_errors = outer_accumulate;
+            self.inferred_errors = outer_inferred_errors;
+
+            // Unify the closure body type with the return type from
+            // return statements (if any). A body that's an error makes the
+            // return an error, not an open variable: `unify` leaves a
+            // variable alone against `Error`, and the binding holding the
+            // closure got "couldn't work out the type" on top (#1485).
+            if matches!(self.ctx.apply(&inferred_ret), Type::Error) {
+                self.poison(&closure_return_type);
+            } else if let Some(want) = &expected_ret {
+                if !matches!(self.ctx.apply(&inferred_ret), Type::Never) {
+                    self.coerce_into_node(
+                        CoercionSite::Return,
+                        inferred_ret.clone(),
+                        want.clone(),
+                        Some(body.id),
+                        body.span,
+                    );
+                }
+                // Nothing in the body could fail, so nothing says what `E`
+                // is: it can't fail. Last resort, the way a diverging body
+                // defaults its return below; a failure in the body wins.
+                if let Type::Result { err, .. } = self.ctx.apply(want) {
+                    if let Type::Var(id) = self.ctx.apply(&err) {
+                        self.ctx.default_var_to(id, Type::Never);
+                    }
+                }
+            } else if self.tail_fills_error_slot(&inferred_ret, &closure_return_type) {
+                // A `try` in the body made the return `T or E` (GC7), and
+                // the body's own value is the `T`. That's a `return v`
+                // through the success side, so it coerces the way one
+                // would. Unified instead, `i64` met `? or E`, failed in
+                // silence, and left `?` open: `|| try parse(s)` was "type
+                // is still open", and the same block under `spawn` crashed.
+                self.coerce_into_node(
+                    CoercionSite::Return,
+                    inferred_ret.clone(),
+                    closure_return_type.clone(),
+                    Some(body.id),
+                    body.span,
+                );
+            } else {
+                let _ = self.unify(&inferred_ret, &closure_return_type, expr.span);
+            }
+
+            let ret_ty = if let Some(declared) = declared_ty {
+                declared
+            } else {
+                // A body that diverges returns nothing, so no constraint
+                // reaches the return variable: `spawn { panic("boom") }`
+                // finished inference with it open, and every consumer
+                // downstream then invented a width for a value that never
+                // exists. Register `Never` as the answer of last resort — a
+                // `return` in the same body coerces later and wins.
+                if matches!(inferred_ret, Type::Never) && !body_returns_a_value(body) {
+                    if let Type::Var(id) = self.ctx.apply(&closure_return_type) {
+                        self.ctx.default_var_to(id, Type::Never);
+                    }
+                }
+                closure_return_type
+            };
+
+            Type::Fn {
+                params: params
+                    .iter()
+                    .zip(param_types)
+                    .map(|(p, ty)| FnParam { mode: ParamMode::from_flags(p.is_take, p.is_mutate), ty })
+                    .collect(),
+                ret: Box::new(ret_ty),
+            }
+            };
+            self.loop_forms = outer_loops;
+            self.ensure_floor = outer_floor;
+            closure_ty
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_spawn_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::Spawn { target, args, body, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            // `ThreadPool.spawn(requires_pool: false) { … }` (conc.async/S2):
+            // one flag, and only on the pool form.
+            let takes_flag = matches!(target, rask_ast::expr::SpawnTarget::Pool);
+            for (i, a) in args.iter().enumerate() {
+                let ok_label = a.name.as_deref().is_none_or(|l| l == "requires_pool");
+                if !takes_flag || !ok_label || i > 0 {
+                    self.errors.push(TypeError::ArgPlacement {
+                        callee: target.spelling().to_string(),
+                        problem: super::errors::ArgProblem::UnknownLabel(
+                            a.name.clone().unwrap_or_else(|| "_".to_string()),
+                        ),
+                        params: Some(if takes_flag { vec!["requires_pool".to_string()] } else { Vec::new() }),
+                        span: a.expr.span,
+                    });
+                    continue;
+                }
+                let ty = self.infer_expr(&a.expr);
+                self.ctx.add_constraint(TypeConstraint::Equal(Type::Bool, ty, a.expr.span));
+            }
+            // What the block captures, and whether any of it may not cross
+            // to another task, is answered later: `closures::find` works
+            // out the captures, MIR's task view rejects the crossing.
+            let body_ty = self.infer_expr(body);
+            let result = match self.ctx.apply(&body_ty) {
+                Type::Fn { ret, .. } => *ret,
+                _ => self.ctx.fresh_var(),
+            };
+            let args = vec![GenericArg::Type(Box::new(result))];
+            match self.types.get_type_id("Handle") {
+                Some(base) => Type::Generic { base, args },
+                None => Type::UnresolvedGeneric { name: "Handle".to_string(), args },
+            }
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_cast_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::Cast { expr: inner, ty } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            let inner_ty = self.infer_expr(inner);
+            let target = self.resolve_written(ty, expr.span).unwrap_or(Type::Error);
+
+            // Validate interface satisfaction for `as any Interface` casts
+            if let Type::InterfaceObject { ref interface_name, decl } = target {
+                if !matches!(inner_ty, Type::Var(_) | Type::Error) {
+                    if !crate::interfaces::implements_interface_object(&self.types, &inner_ty, interface_name, decl) {
+                        let ty_desc = match &inner_ty {
+                            Type::Named(id) => self.types.type_name(*id),
+                            other => format!("{}", other),
+                        };
+                        let namesake = self.types.conformance_target(&inner_ty)
+                            .is_some_and(|id| self.types.conforms_to_namesake(id, interface_name));
+                        let undeclared = crate::interfaces::InterfaceChecker::new(&self.types)
+                            .undeclared_conformance(&inner_ty, &TypeExpr::named(interface_name));
+                        self.errors.push(TypeError::InterfaceNotSatisfied {
+                            ty: ty_desc,
+                            interface_name: interface_name.clone(),
+                            context: super::InterfaceBoundContext::InterfaceObjectCast,
+                            missing: None,
+                            namesake,
+                            undeclared,
+                            span: expr.span,
+                        });
+                    }
+                }
+            } else if is_scalar_ty(&target) || matches!(self.ctx.apply(&inner_ty), Type::Var(_)) {
+                // CV1–CV4, CH5, BL3: `as` is lossless widening only. Defer the
+                // check until literal defaults resolve `inner_ty` — for a
+                // non-number target too, or `5 as string` slipped past
+                // while the `5` was still a variable.
+                self.pending_casts.push(PendingCast {
+                    source: inner_ty,
+                    target: target.clone(),
+                    target_name: ty.to_string(),
+                    convert: None,
+                    in_unsafe: self.in_unsafe,
+                    span: expr.span,
+                });
+            } else if !matches!(target, Type::Error)
+                && !matches!(inner_ty, Type::Var(_) | Type::Error)
+                && inner_ty != target
+            {
+                // A number or an interface object are the only two things `as`
+                // converts to. To anything else it reinterprets the bits,
+                // which is what `transmute` needs `unsafe` for.
+                //
+                // This branch used to not exist: a non-scalar target fell
+                // off the end of the `if` with no check at all and the
+                // expression was simply declared to have the target type,
+                // so `[1, 2, 3] as Vec<i64>` lowered to a stack array whose
+                // address was handed to `Vec_len` — and indexing it
+                // segfaulted from ordinary safe code (#862).
+                self.unsafe_ops.push((expr.span, super::UnsafeCategory::Transmute));
+                if !self.in_unsafe {
+                    self.errors.push(TypeError::AsCastNotConvertible {
+                        src_ty: inner_ty.clone(),
+                        target_name: ty.to_string(),
+                        span: expr.span,
+                    });
+                }
+            }
+
+            target
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_convert_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::Convert { expr: inner, target, kind } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            let inner_ty = self.infer_expr(inner);
+            let target_ty = self.resolve_written(target, expr.span).unwrap_or(Type::Error);
+            self.pending_casts.push(PendingCast {
+                source: inner_ty,
+                target: target_ty.clone(),
+                target_name: target.to_string(),
+                convert: Some(*kind),
+                in_unsafe: self.in_unsafe,
+                span: expr.span,
+            });
+            // CV7/CV10 yield `T?`. CV11/CV15/CV16 — and CV14 to an integer
+            // target — yield `T or ConvertError`. Everything else yields a
+            // bare `T`, which is the rule the spec states as "anything that
+            // can fail yields a result".
+            if kind.is_optional() {
+                Type::option(target_ty)
+            } else if kind.yields_result(matches!(prim_of(&target_ty), Some(Prim::Int { .. }))) {
+                Type::Result {
+                    ok: Box::new(target_ty),
+                    err: Box::new(self.convert_error_type()),
+                }
+            } else {
+                target_ty
+            }
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_using_block_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::UsingBlock { name, args, body } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            // Validate context name
+            match name.as_str() {
+                "Multitasking" | "ThreadPool" => {}
+                _ => {
+                    self.errors.push(TypeError::UnknownContext {
+                        name: name.clone(),
+                        span: expr.span,
+                    });
+                }
+            }
+            for arg in args {
+                self.infer_expr(&arg.expr);
+            }
+            for stmt in body {
+                self.check_stmt(stmt);
+            }
+            // Check if the block ends with a diverging statement (return/break/continue)
+            if let Some(last) = body.last() {
+                match &last.kind {
+                    StmtKind::Return(_) | StmtKind::Break { .. } | StmtKind::Continue(_) => {
+                        return Type::Never;
+                    }
+                    _ => {}
+                }
+            }
+            Type::Unit
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_with_as_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::WithAs { bindings, body } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            self.push_scope();
+            // Guard element types by binding name, so the tail expression
+            // can be checked against the right one below — a binding's
+            // own name shadows anything outer, and there can be several.
+            let mut guard_elem_types: std::collections::HashMap<String, Type> =
+                std::collections::HashMap::new();
+            for binding in bindings {
+                // Before inferring it: the `staged()` check runs while the
+                // source is inferred and asks this set whether the call has
+                // a block to commit at.
+                self.with_source_ids.insert(binding.source.id);
+                let raw_ty = self.infer_expr(&binding.source);
+                // Deciding whether to unwrap needs the source's concrete type.
+                // A module-level const initialized with `Mutex.new(...)` is still
+                // an unsolved type var here (module consts are solved only at the
+                // end), so resolve pending constraints before inspecting it —
+                // otherwise the wrapper isn't recognized and `v` stays a `Mutex`.
+                self.solve_constraints();
+                let source_ty = self.ctx.apply(&raw_ty);
+                // `with box as v { ... }` binds `v` to the inner T, never the
+                // wrapper (`conc.sync/R1`, `R2`).
+                // Access is held for the block's duration and dropped when
+                // `with` exits.
+                //
+                // Shared<T> is here too: bare `with shared as v` is rejected by
+                // R4 elsewhere, but if it slips through, the body should still
+                // see the payload rather than the wrapper.
+                //
+                // Pool is deliberately absent — a pool is reached by element
+                // (`with pool[h] as e`), so the source is already the payload.
+                // `b.read()` already answers with the payload, so stripping
+                // a wrapper off *that* reads through a box the program still
+                // holds: one `with` on a `Shared<Shared<i64, Local>, Local>`
+                // bound the `i64`, and `.get()` on the binding was "no method
+                // `get` on i64" (#1242). One `with` opens one box. Only the
+                // bare form has a wrapper left to strip.
+                let names_a_lock = matches!(
+                    &binding.source.kind,
+                    ExprKind::MethodCall { method, .. }
+                        if matches!(method.as_str(), "read" | "write" | "staged")
+                );
+                let unwraps = |name: &str| {
+                    !names_a_lock && name == "Shared"
+                };
+                let inner_of = |args: &[GenericArg]| match args.first() {
+                    Some(GenericArg::Type(inner)) => Some((**inner).clone()),
+                    _ => None,
+                };
+                let unwrapped = match &source_ty {
+                    Type::Generic { base, args } if !args.is_empty() => {
+                        let base_name = self.types.type_name(*base);
+                        unwraps(&base_name).then(|| inner_of(args)).flatten()
+                    }
+                    Type::UnresolvedGeneric { name, args } if !args.is_empty() => {
+                        unwraps(name).then(|| inner_of(args)).flatten()
+                    }
+                    _ => None,
+                };
+                let is_box = unwrapped.is_some();
+                let elem_ty = unwrapped.unwrap_or_else(|| source_ty.clone());
+                // conc.sync/R4: bare `with shared as v` names no lock, and the
+                // two locks don't behave the same — a read binding permits
+                // other readers and never writes back, a write binding blocks
+                // them and does. Nothing enforced this: the interpreter got as
+                // far as a runtime error whose message contradicted itself
+                // ("expected Cell, Mutex, Shared … got Shared") and native
+                // compiled it and read the wrong bytes, printing 0 for a field
+                // that held 4 (#880).
+                // ST3a: `staged()` under `Local`. The strategy is in the
+                // type, so the compiler can decide it — and ctrl.panic/S7
+                // says a condition fixed at the declaration is a diagnostic,
+                // not a runtime message.
+                // `source_ty` is the type of the whole `box.staged()` call —
+                // the payload — so the strategy has to come off the receiver.
+                let staged_recv = match &binding.source.kind {
+                    ExprKind::MethodCall { object, method, .. } if method == "staged" => {
+                        let ty = self
+                            .node_types
+                            .get(&object.id)
+                            .map(|t| self.resolve_named(&self.ctx.apply(t)));
+                        ty.map(|t| (object.as_ref(), t))
+                    }
+                    _ => None,
+                };
+                if let Some((recv, recv_ty)) = staged_recv {
+                    if Self::type_is_shared(&recv_ty, &self.types)
+                        && self.shared_strategy_name(&recv_ty) == "Local"
+                    {
+                        self.errors.push(TypeError::StagedOnLocal {
+                            name: Self::source_text_for(recv)
+                                .unwrap_or_else(|| "shared".to_string()),
+                            span: binding.source.span,
+                        });
+                    }
+                }
+                // W9 (tool.warnings, W0907): two or more fields of the
+                // locked value written without staging. Checked here rather
+                // than in a syntactic pass because it must not fire under
+                // `Local` — there is nothing to tear and `staged()` is an
+                // error there (ST3a), so the suggestion would be one.
+                self.check_torn_lock_update(binding, body);
+
+                // The three sources `with` has: an element reached by key,
+                // a box's payload, and the lock a box hands out. A plain
+                // place is none of them — there is no key to re-resolve
+                // (W2a-W2d) and no lock to hold, so the block does nothing
+                // the field access already does. The interpreter said so at
+                // run time and native compiled it, which is the divergence
+                // in #1114; the grammar in mem.borrowing takes an index.
+                //
+                // A call is a source only when it is the lock a `Shared`
+                // hands out. Any other call — `read`/`write` on a user type
+                // included — returns a value, so the binding is a copy and
+                // the write-back at block exit has nowhere to go. Both
+                // backends used to compile that and drop every write (#1658).
+                let indexes = matches!(&binding.source.kind, ExprKind::Index { .. });
+                let lock_on_shared = match &binding.source.kind {
+                    ExprKind::MethodCall { object, .. } => {
+                        names_a_lock && self.expr_is_shared(object)
+                    }
+                    _ => false,
+                };
+                if !indexes && !is_box && !lock_on_shared {
+                    match &binding.source.kind {
+                        ExprKind::MethodCall { object, method, args, .. } => {
+                            let receiver_ty = self
+                                .node_types
+                                .get(&object.id)
+                                .map(|t| self.render_type(&self.ctx.apply(t)))
+                                .unwrap_or_else(|| "value".to_string());
+                            let receiver = Self::source_text_for(object)
+                                .unwrap_or_else(|| "value".to_string());
+                            let call = if args.is_empty() {
+                                format!("{}.{}()", receiver, method)
+                            } else {
+                                format!("{}.{}(…)", receiver, method)
+                            };
+                            self.errors.push(TypeError::WithOverCall {
+                                call,
+                                receiver_ty,
+                                result_ty: self.render_type(&self.ctx.apply(&source_ty)),
+                                binding: binding.name.clone(),
+                                span: binding.source.span,
+                            });
+                        }
+                        _ => {
+                            self.errors.push(TypeError::WithNeedsElementOrBox {
+                                place: Self::source_text_for(&binding.source)
+                                    .unwrap_or_else(|| "this".to_string()),
+                                ty: self.render_type(&self.ctx.apply(&source_ty)),
+                                binding: binding.name.clone(),
+                                span: binding.source.span,
+                            });
+                        }
+                    }
+                }
+                if !names_a_lock && Self::type_is_shared(&source_ty, &self.types) {
+                    self.errors.push(TypeError::BareSharedWith {
+                        name: Self::source_text_for(&binding.source)
+                            .unwrap_or_else(|| "shared".to_string()),
+                        binding: binding.name.clone(),
+                        span: binding.source.span,
+                    });
+                }
+                // Bindings are mutable, with one exception: conc.sync/R1 —
+                // a shared read lock permits concurrent readers, so its
+                // binding is read-only and never writes back. Mutation
+                // through it is rejected at the mutation site.
+                let is_read_lock = matches!(
+                    &binding.source.kind,
+                    ExprKind::MethodCall { object, method, .. }
+                        if method == "read" && self.expr_is_shared(object)
+                );
+                guard_elem_types.insert(binding.name.clone(), elem_ty.clone());
+                // An element of a read-only binding is read-only too: the
+                // block writes it back into the source. `with m[1] as p
+                // { p.x = 9 }` on a `let m` changed `m`.
+                let read_only_source = indexes
+                    && Self::root_ident_name(&binding.source).is_some_and(|root| {
+                        matches!(
+                            self.lookup_binding_kind(&root),
+                            Some(super::BindingKind::Let
+                                | super::BindingKind::Param
+                                | super::BindingKind::ModuleConst
+                                | super::BindingKind::WithRead
+                                | super::BindingKind::Bound(_))
+                        )
+                    });
+                if is_read_lock {
+                    self.define_local_with_read(binding.name.clone(), elem_ty);
+                } else if read_only_source {
+                    self.define_local_bound(
+                        binding.name.clone(),
+                        elem_ty,
+                        super::BoundFrom::ReadOnlySource,
+                    );
+                } else {
+                    self.define_local(binding.name.clone(), elem_ty);
+                }
+            }
+            // A guard is access to the box's payload for this block only,
+            // not a value (mem.shared-rack-heap, "Why scoped access, not guards") —
+            // the bare identifier can't be the block's own produced value
+            // when the payload is a struct/enum. A field read or a method
+            // call already produces an independent value, so only the
+            // plain identifier is checked. Reads `e` without walking it,
+            // so it stays outside the single walk below.
+            if let Some(last) = body.last() {
+                if let StmtKind::Expr(e) = &last.kind {
+                    if let ExprKind::Ident(name) = &e.kind {
+                        if let Some(elem_ty) = guard_elem_types.get(name) {
+                            if let Some(type_name) = self.guard_escape_type_name(elem_ty) {
+                                self.errors.push(TypeError::WithGuardEscapes {
+                                    name: name.clone(),
+                                    type_name,
+                                    span: e.span,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            let result = self.check_block_body(body);
+            self.pop_scope();
+            result
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_array_repeat_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::ArrayRepeat { value, count } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            let elem_ty = self.infer_expr(value);
+            // A length is a `usize`: `[0; -1]` asked the interpreter for
+            // a capacity that overflowed and got native killed for memory.
+            let count_ty = self.infer_expr_expecting(count, &Type::Usize);
+            if let Err(e) = self.unify(&Type::Usize, &count_ty, count.span) {
+                self.errors.push(e);
+            }
+            // A literal, or a module const naming one (`[0; N]`). A local
+            // of the same name is not the const; the const itself sits in
+            // the outermost scope as a `ModuleConst`. Anything else has no
+            // length to put in the type: a placeholder 0 unified with any
+            // array, and natively there was nothing to lower it to (#2057).
+            // A literal that doesn't fit a `usize` (`-1`) was just
+            // reported, and an array of that length has no layout, so the
+            // expression has no type to hand on (#2051).
+            let known = match &count.kind {
+                ExprKind::Int(n, _) => match usize::try_from(*n) {
+                    Ok(n) => Some(n),
+                    Err(_) => return Type::Error,
+                },
+                ExprKind::Ident(name) if self.names_module_const(name) => self.types.const_length(name),
+                _ => None,
+            };
+            // A `comptime N` parameter sizes it as `N`, which each instance
+            // has a number for.
+            let len = match (known, &count.kind) {
+                (Some(n), _) => ArrayLen::Known(n),
+                (None, ExprKind::Ident(name)) if self.current_comptime_params.contains(name) => {
+                    ArrayLen::Of(Box::new(Type::UnresolvedNamed(name.clone())))
+                }
+                (None, _) => {
+                    self.errors.push(TypeError::ArrayRepeatCount { span: count.span });
+                    return Type::Error;
+                }
+            };
+            let ty = Type::Array { elem: Box::new(elem_ty), len };
+            self.pending_value_sizes.push((ty.clone(), expr.span, self.types.type_params_in_scope()));
+            ty
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_null_coalesce_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::NullCoalesce { value, default } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            // ER16b: `try f() ?? v` is the composite for a flat `T? or E`.
+            // Tell the `try` it's the left half, so ER47 lets it through.
+            if matches!(value.kind, ExprKind::Try { .. }) {
+                self.flat_try_sites.insert(value.id);
+            }
+            // `m[k] ?? d` is the mistake worth its own advice, and the
+            // syntax that identifies it is gone by the time the operand's
+            // type settles (#645).
+            if matches!(value.kind, ExprKind::Index { .. }) {
+                self.coalesce_index_operands.insert(expr.id);
+            }
+            let val_ty = self.infer_expr(value);
+            let resolved_val = self.ctx.apply(&val_ty);
+
+            // ER12: `?` marks absence. A result's other branch is an error,
+            // and dropping it should say so.
+            if let Type::Result { err, .. } = &resolved_val {
+                if **err != Type::None && !matches!(**err, Type::Var(_) | Type::Error) {
+                    self.errors.push(TypeError::CoalesceOnResult {
+                        found: resolved_val.clone(),
+                        span: expr.span,
+                    });
+                    return Type::Error;
+                }
+            }
+
+            let def_ty = self.infer_expr(default);
+
+            // ER12 from the other side: `??` supplies the value for a
+            // miss, so an operand that can't miss leaves the fallback
+            // dead. Reported here, while the type is already concrete,
+            // rather than left to the solver — its unify against a
+            // synthesized `T or _` blamed a shape the program never had.
+            // Handing back the operand's own type also keeps the binding
+            // typed, so the second error about the binding stops (#662).
+            if !self.coalesce_operand_can_be_absent(&resolved_val) {
+                self.errors.push(TypeError::CoalesceOnNonOptional {
+                    found: resolved_val.clone(),
+                    from_index: self.coalesce_index_operands.contains(&expr.id),
+                    value_span: value.span,
+                    default_span: default.span,
+                    span: expr.span,
+                });
+                return resolved_val;
+            }
+
+            // Which of ER14a's three cases applies turns on the right
+            // side's shape, and a method-call return type often isn't
+            // known yet. Hand the whole decision to the solver.
+            let result = self.ctx.fresh_var();
+            // A default that never finishes — `?? { continue }`,
+            // `?? return e` — can only leave the payload, and the operand's
+            // type already says what that is. Settled now rather than by the
+            // solver, because what comes next may need it: a `match` on the
+            // result with bare `Insert(a, b)` arms types `b` from it, and
+            // with a variable there `b` stayed one and native couldn't call
+            // a method on it.
+            if let (Some(inner), Type::Never) = (resolved_val.as_option(), self.ctx.apply(&def_ty)) {
+                let inner = inner.clone();
+                let _ = self.unify(&result, &inner, expr.span);
+            }
+            // The default stands in for the payload, so an erased payload
+            // type boxes it, the way a `catch` handler's value is boxed.
+            if !Self::is_any_cast(default) {
+                self.pending_interface_coercions.push((default.id, result.clone(), def_ty.clone()));
+            }
+            self.ctx.add_constraint(TypeConstraint::Coalesce {
+                node: expr.id,
+                value: val_ty,
+                default: def_ty,
+                result: result.clone(),
+                value_span: value.span,
+                default_span: default.span,
+                span: expr.span,
+            });
+            result
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_optional_field_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::OptionalField { object, field } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            let inferred = self.infer_expr(object);
+            let obj_ty = self.ctx.apply(&inferred);
+            let field_ty = self.ctx.fresh_var();
+            self.ctx.add_constraint(TypeConstraint::HasField {
+                // The solver peels exactly one optional layer once the
+                // object's type is known, and rejects a non-optional.
+                through_chain: true,
+                ty: obj_ty,
+                field: field.clone(),
+                expected: field_ty.clone(),
+                span: expr.span,
+                self_type: self.current_self_type.clone(),
+            });
+            // Flatten: a field that is already `T?` stays one layer deep
+            // (OPT10). That can't be decided here — `field_ty` is the fresh
+            // variable the `HasField` above will fill in, so asking "is it
+            // an option?" now always answers no and the chain came out
+            // `T??` (#938). Defer it: `OptionalChain` settles once the
+            // field's type does.
+            let result = self.ctx.fresh_var();
+            self.ctx.add_constraint(TypeConstraint::OptionalChain {
+                field: field_ty,
+                result: result.clone(),
+                span: expr.span,
+            });
+            result
+        };
+        self.settle_expr_kind(expr, ty)
+    }
+
+    #[inline(never)]
+    fn infer_select_expr(&mut self, expr: &Expr) -> Type {
+        let ExprKind::Select { arms, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ty = {
+            if arms.is_empty() {
+                self.errors.push(TypeError::GenericError(
+                    "select must have at least one arm".to_string(),
+                    expr.span,
+                ));
+                return Type::Unit;
+            }
+            let mut result_ty: Option<Type> = None;
+            for arm in arms {
+                // A receive arm binds its value for the body only, so each
+                // arm gets its own scope. Skipping the binding left `v` as a
+                // free variable, which spread to the whole select's type and
+                // came out as "couldn't work out the type of" the binding it
+                // fed (#620).
+                self.push_scope();
+                match &arm.kind {
+                    rask_ast::expr::SelectArmKind::Recv { channel, binding } => {
+                        let chan_ty = self.infer_expr(channel);
+                        let elem = self.channel_end_element(&chan_ty, "Receiver", channel.span);
+                        self.define_local(binding.clone(), elem);
+                    }
+                    rask_ast::expr::SelectArmKind::Send { channel, value } => {
+                        let chan_ty = self.infer_expr(channel);
+                        let elem = self.channel_end_element(&chan_ty, "Sender", channel.span);
+                        let value_ty = self.infer_expr(value);
+                        let _ = self.unify(&elem, &value_ty, value.span);
+                    }
+                    rask_ast::expr::SelectArmKind::Default => {}
+                }
+                let body_ty = self.infer_expr(&arm.body);
+                self.pop_scope();
+                if let Some(ref prev) = result_ty {
+                    let _ = self.unify(prev, &body_ty, arm.body.span);
+                } else {
+                    result_ty = Some(body_ty);
+                }
+            }
+            let arms_ty = result_ty.unwrap_or(Type::Unit);
+            // A select that can wait can end without running an arm: every
+            // channel closed, or the task cancelled. One with a `_:` arm
+            // never waits, so it always runs one.
+            let has_default = arms
+                .iter()
+                .any(|a| matches!(a.kind, rask_ast::expr::SelectArmKind::Default));
+            if has_default {
+                arms_ty
+            } else {
+                Type::Result { ok: Box::new(arms_ty), err: Box::new(self.select_error_type()) }
+            }
+        };
+        self.settle_expr_kind(expr, ty)
     }
 
 
@@ -4325,7 +4569,15 @@ impl TypeChecker {
         return Some(ret);
     }
 
-    pub(super) fn check_method_call(
+    /// The part of `check_method_call` for a receiver that is a name rather
+    /// than a value: a package, a primitive or stdlib type, a type parameter,
+    /// an interface, an enum variant (`Vec.new()`, `Shape.Circle(1)`). `None`
+    /// means the receiver is a value and the caller goes on to check it.
+    ///
+    /// Its own function so that the frame a method chain pays at every level
+    /// holds only what a value receiver needs (#2090).
+    #[inline(never)]
+    fn check_method_call_on_a_name(
         &mut self,
         call_id: NodeId,
         object: &Expr,
@@ -4333,25 +4585,7 @@ impl TypeChecker {
         args: &[CallArg],
         type_args: Option<&[TypeExpr]>,
         span: Span,
-    ) -> Type {
-        self.method_call_args.insert(call_id, args.iter().map(|a| a.expr.id).collect());
-        let written = match object.name() {
-            Some(o) => format!("{o}.{method}"),
-            None => method.to_string(),
-        };
-        self.check_argument_lending(&written, Some(object), args);
-        self.note_arg_labels(call_id, written, args, span);
-        // A module (`os.args()`, `cli.Parser.new(…)`) is bound like a local
-        // but names a namespace, not a value.
-        let on_value = Self::root_ident_name(object).is_some_and(|root| {
-            self.lookup_local(&root).is_some() && self.types.module_named(&root).is_none()
-        }) || !matches!(object.kind, ExprKind::Ident(_) | ExprKind::GenericName { .. } | ExprKind::Field { .. });
-        let on_type = matches!(object.kind, ExprKind::Ident(_) | ExprKind::GenericName { .. })
-            && object.name().is_some_and(|n| {
-                self.lookup_local(n).is_none() && self.types.get_type_id(n).is_some()
-            });
-        self.note_method_call(call_id, span, on_value, on_type);
-
+    ) -> Option<Type> {
         // AN8: a `get<A>()` that reaches here wasn't field-projected — the
         // projection is handled in `check_field_access` and never recurses into
         // the receiver. So this is a bare read: a binding, an argument, a
@@ -4366,7 +4600,7 @@ impl TypeChecker {
                         why: "there is no annotation value to hold — `get` splices the field's constant, so a read that names no field has no result [type.annotations/AN6, AN8]",
                         span,
                     });
-                    return Type::Error;
+                    return Some(Type::Error);
                 }
             }
         }
@@ -4392,11 +4626,11 @@ impl TypeChecker {
         // `libpkg.make()` reported "couldn't work out the type of `d`", and
         // annotating `d` moved the complaint to `t` (#1112).
         if let Some(ret) = self.check_package_call(call_id, object, args, span) {
-            return ret;
+            return Some(ret);
         }
 
         if let Some(ret) = self.check_unknown_module_function(object, method, args, span) {
-            return ret;
+            return Some(ret);
         }
 
         // Primitive type namespace: `char.from_u32(n)`. The name is a type
@@ -4422,7 +4656,7 @@ impl TypeChecker {
                         span,
                         call_node: Some(call_id),
                     });
-                    return ret_ty;
+                    return Some(ret_ty);
                 }
             }
         }
@@ -4448,7 +4682,7 @@ impl TypeChecker {
                     span,
                     call_node: Some(call_id),
                 });
-                return ret_ty;
+                return Some(ret_ty);
             }
         }
 
@@ -4463,7 +4697,7 @@ impl TypeChecker {
                             method: method.to_string(),
                             span: object.span,
                         });
-                        return Type::Error;
+                        return Some(Type::Error);
                     }
                 }
             }
@@ -4567,7 +4801,7 @@ impl TypeChecker {
                     span,
                     call_node: Some(call_id),
                 });
-                return ret_ty;
+                return Some(ret_ty);
             }
         }
 
@@ -4665,8 +4899,41 @@ impl TypeChecker {
                         span,
                     });
                 }
-                return result_ty;
+                return Some(result_ty);
             }
+        }
+        None
+    }
+
+    pub(super) fn check_method_call(
+        &mut self,
+        call_id: NodeId,
+        object: &Expr,
+        method: &str,
+        args: &[CallArg],
+        type_args: Option<&[TypeExpr]>,
+        span: Span,
+    ) -> Type {
+        self.method_call_args.insert(call_id, args.iter().map(|a| a.expr.id).collect());
+        let written = match object.name() {
+            Some(o) => format!("{o}.{method}"),
+            None => method.to_string(),
+        };
+        self.check_argument_lending(&written, Some(object), args);
+        self.note_arg_labels(call_id, written, args, span);
+        // A module (`os.args()`, `cli.Parser.new(…)`) is bound like a local
+        // but names a namespace, not a value.
+        let on_value = Self::root_ident_name(object).is_some_and(|root| {
+            self.lookup_local(&root).is_some() && self.types.module_named(&root).is_none()
+        }) || !matches!(object.kind, ExprKind::Ident(_) | ExprKind::GenericName { .. } | ExprKind::Field { .. });
+        let on_type = matches!(object.kind, ExprKind::Ident(_) | ExprKind::GenericName { .. })
+            && object.name().is_some_and(|n| {
+                self.lookup_local(n).is_none() && self.types.get_type_id(n).is_some()
+            });
+        self.note_method_call(call_id, span, on_value, on_type);
+
+        if let Some(ret) = self.check_method_call_on_a_name(call_id, object, method, args, type_args, span) {
+            return ret;
         }
 
         // F3 with the receiver as one of the arguments: `b.absorb(b)` on a
