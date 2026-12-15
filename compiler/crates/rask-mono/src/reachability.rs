@@ -1244,6 +1244,16 @@ impl<'a> Monomorphizer<'a> {
 
     fn queue_custom_encodes(&mut self, ty: &Type, seen: &mut HashSet<rask_types::TypeId>) {
         let Some(typed) = self.typed else { return };
+        // A JsonValue held inside the value (a struct field, a `Vec` element,
+        // a payload) is written by its Rask encoder, the same one a bare
+        // `json.encode(v)` of it uses. Lowering names it there; nothing in
+        // the source does (#1784).
+        if typed.types.is_lang(ty, rask_types::LangItem::JsonValue) {
+            if let Some(call) = self.symbols.json_value_encoder(false, &typed.types) {
+                self.enqueue(call.qualified, call.type_args);
+            }
+            return;
+        }
         match ty {
             Type::Named(id) => {
                 if !seen.insert(*id) {
@@ -1289,6 +1299,7 @@ impl<'a> Monomorphizer<'a> {
                 }
             }
             Type::Result { ok, .. } => self.queue_custom_encodes(ok, seen),
+            Type::Array { elem, .. } => self.queue_custom_encodes(elem, seen),
             Type::Tuple(elems) => {
                 for e in elems {
                     self.queue_custom_encodes(e, seen);
@@ -1469,6 +1480,16 @@ impl<'a> Monomorphizer<'a> {
                 }
             }
             StmtKind::For { iter, body, .. } => {
+                // A range held in a value runs through its `as_sequence`, and
+                // nothing in the source calls it (#2167). A range written in
+                // the loop is a counter loop and needs no body.
+                if !matches!(iter.kind, ExprKind::Range { .. }) {
+                    if let (Some(typed), Some(ty)) = (self.typed, self.node_type(iter.id)) {
+                        if let Some(call) = self.symbols.range_sequence(&ty, &typed.types) {
+                            self.enqueue(call.qualified, call.type_args);
+                        }
+                    }
+                }
                 self.visit_expr(iter);
                 for s in body {
                     self.visit_stmt(s);

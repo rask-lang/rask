@@ -283,11 +283,13 @@ pub(super) fn primitive_type_constant(type_name: &str, field: &str, target: rask
         "i16" => MirType::I16,
         "i32" => MirType::I32,
         "i64" => MirType::I64,
+        "i128" => MirType::I128,
         "isize" => MirType::isize_ty(target),
         "u8" => MirType::U8,
         "u16" => MirType::U16,
         "u32" => MirType::U32,
         "u64" => MirType::U64,
+        "u128" => MirType::U128,
         "usize" => MirType::usize_ty(target),
         "f32" => MirType::F32,
         "f64" => MirType::F64,
@@ -295,6 +297,7 @@ pub(super) fn primitive_type_constant(type_name: &str, field: &str, target: rask
     };
     let value = match target.numeric_constant(type_name, field)? {
         Literal::Float(f) => MirConst::Float(f),
+        Literal::Int(n) if matches!(ty, MirType::I128 | MirType::U128) => MirConst::Int128(n),
         Literal::Int(n) => MirConst::Int(n as i64),
         _ => return None,
     };
@@ -1231,7 +1234,7 @@ impl<'a> MirLowerer<'a> {
             return None;
         }
         let (coll_op, _) = self.lower_expr(object).ok()?;
-        let (idx_op, _) = self.lower_expr(index).ok()?;
+        let idx_op = self.lower_index_of(object, index).ok()?;
         // Ptr, not the element type: an aggregate-typed destination is what
         // makes codegen copy the bytes into a slot, which is the copy being
         // avoided. The callee wants an address either way.
@@ -2128,6 +2131,8 @@ impl<'a> MirLowerer<'a> {
             let payload_ty = self.extract_payload_type(inner)
                 .unwrap_or_else(|| crate::fallback::unknown_type("lower/expr:2073"));
             let result_local = self.emit_option_payload(val, payload_ty.clone(), is_niche);
+            let checked_payload = self.ctx.lookup_raw_type(expr.id);
+            self.note_forced_part(inner, result_local, checked_payload.as_deref(), expr.span);
             Ok((MirOperand::Local(result_local), payload_ty))
         }
 
@@ -2137,7 +2142,7 @@ impl<'a> MirLowerer<'a> {
     fn comptime_len_here(&self, name: &str) -> Option<usize> {
         let n = self.ctx.comptime_len(name)?;
         let shadowed = self.locals.get(name).is_some_and(|(l, _)| {
-            self.const_facts.get(name).is_none_or(|(own, _)| !own.contains(l))
+            !self.const_facts.contains_key(name) || !self.builder.is_const(*l)
         });
         (!shadowed).then_some(n)
     }
@@ -2153,8 +2158,8 @@ impl<'a> MirLowerer<'a> {
                 self.comptime_len_here(name).and_then(|n| u32::try_from(n).ok())
             }
             ExprKind::Ident(name) => {
-                let (own, fact) = self.const_facts.get(name)?;
-                let still_the_const = self.locals.get(name).is_none_or(|(l, _)| own.contains(l));
+                let fact = self.const_facts.get(name)?;
+                let still_the_const = self.locals.get(name).is_none_or(|(l, _)| self.builder.is_const(*l));
                 match fact {
                     rask_ast::comptime_if::Fact::Int(n, _) if still_the_const => u32::try_from(*n).ok(),
                     _ => None,
@@ -3862,7 +3867,7 @@ impl<'a> MirLowerer<'a> {
     fn vec_element_address(&mut self, place: &Expr, object: &Expr, index: &Expr) -> Result<TypedOperand, LoweringError> {
         use crate::operand::BinOp as Op;
         let (vec, _) = self.lower_expr(object)?;
-        let (idx, _) = self.lower_expr(index)?;
+        let idx = self.lower_position(index)?;
         let elem_size = self
             .ctx
             .lookup_raw_type(place.id)
@@ -3946,7 +3951,7 @@ impl<'a> MirLowerer<'a> {
 
     fn lower_index(&mut self, expr: &Expr, object: &Expr, index: &Expr) -> Result<TypedOperand, LoweringError> {
             let (obj_op, obj_ty) = self.lower_expr(object)?;
-            let (idx_op, _) = self.lower_expr(index)?;
+            let idx_op = self.lower_index_of(object, index)?;
 
             // Fixed-size arrays: direct memory access (base + index * elem_size)
             if let MirType::Array { ref elem, len } = obj_ty {
@@ -5243,28 +5248,25 @@ impl<'a> MirLowerer<'a> {
             while let MirType::Option(inner) = payload_ty {
                 payload_ty = *inner;
             }
-            let (field_index, field_ty, byte_offset, field_size) =
-                if let MirType::Struct(StructLayoutId { id, .. }) = &payload_ty {
-                    if let Some(layout) = self.ctx.struct_layouts.get(*id as usize) {
-                        if let Some((idx, fl)) = layout.fields.iter().enumerate()
-                            .find(|(_, f)| f.name == *field)
-                        {
-                            let ft = self.ctx.type_to_mir(&fl.ty);
-                            if self.ctx.type_defs.is_linear_value(&fl.ty) {
-                                moving = Some(format!("{}?.{field}", Self::place_text(object)));
-                            }
-                            (idx as u32, ft, Some(fl.offset), Some(fl.size))
-                        } else {
-                            (0, payload_ty.clone(), None, None)
+            let struct_field = match &payload_ty {
+                MirType::Struct(StructLayoutId { id, .. }) => self.ctx.struct_layouts
+                    .get(*id as usize)
+                    .and_then(|layout| layout.fields.iter().enumerate().find(|(_, f)| f.name == *field))
+                    .map(|(idx, fl)| {
+                        if self.ctx.type_defs.is_linear_value(&fl.ty) {
+                            moving = Some(format!("{}?.{field}", Self::place_text(object)));
                         }
-                    } else {
-                        (0, payload_ty.clone(), None, None)
-                    }
-                } else {
-                    // Non-struct payload (rare — e.g. tuple). Fall back to
-                    // the old "just unwrap" shape so we don't regress.
-                    (0, payload_ty.clone(), None, None)
-                };
+                        (idx as u32, self.ctx.type_to_mir(&fl.ty), fl.offset, fl.size)
+                    }),
+                _ => None,
+            };
+            let tuple_field = || Self::resolve_tuple_field(&payload_ty, field, self.ctx.target())
+                .and_then(|(idx, ty, off, size)| Some((idx, ty, off?, size?)));
+            let Some((field_index, field_ty, byte_offset, field_size)) = struct_field.or_else(tuple_field) else {
+                return Err(LoweringError::InvalidConstruct(format!(
+                    "`?.{field}` on a payload of type {payload_ty:?} that has no field `{field}`"
+                )));
+            };
 
             // Flatten: if the field is already T?, the result stays T?
             // (matches check_expr.rs behavior). In that case the Some
@@ -5294,29 +5296,20 @@ impl<'a> MirLowerer<'a> {
                 (obj.clone(), field_ty.clone())
             } else {
                 let payload_local = self.emit_option_payload(obj.clone(), payload_ty.clone(), false);
-                if byte_offset.is_some() {
-                    let field_local = self.builder.alloc_temp(field_ty.clone());
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                        dst: field_local,
-                        rvalue: MirRValue::Field {
-                            base: MirOperand::Local(payload_local),
-                            field_index,
-                            byte_offset,
-                            access: field_size.map_or(FieldAccess::Word, FieldAccess::Sized),
-                        },
-                    }));
-                    if let Some(shown) = moving.take() {
-                        self.builder.note_moving_part(field_local, shown);
-                    }
-                    (MirOperand::Local(field_local), field_ty.clone())
-                } else {
-                    // Payload with no struct layout to find the field in. The
-                    // access can't be performed, so this keeps the older
-                    // "unwrap and pass the payload through" shape rather than
-                    // inventing a field read. No program in the corpus reaches
-                    // here and no reduction found one either (#367).
-                    (MirOperand::Local(payload_local), payload_ty.clone())
+                let field_local = self.builder.alloc_temp(field_ty.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: field_local,
+                    rvalue: MirRValue::Field {
+                        base: MirOperand::Local(payload_local),
+                        field_index,
+                        byte_offset: Some(byte_offset),
+                        access: FieldAccess::Sized(field_size),
+                    },
+                }));
+                if let Some(shown) = moving.take() {
+                    self.builder.note_moving_part(field_local, shown);
                 }
+                (MirOperand::Local(field_local), field_ty.clone())
             };
             if field_is_option {
                 // The result is the same `X?` shape: copy it through.
@@ -5457,7 +5450,7 @@ impl<'a> MirLowerer<'a> {
                     };
                     if let Some(map) = map {
                         let (obj_op, _) = self.lower_expr(object)?;
-                        let (idx_op, _) = self.lower_expr(index)?;
+                        let idx_op = self.lower_index_of(object, index)?;
                         let elem_ty = self.index_result_ty(&binding.source, object);
                         Some((obj_op, idx_op, map, elem_ty))
                     } else {
@@ -6462,8 +6455,9 @@ impl<'a> MirLowerer<'a> {
                             return Ok(Some(self.maybe_json_pretty(encoded, pretty)));
                         }
 
-                        // claims.input<T>(name) — build a claim's input (type.claims)
-                        if name == "claims" && method == "input" && args.len() == 1 {
+                        // claims.input<T>(name), claims.input_optional<T>(name) —
+                        // build a claim's input (type.claims) of the call's own type
+                        if name == "claims" && (method == "input" || method == "input_optional") && args.len() == 1 {
                             let Some(target) = self.ctx.lookup_raw_type(expr.id).filter(|t| !matches!(&**t, rask_types::Type::Var(_))) else {
                                 return Err(LoweringError::InvalidConstruct(
                                     "claims.input needs to know what to build".to_string(),

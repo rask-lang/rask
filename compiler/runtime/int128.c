@@ -198,6 +198,21 @@ _Noreturn void rask_panic_overflow_neg_i128(const char *file, int32_t line, int3
     rask_panic_at(file, line, col, buf);
 }
 
+// A 128-bit index outside i64 is past every collection's length, so the
+// narrowing step in front of the index panics here before the 64-bit check
+// could see a truncated value.
+void rask_panic_index_i128(rask_i128 index) {
+    char ib[RASK_I128_DIGITS];
+    rask_panic_fmt("index out of bounds: index is %s, past any length",
+                   i128_digits(index, ib + RASK_I128_DIGITS));
+}
+
+void rask_panic_index_u128(rask_u128 index) {
+    char ib[RASK_I128_DIGITS];
+    rask_panic_fmt("index out of bounds: index is %s, past any length",
+                   u128_digits(index, ib + RASK_I128_DIGITS));
+}
+
 static void fmt_cmp_u128(char *buf, size_t n, const char *what,
                         rask_u128 left, rask_u128 right, const char *op) {
     char lb[RASK_I128_DIGITS], rb[RASK_I128_DIGITS];

@@ -356,7 +356,7 @@ fn keeps_lent(chains: &Chains, body: &Body, expr: &Expr, object: &Expr, method: 
     })?;
     Some(TypeError::KeepsLentItems {
         terminal: method.to_string(),
-        elem: typed.types.resolve_type_names(&elem).to_string(),
+        elem: typed.types.display_type(&elem),
         lender: head,
         collection,
         span: expr.span,
@@ -381,7 +381,7 @@ fn zip_of_lent(typed: &TypedProgram, body: &Body, expr: &Expr) -> Option<TypeErr
         !matches!(elem, Type::Var(_) | Type::InterfaceObject { .. })
             && typed.types.copy_verdict_with(elem, &|n| body.is_param(n), &|n| body.is_copy_param(n)) != CopyVerdict::Copy
     })?;
-    Some(TypeError::ZipOfLentItems { elem: typed.types.resolve_type_names(elem).to_string(), span: expr.span })
+    Some(TypeError::ZipOfLentItems { elem: typed.types.display_type(elem), span: expr.span })
 }
 
 /// `T` out of a `Vec<T>`.

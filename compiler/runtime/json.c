@@ -15,6 +15,7 @@
 #include "rask_runtime.h"
 #include "value_shape.h"
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -764,6 +765,21 @@ static void json_store_int(void *dst, int64_t width, int64_t v) {
     }
 }
 
+// The range an integer kind holds, as `lo <= x < hi`, and how a message names
+// it ("a u16"). Every bound is a power of two, so a double holds it exactly.
+static const char *json_int_range(int64_t kind, double *lo, double *hi) {
+    switch (kind) {
+        case RASK_JSHAPE_I8:  *lo = -128.0;        *hi = 128.0;                  return "an i8";
+        case RASK_JSHAPE_I16: *lo = -32768.0;      *hi = 32768.0;                return "an i16";
+        case RASK_JSHAPE_I32: *lo = -2147483648.0; *hi = 2147483648.0;          return "an i32";
+        case RASK_JSHAPE_U8:  *lo = 0.0;           *hi = 256.0;                  return "a u8";
+        case RASK_JSHAPE_U16: *lo = 0.0;           *hi = 65536.0;                return "a u16";
+        case RASK_JSHAPE_U32: *lo = 0.0;           *hi = 4294967296.0;           return "a u32";
+        case RASK_JSHAPE_U64: *lo = 0.0;           *hi = 18446744073709551616.0; return "a u64";
+        default:              *lo = -9223372036854775808.0; *hi = 9223372036854775808.0; return "an i64";
+    }
+}
+
 static int json_decode_into_slot(void *dst, RaskJsonShape *shape,
                                  RaskJsonVal *v, const char *path);
 
@@ -1093,7 +1109,21 @@ static int json_decode_into_slot(void *dst, RaskJsonShape *shape,
         }
         default: {
             if (v->kind != RASK_JSON_NUM) break;
-            json_store_int(dst, shape->slot, (int64_t)v->as.num);
+            // A number that doesn't fit the type is an error, not its low
+            // bits (#1953). A fraction is cut toward zero first (std.json J2).
+            double whole = trunc(v->as.num);
+            double lo, hi;
+            const char *name = json_int_range(shape->kind, &lo, &hi);
+            if (!(whole >= lo && whole < hi)) {
+                json_fail(RASK_JSON_ERR_TYPE, "%s should be %s, found %.0f",
+                          path[0] ? path : "the value", name, whole);
+                return 0;
+            }
+            if (shape->kind == RASK_JSHAPE_U64) {
+                json_store_int(dst, shape->slot, (int64_t)(uint64_t)whole);
+            } else {
+                json_store_int(dst, shape->slot, (int64_t)whole);
+            }
             return 1;
         }
     }

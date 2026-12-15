@@ -108,6 +108,11 @@ impl<'a> MirLowerer<'a> {
         try_id: rask_ast::NodeId,
         inner: &Expr,
     ) -> Result<TypedOperand, LoweringError> {
+        // ER17: `try { … }` is the block's value. Each inner `try` leaves on
+        // its own; there is nothing left for this one to unwrap (#1810).
+        if matches!(inner.kind, ExprKind::Block(_)) {
+            return self.lower_expr(inner);
+        }
         // ER16a: the `try` may belong to a step inside the chain rather than to
         // the whole of it — `try read_file(p).len()` branches at the call and
         // hands `.len()` the payload. The checker worked out which step; arm it

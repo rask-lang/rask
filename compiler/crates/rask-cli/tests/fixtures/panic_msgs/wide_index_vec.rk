@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An i128 index past i64 must not wrap to a small position (#2103).
+func main() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(1)
+    v.push(2)
+    let big: i128 = 18446744073709551617
+    println("{v[big]}")
+}

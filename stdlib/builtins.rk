@@ -67,8 +67,12 @@ public func format(template: string) -> string {}
 /// `math.min` — this is the one way (std.math/G1). Takes both, since it
 /// hands one back: a number or a string is copied in, a type that moves is
 /// moved in.
+///
+/// It orders by `compare()`, the total order, and not by `<`: for floats `<`
+/// is IEEE, so a NaN made the answer depend on argument order and `-0.0`
+/// against `0.0` gave `0.0` (type.generics/CO4, type.operators/ORD3).
 public func min<T: Comparable>(take a: T, take b: T) -> T {
-    if a < b {
+    if a.compare(b) == Ordering.Less {
         return a
     }
     return b
@@ -76,7 +80,7 @@ public func min<T: Comparable>(take a: T, take b: T) -> T {
 
 /// The larger of two values (std.math/G2).
 public func max<T: Comparable>(take a: T, take b: T) -> T {
-    if a > b {
+    if a.compare(b) == Ordering.Greater {
         return a
     }
     return b

@@ -2141,6 +2141,7 @@ impl CodeGenerator {
             builder.set_stack_limit(gv);
         }
         builder.build()?;
+        let srclocs = builder.take_srclocs();
 
         // Temporary: dump CLIF IR for debugging
         if std::env::var("RASK_DUMP_CLIF").is_ok() {
@@ -2175,7 +2176,7 @@ impl CodeGenerator {
                 let inline_regions = self.inline_regions.get(&mir_fn.name)
                     .map(|v| v.as_slice()).unwrap_or(&[]);
                 if let Some(info) = crate::debug_info::collect_function_debug(
-                    compiled, body_id, mir_fn, inline_regions,
+                    compiled, &srclocs, body_id, mir_fn, inline_regions,
                     &self.struct_layouts, &self.enum_layouts, self.target(),
                 ) {
                     self.debug_srclocs.push(info);
@@ -2649,18 +2650,10 @@ impl CodeGenerator {
 
         // Emit DWARF debug info in debug builds
         if self.build_mode == BuildMode::Debug {
-            // One file only: a srcloc keeps a byte offset and not which file
-            // it is in, so a package's line table would mix files up (#2076).
-            let mut files = self.sources.files();
-            if let (Some((_, file)), None) = (files.next(), files.next()) {
-                let (line_map, source_file) = (&file.line_map, file.name.as_str());
-                let resolved = crate::debug_info::resolve_debug_info(
-                    &self.debug_srclocs, &product,
-                );
-                crate::debug_info::emit_dwarf(
-                    &mut product.object, &resolved, line_map, source_file,
-                )?;
-            }
+            let resolved = crate::debug_info::resolve_debug_info(
+                &self.debug_srclocs, &product,
+            );
+            crate::debug_info::emit_dwarf(&mut product.object, &resolved, &self.sources)?;
         }
 
         let bytes = product.emit()

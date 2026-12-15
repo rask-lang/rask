@@ -23,6 +23,8 @@ pub enum LangItem {
     /// `Sequence<T>` and `SequenceMut<T>`: nominal, but a closure at run time.
     Sequence,
     SequenceMut,
+    /// `Range<T>`. A loop over a range held in a value runs its `as_sequence`.
+    Range,
 }
 
 impl LangItem {
@@ -40,6 +42,7 @@ impl LangItem {
             "task_handle" => LangItem::TaskHandle,
             "sequence" => LangItem::Sequence,
             "sequence_mut" => LangItem::SequenceMut,
+            "range" => LangItem::Range,
             _ => return None,
         })
     }

@@ -29,6 +29,9 @@ enum JsonScalar {
     Bool,
     F64,
     I64,
+    /// A `u64` or `usize`: past i64::MAX it is a big positive number, so it
+    /// can't share the signed formatter (#1967).
+    U64,
 }
 
 impl<'a> MirLowerer<'a> {
@@ -390,6 +393,10 @@ impl<'a> MirLowerer<'a> {
             _ if self.ctx.is_text(ty) => JsonScalar::String,
             Type::Bool => JsonScalar::Bool,
             Type::F32 | Type::F64 => JsonScalar::F64,
+            // `usize` is a u64 on a 64-bit target and narrower than one on a
+            // 32-bit target, where the signed formatter is already right.
+            Type::U64 => JsonScalar::U64,
+            Type::Usize if self.ctx.target().pointer_bits() == 64 => JsonScalar::U64,
             _ => JsonScalar::I64,
         };
         self.emit_json_scalar(sink, value, scalar);
@@ -424,6 +431,7 @@ impl<'a> MirLowerer<'a> {
             Some(MirType::Buffer) => JsonScalar::String,
             Some(MirType::Bool) => JsonScalar::Bool,
             Some(MirType::F32 | MirType::F64) => JsonScalar::F64,
+            Some(MirType::U64) => JsonScalar::U64,
             _ => JsonScalar::I64,
         };
         self.emit_json_scalar(sink, value, scalar);
@@ -482,7 +490,9 @@ impl<'a> MirLowerer<'a> {
     /// f32 is written as the double it widens to.
     fn emit_json_scalar(&mut self, sink: &JsonSink, value: crate::LocalId, scalar: JsonScalar) {
         let value = match scalar {
-            JsonScalar::I64 => self.to_slot_width(MirOperand::Local(value), &MirType::I64),
+            JsonScalar::I64 | JsonScalar::U64 => {
+                self.to_slot_width(MirOperand::Local(value), &MirType::I64)
+            }
             JsonScalar::F64 => self.to_slot_width(MirOperand::Local(value), &MirType::F64),
             JsonScalar::String | JsonScalar::Bool => MirOperand::Local(value),
         };
@@ -491,6 +501,7 @@ impl<'a> MirLowerer<'a> {
             JsonScalar::Bool => "bool",
             JsonScalar::F64 => "f64",
             JsonScalar::I64 => "i64",
+            JsonScalar::U64 => "u64",
         };
         let (func, args) = match sink {
             JsonSink::Field { buf, key } => (
@@ -506,8 +517,9 @@ impl<'a> MirLowerer<'a> {
                 let helper = match scalar {
                     JsonScalar::String => "rask_json_encode_string",
                     JsonScalar::Bool => "rask_bool_to_string",
-                    JsonScalar::F64 => "rask_f64_to_string",
+                    JsonScalar::F64 => "rask_json_encode_f64",
                     JsonScalar::I64 => "rask_json_encode_i64",
+                    JsonScalar::U64 => "rask_json_encode_u64",
                 };
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: Some(*dst),

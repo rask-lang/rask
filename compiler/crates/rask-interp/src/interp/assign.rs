@@ -234,6 +234,7 @@ impl Interpreter {
 
     /// Assign `value` into `container[idx]`.
     fn assign_index(&mut self, container: &Value, idx: &Value, value: Value) -> Result<(), RuntimeError> {
+        let idx = &super::eval_expr::narrow_position(container, idx.clone())?;
         // `p[i] = v` is `*p.add(i) = v`.
         if let (Value::RawPtr(p), Value::Int(i, _)) = (container, idx) {
             return p.stepped(*i as i64).write(value);
@@ -276,6 +277,7 @@ impl Interpreter {
         field_chain: &[String],
         value: Value,
     ) -> Result<(), RuntimeError> {
+        let idx = &super::eval_expr::narrow_position(container, idx.clone())?;
         if let (Value::RawPtr(p), Value::Int(i, _)) = (container, idx) {
             return self.assign_nested_field(&Value::RawPtr(p.stepped(*i as i64)), field_chain, value);
         }

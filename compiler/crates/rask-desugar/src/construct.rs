@@ -55,6 +55,17 @@ struct Shapes {
 }
 
 impl Shapes {
+    /// Does a bare name in a pattern read as a type? Resolution hasn't run, so
+    /// this is a guess for a fix hint only: a declared struct or enum, a
+    /// primitive, or a capitalised name.
+    fn names_type(&self, name: &str) -> bool {
+        self.structs.contains_key(name)
+            || self.enums.contains_key(name)
+            || rask_ast::primitives::is_scalar(name)
+            || rask_ast::primitives::is_string_valued(name)
+            || name.starts_with(|c: char| c.is_ascii_uppercase())
+    }
+
     fn collect(decls: &[Decl], stdlib: &[Decl]) -> Shapes {
         let mut shapes = Shapes::default();
         // The stdlib first, so a program's own `Handle` replaces the stdlib's.
@@ -214,12 +225,14 @@ fn suggestion(fields: &[Field], index: usize, value: &str) -> String {
 
 /// What to write for a bare `name` in a pattern that isn't a field's name.
 ///
-/// Usually `field: name`, which tests the field for that type. When the field
-/// is exactly that type there is nothing to test, and `field: name` is E0423,
-/// so the fix is the bare field.
-fn bare_pattern_fix(fields: &[Field], index: usize, name: &str) -> String {
+/// A name that reads as a type is a test of the field: `field: name`. When the
+/// field is exactly that type there is nothing to test, and `field: name` is
+/// E0423, so the fix is the bare field. Any other name is a binding the field
+/// should go to: `field as name`. A rename written `field: name` is E0100.
+fn bare_pattern_fix(fields: &[Field], index: usize, name: &str, names_type: bool) -> String {
     let exact = |f: &Field| matches!(&f.ty, TypeExpr::Named { path, args } if args.is_empty() && path.as_slice() == [name]);
     match fields.get(index).or(fields.first()) {
+        Some(f) if !names_type => format!("`{} as {}` to bind it, or just `{}`", f.name, name, f.name),
         Some(f) if exact(f) => {
             format!("`{}`, since the field there is already of type `{}`", f.name, name)
         }
@@ -430,7 +443,7 @@ impl Construct<'_> {
                 }
                 PatternKind::Ident(n) => format!(
                     "`{}` has no field `{}`: a bare name binds the field it names. Write {}",
-                    name, n, bare_pattern_fix(&declared, i, n)
+                    name, n, bare_pattern_fix(&declared, i, n, self.shapes.names_type(n))
                 ),
                 _ => format!("`{}(…)` matches its fields by name. Write {}", name, suggestion(&declared, i, "…")),
             };

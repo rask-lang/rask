@@ -618,6 +618,9 @@ int32_t     rask_u128_div(RaskU128 a, RaskU128 b, RaskU128 *out);
 int32_t     rask_u128_rem(RaskU128 a, RaskU128 b, RaskU128 *out);
 void        rask_i128_to_string(RaskStr *out, RaskI128 val);
 void        rask_u128_to_string(RaskStr *out, RaskU128 val);
+// A 128-bit index that doesn't fit i64 (see the narrowing in MIR lowering).
+RASK_PANICS void rask_panic_index_i128(RaskI128 index);
+RASK_PANICS void rask_panic_index_u128(RaskU128 index);
 void        rask_print_i128(RaskI128 val);
 void        rask_print_u128(RaskU128 val);
 void        rask_eprint_i128(RaskI128 val);
@@ -1163,6 +1166,7 @@ typedef struct RaskJsonBuf RaskJsonBuf;
 RaskJsonBuf *rask_json_buf_new(void);
 void         rask_json_buf_add_string(RaskJsonBuf *buf, const RaskStr *key, const RaskStr *val);
 void         rask_json_buf_add_i64(RaskJsonBuf *buf, const RaskStr *key, int64_t val);
+void         rask_json_buf_add_u64(RaskJsonBuf *buf, const RaskStr *key, uint64_t val);
 void         rask_json_buf_add_f64(RaskJsonBuf *buf, const RaskStr *key, double val);
 void         rask_json_buf_add_bool(RaskJsonBuf *buf, const RaskStr *key, int64_t val);
 void         rask_json_buf_add_raw(RaskJsonBuf *buf, const RaskStr *key, const RaskStr *raw_json);
@@ -1170,6 +1174,8 @@ void         rask_json_buf_finish(RaskStr *out, RaskJsonBuf *buf);
 
 void         rask_json_encode_string(RaskStr *out, const RaskStr *s);
 void         rask_json_encode_i64(RaskStr *out, int64_t val);
+void         rask_json_encode_u64(RaskStr *out, uint64_t val);
+void         rask_json_encode_f64(RaskStr *out, double val);
 // The compact encoding of a struct, indented the way `json.encode_pretty` prints.
 void         rask_json_pretty(RaskStr *out, const RaskStr *compact);
 
@@ -1178,6 +1184,7 @@ RaskJsonBuf *rask_json_buf_new_array(void);
 void         rask_json_buf_array_add_raw(RaskJsonBuf *buf, const RaskStr *raw_json);
 void         rask_json_buf_array_add_string(RaskJsonBuf *buf, const RaskStr *val);
 void         rask_json_buf_array_add_i64(RaskJsonBuf *buf, int64_t val);
+void         rask_json_buf_array_add_u64(RaskJsonBuf *buf, uint64_t val);
 void         rask_json_buf_array_add_f64(RaskJsonBuf *buf, double val);
 void         rask_json_buf_array_add_bool(RaskJsonBuf *buf, int64_t val);
 void         rask_json_buf_finish_array(RaskStr *out, RaskJsonBuf *buf);

@@ -446,7 +446,11 @@ fn compute_layouts(
             // fields typed by it get the right size. Without this a
             // `type Name = string` field was sized 8 instead of 16 and the
             // struct's later fields overlapped it (#445).
-            TypeDef::NominalAlias { underlying, .. } => type_size_align(underlying, &layout_cache),
+            TypeDef::NominalAlias { underlying, .. } => {
+                // A field of one is a float to the C ABI when what it wraps is.
+                layout_cache.note_nominal(id, underlying);
+                type_size_align(underlying, &layout_cache)
+            }
             TypeDef::Interface { .. } | TypeDef::Primitive { .. } => continue,
         };
         if !declared_size {

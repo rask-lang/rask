@@ -81,6 +81,10 @@ impl Target {
     /// `isize` take this target's width. One table for the checker, MIR and
     /// the interpreter, so a constant pattern and the value it's compared
     /// with can't disagree.
+    ///
+    /// Integers come back in an `i128`, so `u128.MAX` is carried as its bit
+    /// pattern, as a `u128` literal past `i128::MAX` is (#800); the reader
+    /// knows the type and reads it back unsigned.
     pub fn numeric_constant(&self, type_name: &str, field: &str) -> Option<crate::expr::Literal> {
         use crate::expr::Literal;
         if matches!(type_name, "f32" | "f64") {
@@ -113,6 +117,8 @@ impl Target {
             "u16" => (0, u16::MAX.into()),
             "u32" => (0, u32::MAX.into()),
             "u64" => (0, u64::MAX.into()),
+            "i128" => (i128::MIN, i128::MAX),
+            "u128" => (0, u128::MAX as i128),
             _ => return None,
         };
         Some(Literal::Int(match field {
@@ -173,6 +179,17 @@ pub const C_SCALARS: &[&str] = &[
     "c_char", "c_short", "c_ushort", "c_int", "c_uint",
     "c_long", "c_ulong", "c_longlong", "c_ulonglong", "c_size", "c_ssize",
 ];
+
+/// C names that are not scalars of their own here because Rask already has a
+/// fixed-width primitive of exactly that size, paired with that primitive.
+pub const C_PRIMITIVE_SPELLINGS: &[(&str, &str)] = &[
+    ("c_uchar", "u8"), ("c_schar", "i8"), ("c_float", "f32"), ("c_double", "f64"),
+];
+
+/// The primitive to write instead of a `c_*` name, when there is one.
+pub fn c_primitive_spelling(name: &str) -> Option<&'static str> {
+    C_PRIMITIVE_SPELLINGS.iter().find(|(c, _)| *c == name).map(|(_, p)| *p)
+}
 
 /// Whether `name` is one of the C scalar names. Target-independent: what it
 /// stands for is `Target::c_type_spelling`'s to say.

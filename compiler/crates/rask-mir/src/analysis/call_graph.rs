@@ -79,45 +79,90 @@ impl CallGraph {
     }
 }
 
-/// Find all functions participating in cycles (direct or mutual recursion).
+/// Functions that sit on a call cycle: a strongly connected component with
+/// more than one member, or a function that calls itself.
+///
+/// This used to be a DFS that, on finding a back edge, marked only the two
+/// functions at its ends. In `a → b → c → a` it marked `a` and `c` and left
+/// `b` out, and which two it marked depended on where the walk started, which
+/// was `HashMap` order. So the inliner saw a different set of recursive
+/// functions from run to run, and the same program compiled to different MIR
+/// (#2168). Tarjan's algorithm gives every member of every cycle, whatever
+/// the visiting order. Iterative, so a deep call chain can't overflow the stack.
 fn find_recursive(callees: &HashMap<String, HashSet<String>>) -> HashSet<String> {
+    let mut names: Vec<&str> = callees.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    let id_of: HashMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+    let edges: Vec<Vec<usize>> = names
+        .iter()
+        .map(|n| {
+            let mut out: Vec<usize> =
+                callees[*n].iter().filter_map(|c| id_of.get(c.as_str()).copied()).collect();
+            out.sort_unstable();
+            out
+        })
+        .collect();
+
+    const UNSEEN: usize = usize::MAX;
+    let n = names.len();
+    let mut index = vec![UNSEEN; n];
+    let mut low = vec![0usize; n];
+    let mut on_stack = vec![false; n];
+    let mut stack: Vec<usize> = Vec::new();
+    let mut next_index = 0usize;
     let mut recursive = HashSet::new();
-    let mut visited = HashSet::new();
-    let mut on_stack = HashSet::new();
 
-    for name in callees.keys() {
-        if !visited.contains(name.as_str()) {
-            dfs_find_cycles(name, callees, &mut visited, &mut on_stack, &mut recursive);
+    for root in 0..n {
+        if index[root] != UNSEEN {
+            continue;
         }
-    }
+        // Each frame: the node and how many of its edges have been followed.
+        let mut work: Vec<(usize, usize)> = vec![(root, 0)];
+        index[root] = next_index;
+        low[root] = next_index;
+        next_index += 1;
+        stack.push(root);
+        on_stack[root] = true;
 
-    recursive
-}
-
-fn dfs_find_cycles(
-    node: &str,
-    callees: &HashMap<String, HashSet<String>>,
-    visited: &mut HashSet<String>,
-    on_stack: &mut HashSet<String>,
-    recursive: &mut HashSet<String>,
-) {
-    visited.insert(node.to_string());
-    on_stack.insert(node.to_string());
-
-    if let Some(edges) = callees.get(node) {
-        for callee in edges {
-            if on_stack.contains(callee.as_str()) {
-                // Found a cycle — mark all nodes on the stack path as recursive.
-                // Conservative: mark both the current node and the back-edge target.
-                recursive.insert(callee.clone());
-                recursive.insert(node.to_string());
-            } else if !visited.contains(callee.as_str()) {
-                dfs_find_cycles(callee, callees, visited, on_stack, recursive);
+        while let Some(&mut (v, ref mut edge)) = work.last_mut() {
+            if *edge < edges[v].len() {
+                let w = edges[v][*edge];
+                *edge += 1;
+                if index[w] == UNSEEN {
+                    index[w] = next_index;
+                    low[w] = next_index;
+                    next_index += 1;
+                    stack.push(w);
+                    on_stack[w] = true;
+                    work.push((w, 0));
+                } else if on_stack[w] {
+                    low[v] = low[v].min(index[w]);
+                }
+                continue;
+            }
+            work.pop();
+            if let Some(&(parent, _)) = work.last() {
+                low[parent] = low[parent].min(low[v]);
+            }
+            if low[v] == index[v] {
+                let mut component = Vec::new();
+                loop {
+                    let w = stack.pop().expect("Tarjan stack holds the component");
+                    on_stack[w] = false;
+                    component.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                let cyclic = component.len() > 1 || edges[v].contains(&v);
+                if cyclic {
+                    recursive.extend(component.into_iter().map(|i| names[i].to_string()));
+                }
             }
         }
     }
 
-    on_stack.remove(node);
+    recursive
 }
 
 #[cfg(test)]
@@ -222,6 +267,26 @@ mod tests {
         let cg = CallGraph::build(&fns);
         assert!(cg.is_recursive("is_even"));
         assert!(cg.is_recursive("is_odd"));
+    }
+
+    /// Every member of a longer cycle is recursive, wherever the walk starts,
+    /// and a function the cycle calls out to isn't (#2168).
+    #[test]
+    fn every_member_of_a_three_cycle_is_recursive() {
+        for order in [["a", "b", "c"], ["b", "c", "a"], ["c", "a", "b"]] {
+            let calls = |n: &str| match n {
+                "a" => vec!["b"],
+                "b" => vec!["c", "leaf"],
+                _ => vec!["a"],
+            };
+            let mut fns: Vec<MirFunction> = order.iter().map(|n| make_func(n, &calls(n))).collect();
+            fns.push(make_func("leaf", &[]));
+            let cg = CallGraph::build(&fns);
+            for n in ["a", "b", "c"] {
+                assert!(cg.is_recursive(n), "{n} is on the cycle");
+            }
+            assert!(!cg.is_recursive("leaf"));
+        }
     }
 
     #[test]

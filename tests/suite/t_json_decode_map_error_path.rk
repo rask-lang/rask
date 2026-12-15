@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A decode error inside a top-level Map names the entry `key a`, on both
+// backends (#1954). Native said `key a`, the interpreter `field a`. A map's
+// entries are keys, not fields, so `key` it is; a map reached through a struct
+// field is `field by_name.db` on both, unchanged.
+
+import json
+
+struct Port {
+    value: u16
+}
+
+struct Config {
+    by_name: Map<string, Port>
+}
+
+func failure<T: Decode>(text: string) -> string {
+    let _v = json.decode<T>(text) catch e => {
+        return e.message()
+    }
+    return "ok"
+}
+
+test "a top-level map names its keys" {
+    assert failure<Map<string, Port>>("\{\"a\": \{\"value\": \"x\"\}\}") == "type error: key a.value should be an integer, found a string"
+}
+
+test "a map under a struct field is named by the field" {
+    assert failure<Config>("\{\"by_name\": \{\"db\": \{\"value\": \"x\"\}\}\}") == "type error: field by_name.db.value should be an integer, found a string"
+}

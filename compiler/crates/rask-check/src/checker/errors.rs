@@ -228,6 +228,16 @@ pub enum TypeError {
         suggestion: Option<String>,
         span: Span,
     },
+    /// A `c_*` name that isn't one of the C scalars (`c_uchar`, `c_float`).
+    /// Its own error because the useful answer is the list of names that are,
+    /// and what the C type is called in Rask when the program meant it.
+    #[error("unknown C type `{name}`")]
+    UnknownCScalar {
+        name: String,
+        /// What Rask spells that C type as, when it has a spelling.
+        spelled: Option<&'static str>,
+        span: Span,
+    },
     /// type.gradual/PC3: single uppercase letters are reserved for type parameters
     #[error("single-letter type name `{name}` is reserved for type parameters")]
     SingleLetterTypeName {
@@ -1587,6 +1597,14 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// A block-bodied closure whose last statement is a value, with no
+    /// `return` for it: only `return` gives such a closure its result.
+    #[error("a block-bodied closure's last value isn't returned")]
+    ClosureTailNotReturned {
+        found: Type,
+        span: Span,
+    },
+
     /// ctrl.flow/CF7: an `if` with no `else`, used for a value.
     #[error("an `if` without `else` has no value")]
     IfWithoutElseValue {
@@ -2182,6 +2200,7 @@ impl TypeError {
             RangeNotCountable { ty, .. } => *ty = f(ty),
             ConstantPatternType { ty, .. } => *ty = f(ty),
             IfWithoutElseValue { found, .. } => *found = f(found),
+            ClosureTailNotReturned { found, .. } => *found = f(found),
 
             LinearElementLost { elem, .. } => *elem = f(elem),
             SharedCycle { payload, .. } => *payload = f(payload),
@@ -2277,6 +2296,7 @@ impl TypeError {
             | NotDisplayable { .. }
             | UnboundedTypeParamMethod { .. }
             | UnknownTypeName { .. }
+            | UnknownCScalar { .. }
             | SingleLetterTypeName { .. }
             | LowercaseTypeName { .. }
             | TryErrorMismatch { .. }

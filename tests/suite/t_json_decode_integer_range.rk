@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// json.decode refuses a number the integer type can't hold (#1953).
+//
+// Natively `70000` as a `u16` was stored as its low bits, 4464; the interpreter
+// kept 70000 in a `u16`. Neither failed. Now both give a decode error naming the
+// value and the type. A fraction is still cut toward zero (std.json J2).
+
+import json
+
+struct Port {
+    value: u16
+}
+
+func message<T: Decode>(text: string) -> string {
+    let _v = json.decode<T>(text) catch e => {
+        return e.message()
+    }
+    return "ok"
+}
+
+test "a number past the type's top is an error" {
+    assert message<u16>("70000") == "type error: the value should be a u16, found 70000"
+    assert message<i8>("200") == "type error: the value should be an i8, found 200"
+    assert message<u32>("4294967296") == "type error: the value should be a u32, found 4294967296"
+    assert message<i64>("9223372036854775808") == "type error: the value should be an i64, found 9223372036854775808"
+    assert message<u64>("18446744073709551616") == "type error: the value should be a u64, found 18446744073709551616"
+}
+
+test "a negative number into an unsigned type is an error" {
+    assert message<u8>("-1") == "type error: the value should be a u8, found -1"
+    assert message<u64>("-1") == "type error: the value should be a u64, found -1"
+    assert message<i8>("-129") == "type error: the value should be an i8, found -129"
+}
+
+test "the ends of each range still decode" {
+    assert json.decode<u8>("255")! == 255
+    assert json.decode<i8>("-128")! == -128
+    assert json.decode<u16>("65535")! == 65535
+    assert json.decode<i32>("-2147483648")! == -2147483648
+    assert json.decode<u32>("4294967295")! == 4294967295
+}
+
+test "a fraction is cut toward zero" {
+    assert json.decode<u8>("3.9")! == 3
+    assert json.decode<i8>("-3.9")! == -3
+    assert json.decode<u8>("-0.5")! == 0
+}
+
+test "the path names where the number was" {
+    assert message<Port>("\{\"value\": 70000\}") == "type error: field value should be a u16, found 70000"
+    assert message<Vec<u8>>("[1, 256]") == "type error: the list[1] should be a u8, found 256"
+    assert message<Map<string, i8>>("\{\"a\": 128\}") == "type error: key a should be an i8, found 128"
+}

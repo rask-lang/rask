@@ -156,6 +156,11 @@ impl BlockBuilder {
         self.function.const_locals.insert(id);
     }
 
+    /// Whether `id` holds a module const's value (`note_const`).
+    pub fn is_const(&self, id: LocalId) -> bool {
+        self.function.const_locals.contains(&id)
+    }
+
     pub fn alloc_local(&mut self, name: String, ty: MirType) -> LocalId {
         let id = LocalId(self.next_local_id);
         self.next_local_id += 1;

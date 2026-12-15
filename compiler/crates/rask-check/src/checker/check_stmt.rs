@@ -395,7 +395,10 @@ impl TypeChecker {
                 self.pop_scope();
             }
             StmtKind::For { binding, iter, body, mutate, label } => {
-                let iter_ty = self.infer_expr(iter);
+                let (iter_ty, float_step) = self.infer_loop_iterable(iter);
+                if !float_step {
+                    self.pending_loop_ranges.push((iter_ty.clone(), iter.span));
+                }
                 if !matches!(iter.kind, ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. }) {
                     self.pending_owned_loops.push((iter.span, iter_ty.clone()));
                 }

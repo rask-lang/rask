@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A u64 past i64::MAX is written as the big positive number it is, not as the
+// negative its bits read as (#1967). It went through the signed integer
+// encoder on both backends: `-1` for 18446744073709551615.
+
+import json
+
+struct Counter {
+    hits: u64
+    small: u8
+}
+
+test "a bare u64" {
+    let u: u64 = 18446744073709551615
+    assert json.encode(u) == "18446744073709551615"
+}
+
+test "a u64 field and a u64 element" {
+    let c = Counter(hits: 18446744073709551615, small: 255)
+    assert json.encode(c) == "\{\"hits\":18446744073709551615,\"small\":255\}"
+    let v: Vec<u64> = [9223372036854775808, 1]
+    assert json.encode(v) == "[9223372036854775808,1]"
+}
+
+test "a usize at its top value, whatever the target's width" {
+    let n: usize = usize.MAX
+    assert json.encode(n) == "{n}"
+}
+
+test "signed values are unchanged" {
+    let i: i64 = -9223372036854775807
+    assert json.encode(i) == "-9223372036854775807"
+}

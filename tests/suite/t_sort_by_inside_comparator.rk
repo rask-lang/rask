@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A comparator that sorts another Vec. The runtime kept the comparator in
+// thread-locals, so the inner sort replaced it and the outer sort went on
+// calling the inner one's closure: a segfault natively (#2083).
+
+func smallest(v: Vec<i64>) -> i64 {
+    mut c = v.clone()
+    c.sort_by(|a, b| b.compare(a))
+    return c[c.len() - 1]
+}
+
+func rows() -> Vec<Vec<i64>> {
+    mut out: Vec<Vec<i64>> = Vec.new()
+    out.push([5, 9])
+    out.push([1, 7])
+    out.push([3, 4])
+    out.push([2, 8])
+    return out
+}
+
+test "sort_by inside a sort_by comparator" {
+    mut r = rows()
+    r.sort_by(|a, b| smallest(a.clone()).compare(smallest(b.clone())))
+    assert r[0][0] == 1
+    assert r[1][0] == 2
+    assert r[2][0] == 3
+    assert r[3][0] == 5
+}
+
+test "sort_by inside a sort_by_key key" {
+    mut r = rows()
+    r.sort_by_key(|x| smallest(x.clone()))
+    assert r[0][0] == 1
+    assert r[3][0] == 5
+}

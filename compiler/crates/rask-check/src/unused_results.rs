@@ -144,7 +144,7 @@ impl Walk<'_> {
         }
         let can_try = self.can_propagate(&self.typed.types.resolve_type_names(err));
         self.found.push(TypeError::UnusedResult {
-            ty: self.typed.types.resolve_type_names(result).to_string(),
+            ty: self.typed.types.display_type(result),
             call: describe(expr),
             can_try,
             span: expr.span,

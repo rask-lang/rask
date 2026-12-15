@@ -901,6 +901,18 @@ impl ToDiagnostic for crate::TypeError {
                 }
             }
 
+            UnknownCScalar { name, spelled, span } => {
+                let known = rask_ast::target::C_SCALARS.join(", ");
+                let diag = Diagnostic::error(format!("unknown C type `{}`", name))
+                    .with_code("E0997")
+                    .with_primary(*span, format!("not a C scalar; the ones Rask knows are {known}"))
+                    .with_why("a `c_` name is one of a fixed set of C's integer types, whose widths follow the target; one Rask doesn't know would cross the C boundary as some other width and C would read the wrong bytes");
+                match spelled {
+                    Some(t) => diag.with_fix(format!("write `{t}`: Rask spells that C type with its own primitive")),
+                    None => diag.with_fix(format!("use one of {known}, or a fixed-width type like `u8` or `i32`")),
+                }
+            }
+
             UnresolvedType { name, hint, span } => {
                 let shown = hint.as_deref().unwrap_or("SomeType");
                 Diagnostic::error(format!("couldn't work out the type of `{}`", name))
@@ -3328,6 +3340,13 @@ impl ToDiagnostic for crate::TypeError {
                     .with_help("test one member of a `T or E`: `if r is T as v { … } else as e { … }`")
                     .with_why("`else as e` binds what the test ruled out; that needs a result whose other members are still there [type.errors/ER22]")
             }
+            RangeNotCountable { ty, span } if matches!(ty, rask_types::Type::F32 | rask_types::Type::F64) => {
+                Diagnostic::error(format!("a `for` loop can't walk a range of `{}`", ty))
+                    .with_code("E0945")
+                    .with_primary(*span, "a float has no next value to step to")
+                    .with_fix("say how far each step goes: `for x in (0.0..1.0).step(0.1)`, or make the bounds integers")
+                    .with_why("a range steps from its start toward its end, which needs a type with a next value or a step [ctrl.ranges/R9]")
+            }
             RangeNotCountable { ty, span } => {
                 Diagnostic::error(format!("a range of `{}` doesn't count", ty))
                     .with_code("E0945")
@@ -3382,6 +3401,17 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, format!("`{}` needs a value of `{}` to run on", method, ty))
                     .with_fix(format!("call it on a value: `value.{}(…)`", method))
                     .with_why("a method with `self` works on one value, and a type names no value to hand it [type.structs, type.generics/GF7]")
+            }
+            ClosureTailNotReturned { found, span } => {
+                Diagnostic::error("a closure with a `{ }` body returns only what `return` gives it".to_string())
+                    .with_code("E0995")
+                    .with_primary(*span, match found {
+                        // A literal nothing settled: `{ 7 }` has no type yet.
+                        rask_types::Type::Var(_) => "this value is the last statement, and nothing returns it".to_string(),
+                        _ => format!("this `{}` is the last statement, and nothing returns it", found),
+                    })
+                    .with_fix("`return` it to give it back, or `let _ = …` to throw it away")
+                    .with_why("an expression body is its own result; a block body is statements, like a function's, and leaves through `return` [mem.closures]")
             }
             IfWithoutElseValue { found, span } => {
                 Diagnostic::error("an `if` without `else` has no value".to_string())

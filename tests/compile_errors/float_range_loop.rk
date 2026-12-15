@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a `for` loop over a range of floats
+//
+// Spec: ctrl.ranges (R9)
+//
+// A float has no next value, so a range of them has nothing to step to.
+// `n * x` makes `n` an `f64`, and `0..n` with it: the checker accepted the
+// loop, native crashed inside Cranelift and the interpreter stopped at run
+// time.
+
+func main() {
+    let x: f64 = 0.5
+    let n = 4
+    // ERROR: the range is of `f64` [E0945]
+    for i in 0..n {
+        println("{i}")
+    }
+    println("{n * x}")
+
+    let r = 0.0..2.0
+    // ERROR: held in a variable, still floats [E0945]
+    for y in r {
+        println("{y}")
+    }
+
+    // FIX: integer bounds
+    let m: i64 = 4
+    for k in 0..m {
+        println("{k}")
+    }
+}

@@ -697,8 +697,23 @@ fn extern_func_names(decls: &[Decl]) -> HashSet<String> {
 /// declares a scalar with. The checker resolved the same spelling when it
 /// checked calls to the extern; one it couldn't is `Error`, which crosses as
 /// a word.
+///
+/// A nominal `type Meters = f64` is `Meters` to the checker and a `double` to
+/// C, so it's handed down as what it wraps: codegen has no type table to look
+/// through it with, and sent it across as an integer, which put a `double`
+/// result in the wrong register (#1858).
 pub(crate) fn checked_extern_type(ty: &rask_ast::ty::TypeExpr, types: &rask_check::TypeTable) -> rask_types::Type {
-    rask_check::resolve_type_expr(ty, types).unwrap_or(rask_types::Type::Error)
+    let mut ty = rask_check::resolve_type_expr(ty, types).unwrap_or(rask_types::Type::Error);
+    // A newtype may wrap another newtype; a declaration can't wrap itself.
+    for _ in 0..32 {
+        let rask_types::Type::Named(id) = &ty else { break };
+        let Some(rask_types::TypeDef::NominalAlias { type_params, underlying, .. }) = types.get(*id) else { break };
+        if !type_params.is_empty() {
+            break;
+        }
+        ty = underlying.clone();
+    }
+    ty
 }
 
 /// One vtable per (concrete type, interface) pair some `InterfaceBox` builds.
@@ -778,6 +793,20 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 })
                 .collect();
             found.retain(|x| !matches!(x, Finding::NotConsumed { name, .. } if given.contains(name)));
+            // `eat(s.r!)` with `s` borrowed is one mistake: the views pass
+            // reports the field read handed to `eat`, and the move check the
+            // unwrapped part given away. The view's message names the clone.
+            let viewed: Vec<rask_ast::Span> = found
+                .iter()
+                .filter_map(|x| match x {
+                    Finding::ViewStored { view, .. } => Some(view.at),
+                    _ => None,
+                })
+                .collect();
+            found.retain(|x| {
+                !matches!(x, Finding::GaveAwayBorrowed { owner: rask_mir::check::Lender::Part { .. }, at, .. }
+                    if viewed.iter().any(|v| v.start < at.end && at.start < v.end))
+            });
             found
         })
         .collect();

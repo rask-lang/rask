@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A JsonValue inside a struct field, a Vec, a Map value or an Option is written
+// by JsonValue's own encoder, the same one a bare `json.encode(v)` uses (#1784).
+//
+// Natively the program didn't build: lowering asked for the encoder, but only a
+// top-level `json.encode(v)` of a JsonValue had told the reachability pass to
+// compile it, so codegen stopped with `Function not found: JsonValue_to_string`.
+
+import json
+import json.JsonValue
+
+struct Wrap {
+    public name: string
+    public doc: JsonValue
+}
+
+test "a JsonValue field is written as JSON" {
+    let w = Wrap(name: "n", doc: json.decode<JsonValue>("\{\"a\": [1.5]\}")!)
+    assert json.encode(w) == "\{\"name\":\"n\",\"doc\":\{\"a\":[1.5]\}\}"
+}
+
+test "a Vec of JsonValue" {
+    let vs: Vec<JsonValue> = [json.decode<JsonValue>("1")!, json.decode<JsonValue>("\"x\"")!]
+    assert json.encode(vs) == "[1,\"x\"]"
+}
+
+test "a Map of JsonValue" {
+    mut m: Map<string, JsonValue> = Map.new()
+    m["k"] = json.decode<JsonValue>("[true,null]")!
+    assert json.encode(m) == "\{\"k\":[true,null]\}"
+}
+
+test "an optional JsonValue" {
+    let some: JsonValue? = json.decode<JsonValue>("7")!
+    let nothing: JsonValue? = none
+    assert json.encode(some) == "7"
+    assert json.encode(nothing) == "null"
+}

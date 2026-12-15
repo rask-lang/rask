@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `opt?.0` on an optional tuple reads the tuple's element. Native lowering
+// only knew struct payloads and handed back the whole tuple; the interpreter
+// rejected it outright (#1866).
+
+test "optional field on a present tuple" {
+    let old: (string, i64)? = ("a", 1)
+    let name = old?.0
+    let n = old?.1
+    assert (name ?? "none") == "a"
+    assert (n ?? 0) == 1
+}
+
+test "optional field on an absent tuple" {
+    let old: (string, i64)? = none
+    assert (old?.0 ?? "none") == "none"
+    assert (old?.1 ?? -1) == -1
+}

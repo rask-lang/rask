@@ -60,6 +60,17 @@ func by_position(p: Plain) -> i64 {
     }
 }
 
+enum Piece {
+    Literal(c: char)
+}
+
+func bound_by_position(p: Piece) -> char {
+    // ERROR: E0416 a bare lowercase name is a binding, so the fix is `c as l`, not `c: l` (E0100)
+    match p {
+        Piece.Literal(l) => return l
+    }
+}
+
 func main() {
     println("{describe(Payment.Cash(amount: 5))}")
 }

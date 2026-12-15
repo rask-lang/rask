@@ -998,6 +998,13 @@ fn a_type_that_tests_nothing_in_a_field_pattern_is_its_own_error() {
         "the positional fix binds the field:\n{out}"
     );
     assert!(!out.contains("`n: i64`"), "never the form E0423 rejects:\n{out}");
+    // A bare name that isn't a type is a binding: the fix renames, since
+    // `c: l` is E0100 (#2141).
+    assert!(
+        out.contains("Write `c as l` to bind it, or just `c`"),
+        "a binding's fix is a rename:\n{out}"
+    );
+    assert!(!out.contains("`c: l`"), "never the form E0100 rejects:\n{out}");
 }
 
 /// mem.unsafe, debug-mode safety: a raw-pointer access through null panics in
@@ -1899,6 +1906,16 @@ fn error_bound_on_unsettled_type() {
     let header = depth("Port implements Encode {").expect("the fix shows the block");
     let body = depth("func encode(self) -> u16 {").expect("the fix shows the method");
     assert!(body > header, "the fix keeps its indentation ({header} vs {body}): {out}");
+}
+
+// #1957: a type with a part the checker hasn't settled is printed with `_` for
+// that part. The message used to say `Vec<Self>`, a name nobody wrote.
+#[test]
+fn error_unencodable_open_type_says_underscore() {
+    let (failed, out) = compile_error_output("json_unencodable_unsettled.rk");
+    assert!(failed, "{}", out);
+    assert!(out.contains("`(i64, Vec<_>)` cannot be encoded"), "open part is `_`: {}", out);
+    assert!(!out.contains("Self"), "no `Self` in a free-standing type: {}", out);
 }
 
 // #506: an @unimplemented stdlib *module* function is caught at the call, the
@@ -3923,6 +3940,60 @@ fn a_programs_own_temporary_type_is_described_from_its_doc_comments() {
     assert!(without.contains("convert it: `x.owned()` = why: Rask is statically typed"), "{without}");
 }
 
+/// A generic struct offers its conversion methods too, with its arguments put
+/// into the method's return type: `Box2<i64>.first() -> Item` is an `i64`
+/// (#2149). Only a plain named struct used to.
+#[test]
+fn a_generic_struct_offers_its_conversion() {
+    let out = check_output(
+        "struct Box2<Item> {\n\
+         \x20   item: Item\n\
+         }\n\
+         extend Box2<Item> {\n\
+         \x20   public func label(self) -> string {\n\
+         \x20       return \"box\"\n\
+         \x20   }\n\
+         \x20   public func first(self) -> Item {\n\
+         \x20       return self.item\n\
+         \x20   }\n\
+         }\n\
+         func make() -> Box2<i64> {\n\
+         \x20   return Box2(item: 1)\n\
+         }\n\
+         func main() {\n\
+         \x20   let s: string = make()\n\
+         \x20   let n: i64 = make()\n\
+         \x20   println(\"{s} {n}\")\n\
+         }\n",
+    );
+    assert!(out.contains("convert it: `x.label()`"), "{out}");
+    assert!(out.contains("convert it: `x.first()`"), "{out}");
+}
+
+/// A message names a type as the program wrote it, never with its internal id
+/// (`Fault`, not `Fault#190`) (#2166).
+#[test]
+fn messages_name_types_without_ids() {
+    let out = check_output(
+        "enum Fault {\n\
+         \x20   Slow(i64)\n\
+         \x20   Lost\n\
+         }\n\
+         func f(r: i64 or Fault) -> i64 {\n\
+         \x20   match r {\n\
+         \x20       i64 as v => { return v },\n\
+         \x20   }\n\
+         }\n\
+         func main() {\n\
+         \x20   println(\"{f(1)}\")\n\
+         }\n",
+    );
+    assert!(out.contains("missing Fault"), "{out}");
+    assert!(!out.contains('#'), "no internal ids: {out}");
+    let (_, mismatch) = compile_error_output("error_mismatch.rk");
+    assert!(!mismatch.contains("Error#"), "no internal ids: {mismatch}");
+}
+
 #[test]
 fn error_message_includes_line_number() {
     let output = check_output("func main() {\n    let x: i32 = \"hello\"\n}");
@@ -5303,6 +5374,8 @@ const PANIC_MESSAGES: &[(&str, &str)] = &[
     ("wide_unsigned_sub.rk",
      "integer overflow: 0 - 1 exceeds u128 range [0, 340282366920938463463374607431768211455]"),
     ("index_past_end.rk", "index out of bounds: index is 5 but length is 1"),
+    ("wide_index_vec.rk", "index out of bounds: index is 18446744073709551617, past any length"),
+    ("wide_index_array.rk", "index out of bounds: index is 9223372036854775808, past any length"),
     ("map_key_missing.rk", "key not found in map"),
     ("map_key_missing_mutate.rk", "key not found in map"),
     ("force_absent.rk", "! on a value that was absent"),
@@ -8096,6 +8169,22 @@ fn error_consume_borrowed_param() {
 // depth, a vector element, a loop item, a rack node's field through a link.
 // `rask check` passed all of these, native closed the `Conn` twice and the
 // interpreter panicked "resource already consumed" (#2217).
+// `eat(h.r!)` with `h` borrowed was reported twice, as a field view handed
+// to `eat` (E0909) and as a borrowed part given away (E0899).
+#[test]
+fn error_field_view_given_away_once() {
+    let (failed, out) = compile_error_output("field_view_stored.rk");
+    assert!(failed, "{out}");
+    let line = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/compile_errors/field_view_stored.rk"))
+        .unwrap()
+        .lines()
+        .position(|l| l.contains("return eat(h.r!)"))
+        .unwrap()
+        + 1;
+    let at: Vec<_> = error_sites(&out).into_iter().filter(|(l, _)| *l == line).collect();
+    assert_eq!(at, vec![(line, Some("E0909".to_string()))], "{out}");
+}
+
 #[test]
 fn error_consume_lent_part() {
     let (failed, out) = compile_error_output("consume_lent_part.rk");
@@ -9291,9 +9380,42 @@ fn callbacks_and_variadics_reach_c() {
         "SEEN 5",
         "fold 312",
         "variadic 42 12 1.5",
+        "consts 3004",
     ] {
         assert!(text.contains(expected), "expected `{expected}` in:\n{text}");
     }
+}
+
+/// What a type holds decides how it crosses to C, not what it's called: a
+/// generic `@layout(C)` struct nested in another, or given a newtype over
+/// `f64` as its argument, goes in the float registers; a newtype over `f64`
+/// comes back in xmm0 (#1858).
+#[test]
+fn c_boundary_types_cross_by_what_they_hold() {
+    let (text, ok) = run_with_c_object("c_boundary");
+    assert!(ok, "c_boundary.rk should run:\n{text}");
+    for expected in [
+        "pt 35\n",
+        "ptf 35\n",
+        "pti 30\n",
+        "back 0.25 4\n",
+        "wrap 35\n",
+        "wrap of 35\n",
+        "pt metres 35\n",
+        "metres 21.5\n",
+        "doubled 3\n",
+    ] {
+        assert!(text.contains(expected), "expected `{expected}` in:\n{text}");
+    }
+}
+
+/// A `*u8` passes through C's `...` beside an `i32`, an `i64`, an `f64` and a
+/// `usize`. The pointer used to be refused as a value `...` can't take (#1860).
+#[test]
+fn a_pointer_goes_through_c_variadic() {
+    let (text, ok) = run_with_c_object("c_variadic_pointer");
+    assert!(ok, "c_variadic_pointer.rk should run:\n{text}");
+    assert!(text.contains("printf 15 1\n"), "expected the formatted text to match in:\n{text}");
 }
 
 /// A header's function-like macros, called with constants and with run-time
@@ -10374,6 +10496,74 @@ fn macho_debug_sections_use_the_macho_spelling() {
 
     let _ = std::fs::remove_file(&out);
     let _ = std::fs::remove_file(&obj);
+}
+
+// A package's debug build had no line table for its own code. A source
+// location reached the DWARF writer as a bare byte offset, and offset 120 is in
+// every file of a package, so with more than one file the writer left DWARF out
+// (#2076). `gdb` on the binary showed addresses and nothing else.
+//
+// `util.rk` is longer than `main.rk`, so a line number past the end of `main.rk`
+// can only be right if it was read against `util.rk`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_package_debug_build_has_a_line_table_naming_every_file() {
+    let dir = std::env::temp_dir()
+        .join(format!("rask_pkgdwarf_{}_{}", std::process::id(), next_tmp_id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("rask.toml"), r#"schema = "rask-package@1"
+
+[package]
+name = "pkgdwarf"
+version = "0.1.0"
+description = "line table across two files"
+"#).unwrap();
+    std::fs::write(dir.join("main.rk"), "func main() {\n    let a = double(21)\n    println(\"{a}\")\n    let b = triple(a)\n    println(\"{b}\")\n}\n").unwrap();
+    std::fs::write(dir.join("util.rk"), "func double(n: i64) -> i64 {\n    let r = n * 2\n    return r\n}\n\nfunc triple(n: i64) -> i64 {\n    let r = n * 3\n    println(\"tripling\")\n    return r\n}\n").unwrap();
+
+    let build = Command::new(rask_binary())
+        .arg("build")
+        .arg(&dir)
+        .env("RASK_RUNTIME_DIR", runtime_dir())
+        .output()
+        .expect("failed to run rask build");
+    assert!(build.status.success(), "build failed: {}", String::from_utf8_lossy(&build.stderr));
+    let exe = dir.join("build").join("debug").join("pkgdwarf");
+
+    let dump = match Command::new("objdump").arg("--dwarf=decodedline").arg(&exe).output() {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Err(_) => {
+            eprintln!("no objdump here; skipping");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+    };
+    // Rows read `<file> <line> <address> ...`; the C runtime's rows are there too.
+    let lines_in = |file: &str| -> Vec<u32> {
+        dump.lines()
+            .filter_map(|l| {
+                let mut it = l.split_whitespace();
+                if it.next()? != file {
+                    return None;
+                }
+                it.next()?.parse().ok()
+            })
+            .collect()
+    };
+    let main_lines = lines_in("main.rk");
+    let util_lines = lines_in("util.rk");
+    assert!(!main_lines.is_empty(), "the line table should name main.rk:\n{dump}");
+    assert!(!util_lines.is_empty(), "the line table should name util.rk:\n{dump}");
+    assert!(
+        main_lines.iter().all(|&n| (1..=6).contains(&n)),
+        "main.rk has 6 lines; a row past that was read against the wrong file: {main_lines:?}"
+    );
+    assert!(
+        util_lines.iter().any(|&n| n >= 7),
+        "triple's body is on util.rk lines 7-9: {util_lines:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 const BUILT_MESSAGE_SRC: &str = r#"

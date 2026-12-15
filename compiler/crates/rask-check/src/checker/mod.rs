@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //! Type checker implementation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rask_ast::decl::Decl;
 use rask_ast::NodeId;
@@ -230,6 +230,13 @@ pub struct TypeChecker {
     pub(super) ensure_floor: Option<usize>,
     /// Each range expression's bound type, checked once literals settle.
     pub(super) pending_range_bounds: Vec<(Type, rask_ast::Span)>,
+    /// What each `for` loop walks, judged once solved: a range of floats is a
+    /// value (`rng.range(0.0..1.0)`) but has no next element to loop over.
+    pub(super) pending_loop_ranges: Vec<(Type, rask_ast::Span)>,
+    /// A receiver already inferred by the caller, which `check_method_call`
+    /// takes instead of inferring it again. A `for` head infers the range of
+    /// `(a..b).step(s)` first to see whether it's a float loop.
+    pub(super) inferred_receiver: Option<(rask_ast::NodeId, Type)>,
     /// `[x; n]` sites, sized once literal defaults settle the element type.
     /// Types to measure against the 64 KiB a value can take, once literal
     /// defaults have settled them: array repeats, tuple and struct literals,
@@ -582,6 +589,10 @@ pub struct TypeChecker {
     /// checked against its declared return: a bare `return`, or a body of
     /// type `T`, is the success branch.
     pub(super) closure_return_expectations: HashMap<NodeId, Type>,
+    /// The closures that are `spawn` bodies. A task block's value is the
+    /// task's result (conc.async/H5), so its last statement is its result,
+    /// unlike a written closure's `{ }` body.
+    pub(super) task_bodies: HashSet<NodeId>,
     /// Every integer literal, checked against its final type once solving is
     /// done. Deferred because the type is usually a var at the point the literal
     /// is seen. (value, whether the text was above `i64::MAX`, type, span).
@@ -752,6 +763,8 @@ impl TypeChecker {
             loop_forms: Vec::new(),
             ensure_floor: None,
             pending_range_bounds: Vec::new(),
+            pending_loop_ranges: Vec::new(),
+            inferred_receiver: None,
             pending_value_sizes: Vec::new(),
             current_self_type: None,
             current_type_param_bounds: HashMap::new(),
@@ -869,6 +882,7 @@ impl TypeChecker {
             method_calls: Vec::new(),
             closure_param_expectations: HashMap::new(),
             closure_return_expectations: HashMap::new(),
+            task_bodies: HashSet::new(),
             pending_container_sites: Vec::new(),
             pending_element_uses: Vec::new(),
             pending_owned_loops: Vec::new(),

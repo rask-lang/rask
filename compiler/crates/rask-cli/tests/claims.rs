@@ -156,10 +156,13 @@ fn results_wide_integers_and_maps_keyed_by_numbers_are_built_and_shrunk() {
     let run = rask(&dir, &["check", "--claims", "."]);
     assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
     assert!(run.stdout.contains("small_result             checked all 259 inputs"), "{}", run.stdout);
+    // `none` is one of a `u8?`'s inputs, not only the 256 present ones (#1965).
+    assert!(run.stdout.contains("small_optional           checked all 257 inputs"), "{}", run.stdout);
     for want in [
         "counterexample: r = 200",
         "counterexample: m = Map { -1: \"\", 0: \"\" }",
         "counterexample: big = 1000",
+        "counterexample: x = none",
     ] {
         assert!(run.stderr.contains(want), "missing `{want}` in:\n{}", run.stderr);
     }

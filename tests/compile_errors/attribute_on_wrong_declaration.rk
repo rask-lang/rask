@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a compiler attribute on a kind of declaration that never reads it
+//
+// Spec: type.annotations (AN5), mem.resources (RL1)
+//
+// Each compiler attribute is read off the declarations it's for. Written
+// anywhere else it used to be parsed and dropped: `@resource` on a function
+// compiled and did nothing, and the author believed the value was linear.
+
+// ERROR: `@resource` goes on a struct [E0854]
+@resource
+func helper() -> i64 {
+    return 1
+}
+
+// ERROR: `@resource` goes on a struct, and an enum is never linear [E0854]
+@resource
+enum Colour {
+    Red,
+    Green,
+}
+
+// ERROR: `@local` goes on a struct or an enum [E0854]
+@local
+func also() -> i64 {
+    return 2
+}
+
+// ERROR: not on an interface either [E0854]
+@local
+interface Shape {
+    func area(self) -> i64
+}
+
+// ERROR: `@tag` names an enum's tag field, not a struct field's [E0854]
+struct Point {
+    @tag("kind")
+    x: i64,
+}
+
+// FIX: each where it's read
+@resource
+struct File {
+    fd: i64,
+}
+
+@local
+enum Mode {
+    Read,
+    Write,
+}
+
+func main() {
+    println("{helper() + also()}")
+}

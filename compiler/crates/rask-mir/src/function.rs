@@ -163,6 +163,8 @@ pub struct Part {
     pub from: String,
     /// The pattern.
     pub at: rask_ast::Span,
+    /// How the source writes a part with no name of its own (`r!`).
+    pub shown: Option<String>,
 }
 
 /// `for x in v`, `for (k, b) in m`: a name bound to a copy of an element the

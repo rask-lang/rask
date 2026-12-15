@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// #1786: a string held in a variable encodes as its text, not as a pointer.
+// #1949: an enum field decodes (and encodes) by its variant name.
+import json
+
+enum Dir {
+    North,
+    South,
+}
+
+struct Exit {
+    name: string
+    dir: Dir
+}
+
+test "string in a variable encodes as text" {
+    let s = "hi there"
+    assert json.encode(s) == "\"hi there\""
+    let n = 2
+    let t = "ab{n}"
+    assert json.encode(t) == "\"ab2\""
+}
+
+test "enum field round trips" {
+    let e = Exit(name: "gate", dir: Dir.South)
+    let text = json.encode(e)
+    assert text == "\{\"name\":\"gate\",\"dir\":\"South\"\}"
+    let back = json.decode<Exit>(text) catch err => {
+        assert false
+        return
+    }
+    assert back.name == "gate"
+    assert back.dir == Dir.South
+}
+
+test "a variant name that is not declared fails to decode" {
+    let _v = json.decode<Exit>("\{\"name\":\"x\",\"dir\":\"Up\"\}") catch err => {
+        return
+    }
+    assert false
+}

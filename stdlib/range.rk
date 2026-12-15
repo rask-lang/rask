@@ -18,6 +18,7 @@
 
 /// A half-open or inclusive range, ascending or descending, with a step.
 @copies
+@lang(range)
 public struct Range<T> {
     /// The first value, whichever direction the range runs.
     public start: T

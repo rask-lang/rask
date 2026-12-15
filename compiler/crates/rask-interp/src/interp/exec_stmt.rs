@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //! Statement execution.
 
+use rask_ast::expr::ExprKind;
 use rask_ast::stmt::{ForBinding, Stmt, StmtKind};
 use rask_ast::ty::TypeExpr;
 
@@ -283,6 +284,9 @@ impl Interpreter {
                 body,
             } => {
                 let loop_label = label.as_deref();
+                if let Some(kind) = self.float_step_loop(iter) {
+                    return self.exec_float_step(kind, iter, binding, body, loop_label);
+                }
                 let iter_val = self.eval_expr(iter)?;
 
                 // A range walks by index rather than through its own
@@ -707,6 +711,88 @@ impl Interpreter {
             crate::rack::forget_vec_links(&Value::Vec(std::sync::Arc::clone(v)));
         }
         outcome
+    }
+
+    /// `for x in (a..b).step(s)` over floats is a loop form, not a `Range`
+    /// method (ctrl.ranges/R9). The checker typed the loop's iterable as the
+    /// float range; that type is what picks this walk.
+    fn float_step_loop(&self, iter: &rask_ast::expr::Expr) -> Option<FloatKind> {
+        let ExprKind::MethodCall { object, method, args, .. } = &iter.kind else { return None };
+        if method != "step" || args.len() != 1 || !matches!(object.kind, ExprKind::Range { .. }) {
+            return None;
+        }
+        let ty = self.node_types.get(&iter.id)?;
+        // A `T: Float` loop reads its width off the call's type arguments.
+        let ty = match self.generic_frames.last().and_then(|f| f.as_deref()) {
+            Some(frame) => rask_check::substitute_type(ty, frame),
+            None => ty.clone(),
+        };
+        let rask_types::Type::Generic { args: elems, .. } = ty else { return None };
+        match elems.as_slice() {
+            [rask_types::GenericArg::Type(t)] if matches!(**t, rask_types::Type::F32 | rask_types::Type::F64) => {
+                Some(FloatKind::from_type(t))
+            }
+            _ => None,
+        }
+    }
+
+    /// Each value is `start + k * step`, so rounding doesn't build up, and the
+    /// loop runs while it's short of the end in the step's direction. Native
+    /// lowers the same walk (`lower_for_float_step`).
+    fn exec_float_step(
+        &mut self,
+        kind: FloatKind,
+        iter: &rask_ast::expr::Expr,
+        binding: &ForBinding,
+        body: &[Stmt],
+        loop_label: Option<&str>,
+    ) -> Result<Value, RuntimeDiagnostic> {
+        let ExprKind::MethodCall { object, args, .. } = &iter.kind else { unreachable!("checked by float_step_loop") };
+        let ExprKind::Range { start, end, inclusive } = &object.kind else { unreachable!("checked by float_step_loop") };
+        let mut float = |this: &mut Self, e: Option<&rask_ast::expr::Expr>| -> Result<Option<f64>, RuntimeDiagnostic> {
+            let Some(e) = e else { return Ok(None) };
+            match this.eval_expr(e)? {
+                Value::Float(f, _) => Ok(Some(f)),
+                // A whole-number literal the checker took as a float.
+                Value::Int(n, _) => Ok(Some(n as f64)),
+                v => Err(RuntimeDiagnostic::new(
+                    RuntimeError::TypeError(format!("float range bound is {}", v.type_name())),
+                    e.span,
+                )),
+            }
+        };
+        let start = float(self, start.as_deref())?.unwrap_or(0.0);
+        let end = float(self, end.as_deref())?;
+        let step = float(self, Some(&args[0].expr))?.unwrap_or(0.0);
+        let mut k = 0.0f64;
+        loop {
+            // An `f32` loop works in `f64` and rounds once, as native's does.
+            let x = match kind {
+                FloatKind::F32 => (start + k * step) as f32 as f64,
+                _ => start + k * step,
+            };
+            let short = match end {
+                None => step > 0.0,
+                Some(end) if step > 0.0 => if *inclusive { x <= end } else { x < end },
+                Some(end) if step < 0.0 => if *inclusive { x >= end } else { x > end },
+                Some(_) => false,
+            };
+            if !short {
+                break;
+            }
+            self.env.push_scope();
+            self.define_for_binding(binding, Value::Float(x, kind));
+            let outcome = self.exec_stmts(body);
+            self.env.pop_scope();
+            match outcome {
+                Ok(_) => {}
+                Err(diag) if breaks_here(&diag.error, loop_label) => break,
+                Err(diag) if continues_here(&diag.error, loop_label) => {}
+                Err(e) => return Err(e),
+            }
+            k += 1.0;
+        }
+        Ok(Value::Unit)
     }
 
     fn define_for_binding(&mut self, binding: &ForBinding, value: Value) {

@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A loop over a sequence runs its body as a separate function, so a
+// `break outer` or `continue outer` naming a loop around it had no loop to
+// find and failed to compile natively (#2134).
+
+func count_until_brk(text: string) -> i64 {
+    mut n = 0
+    outer: for line in text.lines() {
+        for w in line.split_whitespace() {
+            if w == "brk" {
+                break outer
+            }
+            n += 1
+        }
+    }
+    return n
+}
+
+func count_skipping(text: string) -> i64 {
+    mut n = 0
+    outer: for line in text.lines() {
+        for w in line.split_whitespace() {
+            if w == "skip" {
+                continue outer
+            }
+            n += 1
+        }
+        n += 100
+    }
+    return n
+}
+
+func from_range_loop() -> i64 {
+    mut n = 0
+    outer: for i in 0..3 {
+        for w in "a b c".split_whitespace() {
+            if w == "b" {
+                continue outer
+            }
+            if i == 2 {
+                break outer
+            }
+            n += 1
+        }
+    }
+    return n
+}
+
+func returns_through_both() -> i64 {
+    outer: for line in "x y\nz".lines() {
+        for w in line.split_whitespace() {
+            if w == "y" {
+                return 7
+            }
+            if w == "q" {
+                break outer
+            }
+        }
+    }
+    return 0
+}
+
+test "break to a sequence loop around the body" {
+    assert count_until_brk("a b\nbrk c\nd") == 2
+}
+
+test "continue to a sequence loop around the body" {
+    assert count_skipping("a b\nskip c\nd") == 203
+}
+
+test "continue and break to a range loop around the body" {
+    assert from_range_loop() == 2
+}
+
+test "return and a labelled break in the same body" {
+    assert returns_through_both() == 7
+}

@@ -2069,11 +2069,11 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// Record what `pattern` binds out of a variable's storage (`s`,
-    /// `s.val`, `rows[0]`), so the ownership check can tell whose it is. A
-    /// `T or E` local is a wrapper, not storage: its payload is the
-    /// pattern's. In a field or an element it sits in the variable's
-    /// storage like any other part: `match s.c { Conn as c => … }` binds
-    /// `s`'s `Conn`.
+    /// `s.val`, `rows[0]`), so the ownership check can tell whose it is.
+    /// A `T or E` counts like any other storage, in a field, an element or
+    /// a variable: `match s.c { Conn as c => … }` binds `s`'s `Conn`, and
+    /// `r is Vec<string> as v` in `for r in results` reads `v` out of a lent
+    /// item, where taking `v` would free it twice (#2152).
     fn note_parts(
         &mut self,
         pattern: &rask_ast::expr::Pattern,
@@ -2081,8 +2081,7 @@ impl<'a> MirLowerer<'a> {
         scrutinee_ty: &MirType,
         checked: Option<&Type>,
     ) {
-        let in_storage = matches!(scrutinee.kind, ExprKind::Field { .. } | ExprKind::Index { .. });
-        let Some(ty) = checked.filter(|t| in_storage || !matches!(t, Type::Result { .. })) else { return };
+        let Some(ty) = checked else { return };
         let mut bound = Vec::new();
         self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut bound);
         let names: Vec<String> = bound.into_iter().map(|(n, _)| n).collect();
@@ -2092,22 +2091,43 @@ impl<'a> MirLowerer<'a> {
     /// Record `names`, just bound out of `scrutinee`, as parts of the
     /// variable whose storage `scrutinee` reads.
     pub(super) fn note_parts_named(&mut self, scrutinee: &Expr, names: &[String], at: rask_ast::Span) {
+        let Some((var, root, from)) = self.part_root(scrutinee) else { return };
+        for bound_name in names {
+            let Some(&(local, _)) = self.locals.get(bound_name) else { continue };
+            if local != var {
+                self.builder.note_part(crate::Part { local, root, from: from.clone(), at, shown: None });
+            }
+        }
+    }
+
+    /// `local` holds `forced!`'s payload, read where `forced` keeps it. For
+    /// a loop item or a borrowed parameter that is a part of something only
+    /// lent, so handing it to a `take` makes two owners: `parts.push(r!)` in
+    /// `for r in results` freed the vector twice (#2152). An owned `forced`
+    /// gives the payload away, which lowering already does.
+    pub(super) fn note_forced_part(&mut self, forced: &Expr, local: crate::LocalId, payload: Option<&Type>, at: rask_ast::Span) {
+        let Some((_, root, from)) = self.part_root(forced) else { return };
+        if let Some(ty) = payload.filter(|t| !self.ctx.is_copy(t)) {
+            let cause = self.ctx.move_cause_of(ty);
+            self.builder.note_moving(local, cause);
+        }
+        let shown = format!("{}!", Self::held_name(forced));
+        self.builder.note_part(crate::Part { local, root, from, at, shown: Some(shown) });
+    }
+
+    /// The variable whose storage `scrutinee` reads (`s` for `s.val[0]`),
+    /// the variable it is a part of in turn, and that one as written.
+    fn part_root(&self, scrutinee: &Expr) -> Option<(crate::LocalId, crate::LocalId, String)> {
         let mut base = scrutinee;
         while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &base.kind {
             base = object;
         }
-        let ExprKind::Ident(name) = &base.kind else { return };
-        let Some(&(var, _)) = self.locals.get(name) else { return };
-        let (root, from) = match self.builder.part(var) {
-            Some(p) => (p.root, p.from.clone()),
-            None => (var, name.clone()),
-        };
-        for bound_name in names {
-            let Some(&(local, _)) = self.locals.get(bound_name) else { continue };
-            if local != var {
-                self.builder.note_part(crate::Part { local, root, from: from.clone(), at });
-            }
-        }
+        let ExprKind::Ident(name) = &base.kind else { return None };
+        let &(var, _) = self.locals.get(name)?;
+        Some(match self.builder.part(var) {
+            Some(p) => (var, p.root, p.from.clone()),
+            None => (var, var, name.clone()),
+        })
     }
 
     /// The checker's type for each name `pattern` binds against a value of

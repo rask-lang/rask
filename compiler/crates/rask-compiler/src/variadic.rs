@@ -34,7 +34,12 @@ fn scalar(ty: &MirType) -> Option<(&'static str, &'static str, Type)> {
         MirType::U64 => ("unsigned long long", "u64", Type::U64),
         MirType::F32 => ("float", "f32", Type::F32),
         MirType::F64 => ("double", "f64", Type::F64),
-        MirType::Ptr | MirType::FuncPtr(_) => ("void *", "p", Type::RawPtr(Box::new(Type::Unit))),
+        // A `char` is its code point in a 32-bit word, which C's `...` takes
+        // as an unsigned int.
+        MirType::Char => ("unsigned int", "c", Type::U32),
+        // `*T` is `RawPtr`: what `"fmt".as_ptr()` and every extern's pointer
+        // parameter is. `Ptr` is the other addresses (a string constant).
+        MirType::Ptr | MirType::RawPtr | MirType::FuncPtr(_) => ("void *", "p", Type::RawPtr(Box::new(Type::Unit))),
         _ => return None,
     })
 }

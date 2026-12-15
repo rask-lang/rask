@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `MIN`, `MAX`, `ZERO` and `ONE` exist on `i128` and `u128` too
+// (type.primitives/NT1). They were "no such constant", and before that a
+// MIR error natively (#2120). `u128.MAX` rides as a bit pattern, like a
+// `u128` literal past `i128::MAX`.
+
+const TOP: u128 = u128.MAX
+
+func name(x: i128) -> string {
+    match x {
+        i128.ZERO => { return "zero" },
+        i128.MAX => { return "max" },
+        _ => { return "other" },
+    }
+}
+
+func is_top(x: u128) -> bool {
+    match x {
+        u128.MAX => { return true },
+        _ => { return false },
+    }
+}
+
+test "128-bit constants hold their values" {
+    assert i128.MAX == 170141183460469231731687303715884105727
+    assert i128.MIN == -170141183460469231731687303715884105728
+    assert u128.MAX == 340282366920938463463374607431768211455
+    assert TOP == u128.MAX
+    assert u128.ZERO + u128.ONE == 1
+    assert i128.MIN + i128.MAX == -1
+}
+
+test "128-bit constants match as patterns" {
+    assert name(0) == "zero"
+    assert name(i128.MAX) == "max"
+    assert name(5) == "other"
+    assert is_top(340282366920938463463374607431768211455)
+    assert !is_top(5)
+}

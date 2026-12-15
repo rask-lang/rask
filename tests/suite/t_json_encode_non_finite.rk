@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// JSON has no NaN or infinity, so json.encode writes `null` for them (#1966).
+// Native wrote `NaN` and `inf` into the text, which no JSON reader accepts; the
+// interpreter already wrote `null`. std.json doesn't say; both now match the
+// interpreter, which is also what most JSON encoders do.
+
+import json
+
+struct Plain {
+    c: f64
+}
+
+func zero(x: f64) -> f64 {
+    return x - x
+}
+
+test "a NaN field, element and bare value" {
+    let nan = zero(1.0) / zero(1.0)
+    assert json.encode(Plain(c: nan)) == "\{\"c\":null\}"
+    let v: Vec<f64> = [nan, 1.5]
+    assert json.encode(v) == "[null,1.5]"
+    assert json.encode(nan) == "null"
+}
+
+test "infinity, either sign" {
+    let inf = 1.0 / zero(1.0)
+    assert json.encode(inf) == "null"
+    assert json.encode(-inf) == "null"
+    assert json.encode(Plain(c: inf)) == "\{\"c\":null\}"
+}
+
+test "finite floats are unchanged" {
+    assert json.encode(Plain(c: 0.25)) == "\{\"c\":0.25\}"
+    assert json.encode(2.5) == "2.5"
+}

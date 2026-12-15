@@ -493,11 +493,7 @@ impl rask_check::reflect::ReflectDecls for TemplateDecls<'_> {
         matches!(self.named(name).map(|d| &d.kind), Some(DeclKind::Enum(_)))
     }
     fn is_resource(&self, name: &str) -> bool {
-        match self.named(name).map(|d| &d.kind) {
-            Some(DeclKind::Struct(s)) => s.attrs.iter().any(|a| a.is("resource")),
-            Some(DeclKind::Enum(e)) => e.attrs.iter().any(|a| a.is("resource")),
-            _ => false,
-        }
+        matches!(self.named(name).map(|d| &d.kind), Some(DeclKind::Struct(s)) if s.attrs.iter().any(|a| a.is("resource")))
     }
     fn member_types(&self, name: &str) -> Option<Vec<TypeExpr>> {
         match self.named(name).map(|d| &d.kind) {

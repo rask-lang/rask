@@ -483,6 +483,16 @@ fn parse_json(input: &str) -> Result<Value, String> {
 
 // ─── JSON Stringification ───
 
+/// An integer's digits. A `u64` carries its value as a bit pattern in the
+/// signed slot, so one past i64::MAX has to be read unsigned (#1967).
+fn int_text(n: i64, kind: crate::value::IntKind) -> String {
+    if matches!(kind, crate::value::IntKind::U64) {
+        (n as u64).to_string()
+    } else {
+        n.to_string()
+    }
+}
+
 /// Stringify a JsonValue (or any Value) into JSON.
 fn stringify_value(value: &Value, pretty: bool, indent: usize) -> String {
     // A value can nest deeper than one stack holds (#2084).
@@ -496,7 +506,7 @@ fn stringify_value(value: &Value, pretty: bool, indent: usize) -> String {
         // Also handle raw Rask values directly (for json.encode)
         Value::Unit => "null".to_string(),
         Value::Bool(b) => b.to_string(),
-        Value::Int(n, _) => n.to_string(),
+        Value::Int(n, k) => int_text(*n, *k),
         Value::Float(f, _) => {
             if f.is_nan() {
                 "null".to_string() // JSON has no NaN
@@ -643,8 +653,8 @@ fn stringify_json_variant(variant: &str, fields: &[Value], pretty: bool, indent:
                 } else {
                     f.to_string()
                 }
-            } else if let Some(Value::Int(n, _)) = fields.first() {
-                n.to_string()
+            } else if let Some(Value::Int(n, k)) = fields.first() {
+                int_text(*n, *k)
             } else {
                 "0".to_string()
             }
@@ -1207,7 +1217,9 @@ fn json_to_typed(
         let entries = object_entries(raw).ok_or_else(|| type_err(path, "an object", json))?;
         let mut pairs = MapData::with_capacity(entries.len());
         for (k, v) in entries {
-            let value = json_to_typed(&v, value_ty, &child_path(path, &k), cx)?;
+            // A map's entries are keys, not fields: `key a`, as native says it.
+            let at = if path.is_empty() { format!("key {}", k) } else { child_path(path, &k) };
+            let value = json_to_typed(&v, value_ty, &at, cx)?;
             pairs.insert(MapKey::string(k), value);
         }
         return Ok(Value::Map(Arc::new(Mutex::new(pairs))));
@@ -1250,7 +1262,7 @@ fn json_to_typed(
     if let Some(kind) = rask_check::primitive_spelling(ty)
         .and_then(|name| crate::value::IntKind::from_name(name, cx.interp.types.target()))
     {
-        return extract_int(raw, kind).map_err(|_| type_err(path, "an integer", json));
+        return extract_int(raw, kind, path).map_err(|e| e.unwrap_or_else(|| type_err(path, "an integer", json)));
     }
 
     let unknown = |cx: &Decode<'_>| JsonErr {
@@ -1457,12 +1469,40 @@ fn extract_string(v: &Value) -> Result<Value, ()> {
     }
 }
 
-fn extract_int(v: &Value, kind: crate::value::IntKind) -> Result<Value, ()> {
-    match v {
-        Value::Int(n, _) => Ok(Value::Int(*n, kind)),
-        Value::Float(f, _) => Ok(Value::Int(*f as i64, kind)),
-        _ => Err(()),
+/// A number read into an integer type: cut toward zero, and refused when it
+/// doesn't fit (#1953; std.json J2). `Err(None)` is "not a number at all".
+fn extract_int(v: &Value, kind: crate::value::IntKind, path: &str) -> Result<Value, Option<JsonErr>> {
+    let whole = match v {
+        Value::Int(n, k) if matches!(k, crate::value::IntKind::U64) => (*n as u64) as f64,
+        Value::Int(n, _) => *n as f64,
+        Value::Float(f, _) => f.trunc(),
+        _ => return Err(None),
+    };
+    let bits = kind.bits().unwrap_or(64);
+    let (lo, hi) = if kind.is_unsigned() {
+        (0.0, 2f64.powi(bits as i32))
+    } else {
+        (-(2f64.powi(bits as i32 - 1)), 2f64.powi(bits as i32 - 1))
+    };
+    if !(whole >= lo && whole < hi) {
+        let name = match kind {
+            crate::value::IntKind::I8 => "an i8",
+            crate::value::IntKind::I16 => "an i16",
+            crate::value::IntKind::I32 => "an i32",
+            crate::value::IntKind::U8 => "a u8",
+            crate::value::IntKind::U16 => "a u16",
+            crate::value::IntKind::U32 => "a u32",
+            crate::value::IntKind::U64 => "a u64",
+            crate::value::IntKind::I64 | crate::value::IntKind::Untyped => "an i64",
+        };
+        let where_ = if path.is_empty() { "the value" } else { path };
+        return Err(Some(JsonErr {
+            kind: JsonErrKind::Type,
+            message: format!("{} should be {}, found {:.0}", where_, name, whole),
+        }));
     }
+    let n = if matches!(kind, crate::value::IntKind::U64) { (whole as u64) as i64 } else { whole as i64 };
+    Ok(Value::Int(n, kind))
 }
 
 fn extract_float(v: &Value) -> Result<Value, ()> {

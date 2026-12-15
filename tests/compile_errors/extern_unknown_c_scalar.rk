@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a `c_` name in an extern signature that isn't a C scalar
+// (#1860). It used to cross as a word, so `-> c_uchar` read 4294967240 where
+// C returned 200.
+
+// ERROR: `c_uchar` isn't a C scalar Rask knows; C's `unsigned char` is `u8` [E0997]
+extern "C" func ubyte() -> c_uchar
+
+// ERROR: the same in a parameter [E0997]
+extern "C" func takes(x: c_float) -> c_int
+
+func main() {
+    unsafe { ubyte() }
+}

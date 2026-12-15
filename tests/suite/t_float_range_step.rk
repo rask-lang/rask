@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `for x in (a..b).step(s)` over floats is the fused loop the range spec
+// promises (ctrl.ranges/R9). It stopped at "`f64` does not implement
+// `Integer`" (#2234).
+
+func walk(a: f64, b: f64, s: f64) -> Vec<f64> {
+    mut out = Vec.new()
+    for x in (a..b).step(s) {
+        out.push(x)
+    }
+    return out
+}
+
+test "a float range steps up to its end" {
+    mut xs = Vec.new()
+    for x in (0.0..1.0).step(0.25) {
+        xs.push(x)
+    }
+    assert xs == Vec.from([0.0, 0.25, 0.5, 0.75])
+}
+
+test "an uneven step stops short of the end" {
+    mut xs = Vec.new()
+    for x in (0.0..1.0).step(0.3) {
+        xs.push(x)
+    }
+    assert xs.len() == 4
+    assert xs[3] > 0.89 && xs[3] < 0.91
+}
+
+test "a tenth step gives ten values, not eleven" {
+    mut n = 0
+    for x in (0.0..1.0).step(0.1) {
+        n += 1
+    }
+    assert n == 10
+}
+
+test "an inclusive range takes its end and a negative step walks down" {
+    mut xs = Vec.new()
+    for x in (1.0..=0.0).step(-0.5) {
+        xs.push(x)
+    }
+    assert xs == Vec.from([1.0, 0.5, 0.0])
+}
+
+test "a step pointing away from the end is empty" {
+    assert walk(0.0, 1.0, -0.5).len() == 0
+    assert walk(1.0, 0.0, 0.5).len() == 0
+}
+
+test "break and continue work in a float step loop" {
+    mut xs = Vec.new()
+    for x in (0.0..10.0).step(1.0) {
+        if x == 2.0 {
+            continue
+        }
+        if x > 4.0 {
+            break
+        }
+        xs.push(x)
+    }
+    assert xs == Vec.from([0.0, 1.0, 3.0, 4.0])
+}
+
+test "an f32 range steps in f32" {
+    mut n = 0
+    for x in (0.0f32..1.0f32).step(0.25f32) {
+        n += 1
+    }
+    assert n == 4
+}
+
+test "an integer step is unchanged" {
+    mut xs = Vec.new()
+    for i in (0..10).step(3) {
+        xs.push(i)
+    }
+    assert xs == Vec.from([0, 3, 6, 9])
+}
+
+test "a whole-number literal fills a float bound or step" {
+    mut n = 0
+    for x in (0.0..2.0).step(1) {
+        n += 1
+    }
+    assert n == 2
+    let lo: f64 = 0.0
+    assert walk(lo, 2, 0.5).len() == 4
+}
+
+func count<T: Float>(a: T, b: T, s: T) -> i64 {
+    mut n = 0
+    for x in (a..b).step(s) {
+        n += 1
+    }
+    return n
+}
+
+test "a T: Float loop runs at each width" {
+    assert count(0.0, 1.0, 0.25) == 4
+    assert count(0.0f32, 1.0f32, 0.25f32) == 4
+}

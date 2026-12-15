@@ -242,7 +242,7 @@ fn unsafe_report_single(path: &str, format: Format, multi: bool) {
     }
 
     // Build line map from the first source file (for line/col display).
-    let line_map = result.source_files.first().map(|(_, s)| rask_ast::LineMap::new(s));
+    let line_map = result.source_files.first().map(|(_, s)| (s, rask_ast::LineMap::new(s)));
 
     // Group by category, preserving order via BTreeMap on discriminant
     let mut grouped: BTreeMap<u8, (UnsafeCategory, Vec<&rask_ast::Span>)> = BTreeMap::new();
@@ -258,8 +258,8 @@ fn unsafe_report_single(path: &str, format: Format, multi: bool) {
         total_categories += 1;
         println!("{} ({})", category_label(*cat).yellow(), spans.len());
         for span in spans {
-            if let Some(ref lm) = line_map {
-                let (line, col) = lm.offset_to_line_col(span.start);
+            if let Some((source, lm)) = &line_map {
+                let (line, col) = lm.offset_to_line_col(source, span.start);
                 println!("  {}:{}:{}", output::file_path(path), line, col);
             } else {
                 println!("  offset {}..{}", span.start, span.end);

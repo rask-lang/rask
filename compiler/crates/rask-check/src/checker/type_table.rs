@@ -1755,7 +1755,7 @@ impl TypeTable {
 
     /// A type as a message reads it, `Port`, not an id.
     pub fn display_type(&self, ty: &Type) -> String {
-        format!("{}", self.resolve_type_names(ty))
+        format!("{}", self.display_type_names(ty))
     }
 
     /// E12b: does reading `wire` come back to `start`? A custom `decode` whose
@@ -3184,23 +3184,37 @@ impl TypeTable {
                 Type::UnresolvedNamed(n) => self.get_type_id(n).map(Type::Named).unwrap_or_else(|| t.clone()),
                 _ => t.clone(),
             };
-            if let Type::Named(id) = resolved(found) {
-                if let Some(TypeDef::Struct { methods, doc, .. }) = self.get(id) {
-                    let want = resolved(expected);
-                    convert.methods = methods
-                        .iter()
-                        .filter(|m| {
-                            m.is_public
-                                && m.origin == rask_types::MethodOrigin::Declared
-                                && m.params.is_empty()
-                                && matches!(m.self_param, SelfParam::Value)
-                                && resolved(&m.ret) == want
-                        })
-                        .map(|m| (m.name.clone(), rask_types::doc_summary(m.doc.as_deref())))
-                        .collect();
-                    if !convert.methods.is_empty() {
-                        convert.what = rask_types::doc_summary(doc.as_deref());
-                    }
+            // A generic struct's methods are declared over its parameters, so
+            // the found type's arguments go into the return type before it is
+            // compared: `Box2<i64>.first() -> T` converts to an `i64` (#2149).
+            let (id, args) = match resolved(found) {
+                Type::Named(id) => (Some(id), Vec::new()),
+                Type::Generic { base, args } => (Some(base), args),
+                _ => (None, Vec::new()),
+            };
+            if let Some(TypeDef::Struct { methods, doc, type_params, .. }) = id.and_then(|id| self.get(id)) {
+                let subst: HashMap<String, Type> = type_params
+                    .iter()
+                    .zip(&args)
+                    .filter_map(|(p, a)| match a {
+                        GenericArg::Type(t) => Some((p.clone(), (**t).clone())),
+                        _ => None,
+                    })
+                    .collect();
+                let want = resolved(expected);
+                convert.methods = methods
+                    .iter()
+                    .filter(|m| {
+                        m.is_public
+                            && m.origin == rask_types::MethodOrigin::Declared
+                            && m.params.is_empty()
+                            && matches!(m.self_param, SelfParam::Value)
+                            && resolved(&crate::interfaces::substitute_type(&m.ret, &subst)) == want
+                    })
+                    .map(|m| (m.name.clone(), rask_types::doc_summary(m.doc.as_deref())))
+                    .collect();
+                if !convert.methods.is_empty() {
+                    convert.what = rask_types::doc_summary(doc.as_deref());
                 }
             }
         }

@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A range held in a variable, not written in the loop header. Natively it
+// fell through to the collection loop and was read as a Vec (#2167).
+
+test "for over a range variable" {
+    let r = 0..4
+    mut seen: Vec<i64> = Vec.new()
+    for j in r {
+        seen.push(j)
+    }
+    assert seen.len() == 4
+    assert seen[0] == 0
+    assert seen[3] == 3
+}
+
+test "for over a range variable reversed" {
+    let r = 0..4
+    mut seen: Vec<i64> = Vec.new()
+    for j in r.rev() {
+        seen.push(j)
+    }
+    assert seen[0] == 3
+    assert seen[3] == 0
+}

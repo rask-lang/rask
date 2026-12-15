@@ -23,7 +23,7 @@ func main() -> void or Error {
 
         println("listening on {cfg.addr()}")
         try http.serve(cfg.addr(), |req| {
-            route(req)
+            return route(req)
         })
     }
 }

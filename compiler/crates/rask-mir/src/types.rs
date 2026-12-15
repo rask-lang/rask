@@ -454,6 +454,14 @@ pub struct SignatureId(pub u32);
 /// A `T?` or `T or E` is boxed whatever its size: a function returns one
 /// through a destination pointer, never in a register (`returns_through_dst`).
 ///
+/// So is any value that lives in a stack slot (`needs_slot`), however small.
+/// A one-word struct comes back from the closure as the address of the
+/// closure's own slot, and the caller is meant to copy out of it at once. The
+/// runtime doesn't: it keeps the word until the join, by which time the
+/// task's frame is gone, so the join read through a dead address and crashed
+/// (#2212). Two- and three-word structs never hit this only because they are
+/// over 8 bytes.
+///
 /// Both sides ask this: MIR lowering when it decides to put a boxing thunk in
 /// front of the closure, and codegen when the join decides whether to copy
 /// through an address. One definition, so they can't drift apart.
@@ -461,7 +469,11 @@ pub fn spawn_payload_is_boxed(ty: &MirType, target: rask_ast::Target) -> bool {
     match ty {
         MirType::Void => false,
         MirType::F32 | MirType::F64 => true,
-        other => rask_layout::size_of(other, target) > 8 || rask_layout::wrapper_of(other, target).is_some(),
+        other => {
+            other.needs_slot()
+                || rask_layout::size_of(other, target) > 8
+                || rask_layout::wrapper_of(other, target).is_some()
+        }
     }
 }
 

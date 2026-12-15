@@ -40,16 +40,30 @@ impl LineMap {
         LineMap { line_starts }
     }
 
-    /// Convert byte offset to (line, col), both 1-based. O(log n).
-    pub fn offset_to_line_col(&self, offset: usize) -> (u32, u32) {
-        let offset = offset as u32;
-        let line_idx = match self.line_starts.binary_search(&offset) {
+    /// 1-based line holding a byte offset. O(log n).
+    pub fn line_of(&self, offset: usize) -> u32 {
+        (self.line_index(offset) + 1) as u32
+    }
+
+    /// Byte offset to (line, col), both 1-based. The column counts
+    /// characters, the way an editor numbers them: counting bytes put
+    /// everything after an `é` one column too far right (#2111).
+    pub fn offset_to_line_col(&self, source: &str, offset: usize) -> (u32, u32) {
+        let line_idx = self.line_index(offset);
+        let start = (self.line_starts[line_idx] as usize).min(source.len());
+        let end = offset.clamp(start, source.len());
+        // A UTF-8 continuation byte is `10xxxxxx`; every other byte starts a
+        // character. Counting bytes rather than slicing the `str` works for an
+        // offset that lands inside a character too.
+        let chars = source.as_bytes()[start..end].iter().filter(|&&b| b & 0xC0 != 0x80).count();
+        ((line_idx + 1) as u32, chars as u32 + 1)
+    }
+
+    fn line_index(&self, offset: usize) -> usize {
+        match self.line_starts.binary_search(&(offset as u32)) {
             Ok(i) => i,
             Err(i) => i.saturating_sub(1),
-        };
-        let line = (line_idx + 1) as u32;
-        let col = offset - self.line_starts[line_idx] + 1;
-        (line, col)
+        }
     }
 
     /// Get the source text of a 1-based line number. O(1).
@@ -77,15 +91,15 @@ mod tests {
     #[test]
     fn empty_source() {
         let lm = LineMap::new("");
-        assert_eq!(lm.offset_to_line_col(0), (1, 1));
+        assert_eq!(lm.offset_to_line_col("", 0), (1, 1));
         assert_eq!(lm.line_count(), 1);
     }
 
     #[test]
     fn single_line() {
         let lm = LineMap::new("hello");
-        assert_eq!(lm.offset_to_line_col(0), (1, 1));
-        assert_eq!(lm.offset_to_line_col(4), (1, 5));
+        assert_eq!(lm.offset_to_line_col("hello", 0), (1, 1));
+        assert_eq!(lm.offset_to_line_col("hello", 4), (1, 5));
         assert_eq!(lm.line_text("hello", 1), Some("hello"));
         assert_eq!(lm.line_text("hello", 2), None);
     }
@@ -96,13 +110,13 @@ mod tests {
         let lm = LineMap::new(src);
         assert_eq!(lm.line_count(), 3);
         // First line
-        assert_eq!(lm.offset_to_line_col(0), (1, 1)); // 'a'
-        assert_eq!(lm.offset_to_line_col(2), (1, 3)); // 'c'
+        assert_eq!(lm.offset_to_line_col(src, 0), (1, 1)); // 'a'
+        assert_eq!(lm.offset_to_line_col(src, 2), (1, 3)); // 'c'
         // Second line
-        assert_eq!(lm.offset_to_line_col(4), (2, 1)); // 'd'
-        assert_eq!(lm.offset_to_line_col(6), (2, 3)); // 'f'
+        assert_eq!(lm.offset_to_line_col(src, 4), (2, 1)); // 'd'
+        assert_eq!(lm.offset_to_line_col(src, 6), (2, 3)); // 'f'
         // Third line
-        assert_eq!(lm.offset_to_line_col(8), (3, 1)); // 'g'
+        assert_eq!(lm.offset_to_line_col(src, 8), (3, 1)); // 'g'
 
         assert_eq!(lm.line_text(src, 1), Some("abc"));
         assert_eq!(lm.line_text(src, 2), Some("def"));
@@ -114,11 +128,11 @@ mod tests {
         let src = "ab\ncd\n";
         let lm = LineMap::new(src);
         // Offset 2 is the '\n' — belongs to line 1
-        assert_eq!(lm.offset_to_line_col(2), (1, 3));
+        assert_eq!(lm.offset_to_line_col(src, 2), (1, 3));
         // Offset 3 is 'c' — line 2
-        assert_eq!(lm.offset_to_line_col(3), (2, 1));
+        assert_eq!(lm.offset_to_line_col(src, 3), (2, 1));
         // Offset 5 is the trailing '\n' — line 2
-        assert_eq!(lm.offset_to_line_col(5), (2, 3));
+        assert_eq!(lm.offset_to_line_col(src, 5), (2, 3));
     }
 
     #[test]
@@ -129,5 +143,13 @@ mod tests {
         assert_eq!(lm.line_text(src, 1), Some("abc"));
         // Line 2 is empty (after trailing newline)
         assert_eq!(lm.line_text(src, 2), Some(""));
+    }
+
+    #[test]
+    fn column_counts_characters() {
+        let src = "let s = \"\u{e9}\u{e9}\", x";
+        let lm = LineMap::new(src);
+        let x = src.find('x').unwrap();
+        assert_eq!(lm.offset_to_line_col(src, x), (1, 15));
     }
 }

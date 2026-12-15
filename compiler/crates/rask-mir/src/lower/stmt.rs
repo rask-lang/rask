@@ -1291,7 +1291,7 @@ impl<'a> MirLowerer<'a> {
                                     if let Some((offset, fsize, fty)) = self.field_path_offset_ty(&elem_ty, &path) {
                                         let slot = self.field_path_slot(&elem_ty, &path);
                                         let (coll_op, _) = self.lower_expr(coll)?;
-                                        let (idx_op, _) = self.lower_expr(idx)?;
+                                        let idx_op = self.lower_index_of(coll, idx)?;
                                         let base = self.emit_element_slot(coll_op.clone(), idx_op, map);
                                         let holder = ElementHolder { coll: coll_op, map };
                                         return self.store_into_place(
@@ -1361,7 +1361,7 @@ impl<'a> MirLowerer<'a> {
                             Some(found) => found,
                             None => self.lower_expr(object)?,
                         };
-                        let (idx_op, _) = self.lower_expr(index)?;
+                        let idx_op = self.lower_index_of(object, index)?;
 
                         if let MirType::Array { ref elem, len } = obj_ty {
                             self.guard_array_index(&idx_op, len);
@@ -1942,8 +1942,8 @@ impl<'a> MirLowerer<'a> {
             let answer = match &fact.kind {
                 // A module const with a literal value.
                 ExprKind::Ident(name) => {
-                    let (own, fact) = self.const_facts.get(name)?;
-                    let still_the_const = self.locals.get(name).is_none_or(|(l, _)| own.contains(l));
+                    let fact = self.const_facts.get(name)?;
+                    let still_the_const = self.locals.get(name).is_none_or(|(l, _)| self.builder.is_const(*l));
                     return still_the_const.then(|| fact.clone());
                 }
                 // `reflect.name_of<T>()` and the other answers that are one
@@ -2164,7 +2164,7 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Index { object, index } if self.is_fixed_array(object) => {
                 let Some((base, base_ty)) = self.place_addr(object)? else { return Ok(None) };
                 let MirType::Array { elem, len } = base_ty else { return Ok(None) };
-                let (idx_op, _) = self.lower_expr(index)?;
+                let idx_op = self.lower_position(index)?;
                 self.guard_array_index(&idx_op, len);
                 let scaled = self.builder.alloc_temp(MirType::I64);
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
@@ -2195,7 +2195,7 @@ impl<'a> MirLowerer<'a> {
                     return Ok(None);
                 };
                 let (coll_op, _) = self.lower_expr(object)?;
-                let (idx_op, _) = self.lower_expr(index)?;
+                let idx_op = self.lower_index_of(object, index)?;
                 let slot = self.emit_element_slot(coll_op, idx_op, map);
                 Ok(Some(self.held_value(slot, elem_ty)))
             }
@@ -2270,6 +2270,70 @@ impl<'a> MirLowerer<'a> {
         }));
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Unreachable));
         self.builder.switch_to_block(ok);
+    }
+
+    /// Lower the index of `object[index]`: a position for a Vec, array or
+    /// string (narrowed by `lower_position`), anything else (a Map key) as is.
+    pub(crate) fn lower_index_of(&mut self, object: &Expr, index: &Expr) -> Result<MirOperand, LoweringError> {
+        let by_position = self.is_fixed_array(object)
+            || matches!(self.type_base_of(object).as_deref(), Some("Vec" | "string"));
+        if by_position {
+            self.lower_position(index)
+        } else {
+            Ok(self.lower_expr(index)?.0)
+        }
+    }
+
+    /// Lower a position index (into a Vec, array or string) as an i64.
+    ///
+    /// Every bounds check after this works in 64 bits, so a 128-bit index
+    /// cast straight down turned 2^64 + 1 into 1 and read the wrong element
+    /// (#2103). An index outside i64 is past every length, so it panics here;
+    /// one inside narrows without loss and the usual check takes over.
+    /// The test is a round trip: narrow to i64, widen back, compare. Widening
+    /// from signed i64 sign-extends, so a u128 at 2^63 or above fails it too.
+    pub(crate) fn lower_position(&mut self, index: &Expr) -> Result<MirOperand, LoweringError> {
+        let (op, ty) = self.lower_expr(index)?;
+        let panic = match ty {
+            MirType::I128 => "rask_panic_index_i128",
+            MirType::U128 => "rask_panic_index_u128",
+            _ => return Ok(op),
+        };
+        let narrow = self.builder.alloc_temp(MirType::I64);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: narrow,
+            rvalue: MirRValue::Cast { value: op.clone(), target_ty: MirType::I64 },
+        }));
+        let back = self.builder.alloc_temp(ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: back,
+            rvalue: MirRValue::Cast { value: MirOperand::Local(narrow), target_ty: ty },
+        }));
+        let fits = self.builder.alloc_temp(MirType::Bool);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: fits,
+            rvalue: MirRValue::BinaryOp {
+                op: crate::operand::BinOp::Eq,
+                left: MirOperand::Local(back),
+                right: op.clone(),
+            },
+        }));
+        let fail = self.builder.create_block();
+        let ok = self.builder.create_block();
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+            cond: MirOperand::Local(fits),
+            then_block: ok,
+            else_block: fail,
+        }));
+        self.builder.switch_to_block(fail);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: None,
+            func: FunctionRef::runtime(panic.to_string()),
+            args: vec![op],
+        }));
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Unreachable));
+        self.builder.switch_to_block(ok);
+        Ok(MirOperand::Local(narrow))
     }
 
     pub(crate) fn is_fixed_array(&self, expr: &Expr) -> bool {
@@ -2975,6 +3039,29 @@ impl<'a> MirLowerer<'a> {
             return self.lower_for_adapted_range(label, single_name, &adapted, body);
         }
 
+        // A `Range<T>` held in a value: its own `as_sequence` walks it (SEQ48).
+        // Before this, any range not written in the loop fell through to the
+        // collection loop, which read the struct as a `Vec` (#2167).
+        if let Some(ty) = self.ctx.lookup_raw_type(iter_expr.id) {
+            if let Some(call) = self.ctx.symbols.range_sequence(&ty, self.ctx.type_defs) {
+                let elem = match &*ty {
+                    rask_types::Type::Generic { args, .. } => match args.first() {
+                        Some(rask_types::GenericArg::Type(t)) => self.ctx.type_to_mir(t),
+                        None => return Err(LoweringError::InvalidConstruct("Range with no element type".to_string())),
+                    },
+                    _ => unreachable!("range_sequence answers only for Range<T>"),
+                };
+                let (range_op, _) = self.lower_expr(iter_expr)?;
+                let seq = self.builder.alloc_temp(MirType::Ptr);
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: Some(seq),
+                    func: FunctionRef::internal(call.symbol),
+                    args: vec![range_op],
+                }));
+                return self.lower_for_sequence_value(label, binding, iter_expr, MirOperand::Local(seq), body, elem, mutate);
+            }
+        }
+
         // Iterator chain: for x in vec.iter().filter(...).map(...) { ... }
         // Fuse into index loop with inlined adapter closures.
         //
@@ -3530,6 +3617,11 @@ impl<'a> MirLowerer<'a> {
         let start_l = define(self, &start_ty, MirRValue::Use(start_op));
         let step_l = define(self, &start_ty, MirRValue::Use(step_op));
 
+        if matches!(start_ty, MirType::F32 | MirType::F64) {
+            let end_l = end_op.map(|op| define(self, &start_ty, MirRValue::Use(op)));
+            return self.lower_for_float_step(label, binding, start_l, end_l, step_l, range.inclusive, body);
+        }
+
         let bin = |op: BinOp, left: MirOperand, right: MirOperand| MirRValue::BinaryOp { op, left, right };
 
         // No end, no count — the loop below is `value = start + k * step` over
@@ -3768,6 +3860,142 @@ impl<'a> MirLowerer<'a> {
         Ok(())
     }
 
+    /// `for x in (a..b).step(s)` over floats (ctrl.ranges/R9).
+    ///
+    /// No count up front: a float span divided by a float step is a rounded
+    /// number, and its ceiling is off by one whenever the division lands a hair
+    /// above a whole number. Each value is `start + k * step` instead, so the
+    /// error doesn't build up from one element to the next, and the loop runs
+    /// while that value is still short of the end in the step's direction. A
+    /// step that points away from the end, or a NaN anywhere, fails the first
+    /// test: the empty range SP1/SP2 ask for. With no end, a rising step runs
+    /// until the body leaves and a falling one doesn't run (SP5).
+    ///
+    /// `k` is an `f64`, exact up to 2^53. An `f32` loop works in `f64` and
+    /// rounds each value once: an `f32` counter stops counting at 2^24, where
+    /// `k + 1` rounds back to `k`, and the loop never reached its end.
+    #[allow(clippy::too_many_arguments)]
+    fn lower_for_float_step(
+        &mut self,
+        label: Option<&str>,
+        binding: &str,
+        start_l: crate::LocalId,
+        end_l: Option<crate::LocalId>,
+        step_l: crate::LocalId,
+        inclusive: bool,
+        body: &[Stmt],
+    ) -> Result<(), LoweringError> {
+        let ty = self.builder.local_type(start_l).unwrap_or(MirType::F64);
+        let define = |this: &mut Self, t: &MirType, rvalue: MirRValue| {
+            let local = this.builder.alloc_temp(t.clone());
+            this.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: local, rvalue }));
+            local
+        };
+        let bin = |op: BinOp, left: MirOperand, right: MirOperand| MirRValue::BinaryOp { op, left, right };
+        let zero = || MirOperand::Constant(MirConst::Float(0.0));
+
+        let wide = MirType::F64;
+        let narrow = ty != wide;
+        let (start_w, step_w) = if narrow {
+            let widen = |this: &mut Self, l: crate::LocalId| {
+                define(this, &wide, MirRValue::Cast { value: MirOperand::Local(l), target_ty: wide.clone() })
+            };
+            (widen(self, start_l), widen(self, step_l))
+        } else {
+            (start_l, step_l)
+        };
+        let k = define(self, &wide, MirRValue::Use(zero()));
+        let value = self.builder.alloc_local(binding.to_string(), ty.clone());
+        self.locals.insert(binding.to_string(), (value, ty.clone()));
+
+        let check_block = self.builder.create_block();
+        let body_block = self.builder.create_block();
+        let inc_block = self.builder.create_block();
+        let exit_block = self.builder.create_block();
+
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: check_block }));
+        self.builder.switch_to_block(check_block);
+        let offset = define(self, &wide, bin(BinOp::Mul, MirOperand::Local(k), MirOperand::Local(step_w)));
+        let rvalue = bin(BinOp::Add, MirOperand::Local(start_w), MirOperand::Local(offset));
+        let rvalue = if narrow {
+            let x = define(self, &wide, rvalue);
+            MirRValue::Cast { value: MirOperand::Local(x), target_ty: ty.clone() }
+        } else {
+            rvalue
+        };
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: value, rvalue }));
+        let rising = define(self, &MirType::Bool, bin(BinOp::Gt, MirOperand::Local(step_l), zero()));
+        match end_l {
+            None => {
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+                    cond: MirOperand::Local(rising),
+                    then_block: body_block,
+                    else_block: exit_block,
+                }));
+            }
+            Some(end_l) => {
+                let up_block = self.builder.create_block();
+                let not_up_block = self.builder.create_block();
+                let down_block = self.builder.create_block();
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+                    cond: MirOperand::Local(rising),
+                    then_block: up_block,
+                    else_block: not_up_block,
+                }));
+                let (below, above) = if inclusive { (BinOp::Le, BinOp::Ge) } else { (BinOp::Lt, BinOp::Gt) };
+
+                self.builder.switch_to_block(up_block);
+                let short = define(self, &MirType::Bool, bin(below, MirOperand::Local(value), MirOperand::Local(end_l)));
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+                    cond: MirOperand::Local(short),
+                    then_block: body_block,
+                    else_block: exit_block,
+                }));
+
+                self.builder.switch_to_block(not_up_block);
+                let falling = define(self, &MirType::Bool, bin(BinOp::Lt, MirOperand::Local(step_l), zero()));
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+                    cond: MirOperand::Local(falling),
+                    then_block: down_block,
+                    else_block: exit_block,
+                }));
+
+                self.builder.switch_to_block(down_block);
+                let short = define(self, &MirType::Bool, bin(above, MirOperand::Local(value), MirOperand::Local(end_l)));
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+                    cond: MirOperand::Local(short),
+                    then_block: body_block,
+                    else_block: exit_block,
+                }));
+            }
+        }
+
+        self.builder.switch_to_block(body_block);
+        let ensure_depth = self.ensure_stack.len();
+        self.loop_stack.push(LoopContext {
+            label: label.map(|s| s.to_string()),
+            continue_block: inc_block,
+            exit_block,
+            result_local: None,
+            ensure_depth,
+        });
+        self.lower_body_scoped(body)?;
+        self.close_loop_body(ensure_depth, inc_block);
+
+        self.builder.switch_to_block(inc_block);
+        let next = define(self, &wide, bin(BinOp::Add, MirOperand::Local(k), MirOperand::Constant(MirConst::Float(1.0))));
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: k,
+            rvalue: MirRValue::Use(MirOperand::Local(next)),
+        }));
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: check_block }));
+
+        self.loop_stack.pop();
+        self.ensure_stack.truncate(ensure_depth);
+        self.builder.switch_to_block(exit_block);
+        Ok(())
+    }
+
     /// Infinite loop.
     pub(super) fn lower_loop(&mut self, label: Option<&str>, body: &[Stmt]) -> Result<(), LoweringError> {
         let loop_block = self.builder.create_block();
@@ -3805,11 +4033,19 @@ impl<'a> MirLowerer<'a> {
 
     /// Break statement - jump to enclosing loop's exit block.
     /// EX4: runs loop-scoped ensures before exiting.
-    fn lower_break(
+    pub(super) fn lower_break(
         &mut self,
         label: Option<&str>,
         value: Option<&Expr>,
     ) -> Result<(), LoweringError> {
+        if let Some(lbl) = label.filter(|l| self.leaves_sequence_body(l)) {
+            if value.is_some() {
+                return Err(LoweringError::InvalidConstruct(format!(
+                    "`break {lbl}` with a value from inside a loop over a sequence is not supported"
+                )));
+            }
+            return self.leave_sequence_body(lbl, false);
+        }
         let ctx = self.find_loop(label)?;
         let exit_block = ctx.exit_block;
         let result_local = ctx.result_local;
@@ -3842,7 +4078,10 @@ impl<'a> MirLowerer<'a> {
 
     /// Continue statement - jump to enclosing loop's check block.
     /// EX4: runs loop-scoped ensures before continuing.
-    fn lower_continue(&mut self, label: Option<&str>) -> Result<(), LoweringError> {
+    pub(super) fn lower_continue(&mut self, label: Option<&str>) -> Result<(), LoweringError> {
+        if let Some(lbl) = label.filter(|l| self.leaves_sequence_body(l)) {
+            return self.leave_sequence_body(lbl, true);
+        }
         let ctx = self.find_loop(label)?;
         let continue_block = ctx.continue_block;
         let ensure_depth = ctx.ensure_depth;
@@ -3856,6 +4095,11 @@ impl<'a> MirLowerer<'a> {
         self.builder.switch_to_block(dead_block);
 
         Ok(())
+    }
+
+    /// Whether `label` names a loop outside the sequence body being lowered.
+    fn leaves_sequence_body(&self, label: &str) -> bool {
+        self.seq_exits.is_some() && !self.loop_stack.iter().any(|c| c.label.as_deref() == Some(label))
     }
 
     /// Find the loop context for a break/continue, optionally by label.

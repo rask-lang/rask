@@ -15,6 +15,7 @@ use std::process;
 
 use colored::Colorize;
 use rask_ast::decl::{Decl, DeclKind, FnDecl};
+use rask_ast::ty::TypeExpr;
 use rask_ast::Span;
 
 use crate::output;
@@ -288,7 +289,7 @@ struct ClaimPlan {
     file: usize,
     /// Within that source; the file id is whatever the compile gives the file.
     span: Span,
-    params: Vec<(String, Span)>,
+    params: Vec<ClaimParam>,
     seed: u64,
     budget: i64,
 }
@@ -300,6 +301,15 @@ struct GenericClaim {
     /// For a stdlib law, the interface it's the law of: it's instantiated
     /// only with the types that declare their own conformance to it.
     law_of: Option<String>,
+}
+
+/// A claim parameter, and whether it is written `T?`: its input is then
+/// built by `claims.input_optional`, so it can be `none`.
+#[derive(Clone)]
+struct ClaimParam {
+    name: String,
+    span: Span,
+    optional: bool,
 }
 
 struct Plan {
@@ -329,9 +339,10 @@ impl Plan {
             runner.push_str(&format!("func {}() {{\n    {}(\n", case_fn(i), c.callee));
             input_lines.extend([None, None]);
             case_lines.extend([Some(i), Some(i)]);
-            for (k, (name, _)) in c.params.iter().enumerate() {
+            for (k, p) in c.params.iter().enumerate() {
                 let sep = if k + 1 == c.params.len() { "" } else { "," };
-                runner.push_str(&format!("        claims.input(\"{name}\"){sep}\n"));
+                let input = if p.optional { "input_optional" } else { "input" };
+                runner.push_str(&format!("        claims.{input}(\"{}\"){sep}\n", p.name));
                 input_lines.push(Some((i, k)));
                 case_lines.push(Some(i));
             }
@@ -512,7 +523,7 @@ fn plan_claims(sources: &[(PathBuf, String)]) -> Result<Plan, Vec<rask_diagnosti
                 callee: f.name.clone(),
                 file,
                 span: f.span,
-                params: f.params.iter().map(|p| (p.name.clone(), p.name_span)).collect(),
+                params: f.params.iter().map(|p| ClaimParam { name: p.name.clone(), span: p.name_span, optional: matches!(p.ty, Some(TypeExpr::Optional(_))) }).collect(),
                 seed: fnv1a(text),
                 budget: claim_budget(f).unwrap_or(DEFAULT_BUDGET),
             };
@@ -834,7 +845,7 @@ fn point_at_input(
         let line = plan.runner.get(..label.span.start).map_or(0, |t| t.matches('\n').count());
         if let Some(Some((c, k))) = plan.input_lines.get(line) {
             let claim = &plan.claims[*c];
-            let (name, span) = &claim.params[*k];
+            let ClaimParam { name, span, .. } = &claim.params[*k];
             label.span = Span { file_id: claims_files[claim.file], ..*span };
             input = Some((claim.name.clone(), name.clone()));
         }

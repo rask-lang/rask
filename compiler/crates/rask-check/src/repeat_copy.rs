@@ -40,7 +40,7 @@ pub fn check(decls: &[Decl], typed: &TypedProgram) -> Vec<TypeError> {
                     }
                 }
                 found.push(TypeError::RepeatNotCopy {
-                    ty: typed.types.resolve_type_names(culprit).to_string(),
+                    ty: typed.types.display_type(culprit),
                     cause: typed.types.move_cause(culprit, &is_param, &is_copy_param),
                     span: value.span,
                 });

@@ -22,7 +22,7 @@ Half-open (`0..n`) and inclusive (`0..=n`) ranges with step, reverse, and infini
 | **R6: One range type** | Every iterable range is a `Range<T>` — one nominal type carrying start, end, step, and whether the end is included. Not a family of seven types. `.rev()` and `.step(s)` return a `Range<T>`, so they chain, and the whole `Sequence` surface attaches once |
 | **R7: `..n` and `..` are index syntax** | The open forms exist only inside `[]`, where they slice a string (`type.operators/IX4`). They are not values, have no type you can name, and cannot be iterated — there is nothing to iterate from |
 | **R8: A range is a sequence** | A range is its own chain head, the way a collection is (`type.sequence/SEQ48`): `(0..n).map(f)`, `(1..n).sum()`, `(0..4).to_vec()` are the sequence surface reaching ranges, not new surface. The `as_sequence()` behind them is compiler-facing, and there is no `.iter()` |
-| **R9: The surface wants an integer** | `Range<T>`'s adapters and terminals are `extend Range<T> where T: Integer`. A float range steps by accumulation and has no exact last value, so `.rev()` can't be right for one; `for x in (0.0..1.0).step(0.1)` is the fused loop and stays that |
+| **R9: The surface wants an integer** | `Range<T>`'s adapters and terminals are `extend Range<T> where T: Integer`. A float range has no exact last value, so `.rev()` can't be right for one. `for x in (0.0..1.0).step(0.1)` is a loop form of its own, written at the loop head: each value is `start + k * step`, so rounding doesn't build up, and the loop runs while that value is short of the end in the step's direction |
 
 | Syntax | Value | Behavior |
 |--------|-------|----------|
