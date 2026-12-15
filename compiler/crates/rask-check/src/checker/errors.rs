@@ -1587,6 +1587,14 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// A block-bodied closure whose last statement is a value, with no
+    /// `return` for it: only `return` gives such a closure its result.
+    #[error("a block-bodied closure's last value isn't returned")]
+    ClosureTailNotReturned {
+        found: Type,
+        span: Span,
+    },
+
     /// ctrl.flow/CF7: an `if` with no `else`, used for a value.
     #[error("an `if` without `else` has no value")]
     IfWithoutElseValue {
@@ -2182,6 +2190,7 @@ impl TypeError {
             RangeNotCountable { ty, .. } => *ty = f(ty),
             ConstantPatternType { ty, .. } => *ty = f(ty),
             IfWithoutElseValue { found, .. } => *found = f(found),
+            ClosureTailNotReturned { found, .. } => *found = f(found),
 
             LinearElementLost { elem, .. } => *elem = f(elem),
             SharedCycle { payload, .. } => *payload = f(payload),

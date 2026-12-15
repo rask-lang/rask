@@ -108,7 +108,7 @@ test "a closure whose body is the error value fails" {
     assert apply_res(|x| Refused(at: x), 4) == 400
     assert apply_res(|x| {
         let y = x + 1
-        Refused(at: y)
+        return Refused(at: y)
     }, 4) == 500
     assert apply_res(|x| x + 1, 4) == 5
 }

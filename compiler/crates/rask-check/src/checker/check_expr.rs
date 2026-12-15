@@ -2198,7 +2198,26 @@ impl TypeChecker {
                 let closure_return_type = expected_ret.clone().unwrap_or_else(|| self.ctx.fresh_var());
                 self.current_return_type = Some(closure_return_type.clone());
 
-                let inferred_ret = self.infer_expr(body);
+                // A `{ }` body is statements, like a function's: its result
+                // comes only from `return` (mem.closures). The last statement
+                // is checked as one, and its value kept aside: thrown away
+                // when the slot wants nothing, refused otherwise.
+                let (inferred_ret, tail_value) = match &body.kind {
+                    ExprKind::Block(stmts) if !self.task_bodies.contains(&expr.id) => {
+                        let tail_ty = self.infer_stmt_expr(body);
+                        let tail = match stmts.last().map(|s| &s.kind) {
+                            Some(StmtKind::Expr(e)) => Some(e),
+                            _ => None,
+                        };
+                        match (tail, self.ctx.apply(&tail_ty)) {
+                            (_, Type::Never) => (Type::Never, None),
+                            (_, Type::Error) => (Type::Error, None),
+                            (Some(e), t) if t != Type::Unit => (Type::Unit, Some((e.span, tail_ty))),
+                            _ => (Type::Unit, None),
+                        }
+                    }
+                    _ => (self.infer_expr(body), None),
+                };
 
                 self.pop_scope();
                 self.current_return_type = outer_return_type;
@@ -2211,7 +2230,20 @@ impl TypeChecker {
                 // return an error, not an open variable: `unify` leaves a
                 // variable alone against `Error`, and the binding holding the
                 // closure got "couldn't work out the type" on top (#1485).
-                if matches!(self.ctx.apply(&inferred_ret), Type::Error) {
+                let unreturned_tail = tail_value.filter(|(_, ty)| {
+                    let ty = self.ctx.apply(ty);
+                    let ret = self.ctx.apply(&closure_return_type);
+                    ty != Type::Unit && ret != Type::Unit
+                });
+                if let Some((span, found)) = unreturned_tail {
+                    // Reported once: the slot takes the value's type, so a
+                    // caller using the result isn't refused a second time.
+                    let found = self.ctx.apply(&found);
+                    if matches!(self.ctx.apply(&closure_return_type), Type::Var(_)) {
+                        let _ = self.unify(&found, &closure_return_type, span);
+                    }
+                    self.errors.push(TypeError::ClosureTailNotReturned { found, span });
+                } else if matches!(self.ctx.apply(&inferred_ret), Type::Error) {
                     self.poison(&closure_return_type);
                 } else if let Some(want) = &expected_ret {
                     if !matches!(self.ctx.apply(&inferred_ret), Type::Never) {
@@ -2305,6 +2337,7 @@ impl TypeChecker {
                 // What the block captures, and whether any of it may not cross
                 // to another task, is answered later: `closures::find` works
                 // out the captures, MIR's task view rejects the crossing.
+                self.task_bodies.insert(body.id);
                 let body_ty = self.infer_expr(body);
                 let result = match self.ctx.apply(&body_ty) {
                     Type::Fn { ret, .. } => *ret,
