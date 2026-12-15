@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A task's result crosses to `join` as one machine word. An 8-byte struct
+// fits, so it went unboxed, but it comes back from the task's closure as
+// the address of the closure's own stack slot, gone by the join: a segfault
+// natively (#2212).
+
+struct Conn {
+    fd: i64
+}
+
+struct Pair {
+    a: i64
+    b: i64
+}
+
+func make() -> Conn {
+    return Conn(fd: 9)
+}
+
+test "a task returning a one-field struct" {
+    using Multitasking {
+        let h = spawn { Conn(fd: 7) }
+        let c = h.join()!
+        assert c.fd == 7
+        let h2 = spawn { make() }
+        assert h2.join()!.fd == 9
+    }
+}
+
+test "other task results still arrive" {
+    using Multitasking {
+        let p = spawn { Pair(a: 1, b: 2) }
+        let pv = p.join()!
+        assert pv.a + pv.b == 3
+        let s = spawn { "hello" }
+        assert s.join()! == "hello"
+        let f = spawn { 2.5 }
+        assert f.join()! == 2.5
+    }
+}
