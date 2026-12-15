@@ -5650,14 +5650,8 @@ impl<'a> MirLowerer<'a> {
         // Try type checker info first (works pre-mono)
         if let Some(ty) = self.ctx.lookup_raw_type(expr.id) {
             match &*ty {
-                Type::UnresolvedGeneric { name, args } if name == "Range" => {
-                    return args.first().and_then(|arg| {
-                        if let rask_types::GenericArg::Type(t) = arg {
-                            Some(self.ctx.type_to_mir(t))
-                        } else {
-                            None
-                        }
-                    })
+                Type::Generic { base, args } if self.ctx.type_defs.lang(rask_types::LangItem::Range) == Some(*base) => {
+                    return args.first().map(|rask_types::GenericArg::Type(t)| self.ctx.type_to_mir(t));
                 }
                 Type::Array { elem, .. } => return Some(self.ctx.type_to_mir(elem)),
                 // Vec<any Interface> yields fat-pointer elements. Only the interface-object

@@ -1663,10 +1663,14 @@ impl TypeChecker {
                     }
                 }
                 self.pending_range_bounds.push((elem.clone(), expr.span));
-                Type::UnresolvedGeneric {
-                    name: "Range".to_string(),
-                    args: vec![GenericArg::Type(Box::new(elem))],
-                }
+                // The stdlib's `Range<T>` itself, so a range held in a value
+                // is the declared struct to every later pass, not a name to
+                // look up (#2167).
+                let base = self
+                    .types
+                    .lang(rask_types::LangItem::Range)
+                    .expect("stdlib/range.rk declares `@lang(range)`");
+                Type::Generic { base, args: vec![GenericArg::Type(Box::new(elem))] }
             }
 
             ExprKind::Try { expr: inner } => {
@@ -4895,9 +4899,7 @@ impl TypeChecker {
         // SP3: zero step on range is a compile error
         // SP1/SP2: step direction mismatch is a warning
         if method == "step" {
-            // `resolve_named` above has already turned the literal's
-            // `Range<T>` into the declared type, so ask for the base by name.
-            let is_range = self.generic_name_of(&self.ctx.apply(&obj_ty)).as_deref() == Some("Range");
+            let is_range = self.types.is_lang(&self.ctx.apply(&obj_ty), rask_types::LangItem::Range);
             if is_range {
                 if let Some(first_arg) = args.first() {
                     let is_zero = matches!(
@@ -7829,10 +7831,9 @@ impl TypeChecker {
                 // `v.push(i)` had no element type all the way down to `v[0]`
                 // (#620). A `Sequence<T>` yields `T`, which MIR has known since
                 // #1046.
-                if matches!(
-                    self.generic_name_of(ty).as_deref(),
-                    Some("Range") | Some("Sequence") | Some("SequenceMut")
-                ) {
+                if self.types.is_lang(ty, rask_types::LangItem::Range)
+                    || matches!(self.generic_name_of(ty).as_deref(), Some("Sequence") | Some("SequenceMut"))
+                {
                     return arg(0).map_or(ContainerElem::Deferred, ContainerElem::Known);
                 }
                 match self.generic_base_name(ty) {
