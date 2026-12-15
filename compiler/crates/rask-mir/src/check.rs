@@ -1682,6 +1682,17 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
             defs.entry(d).or_default().push(&stmt.kind);
         }
     }
+    // `dst = b.0` reading the value an optional or result holds, which is
+    // still `b`'s. A result's error payload is read the same way, but it
+    // isn't the part.
+    let payload_of = |dst: LocalId, rvalue: &MirRValue| -> Option<LocalId> {
+        let MirRValue::Field { base: MirOperand::Local(b), .. } = rvalue else { return None };
+        match func.local_ty(*b) {
+            Some(MirType::Option(_)) => Some(*b),
+            Some(MirType::Result { ok, .. }) if func.local_ty(dst) == Some(&**ok) => Some(*b),
+            _ => None,
+        }
+    };
     // A temporary copy of a value is that value.
     let copied_from = |l: LocalId| match def_of(l) {
         Some(MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(b)), .. }) if !frame.keeps(l) => Some(*b),
@@ -1703,23 +1714,15 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
                 break l;
             }
             let join = frame.joins.contains(&l);
-            if !seen.insert(l) || (frame.keeps(l) && !join) {
+            // A pattern's binding of a part (`Conn as c`) is that part.
+            let bound = func.parts.iter().any(|p| p.local == l) && lender(func, l, false).is_none();
+            if !seen.insert(l) || (frame.keeps(l) && !join && !bound) {
                 continue;
             }
             for d in defs.get(&l).into_iter().flatten() {
                 match d {
                     MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(b)), .. } if !join => work.push(*b),
-                    // A result's error payload is read the same way, but it
-                    // isn't the part.
-                    MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(b), .. } }
-                        if match func.local_ty(*b) {
-                            Some(MirType::Option(_)) => true,
-                            Some(MirType::Result { ok, .. }) => func.local_ty(*dst) == Some(&**ok),
-                            _ => false,
-                        } =>
-                    {
-                        work.push(*b)
-                    }
+                    MirStmtKind::Assign { dst, rvalue } => work.extend(payload_of(*dst, rvalue)),
                     _ => {}
                 }
             }
@@ -1847,6 +1850,10 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
                     }
                     continue;
                 }
+                // `if d.c is Conn as c` binds a part where it sits. What `c`
+                // is later handed to is traced back to it: as a borrowed
+                // `d`'s part (E0899), or by `holder` for any other root.
+                MirStmtKind::Assign { dst, .. } if func.parts.iter().any(|p| p.local == *dst) => continue,
                 _ => (frame.handed_on(&stmt.kind), None),
             };
             let returned = match &stmt.kind {

@@ -2070,7 +2070,10 @@ impl<'a> MirLowerer<'a> {
 
     /// Record what `pattern` binds out of a variable's storage (`s`,
     /// `s.val`, `rows[0]`), so the ownership check can tell whose it is. A
-    /// `T or E` is a wrapper, not storage: its payload is the pattern's.
+    /// `T or E` local is a wrapper, not storage: its payload is the
+    /// pattern's. In a field or an element it sits in the variable's
+    /// storage like any other part: `match s.c { Conn as c => … }` binds
+    /// `s`'s `Conn`.
     fn note_parts(
         &mut self,
         pattern: &rask_ast::expr::Pattern,
@@ -2078,7 +2081,8 @@ impl<'a> MirLowerer<'a> {
         scrutinee_ty: &MirType,
         checked: Option<&Type>,
     ) {
-        let Some(ty) = checked.filter(|t| !matches!(t, Type::Result { .. })) else { return };
+        let in_storage = matches!(scrutinee.kind, ExprKind::Field { .. } | ExprKind::Index { .. });
+        let Some(ty) = checked.filter(|t| in_storage || !matches!(t, Type::Result { .. })) else { return };
         let mut bound = Vec::new();
         self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut bound);
         let names: Vec<String> = bound.into_iter().map(|(n, _)| n).collect();
