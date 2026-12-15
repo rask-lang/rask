@@ -195,6 +195,8 @@ mod tests {
             ("(1..10).rev()", "range as receiver"),
             ("!(5 < 3)", "unary operand"),
             ("(a + b).field", "field access"),
+            ("(-7).to_string()", "negative int receiver"),
+            ("(-0.0).to_bits()", "negative zero receiver: -0.0 < 0.0 is false"),
         ];
         for (expr, what) in cases {
             let input = format!("func main() {{\n    let x = {}\n}}\n", expr);
