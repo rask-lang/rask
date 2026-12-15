@@ -65,6 +65,43 @@ func first_slot_arr(slots: Vec<Slot>) -> Vec<i64> {
     return Vec.new()
 }
 
+struct Holder {
+    v: Vec<i64>?
+}
+
+// `??` hands back the payload itself when it's there.
+func holder_vec(h: Holder) -> Vec<i64> {
+    // ERROR: E0872
+    return h.v ?? Vec.new()
+}
+
+struct Nested {
+    h: Holder?
+}
+
+// Through `?.`: on the path where `n.h` is there, it's `n.h.v` itself.
+func nested_vec(n: Nested) -> Vec<i64> {
+    // ERROR: E0872
+    return n.h?.v ?? Vec.new()
+}
+
+// One branch of an `if` hands back the caller's vector.
+func either_vec(h: Holder, pick: bool) -> Vec<i64> {
+    // ERROR: E0872
+    return if pick { h.v! } else { Vec.new() }
+}
+
+// Only `g` is lent, so the error names `g.v`.
+func second_lent(take h: Holder, g: Holder) -> Vec<i64> {
+    // ERROR: E0872
+    return h.v ?? g.v ?? Vec.new()
+}
+
+// Fine: owned, so the payload is ours to hand on.
+func nested_vec_owned(take n: Nested) -> Vec<i64> {
+    return n.h?.v ?? Vec.new()
+}
+
 func main() {
     let v = Val.Arr([1, 2])
     println("{v.arr_copy()!.len()}")

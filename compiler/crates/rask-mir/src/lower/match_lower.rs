@@ -2070,9 +2070,10 @@ impl<'a> MirLowerer<'a> {
 
     /// Record what `pattern` binds out of a variable's storage (`s`,
     /// `s.val`, `rows[0]`), so the ownership check can tell whose it is.
-    /// A `T or E` counts like any other storage: `r is Vec<string> as v` in
-    /// `for r in results` reads `v` out of a lent item, and taking `v` would
-    /// free it twice (#2152).
+    /// A `T or E` counts like any other storage, in a field, an element or
+    /// a variable: `match s.c { Conn as c => … }` binds `s`'s `Conn`, and
+    /// `r is Vec<string> as v` in `for r in results` reads `v` out of a lent
+    /// item, where taking `v` would free it twice (#2152).
     fn note_parts(
         &mut self,
         pattern: &rask_ast::expr::Pattern,

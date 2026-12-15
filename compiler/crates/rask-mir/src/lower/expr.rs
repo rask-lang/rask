@@ -1825,7 +1825,11 @@ impl<'a> MirLowerer<'a> {
             ExprKind::ArrayRepeat { value, count } => self.lower_array_repeat(value, count),
 
             // Optional chaining (a?.b)
-            ExprKind::OptionalField { object, field } => self.lower_optional_field(object, field),
+            ExprKind::OptionalField { object, field } => {
+                let read = self.lower_optional_field(object, field)?;
+                self.note_field_view(expr, &read.0);
+                Ok(read)
+            }
 
             // Closure — synthesize a separate MIR function and emit ClosureCreate
             ExprKind::Closure { params, ret_ty, body } => {
@@ -3325,13 +3329,19 @@ impl<'a> MirLowerer<'a> {
 
     fn note_field_view(&mut self, expr: &Expr, op: &MirOperand) {
         let MirOperand::Local(t) = op else { return };
-        if !matches!(expr.kind, ExprKind::Field { .. }) || !self.builder.is_temp(*t) {
+        if !matches!(expr.kind, ExprKind::Field { .. } | ExprKind::OptionalField { .. }) || !self.builder.is_temp(*t) {
             return;
         }
         let Some(ty) = self.ctx.lookup_raw_type(expr.id) else { return };
+        // `a.profile?.nickname` wraps the field in a fresh `T?`: what it
+        // reads is the field, so a `string` there is a copy.
+        let read = match expr.kind {
+            ExprKind::OptionalField { .. } => ty.as_option().unwrap_or(&ty),
+            _ => &ty,
+        };
         // A linear field moves out with what it owes, and a link copies. A
         // field of type `T` is judged by the generic body, which can't tell.
-        if !self.ctx.declared_moves(expr.id) || self.ctx.is_copy(&ty) || self.ctx.type_defs.is_linear_value(&ty) || self.ctx.is_link_type(&ty) {
+        if !self.ctx.declared_moves(expr.id) || self.ctx.is_copy(read) || self.ctx.type_defs.is_linear_value(&ty) || self.ctx.is_link_type(&ty) {
             return;
         }
         // The receiver of a `.clone()` that is a byte copy stands in for the
@@ -3339,7 +3349,15 @@ impl<'a> MirLowerer<'a> {
         if self.ctx.copied_reads.contains(&expr.id) {
             return;
         }
-        let (base, fields) = Self::peel_field_path(expr);
+        // `o.h?.v` reads `o`'s storage as `o.h.v` does, on the path where
+        // `o.h` is there.
+        let mut base = expr;
+        let mut fields = Vec::new();
+        while let ExprKind::Field { object, field } | ExprKind::OptionalField { object, field } = &base.kind {
+            fields.push(field.as_str());
+            base = object;
+        }
+        fields.reverse();
         let ty_text = self.ctx.type_defs.display_type_names(&ty).to_string();
         // A field of an element (`s.boxes[0].names`) is part of what the
         // container lends: an element view of its own.
@@ -3358,7 +3376,11 @@ impl<'a> MirLowerer<'a> {
         }
         // `IoError.Eof` names a variant, not a variable's field.
         let Some(root) = base.name().filter(|n| self.locals.contains_key(*n)) else { return };
-        let path = std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".");
+        let path = if matches!(expr.kind, ExprKind::OptionalField { .. }) {
+            Self::place_text(expr)
+        } else {
+            std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".")
+        };
         let view = crate::View {
             path,
             root: root.to_string(),
@@ -3392,7 +3414,14 @@ impl<'a> MirLowerer<'a> {
         }
         let (object, call) = match &expr.kind {
             ExprKind::Unwrap { expr: inner, .. } | ExprKind::NullCoalesce { value: inner, .. } => {
-                if let Some(view) = self.viewing_local(inner).and_then(|v| self.builder.view(v)).cloned() {
+                // The payload is what's read: a `string` out of a `string?`
+                // field is Copy, a `Vec` out of a `Vec?` still views it.
+                let Some(ty) = self.ctx.lookup_raw_type(expr.id) else { return };
+                if self.ctx.is_copy(&ty) || self.ctx.type_defs.is_linear_value(&ty) || self.ctx.is_link_type(&ty) {
+                    return;
+                }
+                if let Some(mut view) = self.viewing_local(inner).and_then(|v| self.builder.view(v)).cloned() {
+                    view.ty = self.ctx.type_defs.display_type_names(&ty).to_string();
                     self.builder.note_view(*t, view);
                     self.expr_views.insert(expr.id, *t);
                 }
