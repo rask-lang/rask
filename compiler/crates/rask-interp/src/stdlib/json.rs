@@ -483,6 +483,16 @@ fn parse_json(input: &str) -> Result<Value, String> {
 
 // ─── JSON Stringification ───
 
+/// An integer's digits. A `u64` carries its value as a bit pattern in the
+/// signed slot, so one past i64::MAX has to be read unsigned (#1967).
+fn int_text(n: i64, kind: crate::value::IntKind) -> String {
+    if matches!(kind, crate::value::IntKind::U64) {
+        (n as u64).to_string()
+    } else {
+        n.to_string()
+    }
+}
+
 /// Stringify a JsonValue (or any Value) into JSON.
 fn stringify_value(value: &Value, pretty: bool, indent: usize) -> String {
     // A value can nest deeper than one stack holds (#2084).
@@ -496,7 +506,7 @@ fn stringify_value(value: &Value, pretty: bool, indent: usize) -> String {
         // Also handle raw Rask values directly (for json.encode)
         Value::Unit => "null".to_string(),
         Value::Bool(b) => b.to_string(),
-        Value::Int(n, _) => n.to_string(),
+        Value::Int(n, k) => int_text(*n, *k),
         Value::Float(f, _) => {
             if f.is_nan() {
                 "null".to_string() // JSON has no NaN
@@ -643,8 +653,8 @@ fn stringify_json_variant(variant: &str, fields: &[Value], pretty: bool, indent:
                 } else {
                     f.to_string()
                 }
-            } else if let Some(Value::Int(n, _)) = fields.first() {
-                n.to_string()
+            } else if let Some(Value::Int(n, k)) = fields.first() {
+                int_text(*n, *k)
             } else {
                 "0".to_string()
             }

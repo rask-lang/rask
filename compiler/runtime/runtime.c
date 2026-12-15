@@ -1899,6 +1899,17 @@ void rask_json_buf_add_string(RaskJsonBuf *buf, const RaskStr *key, const RaskSt
     buf->field_count++;
 }
 
+// A `u64` past i64::MAX is a positive number, not the negative its bits read
+// as (#1967).
+void rask_json_buf_add_u64(RaskJsonBuf *buf, const RaskStr *key, uint64_t val) {
+    if (buf->field_count > 0) json_buf_append_cstr(buf, ",");
+    json_buf_append_escaped(buf, rask_string_ptr(key), rask_string_len(key));
+    char num[32];
+    snprintf(num, sizeof(num), ":%llu", (unsigned long long)val);
+    json_buf_append_cstr(buf, num);
+    buf->field_count++;
+}
+
 void rask_json_buf_add_i64(RaskJsonBuf *buf, const RaskStr *key, int64_t val) {
     if (buf->field_count > 0) json_buf_append_cstr(buf, ",");
     json_buf_append_escaped(buf, rask_string_ptr(key), rask_string_len(key));
@@ -1970,6 +1981,14 @@ void rask_json_buf_array_add_i64(RaskJsonBuf *buf, int64_t val) {
     buf->field_count++;
 }
 
+void rask_json_buf_array_add_u64(RaskJsonBuf *buf, uint64_t val) {
+    if (buf->field_count > 0) json_buf_append_cstr(buf, ",");
+    char num[32];
+    snprintf(num, sizeof(num), "%llu", (unsigned long long)val);
+    json_buf_append_cstr(buf, num);
+    buf->field_count++;
+}
+
 void rask_json_buf_array_add_f64(RaskJsonBuf *buf, double val) {
     if (buf->field_count > 0) json_buf_append_cstr(buf, ",");
     char num[RASK_F64_BUF_SIZE];
@@ -2005,6 +2024,12 @@ void rask_json_encode_string(RaskStr *out, const RaskStr *s) {
 void rask_json_encode_i64(RaskStr *out, int64_t val) {
     char buf[32];
     int len = snprintf(buf, sizeof(buf), "%lld", (long long)val);
+    rask_string_from_bytes(out, buf, (int64_t)len);
+}
+
+void rask_json_encode_u64(RaskStr *out, uint64_t val) {
+    char buf[32];
+    int len = snprintf(buf, sizeof(buf), "%llu", (unsigned long long)val);
     rask_string_from_bytes(out, buf, (int64_t)len);
 }
 
