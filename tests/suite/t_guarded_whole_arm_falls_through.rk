@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A whole-value match arm whose guard fails takes nothing, so the next arm can
+// still bind the value (#2190).
+
+struct Msg {
+    v: string
+}
+
+func mk(n: i64) -> Msg {
+    return Msg(v: "m{n}")
+}
+
+func eat(take m: Msg) -> string {
+    return m.v
+}
+
+func route(n: i64) -> string {
+    let s = mk(n)
+    return match s {
+        other if n > 5 => "big {eat(other)}",
+        other => "small {eat(other)}",
+    }
+}
+
+test "the guard picks the arm, and the value reaches either" {
+    assert route(3) == "small m3"
+    assert route(7) == "big m7"
+}

@@ -7,6 +7,8 @@
 // Each of these leaked once (#1024, #1027), and none of them had a symptom: the
 // answers were all correct.
 
+import collections.OrderedMap
+
 struct Holder {
     text: string
 }
@@ -74,6 +76,14 @@ func main() {
         mut nested = Vec<Holder>.new()
         nested.push(Holder(text: "nested-{i}-long-enough-to-live-on-the-heap"))
         n += nested[0].text.len().wrap<i64>()
+
+        // A removed key is released with its entry (#2184), and so is the
+        // tuple part a `let (_, b)` doesn't name.
+        mut om = OrderedMap<string, i64>.new()
+        om.insert("ordered-{i}-long-enough-for-the-heap", i)
+        n += om.remove("ordered-{i}-long-enough-for-the-heap") ?? 0
+        let (_, second) = ("first-{i}-long-enough-for-the-heap", "second-{i}-long-enough")
+        n += second.len().wrap<i64>()
 
         i += 1i64
     }
