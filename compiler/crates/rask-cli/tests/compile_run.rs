@@ -11305,6 +11305,17 @@ fn the_value_cap_counts_the_same_on_a_32_bit_target() {
     assert!(text.contains("E0980"), "wasm32 accepted a value over 64 KiB:\n{text}");
 }
 
+/// A value that only a generic instance makes too large is refused by both
+/// backends. The interpreter used to run it and print 40000 (#2092).
+#[test]
+fn a_value_over_the_cap_that_only_an_instance_makes_is_refused() {
+    for backend in ["--native", "--interp"] {
+        let (stdout, stderr, code) = run_capture(backend, "value_too_large_generic_instance.rk");
+        assert_ne!(code, 0, "{backend}: ran it and printed {stdout:?}");
+        assert!(stderr.contains("E0980"), "{backend}: {stderr}");
+    }
+}
+
 /// A test that panics inside `using ThreadPool` leaves the next test with the
 /// pool closed, on every backend.
 #[test]
