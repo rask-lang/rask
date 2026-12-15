@@ -3344,8 +3344,8 @@ impl ToDiagnostic for crate::TypeError {
                 Diagnostic::error(format!("a `for` loop can't walk a range of `{}`", ty))
                     .with_code("E0945")
                     .with_primary(*span, "a float has no next value to step to")
-                    .with_fix("make the bounds integers: `let n: i64 = 4`, or convert one with `.to_int()`")
-                    .with_why("a range steps from its start toward its end, which needs a type with a next value [ctrl.ranges/R9]")
+                    .with_fix("say how far each step goes: `for x in (0.0..1.0).step(0.1)`, or make the bounds integers")
+                    .with_why("a range steps from its start toward its end, which needs a type with a next value or a step [ctrl.ranges/R9]")
             }
             RangeNotCountable { ty, span } => {
                 Diagnostic::error(format!("a range of `{}` doesn't count", ty))

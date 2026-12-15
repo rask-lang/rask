@@ -3617,6 +3617,11 @@ impl<'a> MirLowerer<'a> {
         let start_l = define(self, &start_ty, MirRValue::Use(start_op));
         let step_l = define(self, &start_ty, MirRValue::Use(step_op));
 
+        if matches!(start_ty, MirType::F32 | MirType::F64) {
+            let end_l = end_op.map(|op| define(self, &start_ty, MirRValue::Use(op)));
+            return self.lower_for_float_step(label, binding, start_l, end_l, step_l, range.inclusive, body);
+        }
+
         let bin = |op: BinOp, left: MirOperand, right: MirOperand| MirRValue::BinaryOp { op, left, right };
 
         // No end, no count — the loop below is `value = start + k * step` over
@@ -3843,6 +3848,127 @@ impl<'a> MirLowerer<'a> {
         let next = define(self, &ty, bin(
             BinOp::Add, MirOperand::Local(k), MirOperand::Constant(MirConst::Int(1)),
         ));
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: k,
+            rvalue: MirRValue::Use(MirOperand::Local(next)),
+        }));
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: check_block }));
+
+        self.loop_stack.pop();
+        self.ensure_stack.truncate(ensure_depth);
+        self.builder.switch_to_block(exit_block);
+        Ok(())
+    }
+
+    /// `for x in (a..b).step(s)` over floats (ctrl.ranges/R9).
+    ///
+    /// No count up front: a float span divided by a float step is a rounded
+    /// number, and its ceiling is off by one whenever the division lands a hair
+    /// above a whole number. Each value is `start + k * step` instead, so the
+    /// error doesn't build up from one element to the next, and the loop runs
+    /// while that value is still short of the end in the step's direction. A
+    /// step that points away from the end, or a NaN anywhere, fails the first
+    /// test: the empty range SP1/SP2 ask for. With no end, a rising step runs
+    /// until the body leaves and a falling one doesn't run (SP5).
+    ///
+    /// `k` is a float too, exact up to 2^53, so there's no int-to-float
+    /// conversion in the loop.
+    #[allow(clippy::too_many_arguments)]
+    fn lower_for_float_step(
+        &mut self,
+        label: Option<&str>,
+        binding: &str,
+        start_l: crate::LocalId,
+        end_l: Option<crate::LocalId>,
+        step_l: crate::LocalId,
+        inclusive: bool,
+        body: &[Stmt],
+    ) -> Result<(), LoweringError> {
+        let ty = self.builder.local_type(start_l).unwrap_or(MirType::F64);
+        let define = |this: &mut Self, t: &MirType, rvalue: MirRValue| {
+            let local = this.builder.alloc_temp(t.clone());
+            this.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: local, rvalue }));
+            local
+        };
+        let bin = |op: BinOp, left: MirOperand, right: MirOperand| MirRValue::BinaryOp { op, left, right };
+        let zero = || MirOperand::Constant(MirConst::Float(0.0));
+
+        let k = define(self, &ty, MirRValue::Use(zero()));
+        let value = self.builder.alloc_local(binding.to_string(), ty.clone());
+        self.locals.insert(binding.to_string(), (value, ty.clone()));
+
+        let check_block = self.builder.create_block();
+        let body_block = self.builder.create_block();
+        let inc_block = self.builder.create_block();
+        let exit_block = self.builder.create_block();
+
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: check_block }));
+        self.builder.switch_to_block(check_block);
+        let offset = define(self, &ty, bin(BinOp::Mul, MirOperand::Local(k), MirOperand::Local(step_l)));
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: value,
+            rvalue: bin(BinOp::Add, MirOperand::Local(start_l), MirOperand::Local(offset)),
+        }));
+        let rising = define(self, &MirType::Bool, bin(BinOp::Gt, MirOperand::Local(step_l), zero()));
+        match end_l {
+            None => {
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+                    cond: MirOperand::Local(rising),
+                    then_block: body_block,
+                    else_block: exit_block,
+                }));
+            }
+            Some(end_l) => {
+                let up_block = self.builder.create_block();
+                let not_up_block = self.builder.create_block();
+                let down_block = self.builder.create_block();
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+                    cond: MirOperand::Local(rising),
+                    then_block: up_block,
+                    else_block: not_up_block,
+                }));
+                let (below, above) = if inclusive { (BinOp::Le, BinOp::Ge) } else { (BinOp::Lt, BinOp::Gt) };
+
+                self.builder.switch_to_block(up_block);
+                let short = define(self, &MirType::Bool, bin(below, MirOperand::Local(value), MirOperand::Local(end_l)));
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+                    cond: MirOperand::Local(short),
+                    then_block: body_block,
+                    else_block: exit_block,
+                }));
+
+                self.builder.switch_to_block(not_up_block);
+                let falling = define(self, &MirType::Bool, bin(BinOp::Lt, MirOperand::Local(step_l), zero()));
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+                    cond: MirOperand::Local(falling),
+                    then_block: down_block,
+                    else_block: exit_block,
+                }));
+
+                self.builder.switch_to_block(down_block);
+                let short = define(self, &MirType::Bool, bin(above, MirOperand::Local(value), MirOperand::Local(end_l)));
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+                    cond: MirOperand::Local(short),
+                    then_block: body_block,
+                    else_block: exit_block,
+                }));
+            }
+        }
+
+        self.builder.switch_to_block(body_block);
+        let ensure_depth = self.ensure_stack.len();
+        self.loop_stack.push(LoopContext {
+            label: label.map(|s| s.to_string()),
+            continue_block: inc_block,
+            exit_block,
+            result_local: None,
+            ensure_depth,
+        });
+        self.lower_body_scoped(body)?;
+        self.close_loop_body(ensure_depth, inc_block);
+
+        self.builder.switch_to_block(inc_block);
+        let next = define(self, &ty, bin(BinOp::Add, MirOperand::Local(k), MirOperand::Constant(MirConst::Float(1.0))));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: k,
             rvalue: MirRValue::Use(MirOperand::Local(next)),

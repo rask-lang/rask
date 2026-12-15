@@ -5092,7 +5092,10 @@ impl TypeChecker {
             self.push_borrow(var_name.to_string(), mode, object.span);
         }
 
-        let obj_ty_raw = self.infer_expr(object);
+        let obj_ty_raw = match self.inferred_receiver.take() {
+            Some((id, ty)) if id == object.id => ty,
+            _ => self.infer_expr(object),
+        };
         if matches!(method, "has" | "is") {
             self.check_unrolled_reflect_item(object, &obj_ty_raw, method, span);
         }
@@ -5318,6 +5321,52 @@ impl TypeChecker {
 
     /// SP1/SP2: Check for step direction mismatch on range literals.
     /// Only fires when start, end, and step are all integer literals.
+    /// What a `for` loop walks, and whether it's the fused float loop.
+    ///
+    /// `Range.step` is an integer method (ctrl.ranges/R9), so
+    /// `for x in (0.0..1.0).step(0.1)` used to stop at "`f64` does not
+    /// implement `Integer`". Written at a loop head it's a loop form of its
+    /// own: the range is inferred first, and a float one takes its step as the
+    /// element type with no method call. Anything else goes through the method
+    /// as before, with the range handed over rather than inferred twice.
+    pub(super) fn infer_loop_iterable(&mut self, iter: &Expr) -> (Type, bool) {
+        let ExprKind::MethodCall { object, method, args, type_args: None } = &iter.kind else {
+            return (self.infer_expr(iter), false);
+        };
+        if method != "step" || args.len() != 1 || !matches!(object.kind, ExprKind::Range { .. }) {
+            return (self.infer_expr(iter), false);
+        }
+        let range_ty = self.infer_expr(object);
+        let elem = match self.ctx.apply(&range_ty) {
+            Type::Generic { args: elems, .. } if self.types.is_lang(&range_ty, rask_types::LangItem::Range) => {
+                match elems.as_slice() {
+                    [GenericArg::Type(t)] => Some((**t).clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let float = elem.as_ref().is_some_and(|t| match self.ctx.apply(t) {
+            Type::F32 | Type::F64 => true,
+            Type::Var(v) => self.ctx.is_float_literal_var(v),
+            _ => false,
+        });
+        let Some(elem) = elem.filter(|_| float) else {
+            self.inferred_receiver = Some((object.id, range_ty));
+            return (self.infer_expr(iter), false);
+        };
+        let step = &args[0].expr;
+        let step_ty = self.infer_expr_expecting(step, &elem);
+        self.ctx.add_constraint(TypeConstraint::Equal(elem, step_ty, step.span));
+        // SP3: a zero step never leaves the start.
+        if matches!(step.kind, ExprKind::Float(v, _) if v == 0.0) {
+            self.errors.push(TypeError::ZeroStep { span: step.span });
+        }
+        self.node_types.insert(iter.id, range_ty.clone());
+        self.note_node_origin(iter);
+        (range_ty, true)
+    }
+
     fn check_step_direction(&mut self, range_expr: &rask_ast::expr::Expr, step_arg: &rask_ast::expr::CallArg) {
         use rask_ast::expr::ExprKind;
 
