@@ -3930,6 +3930,36 @@ fn a_programs_own_temporary_type_is_described_from_its_doc_comments() {
     assert!(without.contains("convert it: `x.owned()` = why: Rask is statically typed"), "{without}");
 }
 
+/// A generic struct offers its conversion methods too, with its arguments put
+/// into the method's return type: `Box2<i64>.first() -> Item` is an `i64`
+/// (#2149). Only a plain named struct used to.
+#[test]
+fn a_generic_struct_offers_its_conversion() {
+    let out = check_output(
+        "struct Box2<Item> {\n\
+         \x20   item: Item\n\
+         }\n\
+         extend Box2<Item> {\n\
+         \x20   public func label(self) -> string {\n\
+         \x20       return \"box\"\n\
+         \x20   }\n\
+         \x20   public func first(self) -> Item {\n\
+         \x20       return self.item\n\
+         \x20   }\n\
+         }\n\
+         func make() -> Box2<i64> {\n\
+         \x20   return Box2(item: 1)\n\
+         }\n\
+         func main() {\n\
+         \x20   let s: string = make()\n\
+         \x20   let n: i64 = make()\n\
+         \x20   println(\"{s} {n}\")\n\
+         }\n",
+    );
+    assert!(out.contains("convert it: `x.label()`"), "{out}");
+    assert!(out.contains("convert it: `x.first()`"), "{out}");
+}
+
 #[test]
 fn error_message_includes_line_number() {
     let output = check_output("func main() {\n    let x: i32 = \"hello\"\n}");
