@@ -35,13 +35,56 @@ use crate::CodegenError;
 
 // ── Public types ─────────────────────────────────────────────────────────────
 
-/// Source location entry mapping native code offset to source byte offset.
+/// Source location entry mapping native code offset to a place in a source file.
 #[derive(Debug, Clone)]
 pub struct SrcLocEntry {
     /// Offset within the function's native code
     pub native_offset: u32,
-    /// Byte offset in the source file (the SourceLoc value)
+    /// Which file (`Span.file_id`) the offset is in
+    pub file_id: u16,
+    /// Byte offset in that file
     pub source_offset: u32,
+}
+
+/// The places a function's instructions came from, behind Cranelift's
+/// `SourceLoc`.
+///
+/// A `SourceLoc` is one 32-bit number, too small for a file and a byte offset
+/// together, and it used to hold just the offset. In a package the same offset
+/// is in every file, so the line table could not tell them apart and DWARF was
+/// left out for anything but a single file (#2076). Now the number is an index
+/// into this table, one per function, and the table keeps both halves.
+#[derive(Default)]
+pub struct SrcLocTable {
+    places: Vec<(u16, u32)>,
+    index: HashMap<(u16, u32), u32>,
+}
+
+impl SrcLocTable {
+    /// The `SourceLoc` for where `span` starts. A span with no extent is
+    /// synthesized code and gets none, so it is attributed to no line.
+    pub fn loc(&mut self, span: rask_ast::Span) -> cranelift_codegen::ir::SourceLoc {
+        use cranelift_codegen::ir::SourceLoc;
+        if span.end == 0 {
+            return SourceLoc::default();
+        }
+        let place = (span.file_id, span.start as u32);
+        let places = &mut self.places;
+        let i = *self.index.entry(place).or_insert_with(|| {
+            places.push(place);
+            (places.len() - 1) as u32
+        });
+        // +1: SourceLoc(0) is something Cranelift keeps for itself.
+        SourceLoc::new(i + 1)
+    }
+
+    /// Where a `SourceLoc` this table handed out points.
+    fn place(&self, loc: cranelift_codegen::ir::SourceLoc) -> Option<(u16, u32)> {
+        if loc.is_default() || loc.bits() == 0 {
+            return None;
+        }
+        self.places.get(loc.bits() as usize - 1).copied()
+    }
 }
 
 /// DWARF type category for a variable's type.
@@ -68,6 +111,7 @@ pub struct VarInfo {
 #[derive(Debug, Clone)]
 pub struct InlinedCalleeInfo {
     pub callee_name: String,
+    pub call_site_file: u16,
     pub call_site_offset: u32,
     pub native_start: u32,
     pub native_end: u32,
@@ -108,6 +152,7 @@ pub struct ResolvedFunctionDebug {
 /// Returns None if no srclocs were emitted.
 pub fn collect_function_debug(
     compiled: &cranelift_codegen::CompiledCode,
+    places: &SrcLocTable,
     func_id: cranelift_module::FuncId,
     mir_fn: &rask_mir::MirFunction,
     inline_regions: &[rask_mir::InlineRegion],
@@ -118,12 +163,8 @@ pub fn collect_function_debug(
     let all_srclocs = compiled.buffer.get_srclocs_sorted();
     let mut srclocs = Vec::new();
     for entry in all_srclocs {
-        if !entry.loc.is_default() && entry.loc.bits() > 0 {
-            srclocs.push(SrcLocEntry {
-                native_offset: entry.start,
-                // Decode: apply_srcloc encodes as offset+1
-                source_offset: entry.loc.bits() - 1,
-            });
+        if let Some((file_id, source_offset)) = places.place(entry.loc) {
+            srclocs.push(SrcLocEntry { native_offset: entry.start, file_id, source_offset });
         }
     }
 
@@ -234,7 +275,7 @@ fn mir_type_to_var_info(
 // ── DI5: inline range computation ────────────────────────────────────────────
 
 /// For each inline region, find the native offset range of srclocs
-/// whose source_offset falls within the callee's body span.
+/// that fall within the callee's body span: same file, offset in range.
 fn compute_inline_ranges(
     srclocs: &[SrcLocEntry],
     inline_regions: &[rask_mir::InlineRegion],
@@ -250,7 +291,10 @@ fn compute_inline_ranges(
         let mut native_min = u32::MAX;
         let mut native_max = 0u32;
         for entry in srclocs {
-            if entry.source_offset >= callee_start && entry.source_offset < callee_end {
+            if entry.file_id == region.callee_body_span.file_id
+                && entry.source_offset >= callee_start
+                && entry.source_offset < callee_end
+            {
                 native_min = native_min.min(entry.native_offset);
                 native_max = native_max.max(entry.native_offset);
             }
@@ -259,6 +303,7 @@ fn compute_inline_ranges(
         if native_max > 0 && native_min < u32::MAX {
             result.push(InlinedCalleeInfo {
                 callee_name: region.callee_name.clone(),
+                call_site_file: region.call_site.file_id,
                 call_site_offset: region.call_site.start as u32,
                 native_start: native_min,
                 native_end: native_max + 1, // past-the-end
@@ -394,9 +439,14 @@ fn get_or_create_type(
 pub fn emit_dwarf(
     object: &mut Object<'_>,
     functions: &[ResolvedFunctionDebug],
-    file: &rask_ast::SourceFile,
+    sources: &rask_ast::SourceMap,
 ) -> Result<(), CodegenError> {
-    let (line_map, source_file) = (&file.line_map, file.name.as_str());
+    // The first file names the compilation unit; every file gets a line
+    // program entry, and each row says which one it is in.
+    let Some((_, primary)) = sources.files().next() else {
+        return Ok(());
+    };
+    let source_file = primary.name.as_str();
     if functions.is_empty() {
         return Ok(());
     }
@@ -417,42 +467,51 @@ pub fn emit_dwarf(
         line_range: 14,
     };
 
-    let comp_dir = std::path::Path::new(source_file)
-        .parent()
-        .unwrap_or(std::path::Path::new("."))
-        .to_string_lossy()
-        .into_owned();
-    let file_base = std::path::Path::new(source_file)
-        .file_name()
-        .unwrap_or(std::ffi::OsStr::new(source_file))
-        .to_string_lossy()
-        .into_owned();
+    let (comp_dir, primary_base) = split_path(source_file);
 
     // ── Line program (DI2) ──────────────────────────────────────────────
     let dir = LineString::String(comp_dir.as_bytes().to_vec());
-    let file_name = LineString::String(file_base.as_bytes().to_vec());
-    let mut program = LineProgram::new(encoding, line_encoding, dir, file_name.clone(), None);
+    let file_name = LineString::String(primary_base.as_bytes().to_vec());
+    let mut program = LineProgram::new(encoding, line_encoding, dir, file_name, None);
 
-    let dir_id = program.default_directory();
-    let file_id = program.add_file(file_name, dir_id, None);
+    // One entry per source file, by `file_id`. A file in the compilation
+    // unit's own directory shares its directory entry; the rest get their own.
+    let mut line_files: HashMap<u16, gimli::write::FileId> = HashMap::new();
+    for (id, f) in sources.files() {
+        let (dir, base) = split_path(&f.name);
+        let dir_id = if dir == comp_dir {
+            program.default_directory()
+        } else {
+            program.add_directory(LineString::String(dir.into_bytes()))
+        };
+        let fid = program.add_file(LineString::String(base.into_bytes()), dir_id, None);
+        line_files.insert(id, fid);
+    }
 
     for (idx, func) in functions.iter().enumerate() {
-        if func.srclocs.is_empty() {
+        // A span from a file the map doesn't hold (the stdlib's) has no
+        // line to name, so no row. Reading its offset against one of ours
+        // would invent one.
+        let mut rows: Vec<(gimli::write::FileId, u32, u32, u32)> = Vec::new();
+        let mut prev: Option<(u16, u32)> = None;
+        for entry in &func.srclocs {
+            let Some(f) = sources.get(entry.file_id) else { continue };
+            let (line, col) = f.line_map.offset_to_line_col(&f.text, entry.source_offset as usize);
+            if prev == Some((entry.file_id, line)) {
+                continue;
+            }
+            prev = Some((entry.file_id, line));
+            rows.push((line_files[&entry.file_id], line, col, entry.native_offset));
+        }
+        if rows.is_empty() {
             continue;
         }
         program.begin_sequence(Some(Address::Symbol { symbol: idx, addend: 0 }));
-
-        let mut prev_line = 0u32;
-        for entry in &func.srclocs {
-            let (line, col) = line_map.offset_to_line_col(&file.text, entry.source_offset as usize);
-            if line == prev_line {
-                continue;
-            }
-            prev_line = line;
+        for (file_id, line, col, native_offset) in rows {
             program.row().file = file_id;
             program.row().line = line as u64;
             program.row().column = col as u64;
-            program.row().address_offset = entry.native_offset as u64;
+            program.row().address_offset = native_offset as u64;
             program.generate_row();
         }
         program.end_sequence(
@@ -588,9 +647,11 @@ pub fn emit_dwarf(
                 DW_AT_high_pc,
                 AttributeValue::Udata((ic.native_end - ic.native_start) as u64),
             );
-            let call_line = line_map.line_of(ic.call_site_offset as usize);
-            dwarf.unit.get_mut(is).set(DW_AT_call_file, AttributeValue::FileIndex(Some(file_id)));
-            dwarf.unit.get_mut(is).set(DW_AT_call_line, AttributeValue::Udata(call_line as u64));
+            if let (Some(f), Some(&fid)) = (sources.get(ic.call_site_file), line_files.get(&ic.call_site_file)) {
+                let call_line = f.line_map.line_of(ic.call_site_offset as usize);
+                dwarf.unit.get_mut(is).set(DW_AT_call_file, AttributeValue::FileIndex(Some(fid)));
+                dwarf.unit.get_mut(is).set(DW_AT_call_line, AttributeValue::Udata(call_line as u64));
+            }
         }
     }
 
@@ -651,6 +712,19 @@ pub fn emit_dwarf(
     }
 
     Ok(())
+}
+
+/// A path's directory and file name, the way a line program wants them.
+fn split_path(name: &str) -> (String, String) {
+    let path = std::path::Path::new(name);
+    // `Path::parent` of a bare "a.rk" is "", which a line program won't take
+    // as a directory name; it means the working directory.
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_string_lossy().into_owned(),
+        _ => ".".to_string(),
+    };
+    let base = path.file_name().unwrap_or(std::ffi::OsStr::new(name)).to_string_lossy().into_owned();
+    (dir, base)
 }
 
 /// The section name for a DWARF piece, in the spelling the binary format uses.

@@ -3,7 +3,7 @@
 //! Function builder — lowers MIR to Cranelift IR.
 
 use cranelift::prelude::*;
-use cranelift_codegen::ir::{FuncRef, Function, GlobalValue, InstBuilder, MemFlags, SourceLoc, StackSlotData, StackSlotKind};
+use cranelift_codegen::ir::{FuncRef, Function, GlobalValue, InstBuilder, MemFlags, StackSlotData, StackSlotKind};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_frontend::{FunctionBuilder as ClifFunctionBuilder, FunctionBuilderContext};
 use std::collections::{HashMap, HashSet};
@@ -355,6 +355,8 @@ pub struct FunctionBuilder<'a> {
     func: &'a mut Function,
     builder_ctx: FunctionBuilderContext,
     mir_fn: &'a MirFunction,
+    /// Where each instruction's `SourceLoc` points: a file and an offset in it.
+    srclocs: crate::debug_info::SrcLocTable,
     /// Pre-imported function references (MIR name → Cranelift FuncRef)
     func_refs: &'a HashMap<String, FuncRef>,
     /// Struct layouts from monomorphization
@@ -485,6 +487,7 @@ impl<'a> FunctionBuilder<'a> {
         Ok(FunctionBuilder {
             func,
             builder_ctx: FunctionBuilderContext::new(),
+            srclocs: Default::default(),
             mir_fn,
             func_refs,
             struct_layouts,
@@ -609,6 +612,11 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     /// Build the Cranelift IR from MIR.
+    /// The places this function's `SourceLoc`s name, for the line table.
+    pub fn take_srclocs(&mut self) -> crate::debug_info::SrcLocTable {
+        std::mem::take(&mut self.srclocs)
+    }
+
     pub fn build(&mut self) -> CodegenResult<()> {
         let target = self.target();
         // A scalar whose address a closure environment holds lives in memory,
@@ -897,13 +905,13 @@ impl<'a> FunctionBuilder<'a> {
 
             // Lower statements
             for stmt in &mir_block.statements {
-                Self::apply_srcloc(&mut builder, stmt.span);
+                builder.set_srcloc(self.srclocs.loc(stmt.span));
                 ctx.locate(stmt.span);
                 Self::lower_stmt(&mut builder, stmt, &ctx)?;
             }
 
             // Lower terminator
-            Self::apply_srcloc(&mut builder, mir_block.terminator.span);
+            builder.set_srcloc(self.srclocs.loc(mir_block.terminator.span));
             if let Some((flag, point)) = preempt {
                 let loops_back = rask_mir::analysis::cfg::successors(&mir_block.terminator)
                     .into_iter()
@@ -1055,7 +1063,7 @@ impl<'a> FunctionBuilder<'a> {
 
                 builder.switch_to_block(cl_block);
                 for stmt in &mir_block.statements {
-                    Self::apply_srcloc(&mut builder, stmt.span);
+                    builder.set_srcloc(self.srclocs.loc(stmt.span));
                     cleanup_ctx.locate(stmt.span);
                     Self::lower_stmt(&mut builder, stmt, &cleanup_ctx)?;
                 }
@@ -1117,20 +1125,6 @@ impl<'a> FunctionBuilder<'a> {
 
         builder.finalize();
         Ok(())
-    }
-
-    /// Set Cranelift source location from a MIR span.
-    /// Real spans (end > 0) encode as SourceLoc(start + 1) to avoid the
-    /// SourceLoc(0) value which Cranelift reserves internally.
-    /// Dummy spans (0..0) clear the location.
-    fn apply_srcloc(builder: &mut ClifFunctionBuilder, span: rask_mir::Span) {
-        if span.end > 0 {
-            // +1 so that byte offset 0 becomes SourceLoc(1), avoiding any
-            // ambiguity with "no location" values.
-            builder.set_srcloc(SourceLoc::new(span.start as u32 + 1));
-        } else {
-            builder.set_srcloc(SourceLoc::default());
-        }
     }
 
     fn lower_stmt(

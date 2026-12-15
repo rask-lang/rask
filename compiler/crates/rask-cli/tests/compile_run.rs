@@ -10428,6 +10428,74 @@ fn macho_debug_sections_use_the_macho_spelling() {
     let _ = std::fs::remove_file(&obj);
 }
 
+// A package's debug build had no line table for its own code. A source
+// location reached the DWARF writer as a bare byte offset, and offset 120 is in
+// every file of a package, so with more than one file the writer left DWARF out
+// (#2076). `gdb` on the binary showed addresses and nothing else.
+//
+// `util.rk` is longer than `main.rk`, so a line number past the end of `main.rk`
+// can only be right if it was read against `util.rk`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_package_debug_build_has_a_line_table_naming_every_file() {
+    let dir = std::env::temp_dir()
+        .join(format!("rask_pkgdwarf_{}_{}", std::process::id(), next_tmp_id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("rask.toml"), r#"schema = "rask-package@1"
+
+[package]
+name = "pkgdwarf"
+version = "0.1.0"
+description = "line table across two files"
+"#).unwrap();
+    std::fs::write(dir.join("main.rk"), "func main() {\n    let a = double(21)\n    println(\"{a}\")\n    let b = triple(a)\n    println(\"{b}\")\n}\n").unwrap();
+    std::fs::write(dir.join("util.rk"), "func double(n: i64) -> i64 {\n    let r = n * 2\n    return r\n}\n\nfunc triple(n: i64) -> i64 {\n    let r = n * 3\n    println(\"tripling\")\n    return r\n}\n").unwrap();
+
+    let build = Command::new(rask_binary())
+        .arg("build")
+        .arg(&dir)
+        .env("RASK_RUNTIME_DIR", runtime_dir())
+        .output()
+        .expect("failed to run rask build");
+    assert!(build.status.success(), "build failed: {}", String::from_utf8_lossy(&build.stderr));
+    let exe = dir.join("build").join("debug").join("pkgdwarf");
+
+    let dump = match Command::new("objdump").arg("--dwarf=decodedline").arg(&exe).output() {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Err(_) => {
+            eprintln!("no objdump here; skipping");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+    };
+    // Rows read `<file> <line> <address> ...`; the C runtime's rows are there too.
+    let lines_in = |file: &str| -> Vec<u32> {
+        dump.lines()
+            .filter_map(|l| {
+                let mut it = l.split_whitespace();
+                if it.next()? != file {
+                    return None;
+                }
+                it.next()?.parse().ok()
+            })
+            .collect()
+    };
+    let main_lines = lines_in("main.rk");
+    let util_lines = lines_in("util.rk");
+    assert!(!main_lines.is_empty(), "the line table should name main.rk:\n{dump}");
+    assert!(!util_lines.is_empty(), "the line table should name util.rk:\n{dump}");
+    assert!(
+        main_lines.iter().all(|&n| (1..=6).contains(&n)),
+        "main.rk has 6 lines; a row past that was read against the wrong file: {main_lines:?}"
+    );
+    assert!(
+        util_lines.iter().any(|&n| n >= 7),
+        "triple's body is on util.rk lines 7-9: {util_lines:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const BUILT_MESSAGE_SRC: &str = r#"
 func label(n: i64) -> string {
     return "label number {n} of many"
