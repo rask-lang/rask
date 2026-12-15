@@ -34,8 +34,19 @@ func early(xs: Vec<i64>) -> i64 {
     return first(xs)
 }
 
+// The value sits in the branches of a last `if`: still not returned, and the
+// closure would have returned nothing.
+func sign(x: i64) -> string {
+    let classify = |n: i64| {
+        // ERROR: a branch's last value isn't returned either [E0995]
+        if n > 0 { "pos" }
+        else { "other" }
+    }
+    return classify(x)
+}
+
 func main() {
     mut p = get()
     p.x = 99
-    println("{ORG.x} {early([4, 5])}")
+    println("{ORG.x} {early([4, 5])} {sign(1)}")
 }

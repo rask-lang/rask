@@ -2397,6 +2397,27 @@ impl TypeChecker {
     }
 
     #[inline(never)]
+    /// The first value a `{ }` closure body leaves at its end without
+    /// returning it: its last statement, or the last statement of a branch of
+    /// an `if` or `match` standing there. `|x| { if x > 0 { "pos" } else {
+    /// "neg" } }` leaves two strings, and the closure returns nothing.
+    fn unreturned_value(&self, expr: &Expr) -> Option<(Span, Type)> {
+        match &expr.kind {
+            ExprKind::Block(stmts) => match stmts.last().map(|s| &s.kind) {
+                Some(StmtKind::Expr(e)) => self.unreturned_value(e),
+                _ => None,
+            },
+            ExprKind::If { then_branch, else_branch, .. } | ExprKind::IfLet { then_branch, else_branch, .. } => self
+                .unreturned_value(then_branch)
+                .or_else(|| else_branch.as_ref().and_then(|e| self.unreturned_value(e))),
+            ExprKind::Match { arms, .. } => arms.iter().find_map(|a| self.unreturned_value(&a.body)),
+            _ => {
+                let ty = self.ctx.apply(self.node_types.get(&expr.id)?);
+                (!matches!(ty, Type::Unit | Type::Never | Type::Error)).then_some((expr.span, ty))
+            }
+        }
+    }
+
     fn infer_closure_expr(&mut self, expr: &Expr) -> Type {
         let ExprKind::Closure { params, ret_ty: declared_ret, body, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
@@ -2475,17 +2496,12 @@ impl TypeChecker {
             // is checked as one, and its value kept aside: thrown away
             // when the slot wants nothing, refused otherwise.
             let (inferred_ret, tail_value) = match &body.kind {
-                ExprKind::Block(stmts) if !self.task_bodies.contains(&expr.id) => {
+                ExprKind::Block(_) if !self.task_bodies.contains(&expr.id) => {
                     let tail_ty = self.infer_stmt_expr(body);
-                    let tail = match stmts.last().map(|s| &s.kind) {
-                        Some(StmtKind::Expr(e)) => Some(e),
-                        _ => None,
-                    };
-                    match (tail, self.ctx.apply(&tail_ty)) {
-                        (_, Type::Never) => (Type::Never, None),
-                        (_, Type::Error) => (Type::Error, None),
-                        (Some(e), t) if t != Type::Unit => (Type::Unit, Some((e.span, tail_ty))),
-                        _ => (Type::Unit, None),
+                    match self.ctx.apply(&tail_ty) {
+                        Type::Never => (Type::Never, None),
+                        Type::Error => (Type::Error, None),
+                        _ => (Type::Unit, self.unreturned_value(body)),
                     }
                 }
                 _ => (self.infer_expr(body), None),
