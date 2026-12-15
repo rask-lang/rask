@@ -552,6 +552,13 @@ impl TypeChecker {
 
     /// Report a name `unknown_type_names` found, with a "did you mean".
     pub(super) fn report_unknown_type_name(&mut self, name: String, span: Span) {
+        // A `c_` name is meant as a C scalar, and the list of the real ones
+        // is a better answer than a guess at a nearby declared type.
+        if name.starts_with("c_") {
+            let spelled = rask_ast::target::c_primitive_spelling(&name);
+            self.errors.push(TypeError::UnknownCScalar { name, spelled, span });
+            return;
+        }
         let suggestion = self.closest_type_name(&name);
         self.errors.push(TypeError::UnknownTypeName { name, suggestion, span });
     }

@@ -901,6 +901,18 @@ impl ToDiagnostic for crate::TypeError {
                 }
             }
 
+            UnknownCScalar { name, spelled, span } => {
+                let known = rask_ast::target::C_SCALARS.join(", ");
+                let diag = Diagnostic::error(format!("unknown C type `{}`", name))
+                    .with_code("E0997")
+                    .with_primary(*span, format!("not a C scalar; the ones Rask knows are {known}"))
+                    .with_why("a `c_` name is one of a fixed set of C's integer types, whose widths follow the target; one Rask doesn't know would cross the C boundary as some other width and C would read the wrong bytes");
+                match spelled {
+                    Some(t) => diag.with_fix(format!("write `{t}`: Rask spells that C type with its own primitive")),
+                    None => diag.with_fix(format!("use one of {known}, or a fixed-width type like `u8` or `i32`")),
+                }
+            }
+
             UnresolvedType { name, hint, span } => {
                 let shown = hint.as_deref().unwrap_or("SomeType");
                 Diagnostic::error(format!("couldn't work out the type of `{}`", name))

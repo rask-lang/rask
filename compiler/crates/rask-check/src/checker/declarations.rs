@@ -2493,8 +2493,8 @@ impl TypeChecker {
             let ok = matches!(
                 ty,
                 Type::Bool | Type::Char | Type::I8 | Type::I16 | Type::I32 | Type::I64
-                    | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::F32 | Type::F64
-                    | Type::RawPtr(_) | Type::Var(_) | Type::Error
+                    | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::Isize | Type::Usize
+                    | Type::F32 | Type::F64 | Type::RawPtr(_) | Type::Var(_) | Type::Error
             ) || matches!(&ty, Type::UnresolvedNamed(n) if rask_ast::target::is_c_scalar(n));
             if !ok {
                 self.errors.push(TypeError::VariadicArg { ty, span });
@@ -3682,6 +3682,19 @@ impl TypeChecker {
             DeclKind::Union(u) => {
                 for field in &u.fields {
                     self.resolve_written(&field.ty, field.name_span);
+                }
+            }
+            // A name in an extern's signature that names nothing used to cross
+            // the boundary as a word: `-> c_uchar` returned 4294967240 where C
+            // returned 200.
+            DeclKind::Extern(e) => {
+                for p in &e.params {
+                    if let Some(ty) = &p.ty {
+                        self.resolve_written(ty, p.name_span);
+                    }
+                }
+                if let Some(ret) = &e.ret_ty {
+                    self.resolve_written(ret, decl.span);
                 }
             }
             DeclKind::TypeAlias(a) => {

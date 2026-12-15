@@ -697,8 +697,23 @@ fn extern_func_names(decls: &[Decl]) -> HashSet<String> {
 /// declares a scalar with. The checker resolved the same spelling when it
 /// checked calls to the extern; one it couldn't is `Error`, which crosses as
 /// a word.
+///
+/// A nominal `type Meters = f64` is `Meters` to the checker and a `double` to
+/// C, so it's handed down as what it wraps: codegen has no type table to look
+/// through it with, and sent it across as an integer, which put a `double`
+/// result in the wrong register (#1858).
 pub(crate) fn checked_extern_type(ty: &rask_ast::ty::TypeExpr, types: &rask_check::TypeTable) -> rask_types::Type {
-    rask_check::resolve_type_expr(ty, types).unwrap_or(rask_types::Type::Error)
+    let mut ty = rask_check::resolve_type_expr(ty, types).unwrap_or(rask_types::Type::Error);
+    // A newtype may wrap another newtype; a declaration can't wrap itself.
+    for _ in 0..32 {
+        let rask_types::Type::Named(id) = &ty else { break };
+        let Some(rask_types::TypeDef::NominalAlias { type_params, underlying, .. }) = types.get(*id) else { break };
+        if !type_params.is_empty() {
+            break;
+        }
+        ty = underlying.clone();
+    }
+    ty
 }
 
 /// One vtable per (concrete type, interface) pair some `InterfaceBox` builds.

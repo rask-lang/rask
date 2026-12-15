@@ -115,13 +115,16 @@ pub struct LayoutCache {
     /// Handles whose `T?` is the address with null for `none`
     /// (`@handle(niche)`): `Link`.
     niches: std::collections::HashSet<TypeId>,
+    /// Nominal types that wrap a float, so a field of one is a float to the C
+    /// ABI (`FieldLayout::is_float`).
+    float_nominals: std::collections::HashSet<TypeId>,
     target: rask_ast::Target,
 }
 
 impl LayoutCache {
     /// For the target being compiled for.
     pub fn new(target: rask_ast::Target) -> Self {
-        Self { sizes: HashMap::new(), niches: Default::default(), target }
+        Self { sizes: HashMap::new(), niches: Default::default(), float_nominals: Default::default(), target }
     }
 
     /// For the copy rule and `@copies`: 64-bit pointers whatever the target.
@@ -174,6 +177,26 @@ impl LayoutCache {
                 true
             }
             None => false,
+        }
+    }
+
+    /// Record that nominal type `id` is a float underneath, when `underlying`
+    /// (what it's declared over) is one.
+    pub fn note_nominal(&mut self, id: TypeId, underlying: &Type) {
+        if self.is_float(underlying) {
+            self.float_nominals.insert(id);
+        }
+    }
+
+    /// Whether `ty` is a float to the C ABI: `f32`, `f64`, a nominal type over
+    /// one, or an array of them.
+    pub fn is_float(&self, ty: &Type) -> bool {
+        match ty {
+            Type::F32 | Type::F64 => true,
+            Type::UnresolvedNamed(n) => matches!(n.as_str(), "f32" | "f64"),
+            Type::Named(id) => self.float_nominals.contains(id),
+            Type::Array { elem, .. } => self.is_float(elem),
+            _ => false,
         }
     }
 
@@ -300,6 +323,12 @@ pub struct FieldLayout {
     /// `size` and `align` are the unit's, shared with the bitfields packed
     /// beside it (struct.c-interop/TM7).
     pub bits: Option<BitSlot>,
+    /// The field's bytes are a float (or an array of them) to the C ABI: an
+    /// `f32`, an `f64`, or a nominal type over one (`type Meters = f64`).
+    /// System V and AAPCS64 pass a struct's floats in vector registers, and
+    /// `ty` alone can't say so for a nominal type, since only the type table
+    /// knows what it wraps.
+    pub is_float: bool,
 }
 
 /// A bitfield inside its storage unit.
@@ -1004,6 +1033,7 @@ fn struct_layout(
                 }
                 _ => false,
             };
+            let is_float = cache.is_float(&ty);
             field_layouts.push(FieldLayout {
                 name,
                 ty,
@@ -1015,6 +1045,7 @@ fn struct_layout(
                 is_public,
                 decl_index,
                 is_type_param,
+                is_float,
                 bits: Some(BitSlot { shift: (bit_offset - unit_start) as u32, width, signed }),
             });
             bit_offset += width as u64;
@@ -1024,6 +1055,7 @@ fn struct_layout(
         // S3: Align offset for this field
         let offset = align_up(saturate(bit_offset.div_ceil(8)), align);
 
+        let is_float = cache.is_float(&ty);
         field_layouts.push(FieldLayout {
             name,
             ty,
@@ -1035,6 +1067,7 @@ fn struct_layout(
             is_public,
             decl_index,
             is_type_param,
+            is_float,
             bits: None,
         });
 
@@ -1078,6 +1111,7 @@ pub fn compute_union_layout(def: &TypeDef, cache: &LayoutCache) -> StructLayout 
         max_align = max_align.max(field_align);
 
         // All union fields at offset 0
+        let is_float = cache.is_float(&field_ty);
         field_layouts.push(FieldLayout {
             name: field_name.clone(),
             ty: field_ty,
@@ -1089,6 +1123,7 @@ pub fn compute_union_layout(def: &TypeDef, cache: &LayoutCache) -> StructLayout 
             is_public: member.is_public,
             decl_index: decl_index as u32,
             is_type_param: false,
+            is_float,
             bits: None,
         });
     }
@@ -1205,6 +1240,7 @@ fn enum_layout(
                 payload_align = payload_align.max(align);
                 field_offset = align_up(field_offset, align);
 
+                let is_float = cache.is_float(&field_ty);
                 variant_fields.push(FieldLayout {
                     name: field_name.clone(),
                     ty: field_ty,
@@ -1217,6 +1253,7 @@ fn enum_layout(
                     is_public: true,
                     decl_index: decl_index as u32,
                     is_type_param: from_param,
+                    is_float,
                     bits: None,
                 });
 
