@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A pointer passed through C's `...` with the other things it can take (#1860).
+// `"fmt".as_ptr()` is a raw pointer, and a call that passed one to a variadic
+// function was refused as a value `...` can't take, whichever argument came
+// with it.
+
+extern "C" func same(a: *u8, b: *u8) -> i32
+extern "C" func snprintf(buf: *u8, size: usize, fmt: *u8, ...) -> i32
+
+func main() {
+    unsafe {
+        mut buf: Vec<u8> = Vec.new()
+        for _ in 0..64 {
+            buf.push(0)
+        }
+        let n = snprintf(buf.as_ptr(), 64, "%d %ld %f %zu".as_ptr(), 7i32, -9i64, 2.5, 3usize)
+        println("printf {n} {same(buf.as_ptr(), "7 -9 2.500000 3".as_ptr())}")
+    }
+}

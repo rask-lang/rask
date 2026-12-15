@@ -228,6 +228,16 @@ pub enum TypeError {
         suggestion: Option<String>,
         span: Span,
     },
+    /// A `c_*` name that isn't one of the C scalars (`c_uchar`, `c_float`).
+    /// Its own error because the useful answer is the list of names that are,
+    /// and what the C type is called in Rask when the program meant it.
+    #[error("unknown C type `{name}`")]
+    UnknownCScalar {
+        name: String,
+        /// What Rask spells that C type as, when it has a spelling.
+        spelled: Option<&'static str>,
+        span: Span,
+    },
     /// type.gradual/PC3: single uppercase letters are reserved for type parameters
     #[error("single-letter type name `{name}` is reserved for type parameters")]
     SingleLetterTypeName {
@@ -2277,6 +2287,7 @@ impl TypeError {
             | NotDisplayable { .. }
             | UnboundedTypeParamMethod { .. }
             | UnknownTypeName { .. }
+            | UnknownCScalar { .. }
             | SingleLetterTypeName { .. }
             | LowercaseTypeName { .. }
             | TryErrorMismatch { .. }

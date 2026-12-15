@@ -9370,6 +9370,15 @@ fn callbacks_and_variadics_reach_c() {
     }
 }
 
+/// A `*u8` passes through C's `...` beside an `i32`, an `i64`, an `f64` and a
+/// `usize`. The pointer used to be refused as a value `...` can't take (#1860).
+#[test]
+fn a_pointer_goes_through_c_variadic() {
+    let (text, ok) = run_with_c_object("c_variadic_pointer");
+    assert!(ok, "c_variadic_pointer.rk should run:\n{text}");
+    assert!(text.contains("printf 15 1\n"), "expected the formatted text to match in:\n{text}");
+}
+
 /// A header's function-like macros, called with constants and with run-time
 /// values of several widths, give C's answers on both backends (PP4).
 #[test]

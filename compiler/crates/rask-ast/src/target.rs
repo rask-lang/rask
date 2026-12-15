@@ -180,6 +180,17 @@ pub const C_SCALARS: &[&str] = &[
     "c_long", "c_ulong", "c_longlong", "c_ulonglong", "c_size", "c_ssize",
 ];
 
+/// C names that are not scalars of their own here because Rask already has a
+/// fixed-width primitive of exactly that size, paired with that primitive.
+pub const C_PRIMITIVE_SPELLINGS: &[(&str, &str)] = &[
+    ("c_uchar", "u8"), ("c_schar", "i8"), ("c_float", "f32"), ("c_double", "f64"),
+];
+
+/// The primitive to write instead of a `c_*` name, when there is one.
+pub fn c_primitive_spelling(name: &str) -> Option<&'static str> {
+    C_PRIMITIVE_SPELLINGS.iter().find(|(c, _)| *c == name).map(|(_, p)| *p)
+}
+
 /// Whether `name` is one of the C scalar names. Target-independent: what it
 /// stands for is `Target::c_type_spelling`'s to say.
 pub fn is_c_scalar(name: &str) -> bool {
