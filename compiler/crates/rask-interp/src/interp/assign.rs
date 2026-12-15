@@ -285,8 +285,18 @@ impl Interpreter {
             Value::Vec(v) => {
                 if let Value::Int(i, _) = idx {
                     let idx = *i as usize;
-                    let vec = v.lock().unwrap();
+                    let mut vec = v.lock().unwrap();
                     if idx < vec.len() {
+                        // A tuple element is a value, not a cell: build the
+                        // new tuple and put it back in the slot (#2228).
+                        if let Value::Tuple(items) = &vec[idx] {
+                            let items = items.clone();
+                            let rebuilt = self.tuple_with_written(&items, field_chain, value)?;
+                            vec[idx] = rebuilt.clone();
+                            drop(vec);
+                            crate::rack::register_element(v, &rebuilt);
+                            return Ok(());
+                        }
                         self.assign_nested_field(&vec[idx], field_chain, value)
                     } else {
                         Err(RuntimeError::IndexOutOfBounds { index: *i, len: vec.len() })
@@ -296,6 +306,11 @@ impl Interpreter {
                 }
             }
             Value::Map(m) => match self.map_get(m, idx.clone())? {
+                Some(Value::Tuple(ref items)) => {
+                    let rebuilt = self.tuple_with_written(&items, field_chain, value)?;
+                    self.map_insert(m, idx.clone(), rebuilt)?;
+                    Ok(())
+                }
                 Some(v) => self.assign_nested_field(&v, field_chain, value),
                 None => Err(RuntimeError::Panic("key not found in map".to_string())),
             },
