@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `.clone()` of an all-scalar tuple over 16 bytes is a copy and leaves the
+// original usable, wherever the clone goes (#2169).
+
+func first(t: (i64, i64, i64)) -> i64 {
+    return t.0
+}
+
+test "a clone bound to a name" {
+    let t = (1, 2, 3)
+    let u = t.clone()
+    assert u.0 == 1 && t.0 == 1
+}
+
+test "a clone pushed in a loop" {
+    let ms = [(1, 2, 3), (4, 5, 6)]
+    mut k = Vec<(i64, i64, i64)>.new()
+    for m in ms {
+        k.push(m.clone())
+    }
+    assert k.len() == 2 && ms[1].0 == 4
+}
+
+test "a clone as an argument and as array elements" {
+    let t = (1, 2, 3)
+    assert first(t.clone()) == 1 && t.1 == 2
+    let l = [t.clone(), t.clone()]
+    assert l[1].2 == 3 && t.2 == 3
+}

@@ -1548,6 +1548,21 @@ impl<'a> MirLowerer<'a> {
         let lowered = self.lower_expr_inner(expr);
         self.builder.set_span(parent_span);
         let (op, ty) = lowered?;
+        // A variable standing in for its own `.clone()`, which the checker
+        // found to be a byte copy: the read is a copy, not `t` handed on.
+        // Read as `t` itself, `let u = t.clone()` moved a 24-byte tuple (#2169).
+        let op = match (&expr.kind, op) {
+            (ExprKind::Ident(_), MirOperand::Local(src)) if self.ctx.copied_reads.contains(&expr.id) => {
+                let copy = self.builder.alloc_temp(ty.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: copy,
+                    rvalue: MirRValue::Use(MirOperand::Local(src)),
+                }));
+                self.builder.note_copy_in(copy);
+                MirOperand::Local(copy)
+            }
+            (_, op) => op,
+        };
         self.mark_consumed_by(expr);
         self.note_element_view(expr, &op);
         // `panic(…)`, `std.exit(…)`: control never comes back. Code after it
