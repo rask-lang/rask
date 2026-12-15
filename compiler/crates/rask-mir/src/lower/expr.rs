@@ -1234,7 +1234,7 @@ impl<'a> MirLowerer<'a> {
             return None;
         }
         let (coll_op, _) = self.lower_expr(object).ok()?;
-        let (idx_op, _) = self.lower_expr(index).ok()?;
+        let idx_op = self.lower_index_of(object, index).ok()?;
         // Ptr, not the element type: an aggregate-typed destination is what
         // makes codegen copy the bytes into a slot, which is the copy being
         // avoided. The callee wants an address either way.
@@ -3815,7 +3815,7 @@ impl<'a> MirLowerer<'a> {
     fn vec_element_address(&mut self, place: &Expr, object: &Expr, index: &Expr) -> Result<TypedOperand, LoweringError> {
         use crate::operand::BinOp as Op;
         let (vec, _) = self.lower_expr(object)?;
-        let (idx, _) = self.lower_expr(index)?;
+        let idx = self.lower_position(index)?;
         let elem_size = self
             .ctx
             .lookup_raw_type(place.id)
@@ -3899,7 +3899,7 @@ impl<'a> MirLowerer<'a> {
 
     fn lower_index(&mut self, expr: &Expr, object: &Expr, index: &Expr) -> Result<TypedOperand, LoweringError> {
             let (obj_op, obj_ty) = self.lower_expr(object)?;
-            let (idx_op, _) = self.lower_expr(index)?;
+            let idx_op = self.lower_index_of(object, index)?;
 
             // Fixed-size arrays: direct memory access (base + index * elem_size)
             if let MirType::Array { ref elem, len } = obj_ty {
@@ -5387,7 +5387,7 @@ impl<'a> MirLowerer<'a> {
                     };
                     if let Some(map) = map {
                         let (obj_op, _) = self.lower_expr(object)?;
-                        let (idx_op, _) = self.lower_expr(index)?;
+                        let idx_op = self.lower_index_of(object, index)?;
                         let elem_ty = self.index_result_ty(&binding.source, object);
                         Some((obj_op, idx_op, map, elem_ty))
                     } else {

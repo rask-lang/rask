@@ -5364,6 +5364,8 @@ const PANIC_MESSAGES: &[(&str, &str)] = &[
     ("wide_unsigned_sub.rk",
      "integer overflow: 0 - 1 exceeds u128 range [0, 340282366920938463463374607431768211455]"),
     ("index_past_end.rk", "index out of bounds: index is 5 but length is 1"),
+    ("wide_index_vec.rk", "index out of bounds: index is 18446744073709551617, past any length"),
+    ("wide_index_array.rk", "index out of bounds: index is 9223372036854775808, past any length"),
     ("map_key_missing.rk", "key not found in map"),
     ("map_key_missing_mutate.rk", "key not found in map"),
     ("force_absent.rk", "! on a value that was absent"),

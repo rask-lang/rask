@@ -601,6 +601,7 @@ impl Interpreter {
             ExprKind::Index { object, index } => {
                 let base = self.locate(object)?.into_value();
                 let idx = self.eval_expr(index)?;
+                let idx = narrow_position(&base, idx).map_err(|e| RuntimeDiagnostic::new(e, expr.span))?;
                 let place = match (&base, &idx) {
                     (Value::Vec(v), Value::Int(i, _)) => usize::try_from(*i)
                         .ok()
@@ -798,6 +799,7 @@ impl Interpreter {
 
     /// `obj[idx]`, once both are evaluated.
     fn read_index(&mut self, obj: Value, idx: Value, span: rask_ast::Span) -> Result<Value, RuntimeDiagnostic> {
+        let idx = narrow_position(&obj, idx).map_err(|e| RuntimeDiagnostic::new(e, span))?;
         // `p[i]` is `*p.add(i)`.
         if let (Value::RawPtr(p), Value::Int(i, _)) = (&obj, &idx) {
             return p.stepped(*i as i64).read().map_err(|e| RuntimeDiagnostic::new(e, span));
@@ -3124,6 +3126,8 @@ impl Interpreter {
                     // pool[handle] pattern
                     let collection = self.eval_expr(object)?;
                     let key = self.eval_expr(index)?;
+                    let key = narrow_position(&collection, key)
+                        .map_err(|e| RuntimeDiagnostic::new(e, binding.source.span))?;
                     WithSource::Index { collection, key }
                 } else if let ExprKind::MethodCall { object, method, .. } = &binding.source.kind {
                     // shared.read() or shared.write()
@@ -3678,5 +3682,26 @@ mod target_tests {
             primitive_type_constant("usize", "MAX", x86),
             Some(Value::Int(-1, IntKind::U64))
         ));
+    }
+}
+
+/// A 128-bit index into a Vec, array, string or bytes, as the `i64` every
+/// position check reads. An index outside `i64` is past every length, so it
+/// panics here with its full value, as native lowering does (#2103). A Map
+/// key, a Pool handle or a pointer offset is left as it is.
+pub(crate) fn narrow_position(container: &Value, idx: Value) -> Result<Value, RuntimeError> {
+    if !matches!(container, Value::Vec(_) | Value::String(_) | Value::Bytes(_)) {
+        return Ok(idx);
+    }
+    let wide = match idx {
+        Value::Int128(n) => i64::try_from(n).map_err(|_| n.to_string()),
+        Value::Uint128(n) => i64::try_from(n).map_err(|_| n.to_string()),
+        other => return Ok(other),
+    };
+    match wide {
+        Ok(n) => Ok(Value::Int(n, crate::value::IntKind::I64)),
+        Err(shown) => Err(RuntimeError::Panic(format!(
+            "index out of bounds: index is {shown}, past any length"
+        ))),
     }
 }

@@ -1291,7 +1291,7 @@ impl<'a> MirLowerer<'a> {
                                     if let Some((offset, fsize, fty)) = self.field_path_offset_ty(&elem_ty, &path) {
                                         let slot = self.field_path_slot(&elem_ty, &path);
                                         let (coll_op, _) = self.lower_expr(coll)?;
-                                        let (idx_op, _) = self.lower_expr(idx)?;
+                                        let idx_op = self.lower_index_of(coll, idx)?;
                                         let base = self.emit_element_slot(coll_op.clone(), idx_op, map);
                                         let holder = ElementHolder { coll: coll_op, map };
                                         return self.store_into_place(
@@ -1361,7 +1361,7 @@ impl<'a> MirLowerer<'a> {
                             Some(found) => found,
                             None => self.lower_expr(object)?,
                         };
-                        let (idx_op, _) = self.lower_expr(index)?;
+                        let idx_op = self.lower_index_of(object, index)?;
 
                         if let MirType::Array { ref elem, len } = obj_ty {
                             self.guard_array_index(&idx_op, len);
@@ -2164,7 +2164,7 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Index { object, index } if self.is_fixed_array(object) => {
                 let Some((base, base_ty)) = self.place_addr(object)? else { return Ok(None) };
                 let MirType::Array { elem, len } = base_ty else { return Ok(None) };
-                let (idx_op, _) = self.lower_expr(index)?;
+                let idx_op = self.lower_position(index)?;
                 self.guard_array_index(&idx_op, len);
                 let scaled = self.builder.alloc_temp(MirType::I64);
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
@@ -2195,7 +2195,7 @@ impl<'a> MirLowerer<'a> {
                     return Ok(None);
                 };
                 let (coll_op, _) = self.lower_expr(object)?;
-                let (idx_op, _) = self.lower_expr(index)?;
+                let idx_op = self.lower_index_of(object, index)?;
                 let slot = self.emit_element_slot(coll_op, idx_op, map);
                 Ok(Some(self.held_value(slot, elem_ty)))
             }
@@ -2270,6 +2270,70 @@ impl<'a> MirLowerer<'a> {
         }));
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Unreachable));
         self.builder.switch_to_block(ok);
+    }
+
+    /// Lower the index of `object[index]`: a position for a Vec, array or
+    /// string (narrowed by `lower_position`), anything else (a Map key) as is.
+    pub(crate) fn lower_index_of(&mut self, object: &Expr, index: &Expr) -> Result<MirOperand, LoweringError> {
+        let by_position = self.is_fixed_array(object)
+            || matches!(self.type_base_of(object).as_deref(), Some("Vec" | "string"));
+        if by_position {
+            self.lower_position(index)
+        } else {
+            Ok(self.lower_expr(index)?.0)
+        }
+    }
+
+    /// Lower a position index (into a Vec, array or string) as an i64.
+    ///
+    /// Every bounds check after this works in 64 bits, so a 128-bit index
+    /// cast straight down turned 2^64 + 1 into 1 and read the wrong element
+    /// (#2103). An index outside i64 is past every length, so it panics here;
+    /// one inside narrows without loss and the usual check takes over.
+    /// The test is a round trip: narrow to i64, widen back, compare. Widening
+    /// from signed i64 sign-extends, so a u128 at 2^63 or above fails it too.
+    pub(crate) fn lower_position(&mut self, index: &Expr) -> Result<MirOperand, LoweringError> {
+        let (op, ty) = self.lower_expr(index)?;
+        let panic = match ty {
+            MirType::I128 => "rask_panic_index_i128",
+            MirType::U128 => "rask_panic_index_u128",
+            _ => return Ok(op),
+        };
+        let narrow = self.builder.alloc_temp(MirType::I64);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: narrow,
+            rvalue: MirRValue::Cast { value: op.clone(), target_ty: MirType::I64 },
+        }));
+        let back = self.builder.alloc_temp(ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: back,
+            rvalue: MirRValue::Cast { value: MirOperand::Local(narrow), target_ty: ty },
+        }));
+        let fits = self.builder.alloc_temp(MirType::Bool);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: fits,
+            rvalue: MirRValue::BinaryOp {
+                op: crate::operand::BinOp::Eq,
+                left: MirOperand::Local(back),
+                right: op.clone(),
+            },
+        }));
+        let fail = self.builder.create_block();
+        let ok = self.builder.create_block();
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+            cond: MirOperand::Local(fits),
+            then_block: ok,
+            else_block: fail,
+        }));
+        self.builder.switch_to_block(fail);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: None,
+            func: FunctionRef::runtime(panic.to_string()),
+            args: vec![op],
+        }));
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Unreachable));
+        self.builder.switch_to_block(ok);
+        Ok(MirOperand::Local(narrow))
     }
 
     pub(crate) fn is_fixed_array(&self, expr: &Expr) -> bool {

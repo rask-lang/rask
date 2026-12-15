@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A 128-bit index that fits a position reads and writes like any other
+// integer index (type.operators/IX1, #2103).
+
+test "an i128 index reads a Vec element" {
+    mut v: Vec<i64> = Vec.new()
+    v.push(10)
+    v.push(20)
+    let i: i128 = 1
+    assert v[i] == 20
+    v[i] = 21
+    assert v[1] == 21
+}
+
+test "a u128 index reads and writes a fixed array" {
+    mut a: [i64; 3] = [1, 2, 3]
+    let i: u128 = 2
+    assert a[i] == 3
+    a[i] = 30
+    assert a[2] == 30
+}
+
+test "an i128 index reads a string byte" {
+    let s = "abc"
+    let i: i128 = 0
+    assert s[i] == 97
+}
