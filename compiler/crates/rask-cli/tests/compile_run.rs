@@ -3152,9 +3152,10 @@ fn error_flow_through_shapes() {
     assert_eq!(out.matches("error[E0879]").count(), 2, "lookup escapes: {}", out);
     assert_eq!(out.matches("error[E0379]").count(), 3, "link escapes, one per link: {}", out);
     // A closure over a dying local: through an `if`, inside a tuple literal,
-    // and carried in a bound tuple then returned whole, destructured, or read
-    // out of a struct field. Kept local, it compiles.
-    assert_eq!(out.matches("error[E0862]").count(), 5, "frame-bound closures: {}", out);
+    // carried in a bound tuple then returned whole, destructured, or read
+    // out of a struct field, and a closure over a closure that reads a dying
+    // local (#2133). Kept local, it compiles.
+    assert_eq!(out.matches("error[E0862]").count(), 6, "frame-bound closures: {}", out);
     assert!(
         out.contains("storing it in `h.items`") && out.contains("a tuple or array holding it"),
         "the lookup message names where it was going: {}",
@@ -11302,6 +11303,17 @@ fn the_value_cap_counts_the_same_on_a_32_bit_target() {
         .expect("failed to run rask compile");
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(text.contains("E0980"), "wasm32 accepted a value over 64 KiB:\n{text}");
+}
+
+/// A value that only a generic instance makes too large is refused by both
+/// backends. The interpreter used to run it and print 40000 (#2092).
+#[test]
+fn a_value_over_the_cap_that_only_an_instance_makes_is_refused() {
+    for backend in ["--native", "--interp"] {
+        let (stdout, stderr, code) = run_capture(backend, "value_too_large_generic_instance.rk");
+        assert_ne!(code, 0, "{backend}: ran it and printed {stdout:?}");
+        assert!(stderr.contains("E0980"), "{backend}: {stderr}");
+    }
 }
 
 /// A test that panics inside `using ThreadPool` leaves the next test with the

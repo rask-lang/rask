@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `pair<[u8; 40000]>` builds a value of 80000 bytes. The checker can't size
+// `(T, T)` until `T` is known, so only the instance can be refused (#2092).
+func pair<T>(x: T) -> (T, T) {
+    return (x.clone(), x.clone())
+}
+
+func main() {
+    let a: [u8; 40000] = [0u8; 40000]
+    let p = pair(a)
+    println("{p.0.len()}")
+}
