@@ -331,8 +331,10 @@ impl<'a> Frame<'a> {
                         if let Some(root) = from.map(|s| frame.owner_root(s)).filter(|r| super::lender(func, *r, false).is_some()) {
                             frame.joined.entry(*dst).or_insert(root);
                         }
+                        // A field of a variable this frame owns moves out
+                        // through the join; only a lent one stays a view.
                         if let MirRValue::Use(MirOperand::Local(s)) = rvalue {
-                            if let Some(v) = frame.view_in(*s) {
+                            if let Some(v) = frame.view_in(*s).filter(|v| frame.owner_of(*v).is_some()) {
                                 frame.copy_of.entry(*dst).or_insert(v);
                             }
                         }

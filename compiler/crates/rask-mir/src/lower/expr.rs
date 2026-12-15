@@ -3328,9 +3328,15 @@ impl<'a> MirLowerer<'a> {
             return;
         }
         let Some(ty) = self.ctx.lookup_raw_type(expr.id) else { return };
+        // `a.profile?.nickname` wraps the field in a fresh `T?`: what it
+        // reads is the field, so a `string` there is a copy.
+        let read = match expr.kind {
+            ExprKind::OptionalField { .. } => ty.as_option().unwrap_or(&ty),
+            _ => &ty,
+        };
         // A linear field moves out with what it owes, and a link copies. A
         // field of type `T` is judged by the generic body, which can't tell.
-        if !self.ctx.declared_moves(expr.id) || self.ctx.is_copy(&ty) || self.ctx.type_defs.is_linear_value(&ty) || self.ctx.is_link_type(&ty) {
+        if !self.ctx.declared_moves(expr.id) || self.ctx.is_copy(read) || self.ctx.type_defs.is_linear_value(&ty) || self.ctx.is_link_type(&ty) {
             return;
         }
         // The receiver of a `.clone()` that is a byte copy stands in for the
@@ -3403,7 +3409,14 @@ impl<'a> MirLowerer<'a> {
         }
         let (object, call) = match &expr.kind {
             ExprKind::Unwrap { expr: inner, .. } | ExprKind::NullCoalesce { value: inner, .. } => {
-                if let Some(view) = self.viewing_local(inner).and_then(|v| self.builder.view(v)).cloned() {
+                // The payload is what's read: a `string` out of a `string?`
+                // field is Copy, a `Vec` out of a `Vec?` still views it.
+                let Some(ty) = self.ctx.lookup_raw_type(expr.id) else { return };
+                if self.ctx.is_copy(&ty) || self.ctx.type_defs.is_linear_value(&ty) || self.ctx.is_link_type(&ty) {
+                    return;
+                }
+                if let Some(mut view) = self.viewing_local(inner).and_then(|v| self.builder.view(v)).cloned() {
+                    view.ty = self.ctx.type_defs.display_type_names(&ty).to_string();
                     self.builder.note_view(*t, view);
                     self.expr_views.insert(expr.id, *t);
                 }
