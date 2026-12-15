@@ -998,6 +998,13 @@ fn a_type_that_tests_nothing_in_a_field_pattern_is_its_own_error() {
         "the positional fix binds the field:\n{out}"
     );
     assert!(!out.contains("`n: i64`"), "never the form E0423 rejects:\n{out}");
+    // A bare name that isn't a type is a binding: the fix renames, since
+    // `c: l` is E0100 (#2141).
+    assert!(
+        out.contains("Write `c as l` to bind it, or just `c`"),
+        "a binding's fix is a rename:\n{out}"
+    );
+    assert!(!out.contains("`c: l`"), "never the form E0100 rejects:\n{out}");
 }
 
 /// mem.unsafe, debug-mode safety: a raw-pointer access through null panics in
