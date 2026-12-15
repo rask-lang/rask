@@ -42,6 +42,8 @@ pub(crate) fn primitive_type_constant(type_name: &str, field: &str, machine: ras
         }
         Literal::Int(n) => {
             let kind = match type_name {
+                "i128" => return Some(Value::Int128(n)),
+                "u128" => return Some(Value::Uint128(n as u128)),
                 "i8" => IntKind::I8,
                 "i16" => IntKind::I16,
                 "i32" => IntKind::I32,

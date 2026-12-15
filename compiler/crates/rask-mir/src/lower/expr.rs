@@ -283,11 +283,13 @@ pub(super) fn primitive_type_constant(type_name: &str, field: &str, target: rask
         "i16" => MirType::I16,
         "i32" => MirType::I32,
         "i64" => MirType::I64,
+        "i128" => MirType::I128,
         "isize" => MirType::isize_ty(target),
         "u8" => MirType::U8,
         "u16" => MirType::U16,
         "u32" => MirType::U32,
         "u64" => MirType::U64,
+        "u128" => MirType::U128,
         "usize" => MirType::usize_ty(target),
         "f32" => MirType::F32,
         "f64" => MirType::F64,
@@ -295,6 +297,7 @@ pub(super) fn primitive_type_constant(type_name: &str, field: &str, target: rask
     };
     let value = match target.numeric_constant(type_name, field)? {
         Literal::Float(f) => MirConst::Float(f),
+        Literal::Int(n) if matches!(ty, MirType::I128 | MirType::U128) => MirConst::Int128(n),
         Literal::Int(n) => MirConst::Int(n as i64),
         _ => return None,
     };
