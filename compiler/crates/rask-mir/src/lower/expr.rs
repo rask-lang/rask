@@ -1249,6 +1249,7 @@ impl<'a> MirLowerer<'a> {
             // The element itself crosses the call: a `take self` method on it
             // would take what the container still holds (mem.borrowing/S3).
             self.note_element_view(root, &MirOperand::Local(ptr));
+            self.note_moving_part(place, &MirOperand::Local(ptr));
             return Some((MirOperand::Local(ptr), place_ty));
         }
         let at = self.builder.alloc_temp(MirType::Ptr);
@@ -1260,6 +1261,7 @@ impl<'a> MirLowerer<'a> {
                 right: MirOperand::Constant(MirConst::Int(offset as i64)),
             },
         }));
+        self.note_moving_part(place, &MirOperand::Local(at));
         Some((MirOperand::Local(at), place_ty))
     }
 
@@ -1741,7 +1743,11 @@ impl<'a> MirLowerer<'a> {
             }
 
             // Index access
-            ExprKind::Index { object, index } => self.lower_index(expr, object, index),
+            ExprKind::Index { object, index } => {
+                let read = self.lower_index(expr, object, index)?;
+                self.note_moving_part(expr, &read.0);
+                Ok(read)
+            }
 
             // Array literal
             ExprKind::Array(elems) => self.lower_array(expr, elems),
@@ -3279,19 +3285,36 @@ impl<'a> MirLowerer<'a> {
     /// `expr` is a field read that landed in temporary `op`: when the
     /// field isn't Copy, the temporary is a view of it (mem.borrowing/S1),
     /// which the ownership check follows.
-    /// A linear field read (`p.a` for a resource field) moves the part out
-    /// wherever its value is handed on; any other field read copies or is
-    /// a view. The ownership check reads this to tell `let x = p.a` from
-    /// `let n = p.id`.
+    /// A linear field or element read (`p.a`, `v[i]` of resources) moves
+    /// the part out wherever its value is handed on; any other read copies
+    /// or is a view. The ownership check reads this to tell `let x = p.a`
+    /// from `let n = p.id`, and to refuse handing on a part of something
+    /// the frame doesn't own.
     fn note_moving_part(&mut self, expr: &Expr, op: &MirOperand) {
         let MirOperand::Local(t) = op else { return };
-        if !matches!(expr.kind, ExprKind::Field { .. }) || !self.builder.is_temp(*t) {
+        if !matches!(expr.kind, ExprKind::Field { .. } | ExprKind::Index { .. }) || !self.builder.is_temp(*t) {
             return;
         }
         if self.ctx.lookup_raw_type(expr.id).is_some_and(|ty| self.ctx.type_defs.is_linear_value(&ty)) {
-            let (base, fields) = Self::peel_field_path(expr);
-            let shown = base.name().into_iter().map(|n| n.to_string()).chain(fields.iter().map(|f| f.to_string())).collect::<Vec<_>>().join(".");
-            self.builder.note_moving_part(*t, shown);
+            self.builder.note_moving_part(*t, Self::place_text(expr));
+        }
+    }
+
+    /// A field or element path as written, for messages: `p.a`, `v[i].c`.
+    fn place_text(expr: &Expr) -> String {
+        match &expr.kind {
+            ExprKind::Ident(n) => n.to_string(),
+            ExprKind::Field { object, field } => format!("{}.{field}", Self::place_text(object)),
+            ExprKind::OptionalField { object, field } => format!("{}?.{field}", Self::place_text(object)),
+            ExprKind::Index { object, index } => {
+                let i = match &index.kind {
+                    ExprKind::Int(n, _) => n.to_string(),
+                    ExprKind::Ident(n) => n.to_string(),
+                    _ => "…".to_string(),
+                };
+                format!("{}[{i}]", Self::place_text(object))
+            }
+            _ => "…".to_string(),
         }
     }
 
@@ -5183,6 +5206,9 @@ impl<'a> MirLowerer<'a> {
             // OptionalField time, so chained `?.` can store an
             // `Option<Option<T>>` raw type for the inner expression. We
             // want the bare T to look up the field on.
+            // A linear field read out of the payload moves the part, as
+            // `o.f` would.
+            let mut moving = None;
             let mut payload_ty = self.extract_payload_type(object)
                 .unwrap_or_else(|| crate::fallback::unknown_type("lower/expr:2206"));
             while let MirType::Option(inner) = payload_ty {
@@ -5195,6 +5221,9 @@ impl<'a> MirLowerer<'a> {
                             .find(|(_, f)| f.name == *field)
                         {
                             let ft = self.ctx.type_to_mir(&fl.ty);
+                            if self.ctx.type_defs.is_linear_value(&fl.ty) {
+                                moving = Some(format!("{}?.{field}", Self::place_text(object)));
+                            }
                             (idx as u32, ft, Some(fl.offset), Some(fl.size))
                         } else {
                             (0, payload_ty.clone(), None, None)
@@ -5247,6 +5276,9 @@ impl<'a> MirLowerer<'a> {
                             access: field_size.map_or(FieldAccess::Word, FieldAccess::Sized),
                         },
                     }));
+                    if let Some(shown) = moving.take() {
+                        self.builder.note_moving_part(field_local, shown);
+                    }
                     (MirOperand::Local(field_local), field_ty.clone())
                 } else {
                     // Payload with no struct layout to find the field in. The

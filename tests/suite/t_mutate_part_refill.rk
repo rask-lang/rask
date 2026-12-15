@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A resource in a field of a `mutate` parameter may be consumed when a new
+// one is put back on every path before the function returns
+// (mem.parameters/PM7, applied to a part). The caller's value is whole
+// again when the call returns, and closes the new resource, not the old.
+
+import memory.Heap
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self, mutate log: Vec<i64>) -> void {
+        log.push(self.id)
+    }
+}
+
+@resource
+struct Slot {
+    tag: i64
+    c: Conn
+}
+
+extend Slot {
+    func close(take self, mutate log: Vec<i64>) -> void {
+        self.c.close(mutate log)
+    }
+}
+
+func renew(mutate s: Slot, id: i64, mutate log: Vec<i64>) -> void {
+    s.c.close(mutate log)
+    s.c = Conn(id: id)
+}
+
+func renew_some(mutate s: Slot, flip: bool, mutate log: Vec<i64>) -> void {
+    s.c.close(mutate log)
+    if flip {
+        s.c = Conn(id: 7)
+    } else {
+        s.c = Conn(id: 8)
+    }
+}
+
+func shut(take c: Conn, mutate log: Vec<i64>) -> void {
+    c.close(mutate log)
+}
+
+func hand_off(mutate s: Slot, mutate log: Vec<i64>) -> void {
+    shut(s.c, mutate log)
+    s.c = Conn(id: 5)
+}
+
+enum Chain {
+    Nil
+    More(Conn, Heap<Chain>)
+}
+
+@resource
+struct Pool {
+    chain: Chain
+}
+
+extend Pool {
+    func add(mutate self, take c: Conn) -> void {
+        self.chain = Chain.More(c, Heap(self.chain))
+    }
+
+    func close(take self, mutate log: Vec<i64>) -> void {
+        mut rest = self.chain
+        loop {
+            match rest {
+                Chain.Nil => break,
+                Chain.More(c, next) => {
+                    c.close(mutate log)
+                    rest = *next
+                }
+            }
+        }
+    }
+}
+
+func slot_run(mutate log: Vec<i64>) -> void {
+    mut s = Slot(tag: 0, c: Conn(id: 1))
+    ensure s.close(mutate log)
+    renew(mutate s, 2, mutate log)
+    renew_some(mutate s, true, mutate log)
+    renew_some(mutate s, false, mutate log)
+    hand_off(mutate s, mutate log)
+}
+
+func pool_run(mutate log: Vec<i64>) -> void {
+    mut p = Pool(chain: Chain.Nil)
+    ensure p.close(mutate log)
+    p.add(Conn(id: 1))
+    p.add(Conn(id: 2))
+}
+
+test "a field closed and refilled leaves the caller the new one" {
+    mut log: Vec<i64> = Vec.new()
+    slot_run(mutate log)
+    assert log.len() == 5
+    assert log[0] == 1
+    assert log[1] == 2
+    assert log[2] == 7
+    assert log[3] == 8
+    assert log[4] == 5
+}
+
+test "a field read into the value written back over it moves" {
+    mut log: Vec<i64> = Vec.new()
+    pool_run(mutate log)
+    assert log.len() == 2
+    assert log[0] == 2
+    assert log[1] == 1
+}
