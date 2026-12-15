@@ -1908,6 +1908,16 @@ fn error_bound_on_unsettled_type() {
     assert!(body > header, "the fix keeps its indentation ({header} vs {body}): {out}");
 }
 
+// #1957: a type with a part the checker hasn't settled is printed with `_` for
+// that part. The message used to say `Vec<Self>`, a name nobody wrote.
+#[test]
+fn error_unencodable_open_type_says_underscore() {
+    let (failed, out) = compile_error_output("json_unencodable_unsettled.rk");
+    assert!(failed, "{}", out);
+    assert!(out.contains("`(i64, Vec<_>)` cannot be encoded"), "open part is `_`: {}", out);
+    assert!(!out.contains("Self"), "no `Self` in a free-standing type: {}", out);
+}
+
 // #506: an @unimplemented stdlib *module* function is caught at the call, the
 // way a method on a receiver already was. `json.decode` used to type-check and
 // then segfault; it's implemented now, so `json.to_value` stands in.

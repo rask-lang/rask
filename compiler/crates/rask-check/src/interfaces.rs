@@ -1415,21 +1415,34 @@ impl<'a> InterfaceChecker<'a> {
         };
         let params_str: Vec<String> = sig.params.iter().map(|(t, mode)| {
             match mode {
-                ParamMode::Take => format!("take {}", self.type_name(t)),
-                ParamMode::Mutate => format!("mutate {}", self.type_name(t)),
-                ParamMode::Borrow => self.type_name(t),
+                ParamMode::Take => format!("take {}", self.signature_type_name(t)),
+                ParamMode::Mutate => format!("mutate {}", self.signature_type_name(t)),
+                ParamMode::Borrow => self.signature_type_name(t),
             }
         }).collect();
         let base = sig.name.as_str();
-        let ret = self.type_name(&sig.ret);
+        let ret = self.signature_type_name(&sig.ret);
         if ret == "()" {
             return format!("func {}({}{})", base, self_str, params_str.join(", "));
         }
         format!("func {}({}{}) -> {}", base, self_str, params_str.join(", "), ret)
     }
 
-    /// Get a human-readable name for a type.
+    /// A type as an error message names it. One still being worked out is
+    /// `_`, as everywhere else a type is shown (#1957).
     fn type_name(&self, ty: &Type) -> String {
+        self.type_name_with(ty, "_")
+    }
+
+    /// A type inside a method signature. There a type variable is the
+    /// placeholder for the implementing type: a declared interface writes
+    /// `Self`, a compiler-provided one uses a variable, and both read `Self`.
+    fn signature_type_name(&self, ty: &Type) -> String {
+        self.type_name_with(ty, "Self")
+    }
+
+    /// `var` is what a type variable is called.
+    fn type_name_with(&self, ty: &Type, var: &str) -> String {
         match ty {
             Type::Named(id) => {
                 if let Some(def) = self.types.get(*id) {
@@ -1446,15 +1459,12 @@ impl<'a> InterfaceChecker<'a> {
                 }
             }
             Type::Unit => "()".to_string(),
-            // A placeholder standing in for the implementing type, in both the
-            // spellings that reach here (a declared interface writes `Self`, a
-            // compiler-provided one uses a type variable).
-            Type::Var(_) => "Self".to_string(),
+            Type::Var(_) => var.to_string(),
             Type::Generic { base, args } => {
                 let inner: Vec<String> = args
                     .iter()
                     .map(|a| match a {
-                        GenericArg::Type(t) => self.type_name(t),
+                        GenericArg::Type(t) => self.type_name_with(t, var),
                         other => format!("{}", other),
                     })
                     .collect();
@@ -1464,7 +1474,7 @@ impl<'a> InterfaceChecker<'a> {
                 let inner: Vec<String> = args
                     .iter()
                     .map(|a| match a {
-                        GenericArg::Type(t) => self.type_name(t),
+                        GenericArg::Type(t) => self.type_name_with(t, var),
                         other => format!("{}", other),
                     })
                     .collect();
@@ -1472,17 +1482,17 @@ impl<'a> InterfaceChecker<'a> {
             }
             Type::UnresolvedNamed(name) => name.clone(),
             Type::Tuple(elems) => {
-                let inner: Vec<String> = elems.iter().map(|e| self.type_name(e)).collect();
+                let inner: Vec<String> = elems.iter().map(|e| self.type_name_with(e, var)).collect();
                 format!("({})", inner.join(", "))
             }
             Type::Result { ok, err } if matches!(**err, Type::None) => {
-                format!("{}?", self.type_name(ok))
+                format!("{}?", self.type_name_with(ok, var))
             }
             Type::Result { ok, err } => {
-                format!("{} or {}", self.type_name(ok), self.type_name(err))
+                format!("{} or {}", self.type_name_with(ok, var), self.type_name_with(err, var))
             }
-            Type::Array { elem, len } => format!("[{}; {}]", self.type_name(elem), len),
-            Type::RawPtr(inner) => format!("*{}", self.type_name(inner)),
+            Type::Array { elem, len } => format!("[{}; {}]", self.type_name_with(elem, var), len),
+            Type::RawPtr(inner) => format!("*{}", self.type_name_with(inner, var)),
             _ => format!("{}", ty),
         }
     }

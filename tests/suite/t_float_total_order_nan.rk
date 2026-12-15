@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Float sort, compare, min and max follow the total order, and every NaN is the
+// same NaN in it (type.operators/ORD3, #2197).
+//
+// 1. The order key put a NaN by its sign bit, so a negative NaN sorted first.
+//    x86 makes `0.0 / 0.0` negative and ARM positive, so one sort answered
+//    differently by machine. The tests take a NaN and its negation, so one of
+//    them is negative on every machine.
+// 2. The prelude `min` and `max` used `<`, which is IEEE: with a NaN the answer
+//    depended on the argument order, and `min(-0.0, 0.0)` gave `0.0`.
+
+/// A NaN, and its negation: one of the two has the sign bit set, whichever
+/// way this machine's `0.0 / 0.0` falls. (`from_bits` can't make one: every
+/// NaN it is handed comes out as the one positive NaN.)
+func nans() -> (f64, f64) {
+    let z = 1.0 - 1.0
+    let q = z / z
+    return (q, -q)
+}
+
+test "both NaNs sort last, whatever their sign" {
+    let (a, b) = nans()
+    mut xs: Vec<f64> = [a, 1.0, b, -2.0]
+    xs.sort()
+    assert xs[0] == -2.0
+    assert xs[1] == 1.0
+    assert xs[2].is_nan()
+    assert xs[3].is_nan()
+    mut ys: Vec<f64> = [b, 1.0, a, -2.0]
+    ys.sort()
+    assert ys[0] == -2.0
+    assert ys[1] == 1.0
+}
+
+test "compare treats every NaN alike and above infinity" {
+    let (a, b) = nans()
+    let inf = 1.0 / (1.0 - 1.0)
+    assert a.compare(b) == Ordering.Equal
+    assert b.compare(a) == Ordering.Equal
+    assert a.compare(inf) == Ordering.Greater
+    assert inf.compare(b) == Ordering.Less
+    assert b.compare(inf) == Ordering.Greater
+}
+
+test "min and max don't depend on argument order or sign" {
+    let (a, b) = nans()
+    assert min(a, 1.0) == 1.0
+    assert min(1.0, a) == 1.0
+    assert min(b, 1.0) == 1.0
+    assert min(1.0, b) == 1.0
+    assert max(a, 1.0).is_nan()
+    assert max(1.0, a).is_nan()
+    assert max(b, 1.0).is_nan()
+    assert max(1.0, b).is_nan()
+}
+
+test "min and max order -0.0 below 0.0" {
+    assert min(-0.0, 0.0).to_bits() == (-0.0).to_bits()
+    assert min(0.0, -0.0).to_bits() == (-0.0).to_bits()
+    assert max(-0.0, 0.0).to_bits() == (0.0).to_bits()
+    assert max(0.0, -0.0).to_bits() == (0.0).to_bits()
+}
+
+test "min and max on other types are unchanged" {
+    assert min(3, 9) == 3
+    assert max(3, 9) == 9
+    assert min("b", "a") == "a"
+    assert max("b", "a") == "b"
+}

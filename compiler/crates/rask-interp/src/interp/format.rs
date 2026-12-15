@@ -445,8 +445,8 @@ impl Interpreter {
 /// `Int` covers every integer width, `bool` and `char`; an unsigned value goes
 /// in as unsigned, which is what native's comparator does. `Float` is the IEEE
 /// total-order key — flip every bit of a negative, set the sign bit of a
-/// non-negative — the same transform `rask_f64_order_key` uses, so -NaN sorts
-/// first and +NaN last on both backends.
+/// non-negative — the same transform `rask_f64_order_key` uses, so every NaN
+/// is equal and sorts last on both backends.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum DebugKey {
     Int(i128),
@@ -462,7 +462,8 @@ pub(crate) fn debug_sort_key(v: &Value) -> Option<DebugKey> {
         Value::Bool(b) => DebugKey::Int(*b as i128),
         Value::Char(c) => DebugKey::Int(*c as u32 as i128),
         Value::Float(f, _) => {
-            let bits = f.to_bits();
+            // Every NaN is the one positive NaN, as in the runtime's key.
+            let bits = if f.is_nan() { 0x7ff8_0000_0000_0000 } else { f.to_bits() };
             DebugKey::Float(if bits & (1 << 63) != 0 { !bits } else { bits | 1 << 63 })
         }
         Value::String(s) => DebugKey::Text(s.lock().unwrap().clone()),

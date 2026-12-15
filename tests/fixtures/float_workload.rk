@@ -23,6 +23,10 @@ func mix(h: u64, x: f64) -> u64 {
     return (h ^ x.to_bits()).wrapping_mul(1099511628211)
 }
 
+func zero(x: f64) -> f64 {
+    return x - x
+}
+
 func step(mutate bodies: Vec<Body>, dt: f64) {
     let n = bodies.len()
     for i in 0..n {
@@ -83,6 +87,16 @@ public func float_workload_hash() -> u64 {
         h = mix(h, math.atan2(x, 3.0 - x))
         h = mix(h, x.pow(1.37))
         h = mix(h, math.hypot(x, 1.0 / x))
+    }
+    // A sort holding NaNs made by `0.0 / 0.0` and by negating one. x86 makes the
+    // first negative and ARM positive; the sort puts every NaN last either way,
+    // so the leg that sorted one first would hash differently (#2197).
+    let z = zero(1.0)
+    let nan = z / z
+    mut mixed: Vec<f64> = [3.5, nan, -1.25, 0.0, -0.0, 2.0, -nan]
+    mixed.sort()
+    for x in mixed {
+        h = mix(h, x)
     }
     return h
 }

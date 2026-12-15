@@ -2099,3 +2099,13 @@ impl Drop for Value {
         }
     }
 }
+
+/// The float total order (`type.operators/ORD3`): `-0.0` below `0.0`, and
+/// every NaN, whatever its sign, equal to every other and above `+inf`.
+/// Rust's `total_cmp` is IEEE totalOrder, which puts a negative NaN first;
+/// x86 makes `0.0 / 0.0` negative and ARM positive, so every NaN is made the
+/// positive one before comparing (#2197).
+pub(crate) fn float_total_cmp(a: f64, b: f64) -> std::cmp::Ordering {
+    let canon = |x: f64| if x.is_nan() { f64::from_bits(0x7ff8_0000_0000_0000) } else { x };
+    canon(a).total_cmp(&canon(b))
+}

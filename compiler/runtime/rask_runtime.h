@@ -1166,6 +1166,7 @@ typedef struct RaskJsonBuf RaskJsonBuf;
 RaskJsonBuf *rask_json_buf_new(void);
 void         rask_json_buf_add_string(RaskJsonBuf *buf, const RaskStr *key, const RaskStr *val);
 void         rask_json_buf_add_i64(RaskJsonBuf *buf, const RaskStr *key, int64_t val);
+void         rask_json_buf_add_u64(RaskJsonBuf *buf, const RaskStr *key, uint64_t val);
 void         rask_json_buf_add_f64(RaskJsonBuf *buf, const RaskStr *key, double val);
 void         rask_json_buf_add_bool(RaskJsonBuf *buf, const RaskStr *key, int64_t val);
 void         rask_json_buf_add_raw(RaskJsonBuf *buf, const RaskStr *key, const RaskStr *raw_json);
@@ -1173,6 +1174,8 @@ void         rask_json_buf_finish(RaskStr *out, RaskJsonBuf *buf);
 
 void         rask_json_encode_string(RaskStr *out, const RaskStr *s);
 void         rask_json_encode_i64(RaskStr *out, int64_t val);
+void         rask_json_encode_u64(RaskStr *out, uint64_t val);
+void         rask_json_encode_f64(RaskStr *out, double val);
 // The compact encoding of a struct, indented the way `json.encode_pretty` prints.
 void         rask_json_pretty(RaskStr *out, const RaskStr *compact);
 
@@ -1181,6 +1184,7 @@ RaskJsonBuf *rask_json_buf_new_array(void);
 void         rask_json_buf_array_add_raw(RaskJsonBuf *buf, const RaskStr *raw_json);
 void         rask_json_buf_array_add_string(RaskJsonBuf *buf, const RaskStr *val);
 void         rask_json_buf_array_add_i64(RaskJsonBuf *buf, int64_t val);
+void         rask_json_buf_array_add_u64(RaskJsonBuf *buf, uint64_t val);
 void         rask_json_buf_array_add_f64(RaskJsonBuf *buf, double val);
 void         rask_json_buf_array_add_bool(RaskJsonBuf *buf, int64_t val);
 void         rask_json_buf_finish_array(RaskStr *out, RaskJsonBuf *buf);

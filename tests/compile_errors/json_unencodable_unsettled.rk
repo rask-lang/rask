@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// The E0388 message for a type that still has an open part names the open part
+// `_`. It used to print `Self` there (`(i64, Vec<Self>)`), a name the program
+// never wrote, because the type printer shared one case with the method
+// signatures that do mean `Self` (#1957). The Rust test checks the text.
+import json
+
+func main() {
+    let xs = Vec.new()
+    // ERROR: a tuple has no JSON form, and the element type is still open [E0388]
+    println(json.encode((1, xs)))
+}

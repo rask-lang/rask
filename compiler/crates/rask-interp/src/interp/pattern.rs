@@ -622,7 +622,7 @@ impl Interpreter {
             // than comparing Equal to everything, which left a NaN in a Vec
             // stopping the sort wherever it happened to sit. The comparison
             // *operators* stay IEEE — that's `call_float_method`, not this.
-            (Value::Float(a, _), Value::Float(b, _)) => Some(a.total_cmp(b)),
+            (Value::Float(a, _), Value::Float(b, _)) => Some(crate::value::float_total_cmp(*a, *b)),
             // `s <= s` hands the same Arc in twice; locking it a second time
             // deadlocks, so answer from identity first.
             (Value::String(a), Value::String(b)) => {
