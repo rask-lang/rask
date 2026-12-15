@@ -1167,7 +1167,7 @@ impl StubRegistry {
         let filename = source_file.strip_prefix("stdlib/")?;
         let source = self.sources.get(filename)?;
         let line_map = rask_ast::LineMap::new(source);
-        let (line, col) = line_map.offset_to_line_col(offset);
+        let (line, col) = line_map.offset_to_line_col(source, offset);
         // LineMap returns 1-based, LSP wants 0-based
         Some((line - 1, col - 1))
     }

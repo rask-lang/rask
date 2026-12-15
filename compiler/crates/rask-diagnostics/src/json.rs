@@ -166,7 +166,7 @@ pub fn to_json_report(
 
 /// Line and column of `offset` in `file`, 1-based.
 fn line_col(file: &SourceFile, offset: usize) -> (usize, usize) {
-    let (line, col) = file.line_map.offset_to_line_col(offset);
+    let (line, col) = file.line_map.offset_to_line_col(&file.text, offset);
     (line as usize, col as usize)
 }
 

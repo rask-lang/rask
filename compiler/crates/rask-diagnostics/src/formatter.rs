@@ -381,10 +381,14 @@ impl<'a> DiagnosticFormatter<'a> {
             let source_line = self.get_line(line, suggestion.span.file_id);
             if let Some(source_line) = source_line {
                 // Show the suggested replacement
-                let prefix = &source_line[..col.saturating_sub(1).min(source_line.len())];
+                // `col` counts characters; slicing needs the byte offset.
+                let split = source_line
+                    .char_indices()
+                    .nth(col.saturating_sub(1))
+                    .map_or(source_line.len(), |(i, _)| i);
+                let prefix = &source_line[..split];
                 let span_len = suggestion.span.end.saturating_sub(suggestion.span.start);
-                let suffix_start = (col - 1 + span_len).min(source_line.len());
-                let suffix = &source_line[suffix_start..];
+                let suffix = source_line.get(split + span_len..).unwrap_or("");
 
                 out.push_str(&format!(
                     "{} {}\n",
@@ -402,7 +406,7 @@ impl<'a> DiagnosticFormatter<'a> {
                 ));
 
                 // Show tildes under the replacement
-                let tilde_len = suggestion.replacement.len();
+                let tilde_len = suggestion.replacement.chars().count();
                 out.push_str(&format!(
                     "{} {} {}{}\n",
                     " ".repeat(gutter_width + 1),
@@ -436,7 +440,7 @@ impl<'a> DiagnosticFormatter<'a> {
                 col_end
             } else {
                 let line_text = self.get_line(line_num, label.span.file_id).unwrap_or("");
-                line_text.len() + 1
+                line_text.chars().count() + 1
             };
 
             let entry = lines_map.entry((label.span.file_id, line_num)).or_insert_with(|| {
@@ -476,7 +480,7 @@ impl<'a> DiagnosticFormatter<'a> {
         });
 
         // Build the underline characters
-        let line_len = annotated_line.text.len() + 10;
+        let line_len = annotated_line.text.chars().count() + 10;
         let mut underline = vec![' '; line_len];
         let mut messages: Vec<(usize, LabelStyle, &str)> = Vec::new();
 
@@ -565,10 +569,10 @@ impl<'a> DiagnosticFormatter<'a> {
         }
     }
 
-    /// Convert byte offset to (line, col), both 1-based.
+    /// Byte offset to (line, col), both 1-based; the column counts characters.
     fn offset_to_line_col(&self, offset: usize, file_id: u16) -> (usize, usize) {
-        let (_, line_map) = self.file_of(file_id);
-        let (line, col) = line_map.offset_to_line_col(offset);
+        let (text, line_map) = self.file_of(file_id);
+        let (line, col) = line_map.offset_to_line_col(text, offset);
         (line as usize, col as usize)
     }
 
@@ -664,4 +668,26 @@ mod tests {
             "header should name the push on line 3, got: {header}"
         );
     }
+
+    /// Columns and carets count characters. Counted in bytes, each `é`
+    /// (two bytes) pushed both one column right of the name (#2111).
+    #[test]
+    fn column_and_caret_count_characters() {
+        let source = "func main() {\n    println(\"\u{e9}\u{e9}\u{e9}\u{e9}\", undefined_thing)\n}\n";
+        let at = source.find("undefined_thing").unwrap();
+        let diag = Diagnostic::error("undefined")
+            .with_primary(Span::new(at, at + "undefined_thing".len()), "not found");
+
+        colored::control::set_override(false);
+        let out = DiagnosticFormatter::new(source).with_file_name("t.rk").format(&diag);
+        let header = out.lines().find(|l| l.contains("-->")).expect("a header line");
+        assert!(header.contains("t.rk:2:21"), "got: {header}");
+
+        let code = out.lines().find(|l| l.contains("undefined_thing")).unwrap();
+        let caret = out.lines().find(|l| l.contains('^')).unwrap();
+        let name_col = code.chars().position(|c| c == 'u').unwrap();
+        let caret_col = caret.chars().position(|c| c == '^').unwrap();
+        assert_eq!(name_col, caret_col, "caret under the name:\n{out}");
+    }
 }
+

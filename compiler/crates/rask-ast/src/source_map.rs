@@ -83,7 +83,7 @@ impl SourceMap {
     /// `None` for a file this map doesn't hold, such as the stdlib's.
     pub fn locate(&self, span: Span) -> Option<(&str, u32, u32)> {
         let file = self.get(span.file_id)?;
-        let (line, col) = file.line_map.offset_to_line_col(span.start);
+        let (line, col) = file.line_map.offset_to_line_col(&file.text, span.start);
         Some((file.name.as_str(), line, col))
     }
 

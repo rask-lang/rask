@@ -29,7 +29,6 @@ use gimli::{
     Encoding, Format, LineEncoding, RunTimeEndian, SectionId,
 };
 use object::write::{Object, Relocation, SymbolId};
-use rask_ast::LineMap;
 use rask_layout::{EnumLayout, StructLayout};
 
 use crate::CodegenError;
@@ -395,9 +394,9 @@ fn get_or_create_type(
 pub fn emit_dwarf(
     object: &mut Object<'_>,
     functions: &[ResolvedFunctionDebug],
-    line_map: &LineMap,
-    source_file: &str,
+    file: &rask_ast::SourceFile,
 ) -> Result<(), CodegenError> {
+    let (line_map, source_file) = (&file.line_map, file.name.as_str());
     if functions.is_empty() {
         return Ok(());
     }
@@ -445,7 +444,7 @@ pub fn emit_dwarf(
 
         let mut prev_line = 0u32;
         for entry in &func.srclocs {
-            let (line, col) = line_map.offset_to_line_col(entry.source_offset as usize);
+            let (line, col) = line_map.offset_to_line_col(&file.text, entry.source_offset as usize);
             if line == prev_line {
                 continue;
             }
@@ -589,7 +588,7 @@ pub fn emit_dwarf(
                 DW_AT_high_pc,
                 AttributeValue::Udata((ic.native_end - ic.native_start) as u64),
             );
-            let (call_line, _call_col) = line_map.offset_to_line_col(ic.call_site_offset as usize);
+            let call_line = line_map.line_of(ic.call_site_offset as usize);
             dwarf.unit.get_mut(is).set(DW_AT_call_file, AttributeValue::FileIndex(Some(file_id)));
             dwarf.unit.get_mut(is).set(DW_AT_call_line, AttributeValue::Udata(call_line as u64));
         }

@@ -2653,13 +2653,10 @@ impl CodeGenerator {
             // it is in, so a package's line table would mix files up (#2076).
             let mut files = self.sources.files();
             if let (Some((_, file)), None) = (files.next(), files.next()) {
-                let (line_map, source_file) = (&file.line_map, file.name.as_str());
                 let resolved = crate::debug_info::resolve_debug_info(
                     &self.debug_srclocs, &product,
                 );
-                crate::debug_info::emit_dwarf(
-                    &mut product.object, &resolved, line_map, source_file,
-                )?;
+                crate::debug_info::emit_dwarf(&mut product.object, &resolved, file)?;
             }
         }
 
