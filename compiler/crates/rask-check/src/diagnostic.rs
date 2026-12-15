@@ -3390,6 +3390,13 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix(format!("call it on a value: `value.{}(…)`", method))
                     .with_why("a method with `self` works on one value, and a type names no value to hand it [type.structs, type.generics/GF7]")
             }
+            ClosureTailNotReturned { found, span } => {
+                Diagnostic::error("a closure with a `{ }` body returns only what `return` gives it".to_string())
+                    .with_code("E0995")
+                    .with_primary(*span, format!("this `{}` is the last statement, and nothing returns it", found))
+                    .with_fix("`return` it to give it back, or `let _ = …` to throw it away")
+                    .with_why("an expression body is its own result; a block body is statements, like a function's, and leaves through `return` [mem.closures]")
+            }
             IfWithoutElseValue { found, span } => {
                 Diagnostic::error("an `if` without `else` has no value".to_string())
                     .with_code("E0947")

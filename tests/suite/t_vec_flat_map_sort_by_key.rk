@@ -127,7 +127,7 @@ test "std.collections — flat_map takes a block ending in a trailing expression
     let v: Vec<i64> = [3]
     let out: Vec<i64> = v.flat_map(|x| {
         let doubled = x * 2
-        pair_of(doubled)
+        return pair_of(doubled)
     }).to_vec()
     assert out.len() == 2
     assert out[0] == 6
