@@ -834,13 +834,20 @@ impl Frame<'_> {
                     .filter_map(|c| self.variable(c.local_id))
                     .collect()
             }
-            // `x = x` hands nothing on.
+            // `x = x` hands nothing on. A fresh linear value nothing names
+            // yet (a block's last value, an arm's) is owed where it was made,
+            // so handing it into the `if`/`match` result or a `let` pays that
+            // debt: `let t = if c { mk(1) } else { mk(2) }` drops nothing.
             _ => {
                 let dst = match kind {
                     MirStmtKind::Assign { dst, .. } => Some(*dst),
                     _ => None,
                 };
-                self.handed_on(kind).into_iter().filter_map(|op| self.op_variable(op)).filter(|v| Some(*v) != dst).collect()
+                self.handed_on(kind)
+                    .into_iter()
+                    .filter_map(|op| self.op_variable(op).or_else(|| uses::operand_local(op).and_then(|l| self.linear(l))))
+                    .filter(|v| Some(*v) != dst)
+                    .collect()
             }
         }
     }

@@ -985,7 +985,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("a linear value is consumed exactly once; writing over it would throw the first one away unconsumed, which is the leak linearity rules out [mem.linear/L1]")
             }
 
-            ResourceNotConsumed { name, consume } => {
+            ResourceNotConsumed { name, consume, maybe } => {
                 let fix = match consume.as_slice() {
                     [] => format!(
                         "pass `{}` to something that takes it, or `ensure` a call that does",
@@ -1011,7 +1011,11 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 // here" pointed at the `if` and read as nonsense.
                 .with_primary(
                     self.span,
-                    format!("scope ends after this, and `{}` is still owed", name),
+                    if *maybe {
+                        format!("scope ends after this, and `{}` is still owed on a path that didn't consume it", name)
+                    } else {
+                        format!("scope ends after this, and `{}` is still owed", name)
+                    },
                 )
                 .with_fix(fix)
                 .with_why("resource types must be explicitly consumed — this prevents resource leaks")

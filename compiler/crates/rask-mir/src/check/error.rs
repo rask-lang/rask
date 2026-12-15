@@ -373,6 +373,8 @@ pub enum OwnershipErrorKind {
         /// The calls that consume it, as the fix should spell them
         /// (`file.close()`, `drop(frame)`). Empty when nothing does.
         consume: Vec<String>,
+        /// Owed on some paths only: a branch consumed it and another didn't.
+        maybe: bool,
     },
 
     /// H1: a resource-typed value produced by an expression statement is

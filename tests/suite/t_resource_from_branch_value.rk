@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A resource made as a block's, an `if`'s or a `match` arm's value and bound
+// by `let` is handed on, not dropped (#2195).
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+struct Pair {
+    a: Conn
+    b: Conn
+}
+
+func mk(n: i64) -> Conn {
+    return Conn(id: n)
+}
+
+func from_if(c: bool) -> i64 {
+    let t = if c { mk(1) } else { mk(2) }
+    return t.close()
+}
+
+func from_match(c: bool) -> i64 {
+    let t = match c {
+        true => mk(3),
+        false => mk(4),
+    }
+    return t.close()
+}
+
+func from_block() -> i64 {
+    let t = { mk(5) }
+    return t.close()
+}
+
+func field_from_block() -> i64 {
+    let p = Pair(a: Conn(id: 6), b: Conn(id: 7))
+    let t = { p.b }
+    return t.close() + p.a.close()
+}
+
+test "a resource from an if, a match or a block" {
+    assert from_if(true) == 1 && from_if(false) == 2
+    assert from_match(true) == 3 && from_match(false) == 4
+    assert from_block() == 5
+}
+
+test "a field handed out of a block" {
+    assert field_from_block() == 13
+}

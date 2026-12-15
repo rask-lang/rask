@@ -1002,7 +1002,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (K::ResourceLeaksOnTry { name, acquired_at, consume }, at)
                 }
                 Finding::NotConsumed { name, at, opaque: Some(where_), .. } => (K::ResourceNotConsumedOpaque { name, where_ }, at),
-                Finding::NotConsumed { name, at, consume, .. } => (K::ResourceNotConsumed { name, consume }, at),
+                Finding::NotConsumed { name, at, consume, maybe, .. } => (K::ResourceNotConsumed { name, consume, maybe }, at),
                 Finding::ViewReplaced { view, at } => (
                     K::ViewOutlivedReplace {
                         name: view.bound.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| view.path.clone()),

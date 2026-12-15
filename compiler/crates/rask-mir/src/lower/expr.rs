@@ -11788,10 +11788,15 @@ impl<'a> MirLowerer<'a> {
     /// A fresh linear value no variable holds yet owes a consume like a
     /// named one (mem.linear/L1, conc.async/H1): a statement's value is
     /// dropped as soon as it's made, a block's last value unless the block
-    /// hands it on. A bare name is a variable, owed where it was bound.
+    /// hands it on. A bare name is a variable, owed where it was bound, and
+    /// a field of one (`p.b`) is owed by its owner, field by field.
     pub(super) fn note_unnamed_linear(&mut self, e: &Expr, value: &MirOperand) {
         let (MirOperand::Local(l), Some(ty)) = (value, self.checked_type_of(e)) else { return };
-        if matches!(e.kind, ExprKind::Ident(_)) || self.builder.is_linear(*l) || !self.ctx.type_defs.is_linear_value(&ty) {
+        let mut place = e;
+        while let ExprKind::Field { object, .. } = &place.kind {
+            place = object;
+        }
+        if matches!(place.kind, ExprKind::Ident(_)) || self.builder.is_linear(*l) || !self.ctx.type_defs.is_linear_value(&ty) {
             return;
         }
         let shown = self.ctx.type_defs.display_type_names(&ty).to_string();
