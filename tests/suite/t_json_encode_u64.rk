@@ -22,9 +22,9 @@ test "a u64 field and a u64 element" {
     assert json.encode(v) == "[9223372036854775808,1]"
 }
 
-test "a usize" {
-    let n: usize = 18446744073709551615
-    assert json.encode(n) == "18446744073709551615"
+test "a usize at its top value, whatever the target's width" {
+    let n: usize = usize.MAX
+    assert json.encode(n) == "{n}"
 }
 
 test "signed values are unchanged" {
