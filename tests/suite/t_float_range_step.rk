@@ -79,3 +79,26 @@ test "an integer step is unchanged" {
     }
     assert xs == Vec.from([0, 3, 6, 9])
 }
+
+test "a whole-number literal fills a float bound or step" {
+    mut n = 0
+    for x in (0.0..2.0).step(1) {
+        n += 1
+    }
+    assert n == 2
+    let lo: f64 = 0.0
+    assert walk(lo, 2, 0.5).len() == 4
+}
+
+func count<T: Float>(a: T, b: T, s: T) -> i64 {
+    mut n = 0
+    for x in (a..b).step(s) {
+        n += 1
+    }
+    return n
+}
+
+test "a T: Float loop runs at each width" {
+    assert count(0.0, 1.0, 0.25) == 4
+    assert count(0.0f32, 1.0f32, 0.25f32) == 4
+}

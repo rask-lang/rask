@@ -3871,8 +3871,9 @@ impl<'a> MirLowerer<'a> {
     /// test: the empty range SP1/SP2 ask for. With no end, a rising step runs
     /// until the body leaves and a falling one doesn't run (SP5).
     ///
-    /// `k` is a float too, exact up to 2^53, so there's no int-to-float
-    /// conversion in the loop.
+    /// `k` is an `f64`, exact up to 2^53. An `f32` loop works in `f64` and
+    /// rounds each value once: an `f32` counter stops counting at 2^24, where
+    /// `k + 1` rounds back to `k`, and the loop never reached its end.
     #[allow(clippy::too_many_arguments)]
     fn lower_for_float_step(
         &mut self,
@@ -3893,7 +3894,17 @@ impl<'a> MirLowerer<'a> {
         let bin = |op: BinOp, left: MirOperand, right: MirOperand| MirRValue::BinaryOp { op, left, right };
         let zero = || MirOperand::Constant(MirConst::Float(0.0));
 
-        let k = define(self, &ty, MirRValue::Use(zero()));
+        let wide = MirType::F64;
+        let narrow = ty != wide;
+        let (start_w, step_w) = if narrow {
+            let widen = |this: &mut Self, l: crate::LocalId| {
+                define(this, &wide, MirRValue::Cast { value: MirOperand::Local(l), target_ty: wide.clone() })
+            };
+            (widen(self, start_l), widen(self, step_l))
+        } else {
+            (start_l, step_l)
+        };
+        let k = define(self, &wide, MirRValue::Use(zero()));
         let value = self.builder.alloc_local(binding.to_string(), ty.clone());
         self.locals.insert(binding.to_string(), (value, ty.clone()));
 
@@ -3904,11 +3915,15 @@ impl<'a> MirLowerer<'a> {
 
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: check_block }));
         self.builder.switch_to_block(check_block);
-        let offset = define(self, &ty, bin(BinOp::Mul, MirOperand::Local(k), MirOperand::Local(step_l)));
-        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-            dst: value,
-            rvalue: bin(BinOp::Add, MirOperand::Local(start_l), MirOperand::Local(offset)),
-        }));
+        let offset = define(self, &wide, bin(BinOp::Mul, MirOperand::Local(k), MirOperand::Local(step_w)));
+        let rvalue = bin(BinOp::Add, MirOperand::Local(start_w), MirOperand::Local(offset));
+        let rvalue = if narrow {
+            let x = define(self, &wide, rvalue);
+            MirRValue::Cast { value: MirOperand::Local(x), target_ty: ty.clone() }
+        } else {
+            rvalue
+        };
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: value, rvalue }));
         let rising = define(self, &MirType::Bool, bin(BinOp::Gt, MirOperand::Local(step_l), zero()));
         match end_l {
             None => {
@@ -3968,7 +3983,7 @@ impl<'a> MirLowerer<'a> {
         self.close_loop_body(ensure_depth, inc_block);
 
         self.builder.switch_to_block(inc_block);
-        let next = define(self, &ty, bin(BinOp::Add, MirOperand::Local(k), MirOperand::Constant(MirConst::Float(1.0))));
+        let next = define(self, &wide, bin(BinOp::Add, MirOperand::Local(k), MirOperand::Constant(MirConst::Float(1.0))));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: k,
             rvalue: MirRValue::Use(MirOperand::Local(next)),

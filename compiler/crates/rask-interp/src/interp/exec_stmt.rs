@@ -721,7 +721,13 @@ impl Interpreter {
         if method != "step" || args.len() != 1 || !matches!(object.kind, ExprKind::Range { .. }) {
             return None;
         }
-        let rask_types::Type::Generic { args: elems, .. } = self.node_types.get(&iter.id)? else { return None };
+        let ty = self.node_types.get(&iter.id)?;
+        // A `T: Float` loop reads its width off the call's type arguments.
+        let ty = match self.generic_frames.last().and_then(|f| f.as_deref()) {
+            Some(frame) => rask_check::substitute_type(ty, frame),
+            None => ty.clone(),
+        };
+        let rask_types::Type::Generic { args: elems, .. } = ty else { return None };
         match elems.as_slice() {
             [rask_types::GenericArg::Type(t)] if matches!(**t, rask_types::Type::F32 | rask_types::Type::F64) => {
                 Some(FloatKind::from_type(t))
@@ -747,6 +753,8 @@ impl Interpreter {
             let Some(e) = e else { return Ok(None) };
             match this.eval_expr(e)? {
                 Value::Float(f, _) => Ok(Some(f)),
+                // A whole-number literal the checker took as a float.
+                Value::Int(n, _) => Ok(Some(n as f64)),
                 v => Err(RuntimeDiagnostic::new(
                     RuntimeError::TypeError(format!("float range bound is {}", v.type_name())),
                     e.span,
@@ -758,9 +766,9 @@ impl Interpreter {
         let step = float(self, Some(&args[0].expr))?.unwrap_or(0.0);
         let mut k = 0.0f64;
         loop {
-            // An `f32` loop rounds each step to `f32`, as native's does.
+            // An `f32` loop works in `f64` and rounds once, as native's does.
             let x = match kind {
-                FloatKind::F32 => (start as f32 + k as f32 * step as f32) as f64,
+                FloatKind::F32 => (start + k * step) as f32 as f64,
                 _ => start + k * step,
             };
             let short = match end {

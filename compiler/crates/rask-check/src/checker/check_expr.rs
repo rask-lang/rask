@@ -5349,6 +5349,11 @@ impl TypeChecker {
         let float = elem.as_ref().is_some_and(|t| match self.ctx.apply(t) {
             Type::F32 | Type::F64 => true,
             Type::Var(v) => self.ctx.is_float_literal_var(v),
+            // `T: Float`: each instance is an `f32` or `f64` loop.
+            Type::UnresolvedNamed(p) => self
+                .current_type_param_bounds
+                .get(&p)
+                .is_some_and(|bounds| bounds.iter().any(|b| b.is_name("Float"))),
             _ => false,
         });
         let Some(elem) = elem.filter(|_| float) else {
@@ -5358,8 +5363,9 @@ impl TypeChecker {
         let step = &args[0].expr;
         let step_ty = self.infer_expr_expecting(step, &elem);
         self.ctx.add_constraint(TypeConstraint::Equal(elem, step_ty, step.span));
-        // SP3: a zero step never leaves the start.
-        if matches!(step.kind, ExprKind::Float(v, _) if v == 0.0) {
+        // SP3: a zero step never leaves the start. `0` counts: a whole-number
+        // literal is a float where a float is wanted.
+        if matches!(step.kind, ExprKind::Float(v, _) if v == 0.0) || matches!(step.kind, ExprKind::Int(0, _)) {
             self.errors.push(TypeError::ZeroStep { span: step.span });
         }
         self.node_types.insert(iter.id, range_ty.clone());
