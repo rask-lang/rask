@@ -2057,7 +2057,7 @@ impl Parser {
         }
         self.expect(&TokenKind::RBrace)?;
 
-        Ok(DeclKind::Annotation(AnnotationDecl { name, name_span, fields, is_pub, doc }))
+        Ok(DeclKind::Annotation(AnnotationDecl { name, written_name: None, name_span, fields, is_pub, doc }))
     }
 
     fn parse_union_decl(&mut self, is_pub: bool, attrs: Vec<rask_ast::attr::Attr>, doc: Option<String>) -> Result<DeclKind, ParseError> {

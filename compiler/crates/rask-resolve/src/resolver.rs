@@ -4079,6 +4079,7 @@ mod tests {
             id: NodeId(240),
             kind: DeclKind::Annotation(AnnotationDecl {
                 name: name.to_string(),
+                written_name: None,
                 name_span: Span::new(0, 0),
                 fields: vec![Field {
                     name: "max".to_string(),

@@ -113,6 +113,12 @@ pub fn qualify_declarations(decls: &mut [Decl], pkg: &str, keeps_entry: bool) ->
         .filter(|(_, q)| decls.iter().any(|d| matches!(&d.kind, DeclKind::Annotation(a) if &a.name == *q)))
         .map(|(n, q)| (n.clone(), q.clone()))
         .collect();
+    for decl in decls.iter_mut() {
+        let DeclKind::Annotation(a) = &mut decl.kind else { continue };
+        if let Some((written, _)) = annotations.iter().find(|(_, q)| **q == a.name) {
+            a.written_name = Some(written.clone());
+        }
+    }
     rename_attachments(decls, &annotations);
     map.extend(kept);
     map

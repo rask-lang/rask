@@ -556,6 +556,25 @@ fn a_dependencys_const_fills_an_annotation_argument() {
     assert!(run.all().contains("is not a `i64` for field `n`"), "{run:?}");
 }
 
+/// The reserved annotation names (type.annotations/AN5) are about what the
+/// author wrote. A dependency's declarations are renamed before the checker
+/// runs (`tag` arrives as `tag_libpkg`), and the check used to look at the
+/// renamed one, so `annotation @tag` passed in a dependency and failed in a
+/// single file (#2108).
+#[test]
+fn a_dependency_cannot_declare_a_reserved_annotation_name() {
+    let main = "import libpkg\nimport libpkg.Thing\n\nfunc main() {\n    let t = Thing(a: 1)\n    println(\"{t.a}\")\n}\n";
+    let thing = "\n\npublic struct Thing {\n    @tag(n: 1)\n    public a: i64\n}\n";
+    let run = check_with_libpkg(&format!("public annotation @tag {{\n    n: i64 = 0\n}}{thing}"), &main);
+    assert_ne!(run.code, 0, "{run:?}");
+    let all = run.all();
+    assert!(all.contains("annotation `tag`: this name is reserved"), "{run:?}");
+    assert!(all.contains("libpkg/defs.rk:1"), "points at the dependency's declaration: {run:?}");
+
+    let run = check_with_libpkg(&format!("public annotation @flavor {{\n    n: i64 = 0\n}}{thing}").replace("@tag", "@flavor"), &main);
+    assert_eq!(run.code, 0, "{run:?}");
+}
+
 /// Code after a `return` is usually a debugging leftover (tool.warnings/W4).
 #[test]
 fn unreachable_code_is_a_warning() {

@@ -198,9 +198,12 @@ impl TypeChecker {
         let mut declared: HashMap<&str, &AnnotationDecl> = HashMap::new();
         for decl in decls {
             let DeclKind::Annotation(ann) = &decl.kind else { continue };
-            if rask_ast::attr::compiler_attr(&ann.name).is_some() {
+            // The name the author wrote: a dependency's arrives renamed, and the
+            // renamed one is never reserved.
+            let written = ann.written_name.as_ref().unwrap_or(&ann.name);
+            if rask_ast::attr::compiler_attr(written).is_some() {
                 self.errors.push(TypeError::BadAnnotation {
-                    name: ann.name.clone(),
+                    name: written.clone(),
                     problem: "this name is reserved for a compiler-known annotation".to_string(),
                     fix: "pick a different name".to_string(),
                     why: RESERVED_WHY,
