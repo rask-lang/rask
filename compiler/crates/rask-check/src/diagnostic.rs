@@ -3328,6 +3328,13 @@ impl ToDiagnostic for crate::TypeError {
                     .with_help("test one member of a `T or E`: `if r is T as v { … } else as e { … }`")
                     .with_why("`else as e` binds what the test ruled out; that needs a result whose other members are still there [type.errors/ER22]")
             }
+            RangeNotCountable { ty, span } if matches!(ty, rask_types::Type::F32 | rask_types::Type::F64) => {
+                Diagnostic::error(format!("a `for` loop can't walk a range of `{}`", ty))
+                    .with_code("E0945")
+                    .with_primary(*span, "a float has no next value to step to")
+                    .with_fix("make the bounds integers: `let n: i64 = 4`, or convert one with `.to_int()`")
+                    .with_why("a range steps from its start toward its end, which needs a type with a next value [ctrl.ranges/R9]")
+            }
             RangeNotCountable { ty, span } => {
                 Diagnostic::error(format!("a range of `{}` doesn't count", ty))
                     .with_code("E0945")

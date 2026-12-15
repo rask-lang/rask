@@ -230,6 +230,9 @@ pub struct TypeChecker {
     pub(super) ensure_floor: Option<usize>,
     /// Each range expression's bound type, checked once literals settle.
     pub(super) pending_range_bounds: Vec<(Type, rask_ast::Span)>,
+    /// What each `for` loop walks, judged once solved: a range of floats is a
+    /// value (`rng.range(0.0..1.0)`) but has no next element to loop over.
+    pub(super) pending_loop_ranges: Vec<(Type, rask_ast::Span)>,
     /// `[x; n]` sites, sized once literal defaults settle the element type.
     /// Types to measure against the 64 KiB a value can take, once literal
     /// defaults have settled them: array repeats, tuple and struct literals,
@@ -752,6 +755,7 @@ impl TypeChecker {
             loop_forms: Vec::new(),
             ensure_floor: None,
             pending_range_bounds: Vec::new(),
+            pending_loop_ranges: Vec::new(),
             pending_value_sizes: Vec::new(),
             current_self_type: None,
             current_type_param_bounds: HashMap::new(),

@@ -340,6 +340,7 @@ go down.
 | [return_outside_function.rk](return_outside_function.rk) | `return` inside a constant's initializer block (E0206) |
 | [unknown_package.rk](unknown_package.rk) | `import nosuchpkg` (E0207), and only that: every later `nosuchpkg.x` used to add an undefined-symbol error of its own |
 | [range_step_rules.rk](range_step_rules.rk) | `(0..10).step(0)` (E0337). The check looked for the range's type before the checker resolved it, so it never fired |
+| [float_range_loop.rk](float_range_loop.rk) | A `for` loop over a range of `f64`, written or held in a variable (E0945). A float has no next value; the checker accepted it, native crashed in Cranelift and the interpreter failed at run time |
 | [call_site_markers_and_strategies.rk](call_site_markers_and_strategies.rk) | A `deleting` parameter called with `mutate` (E0330), a `Local` `Shared` where `Readers` is expected (E0381), and `using` an unknown context (E0342) |
 | [optional_operators.rk](optional_operators.rk) | `!x` on a `bool?` (E0830), and `else as e` after an enum variant test, which leaves no error to bind (E0397) |
 | [interface_object_self.rk](interface_object_self.rk) | A `Self`-returning method called through `any Shape` (E0332); the same call on the concrete type is fine |

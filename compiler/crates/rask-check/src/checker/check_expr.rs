@@ -7503,6 +7503,22 @@ impl TypeChecker {
                 self.errors.push(TypeError::RangeNotCountable { ty, span });
             }
         }
+        // A float range is a value, but it has no next element: native lowered
+        // `for i in 0..n` with `n: f64` into a loop Cranelift refused, and the
+        // interpreter stopped at run time (#2105).
+        let range = self.types.lang(rask_types::LangItem::Range);
+        for (iter_ty, span) in std::mem::take(&mut self.pending_loop_ranges) {
+            let Type::Generic { base, args } = self.ctx.apply(&iter_ty) else { continue };
+            if Some(base) != range {
+                continue;
+            }
+            if let [GenericArg::Type(elem)] = args.as_slice() {
+                let elem = self.resolve_named(&self.ctx.apply(elem));
+                if matches!(elem, Type::F32 | Type::F64) {
+                    self.errors.push(TypeError::RangeNotCountable { ty: elem, span });
+                }
+            }
+        }
     }
 
     pub(super) fn validate_pending_casts(&mut self) {
