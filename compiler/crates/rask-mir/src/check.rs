@@ -1404,7 +1404,15 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         })
         .collect();
     found.extend(carried);
-    found.extend(lent_parts(func, modes));
+    // A lent root's part given away is reported once, as the part of the
+    // root (`s.c!` with `s` lent): the unwrapped value is a part too, and
+    // the move check would otherwise report it a second time.
+    let parts = lent_parts(func, modes);
+    found.retain(|f| {
+        !matches!(f, Finding::GaveAwayBorrowed { owner: Lender::Part { .. }, at, .. }
+            if parts.iter().any(|p| matches!(p, Finding::GaveAwayPart { at: pa, .. } if pa == at)))
+    });
+    found.extend(parts);
     found.extend(owned_field_drops(func));
     found.extend(func.dropped_parts.iter().cloned().map(Finding::DroppedPart));
     found.extend(func.chain_bindings.iter().map(|b| Finding::BoundMidChain {
