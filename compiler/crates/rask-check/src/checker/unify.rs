@@ -1402,7 +1402,22 @@ impl TypeChecker {
                     Type::Result { ok, .. } => {
                         let val_ok = super::check_pattern::normalize_type(&self.ctx.apply(ok), &self.types);
                         let def_norm = super::check_pattern::normalize_type(&def, &self.types);
-                        !matches!(val_ok, Type::Var(_)) && val_ok == def_norm
+                        if matches!(val_ok, Type::Var(_)) {
+                            false
+                        } else if val_ok == def_norm {
+                            true
+                        } else {
+                            // A fallback whose payload is still open — a bare
+                            // `none` — fits the operand's payload slot when that
+                            // slot is itself optional: `x ?? none` on an `i64??`
+                            // is the inner absent and gives `i64?`. Read as the
+                            // outer absent instead, it would hand back `x`
+                            // unchanged, which no one writes a `??` for (#2233).
+                            let def_payload_open = def
+                                .as_option()
+                                .is_some_and(|p| matches!(self.ctx.apply(p), Type::Var(_)));
+                            def_payload_open && val_ok.as_option().is_some()
+                        }
                     }
                     _ => false,
                 };
