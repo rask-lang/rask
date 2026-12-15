@@ -818,9 +818,24 @@ impl<'a> MirLowerer<'a> {
         elem_ty: MirType,
         mutate: bool,
     ) -> Result<(), LoweringError> {
+        let (seq_op, _) = self.lower_expr(iter_expr)?;
+        self.lower_for_sequence_value(label, binding, iter_expr, seq_op, body, elem_ty, mutate)
+    }
+
+    /// The loop over a sequence already evaluated to `seq_op`. `iter_expr`
+    /// is what the loop was written over: holds and lends are keyed on it.
+    pub(super) fn lower_for_sequence_value(
+        &mut self,
+        label: Option<&str>,
+        binding: &rask_ast::stmt::ForBinding,
+        iter_expr: &Expr,
+        seq_op: MirOperand,
+        body: &[Stmt],
+        elem_ty: MirType,
+        mutate: bool,
+    ) -> Result<(), LoweringError> {
         use rask_ast::stmt::ForBinding;
 
-        let (seq_op, _) = self.lower_expr(iter_expr)?;
         let seq_local = self.builder.alloc_temp(MirType::Ptr);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: seq_local,
@@ -972,8 +987,11 @@ impl<'a> MirLowerer<'a> {
         let continue_block = yb.create_block();
         let exit_block = yb.create_block();
         let nonlocal_block = yb.create_block();
+        // A labelled `break`/`continue` to a loop around this one.
+        let outer_exit_block = yb.create_block();
 
         let mut body_result: Result<(), LoweringError> = Ok(());
+        let outer_exits: Vec<(String, bool)>;
         {
             let saved_builder = std::mem::replace(&mut self.builder, yb);
             let saved_locals = std::mem::replace(&mut self.locals, yield_locals);
@@ -981,7 +999,7 @@ impl<'a> MirLowerer<'a> {
             let saved_placed = std::mem::take(&mut self.placed_locals);
             let saved_exits = std::mem::replace(
                 &mut self.seq_exits,
-                inner_flag.map(|flag| super::SeqExits { flag }),
+                inner_flag.map(|flag| super::SeqExits { flag, stop_block: outer_exit_block, outer: Vec::new() }),
             );
             let saved_loops = std::mem::take(&mut self.loop_stack);
             // The cleanup chain belongs to the enclosing function, and its
@@ -1049,7 +1067,9 @@ impl<'a> MirLowerer<'a> {
             self.locals = saved_locals;
             self.addressed_locals = saved_captures;
             self.placed_locals = saved_placed;
-            self.seq_exits = saved_exits;
+            outer_exits = std::mem::replace(&mut self.seq_exits, saved_exits)
+                .map(|e| e.outer)
+                .unwrap_or_default();
         }
         body_result?;
 
@@ -1068,6 +1088,10 @@ impl<'a> MirLowerer<'a> {
             value: Some(MirOperand::Constant(crate::operand::MirConst::Int(0))),
         }));
         yb.switch_to_block(nonlocal_block);
+        yb.terminate(MirTerminator::dummy(MirTerminatorKind::Return {
+            value: Some(MirOperand::Constant(crate::operand::MirConst::Int(0))),
+        }));
+        yb.switch_to_block(outer_exit_block);
         yb.terminate(MirTerminator::dummy(MirTerminatorKind::Return {
             value: Some(MirOperand::Constant(crate::operand::MirConst::Int(0))),
         }));
@@ -1102,20 +1126,40 @@ impl<'a> MirLowerer<'a> {
         // needs *every* returning path to hand back a container this frame made,
         // and that one handed back an unwritten slot, so `to_vec` and `to_map`
         // were freed by nobody (#1060).
-        if !body_returns {
+        if !body_returns && outer_exits.is_empty() {
             return Ok(());
         }
         let done = self.builder.create_block();
-        let taken = self.builder.create_block();
+        let taken = body_returns.then(|| self.builder.create_block());
+        let outer_blocks: Vec<_> = outer_exits.iter().map(|_| self.builder.create_block()).collect();
+        let mut cases: Vec<_> = taken.iter().map(|b| (1, *b)).collect();
+        for (i, b) in outer_blocks.iter().enumerate() {
+            cases.push(((super::OUTER_EXIT_BASE + i as i64) as u64, *b));
+        }
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Switch {
             value: MirOperand::Local(ret_flag),
-            cases: vec![(1, taken)],
+            cases,
             default: done,
         }));
-        self.builder.switch_to_block(taken);
-        // Already in the enclosing body's slot: leave with nothing to write.
-        let answer = if enclosing_slot.is_some() { None } else { ret_value.map(MirOperand::Local) };
-        self.terminate_return(answer);
+        if let Some(taken) = taken {
+            self.builder.switch_to_block(taken);
+            // Already in the enclosing body's slot: leave with nothing to write.
+            let answer = if enclosing_slot.is_some() { None } else { ret_value.map(MirOperand::Local) };
+            self.terminate_return(answer);
+        }
+        // The labelled exits the body asked for, done where the loop they
+        // name is in reach, or passed on again when it is further out.
+        for ((label, is_continue), block) in outer_exits.iter().zip(outer_blocks) {
+            self.builder.switch_to_block(block);
+            if *is_continue {
+                self.lower_continue(Some(label))?;
+            } else {
+                self.lower_break(Some(label), None)?;
+            }
+            if self.builder.current_block_unterminated() {
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: done }));
+            }
+        }
         self.builder.switch_to_block(done);
         Ok(())
     }

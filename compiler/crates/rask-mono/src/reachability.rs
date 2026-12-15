@@ -1469,6 +1469,16 @@ impl<'a> Monomorphizer<'a> {
                 }
             }
             StmtKind::For { iter, body, .. } => {
+                // A range held in a value runs through its `as_sequence`, and
+                // nothing in the source calls it (#2167). A range written in
+                // the loop is a counter loop and needs no body.
+                if !matches!(iter.kind, ExprKind::Range { .. }) {
+                    if let (Some(typed), Some(ty)) = (self.typed, self.node_type(iter.id)) {
+                        if let Some(call) = self.symbols.range_sequence(&ty, &typed.types) {
+                            self.enqueue(call.qualified, call.type_args);
+                        }
+                    }
+                }
                 self.visit_expr(iter);
                 for s in body {
                     self.visit_stmt(s);

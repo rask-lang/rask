@@ -208,6 +208,20 @@ impl Symbols {
         self.method_call(&callee, Vec::new(), types)
     }
 
+    /// What a `for` over a `Range<T>` held in a value runs: the range's own
+    /// `as_sequence` (SEQ48). `None` when `range` isn't a `Range<T>`.
+    ///
+    /// A range written in the loop (`0..n`, `(0..n).rev()`) is lowered to a
+    /// counter loop and never needs this. One bound to a name first had no
+    /// lowering at all: native treated the struct as a `Vec` (#2167).
+    pub fn range_sequence(&self, range: &Type, types: &rask_check::TypeTable) -> Option<ResolvedCall> {
+        let Type::Generic { base, .. } = range else { return None };
+        if types.lang(rask_types::LangItem::Range)? != *base {
+            return None;
+        }
+        self.member_method(range, "as_sequence", None, types)
+    }
+
     /// The runtime entry point a native method or module function is called
     /// by: `{type or module}_{name}`, the spelling the C dispatch table files
     /// it under. Only for a call with no body in Rask behind it.

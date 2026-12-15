@@ -3344,6 +3344,40 @@ impl<'a> MirLowerer<'a> {
         }));
     }
 
+    /// `break lbl` or `continue lbl` inside a sequence loop's body, naming a
+    /// loop outside it. The body is a yield closure, so the loop is in another
+    /// function: raise the flag with this exit's code and stop the sequence.
+    /// The frame running the loop reads the code once the sequence returns and
+    /// does the exit there, which repeats this when that frame is itself a
+    /// sequence body (#2134).
+    fn leave_sequence_body(&mut self, label: &str, is_continue: bool) -> Result<(), LoweringError> {
+        let Some(exits) = self.seq_exits.as_mut() else {
+            return Err(LoweringError::InvalidConstruct(format!("No loop with label '{}'", label)));
+        };
+        let key = (label.to_string(), is_continue);
+        let index = match exits.outer.iter().position(|e| *e == key) {
+            Some(i) => i,
+            None => {
+                exits.outer.push(key);
+                exits.outer.len() - 1
+            }
+        };
+        let (flag, stop_block) = (exits.flag, exits.stop_block);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: flag,
+            rvalue: MirRValue::Use(MirOperand::Constant(crate::operand::MirConst::Int(
+                OUTER_EXIT_BASE + index as i64,
+            ))),
+        }));
+        // Ensures written inside the body run here; the enclosing frame's own
+        // run when it does the exit.
+        self.emit_scope_cleanup(0);
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: stop_block }));
+        let dead_block = self.builder.create_block();
+        self.builder.switch_to_block(dead_block);
+        Ok(())
+    }
+
     /// A value the fold computed, as a MIR value of the type its bytes were
     /// written in.
     ///
@@ -8990,8 +9024,19 @@ fn channel_half_release(extract: &'static str) -> &'static str {
         .unwrap_or_else(|| panic!("stdlib/async.rk declares no release for `{end}`"))
 }
 
-/// How a `for` body over a sequence leaves the enclosing function.
+/// How a `for` body over a sequence leaves the enclosing function, or a loop
+/// around it.
 pub(crate) struct SeqExits {
-    /// The body's view of the frame's flag, raised to 1 by a `return`.
+    /// The body's view of the frame's flag, raised to 1 by a `return` and to
+    /// `OUTER_EXIT_BASE + i` by the `i`th entry of `outer`.
     pub(crate) flag: LocalId,
+    /// Block of the yield body that stops the sequence after raising the flag.
+    pub(crate) stop_block: BlockId,
+    /// `break lbl` / `continue lbl` naming a loop outside the body, in the
+    /// order first met: `(label, is_continue)`. The frame running the loop
+    /// does each one after the sequence returns.
+    pub(crate) outer: Vec<(String, bool)>,
 }
+
+/// First flag value a labelled exit from a sequence body raises; 1 is `return`.
+pub(crate) const OUTER_EXIT_BASE: i64 = 2;

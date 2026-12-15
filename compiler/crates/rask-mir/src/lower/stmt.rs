@@ -2975,6 +2975,29 @@ impl<'a> MirLowerer<'a> {
             return self.lower_for_adapted_range(label, single_name, &adapted, body);
         }
 
+        // A `Range<T>` held in a value: its own `as_sequence` walks it (SEQ48).
+        // Before this, any range not written in the loop fell through to the
+        // collection loop, which read the struct as a `Vec` (#2167).
+        if let Some(ty) = self.ctx.lookup_raw_type(iter_expr.id) {
+            if let Some(call) = self.ctx.symbols.range_sequence(&ty, self.ctx.type_defs) {
+                let elem = match &*ty {
+                    rask_types::Type::Generic { args, .. } => match args.first() {
+                        Some(rask_types::GenericArg::Type(t)) => self.ctx.type_to_mir(t),
+                        None => return Err(LoweringError::InvalidConstruct("Range with no element type".to_string())),
+                    },
+                    _ => unreachable!("range_sequence answers only for Range<T>"),
+                };
+                let (range_op, _) = self.lower_expr(iter_expr)?;
+                let seq = self.builder.alloc_temp(MirType::Ptr);
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: Some(seq),
+                    func: FunctionRef::internal(call.symbol),
+                    args: vec![range_op],
+                }));
+                return self.lower_for_sequence_value(label, binding, iter_expr, MirOperand::Local(seq), body, elem, mutate);
+            }
+        }
+
         // Iterator chain: for x in vec.iter().filter(...).map(...) { ... }
         // Fuse into index loop with inlined adapter closures.
         //
@@ -3805,11 +3828,19 @@ impl<'a> MirLowerer<'a> {
 
     /// Break statement - jump to enclosing loop's exit block.
     /// EX4: runs loop-scoped ensures before exiting.
-    fn lower_break(
+    pub(super) fn lower_break(
         &mut self,
         label: Option<&str>,
         value: Option<&Expr>,
     ) -> Result<(), LoweringError> {
+        if let Some(lbl) = label.filter(|l| self.leaves_sequence_body(l)) {
+            if value.is_some() {
+                return Err(LoweringError::InvalidConstruct(format!(
+                    "`break {lbl}` with a value from inside a loop over a sequence is not supported"
+                )));
+            }
+            return self.leave_sequence_body(lbl, false);
+        }
         let ctx = self.find_loop(label)?;
         let exit_block = ctx.exit_block;
         let result_local = ctx.result_local;
@@ -3842,7 +3873,10 @@ impl<'a> MirLowerer<'a> {
 
     /// Continue statement - jump to enclosing loop's check block.
     /// EX4: runs loop-scoped ensures before continuing.
-    fn lower_continue(&mut self, label: Option<&str>) -> Result<(), LoweringError> {
+    pub(super) fn lower_continue(&mut self, label: Option<&str>) -> Result<(), LoweringError> {
+        if let Some(lbl) = label.filter(|l| self.leaves_sequence_body(l)) {
+            return self.leave_sequence_body(lbl, true);
+        }
         let ctx = self.find_loop(label)?;
         let continue_block = ctx.continue_block;
         let ensure_depth = ctx.ensure_depth;
@@ -3856,6 +3890,11 @@ impl<'a> MirLowerer<'a> {
         self.builder.switch_to_block(dead_block);
 
         Ok(())
+    }
+
+    /// Whether `label` names a loop outside the sequence body being lowered.
+    fn leaves_sequence_body(&self, label: &str) -> bool {
+        self.seq_exits.is_some() && !self.loop_stack.iter().any(|c| c.label.as_deref() == Some(label))
     }
 
     /// Find the loop context for a break/continue, optionally by label.
