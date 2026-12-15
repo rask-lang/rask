@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A `try { … }` block is the block's value; each `try` inside leaves on its
+// own. In a function returning `T?` native lowering tried to unwrap the
+// block's value a second time and gave up (#1810).
+
+struct Item {
+    id: i32
+    peer: i32?
+}
+
+func via_block(h: Item) -> i32? {
+    let v = try {
+        let p = try h.peer
+        p + 100
+    }
+    return v
+}
+
+test "try block with a present value" {
+    assert (via_block(Item(id: 1, peer: 5)) ?? -1) == 105
+}
+
+test "try block whose inner try leaves" {
+    assert (via_block(Item(id: 1, peer: none)) ?? -1) == -1
+}
