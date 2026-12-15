@@ -8169,6 +8169,22 @@ fn error_consume_borrowed_param() {
 // depth, a vector element, a loop item, a rack node's field through a link.
 // `rask check` passed all of these, native closed the `Conn` twice and the
 // interpreter panicked "resource already consumed" (#2217).
+// `eat(h.r!)` with `h` borrowed was reported twice, as a field view handed
+// to `eat` (E0909) and as a borrowed part given away (E0899).
+#[test]
+fn error_field_view_given_away_once() {
+    let (failed, out) = compile_error_output("field_view_stored.rk");
+    assert!(failed, "{out}");
+    let line = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/compile_errors/field_view_stored.rk"))
+        .unwrap()
+        .lines()
+        .position(|l| l.contains("return eat(h.r!)"))
+        .unwrap()
+        + 1;
+    let at: Vec<_> = error_sites(&out).into_iter().filter(|(l, _)| *l == line).collect();
+    assert_eq!(at, vec![(line, Some("E0909".to_string()))], "{out}");
+}
+
 #[test]
 fn error_consume_lent_part() {
     let (failed, out) = compile_error_output("consume_lent_part.rk");

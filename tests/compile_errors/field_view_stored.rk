@@ -171,4 +171,21 @@ func push_front(mutate s: Stack, v: i64) {
     s.chain = Chain.Link(v, Heap(s.chain))
 }
 
+enum Bad { No }
+
+extend Bad {
+    func message(self) -> string { return "no" }
+}
+
+struct Held {
+    r: Vec<i64> or Bad
+}
+
+// One mistake, reported once: the field read handed to `eat`, not also the
+// unwrapped payload given away.
+func eats_part(h: Held) -> u64 {
+    // ERROR: `h` still holds the vector [E0909]
+    return eat(h.r!)
+}
+
 func main() {}

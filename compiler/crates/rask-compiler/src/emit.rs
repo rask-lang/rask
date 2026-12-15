@@ -793,6 +793,20 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 })
                 .collect();
             found.retain(|x| !matches!(x, Finding::NotConsumed { name, .. } if given.contains(name)));
+            // `eat(s.r!)` with `s` borrowed is one mistake: the views pass
+            // reports the field read handed to `eat`, and the move check the
+            // unwrapped part given away. The view's message names the clone.
+            let viewed: Vec<rask_ast::Span> = found
+                .iter()
+                .filter_map(|x| match x {
+                    Finding::ViewStored { view, .. } => Some(view.at),
+                    _ => None,
+                })
+                .collect();
+            found.retain(|x| {
+                !matches!(x, Finding::GaveAwayBorrowed { owner: rask_mir::check::Lender::Part { .. }, at, .. }
+                    if viewed.iter().any(|v| v.start < at.end && at.start < v.end))
+            });
             found
         })
         .collect();
