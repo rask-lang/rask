@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // One claim per input type JSON can't read, each false, so the shrunk
-// counterexample shows how it was built.
+// counterexample shows how it was built. Plus `T?`, which JSON reads but a
+// claim once only ever built present (#1965).
 
 import kinds
 
@@ -28,5 +29,13 @@ claim big_false(big: u128) {
 }
 
 claim small_result(r: bool or kinds.Fault) {
+    assert true
+}
+
+claim never_none(x: u8?) {
+    assert x != none
+}
+
+claim small_optional(x: u8?) {
     assert true
 }

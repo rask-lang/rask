@@ -129,7 +129,7 @@ test "a closure returning a bare value widens to its type" {
     }
     assert f(3)! == 3
     assert f(0) is none
-    let g = |k: i64| -> i64? { k * 2 }
+    let g = |k: i64| -> i64? { return k * 2 }
     assert g(2)! == 4
 }
 

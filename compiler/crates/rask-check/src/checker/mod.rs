@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //! Type checker implementation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rask_ast::decl::Decl;
 use rask_ast::NodeId;
@@ -585,6 +585,10 @@ pub struct TypeChecker {
     /// checked against its declared return: a bare `return`, or a body of
     /// type `T`, is the success branch.
     pub(super) closure_return_expectations: HashMap<NodeId, Type>,
+    /// The closures that are `spawn` bodies. A task block's value is the
+    /// task's result (conc.async/H5), so its last statement is its result,
+    /// unlike a written closure's `{ }` body.
+    pub(super) task_bodies: HashSet<NodeId>,
     /// Every integer literal, checked against its final type once solving is
     /// done. Deferred because the type is usually a var at the point the literal
     /// is seen. (value, whether the text was above `i64::MAX`, type, span).
@@ -873,6 +877,7 @@ impl TypeChecker {
             method_calls: Vec::new(),
             closure_param_expectations: HashMap::new(),
             closure_return_expectations: HashMap::new(),
+            task_bodies: HashSet::new(),
             pending_container_sites: Vec::new(),
             pending_element_uses: Vec::new(),
             pending_owned_loops: Vec::new(),

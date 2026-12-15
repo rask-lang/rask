@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a block-bodied closure whose last statement is a value it never returns
+//
+// Spec: mem.closures (return semantics)
+//
+// `|x| x * 2` returns its expression. A `{ }` body is statements and returns
+// only through `return`. The checker used to take the last value as the
+// result anyway, and the ownership checks for a closure's result never saw
+// it: `|| { ORG }` handed out a const's own storage, so writing to the copy
+// changed the const in the interpreter.
+
+struct Pt {
+    x: i64
+    y: i64
+    z: i64
+}
+
+const ORG: Pt = Pt(x: 1, y: 2, z: 3)
+
+func get() -> Pt {
+    // ERROR: nothing returns this value [E0995]
+    let f = || { ORG }
+    return f()
+}
+
+func early(xs: Vec<i64>) -> i64 {
+    let first = |v: Vec<i64>| {
+        if v.is_empty() {
+            return 0
+        }
+        // ERROR: the early `return` doesn't make this one a result [E0995]
+        v[0]
+    }
+    return first(xs)
+}
+
+func main() {
+    mut p = get()
+    p.x = 99
+    println("{ORG.x} {early([4, 5])}")
+}

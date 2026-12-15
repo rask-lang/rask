@@ -93,7 +93,7 @@ impl Site {
     /// The noun with its article: "an enum", "a function".
     pub fn a(self) -> String {
         let noun = self.noun();
-        let article = if matches!(self, Site::Enum | Site::Interface | Site::Extern) { "an" } else { "a" };
+        let article = if matches!(self, Site::Enum | Site::Variant | Site::Interface | Site::Extern) { "an" } else { "a" };
         format!("{} {}", article, noun)
     }
 }
@@ -103,6 +103,7 @@ const ENUM: &[Site] = &[Site::Enum];
 const TYPE: &[Site] = &[Site::Struct, Site::Enum];
 const C_RECORD: &[Site] = &[Site::Struct, Site::Union];
 const FIELD: &[Site] = &[Site::Field];
+const NAMED_PART: &[Site] = &[Site::Field, Site::Variant];
 const MESSAGE: &[Site] = &[Site::Enum, Site::Variant];
 const INTERFACE: &[Site] = &[Site::Interface];
 const FUNC: &[Site] = &[Site::Func];
@@ -141,7 +142,7 @@ const ANY: &[Site] = &[
 /// `@name(…)` forms written in an expression aren't attributes and aren't here.
 pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer, &[Site])] = &[
     // Serialization (std.encoding)
-    ("rename", ArgForm::Exprs, Writer::Anyone, FIELD),
+    ("rename", ArgForm::Exprs, Writer::Anyone, NAMED_PART), // std.encoding/E18, E25
     ("no_serialize", ArgForm::Exprs, Writer::Anyone, FIELD),
     ("skip", ArgForm::Exprs, Writer::Anyone, FIELD), // only to say it's now `@no_serialize`
     ("default", ArgForm::Exprs, Writer::Anyone, FIELD),

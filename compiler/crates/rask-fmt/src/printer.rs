@@ -2609,7 +2609,7 @@ impl<'a> Printer<'a> {
     fn is_negative_literal(kind: &ExprKind) -> bool {
         match kind {
             ExprKind::Int(n, _) => *n < 0,
-            ExprKind::Float(f, _) => *f < 0.0,
+            ExprKind::Float(f, _) => f.is_sign_negative(),
             _ => false,
         }
     }

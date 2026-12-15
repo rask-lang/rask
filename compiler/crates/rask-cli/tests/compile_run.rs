@@ -8164,6 +8164,28 @@ fn error_consume_borrowed_param() {
     );
 }
 
+// A resource read out of a place the function doesn't own, then closed, handed
+// to a `take` parameter or returned: a field of a borrowed parameter at any
+// depth, a vector element, a loop item, a rack node's field through a link.
+// `rask check` passed all of these, native closed the `Conn` twice and the
+// interpreter panicked "resource already consumed" (#2217).
+#[test]
+fn error_consume_lent_part() {
+    let (failed, out) = compile_error_output("consume_lent_part.rk");
+    assert!(failed, "{out}");
+    let mut sites = error_sites(&out);
+    sites.retain(|(_, c)| c.is_some());
+    let e = |line| (line, Some("E0994".to_string()));
+    assert_eq!(sites, vec![e(34), e(39), e(44), e(49), e(54), e(56), e(59), e(65), e(68), e(84), e(89), e(97), e(103), e(120), e(126), e(143), e(160), e(167), e(174)], "{out}");
+    assert!(out.contains("put a new value back before returning: `s.c = …`"), "a `mutate` part's fix is refilling it: {out}");
+    assert!(out.contains("`take s: …` in the signature"), "a borrowed parameter's fix is `take`: {out}");
+    assert!(out.contains("`let e = v.remove(i)`"), "an element's fix is taking it out: {out}");
+    assert!(out.contains("`let n = rack.take(a)`"), "a node's fix is taking it out of the rack: {out}");
+    assert!(out.contains("`v.consume(|take s| …)`"), "a loop item's fix is a consuming walk: {out}");
+    assert!(out.contains("`let v = m.take()`"), "a `Shared` payload's fix is taking it out of the box: {out}");
+    assert!(out.contains("`let e = m.remove(key)`"), "a map entry's fix is removing it: {out}");
+}
+
 // mem.linear/L1 and L3 for an `Owned` local. `own` allocates and there is exactly
 // one owner who consumes it exactly once; nothing checked that, which stopped
 // mattering only because `drop` didn't exist. It does now (#739), so leaking a box

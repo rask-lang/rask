@@ -18,7 +18,7 @@ func twice(f: func()) {
 }
 
 func keep(f: func() -> i64) -> func() -> i64 {
-    return || { f() + 1 }
+    return || { return f() + 1 }
 }
 
 test "a write through a closure called by the callee's inner closure" {
@@ -39,7 +39,7 @@ test "the inner closure called twice" {
 
 test "a closure the callee hands back still carries what it captured" {
     let base = 41
-    let get = || { base }
+    let get = || { return base }
     let later = keep(get)
     assert later() == 42
 }
