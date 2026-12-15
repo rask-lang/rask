@@ -2118,6 +2118,8 @@ impl<'a> MirLowerer<'a> {
             let payload_ty = self.extract_payload_type(inner)
                 .unwrap_or_else(|| crate::fallback::unknown_type("lower/expr:2073"));
             let result_local = self.emit_option_payload(val, payload_ty.clone(), is_niche);
+            let checked_payload = self.ctx.lookup_raw_type(expr.id);
+            self.note_forced_part(inner, result_local, checked_payload.as_deref(), expr.span);
             Ok((MirOperand::Local(result_local), payload_ty))
         }
 

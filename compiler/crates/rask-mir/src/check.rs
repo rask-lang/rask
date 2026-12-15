@@ -550,7 +550,13 @@ impl Frame<'_> {
     }
 
     fn name_of(&self, l: LocalId) -> String {
-        self.func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone()).unwrap_or_default()
+        self.func
+            .locals
+            .iter()
+            .find(|x| x.id == l)
+            .and_then(|x| x.name.clone())
+            .or_else(|| self.func.parts.iter().find(|p| p.local == l).and_then(|p| p.shown.clone()))
+            .unwrap_or_default()
     }
 
     fn consume_of(&self, l: LocalId) -> Vec<String> {

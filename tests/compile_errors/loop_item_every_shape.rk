@@ -57,4 +57,40 @@ func enumerated_chain(vs: Vec<Vec<i64>>) -> Vec<Vec<i64>> {
     return vs.enumerate().map(|p| p.1).to_vec()
 }
 
+struct Bad {
+    why: string
+}
+
+extend Bad {
+    public func message(self) -> string {
+        return self.why
+    }
+}
+
+// The payload of a lent `T or E` item is still the collection's, whether it
+// comes out through `is` or through `!` (#2152). Natively the `!` form freed
+// the vector twice.
+func result_type_test(rs: Vec<Vec<string> or Bad>, mutate keep: Vec<Vec<string>>) {
+    for r in rs {
+        if r is Vec<string> as v {
+            // ERROR: `v` is still in `rs` [E0902]
+            keep.push(v)
+        }
+    }
+}
+
+func result_forced(rs: Vec<Vec<string> or Bad>, mutate keep: Vec<Vec<string>>) {
+    for r in rs {
+        // ERROR: `r!` is still in `rs` [E0902]
+        keep.push(r!)
+    }
+}
+
+func optional_forced(rs: Vec<Vec<string>?>, mutate keep: Vec<Vec<string>>) {
+    for r in rs {
+        // ERROR: `r!` is still in `rs` [E0902]
+        keep.push(r!)
+    }
+}
+
 func main() {}
