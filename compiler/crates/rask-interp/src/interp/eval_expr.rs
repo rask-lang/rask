@@ -1129,6 +1129,12 @@ impl Interpreter {
                     match self.node_types.get(&expr.id) {
                         Some(rask_types::Type::I128) => return Ok(Value::Int128(*n)),
                         Some(rask_types::Type::U128) => return Ok(Value::Uint128(*n as u128)),
+                        // A whole number the checker made a float: `let n = 7`
+                        // then `n * 0.5`. Built as an int, `n / 2` was integer
+                        // division here and float division on native (#2104).
+                        Some(t @ (rask_types::Type::F32 | rask_types::Type::F64)) => {
+                            return Ok(Value::Float(*n as f64, FloatKind::from_type(t)))
+                        }
                         _ => {}
                     }
                 }

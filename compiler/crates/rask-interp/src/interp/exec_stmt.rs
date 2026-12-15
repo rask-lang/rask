@@ -753,8 +753,6 @@ impl Interpreter {
             let Some(e) = e else { return Ok(None) };
             match this.eval_expr(e)? {
                 Value::Float(f, _) => Ok(Some(f)),
-                // A whole-number literal the checker took as a float.
-                Value::Int(n, _) => Ok(Some(n as f64)),
                 v => Err(RuntimeDiagnostic::new(
                     RuntimeError::TypeError(format!("float range bound is {}", v.type_name())),
                     e.span,
