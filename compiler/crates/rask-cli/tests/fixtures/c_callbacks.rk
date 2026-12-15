@@ -7,6 +7,10 @@
 
 import c "c_callbacks.h"
 
+// A const lives in no frame, so a callback reads it without capturing.
+const OFFSET: c_int = 1000
+const SCALED: c_int = OFFSET * 2 + 1
+
 extern "C" func subtract(a: c_int, b: c_int) -> c_int {
     return a - b
 }
@@ -32,4 +36,7 @@ func main() {
     let f: f32 = 1.5
     let avg = unsafe c.avg_doubles(3, 1.0, 2.0, f)
     println("variadic {ints} {more} {avg}")
+
+    let offset = unsafe c.call_cmp(|a, b| a + b + OFFSET + SCALED, 1, 2)
+    println("consts {offset}")
 }

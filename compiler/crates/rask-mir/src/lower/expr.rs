@@ -2132,7 +2132,7 @@ impl<'a> MirLowerer<'a> {
     fn comptime_len_here(&self, name: &str) -> Option<usize> {
         let n = self.ctx.comptime_len(name)?;
         let shadowed = self.locals.get(name).is_some_and(|(l, _)| {
-            self.const_facts.get(name).is_none_or(|(own, _)| !own.contains(l))
+            !self.const_facts.contains_key(name) || !self.builder.is_const(*l)
         });
         (!shadowed).then_some(n)
     }
@@ -2148,8 +2148,8 @@ impl<'a> MirLowerer<'a> {
                 self.comptime_len_here(name).and_then(|n| u32::try_from(n).ok())
             }
             ExprKind::Ident(name) => {
-                let (own, fact) = self.const_facts.get(name)?;
-                let still_the_const = self.locals.get(name).is_none_or(|(l, _)| own.contains(l));
+                let fact = self.const_facts.get(name)?;
+                let still_the_const = self.locals.get(name).is_none_or(|(l, _)| self.builder.is_const(*l));
                 match fact {
                     rask_ast::comptime_if::Fact::Int(n, _) if still_the_const => u32::try_from(*n).ok(),
                     _ => None,

@@ -2605,12 +2605,14 @@ pub struct MirLowerer<'a> {
     /// overflow before reaching main's first line (#463). Materializing at the
     /// use site keeps them out of functions that never mention them.
     pending_module_consts: HashMap<String, (Expr, Option<TypeExpr>)>,
-    /// Module consts whose value folds (`comptime_if::const_facts`), by name,
-    /// with the locals that hold the const itself — a literal one injected at
-    /// entry, a computed one loaded at its first use. The name means the
-    /// const while it names no local or one of those; any other local of
-    /// that name is a shadowing binding.
-    const_facts: HashMap<String, (Vec<LocalId>, rask_ast::comptime_if::Fact)>,
+    /// Module consts whose initializer is a literal, with its value. Injected
+    /// at a function's entry, and again by `materialize_module_const` in a
+    /// closure body, which has its own locals.
+    literal_consts: HashMap<String, (MirOperand, MirType)>,
+    /// Module consts whose value folds (`comptime_if::const_facts`), by name.
+    /// The name means the const while it names no local or a const local
+    /// (`builder.is_const`); any other local of that name shadows it.
+    const_facts: HashMap<String, rask_ast::comptime_if::Fact>,
     /// Module-level consts that own a global slot, and the type stored there.
     /// A reference loads from the slot instead of re-running the initializer.
     const_slots: HashMap<String, MirType>,
@@ -2841,14 +2843,6 @@ impl<'a> MirLowerer<'a> {
     ///
     /// Idempotent: once emitted the const lives in `locals` like any other
     /// binding, so later references in the same function reuse it.
-    /// `local` holds the module const `name` itself, not a binding that
-    /// shadows it.
-    fn note_const_local(&mut self, name: &str, local: LocalId) {
-        self.builder.note_const(local);
-        if let Some((locals, _)) = self.const_facts.get_mut(name) {
-            locals.push(local);
-        }
-    }
 
     pub(crate) fn materialize_module_const(
         &mut self,
@@ -2862,17 +2856,20 @@ impl<'a> MirLowerer<'a> {
                 return Ok(Some(self.load_const_slot(name, ty)));
             }
         }
-        let Some((init, _decl_ty)) = self.pending_module_consts.remove(name) else {
+        let (op, ty) = if let Some((op, ty)) = self.literal_consts.get(name).cloned() {
+            (op, ty)
+        } else if let Some((init, _)) = self.pending_module_consts.get(name).cloned() {
+            self.lower_expr(&init)?
+        } else {
             return Ok(None);
         };
-        let (op, ty) = self.lower_expr(&init)?;
         let local_id = self.builder.alloc_local(name.to_string(), ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: local_id,
             rvalue: MirRValue::Use(op),
         }));
         self.locals.insert(name.to_string(), (local_id, ty.clone()));
-        self.note_const_local(name, local_id);
+        self.builder.note_const(local_id);
         Ok(Some((local_id, ty)))
     }
 
@@ -2907,7 +2904,7 @@ impl<'a> MirLowerer<'a> {
             }));
         }
         self.locals.insert(name.to_string(), (local_id, ty.clone()));
-        self.note_const_local(name, local_id);
+        self.builder.note_const(local_id);
         (local_id, ty)
     }
 
@@ -4811,15 +4808,11 @@ impl<'a> MirLowerer<'a> {
             thunk_builder.switch_to_block(body_block);
         }
 
-        // Lower the body into the thunk (reuses method resolution). The pending
-        // module consts are saved along with the locals: the thunk is its own MIR
-        // function and materialises its own copy of any const it touches, but that
-        // must not consume the outer function's entry — the cleanup path lowers
-        // this same body again, and with the entry gone the reference compiled to
-        // a call named after the const (#403).
+        // Lower the body into the thunk (reuses method resolution). The thunk
+        // is its own MIR function and materialises its own copy of any const
+        // it touches.
         let saved_builder = std::mem::replace(&mut self.builder, thunk_builder);
         let saved_locals = std::mem::replace(&mut self.locals, thunk_locals);
-        let saved_pending = self.pending_module_consts.clone();
         let saved_loop_stack = std::mem::take(&mut self.loop_stack);
         let saved_ensure_stack = std::mem::take(&mut self.ensure_stack);
         let saved_ensure_flags = std::mem::take(&mut self.ensure_flags);
@@ -4839,7 +4832,6 @@ impl<'a> MirLowerer<'a> {
         self.placed_locals = saved_placed;
         thunk_builder = std::mem::replace(&mut self.builder, saved_builder);
         self.locals = saved_locals;
-        self.pending_module_consts = saved_pending;
         self.loop_stack = saved_loop_stack;
         self.ensure_stack = saved_ensure_stack;
         self.ensure_flags = saved_ensure_flags;
@@ -5201,6 +5193,7 @@ impl<'a> MirLowerer<'a> {
             elem_writebacks: Vec::new(),
             ensure_flags: HashMap::new(),
             pending_module_consts: HashMap::new(),
+            literal_consts: HashMap::new(),
             const_facts: HashMap::new(),
             const_slots: HashMap::new(),
             const_init_target: const_init.map(|(n, _)| n.to_string()),
@@ -5358,7 +5351,6 @@ impl<'a> MirLowerer<'a> {
         });
         lowerer.const_facts = rask_ast::comptime_if::const_facts(module_consts)
             .into_iter()
-            .map(|(name, fact)| (name, (Vec::new(), fact)))
             .collect();
 
         // Inject module-level constants as locals so functions can reference them.
@@ -5370,13 +5362,14 @@ impl<'a> MirLowerer<'a> {
                     continue;
                 }
                 if let Some((op, ty)) = lowerer.try_eval_const_init(&c.init, c.ty.as_ref()) {
+                    lowerer.literal_consts.insert(c.name.clone(), (op.clone(), ty.clone()));
                     let local_id = lowerer.builder.alloc_local(c.name.clone(), ty.clone());
                     lowerer.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                         dst: local_id,
                         rvalue: MirRValue::Use(op),
                     }));
                     lowerer.locals.insert(c.name.clone(), (local_id, ty));
-                    lowerer.note_const_local(&c.name, local_id);
+                    lowerer.builder.note_const(local_id);
                 } else if lowerer.ctx.folded.consts.contains_key(&c.name) {
                     // Folded at compile time: a reference reads the folded value
                     // (`load_folded`). Queueing the initializer as well
@@ -6736,6 +6729,12 @@ impl<'a> MirLowerer<'a> {
             return;
         }
         if let Some((local_id, ty)) = self.locals.get(name) {
+            // A module const lives in no frame: the closure body brings it in
+            // itself, as any function does. Captured, a closure handed to C
+            // had nowhere to read it from (#2177).
+            if self.builder.is_const(*local_id) {
+                return;
+            }
             seen.insert(name.to_string());
             // The checker's answer, for `ClosureCapture::copy`.
             free.push((name.to_string(), *local_id, ty.clone(), self.ctx.move_cause(id)));
