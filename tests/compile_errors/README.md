@@ -107,6 +107,7 @@ go down.
 | [rack_link_after_task_move.rk](rack_link_after_task_move.rk) | A detached task takes the rack while a local link into it is read afterwards (E0328). Reading before the move is fine |
 | [heap_of_resource_dropped.rk](heap_of_resource_dropped.rk) | `drop(h)` on a `Heap<Tok>` where `Tok` is a `@resource` (E0823). Freeing the box can't consume what it holds |
 | [closure_take_resource_unconsumed.rk](closure_take_resource_unconsumed.rk) | `v.consume(\|take c\| println("{c.id}"))` on a `Vec` of resources (E0805). The closure owns `c`, as a `take` parameter does, and only read it |
+| [resource_field_of_unnamed.rk](resource_field_of_unnamed.rk) | `make().id` reads one field off a resource nobody named and drops the rest unclosed (E0840, #2219). Binding it and closing it compiles |
 | [joined_field_view_mutable.rk](joined_field_view_mutable.rk) | `mut x = if c { b.items } else { … }` (E0873). Plain `mut x = b.items` was refused; through an `if` it compiled and `x.push` changed a `let` |
 | [destructured_part_read_after_take.rk](destructured_part_read_after_take.rk) | `let (n, list) = o`, then `o.1` read (E0800, #2251). A destructure moves the whole tuple, as `let x = o` does; natively the read saw an emptied slot |
 | [optional_payload_given_then_read.rk](optional_payload_given_then_read.rk) | `if o? as t { keep.push(t) }`, then `o!` read (E0813, #2251). `t` is all `o` holds, so giving `t` away empties `o` |

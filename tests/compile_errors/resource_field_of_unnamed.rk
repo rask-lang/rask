@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Reading one field straight off a resource nobody named throws the resource
+// away unclosed, the same as ignoring the call's result (#2219). Bind it
+// and close it.
+@resource
+struct Conn { id: i64 }
+
+extend Conn {
+    func close(take self) -> void { println("close {self.id}") }
+}
+
+func make() -> Conn {
+    return Conn(id: 7)
+}
+
+func main() {
+    let c = make()
+    ensure c.close()
+    println("{c.id}")
+    // ERROR: the `Conn` `make()` returns is dropped unclosed [E0840]
+    let x = make().id
+    println("{x}")
+}

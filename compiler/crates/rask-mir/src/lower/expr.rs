@@ -3579,6 +3579,11 @@ impl<'a> MirLowerer<'a> {
             }
 
             let (obj_op, obj_ty) = self.lower_expr(object)?;
+            // `make().id`: the resource a call made is read once and dropped
+            // in the same expression, owed like a statement's value (#2219).
+            if matches!(object.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
+                self.note_unnamed_linear(object, &obj_op);
+            }
 
             // `let ch = Channel<T>.buffered(n)` then `ch.0`/`ch.1`. The
             // checker types that as `(Sender<T>, Receiver<T>)` but MIR
