@@ -36,6 +36,26 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b_len]
 }
 
+/// The candidate a misspelled `symbol` most likely meant, if any is close.
+fn nearest_name<'a>(symbol: &str, candidates: impl Iterator<Item = &'a str>) -> Option<String> {
+    let lower = symbol.to_lowercase();
+    let mut best: Option<(usize, &str)> = None;
+    for cand in candidates.filter(|c| *c != symbol) {
+        // A renamed symbol often keeps its start (`Rng` → `Random`), which
+        // edit distance alone scores badly on short names.
+        let shares_start = {
+            let c = cand.to_lowercase();
+            lower.len() >= 2 && (c.starts_with(&lower) || lower.starts_with(&c))
+        };
+        let d = if shares_start { 0 } else { edit_distance(symbol, cand) };
+        if best.map_or(true, |(bd, _)| d < bd) {
+            best = Some((d, cand));
+        }
+    }
+    best.filter(|(d, _)| *d <= symbol.chars().count() / 2 + 1)
+        .map(|(_, name)| name.to_string())
+}
+
 pub struct Resolver {
     symbols: SymbolTable,
     decl_symbols: HashMap<NodeId, SymbolId>,
@@ -431,8 +451,6 @@ impl Resolver {
     /// offers a suggestion when the names are actually close — a wrong guess
     /// is worse than none.
     fn nearest_export(module: &str, symbol: &str) -> Option<String> {
-        let lower = symbol.to_lowercase();
-        let mut best: Option<(usize, &str)> = None;
         let stub_fns: Vec<&str> = rask_stdlib::StubRegistry::load()
             .methods(module)
             .iter()
@@ -440,21 +458,26 @@ impl Resolver {
             .map(|m| m.name.as_str())
             .collect();
         let exports = Self::stdlib_module_exports(module);
-        let candidates = exports.iter().copied().chain(stub_fns.iter().copied());
-        for cand in candidates {
-            // A renamed symbol often keeps its start (`Rng` → `Random`), which
-            // edit distance alone scores badly on short names.
-            let shares_start = {
-                let c = cand.to_lowercase();
-                lower.len() >= 2 && (c.starts_with(&lower) || lower.starts_with(&c))
-            };
-            let d = if shares_start { 0 } else { edit_distance(symbol, cand) };
-            if best.map_or(true, |(bd, _)| d < bd) {
-                best = Some((d, cand));
-            }
+        nearest_name(symbol, exports.iter().copied().chain(stub_fns.iter().copied()))
+    }
+
+    /// `pkg.member`: the package's export, or E0227 when it has none by
+    /// that name. Left unreported, the name fell through to method lookup
+    /// on the package's internal namespace, and the error that surfaced was
+    /// "couldn't work out the type" or named `__module_pkg` (#1745).
+    fn package_member(&mut self, pkg_id: PackageId, written: &str, member: &str, span: Span) -> Option<SymbolId> {
+        let exports = self.package_exports.get(&pkg_id)?;
+        if let Some(&sym) = exports.get(member) {
+            return Some(sym);
         }
-        best.filter(|(d, _)| *d <= symbol.chars().count() / 2 + 1)
-            .map(|(_, name)| name.to_string())
+        let suggestion = nearest_name(member, exports.keys().map(String::as_str));
+        self.errors.push(ResolveError::no_such_package_member(
+            written.to_string(),
+            member.to_string(),
+            suggestion,
+            span,
+        ));
+        None
     }
 
     /// Returns enum variants if the symbol is a known stdlib enum.
@@ -2746,10 +2769,8 @@ impl Resolver {
                             if let SymbolKind::ExternalPackage { package_id } = &sym.kind {
                                 let pkg_id = *package_id;
                                 self.resolutions.insert(object.id, sym_id);
-                                if let Some(exports) = self.package_exports.get(&pkg_id) {
-                                    if let Some(&method_sym) = exports.get(method) {
-                                        self.resolutions.insert(expr.id, method_sym);
-                                    }
+                                if let Some(method_sym) = self.package_member(pkg_id, name, method, expr.span) {
+                                    self.resolutions.insert(expr.id, method_sym);
                                 }
                                 for arg in args {
                                     self.resolve_expr(&arg.expr);
@@ -2795,11 +2816,8 @@ impl Resolver {
                             if let SymbolKind::ExternalPackage { package_id } = &sym.kind {
                                 let pkg_id = *package_id;
                                 self.resolutions.insert(object.id, sym_id);
-                                if let Some(exports) = self.package_exports.get(&pkg_id) {
-                                    if let Some(&field_sym) = exports.get(field) {
-                                        self.resolutions.insert(expr.id, field_sym);
-                                    }
-                                    // No error for missing field — type checker handles it
+                                if let Some(field_sym) = self.package_member(pkg_id, name, field, expr.span) {
+                                    self.resolutions.insert(expr.id, field_sym);
                                 }
                                 return;
                             }
@@ -2938,10 +2956,8 @@ impl Resolver {
                         if let Some(sym) = self.symbols.get(sym_id) {
                             if let SymbolKind::ExternalPackage { package_id } = &sym.kind {
                                 let pkg_id = *package_id;
-                                if let Some(exports) = self.package_exports.get(&pkg_id) {
-                                    if let Some(&struct_sym) = exports.get(parts[1]) {
-                                        self.resolutions.insert(expr.id, struct_sym);
-                                    }
+                                if let Some(struct_sym) = self.package_member(pkg_id, parts[0], parts[1], expr.span) {
+                                    self.resolutions.insert(expr.id, struct_sym);
                                 }
                             } else {
                                 self.resolutions.insert(expr.id, sym_id);

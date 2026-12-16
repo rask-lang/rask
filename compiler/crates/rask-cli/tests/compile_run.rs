@@ -11178,6 +11178,30 @@ fn sub_packages_keep_apart_and_keep_their_private_names() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A name a package doesn't export is refused where it's written, naming
+/// the package and the nearest export. It used to fall through to method
+/// lookup and surface as "couldn't work out the type", or name the internal
+/// `__module_pa` (#1745).
+#[test]
+fn package_member_that_does_not_exist_is_named_at_the_use() {
+    let dir = temp_project(
+        "pkg_no_member",
+        &[
+            ("pa/a.rk", "public func fetch() -> i32 {\n    return 1\n}\n\npublic struct Point {\n    public x: i32\n}\n"),
+            ("main.rk", "import pa\n\nfunc main() {\n    let a = pa.fech()\n    let b = pa.Nope(v: 9)\n    let c = pa.Pointt(x: 1)\n    let d = pa.fetchh\n    println(\"{a} {b} {c.x} {d}\")\n}\n"),
+        ],
+    );
+    let (out, ok) = run_project("--native", &dir);
+    assert!(!ok, "{out}");
+    assert_eq!(out.matches("error[E0227]").count(), 4, "{out}");
+    for member in ["fech", "Nope", "Pointt", "fetchh"] {
+        assert!(out.contains(&format!("package `pa` has no public `{member}`")), "{member}:\n{out}");
+    }
+    assert!(out.contains("pa.fetch") && out.contains("pa.Point"), "{out}");
+    assert!(!out.contains("__module") && !out.contains("E0361"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A sub-package's extern is the package's own name for its C function: the
 /// root's `func labs` stays the root's, `pa.labs` is C's, two packages may
 /// both declare it if they agree on its signature, and nothing declares it

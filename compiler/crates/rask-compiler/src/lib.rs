@@ -1699,6 +1699,7 @@ fn private_declaration_named(
 ) -> Option<Diagnostic> {
     let name = match &e.kind {
         rask_resolve::ResolveErrorKind::UndefinedSymbol { name, .. } => name,
+        rask_resolve::ResolveErrorKind::NoSuchPackageMember { member, .. } => member,
         _ => return None,
     };
     let base = name.as_str();
