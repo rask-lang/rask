@@ -842,6 +842,12 @@ fn fix_holders(holders: &[Backlink], rack_id: u32, node: &Arc<Mutex<StructData>>
 /// `rask_rack_sever`. The nodes forget their own edges first, so what is
 /// still recorded on them is from outside, and record them again at the end.
 pub fn sever_rack(rack: &Arc<Mutex<RackData>>) {
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(Arc::as_ptr(rack) as *const () as usize);
+    sever_rack_within(rack, &mut seen);
+}
+
+fn sever_rack_within(rack: &Arc<Mutex<RackData>>, seen: &mut std::collections::HashSet<usize>) {
     let (rack_id, nodes) = {
         let guard = rack.lock().unwrap();
         (guard.rack_id, guard.live_nodes())
@@ -859,7 +865,7 @@ pub fn sever_rack(rack: &Arc<Mutex<RackData>>) {
         // A rack a node holds moves with it.
         let fields: Vec<Value> = node.lock().unwrap().fields.values().cloned().collect();
         for f in &fields {
-            sever_racks_in(f);
+            sever_racks_within(f, seen);
         }
     }
 }
@@ -958,34 +964,56 @@ fn null_foreign(value: &Value, rack_id: u32) -> Option<Value> {
 /// field, an element, an entry, an enum payload, a heap block, a closure's
 /// captures. The same places native's `rask_owned_sever` walks.
 pub fn sever_racks_in(value: &Value) {
+    sever_racks_within(value, &mut std::collections::HashSet::new());
+}
+
+/// `seen` holds the shared storage already walked: a closure can capture a
+/// cell that holds the closure, and a cycle walked twice never ends.
+fn sever_racks_within(value: &Value, seen: &mut std::collections::HashSet<usize>) {
     if crate::stack_nearly_exhausted() {
-        return crate::grow_interp_stack(|| sever_racks_in(value));
+        return crate::grow_interp_stack(|| sever_racks_within(value, seen));
     }
     match value {
-        Value::Rack(r) => sever_rack(r),
+        Value::Rack(r) => {
+            if seen.insert(Arc::as_ptr(r) as *const () as usize) {
+                sever_rack_within(r, seen);
+            }
+        }
         Value::Struct(s) => {
-            let fields: Vec<Value> = s.lock().unwrap().fields.values().cloned().collect();
-            fields.iter().for_each(sever_racks_in);
+            if seen.insert(Arc::as_ptr(s) as *const () as usize) {
+                let fields: Vec<Value> = s.lock().unwrap().fields.values().cloned().collect();
+                fields.iter().for_each(|f| sever_racks_within(f, seen));
+            }
         }
         Value::Vec(v) => {
-            let items: Vec<Value> = v.lock().unwrap().iter().cloned().collect();
-            items.iter().for_each(sever_racks_in);
+            if seen.insert(Arc::as_ptr(v) as *const () as usize) {
+                let items: Vec<Value> = v.lock().unwrap().iter().cloned().collect();
+                items.iter().for_each(|f| sever_racks_within(f, seen));
+            }
         }
         Value::Map(m) => {
-            let entries: Vec<(MapKey, Value)> =
-                m.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            entries.iter().for_each(|(_, v)| sever_racks_in(v));
+            if seen.insert(Arc::as_ptr(m) as *const () as usize) {
+                let values: Vec<Value> = m.lock().unwrap().iter().map(|(_, v)| v.clone()).collect();
+                values.iter().for_each(|f| sever_racks_within(f, seen));
+            }
         }
-        Value::Tuple(items) => items.iter().for_each(sever_racks_in),
-        Value::Enum { fields, .. } => fields.iter().for_each(sever_racks_in),
+        Value::Tuple(items) => items.iter().for_each(|f| sever_racks_within(f, seen)),
+        Value::Enum { fields, .. } => fields.iter().for_each(|f| sever_racks_within(f, seen)),
         Value::Cell(c) => {
-            let inner = c.lock().unwrap().clone();
-            sever_racks_in(&inner);
+            if seen.insert(Arc::as_ptr(c) as *const () as usize) {
+                let inner = c.lock().unwrap().clone();
+                sever_racks_within(&inner, seen);
+            }
         }
         Value::Closure { captured_env, .. } => {
             for slot in captured_env.values() {
+                if let crate::env::Slot::Var(cell) = slot {
+                    if !seen.insert(Arc::as_ptr(cell) as *const () as usize) {
+                        continue;
+                    }
+                }
                 if let Some(v) = slot.get() {
-                    sever_racks_in(&v);
+                    sever_racks_within(&v, seen);
                 }
             }
         }
