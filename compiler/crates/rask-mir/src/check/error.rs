@@ -247,6 +247,10 @@ pub enum OwnershipErrorKind {
         kept: bool,
         reader: Option<String>,
         when: MovedWhen,
+        /// The pattern's name for `path` (`a` for `p.a`).
+        named: Option<String>,
+        /// Written into, not read: `o.a.n = 5` with `o.a` moved out.
+        write: bool,
     },
 
     /// conc.sync/SH7: a task-local `Shared` captured by a task block.

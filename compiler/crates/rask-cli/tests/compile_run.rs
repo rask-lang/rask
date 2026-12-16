@@ -8030,7 +8030,7 @@ fn error_int_float_arithmetic() {
 fn parts_move_out_of_owned_values() {
     assert_native_eq_interp(
         "parts_move_out.rk",
-        "1 h1 h1\n2:1\n3:1\n1 0 7\n2 4\n5 true\n6:2\n10 10 pb 11\n12 2\nh13\n14\n1 15 1 15 1\n17 1\nh8 2 2 15\n",
+        "1 h1 h1\n2:1\n3:1\n1 0 7\n2 4\n5 true\n6:2\n10 10 pb 11\n12 2\nh13\n14\n1 15 1 15 1\n17 1\nh8 2 2 15\n20 2 0 21 17\n",
     );
 }
 
@@ -8040,7 +8040,7 @@ fn parts_move_out_of_owned_values() {
 fn error_part_moved_out() {
     let (failed, out) = compile_error_output("part_moved_out.rk");
     assert!(failed, "a read of a moved-out part must be rejected: {}", out);
-    assert_eq!(out.matches("error[E0959]").count(), 12, "twelve sites, no more: {}", out);
+    assert_eq!(out.matches("error[E0959]").count(), 15, "fifteen sites, no more: {}", out);
     for said in [
         "`r.body` was moved out, so there's nothing to read",
         "`r` is used whole, but `r.body` was moved out of it",
@@ -8055,6 +8055,10 @@ fn error_part_moved_out() {
         "`t.0.0` moved into `x` here",
         "read `x` instead",
         "`r.body` moved into `body` here",
+        "the pattern bound `body` to `r.body`",
+        "`push` took `x` here",
+        "assign `t.0` a new value before this line",
+        "can't write into `t.req`: it was moved out",
     ] {
         assert!(out.contains(said), "should say {:?}: {}", said, out);
     }

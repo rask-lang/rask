@@ -239,6 +239,11 @@ pub enum Finding {
         /// A borrowing call handed `root` that reads the part (`size(r)`).
         reader: Option<String>,
         when: error::MovedWhen,
+        /// The name a pattern bound the part to, when `path` is the field
+        /// it reads: `a` in `match p { Pq(a, b) => … }`.
+        named: Option<String>,
+        /// The statement writes into the part, not reads it: `o.a.n = 5`.
+        write: bool,
         at: Span,
     },
     /// A view into a parameter the caller still owns, returned.

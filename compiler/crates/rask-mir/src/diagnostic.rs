@@ -562,7 +562,38 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why("a generic body is checked again for each type it's called with, and a linear value must be consumed exactly once. Fine for an ordinary `T`, this body isn't for that one [mem.linear/L1, L2, type.generics/G6]")
             }
 
-            PartMissing { path, root, whole, moved_at, into, kept, reader, when } => {
+            PartMissing { path, root, moved_at, into, when, named, write: true, .. } => {
+                use crate::check::error::{MovedWhen, Sink};
+                let handed = named.as_deref().unwrap_or(path);
+                let (headline, here) = match when {
+                    MovedWhen::Always => (format!("can't write into `{path}`: it was moved out"), format!("`{path}` holds nothing here to write into")),
+                    MovedWhen::OnePath => (format!("can't write into `{path}`: it may have been moved out"), format!("`{path}` may hold nothing here")),
+                    MovedWhen::EarlierPass => (
+                        format!("can't write into `{path}`: the loop's previous pass moved it out"),
+                        format!("`{path}` holds nothing here on the next pass"),
+                    ),
+                };
+                let went = match into {
+                    Some(Sink::TakeArg { callee }) => format!("`{callee}` took `{handed}` here"),
+                    Some(Sink::Place { place, .. }) => format!("`{handed}` moved into `{place}` here"),
+                    _ => format!("`{handed}` moved out here"),
+                };
+                let went = match when {
+                    MovedWhen::Always => went,
+                    MovedWhen::OnePath => format!("{went}, on one path"),
+                    MovedWhen::EarlierPass => format!("{went}, and the loop comes back round"),
+                };
+                Diagnostic::error(headline)
+                    .with_code("E0959")
+                    .with_primary(self.span, here)
+                    .with_secondary(*moved_at, went)
+                    .with_fix(format!("assign `{path}` a whole new value (`{path} = …`), or hand on `{handed}.clone()` there and keep the original"))
+                    .with_why(format!(
+                        "a part moved out of `{root}` holds nothing until it's assigned again, so there's no field there to write. Assigning the part whole fills it [mem.ownership/O12, O13]"
+                    ))
+            }
+
+            PartMissing { path, root, whole, moved_at, into, kept, reader, when, named, .. } => {
                 use crate::check::error::{MovedWhen, Sink};
                 // `if o? as t { keep.push(t) }`: the part was named through a
                 // binding of `o`'s value, and that name is gone where `o` is
@@ -596,16 +627,19 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         (None, _) => format!("{part} may be empty here"),
                     }
                 };
+                // `match p { Pq(a, b) => keep.push(a) }`: the code hands on
+                // `a`, and `p.a` is what's empty.
+                let handed = named.as_deref().unwrap_or(path);
                 let went = match into {
-                    Some(Sink::TakeArg { callee }) => format!("`{callee}` took `{path}` here"),
-                    Some(Sink::Place { place, .. }) => format!("`{path}` moved into `{place}` here"),
-                    Some(Sink::StructField { ty, field }) => format!("`{path}` moved into the new `{ty}`'s `{field}` here"),
-                    Some(Sink::Element) => format!("`{path}` moved into a tuple or array here"),
-                    Some(Sink::Payload { variant }) => format!("`{path}` moved into `{variant}` here"),
-                    Some(Sink::Heap) => format!("`{path}` moved into a `Heap` here"),
-                    Some(Sink::Closure) => format!("`{path}` moved into the closure here"),
-                    Some(Sink::WithValue { .. }) => format!("`{path}` moved out as the `with` block's value here"),
-                    Some(Sink::Return) | None => format!("`{path}` moved out here"),
+                    Some(Sink::TakeArg { callee }) => format!("`{callee}` took `{handed}` here"),
+                    Some(Sink::Place { place, .. }) => format!("`{handed}` moved into `{place}` here"),
+                    Some(Sink::StructField { ty, field }) => format!("`{handed}` moved into the new `{ty}`'s `{field}` here"),
+                    Some(Sink::Element) => format!("`{handed}` moved into a tuple or array here"),
+                    Some(Sink::Payload { variant }) => format!("`{handed}` moved into `{variant}` here"),
+                    Some(Sink::Heap) => format!("`{handed}` moved into a `Heap` here"),
+                    Some(Sink::Closure) => format!("`{handed}` moved into the closure here"),
+                    Some(Sink::WithValue { .. }) => format!("`{handed}` moved out as the `with` block's value here"),
+                    Some(Sink::Return) | None => format!("`{handed}` moved out here"),
                 };
                 let went = match when {
                     MovedWhen::Always => went,
@@ -624,8 +658,8 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     Some(Sink::Place { place, .. }) if *kept && !*whole && *when == MovedWhen::Always => {
                         format!("read `{place}` instead, or {refill}")
                     }
-                    _ if bound.is_some() => format!("hand on `{path}.clone()` there and keep the original, or {refill}"),
-                    _ => format!("{refill}, or hand on `{path}.clone()` there and keep the original"),
+                    _ if bound.is_some() => format!("hand on `{handed}.clone()` there and keep the original, or {refill}"),
+                    _ => format!("{refill}, or hand on `{handed}.clone()` there and keep the original"),
                 };
                 // `queue.push(req.body)` alone in a loop, or `if h.w? as x {
                 // keep.push(x) }`: the take sits inside the read, said once.
@@ -643,7 +677,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     let uses = if *whole { format!("`{root}` whole") } else { format!("`{path}`") };
                     (
                         format!("{what} gets `{path}` and {uses} at once"),
-                        format!("copy the part where you name it (`{path}.clone()`), so `{root}` keeps its own"),
+                        format!("copy the part where you name it (`{handed}.clone()`), so `{root}` keeps its own"),
                     )
                 } else {
                     (headline, fix)
@@ -664,9 +698,10 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 } else {
                     Diagnostic::error(headline).with_primary(self.span, here).with_secondary(*moved_at, went)
                 };
-                let d = match bound {
-                    Some(b) => d.with_note(format!("`{b}` is bound to `{root}`'s value, so `{path}` is part of `{root}`")),
-                    None => d,
+                let d = match (bound, named) {
+                    (Some(b), _) => d.with_note(format!("`{b}` is bound to `{root}`'s value, so `{path}` is part of `{root}`")),
+                    (None, Some(n)) => d.with_note(format!("the pattern bound `{n}` to `{path}`, so handing `{n}` on moves `{path}` out of `{root}`")),
+                    (None, None) => d,
                 };
                 let held = if bound.is_some() { "that part".to_string() } else { format!("`{path}`") };
                 d.with_code("E0959")
@@ -694,8 +729,8 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_primary(self.span, format!("this replaces `{}`, freeing what `{}` reads", path, name))
                     .with_secondary(*viewed_at, format!("`{}` views `{}` until its block ends", name, path))
                     .with_fix(format!(
-                        "use `{}.clone()` to keep a copy, or refill straight after `let {} = {}` with no `return`, `break`, `continue` or `try` in between, which makes the read a move",
-                        path, name, path
+                        "use `{p}.clone()` to keep a copy, or bind the part on its own line, `let {n} = {p}`, and refill `{p}` straight after it with no `return`, `break`, `continue` or `try` in between, which makes the read a move",
+                        p = path, n = name
                     ))
                     .with_why("a field read is a view of storage the struct still holds, valid until its block ends, and the source can't be replaced while it's held: that frees what the view reads. `let old = p.f` followed by `p.f = …` is a move only when the refill always runs [mem.borrowing/S1, S5]".to_string())
             }

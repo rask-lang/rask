@@ -1090,6 +1090,8 @@ struct Take {
     path: String,
     at: Span,
     into: Option<Owner>,
+    /// The pattern's name for `path` (`a` for `p.a`).
+    named: Option<String>,
 }
 
 /// What took the part a read moved out (`field_moves`): the name it was
@@ -1130,7 +1132,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                     if let (Some(m), Some(MirOperand::Local(a)), Some(MirOperand::Constant(MirConst::Int(n)))) =
                         (func.field_moves.get(d), args.first(), args.get(1))
                     {
-                        here.push(Take { region: frame.written(*a, 0, *n as u32), path: m.path.clone(), at: m.at, into: taker(frame, *d) });
+                        here.push(Take { region: frame.written(*a, 0, *n as u32), path: m.path.clone(), at: m.at, into: taker(frame, *d), named: None });
                     }
                 }
                 // `o.bag.finish()` with `finish(take self)`: the call takes
@@ -1143,6 +1145,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                         path: func.views[&v].path.clone(),
                         at: stmt.span,
                         into: Some(Owner::TakeArg(written.clone())),
+                        named: None,
                     });
                 }
             }
@@ -1155,13 +1158,18 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                     continue;
                 }
                 let Some(part) = func.parts.iter().find(|p| p.local == l) else { continue };
-                let Some(region) = frame.region(l).filter(|r| r.root == part.root && owns_parts(frame, r.root) && !frame.place(l).through) else { continue };
+                // `match t { (x, n) => … }` reads `t.0` into a temporary
+                // and gives `x` a copy of it: `x` holds what the temporary
+                // read.
+                let held = if frame.region(l).is_some() { l } else { frame.copied_from.get(&l).copied().unwrap_or(l) };
+                let Some(region) = frame.region(held).filter(|r| r.root == part.root && owns_parts(frame, r.root) && !frame.place(held).through) else { continue };
                 let path = part.shown.clone().or_else(|| frame.name_of(l)).unwrap_or_else(|| part.from.clone());
-                here.push(Take { region, path, at: stmt.span, into: Some(into) });
+                let named = frame.name_of(l).filter(|n| part.shown.is_some() && *n != path);
+                here.push(Take { region, path, at: stmt.span, into: Some(into), named });
             }
             for (v, into) in frame.stored(stmt, modes, program) {
                 if moves_a_part(frame, v) && !refilled_by_its_statement(frame, replaces, v) {
-                    here.push(Take { region: frame.region(v).expect("moves_a_part has a region"), path: func.views[&v].path.clone(), at: stmt.span, into: Some(into) });
+                    here.push(Take { region: frame.region(v).expect("moves_a_part has a region"), path: func.views[&v].path.clone(), at: stmt.span, into: Some(into), named: None });
                 }
             }
             if !here.is_empty() {
@@ -1234,22 +1242,30 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
         may: BTreeSet<usize>,
         must: BTreeSet<usize>,
     }
-    let run = |bi: usize, live: &mut Live, report: &mut dyn FnMut(usize, &Region, Span, bool, Option<String>)| {
+    let run = |bi: usize, live: &mut Live, report: &mut dyn FnMut(usize, &Region, Span, bool, Option<String>, bool)| {
         let block = &func.blocks[bi];
-        let mut check = |reads: Vec<Region>, at: Span, readers: &[(LocalId, String)], live: &Live| {
+        let mut check = |reads: Vec<Region>, at: Span, readers: &[(LocalId, String)], live: &Live, write: bool| {
             // One report per read: of the whole value when any of its
             // reads covers it, else of the part.
             let hits = reads.iter().flat_map(|r| live.may.iter().filter(|t| r.overlaps(takes[**t].region)).map(move |t| (*t, r)));
             if let Some((t, r)) = hits.max_by_key(|(t, r)| (r.off == 0 && r.len == u32::MAX, live.must.contains(t))) {
                 let reader = readers.iter().find(|(l, _)| *l == r.root).map(|(_, n)| n.clone());
-                report(t, r, at, live.must.contains(&t), reader);
+                report(t, r, at, live.must.contains(&t), reader, write);
             }
         };
         for (si, stmt) in block.statements.iter().enumerate() {
-            check(reads_of(stmt), site(stmt), &readers_of(stmt), live);
+            check(reads_of(stmt), site(stmt), &readers_of(stmt), live, false);
             let is_take = matches!(&stmt.kind, MirStmtKind::Call { func: f, .. } if f.name == crate::runtime_ops::FIELD_TAKE);
             if !is_take {
                 let refills = frame.refills(stmt, replaces);
+                // `o.a.n = 5` with `o.a` moved out: a write into the hole
+                // that doesn't fill all of it.
+                let into: Vec<Region> = refills
+                    .iter()
+                    .filter(|w| live.may.iter().any(|t| w.overlaps(takes[*t].region) && !w.covers(takes[*t].region)))
+                    .copied()
+                    .collect();
+                check(into, site(stmt), &[], live, true);
                 let filled = |t: &usize| refills.iter().any(|w| w.covers(takes[*t].region));
                 live.may.retain(|t| !filled(t));
                 live.must.retain(|t| !filled(t));
@@ -1280,14 +1296,14 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                 };
                 let others: Vec<Region> =
                     reads_of(&rest).into_iter().filter(|r| !new.iter().any(|t| takes[*t].region == *r)).collect();
-                check(others, site(stmt), &[], &Live { may: new.clone(), must: new.clone() });
+                check(others, site(stmt), &[], &Live { may: new.clone(), must: new.clone() }, false);
             }
             for t in new {
                 live.may.insert(t);
                 live.must.insert(t);
             }
         }
-        check(frame.terminator_reads(&block.terminator), block.terminator.span, &[], live);
+        check(frame.terminator_reads(&block.terminator), block.terminator.span, &[], live, false);
     };
     let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
     let mut entry: Vec<Option<Live>> = vec![None; func.blocks.len()];
@@ -1296,7 +1312,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
     while let Some(b) = work.pop() {
         let bi = index[&b];
         let Some(mut live) = entry[bi].clone() else { continue };
-        run(bi, &mut live, &mut |_, _, _, _, _| {});
+        run(bi, &mut live, &mut |_, _, _, _, _, _| {});
         for s in cfg::successors(&func.blocks[bi].terminator) {
             let Some(&si) = index.get(&s) else { continue };
             let next = match &entry[si] {
@@ -1326,7 +1342,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
     for (bi, e) in entry.iter().enumerate() {
         let Some(e) = e else { continue };
         let mut live = e.clone();
-        run(bi, &mut live, &mut |t, read, at, must, reader| {
+        run(bi, &mut live, &mut |t, read, at, must, reader, write| {
             if !seen.insert((at.start, at.end)) {
                 return;
             }
@@ -1350,6 +1366,8 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
                 },
                 reader,
                 when,
+                named: take.named.clone(),
+                write,
                 at,
             });
         });

@@ -2095,18 +2095,69 @@ impl<'a> MirLowerer<'a> {
         let mut bound = Vec::new();
         self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut bound);
         let names: Vec<String> = bound.into_iter().map(|(n, _)| n).collect();
-        self.note_parts_named(scrutinee, &names, pattern.span);
+        // `match p { Pq(a, b) => … }`: `a` is `p.a`, a field that can be
+        // refilled on its own. A payload or an optional's value has no
+        // such place, so its name stays the name.
+        let mut fields = Vec::new();
+        if let Some(place) = Self::place_written(scrutinee) {
+            self.bound_field_paths(pattern, ty, &place, &mut fields);
+        }
+        self.note_parts_shown(scrutinee, &names, pattern.span, &fields);
     }
 
     /// Record `names`, just bound out of `scrutinee`, as parts of the
     /// variable whose storage `scrutinee` reads.
     pub(super) fn note_parts_named(&mut self, scrutinee: &Expr, names: &[String], at: rask_ast::Span) {
+        self.note_parts_shown(scrutinee, names, at, &[]);
+    }
+
+    fn note_parts_shown(&mut self, scrutinee: &Expr, names: &[String], at: rask_ast::Span, fields: &[(String, String)]) {
         let Some((var, root, from)) = self.part_root(scrutinee) else { return };
         for bound_name in names {
             let Some(&(local, _)) = self.locals.get(bound_name) else { continue };
             if local != var {
-                self.builder.note_part(crate::Part { local, root, from: from.clone(), at, shown: None });
+                let shown = fields.iter().find(|(n, _)| n == bound_name).map(|(_, path)| path.clone());
+                self.builder.note_part(crate::Part { local, root, from: from.clone(), at, shown });
             }
+        }
+    }
+
+    /// `p`, `p.inner`: a place written as a variable and its fields.
+    fn place_written(expr: &Expr) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Ident(name) => Some(name.clone()),
+            ExprKind::Field { object, field } => Some(format!("{}.{field}", Self::place_written(object)?)),
+            _ => None,
+        }
+    }
+
+    /// The field path each name `pattern` binds reads, through struct and
+    /// tuple patterns only: `Pq(a, b)` against `p` gives `a` → `p.a`.
+    fn bound_field_paths(&self, pattern: &rask_ast::expr::Pattern, ty: &rask_types::Type, place: &str, out: &mut Vec<(String, String)>) {
+        use rask_ast::expr::PatternKind;
+        match &pattern.kind {
+            PatternKind::Ident(name) if !self.pattern_names_variant(pattern) => out.push((name.clone(), place.to_string())),
+            PatternKind::Constructor { name, fields, .. } if self.enum_variant_payload(ty, name).is_none() => {
+                let Some(named) = self.struct_fields_of(ty) else { return };
+                for (pat, (field, field_ty)) in fields.iter().zip(named.iter()) {
+                    self.bound_field_paths(pat, field_ty, &format!("{place}.{field}"), out);
+                }
+            }
+            PatternKind::Struct { name, fields, .. } if self.enum_variant_payload(ty, name).is_none() => {
+                let Some(named) = self.struct_fields_of(ty) else { return };
+                for (field, pat) in fields {
+                    if let Some((_, field_ty)) = named.iter().find(|(n, _)| n == field) {
+                        self.bound_field_paths(pat, field_ty, &format!("{place}.{field}"), out);
+                    }
+                }
+            }
+            PatternKind::Tuple(pats) => {
+                let rask_types::Type::Tuple(elems) = ty else { return };
+                for (i, (pat, elem)) in pats.iter().zip(elems.iter()).enumerate() {
+                    self.bound_field_paths(pat, elem, &format!("{place}.{i}"), out);
+                }
+            }
+            _ => {}
         }
     }
 

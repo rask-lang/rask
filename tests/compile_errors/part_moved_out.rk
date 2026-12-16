@@ -122,4 +122,43 @@ func in_one_step() -> func() -> usize {
     return || b.len() + r.body.len()
 }
 
+func matched_field(mutate keep: Vec<Vec<string>>) -> usize {
+    let r = mk()
+    match r {
+        Request(id, body) => keep.push(body)
+    }
+    // ERROR: the pattern bound `body` to `r.body` [E0959]
+    return r.body.len()
+}
+
+func matched_tuple(mutate keep: Vec<Vec<string>>) -> usize {
+    let t = (["a"].to_vec(), 3)
+    match t {
+        (x, n) => keep.push(x)
+    }
+    // ERROR: `x` was `t.0` [E0959]
+    return t.0.len()
+}
+
+func refilled_after_match(mutate keep: Vec<Vec<string>>) -> usize {
+    mut r = mk()
+    match r {
+        Request(id, body) => keep.push(body)
+    }
+    r.body = Vec.new()
+    return r.body.len()
+}
+
+struct Ticket {
+    req: Request
+}
+
+func write_into_the_hole(mutate keeps: Vec<Request>) -> usize {
+    mut t = Ticket(req: mk())
+    keeps.push(t.req)
+    // ERROR: `t.req` holds nothing to write a field of [E0959]
+    t.req.id = 2
+    return 0
+}
+
 func main() {}

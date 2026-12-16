@@ -139,4 +139,17 @@ func main() {
 
     let (head, n) = split(mk(8))
     println("{head} {n} {body_of(mk(9)).len()} {queue.len()}")
+
+    // A match hands a field on; the field is refilled on its own.
+    mut m = mk(20)
+    match m {
+        Request(id, head, body) => queue.push(body)
+    }
+    m.body = ["m1", "m2"].to_vec()
+    mut tp = (["t"].to_vec(), 21)
+    match tp {
+        (x, k) => queue.push(x)
+    }
+    tp.0 = Vec.new()
+    println("{m.id} {m.body.len()} {tp.0.len()} {tp.1} {queue.len()}")
 }

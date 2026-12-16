@@ -1110,13 +1110,13 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::EnsureReadsMoved { name, why, ensure_at }, at)
                 }
-                Finding::PartMissing { path, root, whole, moved_at, into, kept, reader, when, at } => {
+                Finding::PartMissing { path, root, whole, moved_at, into, kept, reader, when, named, write, at } => {
                     // Only a name the program wrote: an instance (`show$Request#190`)
                     // or the method behind `==` says nothing to the reader.
                     let reader = reader
                         .map(as_written)
                         .filter(|r| r.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.'));
-                    (K::PartMissing { path, root, whole, moved_at, into: into.map(sink_of), kept, reader, when }, at)
+                    (K::PartMissing { path, root, whole, moved_at, into: into.map(sink_of), kept, reader, when, named, write }, at)
                 }
                 Finding::BoxHolderChanged { view, holder, field, operation, at } => {
                     let (part, part_at) = view.bound.unwrap_or((view.path.clone(), view.at));
