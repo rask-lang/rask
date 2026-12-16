@@ -138,7 +138,6 @@ t_rack_link_copies.rk            # interp array/copy/clone links unrecorded — 
 # A stdlib function imported by name instead of spelled `module.f(...)`. Found
 # writing suite coverage for the UNTESTED list (2026-10-20); each file witnesses
 # one bug, and the qualified spelling works on both backends in every case.
-t_json_imported_calls.rk         # imported encode_pretty not expanded — #1603 (native compile)
 
 # Test output written through an `io.stdout()` handle goes to the terminal on
 # the interpreter instead of under the test.

@@ -1075,6 +1075,17 @@ impl<'a> MirContext<'a> {
         })
     }
 
+    /// The module and function a call runs when the checker bound it to a
+    /// module's function: `json.encode(v)`, or `encode(v)` after
+    /// `import json.encode`. Both spellings file the same target.
+    pub fn module_function(&self, call: NodeId) -> Option<(String, String)> {
+        let rask_check::Callee::Method { recv, method, .. } = &*self.call_targets.get(&call)? else {
+            return None;
+        };
+        let module = rask_check::receiver_name(recv, &self.typed?.types)?;
+        Some((module, method.clone()))
+    }
+
     /// What a method call runs, at this instance: the body's symbol and the
     /// type arguments it was made for. `None` when no body in Rask is behind
     /// the call (a native, a primitive's operation, a builtin).

@@ -2821,6 +2821,14 @@ impl<'a> MirLowerer<'a> {
                     }
                 }
             }
+            // `encode(v)` after `import json.encode` is `json.encode(v)`.
+            if func.name().is_some_and(|n| !self.locals.contains_key(n)) {
+                if let Some((module, function)) = self.ctx.module_function(expr.id) {
+                    if let Some(done) = self.lower_expanded_module_call(expr, &module, &function, args, func.written_type_args())? {
+                        return Ok(done);
+                    }
+                }
+            }
             // The callee's signature says which arguments go by address
             // (`mutate`) and which wrapper layers each parameter declares.
             // A function value has no declaration to read, so its type is the
@@ -6280,6 +6288,98 @@ impl<'a> MirLowerer<'a> {
     /// `Vec.new()`, `pkg.func()`, `Shape.Circle(r)`, `json.encode(x)`, enum
     /// variants, etc. Returns None when the receiver is a local variable or
     /// the form isn't a recognized type-name call.
+    /// The module functions lowering writes out in place, because what they
+    /// do depends on the argument's type: `json.encode(v)`, `json.decode<T>`,
+    /// `claims.input<T>`. Reached from `json.encode(v)` and from a bare
+    /// `encode(v)` after `import json.encode` alike, both by the module the
+    /// checker bound the call to.
+    fn lower_expanded_module_call(
+        &mut self,
+        expr: &Expr,
+        module: &str,
+        method: &str,
+        args: &[CallArg],
+        type_args: &[TypeExpr],
+    ) -> Result<Option<TypedOperand>, LoweringError> {
+        // json.encode — expand struct/vec/primitive serialization at MIR level
+        // `encode_pretty` differs only in which Rask body
+        // reachability names for a JsonValue; the struct and Vec
+        // paths below are shared.
+        if module == "json"
+            && matches!(method, "encode" | "encode_pretty")
+            && args.len() == 1
+        {
+            // The struct and Vec encoders below write compact
+            // text, not a value tree, so the pretty variant came
+            // back identical to `encode` while the interpreter —
+            // which routes a JsonValue through the Rask pretty
+            // printer — indented. Indent the text afterwards
+            // (#847). The JsonValue path is already right: it
+            // picks the pretty body by name.
+            let pretty = method == "encode_pretty";
+            let (arg_op, arg_ty) = self.lower_expr(&args[0].expr)?;
+            let written = self
+                .ctx
+                .lookup_raw_type(args[0].expr.id)
+                .filter(|t| !matches!(&**t, rask_types::Type::Var(_)));
+            // A JsonValue's pretty form is its own Rask
+            // printer's, not the compact text re-indented.
+            if written.as_deref().is_some_and(|t| self.ctx.type_defs.is_lang(t, rask_types::LangItem::JsonValue)) {
+                let dst = self.json_value_text(arg_op, pretty)?;
+                return Ok(Some((MirOperand::Local(dst), MirType::Buffer)));
+            }
+            // A call returning `Vec<T>` doesn't always carry a
+            // type on the argument node; the callee's declared
+            // return type says what the elements are.
+            if written.is_none() {
+                if let Some(elem_mir) = self.vec_elem_of_expr(&args[0].expr) {
+                    let encoded = self.lower_json_encode_vec(arg_op, None, Some(elem_mir))?;
+                    return Ok(Some(self.maybe_json_pretty(encoded, pretty)));
+                }
+            }
+            // Everything else is written by the encoder every
+            // nested value goes through. This used to be a
+            // list of its own, and what it missed fell to the
+            // integer encoder: `json.encode(n)` on a `Node?`
+            // wrote the address of its storage.
+            let value = match arg_op {
+                MirOperand::Local(l) => l,
+                other => {
+                    let tmp = self.builder.alloc_temp(arg_ty.clone());
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                        dst: tmp,
+                        rvalue: MirRValue::Use(other),
+                    }));
+                    tmp
+                }
+            };
+            let dst = self.builder.alloc_temp(MirType::Buffer);
+            self.emit_json_value(&super::collections::JsonSink::Text { dst }, value, written.as_deref())?;
+            let encoded = (MirOperand::Local(dst), MirType::Buffer);
+            return Ok(Some(self.maybe_json_pretty(encoded, pretty)));
+        }
+
+        // claims.input<T>(name), claims.input_optional<T>(name) —
+        // build a claim's input (type.claims) of the call's own type
+        if module == "claims" && (method == "input" || method == "input_optional") && args.len() == 1 {
+            let Some(target) = self.ctx.lookup_raw_type(expr.id).filter(|t| !matches!(&**t, rask_types::Type::Var(_))) else {
+                return Err(LoweringError::InvalidConstruct(
+                    "claims.input needs to know what to build".to_string(),
+                ));
+            };
+            return self.lower_claim_input(&args[0].expr, &target).map(Some);
+        }
+
+        // json.decode<T> — describe T to the runtime, decode into it
+        if module == "json" && method == "decode" && args.len() == 1 {
+            let (str_op, _) = self.lower_expr(&args[0].expr)?;
+            let target = self.json_decode_target(expr, type_args)?;
+            let call_ty = self.ctx.lookup_raw_type(expr.id);
+            return self.lower_json_decode(str_op, &target, call_ty.as_deref()).map(Some);
+        }
+        Ok(None)
+    }
+
     fn try_lower_type_name_call(
         &mut self,
         expr: &Expr,
@@ -6451,81 +6551,8 @@ impl<'a> MirLowerer<'a> {
                             }
                         }
 
-                        // json.encode — expand struct/vec/primitive serialization at MIR level
-                        // `encode_pretty` differs only in which Rask body
-                        // reachability names for a JsonValue; the struct and Vec
-                        // paths below are shared.
-                        if name == "json"
-                            && matches!(method.as_str(), "encode" | "encode_pretty")
-                            && args.len() == 1
-                        {
-                            // The struct and Vec encoders below write compact
-                            // text, not a value tree, so the pretty variant came
-                            // back identical to `encode` while the interpreter —
-                            // which routes a JsonValue through the Rask pretty
-                            // printer — indented. Indent the text afterwards
-                            // (#847). The JsonValue path is already right: it
-                            // picks the pretty body by name.
-                            let pretty = method == "encode_pretty";
-                            let (arg_op, arg_ty) = self.lower_expr(&args[0].expr)?;
-                            let written = self
-                                .ctx
-                                .lookup_raw_type(args[0].expr.id)
-                                .filter(|t| !matches!(&**t, rask_types::Type::Var(_)));
-                            // A JsonValue's pretty form is its own Rask
-                            // printer's, not the compact text re-indented.
-                            if written.as_deref().is_some_and(|t| self.ctx.type_defs.is_lang(t, rask_types::LangItem::JsonValue)) {
-                                let dst = self.json_value_text(arg_op, pretty)?;
-                                return Ok(Some((MirOperand::Local(dst), MirType::Buffer)));
-                            }
-                            // A call returning `Vec<T>` doesn't always carry a
-                            // type on the argument node; the callee's declared
-                            // return type says what the elements are.
-                            if written.is_none() {
-                                if let Some(elem_mir) = self.vec_elem_of_expr(&args[0].expr) {
-                                    let encoded = self.lower_json_encode_vec(arg_op, None, Some(elem_mir))?;
-                                    return Ok(Some(self.maybe_json_pretty(encoded, pretty)));
-                                }
-                            }
-                            // Everything else is written by the encoder every
-                            // nested value goes through. This used to be a
-                            // list of its own, and what it missed fell to the
-                            // integer encoder: `json.encode(n)` on a `Node?`
-                            // wrote the address of its storage.
-                            let value = match arg_op {
-                                MirOperand::Local(l) => l,
-                                other => {
-                                    let tmp = self.builder.alloc_temp(arg_ty.clone());
-                                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                                        dst: tmp,
-                                        rvalue: MirRValue::Use(other),
-                                    }));
-                                    tmp
-                                }
-                            };
-                            let dst = self.builder.alloc_temp(MirType::Buffer);
-                            self.emit_json_value(&super::collections::JsonSink::Text { dst }, value, written.as_deref())?;
-                            let encoded = (MirOperand::Local(dst), MirType::Buffer);
-                            return Ok(Some(self.maybe_json_pretty(encoded, pretty)));
-                        }
-
-                        // claims.input<T>(name), claims.input_optional<T>(name) —
-                        // build a claim's input (type.claims) of the call's own type
-                        if name == "claims" && (method == "input" || method == "input_optional") && args.len() == 1 {
-                            let Some(target) = self.ctx.lookup_raw_type(expr.id).filter(|t| !matches!(&**t, rask_types::Type::Var(_))) else {
-                                return Err(LoweringError::InvalidConstruct(
-                                    "claims.input needs to know what to build".to_string(),
-                                ));
-                            };
-                            return self.lower_claim_input(&args[0].expr, &target).map(Some);
-                        }
-
-                        // json.decode<T> — describe T to the runtime, decode into it
-                        if name == "json" && method == "decode" && args.len() == 1 {
-                            let (str_op, _) = self.lower_expr(&args[0].expr)?;
-                            let target = self.json_decode_target(expr, type_args)?;
-                            let call_ty = self.ctx.lookup_raw_type(expr.id);
-                            return self.lower_json_decode(str_op, &target, call_ty.as_deref()).map(Some);
+                        if let Some(done) = self.lower_expanded_module_call(expr, name, method, args, type_args.as_deref().unwrap_or_default())? {
+                            return Ok(Some(done));
                         }
 
                         // Vec.from([...]) → stack array + rask_vec_from_static(ptr, count)

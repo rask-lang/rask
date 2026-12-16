@@ -1389,6 +1389,27 @@ impl Interpreter {
                 // (`count<Plain>()`, #968) or inferred: the checker recorded
                 // both under this call.
                 let generics = self.call_generics(expr.id);
+                // `decode<T>(text)` after `import json.decode`: `json.decode<T>`.
+                if let Value::ModuleFunction { module: ModuleKind::Json, function } = &func_val {
+                    if function == "decode" {
+                        let target = match self.json_decode_target(expr.id) {
+                            Some(t) => t,
+                            None => {
+                                let written = func.written_type_args().first().ok_or_else(|| {
+                                    RuntimeDiagnostic::new(
+                                        RuntimeError::TypeError("decode needs the target type: decode<T>(text)".to_string()),
+                                        expr.span,
+                                    )
+                                })?;
+                                let written = self.resolve_type_param(written);
+                                rask_check::resolve_type_expr(&written, &self.types).map_err(|e| {
+                                    RuntimeDiagnostic::new(RuntimeError::TypeError(e.to_string()), expr.span)
+                                })?
+                            }
+                        };
+                        return self.json_decode(&target, arg_vals).map_err(|e| RuntimeDiagnostic::new(e, expr.span));
+                    }
+                }
                 if let Value::Closure { .. } = &func_val {
                     // Each argument takes the layers its parameter's type
                     // has beyond its own: `f(a)` with `a: i64? = none` hands a

@@ -888,14 +888,14 @@ impl<'a> MirLowerer<'a> {
     pub(super) fn json_decode_target(
         &self,
         expr: &rask_ast::expr::Expr,
-        type_args: &Option<Vec<rask_ast::ty::TypeExpr>>,
+        type_args: &[rask_ast::ty::TypeExpr],
     ) -> Result<Type, LoweringError> {
         if let Some(Type::Result { ok, .. }) = self.ctx.lookup_raw_type(expr.id).as_deref() {
             if !matches!(**ok, Type::Var(_)) {
                 return Ok((**ok).clone());
             }
         }
-        if let Some(written) = type_args.as_ref().and_then(|a| a.first()) {
+        if let Some(written) = type_args.first() {
             return Ok(rask_layout::field_type(written));
         }
         Err(LoweringError::InvalidConstruct(
