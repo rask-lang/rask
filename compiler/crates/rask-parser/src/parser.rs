@@ -6392,8 +6392,10 @@ impl ParseError {
             if let Some(word) = found.keyword() {
                 return Self {
                     span,
-                    message: format!("`{word}` is a keyword, so it can't be a name"),
-                    hint: Some(format!("pick another name, like `{word}_value`")),
+                    // Either the name is missing (`for in v`) or the keyword
+                    // was meant as one (`let none = 1`); the message fits both.
+                    message: format!("expected a name, found the keyword `{word}`"),
+                    hint: Some(format!("a keyword can't be a name: to call it `{word}`, pick another, like `{word}_value`")),
                     why: Some(format!("the parser reads `{word}` as the keyword wherever it appears")),
                 };
             }

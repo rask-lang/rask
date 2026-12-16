@@ -960,7 +960,7 @@ fn a_bad_escape_is_the_only_error() {
 fn a_keyword_as_a_name_says_it_is_a_keyword() {
     let (failed, out) = compile_error_output("keyword_as_name.rk");
     assert!(failed, "{out}");
-    assert!(out.contains("`none` is a keyword, so it can't be a name"), "{out}");
+    assert!(out.contains("expected a name, found the keyword `none`"), "{out}");
     assert!(!out.contains("'None'"), "the lexer's token name, not the source:\n{out}");
 }
 
