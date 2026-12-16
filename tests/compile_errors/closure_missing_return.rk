@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a block closure that returns on one path and runs off its end on another (#2242)
+// Expected: typecheck error E0318 — the path that falls off has no value
+
+func main() {
+    // Native used to give 0 here and the interpreter `()`.
+    let f = |x: i64| {
+        if x > 0 { return 1 }
+        let _ = x
+    // ERROR: this closure can end without returning a value [E0318]
+    }
+    let y: i64 = f(0)
+    println("{y}")
+}

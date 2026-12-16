@@ -1597,6 +1597,14 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// A block-bodied closure that returns a value on some path and runs off
+    /// its end on another.
+    #[error("a closure returns a value on one path and ends without one on another")]
+    ClosureMissingReturn {
+        expected_type: Type,
+        span: Span,
+    },
+
     /// A block-bodied closure whose last statement is a value, with no
     /// `return` for it: only `return` gives such a closure its result.
     #[error("a block-bodied closure's last value isn't returned")]
@@ -2201,6 +2209,7 @@ impl TypeError {
             ConstantPatternType { ty, .. } => *ty = f(ty),
             IfWithoutElseValue { found, .. } => *found = f(found),
             ClosureTailNotReturned { found, .. } => *found = f(found),
+            ClosureMissingReturn { expected_type, .. } => *expected_type = f(expected_type),
 
             LinearElementLost { elem, .. } => *elem = f(elem),
             SharedCycle { payload, .. } => *payload = f(payload),
@@ -2218,9 +2227,12 @@ impl TypeError {
                 *variant = f(variant);
             }
 
-            IndexTypeMismatch { container, found, .. } => {
+            IndexTypeMismatch { container, found, kind, .. } => {
                 *container = f(container);
                 *found = f(found);
+                if let IndexErrorKind::ExpectedKey(k) = kind {
+                    *k = f(k);
+                }
             }
 
             InvalidCast { src_ty, dst_ty, .. } => {

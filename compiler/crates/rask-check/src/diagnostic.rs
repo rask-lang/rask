@@ -3402,6 +3402,13 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix(format!("call it on a value: `value.{}(…)`", method))
                     .with_why("a method with `self` works on one value, and a type names no value to hand it [type.structs, type.generics/GF7]")
             }
+            ClosureMissingReturn { expected_type, span } => {
+                Diagnostic::error("this closure can end without returning a value".to_string())
+                    .with_code("E0318")
+                    .with_primary(*span, format!("a path reaches the end here, where the closure's `return`s give a `{}`", expected_type))
+                    .with_fix(format!("end that path in `return` with a `{}`", expected_type))
+                    .with_why("a closure with a `{ }` body returns only through `return`, like a function, so every path needs one [mem.closures]")
+            }
             ClosureTailNotReturned { found, span } => {
                 Diagnostic::error("a closure with a `{ }` body returns only what `return` gives it".to_string())
                     .with_code("E0995")
