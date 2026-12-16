@@ -1749,9 +1749,11 @@ impl Resolver {
             // every other module needed one (#780).
             if !self.stdlib_mode {
                 self.imported_symbols.insert(binding_name.clone());
-                // A type or a module namespace is a name IM8 protects. A
-                // function (`import async.spawn`) or an enum variant is not.
+                // A type, an interface or a module namespace is a name IM8
+                // protects. A function (`import async.spawn`) or an enum
+                // variant is not.
                 let is_type = rask_stdlib::modules::exports_type(pkg_name, symbol_name)
+                    || rask_stdlib::modules::exports_interface(pkg_name, symbol_name)
                     || crate::symbol::module_builtin_type(pkg_name, symbol_name).is_some()
                     || crate::is_builtin_module(symbol_name);
                 if is_type {

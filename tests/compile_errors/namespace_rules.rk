@@ -30,6 +30,7 @@
 
 import time.Duration
 import http
+import fmt.Debug
 
 // ── IM1: a stdlib type with no import ───────────────────────────
 
@@ -65,6 +66,13 @@ struct Report {
 // ERROR: `Duration` is already in scope from `time` [E0208]
 struct Duration {
     ticks: i64
+}
+
+// An imported interface is protected the same way. Making `import fmt.Debug`
+// work once let this through silently.
+// ERROR: `Debug` is already in scope from `fmt` [E0208]
+struct Debug {
+    n: i64
 }
 
 // ── BI3: a type with a built-in's name ──────────────────────────
