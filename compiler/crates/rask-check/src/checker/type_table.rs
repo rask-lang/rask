@@ -2439,6 +2439,15 @@ impl TypeTable {
         self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Racks).is_some()
     }
 
+    /// Is this a `Rack` itself, rather than something holding one?
+    pub fn is_rack(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Generic { base, .. } => self.type_name(*base) == "Rack",
+            Type::UnresolvedGeneric { name, .. } => name == "Rack",
+            _ => false,
+        }
+    }
+
     /// Whether a value of this type is or holds a `Local` box or a `@local`
     /// value, however deep, whatever links or racks sit beside it
     /// (conc.async/B3).

@@ -173,7 +173,7 @@ impl Program {
             .collect();
         let link_kills = frames
             .iter()
-            .filter_map(|f| Some((f.func.name.clone(), dead_links::closure_kills(f, &deleting, modes)?)))
+            .filter_map(|f| Some((f.func.name.clone(), dead_links::closure_kills(f, &deleting, modes, &edges)?)))
             .collect();
         Program {
             view_captures: node_writes::view_captures_of(fns),

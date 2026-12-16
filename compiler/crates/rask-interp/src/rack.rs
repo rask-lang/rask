@@ -801,8 +801,14 @@ fn remove_node(
 
     DELETES.fetch_add(1, Ordering::Relaxed);
     HOLDERS_VISITED.fetch_add(holders.len(), Ordering::Relaxed);
+    fix_holders(&holders, rack_id, node);
 
-    for holder in &holders {
+    Some(Value::Struct(Arc::clone(node)))
+}
+
+/// Null each of `holders`' edges to `node`.
+fn fix_holders(holders: &[Backlink], rack_id: u32, node: &Arc<Mutex<StructData>>) {
+    for holder in holders {
         match holder {
             Backlink::Field(w, field) => {
                 if let Some(s) = w.upgrade() {
@@ -829,8 +835,52 @@ fn remove_node(
             }
         }
     }
+}
 
-    Some(Value::Struct(Arc::clone(node)))
+/// The rack is moving to another task (mem.racks/RK24): null every link held
+/// outside it, and its nodes' links into other racks. Native's
+/// `rask_rack_sever`. The nodes forget their own edges first, so what is
+/// still recorded on them is from outside, and record them again at the end.
+pub fn sever_rack(rack: &Arc<Mutex<RackData>>) {
+    let (rack_id, nodes) = {
+        let guard = rack.lock().unwrap();
+        (guard.rack_id, guard.live_nodes())
+    };
+    for node in &nodes {
+        forget_own_edges(&Value::Struct(Arc::clone(node)));
+    }
+    for node in &nodes {
+        let holders = rack.lock().unwrap().take_incoming(node);
+        fix_holders(&holders, rack_id, node);
+    }
+    for node in &nodes {
+        {
+            let mut guard = node.lock().unwrap();
+            for v in guard.fields.values_mut() {
+                if matches!(v, Value::Link { rack_id: id, .. } if *id != rack_id)
+                    || any_link(v).is_some_and(|(id, _)| id != rack_id) && !matches!(v, Value::Link { .. })
+                {
+                    *v = Value::none();
+                }
+            }
+        }
+        register_nested(&Value::Struct(Arc::clone(node)));
+    }
+}
+
+/// Sever each rack `value` holds, itself or in a struct field at any depth,
+/// as it leaves for another task. The same places native looks.
+pub fn sever_racks_in(value: &Value) {
+    match value {
+        Value::Rack(r) => sever_rack(r),
+        Value::Struct(s) => {
+            let fields: Vec<Value> = s.lock().unwrap().fields.values().cloned().collect();
+            for f in &fields {
+                sever_racks_in(f);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Deep-copy a rack, rewriting every edge inside the copy to point at the copy.

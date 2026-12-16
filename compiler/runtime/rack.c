@@ -964,6 +964,8 @@ void *rask_rack_insert(RaskRack *r, const void *value, int64_t elem_size,
     return payload;
 }
 
+static void null_heap_in(RaskRack *r, char *payload);
+
 // Null every edge pointing at `payload` and hand the records back.
 static void fix_incoming(RaskRack *r, char *payload) {
     RackNode *n = node_of(payload);
@@ -988,6 +990,13 @@ static void fix_incoming(RaskRack *r, char *payload) {
         ie = next;
     }
 
+    null_heap_in(r, payload);
+}
+
+// Null every edge a holder outside the rack's own nodes keeps on `payload`:
+// a struct field, a `Vec` or `Map` element. The records go back to the pool.
+static void null_heap_in(RaskRack *r, char *payload) {
+    RackNode *n = node_of(payload);
     RackEdge *e = n->heap_in;
     n->heap_in = NULL;
     while (e) {
@@ -1105,6 +1114,36 @@ int64_t rask_rack_take(RaskRack *r, void *link, void *out) {
     if (stats_enabled()) g_deletes++;
     release_slot(r, (char *)link, out);
     return 0;
+}
+
+// The rack is moving to another task (mem.racks/RK24). A link left on this
+// side would let both tasks write one node with nothing ordering them, so
+// every edge into the rack from outside it is nulled, as a delete nulls the
+// edges into one node. A node's own links to another rack would be the same
+// race from the other end, so those are nulled too.
+//
+// The rack's own records can't be told from outside ones by kind: a node's
+// `Vec<Link<T>>` keeps heap records like any vector. So the nodes forget
+// their own edges first, everything still recorded is from outside, and the
+// nodes record their own edges again at the end.
+void rask_rack_sever(RaskRack *r) {
+    if (!r) return;
+    for (int64_t i = 0; i < r->high_water; i++) {
+        if (i < r->dir_cap && r->directory[i]) forget_own_edges(r, (char *)r->directory[i]);
+    }
+    for (int64_t i = 0; i < r->high_water; i++) {
+        if (i < r->dir_cap && r->directory[i]) null_heap_in(r, (char *)r->directory[i]);
+    }
+    for (int64_t i = 0; i < r->high_water; i++) {
+        if (!(i < r->dir_cap && r->directory[i])) continue;
+        char *payload = (char *)r->directory[i];
+        for (int32_t f = 0; f < r->field_count; f++) {
+            if (field_kind(r, f) != RASK_RACK_FIELD_LINK) continue;
+            void **slot = (void **)(payload + field_offset(r, f));
+            if (!rask_link_is_none(*slot) && node_of(*slot)->rack != r) *slot = RASK_LINK_NONE;
+        }
+        register_own_edges(r, payload);
+    }
 }
 
 void rask_rack_clear(RaskRack *r) {

@@ -24,6 +24,9 @@ pub enum MoveReason {
     /// nodes went can't be known from here, so every local link into the rack
     /// is dead (mem.parameters/PM9).
     LinkRevoked,
+    /// A `Link<T>` into a rack that moved to another task. The node lives
+    /// on over there, but this side can't reach it any more.
+    LinkRackLeft,
     /// A `Link<T>` moved into another name the ordinary way. Nothing was deleted —
     /// links are affine among locals so that two names for one node can't drift
     /// apart, and this is that rule firing, not a use after free.
@@ -31,6 +34,13 @@ pub enum MoveReason {
     /// The binding holds an `Owned` box — `own` allocated it and something has
     /// already consumed it, so a second use is a second free (mem.linear/L3).
     Owned,
+}
+
+impl MoveReason {
+    /// The value is a `Link<T>` that died without moving: E0328, not E0300.
+    pub fn ends_link(&self) -> bool {
+        matches!(self, Self::LinkDeleted | Self::LinkRevoked | Self::LinkRackLeft)
+    }
 }
 
 /// The kind of ownership error.

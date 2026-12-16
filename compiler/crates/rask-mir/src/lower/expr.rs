@@ -7343,6 +7343,27 @@ impl<'a> MirLowerer<'a> {
                 .ctx
                 .lookup_raw_type(object.id)
                 .is_some_and(|ty| !self.ctx.type_defs.clone_runs_program_code(&ty));
+        // Dropping a rack element frees its nodes; MIR can't see that the
+        // elements are racks, so the call says so (#2160). `pop` and `remove`
+        // hand the rack out instead, and its nodes live on in it.
+        let frees = func.shape.is_some_and(|s| s.drops_elements() && !s.moves_out())
+            && self.ctx.lookup_raw_type(object.id).is_some_and(|ty| {
+                !self.ctx.type_defs.is_rack(&ty) && self.ctx.type_defs.holds_rack(&ty)
+            });
+        func.nodes_gone = frees.then_some(crate::NodesGone::Freed);
+        // A rack handed to another task leaves no link to its nodes on this
+        // side (mem.racks/RK24).
+        if func.shape.is_some_and(|s| s.crosses_task()) {
+            for (_, arg) in final_args.iter().enumerate().filter(|&(i, _)| func.gives(i)) {
+                let ty = match arg {
+                    MirOperand::Local(l) => self.builder.local_type(*l),
+                    _ => None,
+                };
+                if let Some(ty) = ty {
+                    self.sever_racks(arg.clone(), &ty, 0);
+                }
+            }
+        }
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(result_local),
             func,

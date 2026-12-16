@@ -22,19 +22,19 @@
 use std::collections::HashMap;
 
 use super::deleting::Links;
+use super::graph::Edges;
 use super::{Frame, Program};
 use crate::analysis::{cfg, uses};
-use crate::check::{keeps_arg, Finding, Modes};
-use crate::{BlockId, ContainerKind, LocalId, MirStmt, MirStmtKind, MirType};
+use crate::check::{keeps_arg, Finding, LinkLoss, Modes};
+use crate::{BlockId, ContainerKind, LocalId, MirStmt, MirStmtKind, MirType, NodesGone};
 use rask_ast::Span;
 
-/// How a link died: where, whether on every path reaching here, and
-/// whether the delete named it.
+/// How a link died: where, whether on every path reaching here, and how.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Death {
     at: Span,
     maybe: bool,
-    revoked: bool,
+    how: LinkLoss,
 }
 
 type State = HashMap<LocalId, Death>;
@@ -48,36 +48,37 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     }
     let known = Links::of(frame);
     let is_rack = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Container(ContainerKind::Rack)));
+    let holds_rack = |l: LocalId| func.local_ty(l).is_some_and(|t| program.edges.holds_rack(t));
 
     // A delete naming `victim` kills the links with its origin and revokes
     // those this body can't vouch for.
-    let named_delete = |victim: LocalId| -> Vec<(LocalId, bool)> {
+    let named_delete = |victim: LocalId| -> Vec<(LocalId, LinkLoss)> {
         let named = known.origin(victim);
         links
             .iter()
             .filter_map(|&l| match (named, known.origin(l)) {
-                (Some(x), Some(y)) if x == y => Some((l, false)),
+                (Some(x), Some(y)) if x == y => Some((l, LinkLoss::Deleted)),
                 (Some(_), Some(_)) => None,
-                _ => Some((l, l != victim)),
+                _ => Some((l, if l == victim { LinkLoss::Deleted } else { LinkLoss::Revoked })),
             })
             .collect()
     };
-    let every = || links.iter().map(|&l| (l, true)).collect::<Vec<_>>();
+    let every = |how: LinkLoss| links.iter().map(|&l| (l, how)).collect::<Vec<_>>();
     // A `take` link parameter was handed over: the callee can't pick it.
     let handed = |o: LocalId| func.params.iter().any(|p| p.id == o);
     let unnamed = || {
         links
             .iter()
             .filter(|&&l| !known.origin(l).is_some_and(handed))
-            .map(|&l| (l, true))
+            .map(|&l| (l, LinkLoss::Revoked))
             .collect::<Vec<_>>()
     };
     // The links a statement kills, after it has read its operands.
-    let kills = |stmt: &MirStmt| -> Vec<(LocalId, bool)> {
+    let kills = |stmt: &MirStmt| -> Vec<(LocalId, LinkLoss)> {
         if let MirStmtKind::ClosureCall { closure, .. } = &stmt.kind {
             let Some((body, captures)) = frame.closure_fn.get(closure) else { return Vec::new() };
             return match program.link_kills.get(*body) {
-                Some(Kill::Every) => every(),
+                Some(Kill::Every) => every(LinkLoss::Revoked),
                 Some(Kill::Unnamed) => unnamed(),
                 Some(Kill::Captures(offsets)) => captures
                     .iter()
@@ -87,9 +88,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 None => Vec::new(),
             };
         }
-        match deletes(stmt, &program.deleting, modes, &is_link, &is_rack) {
+        match deletes(stmt, &program.deleting, modes, &is_link, &is_rack, &holds_rack) {
             Some(Deletes::Named(victim)) => named_delete(victim),
-            Some(Deletes::Every) => every(),
+            Some(Deletes::Every) => every(LinkLoss::Revoked),
+            Some(Deletes::Left) => every(LinkLoss::RackLeft),
             Some(Deletes::Unnamed) => unnamed(),
             None => Vec::new(),
         }
@@ -106,8 +108,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             if let Some(d) = uses::stmt_def(stmt) {
                 state.remove(&d);
             }
-            for (l, revoked) in kills(stmt) {
-                state.insert(l, Death { at: stmt.span, maybe: false, revoked });
+            for (l, how) in kills(stmt) {
+                state.insert(l, Death { at: stmt.span, maybe: false, how });
             }
         }
         for l in uses::terminator_uses(&block.terminator) {
@@ -153,7 +155,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 return;
             }
             reported.push((l, d.at));
-            found.push(Finding::LinkDeleted { name, used, deleted_at: d.at, maybe: d.maybe, revoked: d.revoked });
+            found.push(Finding::LinkDeleted { name, used, deleted_at: d.at, maybe: d.maybe, how: d.how });
         });
     }
     found
@@ -165,6 +167,8 @@ enum Deletes {
     Named(LocalId),
     /// Every node of a rack: `clear`.
     Every,
+    /// Every node, because the rack moved to another task.
+    Left,
     /// Nodes a call picks, through a `deleting` parameter: every link dies
     /// but a `take` link this body was handed.
     Unnamed,
@@ -176,10 +180,24 @@ fn deletes(
     modes: &Modes,
     is_link: &dyn Fn(LocalId) -> bool,
     is_rack: &dyn Fn(LocalId) -> bool,
+    holds_rack: &dyn Fn(LocalId) -> bool,
 ) -> Option<Deletes> {
     let MirStmtKind::Call { func: f, args, .. } = &stmt.kind else { return None };
     let arg = |i: usize| args.get(i).and_then(uses::operand_local);
-    if f.shape.is_some_and(|s| s.empties()) && arg(0).is_some_and(is_rack) {
+    if f.nodes_gone == Some(NodesGone::Left) {
+        return Some(Deletes::Left);
+    }
+    if f.nodes_gone.is_some() || f.shape.is_some_and(|s| s.empties()) && arg(0).is_some_and(is_rack) {
+        return Some(Deletes::Every);
+    }
+    // A rack given to a function frees its nodes when that function's
+    // scope ends, before the caller's links do. Storing one in a container
+    // only moves it, so a stdlib call kills links only when it consumes its
+    // receiver.
+    let gives_rack = |i: usize| {
+        arg(i).is_some_and(holds_rack) && keeps_arg(modes, f, i) && (f.shape.is_none() || i == 0)
+    };
+    if (0..args.len()).any(gives_rack) {
         return Some(Deletes::Every);
     }
     if deleting.get(&f.name).is_some_and(|d| d.iter().enumerate().any(|(i, &del)| del && arg(i).is_some())) {
@@ -205,7 +223,12 @@ pub enum Kill {
 
 /// What a closure body deletes of what its caller can see: nothing for a
 /// function with no captures, or one that deletes only nodes it inserted.
-pub(super) fn closure_kills(frame: &Frame, deleting: &HashMap<String, Vec<bool>>, modes: &Modes) -> Option<Kill> {
+pub(super) fn closure_kills(
+    frame: &Frame,
+    deleting: &HashMap<String, Vec<bool>>,
+    modes: &Modes,
+    edges: &Edges,
+) -> Option<Kill> {
     let func = frame.func;
     let captured: HashMap<LocalId, u32> = func
         .blocks
@@ -221,6 +244,7 @@ pub(super) fn closure_kills(frame: &Frame, deleting: &HashMap<String, Vec<bool>>
     }
     let is_link = |l: LocalId| func.local_ty(l).is_some_and(|t| t.as_link().is_some());
     let is_rack = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Container(ContainerKind::Rack)));
+    let holds_rack = |l: LocalId| func.local_ty(l).is_some_and(|t| edges.holds_rack(t));
     let known = Links::of(frame);
     let capture_of = |mut l: LocalId| {
         for _ in 0..16 {
@@ -234,8 +258,8 @@ pub(super) fn closure_kills(frame: &Frame, deleting: &HashMap<String, Vec<bool>>
     let mut offsets = Vec::new();
     let mut unnamed = false;
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
-        match deletes(stmt, deleting, modes, &is_link, &is_rack) {
-            Some(Deletes::Every) => return Some(Kill::Every),
+        match deletes(stmt, deleting, modes, &is_link, &is_rack, &holds_rack) {
+            Some(Deletes::Every | Deletes::Left) => return Some(Kill::Every),
             Some(Deletes::Unnamed) => unnamed = true,
             Some(Deletes::Named(victim)) => match capture_of(victim) {
                 Some(o) => offsets.push(o),
@@ -263,7 +287,10 @@ fn join(into: &mut State, from: &State) -> bool {
         match into.get_mut(l) {
             Some(e) if e == d => {}
             Some(e) => {
-                let merged = Death { at: e.at, maybe: true, revoked: e.revoked || d.revoked };
+                // A link named on one path and revoked on another keeps the
+                // weaker claim: its node may still be alive.
+                let how = if e.how == LinkLoss::Deleted { d.how } else { e.how };
+                let merged = Death { at: e.at, maybe: true, how };
                 if *e != merged {
                     *e = merged;
                     changed = true;

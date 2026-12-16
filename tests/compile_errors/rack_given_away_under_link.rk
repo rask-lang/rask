@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Handing a rack to a `take` parameter frees its nodes when the callee
+// returns. A link into it is dead after the call (#2211). Moving the rack
+// into a struct or a `Vec` keeps the nodes alive, so those links stay good.
+import memory.Rack
+
+struct Conn { fd: i64 }
+struct Pool { conns: Rack<Conn> }
+
+func close_all(take r: Rack<Conn>) {
+    println("closing {r.len()}")
+}
+
+func main() {
+    mut kept: Rack<Conn> = Rack.new()
+    let k = kept.insert(Conn(fd: 1))
+    let pool = Pool(conns: kept)
+    println("{k.fd} {pool.conns.len()}")
+
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    close_all(r)
+    // ERROR: `a` lived in a rack `close_all` took and freed [E0328]
+    println("{a.fd}")
+}

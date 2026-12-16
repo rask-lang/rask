@@ -929,6 +929,7 @@ void     *rask_rack_insert(RaskRack *r, const void *value, int64_t elem_size,
                            int64_t owned_count, const int32_t *owned,
                            int64_t elem_align);
 void      rask_rack_delete(RaskRack *r, void *link);
+void      rask_rack_sever(RaskRack *r);
 int64_t   rask_rack_take(RaskRack *r, void *link, void *out);
 void      rask_rack_clear(RaskRack *r);
 RaskVec  *rask_rack_nodes(const RaskRack *r);

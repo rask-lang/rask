@@ -9,17 +9,33 @@ use rask_diagnostics::{Diagnostic, ToDiagnostic};
 /// node, so every name for it is dead. Saying "moved" here would be wrong, and
 /// the generic advice — "add `.clone()`" — would hand back a second dead pointer.
 ///
-/// `revoked` is a link that died without being what the delete named: a
-/// `clear`, a `deleting` call, or a possible alias of the node a delete did
-/// name. Its node may be alive, so "was deleted here" would be a claim about
-/// a node the code never deleted. One error either way, so one code.
+/// A revoked link died without being what the delete named: a `clear`, a
+/// `deleting` call, or a possible alias of the node a delete did name. Its
+/// node may be alive, so "was deleted here" would be a claim about a node the
+/// code never deleted. A link whose rack moved to another task names a node
+/// that lives on over there. One error each way, so one code.
 fn link_deleted_diagnostic(
     name: &str,
     deleted_at: rask_ast::Span,
     use_span: rask_ast::Span,
     maybe: bool,
-    revoked: bool,
+    reason: &crate::check::error::MoveReason,
 ) -> Diagnostic {
+    use crate::check::error::MoveReason;
+    if matches!(reason, MoveReason::LinkRackLeft) {
+        let primary = if maybe {
+            format!("`{}` is dead on at least one path reaching here", name)
+        } else {
+            format!("`{}` can't be followed from here on", name)
+        };
+        return Diagnostic::error(format!("`{}` points into a rack that moved to another task", name))
+            .with_code("E0328")
+            .with_primary(use_span, primary)
+            .with_secondary(deleted_at, format!("the rack `{}` points into leaves this task here", name))
+            .with_fix("read what you need before the rack moves, or do the work inside the task that gets it")
+            .with_why("a rack that moves to another task takes its nodes along and cuts its links to everything left behind. The other task may delete the node at any time, so a local link left here would be a pointer nobody keeps alive. A `Link<T>?` field is set to none at the move");
+    }
+    let revoked = matches!(reason, MoveReason::LinkRevoked);
     let headline = if maybe || revoked {
         format!("`{}` may name a deleted node — possible use after free", name)
     } else {
@@ -107,28 +123,11 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why("a task whose handle leaves the block that spawned it carries what it names. A Copy value is copied in; anything else would be freed twice, and a generic body is asked for each type it's called with [conc.async/S5, type.generics/G6]")
             }
 
-            UseAfterMove { name, moved_at, reason }
-                if matches!(reason, crate::check::error::MoveReason::LinkDeleted) =>
+            UseAfterMove { name, moved_at, reason } | UseAfterMaybeMove { name, moved_at, reason }
+                if reason.ends_link() =>
             {
-                link_deleted_diagnostic(name, *moved_at, self.span, false, false)
-            }
-
-            UseAfterMaybeMove { name, moved_at, reason }
-                if matches!(reason, crate::check::error::MoveReason::LinkDeleted) =>
-            {
-                link_deleted_diagnostic(name, *moved_at, self.span, true, false)
-            }
-
-            UseAfterMove { name, moved_at, reason }
-                if matches!(reason, crate::check::error::MoveReason::LinkRevoked) =>
-            {
-                link_deleted_diagnostic(name, *moved_at, self.span, false, true)
-            }
-
-            UseAfterMaybeMove { name, moved_at, reason }
-                if matches!(reason, crate::check::error::MoveReason::LinkRevoked) =>
-            {
-                link_deleted_diagnostic(name, *moved_at, self.span, true, true)
+                let maybe = matches!(&self.kind, UseAfterMaybeMove { .. });
+                link_deleted_diagnostic(name, *moved_at, self.span, maybe, reason)
             }
 
             MutableCaptureConflict { name, holder, captured_at, second_closure } => {
@@ -630,7 +629,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         ),
                         format!("use `{}` before the line that consumes it, or not at all", name),
                     ),
-                    MoveReason::LinkDeleted | MoveReason::LinkRevoked => (
+                    MoveReason::LinkDeleted | MoveReason::LinkRevoked | MoveReason::LinkRackLeft => (
                         // Unreachable — the guarded arms above handle them.
                         format!("`{}` names a deleted node", name),
                         "read the node before deleting it".to_string(),

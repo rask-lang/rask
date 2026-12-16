@@ -163,12 +163,14 @@ extend Sender<T> {
     /// Send a value. Pauses/blocks if buffer full.
     @native("rask_channel_send_ptr")
     @blocks
+    @crosses_task
     public func send(self, take value: T) -> void or SendError {}
 
     /// Non-blocking send. A channel that is full or closed doesn't take the
     /// value; it comes back inside the error, so the caller can retry it, spill
-    /// it or drop it.
+    /// it or drop it. A rack in it has lost its outside links either way.
     @native("rask_channel_try_send_ptr")
+    @crosses_task
     public func try_send(self, take value: T) -> void or TrySendError<T> {}
 
     /// Explicitly close this end. Consumes the sender: closing *is* dropping

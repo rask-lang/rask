@@ -56,8 +56,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 found.push(finding);
             }
         };
-        if f.shape.is_some_and(|s| s.empties()) {
-            if let Some(param) = arg(0).filter(|&r| is_rack(r)).and_then(undeclared) {
+        if f.nodes_gone.is_some() || f.shape.is_some_and(|s| s.empties()) {
+            if let Some(param) = arg(0).filter(|&r| f.nodes_gone.is_some() || is_rack(r)).and_then(undeclared) {
                 report(param, UnnamedDelete::Clear);
             }
             continue;
@@ -164,8 +164,9 @@ pub(super) fn held_nodes(frame: &Frame, program: &Program, modes: &Modes) -> Vec
             let MirStmtKind::Call { func: f, args, .. } = &stmt.kind else { continue };
             let arg = |i: usize| args.get(i).and_then(uses::operand_local);
             let shape = f.shape;
-            let clears = shape.is_some_and(|s| s.empties())
-                && arg(0).is_some_and(|r| matches!(func.local_ty(r), Some(MirType::Container(ContainerKind::Rack))));
+            let clears = f.nodes_gone.is_some()
+                || shape.is_some_and(|s| s.empties())
+                    && arg(0).is_some_and(|r| matches!(func.local_ty(r), Some(MirType::Container(ContainerKind::Rack))));
             let deletes = shape.is_some_and(|s| s.shrinks())
                 && (0..args.len()).any(|i| arg(i).is_some_and(|l| is_link(l) && keeps_arg(modes, f, i) && links.may_alias(l, node)));
             let forwards = program

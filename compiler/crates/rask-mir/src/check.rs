@@ -159,6 +159,18 @@ pub enum Loaner {
     With(String),
 }
 
+/// What ended a local link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LinkLoss {
+    /// Its node was deleted.
+    Deleted,
+    /// A delete that didn't name it: it may be a second name for the node
+    /// deleted, or every node went.
+    Revoked,
+    /// Its rack moved to another task.
+    RackLeft,
+}
+
 /// One thing the check found wrong.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Finding {
@@ -294,9 +306,7 @@ pub enum Finding {
     HeldNodeDeleted { collection: String, link: String, holder_span: Span, in_loop: bool, at: Span },
     /// A link read at `used` after a delete at `deleted_at` freed, or may
     /// have freed, its node (`maybe` when only some paths delete it).
-    /// `revoked` when the delete didn't name it: it may be a second name
-    /// for the node deleted, or every node went.
-    LinkDeleted { name: String, used: Span, deleted_at: Span, maybe: bool, revoked: bool },
+    LinkDeleted { name: String, used: Span, deleted_at: Span, maybe: bool, how: LinkLoss },
     /// A node written through `link` with no write granted: the rack it
     /// lives in is only readable here (`rack`), or the link arrived as a
     /// view with no writable rack beside it.

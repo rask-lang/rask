@@ -75,7 +75,7 @@ end. It walks the vector through a cursor that a removal moves back.
 
 | Rule | Description |
 |------|-------------|
-| **RK5: Use after delete is an error** | A *local* link can't be reached by the rack, so RK3 can't null it. Using one after its node is deleted is a compile error (E0328), reported as a use after free rather than as a move. A link in a `Link<T>?` *field* is fine — the rack nulls it and the `?` makes you check. A closure that deletes through a rack it captured is that delete at each call: a named delete kills the link it names, an unnamed one every local link into the rack. And a `with` or `for mutate` over a node's field (`with a.items[0]`) holds a place in that node, so deleting the node, or a delete that picks its own nodes (`clear`, a `deleting` call), is a compile error until the block ends (E0928); deleting a different node is fine, since nodes never move (RK1) |
+| **RK5: Use after delete is an error** | A *local* link can't be reached by the rack, so RK3 can't null it. Using one after its node is deleted is a compile error (E0328), reported as a use after free rather than as a move. A link in a `Link<T>?` *field* is fine — the rack nulls it and the `?` makes you check. A closure that deletes through a rack it captured is that delete at each call: a named delete kills the link it names, an unnamed one every local link into the rack. Dropping a rack frees its nodes, so emptying a container of racks (`clear` or `truncate` on a `Vec<Rack<T>>`) deletes every node in them, and needs `deleting` on a parameter the way a rack's own `clear` does. And a `with` or `for mutate` over a node's field (`with a.items[0]`) holds a place in that node, so deleting the node, or a delete that picks its own nodes (`clear`, a `deleting` call), is a compile error until the block ends (E0928); deleting a different node is fine, since nodes never move (RK1) |
 | **RK6: A link may not outlive its rack** | A link whose rack this body declared cannot be returned, assigned into a longer-lived name, or smuggled out inside a struct, tuple or array literal (E0379). A link into a rack the *caller* owns is unrestricted — that rack outlives the call |
 | **RK7: Edges are optional for now** | A required edge (`Link<T>` with no `?`) is rejected (E0327): delete has no `none` to set it to, so it needs a declared policy, and construction needs a batch. Both are deferred — see below |
 | **RK8: A node write asks permission** | Writing a node's field needs write access to that node, which travels with the link or the rack. See `mem.parameters/PM10` for the parameter modes and the view-versus-writer distinction |
@@ -156,6 +156,28 @@ so the receiving side has a complete, independent graph. `corresponding()`
 translates a link the caller holds *now* into the equivalent node in the copy —
 a link sent back the other way means nothing, so if a node needs a name that
 survives the crossing, give it an id field.
+
+A whole rack can also move: carried into a task, or sent on a channel. Its
+links go with it, since they're between its own nodes. The links held *outside*
+it are the problem. A `Stmt` on this side holding `conn: Link<Conn>?` would
+still reach a node the other task now writes, with nothing ordering the two.
+
+| Rule | Description |
+|------|-------------|
+| **RK24: A rack that leaves cuts its outside links** | When a rack moves to another task (captured by a task that escapes its frame, or given to `Sender.send`/`try_send`), every link held outside it is nulled first, as a delete nulls the links into one node (RK3): a `Link<T>?` field reads `none`, a container entry is removed. Its nodes' own links into *other* racks are nulled too, since they'd be the same race from the other end. Links between its own nodes are kept. A rack held in a struct field moves the same way |
+
+```rask
+let s = Stmt(conn: a, sql: "select 1")
+let h = start_rack(r)            // r is captured by a task that runs on
+assert s.conn is none            // the link this side held is gone
+```
+
+I chose nulling over refusing the move. Refusing would have to happen at run
+time, since the compiler can't see who holds a link, and a panic at a spawn is
+worse than the answer every other path already gives: a link whose node went
+away reads `none`. A local link (one the rack can't reach) dies at the move
+instead, and reading it after is E0328 (RK5). A task that borrows its frame
+doesn't move anything and cuts nothing (RK16).
 
 ## The cost, stated
 

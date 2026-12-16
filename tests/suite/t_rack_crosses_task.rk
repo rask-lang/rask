@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A rack that moves to another task takes its nodes along. Links held on this
+// side would point into memory the other task may free at any time, so the
+// move cuts them: a `Link<T>?` field outside becomes none and a
+// `Vec<Link<T>>` outside drops the entry. Links between nodes of the moved
+// rack stay, since both ends went together (#2209).
+//
+// Before, the field kept pointing at the node, and reading it after the other
+// task deleted the node read freed memory.
+import async.Channel
+import async.Handle
+import memory.Link
+import memory.Rack
+
+struct Conn { fd: i64, peer: Link<Conn>? }
+struct Stmt { conn: Link<Conn>? }
+struct World { conns: Rack<Conn> }
+
+func peers_sum(take r: Rack<Conn>) -> Handle<i64> {
+    return spawn {
+        mut total = 0
+        for c in r.nodes() {
+            total += c.fd
+            if c.peer? as p { total += 100 * p.fd }
+        }
+        total
+    }
+}
+
+func world_len(take w: World) -> Handle<i64> {
+    return spawn { w.conns.len().clamp<i64>() }
+}
+
+func main() {}
+
+test "a task that takes the rack cuts the links outside it" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3, peer: none))
+    let b = r.insert(Conn(fd: 4, peer: none))
+    a.peer = b
+    let s = Stmt(conn: a)
+    mut held: Vec<Link<Conn>> = Vec.new()
+    held.push(b)
+    using Multitasking {
+        let h = peers_sum(r)
+        assert (h.join() catch _ => 0) == 407
+    }
+    assert s.conn is none
+    assert held.len() == 0
+}
+
+test "a rack inside a struct is cut too" {
+    mut w = World(conns: Rack.new())
+    let c = w.conns.insert(Conn(fd: 7, peer: none))
+    let s = Stmt(conn: c)
+    using Multitasking {
+        let h = world_len(w)
+        assert (h.join() catch _ => 0) == 1
+    }
+    assert s.conn is none
+}
+
+test "sending the rack on a channel cuts the links outside it" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3, peer: none))
+    let s = Stmt(conn: a)
+    using Multitasking {
+        let (tx, rx) = Channel<Rack<Conn>>.buffered(1)
+        tx.send(r) catch _ => {}
+        let got = rx.receive() catch _ => Rack.new()
+        assert got.len() == 1
+    }
+    assert s.conn is none
+}

@@ -728,6 +728,15 @@ impl<'a> MirLowerer<'a> {
             let Some(ty) = self.builder.local_type(cap.local_id) else { continue };
             cap.local_id = self.take_through_address(cap.local_id, &ty);
         }
+        // A rack carried into a task leaves no link to its nodes on this side
+        // (mem.racks/RK24).
+        if task == TaskRole::Carrying {
+            for cap in captures.iter().filter(|c| !c.by_ref && !c.copy && !c.lent) {
+                if let Some(ty) = self.builder.local_type(cap.local_id) {
+                    self.sever_racks(MirOperand::Local(cap.local_id), &ty, 0);
+                }
+            }
+        }
         let result_local = self.builder.alloc_temp(MirType::FuncPtr(crate::types::SignatureId(0)));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ClosureCreate {
             dst: result_local,
@@ -1198,6 +1207,41 @@ impl<'a> MirLowerer<'a> {
         }
         self.builder.switch_to_block(done);
         Ok(())
+    }
+
+    /// Null the links held outside each rack `value` carries, itself or in a
+    /// struct field at any depth, as it leaves for another task.
+    pub(super) fn sever_racks(&mut self, value: MirOperand, ty: &MirType, depth: u32) {
+        match ty {
+            MirType::Container(crate::ContainerKind::Rack) => {
+                // To this side the nodes are gone, as if freed: a local link
+                // into them is dead after the cut (E0328).
+                let mut func = FunctionRef::borrowing("rask_rack_sever");
+                func.nodes_gone = Some(crate::NodesGone::Left);
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call { dst: None, func, args: vec![value] }));
+            }
+            MirType::Struct(sid) if depth < 16 => {
+                let Some(layout) = self.ctx.struct_layouts.get(sid.id as usize).cloned() else { return };
+                for (i, field) in layout.fields.iter().enumerate() {
+                    if !self.ctx.type_defs.holds_rack(&field.ty) {
+                        continue;
+                    }
+                    let field_ty = self.ctx.type_to_mir(&field.ty);
+                    let part = self.builder.alloc_temp(field_ty.clone());
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                        dst: part,
+                        rvalue: MirRValue::Field {
+                            base: value.clone(),
+                            field_index: i as u32,
+                            byte_offset: Some(field.offset),
+                            access: crate::FieldAccess::for_field(&field_ty, field.size),
+                        },
+                    }));
+                    self.sever_racks(MirOperand::Local(part), &field_ty, depth + 1);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// A task block: `spawn { … }`, `Thread.spawn { … }`, `ThreadPool.spawn { … }`.
