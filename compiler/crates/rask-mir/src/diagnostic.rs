@@ -238,13 +238,11 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                             "`{root}` is a `mutate` parameter: the caller gets it back whole, \
                              so a part can't move out of it, even for a moment"
                         )),
-                        Some(match bound {
-                            Some((name, _)) => format!(
-                                "put a replacement in first: `{path} = …` before handing on `{name}`"
-                            ),
-                            None => format!(
-                                "swap a replacement in: `let {field} = {path}`, then `{path} = …`, and hand on `{field}`"
-                            ),
+                        // A destructure's names are views a refill would
+                        // free, so the swap always binds with its own `let`.
+                        Some({
+                            let name = bound.as_ref().map(|(n, _)| n.as_str()).unwrap_or(field);
+                            format!("swap a replacement in: `let {name} = {path}`, then `{path} = …`, and hand on `{name}`")
                         }),
                     ),
                     Some(KeptWhole::Borrowed) => (

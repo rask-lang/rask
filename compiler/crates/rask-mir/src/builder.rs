@@ -456,6 +456,45 @@ impl BlockBuilder {
             || f.parts.iter().any(|p| p.local == id && p.root != id && self.lent(p.root))
     }
 
+    /// `id` holds storage something else keeps: a borrowed name (`lent`),
+    /// a field or element read (`let e = v[0]`, `let e = x.inner`), what a
+    /// call lent back (`v.get(0)? as e`), or a part a pattern read out of
+    /// one of those. Taking a part out of it would empty the keeper's copy.
+    pub fn reads_elsewhere(&self, id: LocalId) -> bool {
+        self.reads_elsewhere_within(id, 8)
+    }
+
+    fn reads_elsewhere_within(&self, id: LocalId, depth: u32) -> bool {
+        let f = &self.function;
+        if depth == 0 || self.lent(id) || f.views.contains_key(&id) || self.lent_answers.contains(&id) {
+            return true;
+        }
+        if f.locals.iter().chain(&f.params).any(|l| l.id == id && matches!(l.ty, MirType::Ptr)) {
+            return true;
+        }
+        if let Some(p) = f.parts.iter().find(|p| p.local == id && p.root != id) {
+            return self.reads_elsewhere_within(p.root, depth - 1);
+        }
+        let defs: Vec<_> = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|s| match &s.kind {
+                crate::MirStmtKind::Assign { dst, rvalue } if *dst == id => Some(Some(rvalue)),
+                crate::MirStmtKind::Call { dst: Some(d), func, .. } if *d == id => {
+                    if func.returns_a_view() { Some(None) } else { None }
+                }
+                _ => None,
+            })
+            .collect();
+        defs.iter().any(|d| match d {
+            None => true,
+            Some(crate::MirRValue::Use(crate::MirOperand::Local(src))) => self.reads_elsewhere_within(*src, depth - 1),
+            Some(crate::MirRValue::Field { .. } | crate::MirRValue::Deref(_)) => true,
+            _ => false,
+        })
+    }
+
     pub fn borrow_capture(&mut self, capture: crate::BorrowedCapture) {
         self.function.borrowed_captures.push(capture);
     }

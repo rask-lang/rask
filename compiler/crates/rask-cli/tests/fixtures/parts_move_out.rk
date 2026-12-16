@@ -31,6 +31,15 @@ struct Pt { a: Vec<string>, b: string, k: i64 }
 
 func maybe(id: i64) -> Request? { return mk(id) }
 
+struct Shelf { top: Pt }
+
+// A destructure of a name that views a borrowed field reads in place.
+func top_size(s: Shelf) -> i64 {
+    let e = s.top
+    let Pt(a, k) = e
+    return a.len().to<i64>()! + k
+}
+
 func mk(id: i64) -> Request {
     return Request(id: id, head: "h{id}", body: ["a", "b"].to_vec())
 }
@@ -116,6 +125,17 @@ func main() {
 
     let c = Conn(id: 14, buf: ["b"].to_vec(), log: ["l"].to_vec())
     println("{c.close(mutate queue)}")
+
+    // An element stays the collection's: destructuring it only reads.
+    let rows = [(["r"].to_vec(), 15)].to_vec()
+    let row = rows[0]
+    let (rl, rn) = row
+    if rows.get(0)? as g {
+        let (gl, gn) = g
+        println("{rl.len()} {rn} {gl.len()} {gn} {rows[0].0.len()}")
+    }
+    let shelf = Shelf(top: Pt(a: ["s"].to_vec(), b: "sb", k: 16))
+    println("{top_size(shelf)} {shelf.top.a.len()}")
 
     let (head, n) = split(mk(8))
     println("{head} {n} {body_of(mk(9)).len()} {queue.len()}")

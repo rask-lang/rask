@@ -8030,7 +8030,7 @@ fn error_int_float_arithmetic() {
 fn parts_move_out_of_owned_values() {
     assert_native_eq_interp(
         "parts_move_out.rk",
-        "1 h1 h1\n2:1\n3:1\n1 0 7\n2 4\n5 true\n6:2\n10 10 pb 11\n12 2\nh13\n14\nh8 2 2 15\n",
+        "1 h1 h1\n2:1\n3:1\n1 0 7\n2 4\n5 true\n6:2\n10 10 pb 11\n12 2\nh13\n14\n1 15 1 15 1\n17 1\nh8 2 2 15\n",
     );
 }
 
@@ -8249,7 +8249,6 @@ fn error_field_view_stored_says_why_it_stays() {
     for said in [
         "`src` is a `mutate` parameter: the caller gets it back whole",
         "swap a replacement in: `let items = src.items`, then `src.items = …`",
-        "put a replacement in first: `src.items = …` before handing on `items`",
         "`src` is borrowed: the caller still owns it",
         "A `take src` parameter could give `src.items` away",
         "`h` is a `Heap`: it hands out what it holds only whole",

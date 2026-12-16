@@ -2890,7 +2890,7 @@ impl<'a> MirLowerer<'a> {
             return None;
         }
         let (id, ty) = self.locals.get(name).cloned()?;
-        if !matches!(ty, MirType::Tuple(_) | MirType::Struct(_)) || self.builder.lent(id) {
+        if !matches!(ty, MirType::Tuple(_) | MirType::Struct(_)) || self.builder.reads_elsewhere(id) {
             return None;
         }
         if let Some(cause) = self.ctx.move_cause(init.id) {
@@ -3011,10 +3011,12 @@ impl<'a> MirLowerer<'a> {
         // parameter is the lender's: taking from it emptied a copy of the
         // element, the name freed the vector, and the collection freed it
         // again (`for val in v { let (n, vv) = val }`). Those read their
-        // parts as `let vv = val.1` does.
-        let takes_parts = matches!(&init.kind, ExprKind::Ident(_))
+        // parts as `let vv = val.1` does. So does a name holding a view
+        // (`let e = v[0]`, `if v.get(0)? as e`): the element is the
+        // collection's.
+        let takes_parts = matches!(&init.kind, ExprKind::Ident(n) if self.locals.get(n).is_some_and(|(l, _)| !self.builder.reads_elsewhere(*l)))
             && matches!(&init_mir_ty, MirType::Tuple(_))
-            && matches!(&init_op, MirOperand::Local(l) if !self.builder.lent(*l))
+            && matches!(&init_op, MirOperand::Local(l) if !self.builder.reads_elsewhere(*l))
             && tuple_elems.as_ref().is_some_and(|_| {
                 self.ctx
                     .lookup_raw_type(init.id)
