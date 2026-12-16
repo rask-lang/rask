@@ -68,8 +68,9 @@ impl TypeChecker {
     /// Not for a fieldless stdlib struct: `Duration`, `File`, `Random` are
     /// stand-ins for a runtime object, and an `eq` derived from no fields says
     /// yes to every pair. A program's empty struct really is always equal to
-    /// another. `compare` for any struct with fields, which is where it has
-    /// always been written (a `Vec<Metadata>` sorts by it). `clone` on the
+    /// another. `compare` for any struct with fields (a `Vec<Metadata>` sorts
+    /// by it) and any enum with a payload; a fieldless enum compares tags in
+    /// place. `clone` on the
     /// same terms as `eq`: a fieldless stdlib struct is a runtime object's
     /// stand-in that each backend copies as one, while a stdlib struct with
     /// fields (`Path`) is copied field by field like a program's.
@@ -148,6 +149,13 @@ impl TypeChecker {
                     if derived(methods, "hash") {
                         let body = self.enum_hash(id, name, variants);
                         written.push(self.method("hash", false, "u64", body));
+                    }
+                    // A fieldless enum compares its tags in place; with
+                    // payloads there's more to compare, and nothing else
+                    // writes it (#1774).
+                    if variants.iter().any(|(_, tys)| !tys.is_empty()) && derived(methods, "compare") {
+                        let body = self.enum_compare(id, name, variants);
+                        written.push(self.method("compare", true, "Ordering", body));
                     }
                     if derived(methods, "clone") {
                         let body = self.enum_clone(id, name, variants, &[]);
@@ -333,6 +341,66 @@ impl TypeChecker {
         }
         let scrutinee = self.ident("self");
         vec![self.expr_stmt(ExprKind::Match { scrutinee: Box::new(scrutinee), arms })]
+    }
+
+    /// Declaration order first, then the payloads in order (type.enums/CO1):
+    ///
+    /// ```text
+    /// let __d1 = match self { E.A(_) => 0, E.B => 1 }
+    /// let __d2 = match other { E.A(_) => 0, E.B => 1 }
+    /// if __d1 < __d2 { return Ordering.Less }
+    /// if __d1 > __d2 { return Ordering.Greater }
+    /// match self {
+    ///     E.A(__a0) => match other { E.A(__b0) => { <compare __a0, __b0> }, _ => {} }
+    ///     E.B => {}
+    /// }
+    /// return Ordering.Equal
+    /// ```
+    fn enum_compare(&mut self, id: TypeId, name: &str, variants: &[(String, Vec<Type>)]) -> Vec<Stmt> {
+        let mut body = Vec::new();
+        let mut positions = Vec::new();
+        for side in ["self", "other"] {
+            let arms = variants
+                .iter()
+                .enumerate()
+                .map(|(index, (variant, tys))| {
+                    let pattern = self.variant_wildcard_pattern(id, variant, &format!("{name}.{variant}"), tys.len());
+                    arm(pattern, self.u64_lit(index as i128))
+                })
+                .collect();
+            let scrutinee = self.ident(side);
+            let position = self.expr(ExprKind::Match { scrutinee: Box::new(scrutinee), arms });
+            let c = self.fresh_name();
+            body.push(self.stmt(StmtKind::Let { name: c.clone(), name_span: SP, ty: None, init: position }));
+            positions.push(c);
+        }
+        let (a, b) = (self.ident(&positions[0]), self.ident(&positions[1]));
+        body.extend(self.compare_step(a, b, &Type::U64));
+
+        let single = variants.len() == 1;
+        let mut arms = Vec::new();
+        for (variant, tys) in variants {
+            let path = format!("{name}.{variant}");
+            let mut steps = Vec::new();
+            for (i, ty) in tys.iter().enumerate() {
+                let (a, b) = (self.ident(&format!("__a{i}")), self.ident(&format!("__b{i}")));
+                steps.extend(self.compare_step(a, b, ty));
+            }
+            let same = self.block(steps);
+            let mut inner = vec![arm(self.variant_pattern(id, variant, &path, tys.len(), "__b"), same)];
+            if !single {
+                let nothing = self.block(Vec::new());
+                inner.push(arm(self.pat(PatternKind::Wildcard), nothing));
+            }
+            let other = self.ident("other");
+            let compared = self.expr(ExprKind::Match { scrutinee: Box::new(other), arms: inner });
+            arms.push(arm(self.variant_pattern(id, variant, &path, tys.len(), "__a"), compared));
+        }
+        let scrutinee = self.ident("self");
+        body.push(self.expr_stmt(ExprKind::Match { scrutinee: Box::new(scrutinee), arms }));
+        let equal = self.ordering("Equal");
+        body.push(self.ret(equal));
+        body
     }
 
     /// The variant's position, then its payload's hashes.
@@ -1162,6 +1230,21 @@ impl TypeChecker {
             for field in &fields {
                 self.pattern_targets.insert(field.id, rask_types::PatternTarget::Binding);
             }
+            self.pat(PatternKind::Constructor { name: path.to_string(), fields, as_type: None })
+        };
+        self.pattern_targets.insert(
+            pattern.id,
+            rask_types::PatternTarget::Variant { enum_id, variant: variant.to_string() },
+        );
+        pattern
+    }
+
+    /// `E.A(_, _)`, or `E.A` with no payload: matches the variant, binds nothing.
+    fn variant_wildcard_pattern(&mut self, enum_id: TypeId, variant: &str, path: &str, n: usize) -> Pattern {
+        let pattern = if n == 0 {
+            self.pat(PatternKind::Ident(path.to_string()))
+        } else {
+            let fields: Vec<Pattern> = (0..n).map(|_| self.pat(PatternKind::Wildcard)).collect();
             self.pat(PatternKind::Constructor { name: path.to_string(), fields, as_type: None })
         };
         self.pattern_targets.insert(

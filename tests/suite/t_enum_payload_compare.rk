@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A derived `compare` on an enum with payloads: variants in declaration
+// order, then payloads in order. Native had no body for it and failed with
+// "Function not found: Shape_compare" (#1774).
+
+enum Shape { Circle(f64), Rect(i64, i64), Label(string), Empty }
+
+func least<T: Comparable>(take a: T, take b: T) -> T {
+    if a.compare(b) == Ordering.Less { return a }
+    return b
+}
+
+func describe(s: Shape) -> string {
+    match s {
+        Shape.Circle(r) => return "circle {r}",
+        Shape.Rect(w, h) => return "rect {w}x{h}",
+        Shape.Label(t) => return "label {t}",
+        Shape.Empty => return "empty",
+    }
+}
+
+test "declaration order decides between variants" {
+    assert Shape.Circle(9.0).compare(Shape.Empty) == Ordering.Less
+    assert Shape.Empty.compare(Shape.Rect(0, 0)) == Ordering.Greater
+    assert Shape.Rect(1, 1) < Shape.Label("a")
+}
+
+test "payloads decide within a variant, first to last" {
+    assert Shape.Rect(1, 2).compare(Shape.Rect(1, 3)) == Ordering.Less
+    assert Shape.Rect(2, 0).compare(Shape.Rect(1, 9)) == Ordering.Greater
+    assert Shape.Rect(4, 4).compare(Shape.Rect(4, 4)) == Ordering.Equal
+    assert Shape.Label("ab").compare(Shape.Label("b")) == Ordering.Less
+    assert Shape.Circle(1.5) < Shape.Circle(2.5)
+}
+
+test "a generic bound reaches it" {
+    assert describe(least(Shape.Label("z"), Shape.Rect(5, 2))) == "rect 5x2"
+    assert describe(least(Shape.Label("b"), Shape.Label("a"))) == "label a"
+}
+
+test "a vector sorts by it" {
+    mut v: Vec<Shape> = [Shape.Empty, Shape.Label("x"), Shape.Rect(2, 1), Shape.Circle(3.0), Shape.Rect(1, 7)]
+    v.sort()
+    mut names: Vec<string> = []
+    for s in v {
+        names.push(describe(s))
+    }
+    assert names.join(";") == "circle 3;rect 1x7;rect 2x1;label x;empty"
+}

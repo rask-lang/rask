@@ -9458,7 +9458,7 @@ impl<'a> MirLowerer<'a> {
     /// `compare` emits.
     ///
     /// Neither has a `compare` anywhere: primitives have no runtime one, and the
-    /// derive pass only writes bodies for structs. The fallback for an
+    /// derive pass writes bodies only for structs and enums with payloads. The fallback for an
     /// unqualified `compare` is `string_compare`, so comparing two integers read
     /// their values as string pointers and dereferenced them. For an enum,
     /// declaration order is the ordering (`type.enums`/CO1), so comparing tags is
