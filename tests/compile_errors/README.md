@@ -101,6 +101,7 @@ go down.
 | [joined_field_view_other_arm_written.rk](joined_field_view_other_arm_written.rk) | `let x = if c { a.items } else { b.items }`, then `b.items = …` while `x` is read (E0958). Only the first arm's field was tracked, so the write compiled and `x` read freed memory |
 | [field_view_owner_discarded.rk](field_view_owner_discarded.rk) | `let x = b.items`, then `discard b` while `x` is read (E0958). Giving the struct away freed the field under the view |
 | [field_view_owner_pushed.rk](field_view_owner_pushed.rk) | `let x = if c { b.items } else { … }`, then `keep.push(b)` while `x` is read (E0958). The new owner freed the field under the view |
+| [generic_mutate_self_borrowed.rk](generic_mutate_self_borrowed.rk) | A `mutate self` interface method on a borrowed `h: T`, and through a field of a generic struct (E0321, E0302). The bound says how `bump` takes `self` |
 | [joined_field_view_mutable.rk](joined_field_view_mutable.rk) | `mut x = if c { b.items } else { … }` (E0873). Plain `mut x = b.items` was refused; through an `if` it compiled and `x.push` changed a `let` |
 | [destructured_part_read_after_take.rk](destructured_part_read_after_take.rk) | `let (n, list) = o`, then `o.1` read (E0800, #2251). A destructure moves the whole tuple, as `let x = o` does; natively the read saw an emptied slot |
 | [optional_payload_given_then_read.rk](optional_payload_given_then_read.rk) | `if o? as t { keep.push(t) }`, then `o!` read (E0813, #2251). `t` is all `o` holds, so giving `t` away empties `o` |

@@ -403,6 +403,21 @@ impl TypeChecker {
             );
         }
 
+        // A type parameter: its bounds declare the method, with its own self
+        // mode. Left open, a `mutate self` interface method called on a
+        // borrowed `h: T` went unchecked (#2159).
+        if let Type::UnresolvedNamed(param) = &resolved {
+            if let Some(bounds) = self.current_type_param_bounds.get(param) {
+                let checker = crate::interfaces::InterfaceChecker::new(&self.types);
+                return Some(
+                    bounds
+                        .iter()
+                        .find_map(|b| checker.interface_methods_written(b).into_iter().find(|m| m.name == method_name))
+                        .map_or(SelfParam::Value, |sig| sig.self_param),
+                );
+            }
+        }
+
         let stub_mode = |stub: &rask_stdlib::MethodStub| {
             if stub.mutate_self {
                 SelfParam::Mutate
