@@ -339,10 +339,13 @@ impl<'a> Frame<'a> {
                         if let Some(v) = from.and_then(|s| frame.lent_view.get(&s).copied()) {
                             frame.lent_view.entry(*dst).or_insert(v);
                         }
-                        // A field of a variable this frame owns moves out
-                        // through the join; only a lent one stays a view.
+                        // A path that yields a field yields a view of it,
+                        // whoever owns the variable: the same as `let x =
+                        // b.items`. Taken as a move out of an owned variable,
+                        // `keep.push(if c { b.items } else { … })` twice
+                        // freed the field twice (#2249).
                         if let MirRValue::Use(MirOperand::Local(s)) = rvalue {
-                            if let Some(v) = frame.view_in(*s).filter(|v| frame.owner_of(*v).is_some()) {
+                            if let Some(v) = frame.view_in(*s) {
                                 frame.copy_of.entry(*dst).or_insert(v);
                                 frame.lent_view.entry(*dst).or_insert(v);
                             }
@@ -354,10 +357,12 @@ impl<'a> Frame<'a> {
                         }
                         // A name given a view once, by a block or `if` that
                         // yields it (`let x = with … { t.kids.get(0) }`),
-                        // views the same element.
+                        // views the same element; and a field an `if` yields
+                        // on one path (`let x = if c { h.v } else { … }`)
+                        // the way `let x = h.v` does.
                         if let MirRValue::Use(MirOperand::Local(s)) = rvalue {
                             if let Some(v) = frame.view_in(*s) {
-                                if !named(*dst) || matches!(func.views[&v].kind, ViewKind::Element { .. }) {
+                                if !named(*dst) || !once(*s) || matches!(func.views[&v].kind, ViewKind::Element { .. }) {
                                     frame.copy_of.insert(*dst, v);
                                 }
                             }
