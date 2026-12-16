@@ -615,6 +615,11 @@ impl Frame<'_> {
             return;
         }
         state.insert(v, Gone::Moved(at));
+        // `if o? as t { keep.push(t) }`: `o` held nothing but `t`.
+        let whole_of = self.func.parts.iter().find(|p| p.local == v && p.whole).map(|p| p.root);
+        if let Some(root) = whole_of.and_then(|r| self.variable(r)).filter(|r| self.lender(*r, true).is_none()) {
+            state.insert(root, Gone::Moved(at));
+        }
     }
 
     /// A store into `addr` hands the value back to the caller: `addr` is a
@@ -2389,6 +2394,11 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
             };
             if empty && frame.func.linear_locals.contains_key(&d) {
                 state.insert(d, Gone::Settled);
+            }
+            // `let (n, list) = t` hands all of `t` on once its last part is
+            // bound, as `let x = t` would.
+            if let Some(v) = frame.func.destructures.get(&d).and_then(|t| frame.variable(*t)) {
+                frame.give(v, stmt.span, None, state, report);
             }
         }
     }

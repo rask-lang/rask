@@ -282,6 +282,10 @@ struct Frame<'a> {
     /// A join temporary mapped to the view on its lent path: `h.v ?? g.v ??
     /// …` with only `g` lent is reported as `g.v`.
     lent_view: HashMap<LocalId, LocalId>,
+    /// The views a join temporary holds on its other paths, past the one in
+    /// `copy_of`: `if c { a.items } else { b.items }` is a view of both, and
+    /// a write to either while it's read is a read of freed memory.
+    other_views: HashMap<LocalId, Vec<LocalId>>,
 }
 
 impl<'a> Frame<'a> {
@@ -301,7 +305,7 @@ impl<'a> Frame<'a> {
         }
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashSet::new(), copied_from: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new() };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashSet::new(), copied_from: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new() };
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
             match &stmt.kind {
                 MirStmtKind::LoadCapture { dst, access: crate::CaptureAccess::Out, .. } => {
@@ -346,7 +350,18 @@ impl<'a> Frame<'a> {
                         // freed the field twice (#2249).
                         if let MirRValue::Use(MirOperand::Local(s)) = rvalue {
                             if let Some(v) = frame.view_in(*s) {
-                                frame.copy_of.entry(*dst).or_insert(v);
+                                match frame.copy_of.get(dst) {
+                                    Some(first) if *first != v => {
+                                        let more = frame.other_views.entry(*dst).or_default();
+                                        if !more.contains(&v) {
+                                            more.push(v);
+                                        }
+                                    }
+                                    Some(_) => {}
+                                    None => {
+                                        frame.copy_of.insert(*dst, v);
+                                    }
+                                }
                                 if frame.owner_of(*s).is_some() {
                                     frame.lent_view.entry(*dst).or_insert(v);
                                 }
@@ -366,6 +381,9 @@ impl<'a> Frame<'a> {
                             if let Some(v) = frame.view_in(*s) {
                                 if !named(*dst) || !once(*s) || matches!(func.views[&v].kind, ViewKind::Element { .. }) {
                                     frame.copy_of.insert(*dst, v);
+                                    if let Some(more) = frame.other_views.get(s).cloned() {
+                                        frame.other_views.insert(*dst, more);
+                                    }
                                 }
                             }
                         }
@@ -490,6 +508,15 @@ impl<'a> Frame<'a> {
             return Some(l);
         }
         self.copy_of.get(&l).copied()
+    }
+
+    /// Every view `l` may hold: `view_in`'s, and a join's other paths'.
+    fn views_in(&self, l: LocalId) -> Vec<LocalId> {
+        let mut all: Vec<LocalId> = self.view_in(l).into_iter().collect();
+        if let Some(more) = self.other_views.get(&l) {
+            all.extend(more.iter().copied());
+        }
+        all
     }
 
     fn view_op(&self, op: &MirOperand) -> Option<LocalId> {
@@ -1358,7 +1385,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     while let Some(b) = work.pop() {
         let bi = index[&b];
         let mut state = entry[bi].clone().unwrap_or_default();
-        run_block(&frame, replaces, bi, &mut state, &mut |_, _, _| {});
+        run_block(&frame, replaces, bi, &mut state, &mut |_, _, _, _| {});
         for s in cfg::successors(&func.blocks[bi].terminator) {
             let Some(&si) = index.get(&s) else { continue };
             let changed = match &mut entry[si] {
@@ -1383,12 +1410,18 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     for (bi, e) in entry.iter().enumerate() {
         let Some(e) = e else { continue };
         let mut state = e.clone();
-        run_block(&frame, replaces, bi, &mut state, &mut |v, write, _read| {
+        run_block(&frame, replaces, bi, &mut state, &mut |v, write, _read, reader| {
             if matches!(func.views[&v].kind, ViewKind::Box) {
                 return;
             }
             if seen.insert((v, write.start, write.end)) {
-                found.push(Finding::ViewReplaced { view: view(v), at: write });
+                // A path of a join (`let x = if c { a.items } else { b.items }`)
+                // is unnamed: the name that reads it is the one to report.
+                let mut view = view(v);
+                if view.bound.is_none() {
+                    view.bound = frame.name_of(reader).map(|n| (n, view.at));
+                }
+                found.push(Finding::ViewReplaced { view, at: write });
             }
         });
     }
@@ -1410,13 +1443,13 @@ fn run_block(
     replaces: &Replaces,
     bi: usize,
     state: &mut State,
-    report: &mut impl FnMut(LocalId, Span, Span),
+    report: &mut impl FnMut(LocalId, Span, Span, LocalId),
 ) {
     let block = &frame.func.blocks[bi];
-    let read = |l: LocalId, at: Span, state: &State, report: &mut dyn FnMut(LocalId, Span, Span)| {
-        if let Some(v) = frame.view_in(l) {
+    let read = |l: LocalId, at: Span, state: &State, report: &mut dyn FnMut(LocalId, Span, Span, LocalId)| {
+        for v in frame.views_in(l) {
             if let Some(w) = state.get(&v) {
-                report(v, *w, at);
+                report(v, *w, at, l);
             }
         }
     };
@@ -1443,7 +1476,7 @@ fn run_block(
             }
         }
         if let Some(d) = uses::stmt_def(stmt) {
-            if let Some(v) = frame.view_in(d) {
+            for v in frame.views_in(d) {
                 state.remove(&v);
             }
         }

@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A destructure moves the whole tuple, as `let x = o` does. Reading `o`
+// afterwards read an emptied slot natively.
+func names(n: i64) -> Vec<string> {
+    mut v = Vec<string>.new()
+    for i in 0..n { v.push("a string long enough to live on the heap {i}") }
+    return v
+}
+
+func main() {
+    mut keep: Vec<Vec<string>> = Vec.new()
+    let o: (u8, Vec<string>) = (1u8, names(1))
+    let (n, list) = o
+    keep.push(list)
+    // ERROR: use of moved value: `o` [E0800]
+    println("{n} {o.1.len()}")
+}

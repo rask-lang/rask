@@ -2105,9 +2105,21 @@ impl<'a> MirLowerer<'a> {
         for bound_name in names {
             let Some(&(local, _)) = self.locals.get(bound_name) else { continue };
             if local != var {
-                self.builder.note_part(crate::Part { local, root, from: from.clone(), at, shown: None });
+                self.builder.note_part(crate::Part { local, root, from: from.clone(), at, shown: None, whole: false });
             }
         }
+    }
+
+    /// `if o? as t` on a variable `o`: `t` is all `o` holds, so giving `t`
+    /// away empties `o`, and a later `o!` reads nothing (#2251).
+    pub(super) fn note_whole_payload(&mut self, scrutinee: &Expr, name: &str) {
+        let ExprKind::Ident(var) = &scrutinee.kind else { return };
+        let Some(&(root, _)) = self.locals.get(var) else { return };
+        let Some(&(local, _)) = self.locals.get(name) else { return };
+        if local == root || self.builder.part(root).is_some() {
+            return;
+        }
+        self.builder.mark_whole_part(local, root);
     }
 
     /// `local` holds `forced!`'s payload, read where `forced` keeps it. For
@@ -2122,7 +2134,7 @@ impl<'a> MirLowerer<'a> {
             self.builder.note_moving(local, cause);
         }
         let shown = format!("{}!", Self::held_name(forced));
-        self.builder.note_part(crate::Part { local, root, from, at, shown: Some(shown) });
+        self.builder.note_part(crate::Part { local, root, from, at, shown: Some(shown), whole: false });
     }
 
     /// The variable whose storage `scrutinee` reads (`s` for `s.val[0]`),

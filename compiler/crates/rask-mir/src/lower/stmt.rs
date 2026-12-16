@@ -2914,6 +2914,9 @@ impl<'a> MirLowerer<'a> {
                         ],
                     }));
                 }
+                if i + 1 == names.len() {
+                    self.builder.note_destructure(local_id, base);
+                }
             } else {
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                     dst: local_id,

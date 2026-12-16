@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A destructure moves the whole tuple, and `if o? as t` binds all `o`
+// holds. What is still allowed after (#2251): writing the whole value
+// again, and reading a payload binding without giving it away.
+func names(n: i64) -> Vec<string> {
+    mut v = Vec<string>.new()
+    for i in 0..n { v.push("a string long enough to live on the heap {i}") }
+    return v
+}
+
+test "a destructured tuple written again" {
+    mut p: (u8, Vec<string>) = (1u8, names(1))
+    let (m, l2) = p
+    p = (2u8, names(3))
+    assert p.1.len() == 3
+    assert l2.len() == 1
+    assert m == 1u8
+}
+
+test "an optional's payload given away, then the optional written again" {
+    mut keep: Vec<(u8, Vec<string>)> = Vec.new()
+    mut o: (u8, Vec<string>)? = (1u8, names(3))
+    if o? as t {
+        keep.push(t)
+    }
+    o = (2u8, names(1))
+    assert o!.1.len() == 1
+    assert keep.len() == 1
+    let p: (u8, Vec<string>)? = (1u8, names(2))
+    if p? as t {
+        assert t.1.len() == 2
+    }
+    assert p!.1.len() == 2
+}

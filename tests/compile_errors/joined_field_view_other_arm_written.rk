@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An `if` yielding a field on each arm views both fields. Only the first
+// arm's was tracked, so writing the second one went unnoticed and `x`
+// read freed memory.
+struct Row {
+    items: Vec<string>
+    n: i64
+}
+
+func names(n: i64) -> Vec<string> {
+    mut v = Vec<string>.new()
+    v.push("n{n}-long-enough-to-be-on-the-heap")
+    return v
+}
+
+func main() {
+    let a = Row(items: names(1), n: 0)
+    mut b = Row(items: names(2), n: 1)
+    let x = if a.n == b.n { a.items } else { b.items }
+    // ERROR: `b.items` written over while `x` views it [E0958]
+    b.items = names(3)
+    println(x[0])
+}

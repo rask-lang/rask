@@ -169,6 +169,9 @@ pub struct Part {
     pub at: rask_ast::Span,
     /// How the source writes a part with no name of its own (`r!`).
     pub shown: Option<String>,
+    /// The binding is all `root` holds (`if o? as t`): handing it on leaves
+    /// `root` empty, the same as handing on `root`.
+    pub whole: bool,
 }
 
 /// `for x in v`, `for (k, b) in m`: a name bound to a copy of an element the
@@ -399,6 +402,9 @@ pub struct MirFunction {
     /// p.f` before `p.f = …`, mem.parameters/PM7), by the local the take
     /// lands in. Until the refill the field is empty: nothing may read it.
     pub field_moves: std::collections::BTreeMap<LocalId, FieldMove>,
+    /// `let (a, b) = t` on a tuple that moves: the last name bound, to the
+    /// tuple it was bound from. The destructure hands all of `t` on.
+    pub destructures: std::collections::BTreeMap<LocalId, LocalId>,
     /// Locals holding a module const's value. Every function reads the
     /// same const, so none owns it: giving one away is refused
     /// (mem.ownership/O11).

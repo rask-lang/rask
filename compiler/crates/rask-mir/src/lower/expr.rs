@@ -3206,8 +3206,22 @@ impl<'a> MirLowerer<'a> {
         let ExprKind::Field { object, field } = &expr.kind else {
             unreachable!("lower_field_move_out is only called on a field read");
         };
-        let Some((base, offset, fty, fsize)) = self.lower_place_chain(expr) else {
-            return self.lower_field(expr, object, field);
+        // The field's own slot: on a local, its offset from the local; behind
+        // an element or a pointer (`rows[i].items`), its offset from where
+        // that place lives. Read as a plain field, the element's copy went to
+        // `old` while the refill skipped its release, and nothing freed it.
+        let (addr, fty, fsize) = if let Some((base, offset, fty, fsize)) = self.lower_place_chain(expr) {
+            let at = self.offset_address(MirOperand::Local(base), MirOperand::Constant(MirConst::Int(offset as i64)));
+            (at, fty, fsize)
+        } else {
+            let Some((base, base_ty)) = self.place_addr(object)? else {
+                return self.lower_field(expr, object, field);
+            };
+            let Some((foff, fty, fsize)) = self.field_offset_ty_size(&base_ty, field) else {
+                return self.lower_field(expr, object, field);
+            };
+            let at = self.offset_address(base, MirOperand::Constant(MirConst::Int(foff as i64)));
+            (at, fty, fsize)
         };
         // Which container a field is decides its free. Where the layout only
         // says `Ptr`, it comes from the checker's type.
@@ -3216,15 +3230,6 @@ impl<'a> MirLowerer<'a> {
             _ => fty.clone(),
         };
         let size = fsize;
-        let addr = self.builder.alloc_temp(MirType::Ptr);
-        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-            dst: addr,
-            rvalue: MirRValue::BinaryOp {
-                op: crate::operand::BinOp::Add,
-                left: MirOperand::Local(base),
-                right: MirOperand::Constant(MirConst::Int(offset as i64)),
-            },
-        }));
         let dst = self.builder.alloc_temp(ty);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(dst),
@@ -11656,6 +11661,7 @@ impl<'a> MirLowerer<'a> {
         let payload_ty = self.presence_payload_type(inner, &scrutinee_ty);
         self.bind_presence_payload(name, inner, &val, &payload_ty, is_niche);
         self.note_parts_named(inner, &[name.to_string()], inner.span);
+        self.note_whole_payload(inner, name);
         if let Some(Type::Result { ok, .. }) = self.ctx.lookup_raw_type(inner.id).as_deref() {
             if self.owns_scrutinee(inner) {
                 self.note_linear_bindings(&[(name.to_string(), (**ok).clone())]);

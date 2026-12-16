@@ -64,6 +64,7 @@ impl BlockBuilder {
             local_scopes: Default::default(),
             box_scopes: Default::default(),
             field_moves: Default::default(),
+            destructures: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
             lent_wraps: Default::default(),
@@ -215,6 +216,10 @@ impl BlockBuilder {
         self.function.field_moves.insert(local, m);
     }
 
+    pub fn note_destructure(&mut self, last: LocalId, tuple: LocalId) {
+        self.function.destructures.insert(last, tuple);
+    }
+
     pub fn is_box_view(&self, local: LocalId) -> bool {
         self.function.box_scopes.contains_key(&local)
     }
@@ -298,6 +303,13 @@ impl BlockBuilder {
 
     pub fn note_part(&mut self, part: crate::Part) {
         self.function.parts.push(part);
+    }
+
+    /// The part `local` of `root` is all `root` holds.
+    pub fn mark_whole_part(&mut self, local: crate::LocalId, root: crate::LocalId) {
+        if let Some(p) = self.function.parts.iter_mut().find(|p| p.local == local && p.root == root) {
+            p.whole = true;
+        }
     }
 
     pub fn note_dropped_part(&mut self, part: crate::DroppedPart) {
