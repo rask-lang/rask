@@ -8261,6 +8261,8 @@ fn error_field_view_stored_says_why_it_stays() {
         "`push` takes `src.items`, which `src` still holds",
         "`push` takes `t.0`, which `t` still holds",
         "`push` takes `bags[0].items`, which `bags` still holds",
+        "`push` takes `items`, which `h` still holds",
+        "hand on a copy: `items.clone()`",
     ] {
         assert!(out.contains(said), "should say {said:?}: {out}");
     }

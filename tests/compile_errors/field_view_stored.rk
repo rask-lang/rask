@@ -221,6 +221,15 @@ func matched_mutate_tuple(mutate t: (Vec<i64>, i64), mutate out: Vec<Vec<i64>>) 
     }
 }
 
+// A payload has no field to swap into: the fix is a copy.
+func matched_payload(mutate h: Holder, mutate out: Vec<Vec<i64>>) {
+    match h {
+        // ERROR: `items` reads what `h` holds [E0909]
+        Holder.One(items) => out.push(items),
+        Holder.Zero => {}
+    }
+}
+
 // Out of a collection's element: the element is the vector's.
 func matched_element(bags: Vec<Bag>, mutate out: Vec<Vec<i64>>) {
     match bags[0] {

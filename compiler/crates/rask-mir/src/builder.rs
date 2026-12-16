@@ -434,6 +434,14 @@ impl BlockBuilder {
             .flatten()
     }
 
+    /// `id` is a `mutate` parameter, written or inlined.
+    pub fn mutate_param(&self, id: LocalId) -> bool {
+        use rask_ast::ty::ParamMode;
+        let f = &self.function;
+        f.params.iter().position(|p| p.id == id).is_some_and(|i| f.param_modes.get(i) == Some(&ParamMode::Mutate))
+            || f.inlined_params.iter().any(|q| q.local == id && q.mode == ParamMode::Mutate)
+    }
+
     /// `id` names storage this frame only borrows: a loop's item, a `with`
     /// binding, a parameter without `take` (written or inlined, read-only or
     /// `mutate`), a borrowed capture, a module const, or a part a pattern

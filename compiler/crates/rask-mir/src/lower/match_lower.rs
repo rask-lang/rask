@@ -1861,7 +1861,8 @@ impl<'a> MirLowerer<'a> {
     /// the keeper holding it too. `rows.find(…)? as m`, `State.Running(job)`
     /// over `self.state`, `Pq(a, b)` over `v[0]`, over `let e = o.inner` or
     /// over a `mutate` parameter. A struct or tuple part views the field it
-    /// reads (`v[0].a`); a payload views what the scrutinee views.
+    /// reads (`v[0].a`); a payload views what the scrutinee views, under
+    /// its bound name.
     fn view_bindings(&mut self, pattern: &Pattern, scrutinee: &Expr, scrutinee_ty: &MirType, checked: Option<&Type>) {
         if matches!(pattern.kind, rask_ast::expr::PatternKind::Ident(_)) {
             return;
@@ -1872,10 +1873,14 @@ impl<'a> MirLowerer<'a> {
             .and_then(|t| self.builder.view(t))
             .filter(|v| !matches!(v.kind, crate::ViewKind::Box))
             .cloned();
+        // A payload is judged here out of a view or a `mutate` parameter;
+        // out of a borrowed one the move check reports it (E0899).
+        let mut payloads = carried.is_some();
         let held = carried.or_else(|| {
             let ExprKind::Ident(root) = &scrutinee.kind else { return None };
             let &(l, _) = self.locals.get(root)?;
-            self.builder.reads_elsewhere(l).then(|| crate::View {
+            payloads = self.builder.mutate_param(l);
+            self.builder.lent(l).then(|| crate::View {
                 path: root.clone(),
                 root: root.clone(),
                 ty: String::new(),
@@ -1898,7 +1903,13 @@ impl<'a> MirLowerer<'a> {
             if self.builder.is_own_copy(local) {
                 continue;
             }
-            let path = fields.iter().find(|(n, _)| *n == name).map_or_else(|| held.path.clone(), |(_, p)| p.clone());
+            // A payload has no place of its own to write: the name is how
+            // the program reaches it.
+            let field = fields.iter().find(|(n, _)| *n == name).map(|(_, p)| p.clone());
+            if field.is_none() && !payloads {
+                continue;
+            }
+            let path = field.unwrap_or_else(|| name.clone());
             let ty = self.ctx.type_defs.display_type_names(&t).to_string();
             self.builder.note_view(local, crate::View { path, ty, bound: Some((name, pattern.span)), ..held.clone() });
         }

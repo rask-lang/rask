@@ -240,9 +240,15 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         )),
                         // A destructure's names are views a refill would
                         // free, so the swap always binds with its own `let`.
+                        // A payload (`State.Running(job)`) has no field to
+                        // swap into: a copy is the way out.
                         Some({
                             let name = bound.as_ref().map(|(n, _)| n.as_str()).unwrap_or(field);
-                            format!("swap a replacement in: `let {name} = {path}`, then `{path} = …`, and hand on `{name}`")
+                            if name == path.as_str() {
+                                format!("hand on a copy: `{name}.clone()`")
+                            } else {
+                                format!("swap a replacement in: `let {name} = {path}`, then `{path} = …`, and hand on `{name}`")
+                            }
                         }),
                     ),
                     Some(KeptWhole::Borrowed) => (
@@ -287,6 +293,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     Some(KeptWhole::Other) | None => (None, None),
                 };
                 let fix = kept_fix.unwrap_or_else(|| match bound {
+                    Some((name, _)) if name == path => format!("hand on a copy: `{name}.clone()`"),
                     Some((name, _)) => format!(
                         "bind a separate value: `let {} = {}.clone()`",
                         name, path
@@ -304,12 +311,14 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_primary(
                         self.span,
                         match bound {
+                            Some((name, _)) if name == path => format!("`{}` reads what `{}` holds, not a copy", name, root),
                             Some((name, _)) => format!("`{}` is a view of `{}`, not a copy", name, path),
                             None => "a field read is a view, not a copy".to_string(),
                         },
                     );
                 if let Some((name, at)) = bound {
-                    d = d.with_secondary(*at, format!("`{}` views `{}` from here", name, path));
+                    let from = if name == path { root } else { path };
+                    d = d.with_secondary(*at, format!("`{}` views `{}` from here", name, from));
                 }
                 if let Some(note) = kept_note {
                     d = d.with_note(note);
