@@ -86,6 +86,7 @@ impl TypeChecker {
                     | TypeConstraint::TakePlace { .. }
                     | TypeConstraint::ElementOf { .. }
                     | TypeConstraint::ErrorBranch { .. }
+                    | TypeConstraint::Coerce { site: CoercionSite::Branch, .. }
             ) {
                 match self.solve_constraint(constraint) {
                     Ok(_) => {}
@@ -1661,10 +1662,32 @@ impl TypeChecker {
         span: Span,
     ) -> Result<bool, TypeError> {
         let resolved_expected = self.ctx.apply(&expected);
-        // The whole expression's type. Widening recurses into inner layers
-        // with the same node, and those calls mustn't replace it.
+        // A branch value whose slot is still open (a `catch` handler after a
+        // method call) waits for the slot: settled first by the value, an
+        // erased `any I` success type would become the handler's struct and
+        // nothing would box it. The final shape pass settles what is left.
+        if site == CoercionSite::Branch
+            && matches!(resolved_expected, Type::Var(_))
+            && !self.final_shape_pass
+        {
+            self.ctx.add_constraint(TypeConstraint::Coerce {
+                value: ret_ty,
+                target: expected,
+                site,
+                value_node,
+                span,
+            });
+            return Ok(false);
+        }
+        // The whole expression's type, which MIR widens the arm into.
+        // Widening recurses into inner layers with the same node, and those
+        // calls mustn't replace it. Boxing isn't widening: MIR boxes the arm
+        // from `interface_coercions`, and a widening recorded here would
+        // take its place.
         if let (CoercionSite::Branch, Some(node)) = (site, value_node) {
-            self.arm_widenings.entry(node).or_insert_with(|| expected.clone());
+            if !matches!(self.resolve_named(&resolved_expected), Type::InterfaceObject { .. }) {
+                self.arm_widenings.entry(node).or_insert_with(|| expected.clone());
+            }
         }
 
         // CB1/CB2: a function where C wants a function pointer passes its
@@ -1892,6 +1915,10 @@ impl TypeChecker {
                             ok: ok.clone(),
                             err: Box::new(resolved_err),
                         }
+                    } else if matches!(resolved_ok, Type::InterfaceObject { .. }) {
+                        // The success side boxes the value, a coercion of
+                        // its own (TR5).
+                        return self.resolve_coercion(ret_ty, *ok.clone(), site, value_node, span);
                     } else if resolved_ok.is_option() {
                         // `return k` in a `KV? or E` function fills the
                         // present side, as many layers deep as the side has
@@ -1923,10 +1950,17 @@ impl TypeChecker {
                     });
                     Ok(false)
                 }
-                _ => {
-                    let wrapped = Type::option(ret_ty);
-                    self.unify(&expected, &wrapped, span)
-                }
+                _ => match resolved_expected.as_option().map(|inner| self.resolve_named(&self.ctx.apply(inner))) {
+                    // Boxed first, then wrapped: the box is a coercion of
+                    // its own (TR5).
+                    Some(inner @ Type::InterfaceObject { .. }) => {
+                        self.resolve_coercion(ret_ty, inner, site, value_node, span)
+                    }
+                    _ => {
+                        let wrapped = Type::option(ret_ty);
+                        self.unify(&expected, &wrapped, span)
+                    }
+                },
             }
         } else if matches!(self.resolve_named(&resolved_expected), Type::InterfaceObject { .. })
             && matches!(self.ctx.apply(&ret_ty), Type::Var(_))
@@ -1943,6 +1977,19 @@ impl TypeChecker {
                 span,
             });
             Ok(false)
+        } else if let Type::InterfaceObject { interface_name, decl } = self.resolve_named(&resolved_expected) {
+            // Boxing into `any I` (TR5) has a direction, and this is the
+            // only place that knows it: the value goes into the interface,
+            // never the reverse. Plain unification has no direction, so it
+            // treats `any I` against a concrete type as a mismatch, which is
+            // what keeps `let b: Btn = w` with `w: any Widget` out (#1723).
+            let found = self.resolve_named(&self.ctx.apply(&ret_ty));
+            if !matches!(found, Type::InterfaceObject { .. } | Type::Error)
+                && crate::interfaces::implements_interface_object(&self.types, &found, &interface_name, decl)
+            {
+                return Ok(false);
+            }
+            self.unify(&expected, &ret_ty, span)
         } else {
             self.unify(&expected, &ret_ty, span)
         }
@@ -2498,23 +2545,6 @@ impl TypeChecker {
             // narrower unsigned → wider unsigned. No cross-sign coercion.
             (a, b) if Self::is_integer_widening(a, b) || Self::is_integer_widening(b, a) => {
                 Ok(false)
-            }
-
-            // Interface object coercion: concrete → any Interface (TR5)
-            (concrete, Type::InterfaceObject { ref interface_name, decl })
-            | (Type::InterfaceObject { ref interface_name, decl }, concrete)
-                if !matches!(concrete, Type::InterfaceObject { .. }) =>
-            {
-                if crate::interfaces::implements_interface_object(&self.types, concrete, interface_name, *decl) {
-                    Ok(false)
-                } else {
-                    Err(TypeError::Mismatch {
-                        expected: t1,
-                        found: t2,
-                        span,
-                        convert: Default::default(),
-                    })
-                }
             }
 
             // A newtype met its own wrapped type: say how to wrap or unwrap.

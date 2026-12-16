@@ -2254,12 +2254,9 @@ impl TypeChecker {
             if ok_now.is_option() && !resolved_body.is_option() {
                 return self.catch_widens_into(&clause.body, body_ty, ok_ty, expr.span);
             }
-            self.ctx.add_constraint(TypeConstraint::Equal(
-                ok_ty.clone(),
-                body_ty,
-                expr.span,
-            ));
-            ok_ty
+            // A coercion, not an equality: into an erased success type the
+            // handler's value is boxed (TR5), which only a coercion allows.
+            self.catch_widens_into(&clause.body, body_ty, ok_ty, expr.span)
         };
         self.settle_expr_kind(expr, ty)
     }
@@ -5787,7 +5784,15 @@ impl TypeChecker {
         if self.try_wrap_error(node, src, target, span) {
             return;
         }
-        if self.unify(src, target, span).is_err() {
+        // ER32: leaving into `any I` boxes the error, which is a coercion
+        // with a direction; unification would refuse it.
+        let boxes = match (self.resolve_named(&self.ctx.apply(target)), self.resolve_named(&self.ctx.apply(src))) {
+            (Type::InterfaceObject { interface_name, decl }, error @ (Type::Named(_) | Type::Generic { .. })) => {
+                crate::interfaces::implements_interface_object(&self.types, &error, &interface_name, decl)
+            }
+            _ => false,
+        };
+        if !boxes && self.unify(src, target, span).is_err() {
             let inner_err = self.fmt_ty(&self.ctx.apply(src));
             let outer_err = self.fmt_ty(&self.ctx.apply(target));
             self.errors.push(TypeError::TryErrorMismatch { inner_err, outer_err, span });
@@ -9216,7 +9221,13 @@ impl TypeChecker {
                     continue;
                 }
                 self.pending_interface_coercions.push((node, target.clone(), ty.clone()));
-                self.ctx.add_constraint(TypeConstraint::Equal(target.clone(), ty, span));
+                // Into an `any I` arm the others are boxed, which only a
+                // coercion does; equal they'd have to be the interface.
+                if matches!(self.ctx.apply(&target), Type::InterfaceObject { .. }) {
+                    self.coerce_into_node(CoercionSite::Branch, ty, target.clone(), Some(node), span);
+                } else {
+                    self.ctx.add_constraint(TypeConstraint::Equal(target.clone(), ty, span));
+                }
             }
             return target;
         };

@@ -186,6 +186,44 @@ impl ToDiagnostic for crate::TypeError {
                     }
                 }
 
+                // An interface object only goes one way: a value is boxed into
+                // `any I`, and nothing takes it back out by assignment, since
+                // the box may hold any type that implements `I` (#1723).
+                if let crate::Type::InterfaceObject { interface_name, .. } = found {
+                    if !matches!(expected, crate::Type::InterfaceObject { .. }) {
+                        return diag
+                            .with_why(format!(
+                                "an `{found}` holds some type that implements `{interface_name}`, \
+                                 and which one isn't known here; a value goes into the box, \
+                                 never back out of it"
+                            ))
+                            .with_fix(format!(
+                                "call `{interface_name}`'s methods on the box, or keep the \
+                                 `{expected}` in a variable of its own before boxing it"
+                            ))
+                            .with_help(format!("an `{found}` doesn't become a `{expected}`"));
+                    }
+                }
+                // Boxing happens where a value fills a slot. Met anywhere
+                // else (inside another type, as with `Vec<Btn>` against
+                // `Vec<any Widget>`), the two are different layouts.
+                if let crate::Type::InterfaceObject { .. } = expected {
+                    if !matches!(found, crate::Type::InterfaceObject { .. }) {
+                        return diag
+                            .with_why(format!(
+                                "a `{found}` is boxed into `{expected}` where a value fills a slot \
+                                 (a binding, an argument, a field, a return). Here the two meet \
+                                 inside another type, and a collection of values isn't a \
+                                 collection of boxes: they are laid out differently"
+                            ))
+                            .with_fix(format!(
+                                "build the collection of `{expected}` and push each value into it, \
+                                 so each is boxed as it goes in"
+                            ))
+                            .with_help(format!("a `{found}` here isn't an `{expected}`"));
+                    }
+                }
+
                 // Suggest `try` when found is Result<T, E> and expected is T
                 if let crate::Type::Result { ok, .. } = found {
                     if **ok == *expected {
