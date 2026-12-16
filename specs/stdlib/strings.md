@@ -529,7 +529,7 @@ did themselves.
 <!-- surface -->
 ```rask
 extend string {
-    func parse<T>(self) -> T or ParseError
+    func parse<T: Numeric>(self) -> T or ParseError
 }
 ```
 
