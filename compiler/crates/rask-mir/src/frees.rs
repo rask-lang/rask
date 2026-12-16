@@ -924,39 +924,65 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         all_events.push(events);
     }
 
-    // A copy of a part is that part. A name written from two different
-    // places is neither: match arms that each move a field out into the
-    // same result, `Poly(v) => v` and `Name(_, v) => v`, read different
-    // offsets. Taking the last one emptied `Name`'s slot in both arms, so
-    // `Poly`'s vector was handed on and also freed with the enum. A name is
-    // decided once every name it's copied from is.
+    // A copy of a part is that part, and so is a join where one path brings
+    // the part and another a value of its own: `if k == 0 { h.label } else
+    // { Tag(…) }` holds the field on the paths where it was taken. A name
+    // written from two *different* parts is neither: match arms that each
+    // move a field out into the same result, `Poly(v) => v` and
+    // `Name(_, v) => v`, read different offsets. Taking the last one emptied
+    // `Name`'s slot in both arms, so `Poly`'s vector was handed on and also
+    // freed with the enum. Such a name is a value of its own, and each arm's
+    // own field read says what that arm took.
+    //
+    // A name is decided once every name it's copied from is. A cycle of
+    // copies (a loop-carried variable) never settles that way; what's left
+    // is decided from the sources that did.
     let mut sources: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
     for (dst, src) in &copies {
         sources.entry(*dst).or_default().push(*src);
     }
-    let mut not_part: HashSet<LocalId> = HashSet::new();
+    let mut conflicted: HashSet<LocalId> = HashSet::new();
+    let mut plain: HashSet<LocalId> = HashSet::new();
+    let mut forced = false;
     loop {
         let mut grew = false;
         for (dst, srcs) in &sources {
-            if parts.contains_key(dst) || not_part.contains(dst) {
+            if parts.contains_key(dst) || conflicted.contains(dst) || plain.contains(dst) {
                 continue;
             }
-            let settled = |s: &LocalId| parts.contains_key(s) || not_part.contains(s) || !sources.contains_key(s);
-            if !srcs.iter().all(settled) {
+            let settled = |s: &LocalId| {
+                parts.contains_key(s) || conflicted.contains(s) || plain.contains(s) || !sources.contains_key(s)
+            };
+            if !forced && !srcs.iter().all(settled) {
                 continue;
             }
-            let first = parts.get(&srcs[0]).copied();
-            match first {
-                Some(p) if srcs.iter().all(|s| parts.get(s).is_some_and(|q| q.same_slot(&p))) => {
+            let mut found: Option<Part> = None;
+            let mut clash = srcs.iter().any(|s| conflicted.contains(s));
+            for p in srcs.iter().filter_map(|s| parts.get(s)) {
+                match found {
+                    Some(q) if !q.same_slot(p) => clash = true,
+                    _ => found = Some(*p),
+                }
+            }
+            match found {
+                _ if clash => {
+                    conflicted.insert(*dst);
+                }
+                Some(p) => {
                     parts.insert(*dst, p);
                 }
-                _ => {
-                    not_part.insert(*dst);
+                None if forced || srcs.iter().all(settled) => {
+                    plain.insert(*dst);
                 }
+                None => continue,
             }
             grew = true;
         }
-        if !grew {
+        if grew {
+            forced = false;
+        } else if !forced && sources.keys().any(|d| !parts.contains_key(d) && !conflicted.contains(d) && !plain.contains(d)) {
+            forced = true;
+        } else {
             break;
         }
     }
