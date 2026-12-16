@@ -117,7 +117,18 @@ pub struct PendingMutation {
     pub steps: Vec<NodeId>,
     /// For a method call on the place: the receiver's type and the method.
     /// `None` for an assignment, which always writes.
-    pub call: Option<(rask_types::Type, String)>,
+    pub call: Option<PendingCall>,
+}
+
+/// A method call whose receiver's `self` mode is asked after solving.
+#[derive(Debug, Clone)]
+pub struct PendingCall {
+    pub recv: rask_types::Type,
+    pub method: String,
+    /// The type parameter bounds where the call was written. A receiver of
+    /// type `T` answers through them, and by the time the check runs the
+    /// function's bounds are out of scope (#2159).
+    pub bounds: HashMap<String, Vec<TypeExpr>>,
 }
 
 /// A deferred `mutate self` check on a receiver whose type wasn't solved yet.
@@ -129,6 +140,8 @@ pub struct PendingSelfMutation {
     pub kind: BindingKind,
     pub method: String,
     pub span: rask_ast::Span,
+    /// The type parameter bounds where the call was written.
+    pub bounds: HashMap<String, Vec<TypeExpr>>,
 }
 
 impl BindingKind {

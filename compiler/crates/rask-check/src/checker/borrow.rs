@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use rask_ast::expr::{CallArg, Expr, ExprKind};
 use rask_ast::stmt::StmtKind;
 use rask_ast::Span;
+use rask_ast::ty::TypeExpr;
 
 use rask_types::Type;
 
@@ -364,6 +365,21 @@ impl TypeChecker {
     /// that calls one of these on `self` needs `self` writable.
     pub(super) fn method_writes_self_ty(&self, ty: &Type, method_name: &str) -> bool {
         matches!(self.receiver_self_param(ty, method_name), Some(SelfParam::Mutate | SelfParam::Take))
+    }
+
+    /// `method_mutates_self_ty` asked with the type parameter bounds of the
+    /// place the call was written, for a check that runs after that
+    /// function's bounds went out of scope.
+    pub(super) fn method_mutates_self_ty_under(
+        &mut self,
+        ty: &Type,
+        method_name: &str,
+        bounds: &HashMap<String, Vec<TypeExpr>>,
+    ) -> bool {
+        let saved = std::mem::replace(&mut self.current_type_param_bounds, bounds.clone());
+        let mutates = self.method_mutates_self_ty(ty, method_name);
+        self.current_type_param_bounds = saved;
+        mutates
     }
 
     /// How a method takes its receiver, or `None` while the receiver's type is

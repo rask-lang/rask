@@ -5048,6 +5048,7 @@ impl TypeChecker {
                         kind,
                         method: method.to_string(),
                         span: object.span,
+                        bounds: self.current_type_param_bounds.clone(),
                     });
                 }
             } else if self.method_mutates_self(var_name, method) {
@@ -5125,7 +5126,11 @@ impl TypeChecker {
                         kind,
                         span: object.span,
                         steps,
-                        call: Some((obj_ty_raw.clone(), method.to_string())),
+                        call: Some(super::PendingCall {
+                            recv: obj_ty_raw.clone(),
+                            method: method.to_string(),
+                            bounds: self.current_type_param_bounds.clone(),
+                        }),
                     });
                 }
             }
@@ -8321,7 +8326,7 @@ impl TypeChecker {
             if matches!(ty, Type::Var(_) | Type::Error) {
                 continue;
             }
-            if !self.method_mutates_self_ty(&ty, &pm.method) {
+            if !self.method_mutates_self_ty_under(&ty, &pm.method, &pm.bounds) {
                 continue;
             }
             // PS2: a module-level `const` holding a sync box is package state
@@ -8392,10 +8397,10 @@ impl TypeChecker {
             }
             // A method call writes only if the method does, and a link on the
             // way means it writes the node, not this binding.
-            if let Some((recv, method)) = &pm.call {
-                let recv = self.resolve_named(&self.ctx.apply(recv));
+            if let Some(call) = &pm.call {
+                let recv = self.resolve_named(&self.ctx.apply(&call.recv));
                 if matches!(recv, Type::Var(_) | Type::Error)
-                    || !self.method_mutates_self_ty(&recv, method)
+                    || !self.method_mutates_self_ty_under(&recv, &call.method, &call.bounds)
                     || self.link_node_type(&recv).is_some()
                 {
                     continue;

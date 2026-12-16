@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // `bump` is `mutate self` in the interface, so calling it on a borrowed
 // `h: T` writes the caller's value. A type parameter's bounds say how its
-// methods take `self` (#2159).
+// methods take `self` (#2159), on the value itself, an element of it or a
+// field of it.
 interface Bumpable {
     func bump(mutate self)
 }
@@ -17,7 +18,22 @@ func poke<T: Bumpable>(h: T) {
     h.bump()
 }
 
+func poke_first<T: Bumpable>(v: Vec<T>) {
+    // ERROR: `v` is borrowed, and `bump` writes its element [E0321]
+    v[0].bump()
+}
+
+func poke_entry<T: Bumpable>(m: Map<string, T>) {
+    // ERROR: `m` is borrowed, and `bump` writes its entry [E0321]
+    m["a"].bump()
+}
+
 struct Holder<T> { inner: T }
+
+func poke_inner<T: Bumpable>(h: Holder<T>) {
+    // ERROR: `h` is borrowed, and `bump` writes its field [E0321]
+    h.inner.bump()
+}
 
 extend Holder<T> where T: Bumpable {
     func poke(self) { self.inner.bump() }
