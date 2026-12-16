@@ -1738,6 +1738,9 @@ impl<'a> MirLowerer<'a> {
             StmtKind::Discard { name, .. } => {
                 if let Some(&(local, _)) = self.locals.get(name) {
                     let ty = self.meta(name).and_then(|m| m.checked_type.clone());
+                    if let Some(ty) = &ty {
+                        self.note_carrier_loss(ty, "discard", stmt.span);
+                    }
                     if let Some(ty) = ty.filter(|t| !self.ctx.is_copy(t)) {
                         let cause = self.ctx.move_cause_of(&ty);
                         self.builder.note_moving(local, cause);

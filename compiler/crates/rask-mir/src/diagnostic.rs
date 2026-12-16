@@ -444,7 +444,42 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why("`take` empties the box, which is only sound on the last handle. A `Shared` is single-handle only when its value must be consumed, and the body is checked against each type it's called with [conc.sync/SH9]")
             }
 
-            ElementLostInGenericInstance { chain, param, type_arg, method, kind, at } => {
+            ElementLostInGenericInstance { chain, param, type_arg, method, holder: crate::LossHolder::Heap, at, .. } => {
+                let func = chain.last().map(String::as_str).unwrap_or("?");
+                Diagnostic::error(format!(
+                    "`{}` frees a `Heap`, and this call puts `{}` = `{}` in it",
+                    func, param, type_arg
+                ))
+                .with_code("E0823")
+                .with_primary(self.span, format!("`{}` = `{}` here", param, type_arg))
+                .with_secondary(*at, format!("`{}` frees the block and what it holds, in `{}`", method, func))
+                .with_fix(format!(
+                    "nothing takes a value back out of a `Heap`, so keep the `{}` where it can be taken from: a `{}?` field, a `Vec` or a `Rack`",
+                    type_arg, type_arg
+                ))
+                .with_why(format!(
+                    "`{}` must be consumed, and there are no destructors: freeing the box can't consume what it holds. A generic body is checked against each type it's called with [mem.resource-types/RC5]",
+                    type_arg
+                ))
+            }
+
+            ElementLostInGenericInstance { chain, param, type_arg, method, holder: crate::LossHolder::Itself, at, .. } => {
+                let func = chain.last().map(String::as_str).unwrap_or("?");
+                Diagnostic::error(format!(
+                    "`{}` throws a `{}` away with `{}`, and this call makes it `{}`",
+                    func, param, method, type_arg
+                ))
+                .with_code("E0389")
+                .with_primary(self.span, format!("`{}` = `{}` here", param, type_arg))
+                .with_secondary(*at, format!("`{}` frees it without consuming it, in `{}`", method, func))
+                .with_fix(format!("consume it in `{}` instead, or call it with a value that needn't be consumed", func))
+                .with_why(format!(
+                    "`{}` must be consumed exactly once, and there are no destructors. A generic body is checked against each type it's called with [mem.ownership/D3]",
+                    type_arg
+                ))
+            }
+
+            ElementLostInGenericInstance { chain, param, type_arg, method, kind, at, .. } => {
                 use rask_ast::decl::ElementLoss as L;
                 let func = chain.last().map(String::as_str).unwrap_or("?");
                 let verb = match kind {

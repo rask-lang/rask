@@ -80,7 +80,7 @@ received.process()              // OK: we own it now
 |------|-------------|
 | **D1: Invalidates binding** | Using the binding after `discard` is a compile error |
 | **D2: Non-Copy only** | `discard` on Copy types is a warning (they're trivially cleaned up) |
-| **D3: Not for resources** | `@resource` types must be consumed properly — `discard` on them is a compile error. Use the type's consuming method (`.close()`, `.release()`, etc.) |
+| **D3: Not for resources** | `@resource` types must be consumed properly — `discard` on them is a compile error. Use the type's consuming method (`.close()`, `.release()`, etc.). The same holds for a value that holds one: a `Heap<Tok>`, a `Vec<Tok>`, a struct with a `Tok` field. Freeing the holder can't consume what it holds. In a generic body, `discard t` is checked again for each type it's called with |
 
 <!-- test: skip -->
 ```rask

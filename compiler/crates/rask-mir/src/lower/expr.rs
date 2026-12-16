@@ -2997,6 +2997,14 @@ impl<'a> MirLowerer<'a> {
                 if let (Some(payload), Some(op)) = (heap_payload, arg_operands.first().cloned())
                 {
                     let block = self.as_local(op);
+                    // mem.resources/RC5 in a generic copy: the checker passed
+                    // `drop` on a `Heap<T>` where `T` is no resource, and this
+                    // copy makes the block hold one.
+                    if let Some(e) = arg_expr {
+                        if let Some(ty) = self.ctx.lookup_raw_type(e.id) {
+                            self.note_carrier_loss(&ty, "drop", e.span);
+                        }
+                    }
                     // The check rejects a block that came out of a field: the
                     // aggregate's release owns it (#1202).
                     if let Some(e) = arg_expr {
@@ -5857,6 +5865,39 @@ impl<'a> MirLowerer<'a> {
     /// mem.resources/RC5 in a generic copy: a method that drops or copies
     /// elements, on a container whose elements here must be consumed. The
     /// checker passed the generic body, where `T` is no resource.
+    /// mem.resources/RC5 and mem.ownership/D3 in a generic copy: `drop(h)` or
+    /// `discard x` frees a `Heap<T>` or a container of `T`, which the checker
+    /// passed where `T` is no resource. Freeing can't consume what this copy
+    /// puts inside.
+    pub(super) fn note_carrier_loss(&mut self, ty: &rask_types::Type, method: &str, at: rask_ast::Span) {
+        if !self.builder.instance_is_linear() {
+            return;
+        }
+        use crate::LossHolder as H;
+        let defs = self.ctx.type_defs;
+        let container_args = match ty {
+            rask_types::Type::Generic { base, args } if rask_check::TypeTable::is_obligation_container(&defs.type_name(*base)) => Some(args),
+            _ => None,
+        };
+        let holder = if let Some(payload) = ty.heap_payload() {
+            defs.holds_linear_value(payload.peel_heap()).then_some(H::Heap)
+        } else if let Some(args) = container_args {
+            args.iter()
+                .any(|a| matches!(a, rask_types::GenericArg::Type(t) if defs.holds_linear_value(t)))
+                .then_some(H::Container)
+        } else {
+            defs.is_linear_value(ty).then_some(H::Itself)
+        };
+        if let Some(holder) = holder {
+            self.builder.note_element_loss(crate::ElementLoss {
+                method: method.to_string(),
+                kind: rask_ast::decl::ElementLoss::Drops,
+                holder,
+                at,
+            });
+        }
+    }
+
     fn note_element_loss(&mut self, expr: &Expr, method: &str) {
         if !self.builder.instance_is_linear() {
             return;
@@ -5873,6 +5914,7 @@ impl<'a> MirLowerer<'a> {
             self.builder.note_element_loss(crate::ElementLoss {
                 method: method.to_string(),
                 kind,
+                holder: crate::LossHolder::Container,
                 at: expr.span,
             });
         }

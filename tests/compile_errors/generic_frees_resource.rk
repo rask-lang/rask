@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A generic body may free a `T` it holds when `T` is plain data. Called with
+// a resource, the same body loses it, so the call is refused (#2208).
+import memory.Heap
+
+@resource
+struct Tok { id: i64 }
+
+extend Tok {
+    public func done(take self) -> void { println("done {self.id}") }
+}
+
+func kill<T>(take h: Heap<T>) { drop(h) }
+func toss<T>(take t: T) { discard t }
+func toss_all<T>(take v: Vec<T>) { discard v }
+
+func main() -> void {
+    kill(Heap(5))
+    toss(Vec.from([1, 2]))
+    toss_all(Vec.from([3]))
+
+    // ERROR: `kill` frees a `Heap` holding a `Tok` [E0823]
+    kill(Heap(Tok(id: 1)))
+    // ERROR: `toss` throws a `Tok` away [E0389]
+    toss(Tok(id: 2))
+    // ERROR: `toss_all` drops `Tok`s [E0849]
+    toss_all(Vec.from([Tok(id: 3)]))
+}

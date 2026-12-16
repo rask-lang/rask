@@ -3060,7 +3060,18 @@ impl ToDiagnostic for crate::TypeError {
                 .with_why("`discard` exists to end a value's life before its scope does, which only means something when the value owns memory. A Copy type owns none, so the statement reads as a cost it doesn't pay. It does still put the name out of use, so if that was the point, say so with a comment [mem.ownership/D1, D2]")
             }
 
-            DiscardResourceType { name, ty, span } => {
+            DiscardResourceType { name, ty, carrier: true, span } => {
+                Diagnostic::error(format!(
+                    "cannot `discard` `{}`: this `{}` holds a value that must be consumed",
+                    name, ty
+                ))
+                .with_code("E0389")
+                .with_primary(*span, "freeing it would lose what it holds")
+                .with_fix(format!("take each value out of `{}` and consume it", name))
+                .with_why("there are no destructors, so freeing a box, a struct or a vector can't consume the resource inside it [mem.ownership/D3]")
+            }
+
+            DiscardResourceType { name, ty, span, .. } => {
                 Diagnostic::error(format!(
                     "cannot `discard` resource `{}` of type `{}`",
                     name, ty

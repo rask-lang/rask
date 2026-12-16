@@ -87,7 +87,21 @@ pub struct PlainTake {
 pub struct ElementLoss {
     pub method: String,
     pub kind: rask_ast::decl::ElementLoss,
+    /// What holds the lost value.
+    pub holder: LossHolder,
     pub at: rask_ast::Span,
+}
+
+/// What a generic copy frees along with the value it must consume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LossHolder {
+    /// A container's elements: `v.clear()`, `discard v`.
+    Container,
+    /// A `Heap` block, freed by `drop(h)` or `discard h`. Nothing takes its
+    /// value back out, so the fix differs from a container's.
+    Heap,
+    /// The value itself, thrown away by `discard t`.
+    Itself,
 }
 
 /// One resource field a linear variable owes: `p.b` of a `Pair` holding

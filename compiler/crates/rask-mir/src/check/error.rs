@@ -712,6 +712,7 @@ pub enum OwnershipErrorKind {
         type_arg: String,
         method: String,
         kind: rask_ast::decl::ElementLoss,
+        holder: crate::LossHolder,
         at: Span,
     },
 
