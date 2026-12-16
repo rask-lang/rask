@@ -44,3 +44,25 @@ test "a comparator held in a variable" {
     w.sort_by(f)
     assert w[0] == 3 && w[2] == 1
 }
+
+enum Mark { Dot(f64), Tag(string), Blank }
+
+func mark_name(m: Mark) -> string {
+    match m {
+        Mark.Dot(r) => return "d{r}",
+        Mark.Tag(t) => return "t{t}",
+        Mark.Blank => return "b",
+    }
+}
+
+func reversed(a: Mark, b: Mark) -> Ordering {
+    return b.compare(a)
+}
+
+test "sort_by with a named comparator over an enum" {
+    mut s: Vec<Mark> = [Mark.Blank, Mark.Tag("b"), Mark.Dot(2.0), Mark.Tag("a")]
+    s.sort_by(reversed)
+    mut line = ""
+    for m in s { line = "{line} {mark_name(m)}" }
+    assert line == " b tb ta d2"
+}

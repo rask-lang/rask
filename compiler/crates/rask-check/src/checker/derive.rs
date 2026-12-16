@@ -261,36 +261,45 @@ impl TypeChecker {
     /// One lexicographic step: return the order if this pair decides it.
     ///
     /// `if a < b { return Ordering.Less }`, `if a > b { return Ordering.Greater }`.
-    /// A tuple has no `<` (the wrappers are operator-only for `==`), so one is
-    /// ordered through its own compare: `let c = compare(a, b)`, and `c`
-    /// returned unless it is `Ordering.Equal`.
+    /// Two kinds are ordered through their own compare instead: `let c =
+    /// a.compare(b)`, and `c` returned unless it is `Ordering.Equal`.
+    /// - A tuple has no `<` (the wrappers are operator-only for `==`).
+    /// - A float's `<` is IEEE, where NaN is neither less nor greater and
+    ///   `-0.0` equals `0.0`. `compare` is the total order (type.operators/ORD3),
+    ///   so a derived `compare` that went through `<` called NaN equal to
+    ///   everything and sorted a vector holding one out of order.
     fn compare_step(&mut self, a: Expr, b: Expr, ty: &Type) -> Vec<Stmt> {
-        if let Type::Tuple(_) = ty {
-            if let Some(cmp) = self.wrapper_fns(ty).compare {
-                let order = self.call_wrapper(&cmp, vec![a, b]);
-                let c = self.fresh_name();
-                let bind = self.stmt(StmtKind::Let {
-                    name: c.clone(),
-                    name_span: SP,
-                    ty: None,
-                    init: order,
-                });
-                let ce = self.ident(&c);
-                let equal = self.ordering("Equal");
-                let decided = self.op(ce, BinOp::Eq, equal);
-                let not = self.expr(ExprKind::Unary {
-                    op: rask_ast::expr::UnaryOp::Not,
-                    operand: Box::new(decided),
-                });
-                let ret_c = self.ident(&c);
-                let then = self.ret_block(ret_c);
-                let check = self.expr_stmt(ExprKind::If {
-                    cond: Box::new(not),
-                    then_branch: Box::new(then),
-                    else_branch: None,
-                });
-                return vec![bind, check];
-            }
+        let order = match ty {
+            Type::Tuple(_) => self
+                .wrapper_fns(ty)
+                .compare
+                .map(|cmp| self.call_wrapper(&cmp, vec![a.clone(), b.clone()])),
+            Type::F32 | Type::F64 => Some(self.method_call(a.clone(), "compare", vec![b.clone()])),
+            _ => None,
+        };
+        if let Some(order) = order {
+            let c = self.fresh_name();
+            let bind = self.stmt(StmtKind::Let {
+                name: c.clone(),
+                name_span: SP,
+                ty: None,
+                init: order,
+            });
+            let ce = self.ident(&c);
+            let equal = self.ordering("Equal");
+            let decided = self.op(ce, BinOp::Eq, equal);
+            let not = self.expr(ExprKind::Unary {
+                op: rask_ast::expr::UnaryOp::Not,
+                operand: Box::new(decided),
+            });
+            let ret_c = self.ident(&c);
+            let then = self.ret_block(ret_c);
+            let check = self.expr_stmt(ExprKind::If {
+                cond: Box::new(not),
+                then_branch: Box::new(then),
+                else_branch: None,
+            });
+            return vec![bind, check];
         }
         let mut out = Vec::new();
         for (op, answer) in [(BinOp::Lt, "Less"), (BinOp::Gt, "Greater")] {

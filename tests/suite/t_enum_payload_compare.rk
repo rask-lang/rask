@@ -47,3 +47,24 @@ test "a vector sorts by it" {
     }
     assert names.join(";") == "circle 3;rect 1x7;rect 2x1;label x;empty"
 }
+
+enum Reading { Temp(f64), Count(u64) }
+
+struct Pair { left: u64, right: f32 }
+
+test "a float payload orders by compare's total order, operators included" {
+    let zero = 0.0
+    let nan = zero / zero
+    assert Reading.Temp(nan).compare(Reading.Temp(1.0)) == Ordering.Greater
+    assert Reading.Temp(nan) > Reading.Temp(1.0)
+    assert Reading.Temp(-0.0) < Reading.Temp(0.0)
+    mut v: Vec<Reading> = [Reading.Temp(nan), Reading.Temp(3.0), Reading.Temp(-1.0)]
+    v.sort()
+    assert v[0] == Reading.Temp(-1.0) && v[1] == Reading.Temp(3.0)
+}
+
+test "a u64 field orders with < and >" {
+    assert Reading.Count(5) > Reading.Count(1)
+    assert Pair(left: 1, right: 2.0) < Pair(left: 2, right: 0.0)
+    assert Pair(left: 18446744073709551615, right: 0.0) > Pair(left: 1, right: 0.0)
+}
