@@ -725,7 +725,13 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                             give(&value, &mut ev, &mut before);
                             ev.push(Event::Make(cell));
                         }
-                        (_, Some(v)) => ev.push(Event::Alias { dst: cell, src: v }),
+                        (_, Some(v)) => {
+                            ev.push(Event::Alias { dst: cell, src: v });
+                            // A copy as `x = y` is: `mut v = mk().items`
+                            // then `vv(mutate v)` writes the cell, which
+                            // splits the field from the temporary (#2258).
+                            copies.push((cell, v));
+                        }
                         _ => {
                             give(&value, &mut ev, &mut before);
                             ev.push(Event::Other(cell));

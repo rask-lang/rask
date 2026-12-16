@@ -399,7 +399,7 @@ impl<'a> MirLowerer<'a> {
                 matches!(
                     t,
                     MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Array { .. }
-                        | MirType::Buffer | MirType::Container(_)
+                        | MirType::Buffer | MirType::Container(_) | MirType::Heap(_)
                         | MirType::InterfaceObject { .. }
                 ) || (closures && matches!(t, MirType::FuncPtr(_)))
             })
@@ -2148,6 +2148,19 @@ impl<'a> MirLowerer<'a> {
         match &expr.kind {
             ExprKind::Ident(name) => {
                 let Some((id, ty)) = self.locals.get(name).cloned() else { return Ok(None) };
+                // A `mutate h: Heap<T>` holds the caller's slot: the block is
+                // what the slot names now.
+                let through = self.local_meta.get(name).and_then(|m| m.scalar_through_ptr.clone());
+                if let Some(heap @ MirType::Heap(_)) = through {
+                    let MirType::Heap(inner) = &heap else { unreachable!() };
+                    let inner = (**inner).clone();
+                    let block = self.builder.alloc_temp(heap);
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                        dst: block,
+                        rvalue: MirRValue::Deref(MirOperand::Local(id)),
+                    }));
+                    return Ok(Some((MirOperand::Local(block), inner)));
+                }
                 Ok(match ty {
                     MirType::Heap(inner) => Some((MirOperand::Local(id), *inner)),
                     MirType::Link(_) => Some((MirOperand::Local(id), ty)),
@@ -2854,6 +2867,10 @@ impl<'a> MirLowerer<'a> {
             _ => None,
         };
 
+        // Whether a part was taken: then the destructure hands on all of
+        // the tuple, as `let x = t` would. Copy parts alone are only read,
+        // so `let (a, b) = t` on a borrowed `(i32, i32)` stays legal.
+        let mut took_part = false;
         for (i, name) in names.iter().enumerate() {
             let elem_ty = if is_channel_create {
                 super::channel_half_ty(if i == 0 { "rask_channel_get_tx" } else { "rask_channel_get_rx" })
@@ -2905,6 +2922,7 @@ impl<'a> MirLowerer<'a> {
                         },
                     }));
                     self.builder.note_part_addr(addr, base, i as u32);
+                    took_part = true;
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                         dst: Some(local_id),
                         func: crate::runtime_ops::field_take(),
@@ -2914,7 +2932,7 @@ impl<'a> MirLowerer<'a> {
                         ],
                     }));
                 }
-                if i + 1 == names.len() {
+                if took_part && i + 1 == names.len() {
                     self.builder.note_destructure(local_id, base);
                 }
             } else {
@@ -4380,7 +4398,7 @@ pub(crate) fn mutate_param_by_pointer(ty: &MirType) -> bool {
 /// own header — `data` overwritten, `len` left from the old vector, which is
 /// why `xs.len()` still answered 1 after the whole thing was replaced.
 pub(crate) fn is_runtime_handle(ty: &MirType) -> bool {
-    matches!(ty, MirType::Ptr | MirType::RawPtr | MirType::Container(_))
+    matches!(ty, MirType::Ptr | MirType::RawPtr | MirType::Container(_) | MirType::Heap(_))
 }
 
 /// Does this `mutate` parameter need a pointer of its own?

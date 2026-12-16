@@ -402,7 +402,7 @@ pub struct MirFunction {
     /// p.f` before `p.f = …`, mem.parameters/PM7), by the local the take
     /// lands in. Until the refill the field is empty: nothing may read it.
     pub field_moves: std::collections::BTreeMap<LocalId, FieldMove>,
-    /// `let (a, b) = t` on a tuple that moves: the last name bound, to the
+    /// `let (a, b) = t` that takes a part of `t`: the last name bound, to the
     /// tuple it was bound from. The destructure hands all of `t` on.
     pub destructures: std::collections::BTreeMap<LocalId, LocalId>,
     /// Locals holding a module const's value. Every function reads the

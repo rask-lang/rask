@@ -390,9 +390,24 @@ pub fn run(func: &mut MirFunction, target: rask_ast::Target) -> AddrTaken {
                 continue;
             }
 
+            let span = stmt.span;
+            // `drop(h)` on a `Heap` releases the payload the handle points
+            // at: a release of some other type than the local's own goes
+            // through its value, so with `h` in memory it needs the load.
+            // Released as its own type, the slot is what's released.
+            if let MirStmtKind::ReleaseSlot { addr, ty, .. } = &mut stmt.kind {
+                if load_on_read.contains(addr) && *ty != ty_of(*addr) {
+                    let tmp = new_temp(&ty_of(*addr), *addr, &mut fresh);
+                    out.push(MirStmt::new(
+                        MirStmtKind::Assign { dst: tmp, rvalue: MirRValue::Deref(MirOperand::Local(*addr)) },
+                        span,
+                    ));
+                    *addr = tmp;
+                }
+            }
+
             // Reads first, so a statement that both reads and writes the same
             // local loads the old value before storing the new one.
-            let span = stmt.span;
             uses::visit_stmt_use_locals_mut(&mut stmt, &mut |id, kind| {
                 if kind == UseKind::AddressOf || !load_on_read.contains(id) {
                     return;
