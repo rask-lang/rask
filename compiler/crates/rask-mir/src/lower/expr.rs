@@ -1704,7 +1704,9 @@ impl<'a> MirLowerer<'a> {
                 else_branch,
             } => {
                 let is_stmt = self.discards_value(expr);
-                self.lower_if(cond, then_branch, else_branch.as_deref(), is_stmt)
+                let lowered = self.lower_if(cond, then_branch, else_branch.as_deref(), is_stmt)?;
+                self.note_joined_linear(expr, is_stmt, &lowered.0);
+                Ok(lowered)
             }
 
             // Match expression (spec L2)
@@ -1716,7 +1718,9 @@ impl<'a> MirLowerer<'a> {
                 let outer = std::mem::replace(&mut self.matched_var, var);
                 let lowered = self.lower_match(scrutinee, arms, is_stmt);
                 self.matched_var = outer;
-                lowered
+                let lowered = lowered?;
+                self.note_joined_linear(expr, is_stmt, &lowered.0);
+                Ok(lowered)
             }
 
             // Block expression
@@ -1792,7 +1796,9 @@ impl<'a> MirLowerer<'a> {
             // If-let (if expr is Pattern { then } else { else })
             ExprKind::IfLet { expr: tested, pattern, then_branch, else_branch, else_binding } => {
                 let is_stmt = self.discards_value(expr);
-                self.lower_if_let(tested, pattern, then_branch, else_branch.as_deref(), else_binding.as_deref(), is_stmt)
+                let lowered = self.lower_if_let(tested, pattern, then_branch, else_branch.as_deref(), else_binding.as_deref(), is_stmt)?;
+                self.note_joined_linear(expr, is_stmt, &lowered.0);
+                Ok(lowered)
             }
 
             // Pattern test (expr is Pattern) — evaluates to bool
@@ -11793,6 +11799,16 @@ impl<'a> MirLowerer<'a> {
     /// dropped as soon as it's made, a block's last value unless the block
     /// hands it on. A bare name is a variable, owed where it was bound, and
     /// a field of one (`p.b`) is owed by its owner, field by field.
+    /// The local an `if`/`match` joins its arms' values in owes a consume
+    /// of its own when the value is linear: each arm's value pays its debt
+    /// by moving there (`check::moves`), and the join pays by moving on. A
+    /// statement's value is noted where the statement is lowered.
+    fn note_joined_linear(&mut self, e: &Expr, is_stmt: bool, value: &MirOperand) {
+        if !is_stmt {
+            self.note_unnamed_linear(e, value);
+        }
+    }
+
     pub(super) fn note_unnamed_linear(&mut self, e: &Expr, value: &MirOperand) {
         let (MirOperand::Local(l), Some(ty)) = (value, self.checked_type_of(e)) else { return };
         let mut place = e;

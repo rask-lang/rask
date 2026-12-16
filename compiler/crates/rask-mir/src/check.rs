@@ -757,6 +757,13 @@ impl Frame<'_> {
         })
     }
 
+    /// What handing `op` on pays: a variable, or a fresh linear value
+    /// nothing names yet, which owes a consume where it was made
+    /// (`note_unnamed_linear`).
+    fn op_owed(&self, op: &MirOperand) -> Option<LocalId> {
+        self.op_variable(op).or_else(|| uses::operand_local(op).and_then(|l| self.linear(l)))
+    }
+
     fn op_variable(&self, op: &MirOperand) -> Option<LocalId> {
         uses::operand_local(op).and_then(|l| self.variable(l))
     }
@@ -835,9 +842,11 @@ impl Frame<'_> {
                     .collect()
             }
             // `x = x` hands nothing on. A fresh linear value nothing names
-            // yet (a block's last value, an arm's) is owed where it was made,
-            // so handing it into the `if`/`match` result or a `let` pays that
-            // debt: `let t = if c { mk(1) } else { mk(2) }` drops nothing.
+            // yet (a block's last value, an arm's, an `if`'s or a `match`'s)
+            // owes a consume where it was made, and handing it on pays it:
+            // `let t = if c { mk(1) } else { mk(2) }` moves each arm's value
+            // into the `if`'s, and that into `t`. Read in place, it stays
+            // owed: `(if c { mk(1) } else { mk(2) }).id` drops one.
             _ => {
                 let dst = match kind {
                     MirStmtKind::Assign { dst, .. } => Some(*dst),
@@ -845,7 +854,7 @@ impl Frame<'_> {
                 };
                 self.handed_on(kind)
                     .into_iter()
-                    .filter_map(|op| self.op_variable(op).or_else(|| uses::operand_local(op).and_then(|l| self.linear(l))))
+                    .filter_map(|op| self.op_owed(op))
                     .filter(|v| Some(*v) != dst)
                     .collect()
             }
@@ -2282,7 +2291,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                 if let Some(l) = uses::operand_local(a) {
                     read(l, stmt.span, state, report);
                 }
-                if let Some(v) = frame.op_variable(a).filter(|_| frame.gives(func, i)) {
+                if let Some(v) = frame.op_owed(a).filter(|_| frame.gives(func, i)) {
                     frame.give(v, stmt.span, Some(&func.name), state, report);
                 }
             }
@@ -2402,7 +2411,10 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
         read(l, block.terminator.span, state, report);
     }
     if let MirTerminatorKind::Return { value } | MirTerminatorKind::CleanupReturn { value, .. } = &block.terminator.kind {
-        if let Some(v) = value.as_ref().and_then(|op| frame.op_variable(op)) {
+        // A fresh linear value returned (`return if c { mk(1) } else { mk(2) }`)
+        // goes to the caller, debt and all.
+        let returned = value.as_ref().and_then(|op| frame.op_owed(op));
+        if let Some(v) = returned {
             frame.give_back(v, block.terminator.span, state, report);
         }
         if let Some(op) = value {
