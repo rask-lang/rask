@@ -945,6 +945,37 @@ fn compile_error_output(name: &str) -> (bool, String) {
     (!out.status.success(), combined)
 }
 
+/// A rejected literal stays in the token stream as an empty one of its kind,
+/// so the escape error is the only error on the line (#1644).
+#[test]
+fn a_bad_escape_is_the_only_error() {
+    let (failed, out) = compile_error_output("bad_escape_alone.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("error[").count(), 1, "{out}");
+    assert!(out.contains("error[E0003]"), "{out}");
+}
+
+/// A keyword where a name goes says so, spelled as written (#1582).
+#[test]
+fn a_keyword_as_a_name_says_it_is_a_keyword() {
+    let (failed, out) = compile_error_output("keyword_as_name.rk");
+    assert!(failed, "{out}");
+    assert!(out.contains("`none` is a keyword, so it can't be a name"), "{out}");
+    assert!(!out.contains("'None'"), "the lexer's token name, not the source:\n{out}");
+}
+
+/// `i32(x)` gets a fix that fits the two types: nothing when the value fits
+/// on its own, `as` when every value fits, a named policy otherwise (#1577).
+#[test]
+fn a_primitive_type_called_names_the_conversion() {
+    let (failed, out) = compile_error_output("primitive_type_called.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("error[E0345]").count(), 3, "{out}");
+    assert!(out.contains("`x.to<i32>()` fails"), "narrowing names a policy:\n{out}");
+    assert!(out.contains("`f as f64` is the whole conversion"), "lossless is `as`:\n{out}");
+    assert!(out.contains("drop the call: an `i32` becomes an `i64`"), "widening is implicit:\n{out}");
+}
+
 /// A newtype's wrap and unwrap hints name its own wrapped type, and only show
 /// up when the other side is that type. `Money` (over `i64`) against `Board`
 /// used to suggest `.value`, which gives an `i64`, not a `Board`.

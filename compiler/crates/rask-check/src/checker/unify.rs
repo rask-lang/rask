@@ -1539,9 +1539,12 @@ impl TypeChecker {
         &mut self,
         param_ty: &Type,
         arg_ty: &Type,
-        value_node: Option<rask_ast::NodeId>,
-        span: Span,
+        value: Option<(rask_ast::NodeId, Span)>,
+        call_span: Span,
     ) -> Result<bool, TypeError> {
+        // A mismatch points at the argument, not the whole call.
+        let value_node = value.map(|(node, _)| node);
+        let span = value.map_or(call_span, |(_, span)| span);
         if let Some(node) = value_node {
             let applied = self.ctx.apply(param_ty);
             let peeled = applied.as_option().cloned().unwrap_or_else(|| applied.clone());
@@ -1558,13 +1561,13 @@ impl TypeChecker {
         )
     }
 
-    /// The expression filling parameter `i` of the method call `call`. `None`
-    /// when a default fills it.
-    pub(super) fn method_arg_node(
+    /// The expression filling parameter `i` of the method call `call`, and
+    /// where it's written. `None` when a default fills it.
+    pub(super) fn method_arg(
         &self,
         call: Option<rask_ast::NodeId>,
         i: usize,
-    ) -> Option<rask_ast::NodeId> {
+    ) -> Option<(rask_ast::NodeId, Span)> {
         let call = call?;
         let written = self.written_arg_for(call, i)?;
         self.method_call_args.get(&call)?.get(written).copied()

@@ -8,7 +8,7 @@ use rask_ast::{NodeId, Span};
 use rask_resolve::{SymbolId, SymbolKind};
 
 use rask_types::TypeDef;
-use super::errors::{IndexErrorKind, InvalidCastClass, TypeError};
+use super::errors::{FreeConversion, IndexErrorKind, InvalidCastClass, TypeError};
 use super::inference::{LiteralKind, TypeConstraint};
 use super::parse_type::resolve_type_expr;
 use rask_ast::ty::TypeExpr;
@@ -3477,6 +3477,42 @@ impl TypeChecker {
                 return Type::Error;
             }
 
+            // `i32(x)`: a primitive's name is a type, not a function. Left
+            // alone it type-checked whenever the slot named the type, then
+            // failed on both backends (#1577).
+            let names_a_type = callee.map_or(true, |sym| {
+                matches!(
+                    self.resolved.symbols.get(sym).map(|s| &s.kind),
+                    None | Some(SymbolKind::BuiltinType { .. })
+                )
+            });
+            if names_a_type {
+                if let Some(target) = Self::primitive_type_named(name) {
+                    let from = match args {
+                        [arg] => {
+                            let ty = self.infer_expr(&arg.expr);
+                            Some(self.ctx.apply(&ty))
+                        }
+                        _ => {
+                            for arg in args { self.infer_expr(&arg.expr); }
+                            None
+                        }
+                    };
+                    let value = match args {
+                        [arg] => arg.expr.name().map(str::to_string),
+                        _ => None,
+                    };
+                    let from = from.filter(|t| !matches!(t, Type::Var(_) | Type::Error));
+                    let conversion = match from.as_ref() {
+                        Some(f) if *f == target || Self::is_integer_widening(f, &target) => FreeConversion::Implicit,
+                        Some(f) if prim_of(f).zip(prim_of(&target)).is_some_and(|(s, t)| as_cast_is_lossless(f, &target, s, t)) => FreeConversion::As,
+                        _ => FreeConversion::NeedsPolicy,
+                    };
+                    self.errors.push(TypeError::PrimitiveTypeCalled { target, from, conversion, value, span });
+                    return Type::Error;
+                }
+            }
+
             // transmute(val) — reinterpret bits, requires unsafe
             if name == "transmute" {
                 self.unsafe_ops.push((span, super::UnsafeCategory::Transmute));
@@ -3843,7 +3879,7 @@ impl TypeChecker {
                     let arg_ty = self.infer_expr_expecting(&arg.expr, param);
                     // OPT6: optional parameters widen bare arguments. Bind
                     // position keeps non-optional sums strict (ER11).
-                    self.coerce_into_node(CoercionSite::Argument, arg_ty, param.clone(), Some(arg.expr.id), span);
+                    self.coerce_into_node(CoercionSite::Argument, arg_ty, param.clone(), Some(arg.expr.id), arg.expr.span);
                 }
 
                 // AT6: `func doubled<T: Mul<f64>>(x: T) -> T.Out` answers with
@@ -4986,7 +5022,7 @@ impl TypeChecker {
         type_args: Option<&[TypeExpr]>,
         span: Span,
     ) -> Type {
-        self.method_call_args.insert(call_id, args.iter().map(|a| a.expr.id).collect());
+        self.method_call_args.insert(call_id, args.iter().map(|a| (a.expr.id, a.expr.span)).collect());
         let written = match object.name() {
             Some(o) => format!("{o}.{method}"),
             None => method.to_string(),
@@ -5564,7 +5600,7 @@ impl TypeChecker {
         }
         // The argument nodes, so a parameter that boxes (`any Writer`) can
         // record its coercion once the call resolves (`coerce_arg`).
-        self.method_call_args.insert(call_id, args.iter().map(|a| a.expr.id).collect());
+        self.method_call_args.insert(call_id, args.iter().map(|a| (a.expr.id, a.expr.span)).collect());
         let slots = self.stub_static_param_types(module, function);
         let arg_types: Vec<_> = args
             .iter()

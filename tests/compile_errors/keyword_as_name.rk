@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a keyword used as a variable name (E0100)
+//
+// This used to say "Expected name, found 'None'", naming the lexer's token
+// instead of what was written, with a fix ("names start with a letter")
+// that `none` already meets (#1582).
+
+func main() {
+    // ERROR: none is a keyword [E0100]
+    let none = 1
+    println("{none}")
+}

@@ -6388,6 +6388,16 @@ impl std::error::Error for ParseError {}
 
 impl ParseError {
     fn expected(expected: &str, found: &TokenKind, span: Span) -> Self {
+        if matches!(expected, "a name" | "identifier") {
+            if let Some(word) = found.keyword() {
+                return Self {
+                    span,
+                    message: format!("`{word}` is a keyword, so it can't be a name"),
+                    hint: Some(format!("pick another name, like `{word}_value`")),
+                    why: Some(format!("the parser reads `{word}` as the keyword wherever it appears")),
+                };
+            }
+        }
         let message = format_expected_message(expected, found);
         let hint = crate::hints::for_expected(expected, found).map(String::from);
         Self { span, message, hint, why: None }
@@ -6452,8 +6462,6 @@ fn format_expected_message(expected: &str, found: &TokenKind) -> String {
     }
 }
 
-/// How a keyword token is spelled in source. `None` for anything that isn't a
-/// keyword. Used where keywords are allowed as names (field and method
 /// Keywords the expression parser accepts in prefix position. A function named
 /// with one of these is shadowed at every call site; a function named with any
 /// other keyword doesn't parse at all. The two need different explanations.

@@ -44,7 +44,7 @@ pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConvers
 pub use type_table::{primitive_spelling, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook};
 pub use operators::{operator_interface, OperatorTarget};
 pub use inference::{TypeConstraint, InferenceContext};
-pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, MapKeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch};
+pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, MapKeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion};
 pub use parse_type::resolve_type_expr;
 
 pub use generics::{bind_header_pattern, bind_header_patterns, header_pattern_names};
@@ -298,7 +298,7 @@ pub struct TypeChecker {
     /// Each method call's argument nodes, in order. Method arguments are
     /// checked as types inside the solver; this is how a coercion decided
     /// there finds the expression it applies to.
-    pub(super) method_call_args: HashMap<NodeId, Vec<NodeId>>,
+    pub(super) method_call_args: HashMap<NodeId, Vec<(NodeId, rask_ast::Span)>>,
     /// A collection filling a `Sequence<E>` slot (SEQ48): value node → the
     /// node of the `as_sequence()` call that wraps it.
     pub(super) sequence_coercions: HashMap<NodeId, NodeId>,

@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a primitive type called like a function (E0345)
+//
+// `i32(x)` isn't a conversion in Rask; conversions are methods that say
+// what happens when the value doesn't fit. This used to report "undefined
+// function `i32`" (#1577).
+
+func main() {
+    let x: i64 = 300
+    // ERROR: a type, not a function [E0345]
+    let y: i32 = i32(x)
+    let f: f32 = 1.5
+    // ERROR: a type, not a function [E0345]
+    let g = f64(f)
+    let small: i32 = 7
+    // ERROR: a type, not a function [E0345]
+    let wide = i64(small)
+    println("{y} {g} {wide}")
+}
