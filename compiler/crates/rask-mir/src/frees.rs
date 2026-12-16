@@ -924,16 +924,41 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         all_events.push(events);
     }
 
+    // A copy of a part is that part. A name written from two different
+    // places is neither: match arms that each move a field out into the
+    // same result, `Poly(v) => v` and `Name(_, v) => v`, read different
+    // offsets. Taking the last one emptied `Name`'s slot in both arms, so
+    // `Poly`'s vector was handed on and also freed with the enum. A name is
+    // decided once every name it's copied from is.
+    let mut sources: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
+    for (dst, src) in &copies {
+        sources.entry(*dst).or_default().push(*src);
+    }
+    let mut not_part: HashSet<LocalId> = HashSet::new();
     loop {
-        let found: Vec<(LocalId, Part)> = copies
-            .iter()
-            .filter(|(dst, _)| !parts.contains_key(dst))
-            .filter_map(|(dst, src)| parts.get(src).map(|p| (*dst, *p)))
-            .collect();
-        if found.is_empty() {
+        let mut grew = false;
+        for (dst, srcs) in &sources {
+            if parts.contains_key(dst) || not_part.contains(dst) {
+                continue;
+            }
+            let settled = |s: &LocalId| parts.contains_key(s) || not_part.contains(s) || !sources.contains_key(s);
+            if !srcs.iter().all(settled) {
+                continue;
+            }
+            let first = parts.get(&srcs[0]).copied();
+            match first {
+                Some(p) if srcs.iter().all(|s| parts.get(s).is_some_and(|q| q.same_slot(&p))) => {
+                    parts.insert(*dst, p);
+                }
+                _ => {
+                    not_part.insert(*dst);
+                }
+            }
+            grew = true;
+        }
+        if !grew {
             break;
         }
-        parts.extend(found);
     }
     // A rewrite splits a part from its struct only where the part has bytes
     // of its own: a copy, or a field loaded out. A field read by address is
@@ -1200,6 +1225,12 @@ struct Part {
     offset: u32,
     size: u32,
     by_address: bool,
+}
+
+impl Part {
+    fn same_slot(&self, other: &Part) -> bool {
+        self.root == other.root && self.offset == other.offset && self.size == other.size
+    }
 }
 
 /// Where `offset` in `root` really sits. A field of a field reads the outer
