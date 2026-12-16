@@ -16,6 +16,27 @@ func looped() -> i64 {
     return f(1)
 }
 
+// A `break` that only leaves an inner loop, or sits in a closure, doesn't
+// leave the outer `loop`, so it still can't fall through.
+func inner_break(limit: i64) -> i64 {
+    mut n = 0
+    loop {
+        for i in 0..10 {
+            if i == limit { break }
+            n += 1
+        }
+        let stop = |k: i64| {
+            loop {
+                if k > 0 { return k }
+                break
+            }
+            return 0
+        }
+        if n > 0 { return n + stop(1) }
+        n += 1
+    }
+}
+
 func matched() -> i64 {
     let f = |x: i64| {
         match x {
@@ -29,4 +50,5 @@ func matched() -> i64 {
 test "closures that return on every path" {
     assert looped() == 4
     assert matched() == 11
+    assert inner_break(3) == 4
 }

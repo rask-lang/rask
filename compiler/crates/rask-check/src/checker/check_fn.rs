@@ -816,9 +816,10 @@ impl TypeChecker {
         match &stmt.kind {
             StmtKind::Return(_) => true,
             StmtKind::Expr(expr) => self.expr_always_returns(expr),
-            // An unconditional loop either returns or diverges — either way,
-            // code after it is unreachable and the function has a return path.
-            StmtKind::Loop { .. } => true,
+            // A `loop` no `break` leaves either returns or runs forever, so
+            // control never reaches past it. One a `break` leaves falls
+            // through, and a function ending there has no value to give.
+            StmtKind::Loop { label, body } => !Self::loop_can_break(label.as_deref(), body),
             _ => false,
         }
     }
