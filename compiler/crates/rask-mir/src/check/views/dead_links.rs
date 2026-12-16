@@ -23,6 +23,7 @@ use std::collections::HashMap;
 
 use super::deleting::Links;
 use super::graph::Edges;
+use super::rack_flow::RackFlow;
 use super::{Frame, Program};
 use crate::analysis::{cfg, uses};
 use crate::check::{keeps_arg, Finding, LinkLoss, Modes};
@@ -88,7 +89,8 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 None => Vec::new(),
             };
         }
-        match deletes(stmt, &program.deleting, modes, &is_link, &is_rack, &holds_rack) {
+        let racks = Racks { params: &program.rack_params, flow: &program.rack_flow };
+        match deletes(stmt, &program.deleting, &racks, modes, &is_link, &is_rack, &holds_rack) {
             Some(Deletes::Named(victim)) => named_delete(victim),
             Some(Deletes::Every) => every(LinkLoss::Revoked),
             Some(Deletes::Left) => every(LinkLoss::RackLeft),
@@ -174,9 +176,17 @@ enum Deletes {
     Unnamed,
 }
 
+/// What this program's functions do with a rack handed to them.
+pub(super) struct Racks<'a> {
+    /// Which parameters' declared types hold a rack.
+    pub params: &'a HashMap<String, Vec<bool>>,
+    pub flow: &'a RackFlow,
+}
+
 fn deletes(
     stmt: &MirStmt,
     deleting: &HashMap<String, Vec<bool>>,
+    racks: &Racks,
     modes: &Modes,
     is_link: &dyn Fn(LocalId) -> bool,
     is_rack: &dyn Fn(LocalId) -> bool,
@@ -190,12 +200,18 @@ fn deletes(
     if f.nodes_gone.is_some() || f.shape.is_some_and(|s| s.empties()) && arg(0).is_some_and(is_rack) {
         return Some(Deletes::Every);
     }
-    // A rack given to a function frees its nodes when that function's
-    // scope ends, before the caller's links do. Storing one in a container
-    // only moves it, so a stdlib call kills links only when it consumes its
-    // receiver.
+    // A rack given to a function that frees it, or may, frees its nodes
+    // before the caller's links die. One the callee stores or hands back
+    // lives on. Storing one in a container only moves it, so a stdlib call
+    // kills links only when it consumes its receiver.
+    let rack_param = |i: usize| racks.params.get(&f.name).is_some_and(|p| p.get(i) == Some(&true));
     let gives_rack = |i: usize| {
-        arg(i).is_some_and(holds_rack) && keeps_arg(modes, f, i) && (f.shape.is_none() || i == 0)
+        arg(i).is_some_and(|l| holds_rack(l) || rack_param(i))
+            && keeps_arg(modes, f, i)
+            && match f.shape {
+                Some(_) => i == 0,
+                None => racks.flow.frees(&f.name, i).unwrap_or(true),
+            }
     };
     if (0..args.len()).any(gives_rack) {
         return Some(Deletes::Every);
@@ -226,6 +242,7 @@ pub enum Kill {
 pub(super) fn closure_kills(
     frame: &Frame,
     deleting: &HashMap<String, Vec<bool>>,
+    racks: &Racks,
     modes: &Modes,
     edges: &Edges,
 ) -> Option<Kill> {
@@ -258,7 +275,7 @@ pub(super) fn closure_kills(
     let mut offsets = Vec::new();
     let mut unnamed = false;
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
-        match deletes(stmt, deleting, modes, &is_link, &is_rack, &holds_rack) {
+        match deletes(stmt, deleting, racks, modes, &is_link, &is_rack, &holds_rack) {
             Some(Deletes::Every | Deletes::Left) => return Some(Kill::Every),
             Some(Deletes::Unnamed) => unnamed = true,
             Some(Deletes::Named(victim)) => match capture_of(victim) {

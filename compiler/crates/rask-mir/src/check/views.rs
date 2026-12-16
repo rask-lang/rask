@@ -26,6 +26,7 @@ pub use graph::Edges;
 mod tasks;
 mod exclusive;
 mod deleting;
+pub(crate) mod rack_flow;
 mod dead_links;
 mod node_writes;
 mod pointers;
@@ -141,6 +142,8 @@ pub struct Program {
     pub link_kills: HashMap<String, dead_links::Kill>,
     /// Per function, which parameters' declared types hold a rack.
     pub rack_params: HashMap<String, Vec<bool>>,
+    /// What each function does with a rack handed to it by `take`.
+    pub rack_flow: rack_flow::RackFlow,
     pub view_captures: node_writes::ViewCaptures,
 }
 
@@ -171,14 +174,17 @@ impl Program {
                 (f.name.clone(), f.params.iter().map(|p| declared(p.id)).collect())
             })
             .collect();
+        let rack_flow = rack_flow::rack_flow_of(fns, &rack_params, &deleting, modes);
+        let racks = dead_links::Racks { params: &rack_params, flow: &rack_flow };
         let link_kills = frames
             .iter()
-            .filter_map(|f| Some((f.func.name.clone(), dead_links::closure_kills(f, &deleting, modes, &edges)?)))
+            .filter_map(|f| Some((f.func.name.clone(), dead_links::closure_kills(f, &deleting, &racks, modes, &edges)?)))
             .collect();
         Program {
             view_captures: node_writes::view_captures_of(fns),
             deleting,
             rack_params,
+            rack_flow,
             link_kills,
             pointer_returns,
             pointer_stores,
