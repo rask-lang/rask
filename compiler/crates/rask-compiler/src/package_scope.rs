@@ -334,15 +334,14 @@ pub fn expand_stdlib_globs(decls: &mut Vec<Decl>) {
     decls.extend(written);
 }
 
-/// What `import module.name` can name: the module's types and enums, its free
-/// functions, and the public functions in its namespace (`math.sin`). Not its
-/// interfaces, which are in scope whether imported or not.
+/// What `import module.name` can name: the module's types, enums and
+/// interfaces, its free functions, and the public functions in its namespace
+/// (`math.sin`).
 fn stdlib_members(module: &str) -> std::collections::BTreeSet<String> {
     let exports = rask_stdlib::modules::exports(module);
     let namespace = rask_stdlib::StubRegistry::load();
     exports
         .names()
-        .filter(|n| !exports.interfaces.iter().any(|i| i == n))
         .map(str::to_string)
         .chain(namespace.methods(module).iter().filter(|m| m.is_pub).map(|m| m.name.clone()))
         .collect()

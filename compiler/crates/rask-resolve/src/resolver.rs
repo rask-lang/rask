@@ -1453,6 +1453,12 @@ impl Resolver {
         if let Err(e) = self.scopes.define(interface_decl.name.clone(), sym_id, span) {
             self.errors.push(e);
         }
+        // Like a stdlib struct or enum: `import fmt.Debug` meets this symbol
+        // and has to know it is the stdlib's own, not the program's, or the
+        // import collides with the very interface it names (#2243).
+        if self.stdlib_mode {
+            self.stdlib_symbols.insert(sym_id);
+        }
     }
 
     // =========================================================================
