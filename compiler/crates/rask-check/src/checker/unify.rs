@@ -1436,6 +1436,19 @@ impl TypeChecker {
                     let payload = self.ctx.apply(&ok);
                     (payload.clone(), payload)
                 }
+                // `x ?? 5` on an `i64??` removes one layer, so it gives `i64?`
+                // and the fallback widens into that. Taking the fallback's
+                // own type asked the operand to be an `i64?` (#2246). The
+                // fallback still has to be the inner payload; a bare literal
+                // takes its type from there.
+                Type::Result { ok, .. }
+                    if self.ctx.apply(&ok).as_option().is_some() && other.as_option().is_none() =>
+                {
+                    let payload = self.ctx.apply(&ok);
+                    let inner = payload.as_option().cloned().expect("checked in the guard");
+                    self.unify(&inner, other, default_span)?;
+                    (payload.clone(), payload)
+                }
                 _ => (other.clone(), other.clone()),
             },
         };

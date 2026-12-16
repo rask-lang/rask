@@ -5159,11 +5159,17 @@ impl<'a> MirLowerer<'a> {
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
 
             self.builder.switch_to_block(none_block);
-            let (default_val, _) = self.lower_expr(default)?;
+            let (default_val, default_ty) = self.lower_expr(default)?;
             // Guard against a divergent default (`?? continue` / `?? break` /
             // `?? return`): if it already terminated the block, don't emit
             // the assignment+goto into a dead block.
             if self.builder.current_block_unterminated() {
+                // The fallback is the other arm of the same value: `x ?? 5`
+                // on an `i64??` is an `i64?`, and the `5` gains the layer.
+                let default_val = self.coerce_into_wrapper(
+                    rask_ast::coercion::CoercionSite::Branch,
+                    default_val, &default_ty, &payload_ty,
+                );
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                     dst: result_local,
                     rvalue: MirRValue::Use(default_val),
