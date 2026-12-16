@@ -443,3 +443,15 @@ impl ToDiagnostic for crate::UnusedImport {
             .with_why("an import nothing uses is usually left over from an edit [tool.warnings/W1]")
     }
 }
+
+impl ToDiagnostic for crate::GlobImport {
+    fn to_diagnostic(&self) -> Diagnostic {
+        let path = self.path.join(".");
+        let last = self.path.last().cloned().unwrap_or_default();
+        Diagnostic::warning(format!("glob import `import {path}.*`"))
+            .with_code("W0202")
+            .with_primary(self.span, "brings in every public name, so a reader can't tell where one came from")
+            .with_fix(format!("name what you use: `import {path}.{{a, b}}`, or `import {path}` and write `{last}.a`"))
+            .with_why("a glob hides where a name comes from, and a name the package adds later can clash with yours [struct.modules/IM6]")
+    }
+}

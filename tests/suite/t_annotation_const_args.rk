@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// #2107: an annotation argument is a comptime constant, and a module `const` is
+// one. The checker only took literals and enum paths, so `@mark(n: LIMIT)` was
+// "`LIMIT` is not a `i64`". A const is judged by its own type and read back by
+// `get<A>().field` as the value it holds.
+
+import std.reflect
+
+annotation @mark {
+    n: i64 = 0
+    ratio: f64 = 1.0
+    label: string = ""
+    on: bool = false
+    ids: [i64; 2] = [0, 0]
+}
+
+const LIMIT: i64 = 3
+const UNTYPED = 5
+const RATIO: f64 = 2.5
+const LABEL = "tag"
+const ON: bool = true
+const IDS: [i64; 2] = [8, 9]
+
+struct Signup {
+    @mark(n: LIMIT, ratio: RATIO, label: LABEL, on: ON, ids: IDS)
+    name: string
+
+    @mark(n: UNTYPED)
+    age: i64
+}
+
+func total() -> i64 {
+    mut sum: i64 = 0
+    comptime for f in reflect.fields<Signup>() {
+        comptime if f.has<mark>() {
+            sum += f.get<mark>().n
+        }
+    }
+    return sum
+}
+
+func ratio() -> f64 {
+    mut sum: f64 = 0.0
+    comptime for f in reflect.fields<Signup>() {
+        comptime if f.has<mark>() {
+            sum += f.get<mark>().ratio
+        }
+    }
+    return sum
+}
+
+func labels() -> string {
+    mut out = ""
+    comptime for f in reflect.fields<Signup>() {
+        comptime if f.has<mark>() {
+            out = "{out}[{f.get<mark>().label}]"
+        }
+    }
+    return out
+}
+
+func flagged() -> i64 {
+    mut n: i64 = 0
+    comptime for f in reflect.fields<Signup>() {
+        comptime if f.has<mark>() {
+            if f.get<mark>().on {
+                n += 1
+            }
+        }
+    }
+    return n
+}
+
+func first_id() -> i64 {
+    mut n: i64 = 0
+    comptime for f in reflect.fields<Signup>() {
+        comptime if f.has<mark>() {
+            n += f.get<mark>().ids[0]
+        }
+    }
+    return n
+}
+
+test "a const fills an integer field" {
+    assert total() == 8
+}
+
+test "a const fills float, string, bool and array fields" {
+    assert ratio() == 3.5
+    assert labels() == "[tag][]"
+    assert flagged() == 1
+    assert first_id() == 8
+}
+
+// The read is written out where it's used, which can be under a local with the
+// const's own name. The value comes from the attachment, not from that local.
+func total_under_a_local() -> i64 {
+    let LIMIT = 100
+    mut sum: i64 = LIMIT - 100
+    comptime for f in reflect.fields<Signup>() {
+        comptime if f.has<mark>() {
+            sum += f.get<mark>().n
+        }
+    }
+    return sum
+}
+
+test "a local named like the const doesn't answer for it" {
+    assert total_under_a_local() == 8
+}

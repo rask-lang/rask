@@ -2057,7 +2057,7 @@ impl Parser {
         }
         self.expect(&TokenKind::RBrace)?;
 
-        Ok(DeclKind::Annotation(AnnotationDecl { name, name_span, fields, is_pub, doc }))
+        Ok(DeclKind::Annotation(AnnotationDecl { name, written_name: None, name_span, fields, is_pub, doc }))
     }
 
     fn parse_union_decl(&mut self, is_pub: bool, attrs: Vec<rask_ast::attr::Attr>, doc: Option<String>) -> Result<DeclKind, ParseError> {
@@ -3335,7 +3335,7 @@ impl Parser {
         let kw = if is_mut { "mut" } else { "let" };
         let fixed = match &pattern.kind {
             PatternKind::Ident(v) => format!("{kw} {v}({name}) = … else {{ … }}"),
-            PatternKind::Constructor { name: v, fields } if fields.is_empty() => {
+            PatternKind::Constructor { name: v, fields, .. } if fields.is_empty() => {
                 format!("{kw} {v}({name}) = … else {{ … }}")
             }
             PatternKind::TypePat { ty, binding } => {
@@ -6181,7 +6181,7 @@ impl Parser {
                                 why: Some("a variant's bare name tests the variant whatever its payload; parentheses are for binding or testing what's inside".to_string()),
                             });
                         }
-                        return Ok(PatternKind::Constructor { name, fields });
+                        return Ok(PatternKind::Constructor { name, fields, as_type: None });
                     }
                     let mut fields = Vec::new();
                     for (label, pattern) in items {

@@ -41,7 +41,9 @@ pub fn qualify_in_place(decls: &mut [Decl], map: &HashMap<String, String>) {
 /// name in a pattern is renamed only when it names one of those: the same
 /// spelling can be a variant of the scrutinee (`Circle` in
 /// `enum Shape { Circle(Circle) }`), and only the checker knows the
-/// scrutinee.
+/// scrutinee. The constructor form `Circle(c)` is the same case, with the
+/// same answer: a head spelled like a variant of one of `decls`' enums keeps
+/// its spelling and carries the renamed struct beside it (`as_type`).
 ///
 /// Returns the names of `map` that were found and rewritten: the program's
 /// uses of them, by the name it wrote.
@@ -55,9 +57,17 @@ pub fn rewrite_references(
     if map.is_empty() {
         return used;
     }
+    let variants: HashSet<String> = decls
+        .iter()
+        .filter_map(|d| match &d.kind {
+            DeclKind::Enum(e) => Some(e.variants.iter().map(|v| v.name.clone())),
+            _ => None,
+        })
+        .flatten()
+        .collect();
     for decl in decls.iter_mut() {
         let shadowed = names_bound_in(decl);
-        let mut r = Qualifier { map, shadowed: &shadowed, constants, used: &mut used };
+        let mut r = Qualifier { map, shadowed: &shadowed, constants, variants: &variants, used: &mut used };
         rewrite::rewrite_decl(decl, &mut r);
     }
     used
@@ -75,6 +85,8 @@ struct Qualifier<'a> {
     map: &'a HashMap<String, String>,
     shadowed: &'a HashSet<String>,
     constants: &'a HashSet<String>,
+    /// Variant names of the enums being rewritten.
+    variants: &'a HashSet<String>,
     used: &'a mut HashSet<String>,
 }
 
@@ -137,6 +149,10 @@ impl Rewrite for Qualifier<'_> {
         // (type.enums/PM9), and is renamed only as a constant. A lowercase
         // name binds and is never a reference.
         let name = match &mut p.kind {
+            PatternKind::Constructor { name, as_type, .. } if self.variants.contains(name.as_str()) => {
+                *as_type = self.renamed(name);
+                return;
+            }
             PatternKind::Constructor { name, .. } | PatternKind::Struct { name, .. } => name,
             PatternKind::Ident(name) if name.contains('.') => name,
             PatternKind::Ident(name) if !crate::expr::pattern_name_binds(name) => {

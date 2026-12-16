@@ -515,6 +515,66 @@ fn an_unused_import_is_a_warning() {
     assert!(!used.all().contains("W0201"), "{used:?}");
 }
 
+/// A glob import warns (modules/IM6), as a diagnostic with a code and the
+/// import's line. It used to be a bare `eprintln!` with neither, printed for a
+/// dependency's own files too, and `import math.*` bound nothing (#2109).
+#[test]
+fn a_glob_import_warns_with_a_code_and_a_location() {
+    let run = check_program("import math.*\n\nfunc main() {\n    println(sin(0.0))\n}\n");
+    assert_eq!(run.code, 0, "{run:?}");
+    let all = run.all();
+    assert!(all.contains("warning[W0202]: glob import `import math.*`"), "{run:?}");
+    assert!(all.contains("main.rk:1:1"), "{run:?}");
+    assert!(!all.contains("W0201"), "the written-out imports are not the program's: {run:?}");
+
+    // A package glob warns once, and a dependency's own glob not at all.
+    let run = check_with_libpkg(
+        "import math.*\n\npublic func twice(n: i64) -> i64 {\n    return n * 2\n}\n",
+        "import libpkg.*\n\nfunc main() {\n    println(\"{twice(2)}\")\n}\n",
+    );
+    assert_eq!(run.code, 0, "{run:?}");
+    let all = run.all();
+    assert_eq!(all.matches("W0202").count(), 1, "{run:?}");
+    assert!(all.contains("glob import `import libpkg.*`"), "{run:?}");
+}
+
+/// A dependency's public const is a comptime constant too, so it can fill an
+/// annotation argument written in the program (#2107).
+#[test]
+fn a_dependencys_const_fills_an_annotation_argument() {
+    let lib = "public const LIMIT: i64 = 7\n\npublic annotation @flavor {\n    n: i64 = 0\n}\n";
+    let main = |arg: &str| {
+        format!(
+            "import libpkg\nimport libpkg.LIMIT\n\nstruct Signup {{\n    @libpkg.flavor(n: {arg})\n    name: string\n}}\n\n\
+             func main() {{\n    println(\"{{libpkg.LIMIT}}\")\n}}\n"
+        )
+    };
+    let run = check_with_libpkg(lib, &main("LIMIT"));
+    assert_eq!(run.code, 0, "{run:?}");
+    let run = check_with_libpkg(&lib.replace("LIMIT: i64", "LIMIT: string").replace("= 7", "= \"x\""), &main("LIMIT"));
+    assert_ne!(run.code, 0, "{run:?}");
+    assert!(run.all().contains("is not a `i64` for field `n`"), "{run:?}");
+}
+
+/// The reserved annotation names (type.annotations/AN5) are about what the
+/// author wrote. A dependency's declarations are renamed before the checker
+/// runs (`tag` arrives as `tag_libpkg`), and the check used to look at the
+/// renamed one, so `annotation @tag` passed in a dependency and failed in a
+/// single file (#2108).
+#[test]
+fn a_dependency_cannot_declare_a_reserved_annotation_name() {
+    let main = "import libpkg\nimport libpkg.Thing\n\nfunc main() {\n    let t = Thing(a: 1)\n    println(\"{t.a}\")\n}\n";
+    let thing = "\n\npublic struct Thing {\n    @tag(n: 1)\n    public a: i64\n}\n";
+    let run = check_with_libpkg(&format!("public annotation @tag {{\n    n: i64 = 0\n}}{thing}"), &main);
+    assert_ne!(run.code, 0, "{run:?}");
+    let all = run.all();
+    assert!(all.contains("annotation `tag`: this name is reserved"), "{run:?}");
+    assert!(all.contains("libpkg/defs.rk:1"), "points at the dependency's declaration: {run:?}");
+
+    let run = check_with_libpkg(&format!("public annotation @flavor {{\n    n: i64 = 0\n}}{thing}").replace("@tag", "@flavor"), &main);
+    assert_eq!(run.code, 0, "{run:?}");
+}
+
 /// Code after a `return` is usually a debugging leftover (tool.warnings/W4).
 #[test]
 fn unreachable_code_is_a_warning() {

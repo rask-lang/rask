@@ -79,9 +79,9 @@ pub(super) fn expand_or(pattern: &Pattern) -> Vec<Pattern> {
     let rebuilt = |kind: PatternKind| Pattern::new(pattern.id, kind, pattern.span);
     match &pattern.kind {
         PatternKind::Or(alts) => alts.iter().flat_map(expand_or).collect(),
-        PatternKind::Constructor { name, fields } => product(fields.iter().map(expand_or).collect())
+        PatternKind::Constructor { name, fields, as_type } => product(fields.iter().map(expand_or).collect())
             .into_iter()
-            .map(|fields| rebuilt(PatternKind::Constructor { name: name.clone(), fields }))
+            .map(|fields| rebuilt(PatternKind::Constructor { name: name.clone(), fields, as_type: as_type.clone() }))
             .collect(),
         PatternKind::Tuple(fields) => product(fields.iter().map(expand_or).collect())
             .into_iter()
@@ -735,7 +735,7 @@ impl<'a> MirLowerer<'a> {
         let scrutinee_ty = scrutinee_ty.clone();
         let scrutinee_raw = scrutinee_raw.cloned();
         let mut field_tests: Vec<(MirOperand, MirType, Option<rask_types::Type>, Pattern)> = Vec::new();
-        if let PatternKind::Constructor { name, fields } = &pat.kind {
+        if let PatternKind::Constructor { name, fields, .. } = &pat.kind {
             // Qualified variant names like "Tagged.With" — strip the
             // enum prefix so the layout lookup matches the variant's
             // bare name (same as the PatternKind::Struct path below).
@@ -2012,7 +2012,7 @@ impl<'a> MirLowerer<'a> {
                     }
                 }
             }
-            PatternKind::Constructor { name, fields } => {
+            PatternKind::Constructor { name, fields, .. } => {
                 let Some((_, payload)) = self.enum_variant_payload(ty, name) else { return };
                 for (index, (pat, t)) in fields.iter().zip(payload.iter()).enumerate() {
                     if matches!(pat.kind, PatternKind::Wildcard) {
@@ -2148,7 +2148,7 @@ impl<'a> MirLowerer<'a> {
                     out.push((name.clone(), ty.clone()));
                 }
             }
-            PatternKind::Constructor { name, fields } => {
+            PatternKind::Constructor { name, fields, .. } => {
                 let Some((_, payload)) = self.enum_variant_payload(ty, name) else { return };
                 for (pat, field_ty) in fields.iter().zip(payload.iter()) {
                     let field_mir = self.ctx.type_to_mir(field_ty);

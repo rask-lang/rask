@@ -113,6 +113,12 @@ pub fn qualify_declarations(decls: &mut [Decl], pkg: &str, keeps_entry: bool) ->
         .filter(|(_, q)| decls.iter().any(|d| matches!(&d.kind, DeclKind::Annotation(a) if &a.name == *q)))
         .map(|(n, q)| (n.clone(), q.clone()))
         .collect();
+    for decl in decls.iter_mut() {
+        let DeclKind::Annotation(a) = &mut decl.kind else { continue };
+        if let Some((written, _)) = annotations.iter().find(|(_, q)| **q == a.name) {
+            a.written_name = Some(written.clone());
+        }
+    }
     rename_attachments(decls, &annotations);
     map.extend(kept);
     map
@@ -273,6 +279,77 @@ pub fn unqualified_imports(
         }
     }
     (out, clashes)
+}
+
+/// `import math.*` written out as one selective import per name `math`
+/// exports (modules/IM6), so the resolver, the checker and the interpreter all
+/// see ordinary `import math.sin` lines and none of them needs glob logic of
+/// its own. The glob stays in the list for the warning.
+///
+/// The written-out imports are marked `implicit`: nobody wrote them, so an
+/// unused one is no one's to remove (W0201). A name the program declares itself
+/// is left out, so `import math.*` next to your own `func abs` keeps yours; so
+/// is one the same file already imports by name.
+pub fn expand_stdlib_globs(decls: &mut Vec<Decl>) {
+    if !decls.iter().any(|d| matches!(&d.kind, DeclKind::Import(i) if i.is_glob && is_stdlib_glob(&i.path))) {
+        return;
+    }
+    let declared: std::collections::HashSet<String> =
+        decls.iter().filter_map(|d| d.name().map(str::to_string)).collect();
+    let mut bound: std::collections::HashSet<(u16, String)> = std::collections::HashSet::new();
+    for d in decls.iter() {
+        if let DeclKind::Import(i) = &d.kind {
+            if !i.is_glob {
+                if let Some(last) = i.path.last() {
+                    bound.insert((d.span.file_id, i.alias.clone().unwrap_or_else(|| last.clone())));
+                }
+            }
+        }
+    }
+    let mut written = Vec::new();
+    for d in decls.iter() {
+        let DeclKind::Import(i) = &d.kind else { continue };
+        if !i.is_glob || !is_stdlib_glob(&i.path) {
+            continue;
+        }
+        let module = &i.path[0];
+        for name in stdlib_members(module) {
+            if declared.contains(&name) || !bound.insert((d.span.file_id, name.clone())) {
+                continue;
+            }
+            written.push(Decl {
+                id: NodeId(0),
+                kind: DeclKind::Import(rask_ast::decl::ImportDecl {
+                    path: vec![module.clone(), name],
+                    alias: None,
+                    is_glob: false,
+                    is_lazy: false,
+                    implicit: true,
+                    member_span: None,
+                }),
+                span: d.span,
+            });
+        }
+    }
+    decls.extend(written);
+}
+
+/// What `import module.name` can name: the module's types and enums, its free
+/// functions, and the public functions in its namespace (`math.sin`). Not its
+/// interfaces, which are in scope whether imported or not.
+fn stdlib_members(module: &str) -> std::collections::BTreeSet<String> {
+    let exports = rask_stdlib::modules::exports(module);
+    let namespace = rask_stdlib::StubRegistry::load();
+    exports
+        .names()
+        .filter(|n| !exports.interfaces.iter().any(|i| i == n))
+        .map(str::to_string)
+        .chain(namespace.methods(module).iter().filter(|m| m.is_pub).map(|m| m.name.clone()))
+        .collect()
+}
+
+fn is_stdlib_glob(path: &[String]) -> bool {
+    path.len() == 1 && rask_stdlib::modules::is_module(&path[0])
 }
 
 /// A bare `@name` that means a dependency's annotation the package never

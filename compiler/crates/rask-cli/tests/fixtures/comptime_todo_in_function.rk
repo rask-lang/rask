@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// The `todo()` sits in a function the `comptime` block calls. The error says
+// which function, points at the `todo()` and at the call that reached it
+// (#1970).
+func is_prime(n: i32) -> bool {
+    todo("write is_prime")
+}
+
+func count_primes() -> i32 {
+    mut found = 0
+    for n in 0..50 {
+        if is_prime(n) {
+            found += 1
+        }
+    }
+    return found
+}
+
+const PRIMES: i32 = comptime { count_primes() }
+
+func main() { println("{PRIMES}") }

@@ -215,6 +215,7 @@ impl TypeChecker {
     fn check_struct_shorthand(
         &mut self,
         name: &str,
+        as_type: Option<&str>,
         fields: &[Pattern],
         scrutinee_ty: &Type,
         span: Span,
@@ -237,7 +238,7 @@ impl TypeChecker {
         let Some(TypeDef::Struct { name: struct_name, fields: declared, type_params, .. }) = self.types.get(id) else {
             return None;
         };
-        if struct_name != name {
+        if struct_name != as_type.unwrap_or(name) {
             return None;
         }
         // A generic struct's fields are written in its parameters; the
@@ -695,7 +696,7 @@ impl TypeChecker {
                 vec![]
             }
 
-            PatternKind::Constructor { name, fields } => {
+            PatternKind::Constructor { name, fields, as_type } => {
                 // OPT2/ER2: reject `Ok(v)` / `Err(e)` / `Some(v)` / `None(..)`
                 // when the scrutinee is Result/Option. User enums with these
                 // variant names (e.g. simple_grep.rk's `GrepResult`) are fine.
@@ -710,7 +711,7 @@ impl TypeChecker {
                         return vec![];
                     }
                 }
-                if let Some(bindings) = self.check_struct_shorthand(name, fields, scrutinee_ty, span) {
+                if let Some(bindings) = self.check_struct_shorthand(name, as_type.as_deref(), fields, scrutinee_ty, span) {
                     return bindings;
                 }
                 self.check_constructor_pattern(pattern.id, name, fields, scrutinee_ty, span)

@@ -650,6 +650,8 @@ fn check_loaded_scoped(
         &package_scope::declared_type_names(&parse_result.decls),
     ));
 
+    package_scope::expand_stdlib_globs(&mut parse_result.decls);
+
     // --- Build configuration into `comptime` code (CC1) ---
     let folds = rask_comptime::apply_cfg(&mut parse_result.decls, &config.cfg);
 
@@ -699,6 +701,7 @@ fn check_loaded_scoped(
             }
     };
     diags.extend(resolved.unused_locals.iter().map(|u| u.to_diagnostic()));
+    diags.extend(resolved.glob_imports.iter().map(|g| g.to_diagnostic()));
     diags.extend(written.unused_imports(&resolved));
     parse_result.decls.extend(rounds.library_copies().iter().cloned());
 
@@ -1212,6 +1215,8 @@ fn check_package_scoped(
         pkg_ctx.all_decls.extend(decls);
     }
 
+    package_scope::expand_stdlib_globs(&mut pkg_ctx.all_decls);
+
     // --- Build configuration into `comptime` code (CC1) ---
     // After the merge, so a dependency's `comptime if` is settled too.
     let folds = rask_comptime::apply_cfg(&mut pkg_ctx.all_decls, &config.cfg);
@@ -1280,7 +1285,8 @@ fn check_package_scoped(
             }
         };
         diags.extend(resolved.unused_locals.iter().map(|u| u.to_diagnostic()));
-        diags.extend(written.unused_imports(&resolved));
+        diags.extend(resolved.glob_imports.iter().map(|g| g.to_diagnostic()));
+    diags.extend(written.unused_imports(&resolved));
 
         // --- A dependency's internals are not the program's to name ---
         //
