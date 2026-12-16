@@ -2710,11 +2710,20 @@ impl Interpreter {
                 for name in self.moved_captures.get(&expr.id).into_iter().flatten() {
                     self.env.assign(name, Value::Unit);
                 }
+                // A closure that stays in its frame borrows every capture:
+                // `let (n, list) = t` inside it reads `t`'s parts, as it does
+                // in the frame, rather than emptying the frame's `t`. One that
+                // carries copies borrows only what the frame itself borrowed.
+                let lent = if carried.is_empty() {
+                    captured.keys().cloned().collect()
+                } else {
+                    self.env.lent_names()
+                };
                 Ok(Value::Closure {
                     params: params.iter().map(|p| p.name.clone()).collect(),
                     body: Arc::new((**body).clone()),
                     captured_env: captured,
-                    lent: self.env.lent_names(),
+                    lent,
                     carried,
                     task_bound: self.closure_is_task_bound(expr.id),
                     generics: self.generic_frames.last().cloned().flatten(),

@@ -2,7 +2,9 @@
 //
 // `let (n, list) = t` on a `mutate` parameter reads the parts, as
 // `let list = t.1` does. It used to take them: native handed the caller back
-// an empty vector, and the interpreter left the caller's variable empty.
+// an empty vector, and the interpreter left the caller's variable empty. A
+// closure that borrows `t` reads them the same way; the interpreter emptied
+// the frame's `t` on the first call.
 
 func hs(n: i64) -> string {
     return "a string long enough to live on the heap {n}"
@@ -43,4 +45,15 @@ test "destructuring a mutate loop item leaves the element whole" {
     assert count_items(mutate v) == 8
     assert v[1].1.len() == 3
     assert count_items(mutate v) == 8
+}
+
+test "destructuring a tuple a closure borrows leaves it whole" {
+    let t = (1u8, names(3))
+    let f = || {
+        let (n, list) = t
+        return list.len() + n as usize
+    }
+    assert f() == 4
+    assert f() == 4
+    assert t.1.len() == 3
 }
