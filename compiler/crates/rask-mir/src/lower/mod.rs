@@ -3785,14 +3785,19 @@ impl<'a> MirLowerer<'a> {
     /// afterwards. Handing back the type it was written as let a later step
     /// wrap it a second time: `v.try_insert(0, 5)` on a `Vec<i32?>` passed
     /// `Some(Some(5))` truncated to four bytes, and read back as absent.
+    ///
+    /// `lends`: the parameter only reads it, so a wrapper built around it is a
+    /// view of the argument, not its owner (#2147).
     pub(super) fn coerce_arg(
         &mut self,
         op: MirOperand,
         src_ty: MirType,
         dst_ty: &MirType,
+        lends: bool,
     ) -> (MirOperand, MirType) {
         let wraps = Self::wrapper_layers(dst_ty).0.len() > Self::wrapper_layers(&src_ty).0.len();
-        let op = self.coerce_into_wrapper(rask_ast::coercion::CoercionSite::Argument, op, &src_ty, dst_ty);
+        let site = rask_ast::coercion::CoercionSite::Argument;
+        let op = self.wrap_into(site, op, &src_ty, dst_ty, lends);
         (op, if wraps { dst_ty.clone() } else { src_ty })
     }
 
@@ -3818,6 +3823,20 @@ impl<'a> MirLowerer<'a> {
         val: MirOperand,
         src_ty: &MirType,
         dst_ty: &MirType,
+    ) -> MirOperand {
+        self.wrap_into(site, val, src_ty, dst_ty, false)
+    }
+
+    /// `coerce_into_wrapper`, where `lends` says the wrappers built only lend
+    /// `val`: the value stays its owner's, and releasing a wrapper would
+    /// free it a second time (#2147).
+    fn wrap_into(
+        &mut self,
+        site: rask_ast::coercion::CoercionSite,
+        val: MirOperand,
+        src_ty: &MirType,
+        dst_ty: &MirType,
+        lends: bool,
     ) -> MirOperand {
         // A `return` that goes to the error side never reaches here: the
         // checker recorded it (`err_returns`) and the return builds it. What
@@ -3890,6 +3909,9 @@ impl<'a> MirLowerer<'a> {
             // there inwards is the type of the slot it builds.
             let layer_ty = Self::peel_layers(dst_ty, depth);
             let slot = self.fresh_aggregate(layer_ty.clone());
+            if lends {
+                self.builder.note_lent_wrap(slot);
+            }
             // Some for an Option, Ok for a Result; a success carries no origin.
             self.store_wrapper_tag(slot, &layer_ty, rask_mono::runtime_abi::RASK_TAG_PRESENT);
             self.store_wrapper_payload(slot, &layer_ty, cur_op, &cur_ty);
@@ -3948,8 +3970,9 @@ impl<'a> MirLowerer<'a> {
             return (left, right);
         }
         let wrapper = MirType::Option(Box::new(shared));
-        let left = self.coerce_into_wrapper(site, left, left_ty, &wrapper);
-        let right = self.coerce_into_wrapper(site, right, right_ty, &wrapper);
+        // Comparing only reads: the wrapper lends the bare side (#2147).
+        let left = self.wrap_into(site, left, left_ty, &wrapper, true);
+        let right = self.wrap_into(site, right, right_ty, &wrapper, true);
         (left, right)
     }
 

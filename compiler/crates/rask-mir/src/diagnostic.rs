@@ -366,11 +366,10 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_fix(fix)
                 .with_why(
                     "a lookup reads the element where the container keeps it, so what \
-                     comes back is the container's, not a copy. A `??` makes that \
-                     invisible: the default side is fresh and the lookup side isn't, \
-                     and one return slot can't be both. Freeing it corrupts the \
-                     container and not freeing it leaks, so the copy is the program's \
-                     to write [mem.borrowing/S3, mem.parameters/PM1]"
+                     comes back is the container's, not a copy. Two owners would free \
+                     it twice, and the container can't hand it over and stay whole, so \
+                     the copy is the program's to write [mem.borrowing/S3, \
+                     mem.parameters/PM1]"
                         .to_string(),
                 )
             }

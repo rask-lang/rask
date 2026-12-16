@@ -6975,8 +6975,7 @@ impl<'a> FunctionBuilder<'a> {
             MirType::Buffer => true,
             // A container owns its byte store whatever the elements are.
             MirType::Container(_) => true,
-            // A block is the slot's whatever is in it, the same way a `Heap<T>`
-            // *field* counts (see `is_heap_field`). Storing one in an aggregate
+            // A block is the slot's whatever is in it. Storing one in an aggregate
             // moves it in (mem.heap/HP4), so the aggregate gives it back.
             MirType::Heap(_) => true,
             // A box moved into a field is the aggregate's: the block, and the
@@ -7048,34 +7047,12 @@ impl<'a> FunctionBuilder<'a> {
             MirType::Container(kind) => Self::emit_container_release(
                 builder, base, offset, Self::container_free_for_kind(*kind), ctx,
             ),
-            // The slot holds the block's address. What the block holds goes
-            // first — after `rask_free` there is nothing left to walk — and
-            // then the block. Same two steps `drop(b)` emits for a named one.
-            // A null block is a slot nothing was stored in yet: an aggregate
-            // a panic caught half built (`ZeroAggregate`).
-            MirType::Heap(payload) => {
-                let block = builder.ins().load(
-                    cranelift_codegen::ir::types::I64,
-                    cranelift_codegen::ir::MemFlags::new(),
-                    base,
-                    offset,
-                );
-                let present = builder.create_block();
-                let done = builder.create_block();
-                builder.ins().brif(block, present, &[], done, &[]);
-                builder.switch_to_block(present);
-                builder.seal_block(present);
-                Self::release_strings_mir(builder, block, 0, payload, ctx, depth + 1)?;
-                let free_ref = ctx
-                    .func_refs
-                    .get("rask_free")
-                    .ok_or_else(|| CodegenError::FunctionNotFound("rask_free".to_string()))?;
-                builder.ins().call(*free_ref, &[block]);
-                builder.ins().jump(done, &[]);
-                builder.switch_to_block(done);
-                builder.seal_block(done);
-                Ok(())
-            }
+            // The runtime walks the block with the descriptor of its payload:
+            // a recursive payload restarts the list against each block, where
+            // an inline walk stops at its depth bound and leaks the rest of a
+            // long list (#1202, #2227). It frees the block, and a null slot
+            // (an aggregate a panic caught half built) is a no-op there.
+            MirType::Heap(payload) => Self::emit_heap_release(builder, base, offset, payload, ctx),
             // The slot *is* the `[data, vtable]` fat pointer. The runtime's own
             // entry walker reads both words and the vtable's release hook, so
             // hand it the slot rather than repeating that here — and the hook
@@ -7195,32 +7172,34 @@ impl<'a> FunctionBuilder<'a> {
     /// Nothing emitted when the descriptor won't build or wasn't registered as
     /// data. That leaks, which is this file's answer everywhere it can't
     /// describe something exactly.
-    fn emit_heap_field_release(
+    fn emit_heap_release(
         builder: &mut ClifFunctionBuilder,
         base: Value,
         offset: i32,
-        ty: &RaskType,
+        payload: &MirType,
         ctx: &CodegenCtx,
     ) -> CodegenResult<()> {
-        let Some(desc) = crate::elem_offsets::heap_field_descriptor(ty, ctx.shapes()) else {
-            return Ok(());
-        };
+        let desc = crate::elem_offsets::heap_block_descriptor(payload, ctx.shapes()).ok_or_else(|| {
+            CodegenError::UnsupportedFeature(format!("releasing a `Heap` of {payload:?}: its payload nests too deep to describe"))
+        })?;
         let release = ctx
             .func_refs
             .get("rask_heap_field_release")
             .ok_or_else(|| CodegenError::FunctionNotFound("rask_heap_field_release".to_string()))?;
         let slot = builder.ins().iadd_imm(base, offset as i64);
         // A scalar payload describes nothing inside the block. The block is
-        // still the aggregate's, so the call still happens — with no list.
+        // still the slot's, so the call still happens, with no list.
         let (entries, count) = match ctx.element_offset_globals.get(&desc) {
             Some(gv) => (
                 builder.ins().global_value(types::I64, *gv),
                 builder.ins().iconst(types::I64, desc.len() as i64),
             ),
-            None => (
-                builder.ins().iconst(types::I64, 0),
-                builder.ins().iconst(types::I64, 0),
-            ),
+            None if desc.is_empty() => (builder.ins().iconst(types::I64, 0), builder.ins().iconst(types::I64, 0)),
+            None => {
+                return Err(CodegenError::UnsupportedFeature(format!(
+                    "no descriptor registered for a `Heap` of {payload:?}"
+                )))
+            }
         };
         builder.ins().call(*release, &[slot, entries, count]);
         Ok(())
@@ -7392,10 +7371,6 @@ impl<'a> FunctionBuilder<'a> {
     /// A runtime handle is freed by what its declared type names: MIR sees a
     /// bare pointer there.
     ///
-    /// A `Heap<T>` field goes to the runtime, which walks the block with the
-    /// descriptor `heap_field_descriptor` built: a recursive payload restarts
-    /// the list against each block, where this walk would stop at its depth
-    /// bound and leak the rest of a long list (#1202).
     fn release_field(
         builder: &mut ClifFunctionBuilder,
         base: Value,
@@ -7405,9 +7380,6 @@ impl<'a> FunctionBuilder<'a> {
         ctx: &CodegenCtx,
         depth: u32,
     ) -> CodegenResult<()> {
-        if matches!(ty, MirType::Heap(_)) {
-            return Self::emit_heap_field_release(builder, base, offset, declared, ctx);
-        }
         if let Some(free_fn) = crate::drop_fields::container_free_for(declared, ctx.type_names, ctx.handle_releases) {
             return Self::emit_container_release(builder, base, offset, free_fn, ctx);
         }

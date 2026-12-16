@@ -900,6 +900,15 @@ impl<'a> MirLowerer<'a> {
         if let Some(v) = ret_value {
             free_vars.push((format!("__value_{closure_name}"), v, outer_ret.clone(), Some(rask_check::MoveCause::Unknown)));
         }
+        // The flags of the frame's ensures, so a `return g` in the body
+        // stands down the `ensure eat(g)` it hands `g` past. Without them the
+        // ensure still ran on the slot the return emptied (#2135).
+        let mut ensure_flags: Vec<(rask_ast::NodeId, LocalId)> =
+            self.ensure_flags.iter().map(|(e, f)| (*e, *f)).collect();
+        ensure_flags.sort_by_key(|(_, f)| *f);
+        for (i, (_, flag)) in ensure_flags.iter().enumerate() {
+            free_vars.push((format!("__ensure_flag_{closure_name}_{i}"), *flag, MirType::I64, None));
+        }
 
         // A scope-limited closure borrows (mem.closures/MC1). The sequence
         // only calls it, so it never outlives this frame — see
@@ -961,6 +970,7 @@ impl<'a> MirLowerer<'a> {
         // The body reaches the loop's variables by address, like any borrowing
         // closure (`addressed_locals`).
         let mut body_captures = std::collections::HashSet::new();
+        let mut body_ensure_flags = std::collections::HashMap::new();
         for (i, (name, outer_id, ty, _)) in free_vars.iter().enumerate() {
             let dst = yb.alloc_local(name.clone(), ty.clone());
             yb.push_stmt(MirStmt::dummy(MirStmtKind::LoadCapture {
@@ -973,11 +983,37 @@ impl<'a> MirLowerer<'a> {
                     crate::CaptureAccess::Borrowed
                 },
             }));
-            if *outer_id == ret_flag {
+            if let Some((ensure, _)) = ensure_flags.iter().find(|(_, f)| f == outer_id) {
+                // A cancel writes through the flag's value, so it reads the
+                // flag here, once (`addr_taken` loads it through the capture).
+                let flag = yb.alloc_temp(MirType::I64);
+                yb.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: flag,
+                    rvalue: MirRValue::Use(MirOperand::Local(dst)),
+                }));
+                body_ensure_flags.insert(*ensure, flag);
+            } else if *outer_id == ret_flag {
                 inner_flag = Some(dst);
             } else if Some(*outer_id) == ret_value {
                 inner_value = Some(dst);
             } else {
+                // An enclosing loop's item is still only lent in here:
+                // `for a in xs() { for b in ys() { return a } }` gave `a`
+                // away while `xs()` still released it (#2042).
+                if let Some((d, cause)) = self.builder.lent_loop_item(*outer_id) {
+                    if let Some(c) = cause {
+                        yb.note_moving(dst, c);
+                    }
+                    yb.borrow_capture(crate::BorrowedCapture {
+                        local: dst,
+                        closure_at: iter_expr.span,
+                        ty: String::new(),
+                        linear: false,
+                        carried: false,
+                        cloneable: true,
+                        param: Some(d),
+                    });
+                }
                 yield_locals.insert(name.clone(), (dst, ty.clone()));
                 body_captures.insert(dst);
             }
@@ -1007,7 +1043,7 @@ impl<'a> MirLowerer<'a> {
             // would drain it here, branching to block ids this function does
             // not have — Cranelift reports it as `invalid block reference`.
             let saved_ensure_stack = std::mem::take(&mut self.ensure_stack);
-            let saved_ensure_flags = std::mem::take(&mut self.ensure_flags);
+            let saved_ensure_flags = std::mem::replace(&mut self.ensure_flags, body_ensure_flags);
             let saved_inline = self.inline_return_target.take();
 
             // `break` and `continue` in the body are this loop's, and this loop

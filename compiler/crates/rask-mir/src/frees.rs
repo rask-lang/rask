@@ -748,7 +748,13 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         old.get(si + 1).map(|s| &s.kind),
                         Some(MirStmtKind::RcIncContents { local, for_hand_off: false }) if *local == root
                     );
-                    if !slot_retained {
+                    if func.lent_wraps.contains(&root) {
+                        // A wrapper that only lends its payload: the value
+                        // stays with its owner (#2147).
+                        if let Some(v) = uses::operand_local(value) {
+                            ev.push(Event::Lends { dst: root, base: v });
+                        }
+                    } else if !slot_retained {
                         // An element read where it sits, stored into an
                         // option this frame built: the option is a view of
                         // the element, and releasing it freed what the

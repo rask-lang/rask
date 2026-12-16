@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A value wrapped into the `T?` a borrowed parameter declares stays its
+// owner's. Run under RASK_LEAK_CHECK=1 by the leak gate.
+
+func present(o: Vec<i64>?) -> bool { return o? }
+func eat(take v: Vec<i64>) -> usize { return v.len() }
+
+// #2147: the wrapper owned `v`, so after `eat(v)` freed it, the end of the
+// frame freed it again.
+test "borrowed optional argument, then a take" {
+    let v = Vec.from([1, 2])
+    assert present(v)
+    assert eat(v) == 2
+}
+
+test "borrowed optional argument in a loop, then a take" {
+    let v = Vec.from([4])
+    mut seen = 0
+    for i in 0..3 {
+        if present(v) { seen += 1 }
+    }
+    assert seen == 3
+    assert eat(v) == 1
+}
+
+test "comparing an optional with a bare value only reads it" {
+    let s: string? = "abc".to_string()
+    let t = "abc".to_string()
+    assert s == t
+    let u = t
+    assert u == "abc"
+}

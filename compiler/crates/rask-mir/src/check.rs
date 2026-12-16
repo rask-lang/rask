@@ -73,6 +73,9 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
     }
     if let Some(c) = func.borrowed_captures.iter().find(|c| c.local == l) {
         if let Some(d) = c.param.clone() {
+            if let Some((source, loop_at)) = d.lent_by {
+                return func.moving_locals.contains_key(&l).then_some(Lender::SequenceItem { source, loop_at });
+            }
             return Some(Lender::Param { declared_at: d.at, is_mutate: false, of_closure: d.of_closure });
         }
         return Some(Lender::Capture { closure_at: c.closure_at, ty: c.ty.clone(), linear: c.linear });
@@ -806,7 +809,8 @@ impl Frame<'_> {
             MirStmtKind::ClosureCall { args, modes, .. } => {
                 args.iter().zip(modes).filter(|(_, m)| **m == ParamMode::Take).map(|(a, _)| a).collect()
             }
-            MirStmtKind::Assign { dst, .. } | MirStmtKind::Store { addr: dst, .. } if self.func.copies_in.contains(dst) => {
+            MirStmtKind::Assign { dst, .. } | MirStmtKind::Store { addr: dst, .. } if self.func.copies_in.contains(dst) || self.func.lent_wraps.contains(dst) =>
+            {
                 Vec::new()
             }
             MirStmtKind::Assign { rvalue: MirRValue::WrapSome(op), .. } => vec![op],

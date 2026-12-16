@@ -867,6 +867,8 @@ impl<'a> MirLowerer<'a> {
     /// builds one.
     fn store_result_arm(&mut self, result: crate::LocalId, tag: i64, val: MirOperand, ty: &MirType) {
         let result_ty = self.builder.local_type(result).unwrap_or(MirType::Void);
+        // Each arm makes the result anew, so the release pass owns what it holds.
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result }));
         self.store_wrapper_tag(result, &result_ty, tag);
         if matches!(ty, MirType::Void) {
             return;

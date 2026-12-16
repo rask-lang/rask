@@ -26,7 +26,6 @@ use rask_mono::runtime_abi;
 use rask_mir::{ContainerKind, MirType};
 use rask_layout::{EnumLayout, FieldLayout, StructLayout};
 
-use rask_types::Type as RaskType;
 
 /// How deep to look for a string inside a type before giving up. A recursive
 /// type reaches MIR through a pointer, which this walk doesn't follow, so the
@@ -148,11 +147,7 @@ pub fn container_elem_offsets(ty: &MirType, shapes: Shapes<'_>) -> Option<Vec<i3
 /// carries no size to copy; a box's value is only ever released through this
 /// list, so the block is the box's to free.
 pub fn box_owned_offsets(ty: &MirType, shapes: Shapes<'_>) -> Option<Vec<i32>> {
-    let layout = match ty {
-        MirType::Struct(id) => Layout::Struct(id.id as usize),
-        MirType::Enum(id) => Layout::Enum(id.id as usize),
-        _ => return owned_offsets(ty, shapes),
-    };
+    let Some(layout) = mir_layout(ty) else { return owned_offsets(ty, shapes) };
     let mut out = Vec::new();
     describe_layout(layout, 0, shapes, 0, Some(layout), &mut out)?;
     (!out.is_empty()).then_some(out)
@@ -225,6 +220,26 @@ fn describe(
             flatten(&layout.fields, tys, base, shapes, depth + 1, self_layout, out)?;
         }
         MirType::Enum(id) => enum_arms(id.id, base, shapes, depth + 1, self_layout, out)?,
+        // Only where a self-reference has a layout to match. The
+        // container-element path passes `None`, because a `retain` would have
+        // to copy the block and a block carries no size to copy, so an
+        // element's `Heap` stays nobody's, as a boxed value's contents are.
+        //
+        // Read wherever it sits, a `Heap<Node>?` field included. Matched only
+        // as a bare field, the optional one was skipped and codegen walked it
+        // inline to a fixed depth, leaking from the fourth node on (#2227).
+        MirType::Heap(payload) => {
+            let Some(sn) = self_layout else { return Some(()) };
+            let mut body = Vec::new();
+            match mir_layout(payload) {
+                Some(p) if p == sn => body.push(entry(0, KIND_SELF)),
+                Some(p) => describe_layout(p, 0, shapes, depth + 1, Some(p), &mut body)?,
+                // A scalar payload: nothing inside the block to describe.
+                None => {}
+            }
+            out.extend(heap_entry(base, body.len())?);
+            out.extend(body);
+        }
         // A niche option is the payload's own word with `none` reserved: no
         // tag, and nothing it points at is the container's.
         MirType::Option(inner) if !inner.is_niche_payload() => {
@@ -318,8 +333,7 @@ fn enum_arms(
 }
 
 /// The fields of a struct or a variant, each at `base` plus its offset, by
-/// its MIR type. A `Heap<T>` field is the one read off its declared type: its
-/// payload's layout is what a self-reference is matched by.
+/// its MIR type.
 fn flatten(
     fields: &[FieldLayout],
     tys: &[MirType],
@@ -334,25 +348,6 @@ fn flatten(
     }
     for (f, ty) in fields.iter().zip(tys) {
         let at = base + f.offset as i32;
-        if let Some(payload) = heap_payload(&f.ty) {
-            let payload = layout_of(payload, shapes);
-            // Only where a self-reference has a layout to match. The
-            // container-element path passes `None`, because a `retain` would
-            // have to copy the block and a block carries no size to copy — so
-            // an element's `Heap` stays nobody's, as a boxed value's contents
-            // are.
-            let Some(sn) = self_layout else { continue };
-            let mut body = Vec::new();
-            match payload {
-                Some(p) if p == sn => body.push(entry(0, KIND_SELF)),
-                Some(p) => describe_layout(p, 0, shapes, depth + 1, Some(p), &mut body)?,
-                // A scalar payload: nothing inside the block to describe.
-                None => {}
-            }
-            out.extend(heap_entry(at, body.len())?);
-            out.extend(body);
-            continue;
-        }
         // The nested container carries its own element list, set when it was
         // built, so freeing it walks its elements without this one knowing
         // what they are. A nested struct flattens into the same list, and a
@@ -380,22 +375,43 @@ fn flatten(
 /// against the block. The recursion ends on a `Nil`, which matches no guard,
 /// rather than on a depth cap that would free the first eight nodes of a list
 /// and leak the rest (#1202).
-pub fn heap_field_descriptor(ty: &RaskType, shapes: Shapes<'_>) -> Option<Vec<i32>> {
+pub fn heap_block_descriptor(payload: &MirType, shapes: Shapes<'_>) -> Option<Vec<i32>> {
     let mut out = Vec::new();
     // A payload with no layout (a scalar) owns nothing inside the block.
-    if let Some(payload) = layout_of(heap_payload(ty)?, shapes) {
-        describe_layout(payload, 0, shapes, 0, Some(payload), &mut out)?;
+    if let Some(layout) = mir_layout(payload) {
+        describe_layout(layout, 0, shapes, 0, Some(layout), &mut out)?;
     }
     Some(out)
 }
 
-/// The layout `ty` is laid out by, found by the type's identity: an
-/// instance's own when one was made, else the declaration's. `None` for a
-/// type with no struct or enum layout.
-fn layout_of(ty: &RaskType, shapes: Shapes<'_>) -> Option<Layout> {
-    rask_layout::struct_index_for(ty, shapes.layouts)
-        .map(Layout::Struct)
-        .or_else(|| rask_layout::enum_index_for(ty, shapes.enums).map(Layout::Enum))
+/// The struct or enum layout a MIR type names: what a `Heap<T>` payload is
+/// laid out by. `None` for a type with no layout of its own.
+fn mir_layout(ty: &MirType) -> Option<Layout> {
+    match ty {
+        MirType::Struct(id) => Some(Layout::Struct(id.id as usize)),
+        MirType::Enum(id) => Some(Layout::Enum(id.id as usize)),
+        _ => None,
+    }
+}
+
+/// Every `Heap<T>` payload a value of type `ty` holds without going through
+/// another struct or enum: the field types and locals each contribute their
+/// own, so one pass over them finds every block a release can reach.
+pub fn heap_payloads<'t>(ty: &'t MirType, out: &mut Vec<&'t MirType>) {
+    match ty {
+        MirType::Heap(payload) => {
+            out.push(payload);
+            heap_payloads(payload, out);
+        }
+        MirType::Option(inner) => heap_payloads(inner, out),
+        MirType::Result { ok, err } => {
+            heap_payloads(ok, out);
+            heap_payloads(err, out);
+        }
+        MirType::Tuple(parts) => parts.iter().for_each(|p| heap_payloads(p, out)),
+        MirType::Array { elem, .. } => heap_payloads(elem, out),
+        _ => {}
+    }
 }
 
 /// What a value laid out by `layout` owns, relative to `base`.
@@ -416,24 +432,6 @@ fn describe_layout(
             flatten(&shapes.layouts.get(id)?.fields, tys, base, shapes, depth, self_layout, out)
         }
         Layout::Enum(id) => enum_arms(id as u32, base, shapes, depth, self_layout, out),
-    }
-}
-
-/// Is this field a `Heap<T>`? The release walk asks before it looks at
-/// anything else, the way it asks about an interface object.
-pub fn is_heap_field(ty: &RaskType) -> bool {
-    heap_payload(ty).is_some()
-}
-
-/// `Heap<Big>` → `Big`. A wrapper around the handle is a different thing, the
-/// same way it is for a container.
-fn heap_payload(ty: &RaskType) -> Option<&RaskType> {
-    match ty {
-        RaskType::UnresolvedGeneric { name, args } if name == "Heap" => match args.as_slice() {
-            [rask_types::GenericArg::Type(inner)] => Some(inner),
-            _ => None,
-        },
-        _ => None,
     }
 }
 

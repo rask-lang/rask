@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: an element of a fixed array returned or stored as if it were a copy
+//
+// `v[1]` reads the element where the array keeps it, the way a Vec's index
+// does (mem.borrowing/E4). It used to read as a copy, so `return v[1]` and
+// `v = [v[1], v[0]]` gave the element a second owner: the array freed it and
+// so did whoever got it, and native read freed memory (#2215).
+
+struct Big {
+    s: string
+    n: i64
+}
+
+func rotate(mutate v: [Big; 2]) {
+    // ERROR: the new array would own what `v` still holds [E0879]
+    v = [v[1], v[0]]
+}
+
+func pick(second: bool) -> Big {
+    let v = [Big(s: "a", n: 1), Big(s: "b", n: 2)]
+    if second {
+        // ERROR: returning an element the array still holds [E0879]
+        return v[1]
+    }
+    return v[0].clone()
+}
+
+func main() {
+    mut v = [Big(s: "a", n: 1), Big(s: "b", n: 2)]
+    rotate(mutate v)
+    println(pick(true).s)
+}

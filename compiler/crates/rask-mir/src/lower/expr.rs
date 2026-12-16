@@ -1028,7 +1028,7 @@ impl<'a> MirLowerer<'a> {
         let Some(dst_ty) = declared.map(|t| self.ctx.type_to_mir(t)) else {
             return (op, mir_ty);
         };
-        self.coerce_arg(op, mir_ty, &dst_ty)
+        self.coerce_arg(op, mir_ty, &dst_ty, false)
     }
 
     /// Parameter types a closure argument at position `i` should take, read off
@@ -1353,19 +1353,7 @@ impl<'a> MirLowerer<'a> {
             .map(|t| self.ctx.type_to_mir(t));
         let borrowed = smut.is_none() && !agg_mut && sig.is_some_and(|s| !s.takes.contains(&param));
         Ok(match declared {
-            Some(dst_ty) => {
-                let before = match &op {
-                    MirOperand::Local(l) => Some(*l),
-                    _ => None,
-                };
-                let coerced = self.coerce_arg(op, mir_ty, &dst_ty);
-                if let MirOperand::Local(w) = &coerced.0 {
-                    if borrowed && before != Some(*w) {
-                        self.builder.note_copy_in(*w);
-                    }
-                }
-                coerced
-            }
+            Some(dst_ty) => self.coerce_arg(op, mir_ty, &dst_ty, borrowed),
             None => (op, mir_ty),
         })
     }
@@ -3967,6 +3955,10 @@ impl<'a> MirLowerer<'a> {
                         elem_size,
                     },
                 }));
+                // The array keeps its element: `v[1]` reads it in place, as a
+                // Vec's index does. Read as a copy, `return v[1]` and
+                // `v = [v[1], v[0]]` gave the element a second owner (#2215).
+                self.builder.note_lent_answer(result_local);
                 return Ok((MirOperand::Local(result_local), result_ty));
             }
 
@@ -5032,13 +5024,7 @@ impl<'a> MirLowerer<'a> {
             }));
 
             self.builder.switch_to_block(absent_block);
-            match niche {
-                Some(sentinel) => self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                    dst: taken,
-                    rvalue: MirRValue::Use(MirOperand::Constant(MirConst::Int(sentinel))),
-                })),
-                None => self.store_wrapper_tag(taken, &ty, rask_mono::runtime_abi::RASK_TAG_ABSENT),
-            }
+            self.fill_absent(taken);
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                 target: merge_block,
             }));
@@ -5292,8 +5278,8 @@ impl<'a> MirLowerer<'a> {
             // Some branch: read field, then either copy through (flattened)
             // or wrap as Some.
             self.builder.switch_to_block(some_block);
-            let (value, value_ty) = if is_niche {
-                (obj.clone(), field_ty.clone())
+            let value = if is_niche {
+                obj.clone()
             } else {
                 let payload_local = self.emit_option_payload(obj.clone(), payload_ty.clone(), false);
                 let field_local = self.builder.alloc_temp(field_ty.clone());
@@ -5309,7 +5295,7 @@ impl<'a> MirLowerer<'a> {
                 if let Some(shown) = moving.take() {
                     self.builder.note_moving_part(field_local, shown);
                 }
-                (MirOperand::Local(field_local), field_ty.clone())
+                MirOperand::Local(field_local)
             };
             if field_is_option {
                 // The result is the same `X?` shape: copy it through.
@@ -5318,13 +5304,14 @@ impl<'a> MirLowerer<'a> {
                     rvalue: MirRValue::Use(value),
                 }));
             } else {
-                self.store_wrapper_tag(result_local, &result_ty, rask_mono::runtime_abi::RASK_TAG_PRESENT);
-                self.store_wrapper_payload(result_local, &result_ty, value, &value_ty);
+                // A value of the frame's (#2226): without the `ZeroAggregate`
+                // `fill_present` starts with, nobody released the payload.
+                self.fill_present(result_local, value);
             }
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
 
             self.builder.switch_to_block(none_block);
-            self.store_wrapper_tag(result_local, &result_ty, rask_mono::runtime_abi::RASK_TAG_ABSENT);
+            self.fill_absent(result_local);
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
 
             self.builder.switch_to_block(merge_block);
@@ -7543,7 +7530,7 @@ impl<'a> MirLowerer<'a> {
 
         let (n_op, _) = self.lower_expr(&args[0].expr)?;
 
-        let slot = self.builder.alloc_temp(opt_ty.clone());
+        let slot = self.fresh_aggregate(opt_ty.clone());
         let some_block = self.builder.create_block();
         let none_block = self.builder.create_block();
         let done_block = self.builder.create_block();
@@ -8810,14 +8797,13 @@ impl<'a> MirLowerer<'a> {
                 right: rhs,
             },
         }));
-        self.store_wrapper_tag(result, &opt_ty, rask_mono::runtime_abi::RASK_TAG_PRESENT);
-        self.store_wrapper_payload(result, &opt_ty, MirOperand::Local(value), &obj_ty);
+        self.fill_present(result, MirOperand::Local(value));
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
             target: merge_block,
         }));
 
         self.builder.switch_to_block(none_block);
-        self.store_wrapper_tag(result, &opt_ty, rask_mono::runtime_abi::RASK_TAG_ABSENT);
+        self.fill_absent(result);
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
             target: merge_block,
         }));

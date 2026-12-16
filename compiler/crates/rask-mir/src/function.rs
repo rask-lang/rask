@@ -399,11 +399,16 @@ pub struct MirFunction {
     /// same const, so none owns it: giving one away is refused
     /// (mem.ownership/O11).
     pub const_locals: std::collections::BTreeSet<LocalId>,
-    /// Temporaries whose building hands nothing on: one that wraps an
-    /// argument into the `T?` a borrowed parameter declares (`greet(ada)`
-    /// for `p: Profile?`), which the callee only reads, and an enum
-    /// `.clone()`'s shallow copy, whose references are taken right after.
+    /// Temporaries whose building hands nothing on: an enum `.clone()`'s
+    /// shallow copy, whose references are taken right after.
     pub copies_in: std::collections::BTreeSet<LocalId>,
+    /// Wrappers built around a value only to be read: the `T?` a borrowed
+    /// parameter declares, around `ada` in `greet(ada)` for `p: Profile?`,
+    /// and the bare side of `a == b` with `a: Big?`. The wrapper is a view
+    /// of what it holds, never its owner: owning it, the frame freed `ada`
+    /// again after `eat(ada)` took it (#2147). Read by the free pass, so
+    /// inlining carries it over.
+    pub lent_wraps: std::collections::BTreeSet<LocalId>,
     /// Tasks that borrow this frame (conc.async/S5), each with the code
     /// that runs beside it up to its join.
     pub borrowing_tasks: Vec<BorrowingTask>,

@@ -488,6 +488,9 @@ fn try_inline_call(
         });
     }
 
+    // The free pass runs after inlining and reads which wrappers only lend.
+    caller.lent_wraps.extend(callee.lent_wraps.iter().filter_map(|w| local_map.get(w).copied()));
+
     // Map callee BlockIds → new caller BlockIds
     let mut block_map: HashMap<BlockId, BlockId> = HashMap::new();
     for block in &callee.blocks {
@@ -1244,6 +1247,7 @@ mod tests {
             field_moves: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -1314,6 +1318,7 @@ mod tests {
             field_moves: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -1427,6 +1432,7 @@ mod tests {
             field_moves: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -1480,6 +1486,7 @@ mod tests {
             field_moves: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -1582,6 +1589,7 @@ mod tests {
             field_moves: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -1657,6 +1665,7 @@ mod tests {
             field_moves: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -1748,6 +1757,7 @@ mod tests {
             field_moves: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),

@@ -103,6 +103,10 @@ pub enum Event {
     /// element read where it sits is the element, not a value of its own.
     /// What `base` owned it hands over, which is the store's own event.
     StoredViews { dst: LocalId, base: LocalId },
+    /// `base` was stored into `dst`, a wrapper that only lends it: `dst`
+    /// owns nothing from here on and reaches into what `base` holds, which
+    /// stays where it was.
+    Lends { dst: LocalId, base: LocalId },
     /// `dst` holds a new value, ours exactly when what every one of `srcs`
     /// held was ours here, and each is handed over either way. A call that
     /// gives back one of the containers it took, or one it built in their
@@ -144,7 +148,8 @@ impl Event {
             | Event::Part { dst, .. }
             | Event::View { dst, .. }
             | Event::ViewAlso { dst, .. }
-            | Event::StoredViews { dst, .. } => *dst,
+            | Event::StoredViews { dst, .. }
+            | Event::Lends { dst, .. } => *dst,
         }
     }
 }
@@ -763,6 +768,19 @@ fn apply(
                     }
                     st.bind.insert(*dst, held);
                 }
+            }
+            Event::Lends { dst, base } => {
+                for b in st.binds(*dst) {
+                    if let Bind::Own(v) = b {
+                        st.own.insert(v, false);
+                    }
+                }
+                let mut seen: BTreeSet<Bind> =
+                    st.binds(*base).into_iter().filter_map(|b| b.value()).map(Bind::View).collect();
+                if seen.is_empty() {
+                    seen.insert(Bind::Other);
+                }
+                st.bind.insert(*dst, seen);
             }
             Event::Remake { dst, srcs } => {
                 let ours = !srcs.is_empty()
