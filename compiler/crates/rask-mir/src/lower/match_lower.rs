@@ -1815,23 +1815,33 @@ impl<'a> MirLowerer<'a> {
                 self.builder.note_dropped_part(part);
             }
         }
-        // `rows.find(…)? as m`, `State.Running(job) =>` over `self.state`:
-        // a payload that isn't Copy is what the scrutinee views.
-        if let (rask_ast::expr::PatternKind::Constructor { fields, .. }, Some(from)) =
-            (&pattern.kind, self.expr_views.get(&scrutinee.id).copied())
-        {
+        // `rows.find(…)? as m`, `State.Running(job) =>` over `self.state`,
+        // `Vec as w =>` over `h.v`: a payload that isn't Copy is what the
+        // scrutinee views. A type arm went without, so `eat(w)` freed a
+        // vector `h.v` still held (#2237).
+        let named: Vec<(&str, rask_ast::Span)> = match &pattern.kind {
+            rask_ast::expr::PatternKind::Constructor { fields, .. } => fields
+                .iter()
+                .filter_map(|p| match &p.kind {
+                    rask_ast::expr::PatternKind::Ident(name) => Some((name.as_str(), p.span)),
+                    _ => None,
+                })
+                .collect(),
+            rask_ast::expr::PatternKind::TypePat { binding: Some(name), .. } => vec![(name.as_str(), pattern.span)],
+            _ => Vec::new(),
+        };
+        if let Some(from) = self.expr_views.get(&scrutinee.id).copied().filter(|_| !named.is_empty()) {
             let mut copies = Vec::new();
             if let Some(ty) = checked.as_ref() {
                 self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut copies);
             }
             copies.retain(|(_, t)| self.ctx.is_copy(t));
-            for p in fields {
-                let rask_ast::expr::PatternKind::Ident(name) = &p.kind else { continue };
+            for (name, at) in named {
                 if copies.iter().any(|(n, _)| n == name) {
                     continue;
                 }
                 let Some((bound, _)) = self.locals.get(name).cloned() else { continue };
-                self.carry_view(bound, name, &MirOperand::Local(from), p.span);
+                self.carry_view(bound, name, &MirOperand::Local(from), at);
             }
         }
         if let Some(ty) = checked.as_ref().filter(|t| !matches!(t, Type::Result { .. })) {
