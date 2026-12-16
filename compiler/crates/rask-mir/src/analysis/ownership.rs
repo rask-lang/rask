@@ -440,6 +440,22 @@ fn ensure_body_ends(
     ensure_body(func, index_of, head).1
 }
 
+/// Where the last `ensure` body a cleanup return runs ends: there the function
+/// leaves.
+pub(crate) fn chain_exits(func: &MirFunction) -> std::collections::HashSet<BlockId> {
+    let index_of: std::collections::HashMap<BlockId, usize> =
+        func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+    func.blocks
+        .iter()
+        .filter_map(|b| match &b.terminator.kind {
+            MirTerminatorKind::CleanupReturn { cleanup_chain, .. } => cleanup_chain.last().copied(),
+            _ => None,
+        })
+        .flat_map(|head| ensure_body_ends(func, &index_of, head))
+        .map(|bi| func.blocks[bi].id)
+        .collect()
+}
+
 /// The blocks of the `ensure` body starting at `head`, and the ones it ends in.
 fn ensure_body(
     func: &MirFunction,
