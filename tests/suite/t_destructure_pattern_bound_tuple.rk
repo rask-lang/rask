@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `let (n, list) = t` with `t` bound by a pattern (`if o? as t`, a match arm)
+// takes `list` out of `t`. `t` is a copy of part of `o`, so the take emptied
+// the copy and `o` still held `list`: `o` freed it at the end of the frame
+// while `list` lived on in `keep`.
+
+enum Wrap {
+    Pair((u8, Vec<string>))
+    Nothing
+}
+
+struct Holder {
+    w: Wrap
+    name: string
+}
+
+func names(n: i64) -> Vec<string> {
+    mut v: Vec<string> = Vec.new()
+    for i in 0..n {
+        v.push("name-{i}-long-enough-to-live-on-the-heap")
+    }
+    return v
+}
+
+func from_opt(take o: (u8, Vec<string>)?, mutate keep: Vec<Vec<string>>) {
+    if o? as t {
+        let (n, list) = t
+        keep.push(list)
+    }
+}
+
+test "a part of an if-as binding handed on" {
+    mut keep: Vec<Vec<string>> = Vec.new()
+    from_opt((2u8, names(2)), mutate keep)
+    mut o: (u8, Vec<string>)? = (1u8, names(3))
+    if o? as t {
+        let (n, list) = t
+        keep.push(list)
+    }
+    assert keep.len() == 2
+    assert keep[0].len() == 2
+    assert keep[1].len() == 3
+}
+
+test "a part of a match arm binding handed on" {
+    mut keep: Vec<Vec<string>> = Vec.new()
+    let h = Holder(w: Wrap.Pair((1u8, names(2))), name: "holder-name-long-enough-for-the-heap")
+    match h.w {
+        Wrap.Pair(p) => {
+            let (n, list) = p
+            keep.push(list)
+        }
+        Wrap.Nothing => {}
+    }
+    assert keep[0].len() == 2
+    assert h.name.len() > 0
+}
+
+test "the source rebound while a destructured part lives" {
+    mut w = Wrap.Pair((1u8, names(4)))
+    mut seen: usize = 0
+    match w {
+        Wrap.Pair(p) => {
+            let (n, list) = p
+            w = Wrap.Nothing
+            seen = list.len()
+        }
+        Wrap.Nothing => {}
+    }
+    assert seen == 4
+}

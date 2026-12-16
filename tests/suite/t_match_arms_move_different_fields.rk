@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Arms that each move a different field of the matched enum into one result.
+// The release pass took the result for whichever field it saw last, so in
+// `Poly(v)` it emptied `Name`'s slot: the vector was handed back and also
+// freed with the enum.
+
+enum Shape {
+    Poly(Vec<i64>)
+    Name(i64, Vec<i64>)
+}
+
+func take_points(take s: Shape) -> Vec<i64> {
+    match s {
+        Shape.Poly(v) => { return v }
+        Shape.Name(_, v) => { return v }
+    }
+}
+
+test "each arm hands on its own field" {
+    let a = take_points(Shape.Poly(Vec.from([1, 2, 3])))
+    let b = take_points(Shape.Name(5, Vec.from([1, 2])))
+    assert a.len() == 3 && b.len() == 2
+}

@@ -610,6 +610,8 @@ pub struct TypeChecker {
     pub(super) const_values: HashMap<String, rask_ast::expr::Literal>,
     /// Where each module constant is declared, for the package it belongs to.
     pub(super) const_spans: HashMap<String, rask_ast::Span>,
+    /// The module constants an annotation argument may name (type.annotations/AN3).
+    pub(super) annotation_consts: HashMap<String, annotations::ConstArg>,
     /// D2: `discard` on a Copy type, checked after literal defaulting.
     /// `let n = 7` is an unsolved integer var while the body is walked, so
     /// asking at the statement missed the commonest spelling of the case.
@@ -865,6 +867,7 @@ impl TypeChecker {
             pattern_literals: std::collections::HashSet::new(),
             const_values: HashMap::new(),
             const_spans: HashMap::new(),
+            annotation_consts: HashMap::new(),
             pending_discards: Vec::new(),
             pending_match_wildcards: Vec::new(),
             pending_comptime_field_names: Vec::new(),
@@ -1553,72 +1556,12 @@ impl TypeChecker {
         }
     }
 
-    fn apply_error_substitutions_with_ctx(error: TypeError, ctx: &InferenceContext) -> TypeError {
-        match error {
-            TypeError::Mismatch { expected, found, span, convert } => TypeError::Mismatch {
-                expected: ctx.apply(&expected),
-                found: ctx.apply(&found),
-                span,
-                convert,
-            },
-            TypeError::FnParamModeMismatch { expected, found, index, span } => TypeError::FnParamModeMismatch {
-                expected: ctx.apply(&expected),
-                found: ctx.apply(&found),
-                index,
-                span,
-            },
-            TypeError::NotCallable { ty, span } => TypeError::NotCallable {
-                ty: ctx.apply(&ty),
-                span,
-            },
-            TypeError::NoSuchField { ty, field, span } => TypeError::NoSuchField {
-                ty: ctx.apply(&ty),
-                field,
-                span,
-            },
-            TypeError::NoSuchMethod { ty, method, span } => TypeError::NoSuchMethod {
-                ty: ctx.apply(&ty),
-                method,
-                span,
-            },
-            TypeError::MissingReturn { function_name, expected_type, span } => TypeError::MissingReturn {
-                function_name,
-                expected_type: ctx.apply(&expected_type),
-                span,
-            },
-            TypeError::TryInNonPropagatingContext { return_ty, span } => TypeError::TryInNonPropagatingContext {
-                return_ty: ctx.apply(&return_ty),
-                span,
-            },
-            TypeError::InfiniteType { var, ty, span } => TypeError::InfiniteType {
-                var,
-                ty: ctx.apply(&ty),
-                span,
-            },
-            TypeError::TryOnNonResult { found, op, span } => TypeError::TryOnNonResult {
-                found: ctx.apply(&found),
-                op,
-                span,
-            },
-            TypeError::NominalMismatch { expected, found, nominal_name, span } => TypeError::NominalMismatch {
-                expected: ctx.apply(&expected),
-                found: ctx.apply(&found),
-                nominal_name,
-                span,
-            },
-            TypeError::IndexTypeMismatch { container, found, kind, span } => TypeError::IndexTypeMismatch {
-                container: ctx.apply(&container),
-                found: ctx.apply(&found),
-                kind: match kind {
-                    errors::IndexErrorKind::ExpectedKey(k) => {
-                        errors::IndexErrorKind::ExpectedKey(ctx.apply(&k))
-                    }
-                    other => other,
-                },
-                span,
-            },
-            other => other,
-        }
+    /// Every type an error names, with what inference settled since. A list
+    /// of the variants to resolve missed the ones added after it, and a
+    /// closure's missing `return` printed its type as `_` (#2242).
+    fn apply_error_substitutions_with_ctx(mut error: TypeError, ctx: &InferenceContext) -> TypeError {
+        error.map_types(&|t| ctx.apply(t));
+        error
     }
 }
 

@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An annotation argument that names a module const is judged by the const's
+// own type (type.annotations/AN3, #2107). `LIMIT` is fine where an `i64` goes;
+// a `string` const isn't, and neither is a const with no type whose value the
+// compiler can't fold.
+
+annotation @mark {
+    n: i64 = 0
+}
+
+const LIMIT: i64 = 3
+const NAME: string = "x"
+const COMPUTED = make()
+
+func make() -> i64 {
+    return 4
+}
+
+struct Signup {
+    @mark(n: LIMIT)
+    ok: string
+
+    // ERROR: a string const for an i64 field [E0854]
+    @mark(n: NAME)
+    bad: string
+
+    // ERROR: no declared type and no foldable value [E0854]
+    @mark(n: COMPUTED)
+    unknown: string
+}
+
+func main() {}

@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `let (n, vv) = t` on a tuple this function only borrows reads the parts; it
+// doesn't move them out. It took them: the loop's copy of the element was
+// emptied, `vv` freed the vector, and the collection freed it again. A
+// borrowed parameter lost its vector to the callee the same way.
+
+func hs(n: i64) -> string {
+    return "a string long enough to live on the heap {n}"
+}
+
+func names(n: i64) -> Vec<string> {
+    mut v = Vec<string>.new()
+    for i in 0..n { v.push(hs(i)) }
+    return v
+}
+
+func from_vec_loop() -> usize {
+    mut v = Vec<(u8, Vec<string>)>.new()
+    v.push((2, names(2)))
+    v.push((3, names(3)))
+    mut total: usize = 0
+    for val in v {
+        let (n, vv) = val
+        total += vv.len() + n as usize
+    }
+    return total + v[1].1.len()
+}
+
+func from_map_loop() -> usize {
+    mut m = Map<string, (u8, Vec<string>)>.new()
+    m.insert(hs(1), (4, names(1)))
+    mut total: usize = 0
+    for (key, val) in m {
+        let (n, vv) = val
+        total += vv.len() + n as usize + key.len() - key.len()
+    }
+    return total
+}
+
+func sum(t: (u8, Vec<string>)) -> usize {
+    let (n, vv) = t
+    return vv.len() + n as usize
+}
+
+func from_param() -> usize {
+    let t = (1u8, names(2))
+    let first = sum(t)
+    return first + t.1.len()
+}
+
+test "destructuring a tuple the function borrows" {
+    assert from_vec_loop() == 13
+    assert from_map_loop() == 5
+    assert from_param() == 5
+}

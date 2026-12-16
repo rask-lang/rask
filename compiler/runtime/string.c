@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <math.h>
 #include <unistd.h>
 #include <errno.h>
@@ -451,15 +452,30 @@ double rask_string_parse_float(const RaskStr *s) {
     return atof(str_data(s));
 }
 
-// Copy a RaskStr into a NUL-terminated buffer for strtoll/strtod, which need a
-// terminator that a length-counted string doesn't guarantee. Returns 0 when the
-// string is longer than the buffer — no real number needs 64 characters.
-static int parse_copy(const RaskStr *s, char *buf, size_t cap) {
+// A NUL-terminated copy of a RaskStr for strtod, which needs a terminator a
+// length-counted string doesn't guarantee. Uses `buf` when it fits and the
+// heap otherwise: a number can be long (`0.000…1`, zero-padded digits), and a
+// fixed buffer called those out of range while the interpreter parsed them.
+// Free the result with `parse_cstr_free(result, buf)`.
+static char *parse_cstr(const char *d, int64_t len, char *buf, size_t cap) {
+    char *out = (size_t)len < cap ? buf : (char *)malloc((size_t)len + 1);
+    if (!out) rask_panic("out of memory");
+    memcpy(out, d, (size_t)len);
+    out[len] = '\0';
+    return out;
+}
+
+static void parse_cstr_free(char *p, char *buf) {
+    if (p != buf) free(p);
+}
+
+// The byte range a parse reads: the text with Unicode whitespace trimmed off
+// both ends, as the interpreter's Rust `trim` does. Trimming only space, tab,
+// newline and return rejected `"\u{b}5"` natively while the interpreter read 5.
+static void parse_trim(const RaskStr *s, int64_t *start, int64_t *end) {
     int64_t len = str_len(s);
-    if (len < 0 || (size_t)len >= cap) return 0;
-    memcpy(buf, str_data(s), (size_t)len);
-    buf[len] = '\0';
-    return 1;
+    *start = rask_string_trim_start_at(s, 0, len);
+    *end = rask_string_trim_end_at(s, *start, len);
 }
 
 // Which `ParseError` a failed parse is, in stdlib/string.rk's variant order:
@@ -469,11 +485,9 @@ static int parse_copy(const RaskStr *s, char *buf, size_t cap) {
 // remainder is Empty, a remainder made only of digits and `+-.` is OutOfRange
 // (it looked like a number and didn't fit), and anything else is Invalid.
 static int64_t parse_error_tag(const RaskStr *s) {
-    int64_t len = str_len(s);
     const char *d = str_data(s);
-    int64_t i = 0, j = len;
-    while (i < j && (d[i] == ' ' || d[i] == '\t' || d[i] == '\n' || d[i] == '\r')) i++;
-    while (j > i && (d[j-1] == ' ' || d[j-1] == '\t' || d[j-1] == '\n' || d[j-1] == '\r')) j--;
+    int64_t i, j;
+    parse_trim(s, &i, &j);
     if (j <= i) return 0;                  // Empty
     for (int64_t k = i; k < j; k++) {
         char c = d[k];
@@ -481,6 +495,35 @@ static int64_t parse_error_tag(const RaskStr *s) {
         if (!numeric) return 1;            // Invalid
     }
     return 2;                              // OutOfRange
+}
+
+// The digits of an integer parse, read straight off the string, for every
+// width. Rules: surrounding whitespace trimmed, one optional sign, at least
+// one digit, nothing else, and the magnitude at most `limit`. The caller
+// applies the sign and its own range.
+//
+// The 64-bit widths used `strtoll` on a copy in a 64-byte buffer, so a
+// zero-padded `"000…001"` past 63 characters was "out of range" on native and
+// 1 on the interpreter; and libc has no 128-bit `strtoll` at all. The
+// magnitude is gathered unsigned, so a signed minimum, one past the maximum,
+// fits before the sign goes on.
+static int64_t parse_u128_magnitude(const RaskStr *s, RaskU128 limit,
+                                    RaskU128 *mag, int *negative) {
+    const char *d = str_data(s);
+    int64_t i, len;
+    parse_trim(s, &i, &len);
+    *negative = 0;
+    if (i < len && (d[i] == '+' || d[i] == '-')) { *negative = (d[i] == '-'); i++; }
+    if (i == len) return 1 + parse_error_tag(s);
+    RaskU128 v = 0;
+    for (; i < len; i++) {
+        if (d[i] < '0' || d[i] > '9') return 1 + parse_error_tag(s);
+        unsigned digit = (unsigned)(d[i] - '0');
+        if (v > (limit - digit) / 10) return 1 + parse_error_tag(s);
+        v = v * 10 + digit;
+    }
+    *mag = v;
+    return 0;
 }
 
 // Parsing with a failure signal. Writes the value through `out` and returns 0
@@ -500,44 +543,23 @@ static int64_t parse_error_tag(const RaskStr *s) {
 // empty string and out-of-range all fail. This is the 64-bit signed parse the
 // narrower widths build on; each of those checks its own range (#837).
 int64_t rask_string_parse_int_into(const RaskStr *s, int64_t *out) {
-    char buf[64];
-    if (!parse_copy(s, buf, sizeof buf)) return 1 + parse_error_tag(s);
-
-    errno = 0;
-    char *end = NULL;
-    long long v = strtoll(buf, &end, 10);
-    if (end == buf) return 1 + parse_error_tag(s);       // no digits consumed
-    if (errno == ERANGE) return 1 + parse_error_tag(s);  // outside i64
-    while (*end == ' ' || *end == '\t' || *end == '\n' || *end == '\r') end++;
-    if (*end != '\0') return 1 + parse_error_tag(s);     // trailing garbage
-
-    *out = (int64_t)v;
+    RaskU128 mag = 0;
+    int negative = 0;
+    int64_t status = parse_u128_magnitude(s, (RaskU128)INT64_MAX + 1, &mag, &negative);
+    if (status != 0) return status;
+    if (!negative && mag > (RaskU128)INT64_MAX) return 1 + parse_error_tag(s);
+    *out = negative ? (int64_t)(0 - (uint64_t)mag) : (int64_t)mag;
     return 0;
 }
 
-// The unsigned targets. `strtoll` tops out at `i64::MAX`, so
-// `"18446744073709551615".parse<u64>()` — u64::MAX exactly — came back as
-// "value out of range", and a leading `-` parsed happily and handed back a
-// huge positive number through the unsigned slot (#837).
+// The unsigned targets: the whole of `u64`, and no sign but `+` (#837).
 int64_t rask_string_parse_uint_into(const RaskStr *s, uint64_t *out) {
-    char buf[64];
-    if (!parse_copy(s, buf, sizeof buf)) return 1 + parse_error_tag(s);
-
-    // strtoull accepts a sign and negates; nothing negative belongs in an
-    // unsigned target, so it's rejected before the conversion sees it.
-    const char *p = buf;
-    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-    if (*p == '-') return 1 + parse_error_tag(s);
-
-    errno = 0;
-    char *end = NULL;
-    unsigned long long v = strtoull(buf, &end, 10);
-    if (end == buf) return 1 + parse_error_tag(s);       // no digits consumed
-    if (errno == ERANGE) return 1 + parse_error_tag(s);   // above u64
-    while (*end == ' ' || *end == '\t' || *end == '\n' || *end == '\r') end++;
-    if (*end != '\0') return 1 + parse_error_tag(s);    // trailing garbage
-
-    *out = (uint64_t)v;
+    RaskU128 mag = 0;
+    int negative = 0;
+    int64_t status = parse_u128_magnitude(s, (RaskU128)UINT64_MAX, &mag, &negative);
+    if (status != 0) return status;
+    if (negative) return 1 + parse_error_tag(s);
+    *out = (uint64_t)mag;
     return 0;
 }
 
@@ -574,18 +596,69 @@ RASK_PARSE_UNSIGNED(rask_string_parse_u8_into, UINT8_MAX)
 RASK_PARSE_UNSIGNED(rask_string_parse_u16_into, UINT16_MAX)
 RASK_PARSE_UNSIGNED(rask_string_parse_u32_into, UINT32_MAX)
 
+int64_t rask_string_parse_i128_into(const RaskStr *s, RaskI128 *out) {
+    RaskU128 max_pos = ((RaskU128)1 << 127) - 1;
+    RaskU128 mag = 0;
+    int negative = 0;
+    int64_t status = parse_u128_magnitude(s, max_pos + 1, &mag, &negative);
+    if (status != 0) return status;
+    if (!negative && mag > max_pos) return 1 + parse_error_tag(s);
+    *out = negative ? (RaskI128)(0 - mag) : (RaskI128)mag;
+    return 0;
+}
+
+int64_t rask_string_parse_u128_into(const RaskStr *s, RaskU128 *out) {
+    RaskU128 mag = 0;
+    int negative = 0;
+    int64_t status = parse_u128_magnitude(s, ~(RaskU128)0, &mag, &negative);
+    if (status != 0) return status;
+    if (negative) return 1 + parse_error_tag(s);   // as the u64 parse: no sign
+    *out = (RaskU128)mag;
+    return 0;
+}
+
+// Whether `d[0..len)` is a float as Rust's `f64` parse reads one: an optional
+// sign, then `inf`, `infinity` or `nan` in any case, or digits with an optional
+// fraction and exponent. `strtod` also takes hex (`0x10`), `nan(...)` and a
+// leading `\v`, which the interpreter rejects.
+static int parse_float_syntax(const char *d, int64_t len) {
+    int64_t i = 0;
+    if (i < len && (d[i] == '+' || d[i] == '-')) i++;
+    int64_t rest = len - i;
+    if ((rest == 3 && strncasecmp(d + i, "inf", 3) == 0) ||
+        (rest == 8 && strncasecmp(d + i, "infinity", 8) == 0) ||
+        (rest == 3 && strncasecmp(d + i, "nan", 3) == 0)) {
+        return 1;
+    }
+    int64_t digits = 0;
+    while (i < len && d[i] >= '0' && d[i] <= '9') { i++; digits++; }
+    if (i < len && d[i] == '.') {
+        i++;
+        while (i < len && d[i] >= '0' && d[i] <= '9') { i++; digits++; }
+    }
+    if (digits == 0) return 0;
+    if (i < len && (d[i] == 'e' || d[i] == 'E')) {
+        i++;
+        if (i < len && (d[i] == '+' || d[i] == '-')) i++;
+        int64_t exp_digits = 0;
+        while (i < len && d[i] >= '0' && d[i] <= '9') { i++; exp_digits++; }
+        if (exp_digits == 0) return 0;
+    }
+    return i == len;
+}
+
+// Out of range is not an error, as in Rust: `1e400` is infinity and `1e-400`
+// is zero. Failing on `ERANGE` rejected both natively.
 int64_t rask_string_parse_float_into(const RaskStr *s, double *out) {
+    int64_t i, j;
+    parse_trim(s, &i, &j);
+    const char *d = str_data(s) + i;
+    if (!parse_float_syntax(d, j - i)) return 1 + parse_error_tag(s);
+
     char buf[64];
-    if (!parse_copy(s, buf, sizeof buf)) return 1 + parse_error_tag(s);
-
-    errno = 0;
-    char *end = NULL;
-    double v = strtod(buf, &end);
-    if (end == buf) return 1 + parse_error_tag(s);
-    if (errno == ERANGE) return 1 + parse_error_tag(s);
-    while (*end == ' ' || *end == '\t' || *end == '\n' || *end == '\r') end++;
-    if (*end != '\0') return 1 + parse_error_tag(s);
-
+    char *str = parse_cstr(d, j - i, buf, sizeof buf);
+    double v = strtod(str, NULL);
+    parse_cstr_free(str, buf);
     *out = v;
     return 0;
 }

@@ -1129,6 +1129,12 @@ impl Interpreter {
                     match self.node_types.get(&expr.id) {
                         Some(rask_types::Type::I128) => return Ok(Value::Int128(*n)),
                         Some(rask_types::Type::U128) => return Ok(Value::Uint128(*n as u128)),
+                        // A whole number the checker made a float: `let n = 7`
+                        // then `n * 0.5`. Built as an int, `n / 2` was integer
+                        // division here and float division on native (#2104).
+                        Some(t @ (rask_types::Type::F32 | rask_types::Type::F64)) => {
+                            return Ok(Value::Float(*n as f64, FloatKind::from_type(t)))
+                        }
                         _ => {}
                     }
                 }
@@ -3216,7 +3222,7 @@ impl Interpreter {
                     WithSource::Index { collection, key } => {
                         let elem = self.index_into(collection, key)
                             .map_err(|e| RuntimeDiagnostic::new(e, expr.span))?;
-                        self.env.define(info.name.clone(), elem);
+                        self.env.define_borrowed(info.name.clone(), crate::env::slot(elem));
                     }
                     WithSource::Mutex(m) => {
                         let guard = crate::lock_waiting(m).map_err(|e| RuntimeDiagnostic::new(
@@ -3229,7 +3235,7 @@ impl Interpreter {
                         // writeback below decides — deep_clone is what makes the
                         // discard on unwind mean anything.
                         let bound = if info.staged { guard.deep_clone() } else { guard.clone() };
-                        self.env.define(info.name.clone(), bound);
+                        self.env.define_borrowed(info.name.clone(), crate::env::slot(bound));
                         mutex_guards.push((info.name.clone(), guard));
                     }
                     WithSource::Cell(c) => {
@@ -3239,7 +3245,7 @@ impl Interpreter {
                             ),
                             expr.span,
                         ))?;
-                        self.env.define(info.name.clone(), guard.clone());
+                        self.env.define_borrowed(info.name.clone(), crate::env::slot(guard.clone()));
                         mutex_guards.push((info.name.clone(), guard));
                     }
                     WithSource::SharedRead(s) => {
@@ -3247,7 +3253,7 @@ impl Interpreter {
                             RuntimeError::Panic(format!("Shared.read: poisoned: {}", e)),
                             expr.span,
                         ))?;
-                        self.env.define(info.name.clone(), guard.clone());
+                        self.env.define_borrowed(info.name.clone(), crate::env::slot(guard.clone()));
                         rw_read_guards.push(guard);
                     }
                     WithSource::SharedWrite(s) => {
@@ -3256,7 +3262,7 @@ impl Interpreter {
                             expr.span,
                         ))?;
                         let bound = if info.staged { guard.deep_clone() } else { guard.clone() };
-                        self.env.define(info.name.clone(), bound);
+                        self.env.define_borrowed(info.name.clone(), crate::env::slot(bound));
                         rw_write_guards.push((info.name.clone(), guard));
                     }
                 }

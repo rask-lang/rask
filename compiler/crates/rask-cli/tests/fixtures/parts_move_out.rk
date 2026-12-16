@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Handing on part of a value you own moves just that part out; the rest
+// stays usable, and assigning the part fills it again (mem.ownership/O12-O15).
+
+struct Request { id: i64, head: string, body: Vec<string> }
+struct Inner { a: Vec<string>, b: Vec<string> }
+struct Outer { inner: Inner, list: Vec<string>, n: i64 }
+struct Holder { id: i64, w: Vec<string>? }
+
+struct Bag { items: Vec<string> }
+
+extend Bag {
+    func finish(take self) -> i64 { return self.items.len().to<i64>()! }
+}
+
+struct Job { id: i64, bag: Bag }
+
+@resource
+struct Conn { id: i64, buf: Vec<string>, log: Vec<string> }
+
+extend Conn {
+    // A resource's own `take self` method takes it apart.
+    func close(take self, mutate out: Vec<Vec<string>>) -> i64 {
+        out.push(self.buf)
+        out.push(self.log)
+        return self.id
+    }
+}
+
+struct Pt { a: Vec<string>, b: string, k: i64 }
+
+func maybe(id: i64) -> Request? { return mk(id) }
+
+struct Shelf { top: Pt }
+
+// A destructure of a name that views a borrowed field reads in place.
+func top_size(s: Shelf) -> i64 {
+    let e = s.top
+    let Pt(a, k) = e
+    return a.len().to<i64>()! + k
+}
+
+func mk(id: i64) -> Request {
+    return Request(id: id, head: "h{id}", body: ["a", "b"].to_vec())
+}
+
+func archive(take r: Request) -> string { return "{r.id}:{r.body.len()}" }
+func head_of(r: Request) -> string { return r.head }
+func count(i: Inner) -> usize { return i.a.len() }
+
+// A `take` parameter is the function's to take apart.
+func body_of(take r: Request) -> Vec<string> { return r.body }
+
+func split(take r: Request) -> (string, usize) {
+    let Request(head, body) = r
+    return (head, body.len())
+}
+
+func main() {
+    mut queue: Vec<Vec<string>> = Vec.new()
+
+    // The rest of the value is still there.
+    let r = mk(1)
+    queue.push(r.body)
+    println("{r.id} {r.head} {head_of(r)}")
+
+    // Assigning the part fills the value again, so it can go whole.
+    mut s = mk(2)
+    queue.push(s.body)
+    s.body = ["c"].to_vec()
+    println(archive(s))
+
+    // Once per pass, refilled before the next.
+    mut t = mk(3)
+    for i in 0..3 {
+        queue.push(t.body)
+        t.body = [i.to_string()].to_vec()
+    }
+    println(archive(t))
+
+    // A part of a part, and a sibling read after.
+    let o = Outer(inner: Inner(a: ["x"].to_vec(), b: Vec.new()), list: Vec.new(), n: 7)
+    queue.push(o.inner.b)
+    println("{count(o.inner)} {o.list.len()} {o.n}")
+
+    // `take self` on a field.
+    let j = Job(id: 4, bag: Bag(items: ["p", "q"].to_vec()))
+    println("{j.bag.finish()} {j.id}")
+
+    // A pattern binding handed on, then the whole optional refilled.
+    mut h = Holder(id: 5, w: ["w"].to_vec())
+    for i in 0..2 {
+        if h.w? as x { queue.push(x) }
+        h.w = none
+    }
+    println("{h.id} {h.w is none}")
+
+    // A tuple taken apart.
+    let pair = (mk(6), ["z"].to_vec())
+    let (req, extra) = pair
+    queue.push(extra)
+    println(archive(req))
+
+    // Nested and struct destructures leave the parts they don't bind.
+    let nest = ((["n1"].to_vec(), ["n2"].to_vec()), 10)
+    let ((x, y), m) = nest
+    queue.push(y)
+    queue.push(x)
+    let p = Pt(a: ["c"].to_vec(), b: "pb", k: 11)
+    let Pt(a, b) = p
+    queue.push(a)
+    println("{m} {nest.1} {b} {p.k}")
+
+    // Refilling the whole holder covers the part that left it.
+    mut o2 = Outer(inner: Inner(a: ["x"].to_vec(), b: ["y"].to_vec()), list: Vec.new(), n: 12)
+    queue.push(o2.inner.b)
+    o2.inner = Inner(a: Vec.new(), b: ["p", "q"].to_vec())
+    println("{o2.n} {o2.inner.b.len()}")
+
+    // A call's result, held for the pattern, is the frame's own.
+    if maybe(13)? as got {
+        queue.push(got.body)
+        println(got.head)
+    }
+
+    let c = Conn(id: 14, buf: ["b"].to_vec(), log: ["l"].to_vec())
+    println("{c.close(mutate queue)}")
+
+    // An element stays the collection's: destructuring it only reads.
+    let rows = [(["r"].to_vec(), 15)].to_vec()
+    let row = rows[0]
+    let (rl, rn) = row
+    if rows.get(0)? as g {
+        let (gl, gn) = g
+        println("{rl.len()} {rn} {gl.len()} {gn} {rows[0].0.len()}")
+    }
+    let shelf = Shelf(top: Pt(a: ["s"].to_vec(), b: "sb", k: 16))
+    println("{top_size(shelf)} {shelf.top.a.len()}")
+
+    let (head, n) = split(mk(8))
+    println("{head} {n} {body_of(mk(9)).len()} {queue.len()}")
+
+    // A match hands a field on; the field is refilled on its own.
+    mut m = mk(20)
+    match m {
+        Request(id, head, body) => queue.push(body)
+    }
+    m.body = ["m1", "m2"].to_vec()
+    mut tp = (["t"].to_vec(), 21)
+    match tp {
+        (x, k) => queue.push(x)
+    }
+    tp.0 = Vec.new()
+    println("{m.id} {m.body.len()} {tp.0.len()} {tp.1} {queue.len()}")
+}

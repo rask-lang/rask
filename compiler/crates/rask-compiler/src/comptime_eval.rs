@@ -446,13 +446,12 @@ impl Fold<'_, '_> {
 /// A block that didn't finish, or that asked the evaluator for something it
 /// can't do. Either way the value doesn't exist, and nothing stands in for it.
 fn eval_error(e: &ComptimeError, span: Span) -> Diagnostic {
+    if let ComptimeError::Unimplemented { message, at, function, calls } = e {
+        return reached_todo(message.as_deref(), *at, function.as_deref(), calls, span);
+    }
     let (code, why) = match e {
         ComptimeError::DivisionByZero => ("R0001", "division by zero is undefined"),
         ComptimeError::IntegerOverflow(_) => ("R0018", "comptime overflow is a compile error (type.overflow/CT1)"),
-        ComptimeError::Unimplemented(_) => (
-            "E0383",
-            "a `comptime` value is computed while compiling, and `todo()` has no value to give",
-        ),
         _ if e.is_hard() => (
             "E0383",
             "a `comptime` value is computed while compiling, so there is no run time to retry on (ctrl.comptime/CT2)",
@@ -466,6 +465,47 @@ fn eval_error(e: &ComptimeError, span: Span) -> Diagnostic {
         .with_code(code)
         .with_primary(span, "computed here")
         .with_why(why)
+}
+
+/// A `todo()` met while computing a value: name the function that holds it,
+/// point at the `todo()`, and at each call that led there. The block asking
+/// for the value is the primary label, since that is what failed to compute;
+/// the `todo()` is what to go and write.
+fn reached_todo(
+    message: Option<&str>,
+    at: Span,
+    function: Option<&str>,
+    calls: &[rask_comptime::ComptimeCall],
+    span: Span,
+) -> Diagnostic {
+    let todo = match message {
+        Some(m) => format!("todo(\"{m}\")"),
+        None => "todo()".to_string(),
+    };
+    let holder = match function {
+        Some(f) => format!("`{f}`"),
+        None => "the `comptime` block".to_string(),
+    };
+    let mut d = Diagnostic::error(format!("can't compute this at compile time: {holder} reached `{todo}`"))
+        .with_code("E0383")
+        .with_primary(span, "computed here");
+    // In the block itself the `todo()` is inside the primary span already.
+    if function.is_some() {
+        d = d.with_secondary(at, "`todo()` reached here");
+    }
+    // Innermost call first. A few say how it got there; a deep recursion
+    // needs no more. A call inside the block is the block's own.
+    let inside = |c: &rask_comptime::ComptimeCall| {
+        c.span.file_id == span.file_id && span.start <= c.span.start && c.span.end <= span.end
+    };
+    for call in calls.iter().filter(|c| !inside(c)).take(4) {
+        d = d.with_secondary(call.span, format!("`{}` is called here", call.function));
+    }
+    d.with_why("a `comptime` value is computed while compiling, so the code it reaches has to be written")
+        .with_fix(match function {
+            Some(f) => format!("write `{f}`, or compute this value at run time instead of in `comptime`"),
+            None => "write the value, or compute it at run time instead of in `comptime`".to_string(),
+        })
 }
 
 /// Run every `comptime test` in the program (std.testing/T11).

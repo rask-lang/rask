@@ -87,6 +87,9 @@ pub enum OwnershipErrorKind {
         /// `let tmp = src.items` when the view reached the owner under a name
         /// of its own: the name and where it was bound.
         bound: Option<(String, Span)>,
+        /// Why `root` can't lose the field, when it is a value a part
+        /// could otherwise move out of.
+        kept: Option<KeptWhole>,
     },
 
     /// mem.borrowing/S3: a borrowed parameter, or a view into one, returned.
@@ -233,14 +236,21 @@ pub enum OwnershipErrorKind {
         element: bool,
     },
 
-    /// `let name = p.f` moved the field out, or a `take self` call on it
-    /// did (no `name` then), and this reads it (or the value around it)
-    /// before a refill puts one back.
-    TakenFieldRead {
+    /// mem.ownership/O12, O13: a part moved out of a value read, or the
+    /// value used whole, before the part is assigned again.
+    PartMissing {
         path: String,
-        name: Option<String>,
-        /// The read that moved it out.
-        taken_at: Span,
+        root: String,
+        whole: bool,
+        moved_at: Span,
+        into: Option<Sink>,
+        kept: bool,
+        reader: Option<String>,
+        when: MovedWhen,
+        /// The pattern's name for `path` (`a` for `p.a`).
+        named: Option<String>,
+        /// Written into, not read: `o.a.n = 5` with `o.a` moved out.
+        write: bool,
     },
 
     /// conc.sync/SH7: a task-local `Shared` captured by a task block.
@@ -373,6 +383,8 @@ pub enum OwnershipErrorKind {
         /// The calls that consume it, as the fix should spell them
         /// (`file.close()`, `drop(frame)`). Empty when nothing does.
         consume: Vec<String>,
+        /// Owed on some paths only: a branch consumed it and another didn't.
+        maybe: bool,
     },
 
     /// H1: a resource-typed value produced by an expression statement is
@@ -787,6 +799,28 @@ pub enum Sink {
     WithValue { binding: String },
 }
 
+/// Why a field can't move out of the value it was read from, so the read
+/// stays a view (mem.ownership/O14, O15).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum KeptWhole {
+    /// A parameter without a mode: the caller still owns it.
+    Borrowed,
+    /// A `mutate` parameter: the caller gets it back whole.
+    Mutate,
+    /// A part a pattern read out of `from`, a borrowed parameter.
+    PartOf { from: String },
+    /// A loop's item, an element `collection` still holds.
+    LoopItem { collection: String },
+    /// A closure's capture.
+    Capture,
+    /// A `@resource`, outside its own `take self` methods.
+    Resource { ty: String },
+    /// What a `Heap` holds.
+    Heap,
+    /// Anything else this frame doesn't own outright.
+    Other,
+}
+
 /// What happened to the value a pointer points into (mem.unsafe/PT3).
 #[derive(Debug, Clone, PartialEq)]
 pub enum PointerLoss {
@@ -861,4 +895,15 @@ pub enum EnsureHold {
     AlsoCleans(String),
     /// Another cleanup, which runs first, consumes it too.
     CleanedTwice,
+}
+
+/// When a part was moved out, as seen from a read that finds it missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MovedWhen {
+    /// On every path to the read.
+    Always,
+    /// On some path to the read, not all.
+    OnePath,
+    /// Later in a loop's body: on the pass before this one.
+    EarlierPass,
 }

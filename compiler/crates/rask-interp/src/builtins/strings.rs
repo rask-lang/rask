@@ -228,6 +228,10 @@ impl Interpreter {
                         let k = FloatKind::from_name(&target).unwrap_or(FloatKind::F64);
                         Value::Float(k.round(f), k)
                     })
+                } else if target == "i128" {
+                    text.parse::<i128>().ok().map(Value::Int128)
+                } else if target == "u128" {
+                    text.parse::<u128>().ok().map(Value::Uint128)
                 } else if let Some(k) = IntKind::from_name(&target, self.types.target()) {
                     // The target's own width, both for the sign and for the
                     // range. Everything went through `i64`: u64::MAX exactly

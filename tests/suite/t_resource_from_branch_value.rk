@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A resource made as a block's, an `if`'s or a `match` arm's value and bound
+// by `let` is handed on, not dropped (#2195).
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+struct Pair {
+    a: Conn
+    b: Conn
+}
+
+func mk(n: i64) -> Conn {
+    return Conn(id: n)
+}
+
+func from_if(c: bool) -> i64 {
+    let t = if c { mk(1) } else { mk(2) }
+    return t.close()
+}
+
+func from_match(c: bool) -> i64 {
+    let t = match c {
+        true => mk(3),
+        false => mk(4),
+    }
+    return t.close()
+}
+
+func from_block() -> i64 {
+    let t = { mk(5) }
+    return t.close()
+}
+
+func field_from_block() -> i64 {
+    let p = Pair(a: Conn(id: 6), b: Conn(id: 7))
+    let t = { p.b }
+    return t.close() + p.a.close()
+}
+
+func eat(take c: Conn) -> i64 {
+    return c.close()
+}
+
+// Handed straight on, never bound: to a call that takes it, out through
+// `return`, or consumed in place. Each pays what the `if` made.
+func handed_to_call(c: bool) -> i64 {
+    return eat(if c { mk(8) } else { mk(9) })
+}
+
+func returned(c: bool) -> Conn {
+    return if c { mk(10) } else { mk(11) }
+}
+
+func closed_in_place(c: bool) -> i64 {
+    return (if c { mk(12) } else { mk(13) }).close()
+}
+
+// The other branch leaves the function, so only one reaches the `let`.
+func other_branch_returns(c: bool) -> i64 {
+    let t = if c { mk(14) } else { return 0 }
+    return t.close()
+}
+
+func other_arm_returns(c: bool) -> i64 {
+    let t = match c {
+        true => mk(15),
+        false => return 0,
+    }
+    return t.close()
+}
+
+test "a resource from an if whose other branch returns" {
+    assert other_branch_returns(true) == 14 && other_branch_returns(false) == 0
+    assert other_arm_returns(true) == 15 && other_arm_returns(false) == 0
+}
+
+test "a resource from an if, handed straight on" {
+    assert handed_to_call(true) == 8 && handed_to_call(false) == 9
+    assert returned(false).close() == 11
+    assert closed_in_place(true) == 12
+}
+
+test "a resource from an if, a match or a block" {
+    assert from_if(true) == 1 && from_if(false) == 2
+    assert from_match(true) == 3 && from_match(false) == 4
+    assert from_block() == 5
+}
+
+test "a field handed out of a block" {
+    assert field_from_block() == 13
+}

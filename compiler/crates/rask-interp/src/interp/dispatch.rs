@@ -32,8 +32,8 @@ impl Interpreter {
         func: Value,
         args: Vec<Value>,
     ) -> (Result<Value, RuntimeError>, Option<Value>) {
-        if let Value::Closure { params, body, captured_env, lent, generics, ret, .. } = &func {
-            self.enter_closure(captured_env, lent, generics);
+        if let Value::Closure { params, body, captured_env, lent, carried, generics, ret, .. } = &func {
+            self.enter_closure(captured_env, lent, carried.is_empty(), generics);
             let first = params.first().cloned();
             for (param, arg) in params.iter().zip(args.into_iter()) {
                 self.env.define(param.clone(), arg.copy_on_bind());
@@ -113,10 +113,10 @@ impl Interpreter {
         args: Vec<Value>,
         places: Vec<Option<crate::env::Slot>>,
     ) -> Result<Value, RuntimeError> {
-        let Value::Closure { params, body, captured_env, lent, generics, ret, .. } = &closure else {
+        let Value::Closure { params, body, captured_env, lent, carried, generics, ret, .. } = &closure else {
             return self.call_value(closure, args);
         };
-        self.enter_closure(captured_env, lent, generics);
+        self.enter_closure(captured_env, lent, carried.is_empty(), generics);
         for (i, (param, arg)) in params.iter().zip(args.into_iter()).enumerate() {
             match places.get(i).cloned().flatten() {
                 Some(cell) => self.env.define_lent(param.clone(), cell),

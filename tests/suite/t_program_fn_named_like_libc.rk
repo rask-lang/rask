@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A program function named like a C function the stdlib imports is the
+// program's own, whatever its signature (#2087).
+
+func floor(s: string) -> string {
+    return "{s}!"
+}
+
+func sqrt(n: i64) -> i64 {
+    return n * 2
+}
+
+func round(n: i64, places: i64) -> i64 {
+    return n + places
+}
+
+test "the program's own floor, sqrt and round" {
+    assert floor("hi") == "hi!"
+    assert sqrt(4) == 8
+    assert round(1, 2) == 3
+}
+
+test "the float methods still reach libc" {
+    assert (2.7).floor() == 2.0
+    assert (9.0).sqrt() == 3.0
+    assert (2.5).round() == 3.0
+}

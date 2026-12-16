@@ -535,12 +535,18 @@ impl Interpreter {
         &mut self,
         captured_env: impl IntoIterator<Item = (&'c String, &'c crate::env::Slot)>,
         lent: &std::collections::HashSet<String>,
+        shares: bool,
         generics: &GenericFrame,
     ) {
         self.env.push_scope();
         for (name, slot) in captured_env {
             if lent.contains(name) {
                 self.env.define_lent(name.clone(), slot.clone());
+            } else if shares {
+                // A closure that stays in its frame reads the frame's own
+                // variables: `let (n, list) = t` inside it reads `t`'s parts
+                // rather than emptying the frame's `t`.
+                self.env.define_borrowed(name.clone(), slot.clone());
             } else {
                 self.env.define_slot(name.clone(), slot.clone());
             }

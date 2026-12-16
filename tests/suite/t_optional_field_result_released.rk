@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// The `T?` that `o?.s` builds is a value of its own: bound, defaulted with
+// `??` or only tested, it's released (#2226). The leak gate runs this file.
+
+struct Tag {
+    s: string
+}
+
+@copies
+struct Small {
+    s: string
+}
+
+func mk(i: i64) -> string {
+    return "item-{i}-long-enough-to-live-on-the-heap"
+}
+
+test "an optional field read is released" {
+    let o: Tag? = Tag(s: mk(1))
+    let f = o?.s
+    assert f == mk(1)
+    assert !(o?.s is none)
+    let p: Small? = Small(s: mk(2))
+    assert (p?.s ?? "n") == mk(2)
+    let q: Small? = none
+    assert (q?.s ?? "n") == "n"
+}

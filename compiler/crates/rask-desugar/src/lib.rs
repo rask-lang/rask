@@ -516,6 +516,7 @@ impl Desugarer {
                 Pattern::new(self.fresh_id(), PatternKind::Constructor {
                     name: variant.name.clone(),
                     fields: field_patterns,
+                    as_type: None,
                 }, sp)
             };
 

@@ -425,7 +425,7 @@ extend string {
     /// and `parse_float` were, and a type parameter already does that job
     /// (std.api/SD2).
     @native("rask_string_parse_int_into")
-    public func parse<T>(self) -> T or ParseError {}
+    public func parse<T: Numeric>(self) -> T or ParseError {}
 
     // ── Equality / Comparison ───────────────────────────────
     // == is O(1) or O(n): SSO byte comparison, heap pointer+length fast path.

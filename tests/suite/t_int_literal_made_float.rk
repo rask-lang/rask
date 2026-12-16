@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A whole-number literal whose binding the checker made a float is a float
+// on both backends. The interpreter built it as an int, so `n / 2` was
+// integer division there (#2104).
+
+test "a literal made float by a later use divides as a float" {
+    let x: f64 = 0.5
+    let n = 7
+    let half = n / 2
+    assert half == 3.5
+    assert n * x == 3.5
+}
+
+test "two literals: the float one decides" {
+    let a = 7
+    assert a / 2 == 3.5
+    assert a * 0.5 == 3.5
+}

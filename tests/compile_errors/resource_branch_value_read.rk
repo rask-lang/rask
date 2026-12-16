@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A resource made as an `if`'s or a block's value and only read, never
+// handed on, is still owed. Reading `.id` off it dropped it in silence
+// (mem.resource-types).
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+func mk(n: i64) -> Conn {
+    return Conn(id: n)
+}
+
+func show(x: Conn) -> i64 {
+    return x.id
+}
+
+func read_if(c: bool) -> i64 {
+    // ERROR: the resource is read and then dropped [E0840]
+    return (if c { mk(1) } else { mk(2) }).id
+}
+
+func lend_if(c: bool) -> i64 {
+    // ERROR: lent to a function that borrows it, then dropped [E0840]
+    return show(if c { mk(1) } else { mk(2) })
+}
+
+func read_block() -> i64 {
+    // ERROR: the same through a block [E0840]
+    let n = { mk(1) }.id
+    return n
+}
+
+func main() {}

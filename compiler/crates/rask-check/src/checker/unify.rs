@@ -1402,7 +1402,22 @@ impl TypeChecker {
                     Type::Result { ok, .. } => {
                         let val_ok = super::check_pattern::normalize_type(&self.ctx.apply(ok), &self.types);
                         let def_norm = super::check_pattern::normalize_type(&def, &self.types);
-                        !matches!(val_ok, Type::Var(_)) && val_ok == def_norm
+                        if matches!(val_ok, Type::Var(_)) {
+                            false
+                        } else if val_ok == def_norm {
+                            true
+                        } else {
+                            // A fallback whose payload is still open — a bare
+                            // `none` — fits the operand's payload slot when that
+                            // slot is itself optional: `x ?? none` on an `i64??`
+                            // is the inner absent and gives `i64?`. Read as the
+                            // outer absent instead, it would hand back `x`
+                            // unchanged, which no one writes a `??` for (#2233).
+                            let def_payload_open = def
+                                .as_option()
+                                .is_some_and(|p| matches!(self.ctx.apply(p), Type::Var(_)));
+                            def_payload_open && val_ok.as_option().is_some()
+                        }
                     }
                     _ => false,
                 };
@@ -1419,6 +1434,19 @@ impl TypeChecker {
             other => match self.ctx.apply(&value) {
                 Type::Result { ok, .. } if matches!(self.ctx.apply(&ok), Type::InterfaceObject { .. }) => {
                     let payload = self.ctx.apply(&ok);
+                    (payload.clone(), payload)
+                }
+                // `x ?? 5` on an `i64??` removes one layer, so it gives `i64?`
+                // and the fallback widens into that. Taking the fallback's
+                // own type asked the operand to be an `i64?` (#2246). The
+                // fallback still has to be the inner payload; a bare literal
+                // takes its type from there.
+                Type::Result { ok, .. }
+                    if self.ctx.apply(&ok).as_option().is_some() && other.as_option().is_none() =>
+                {
+                    let payload = self.ctx.apply(&ok);
+                    let inner = payload.as_option().cloned().expect("checked in the guard");
+                    self.unify(&inner, other, default_span)?;
                     (payload.clone(), payload)
                 }
                 _ => (other.clone(), other.clone()),

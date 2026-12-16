@@ -1548,6 +1548,21 @@ impl<'a> MirLowerer<'a> {
         let lowered = self.lower_expr_inner(expr);
         self.builder.set_span(parent_span);
         let (op, ty) = lowered?;
+        // A variable standing in for its own `.clone()`, which the checker
+        // found to be a byte copy: the read is a copy, not `t` handed on.
+        // Read as `t` itself, `let u = t.clone()` moved a 24-byte tuple (#2169).
+        let op = match (&expr.kind, op) {
+            (ExprKind::Ident(_), MirOperand::Local(src)) if self.ctx.copied_reads.contains(&expr.id) => {
+                let copy = self.builder.alloc_temp(ty.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: copy,
+                    rvalue: MirRValue::Use(MirOperand::Local(src)),
+                }));
+                self.builder.note_copy_in(copy);
+                MirOperand::Local(copy)
+            }
+            (_, op) => op,
+        };
         self.mark_consumed_by(expr);
         self.note_element_view(expr, &op);
         // `panic(…)`, `std.exit(…)`: control never comes back. Code after it
@@ -1689,7 +1704,9 @@ impl<'a> MirLowerer<'a> {
                 else_branch,
             } => {
                 let is_stmt = self.discards_value(expr);
-                self.lower_if(cond, then_branch, else_branch.as_deref(), is_stmt)
+                let lowered = self.lower_if(cond, then_branch, else_branch.as_deref(), is_stmt)?;
+                self.note_branch_value(expr, is_stmt, &lowered.0);
+                Ok(lowered)
             }
 
             // Match expression (spec L2)
@@ -1701,7 +1718,9 @@ impl<'a> MirLowerer<'a> {
                 let outer = std::mem::replace(&mut self.matched_var, var);
                 let lowered = self.lower_match(scrutinee, arms, is_stmt);
                 self.matched_var = outer;
-                lowered
+                let lowered = lowered?;
+                self.note_branch_value(expr, is_stmt, &lowered.0);
+                Ok(lowered)
             }
 
             // Block expression
@@ -1777,7 +1796,9 @@ impl<'a> MirLowerer<'a> {
             // If-let (if expr is Pattern { then } else { else })
             ExprKind::IfLet { expr: tested, pattern, then_branch, else_branch, else_binding } => {
                 let is_stmt = self.discards_value(expr);
-                self.lower_if_let(tested, pattern, then_branch, else_branch.as_deref(), else_binding.as_deref(), is_stmt)
+                let lowered = self.lower_if_let(tested, pattern, then_branch, else_branch.as_deref(), else_binding.as_deref(), is_stmt)?;
+                self.note_branch_value(expr, is_stmt, &lowered.0);
+                Ok(lowered)
             }
 
             // Pattern test (expr is Pattern) — evaluates to bool
@@ -3364,7 +3385,13 @@ impl<'a> MirLowerer<'a> {
         let element = self.viewing_local(base).and_then(|v| self.builder.view(v)).filter(|v| matches!(v.kind, crate::ViewKind::Element { .. })).cloned();
         if let Some(mut view) = element {
             {
-                view.path = std::iter::once(view.path.as_str()).chain(fields).collect::<Vec<_>>().join(".");
+                // Through a name bound to the element (`r.body` with `r`
+                // from `v.first()`), the path is the one written.
+                let head = match &base.kind {
+                    ExprKind::Ident(name) => name.as_str(),
+                    _ => view.path.as_str(),
+                };
+                view.path = std::iter::once(head).chain(fields).collect::<Vec<_>>().join(".");
                 view.ty = ty_text;
                 view.at = expr.span;
                 view.bound = None;
@@ -3456,7 +3483,14 @@ impl<'a> MirLowerer<'a> {
         let holder = std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".");
         let path = match call {
             Some(m) => format!("{holder}.{m}(…)"),
-            None => format!("{holder}[…]"),
+            None => match &expr.kind {
+                ExprKind::Index { index, .. } => match &index.kind {
+                    ExprKind::Int(n, _) => format!("{holder}[{n}]"),
+                    ExprKind::Ident(n) => format!("{holder}[{n}]"),
+                    _ => format!("{holder}[…]"),
+                },
+                _ => format!("{holder}[…]"),
+            },
         };
         let defs = &self.ctx.type_defs;
         let lender = match self.ctx.lookup_raw_type(object.id).as_deref() {
@@ -3967,6 +4001,9 @@ impl<'a> MirLowerer<'a> {
                         elem_size,
                     },
                 }));
+                // The array still holds the element: handing it on, or a
+                // part of it, makes a second owner (mem.ownership/O14).
+                self.builder.note_lent_answer(result_local);
                 return Ok((MirOperand::Local(result_local), result_ty));
             }
 
@@ -4612,7 +4649,12 @@ impl<'a> MirLowerer<'a> {
             let (then_val, then_ty) = self.lower_expr(then_branch)?;
             self.restore_names(outer);
             let result_slot = self.match_result_slot(is_stmt);
+            // The type of a branch that reaches the merge, as `lower_if` does.
+            let mut result_ty = None;
             if self.builder.current_block_unterminated() {
+                if !self.leaves(then_branch) {
+                    result_ty = Some(then_ty.clone());
+                }
                 self.assign_arm_result(result_slot, then_val, then_branch.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
             }
@@ -4631,12 +4673,15 @@ impl<'a> MirLowerer<'a> {
                     }));
                     shadowed = Some((name.to_string(), self.locals.insert(name.to_string(), (local, other_ty))));
                 }
-                let (else_val, _) = self.lower_expr(else_expr)?;
+                let (else_val, else_ty) = self.lower_expr(else_expr)?;
                 if let Some((name, prev)) = shadowed {
                     match prev {
                         Some(p) => { self.locals.insert(name, p); }
                         None => { self.locals.remove(&name); }
                     }
+                }
+                if self.builder.current_block_unterminated() && !self.leaves(else_expr) {
+                    result_ty.get_or_insert(else_ty);
                 }
                 if self.builder.current_block_unterminated() {
                     self.assign_arm_result(result_slot, else_val, else_expr.span);
@@ -4650,7 +4695,7 @@ impl<'a> MirLowerer<'a> {
             }
 
             self.builder.switch_to_block(merge_block);
-            Ok(self.match_result(result_slot, then_ty))
+            Ok(self.match_result(result_slot, result_ty.unwrap_or(then_ty)))
         }
 
     /// ER22: what `else as e` holds after `if val is <pattern>` missed — the
@@ -5138,11 +5183,17 @@ impl<'a> MirLowerer<'a> {
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
 
             self.builder.switch_to_block(none_block);
-            let (default_val, _) = self.lower_expr(default)?;
+            let (default_val, default_ty) = self.lower_expr(default)?;
             // Guard against a divergent default (`?? continue` / `?? break` /
             // `?? return`): if it already terminated the block, don't emit
             // the assignment+goto into a dead block.
             if self.builder.current_block_unterminated() {
+                // The fallback is the other arm of the same value: `x ?? 5`
+                // on an `i64??` is an `i64?`, and the `5` gains the layer.
+                let default_val = self.coerce_into_wrapper(
+                    rask_ast::coercion::CoercionSite::Branch,
+                    default_val, &default_ty, &payload_ty,
+                );
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                     dst: result_local,
                     rvalue: MirRValue::Use(default_val),
@@ -5292,7 +5343,7 @@ impl<'a> MirLowerer<'a> {
             // Some branch: read field, then either copy through (flattened)
             // or wrap as Some.
             self.builder.switch_to_block(some_block);
-            let (value, value_ty) = if is_niche {
+            let (value, _) = if is_niche {
                 (obj.clone(), field_ty.clone())
             } else {
                 let payload_local = self.emit_option_payload(obj.clone(), payload_ty.clone(), false);
@@ -5318,13 +5369,16 @@ impl<'a> MirLowerer<'a> {
                     rvalue: MirRValue::Use(value),
                 }));
             } else {
-                self.store_wrapper_tag(result_local, &result_ty, rask_mono::runtime_abi::RASK_TAG_PRESENT);
-                self.store_wrapper_payload(result_local, &result_ty, value, &value_ty);
+                // Filled as a new value, so the release pass gives the
+                // result its own release. Written tag and payload apart, it
+                // was never a value of the frame's, and the field copy it
+                // held leaked: `println(o?.s ?? "n")` lost the string (#2226).
+                self.fill_present(result_local, value);
             }
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
 
             self.builder.switch_to_block(none_block);
-            self.store_wrapper_tag(result_local, &result_ty, rask_mono::runtime_abi::RASK_TAG_ABSENT);
+            self.fill_absent(result_local);
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
 
             self.builder.switch_to_block(merge_block);
@@ -9120,7 +9174,7 @@ impl<'a> MirLowerer<'a> {
         use rask_ast::expr::{Pattern, PatternKind};
         let tested = |p: &Pattern| matches!(&p.kind, PatternKind::Literal(_) | PatternKind::Range { .. });
         let (name, positional): (&str, Vec<Pattern>) = match &pattern.kind {
-            PatternKind::Constructor { name, fields } if fields.iter().any(tested) => (name, fields.clone()),
+            PatternKind::Constructor { name, fields, .. } if fields.iter().any(tested) => (name, fields.clone()),
             PatternKind::Struct { name, fields, .. } if fields.iter().any(|(_, p)| tested(p)) => {
                 let Some(names) = self.variant_field_names(val_ty, name) else { return Vec::new() };
                 let positional = names
@@ -11450,6 +11504,13 @@ impl<'a> MirLowerer<'a> {
         Ok(None)
     }
 
+    /// The checker typed this branch as never finishing (`break`, `return`,
+    /// a `panic`). Lowering carries on after it in a block nothing reaches,
+    /// so an unterminated block doesn't mean the branch has a value.
+    pub(super) fn leaves(&self, branch: &Expr) -> bool {
+        matches!(self.checked_type_of(branch), Some(rask_types::Type::Never))
+    }
+
     /// The checker typed this `if` or `match` as unit: its value is thrown
     /// away, so its branches needn't agree and nothing gathers them.
     pub(super) fn discards_value(&self, expr: &Expr) -> bool {
@@ -11479,8 +11540,14 @@ impl<'a> MirLowerer<'a> {
         self.builder.switch_to_block(then_block);
         let (then_val, then_ty) = self.lower_expr(then_branch)?;
         let result_local = (!is_stmt).then(|| self.builder.alloc_temp(then_ty.clone()));
+        // The value's type is the type of a branch that reaches the merge:
+        // `if i == 6 { break } else { mk(100) }` is `mk`'s, not `break`'s.
+        let mut result_ty = None;
         // Only add merge-goto if the branch didn't already terminate (e.g. return)
         if self.builder.current_block_unterminated() {
+            if !self.leaves(then_branch) {
+                result_ty = Some(then_ty.clone());
+            }
             if let Some(dst) = result_local {
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                     dst,
@@ -11497,8 +11564,11 @@ impl<'a> MirLowerer<'a> {
         self.locals = saved_locals;
         self.builder.switch_to_block(else_block);
         if let Some(else_expr) = else_branch {
-            let (else_val, _) = self.lower_expr(else_expr)?;
+            let (else_val, else_ty) = self.lower_expr(else_expr)?;
             if self.builder.current_block_unterminated() {
+                if !self.leaves(else_expr) {
+                    result_ty.get_or_insert(else_ty);
+                }
                 if let Some(dst) = result_local {
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                         dst,
@@ -11516,7 +11586,11 @@ impl<'a> MirLowerer<'a> {
         self.builder.switch_to_block(merge_block);
 
         match result_local {
-            Some(local) => Ok((MirOperand::Local(local), then_ty)),
+            Some(local) => {
+                let ty = result_ty.unwrap_or(then_ty);
+                self.builder.set_local_type(local, ty.clone());
+                Ok((MirOperand::Local(local), ty))
+            }
             None => Ok((MirOperand::Constant(MirConst::Int(0)), MirType::Void)),
         }
     }
@@ -11773,10 +11847,30 @@ impl<'a> MirLowerer<'a> {
     /// A fresh linear value no variable holds yet owes a consume like a
     /// named one (mem.linear/L1, conc.async/H1): a statement's value is
     /// dropped as soon as it's made, a block's last value unless the block
-    /// hands it on. A bare name is a variable, owed where it was bound.
+    /// hands it on. A bare name is a variable, owed where it was bound, and
+    /// a field of one (`p.b`) is owed by its owner, field by field.
+    /// The local an `if`/`match` joins its arms' values in is a join: each
+    /// arm's value pays its debt by moving there (`check::moves`), even when
+    /// the other arms diverge. When the value is linear the join owes a
+    /// consume of its own and pays by moving on. A statement's value is noted
+    /// where the statement is lowered.
+    fn note_branch_value(&mut self, e: &Expr, is_stmt: bool, value: &MirOperand) {
+        if is_stmt {
+            return;
+        }
+        if let MirOperand::Local(l) = value {
+            self.builder.note_branch_result(*l);
+        }
+        self.note_unnamed_linear(e, value);
+    }
+
     pub(super) fn note_unnamed_linear(&mut self, e: &Expr, value: &MirOperand) {
         let (MirOperand::Local(l), Some(ty)) = (value, self.checked_type_of(e)) else { return };
-        if matches!(e.kind, ExprKind::Ident(_)) || self.builder.is_linear(*l) || !self.ctx.type_defs.is_linear_value(&ty) {
+        let mut place = e;
+        while let ExprKind::Field { object, .. } = &place.kind {
+            place = object;
+        }
+        if matches!(place.kind, ExprKind::Ident(_)) || self.builder.is_linear(*l) || !self.ctx.type_defs.is_linear_value(&ty) {
             return;
         }
         let shown = self.ctx.type_defs.display_type_names(&ty).to_string();

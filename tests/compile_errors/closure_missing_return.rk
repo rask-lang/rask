@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a block closure that returns on one path and runs off its end on another (#2242)
+// Expected: typecheck error E0318 — the path that falls off has no value
+
+func main() {
+    // Native used to give 0 here and the interpreter `()`.
+    let f = |x: i64| {
+        if x > 0 { return 1 }
+        let _ = x
+    // ERROR: this closure can end without returning a value [E0318]
+    }
+    let y: i64 = f(0)
+    println("{y}")
+
+    // A `loop` that a `break` leaves falls through, so it isn't a return.
+    let g = |x: i64| {
+        loop {
+            if x > 0 { return 1 }
+            break
+        }
+    // ERROR: this closure can end without returning a value [E0318]
+    }
+    println("{g(0)}")
+}
+
+// ERROR: missing return statement [E0318]
+func leaves_by_break(x: i64) -> i64 {
+    loop {
+        if x > 0 { return 1 }
+        break
+    }
+}
+
+// ERROR: missing return statement [E0318]
+func leaves_by_label(x: i64) -> i64 {
+    outer: loop {
+        for i in 0..3 {
+            if i == x { break outer }
+        }
+        return 2
+    }
+}
+

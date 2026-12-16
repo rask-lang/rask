@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A struct, tuple, enum or optional `mutate` parameter given a new value on
+// one path only (inside an `if`, `match` or `while`) goes back to the caller
+// whole either way. Native released it on both paths, so the caller read
+// freed memory, whether or not the branch ran (#2181).
+
+struct World {
+    name: string
+    items: Vec<string>
+}
+
+func mk(i: i64) -> string {
+    return "item-{i}-long-enough-to-live-on-the-heap"
+}
+
+func one(i: i64) -> Vec<string> {
+    mut v: Vec<string> = Vec.new()
+    v.push(mk(i))
+    return v
+}
+
+func reset_if(mutate t: World, c: bool) {
+    if c {
+        t = World(name: mk(9), items: Vec.new())
+    }
+}
+
+test "a struct refilled in an if, taken or not" {
+    mut w = World(name: mk(1), items: one(2))
+    reset_if(mutate w, false)
+    assert w.name == mk(1)
+    assert w.items[0] == mk(2)
+    reset_if(mutate w, true)
+    assert w.name == mk(9)
+    assert w.items.len() == 0
+}
+
+func reset_tuple(mutate t: (u8, Vec<string>), c: bool) {
+    if c {
+        t = (5u8, one(7))
+    }
+}
+
+test "a tuple refilled in an if, taken or not" {
+    mut t = (1u8, one(3))
+    reset_tuple(mutate t, false)
+    assert t.1[0] == mk(3)
+    reset_tuple(mutate t, true)
+    assert t.0 == 5u8
+    assert t.1[0] == mk(7)
+}
+
+enum Shape {
+    Named(string)
+    Many(Vec<string>)
+}
+
+func reset_match(mutate s: Shape, k: i64) {
+    match k {
+        0 => s = Shape.Named(mk(0)),
+        _ => {}
+    }
+}
+
+test "an enum refilled in one match arm" {
+    mut s = Shape.Many(one(4))
+    reset_match(mutate s, 1)
+    if s is Shape.Many(v) {
+        assert v[0] == mk(4)
+    } else {
+        assert false
+    }
+    reset_match(mutate s, 0)
+    if s is Shape.Named(n) {
+        assert n == mk(0)
+    } else {
+        assert false
+    }
+}
+
+func reset_opt(mutate o: Vec<string>?, c: bool) {
+    if c {
+        o = none
+    }
+}
+
+test "an optional refilled in an if" {
+    mut o: Vec<string>? = one(5)
+    reset_opt(mutate o, false)
+    assert o!.len() == 1
+    reset_opt(mutate o, true)
+    assert o == none
+}
+
+func reset_while(mutate t: World, n: i64) {
+    mut i = 0
+    while i < n {
+        t = World(name: mk(i), items: one(i))
+        i += 1
+        if i == 2 {
+            break
+        }
+    }
+}
+
+test "a struct refilled in a loop that may not run" {
+    mut w = World(name: mk(1), items: one(2))
+    reset_while(mutate w, 0)
+    assert w.items[0] == mk(2)
+    reset_while(mutate w, 5)
+    assert w.name == mk(1)
+    assert w.items[0] == mk(1)
+}
+
+func keep_then_reset(mutate t: World, mutate keep: Vec<World>, c: bool) {
+    if c {
+        keep.push(t)
+        t = World(name: mk(8), items: Vec.new())
+    }
+}
+
+test "a struct handed on and refilled in an if" {
+    mut keep: Vec<World> = Vec.new()
+    mut w = World(name: mk(1), items: one(2))
+    keep_then_reset(mutate w, mutate keep, false)
+    assert w.items[0] == mk(2)
+    keep_then_reset(mutate w, mutate keep, true)
+    assert w.name == mk(8)
+    assert keep[0].items[0] == mk(2)
+}
+
+func pick(mutate b: World, c: bool) {
+    b = if c { b } else { World(name: mk(6), items: Vec.new()) }
+}
+
+test "a struct given an if that may hand it back" {
+    mut w = World(name: mk(1), items: one(2))
+    pick(mutate w, true)
+    assert w.items[0] == mk(2)
+    pick(mutate w, false)
+    assert w.name == mk(6)
+}

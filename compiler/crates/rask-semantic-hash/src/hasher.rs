@@ -1010,9 +1010,10 @@ impl Hasher {
                 self.feed_tag(82);
                 self.hash_expr(e);
             }
-            PatternKind::Constructor { name, fields } => {
+            PatternKind::Constructor { name, fields, as_type } => {
                 self.feed_tag(83);
                 self.feed_str(name);
+                self.feed_str(as_type.as_deref().unwrap_or(""));
                 self.feed_u32(fields.len() as u32);
                 for f in fields {
                     self.hash_pattern(f);

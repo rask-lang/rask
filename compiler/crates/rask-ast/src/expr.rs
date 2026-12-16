@@ -636,6 +636,12 @@ pub enum PatternKind {
     Constructor {
         name: String,
         fields: Vec<Pattern>,
+        /// A package's rename gave a struct this spelling a new name, and an
+        /// enum in the package has a variant of this one. The pattern means
+        /// the struct when the matched value is one, and the variant
+        /// otherwise, which only the checker can tell; `name` stays as
+        /// written so the variant is found, and this is the struct's name.
+        as_type: Option<String>,
     },
     /// Struct or named-variant pattern `Name(field: pattern, ..)`
     Struct {

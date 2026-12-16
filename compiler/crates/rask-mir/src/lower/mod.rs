@@ -4083,6 +4083,24 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
+    /// Read element `i` of a tuple whose elements are `fields`, saying where
+    /// it sits and how big it is. The release pass needs both to empty just
+    /// that element when it's handed on: a read without them made
+    /// `let (_, b) = t; return b` count all of `t` as handed on, and the `_`
+    /// part was never released (#2183).
+    pub(crate) fn tuple_part(&self, base: MirOperand, fields: &[MirType], i: usize) -> MirRValue {
+        let target = self.ctx.target();
+        match fields.get(i) {
+            Some(elem) => MirRValue::Field {
+                base,
+                field_index: i as u32,
+                byte_offset: Some(rask_layout::tuple_offsets(fields, target)[i]),
+                access: FieldAccess::for_field(elem, rask_layout::size_of(elem, target)),
+            },
+            None => MirRValue::Field { base, field_index: i as u32, byte_offset: None, access: FieldAccess::Word },
+        }
+    }
+
     /// The arguments `Map_entries` takes for a `Map<key, val>`: the map, then
     /// where a value sits in an entry and how big an entry is. An entry is a
     /// `(key, value)` tuple, read by the same code that reads any tuple, so
@@ -6386,7 +6404,7 @@ impl<'a> MirLowerer<'a> {
                 // The same pattern, its fields in declaration order; a field it
                 // doesn't name is a `_` nothing looks up.
                 let as_constructor =
-                    Pattern::new(pattern.id, PatternKind::Constructor { name: name.clone(), fields: positional }, pattern.span);
+                    Pattern::new(pattern.id, PatternKind::Constructor { name: name.clone(), fields: positional, as_type: None }, pattern.span);
                 self.emit_subpattern_test(value, ty, checked, &as_constructor, fail)
             }
             PatternKind::Ident(name) | PatternKind::Constructor { name, .. } => {
@@ -6500,15 +6518,14 @@ impl<'a> MirLowerer<'a> {
                 _ => continue,
             };
             let local = self.builder.alloc_local(format!("{local_prefix}_{j}"), elem_ty.clone());
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                dst: local,
-                rvalue: MirRValue::Field {
-                    base: value.clone(),
-                    field_index: j as u32,
-                    byte_offset: None,
-                    access: FieldAccess::Word,
-                },
-            }));
+            // Where the element sits, so the ownership check knows which
+            // part a name bound here is: `((a, b), n)` binding `b` is
+            // `t.0.1`, not all of `t.0`.
+            let rvalue = match ty {
+                MirType::Tuple(parts) => self.tuple_part(value.clone(), parts, j),
+                _ => MirRValue::Field { base: value.clone(), field_index: j as u32, byte_offset: None, access: FieldAccess::Word },
+            };
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: local, rvalue }));
             reads.push((local, elem_ty, elem_checked, pat));
         }
         reads
@@ -6584,7 +6601,7 @@ impl<'a> MirLowerer<'a> {
                 // The same pattern, its fields in declaration order; a field it
                 // doesn't name is a `_` nothing looks up.
                 let as_constructor =
-                    Pattern::new(pattern.id, PatternKind::Constructor { name: name.clone(), fields: positional }, pattern.span);
+                    Pattern::new(pattern.id, PatternKind::Constructor { name: name.clone(), fields: positional, as_type: None }, pattern.span);
                 self.bind_pattern_fields(&as_constructor, value, payload_ty, is_niche, scrutinee_ty, checked);
             }
             // A struct or tuple pattern nested in a variant's field: read each
@@ -6603,7 +6620,7 @@ impl<'a> MirLowerer<'a> {
                     self.bind_field_value(MirOperand::Local(local), elem_ty, elem_checked.as_ref(), elem_pat);
                 }
             }
-            PatternKind::Constructor { name, fields } => {
+            PatternKind::Constructor { name, fields, .. } => {
                 // User enums carry a distinct type per field (e.g. `Circle(f64)`
                 // vs `Rectangle(f64, f64)`); `payload_ty` is only a single type
                 // (from extract_payload_type, which only understands Option/Result),

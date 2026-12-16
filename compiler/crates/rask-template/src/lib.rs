@@ -821,6 +821,7 @@ impl Unroll<'_, '_> {
                 types: &self.ex.typed.types,
                 typed: self.ex.typed,
                 loop_span: stmt.span,
+                consts: &self.ex.known.consts,
                 report: false,
                 errors: Vec::new(),
             };
@@ -843,6 +844,7 @@ impl Unroll<'_, '_> {
                 types: &self.ex.typed.types,
                 typed: self.ex.typed,
                 loop_span: stmt.span,
+                consts: &self.ex.known.consts,
                 report: true,
                 errors: Vec::new(),
             };
@@ -1020,6 +1022,8 @@ struct ItemFacts<'a> {
     /// The loop's own span, which the resolver gave its binding: a name that
     /// resolves elsewhere (an inner `for p in …`) is some other `p`.
     loop_span: Span,
+    /// The module's consts that fold, for an attachment argument that names one.
+    consts: &'a HashMap<String, rask_ast::comptime_if::Fact>,
     /// Report reads of an annotation the field doesn't carry; off until the
     /// `comptime if`s are decided.
     report: bool,
@@ -1105,8 +1109,23 @@ impl ItemFacts<'_> {
         };
         let arg = attr.args.as_ref()?.iter().find(|a| a.label.as_deref() == Some(field))?;
         match &arg.value {
-            AttrValue::Expr(e) => Some(e.kind.clone()),
+            AttrValue::Expr(e) => Some(self.constant(e)),
             AttrValue::RuleName(_) => None,
+        }
+    }
+
+    /// An attachment argument as written at the read. A module const is
+    /// written out as its value where it folds: the read can sit under a local
+    /// of the same name (`let LIMIT = 100`), which would answer for the const.
+    fn constant(&self, arg: &Expr) -> ExprKind {
+        use rask_ast::comptime_if::Fact;
+        let ExprKind::Ident(name) = &arg.kind else { return arg.kind.clone() };
+        match self.consts.get(name) {
+            Some(Fact::Int(n, _)) if *n >= 0 => ExprKind::Int(*n, None),
+            Some(Fact::Float(x)) if *x >= 0.0 => ExprKind::Float(*x, None),
+            Some(Fact::Str(s)) => ExprKind::String(s.clone()),
+            Some(Fact::Bool(b)) => ExprKind::Bool(*b),
+            _ => arg.kind.clone(),
         }
     }
 }

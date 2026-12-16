@@ -214,13 +214,13 @@ fn paid(frame: &Frame, stmt: &MirStmt) -> Vec<Place> {
         MirStmtKind::Store { value, .. } => out.extend(part(value)),
         _ => {}
     }
-    // `let (a, b) = t` takes each element out through its address.
+    // `let (a, b) = t` takes each part out through its address.
     if let MirStmtKind::Call { dst: Some(d), func, args } = &stmt.kind {
         if func.name == crate::runtime_ops::FIELD_TAKE && frame.keeps(*d) {
             let at = args.first().and_then(uses::operand_local).and_then(|a| frame.func.part_addrs.get(&a));
-            if let Some(&(tuple, i)) = at {
-                if let Some((v, mut path)) = place_of(frame, &MirOperand::Local(tuple)) {
-                    path.push(i);
+            if let Some((root, down)) = at {
+                if let Some((v, mut path)) = place_of(frame, &MirOperand::Local(*root)) {
+                    path.extend(down);
                     out.push((v, path));
                 }
             }

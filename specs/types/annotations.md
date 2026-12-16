@@ -73,6 +73,7 @@ func check<T>(value: T) -> void or ValidationError {
 | Case | Rule | Handling |
 |------|------|----------|
 | Annotation on a generic struct's field | AN3 | Values are constants — identical across instantiations, read per monomorphized type (`std.reflect/R5`) |
+| A module `const` as an argument | AN3 | A comptime constant, so it fills a field of its own type: `@validate(max: LIMIT)` with `const LIMIT: i64 = 100`, a dependency's public const too. An untyped const reads like the literal it folds to; one with no type whose value the compiler can't fold is an error. `get<A>().max` reads the constant's value |
 | `comptime if` around an attachment | AN3 | Not allowed — annotations are source-declared facts (`ctrl.comptime/CT65` spirit), not conditional |
 | `comptime if item.has<A>()` guarding a `get<A>()` | AN6 | The guard has to be *comptime* — a runtime `if` on the same test leaves the untaken branch's reads to be resolved, and a field without `A` has nothing to read |
 | Two packages declare `validate` | AN5 | Two annotations. `@liba.validate(max: 3)` and `@libb.validate(min: 1)` can sit on the same field, and `has<liba.validate>()` answers only for the first |

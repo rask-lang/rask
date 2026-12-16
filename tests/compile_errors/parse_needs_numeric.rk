@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: `parse<T>` for a T that isn't a number (#2240)
+// Expected: typecheck error E0333 — `i64?` does not implement `Numeric`
+
+func main() {
+    // An optional isn't a number. This used to compile and segfault on native.
+    // ERROR: parse takes a numeric type [E0333]
+    let _ = "12".parse<i64?>()
+}

@@ -886,7 +886,7 @@ fn struct_shorthands(
     impl Shorthands<'_> {
         fn convert(&self, p: &mut Pattern, span: rask_ast::Span) {
             match &mut p.kind {
-                PatternKind::Constructor { name, fields } if self.0.contains(&(span, name.clone())) => {
+                PatternKind::Constructor { name, fields, as_type } if self.0.contains(&(span, name.clone())) => {
                     let fields = fields
                         .iter()
                         .filter_map(|f| match (&f.kind, f.as_field_rename()) {
@@ -898,7 +898,7 @@ fn struct_shorthands(
                             _ => None,
                         })
                         .collect();
-                    let name = name.clone();
+                    let name = as_type.clone().unwrap_or_else(|| name.clone());
                     p.kind = PatternKind::Struct { name, fields, rest: false };
                 }
                 PatternKind::Constructor { fields, .. } | PatternKind::Tuple(fields) | PatternKind::Or(fields) => {

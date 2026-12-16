@@ -796,11 +796,14 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
             // `eat(s.r!)` with `s` borrowed is one mistake: the views pass
             // reports the field read handed to `eat`, and the move check the
             // unwrapped part given away. The view's message names the clone.
+            // So is `out.push(items)` after `Bag(items, n)` matched out of
+            // a borrowed `bags[0]`: the element is the vector's whatever
+            // `bags` is, so the view's message is the one that holds.
             let viewed: Vec<rask_ast::Span> = found
                 .iter()
-                .filter_map(|x| match x {
-                    Finding::ViewStored { view, .. } => Some(view.at),
-                    _ => None,
+                .flat_map(|x| match x {
+                    Finding::ViewStored { view, at, .. } => vec![view.at, *at],
+                    _ => Vec::new(),
                 })
                 .collect();
             found.retain(|x| {
@@ -1002,7 +1005,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (K::ResourceLeaksOnTry { name, acquired_at, consume }, at)
                 }
                 Finding::NotConsumed { name, at, opaque: Some(where_), .. } => (K::ResourceNotConsumedOpaque { name, where_ }, at),
-                Finding::NotConsumed { name, at, consume, .. } => (K::ResourceNotConsumed { name, consume }, at),
+                Finding::NotConsumed { name, at, consume, maybe, .. } => (K::ResourceNotConsumed { name, consume, maybe }, at),
                 Finding::ViewReplaced { view, at } => (
                     K::ViewOutlivedReplace {
                         name: view.bound.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| view.path.clone()),
@@ -1090,7 +1093,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         at,
                     )
                 }
-                Finding::ViewStored { view, into, at } if matches!(view.kind, ViewKind::Box) => {
+                Finding::ViewStored { view, into, at, .. } if matches!(view.kind, ViewKind::Box) => {
                     use rask_mir::check::views::Owner;
                     let (name, bound_at) = view.bound.unwrap_or((view.path.clone(), view.at));
                     let sink = match into {
@@ -1110,7 +1113,14 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::EnsureReadsMoved { name, why, ensure_at }, at)
                 }
-                Finding::TakenFieldRead { path, name, taken_at, at } => (K::TakenFieldRead { path, name, taken_at }, at),
+                Finding::PartMissing { path, root, whole, moved_at, into, kept, reader, when, named, write, at } => {
+                    // Only a name the program wrote: an instance (`show$Request#190`)
+                    // or the method behind `==` says nothing to the reader.
+                    let reader = reader
+                        .map(as_written)
+                        .filter(|r| r.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.'));
+                    (K::PartMissing { path, root, whole, moved_at, into: into.map(sink_of), kept, reader, when, named, write }, at)
+                }
                 Finding::BoxHolderChanged { view, holder, field, operation, at } => {
                     let (part, part_at) = view.bound.unwrap_or((view.path.clone(), view.at));
                     let field = field.and_then(|(l, f)| layouts.get(l as usize)?.fields.get(f as usize).map(|f| f.name.clone()));
@@ -1120,7 +1130,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::PartOwnerChanged { owner: holder, operation: operation.to_string(), part, from: view.path, part_at }, at)
                 }
-                Finding::ViewStored { view, into, at } if matches!(view.kind, ViewKind::Element { .. }) => {
+                Finding::ViewStored { view, into, at, .. } if matches!(view.kind, ViewKind::Element { .. }) => {
                     use rask_mir::check::views::Owner;
                     let ViewKind::Element { holder, lender } = view.kind else { unreachable!() };
                     let kind = match into {
@@ -1129,7 +1139,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             holder,
                             lender,
                             payload_ty: view.ty,
-                            method,
+                            method: as_written(method),
                             clone_form: None,
                         },
                         Owner::Variable(binding) => {
@@ -1147,10 +1157,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (kind, at)
                 }
-                Finding::ViewStored { view, into, at } => {
+                Finding::ViewStored { view, into, at, kept } => {
                     let into = sink_of(into);
                     (
-                        K::FieldViewStored { into, path: view.path, root: view.root, field_ty: view.ty, bound: view.bound },
+                        K::FieldViewStored { into, path: view.path, root: view.root, field_ty: view.ty, bound: view.bound, kept },
                         at,
                     )
                 }

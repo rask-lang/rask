@@ -39,4 +39,12 @@ func as_argument(obj: Map<string, JsonValue>) -> bool {
     return eat(obj.get("k")!)
 }
 
+// --- a fixed array keeps its elements: one goes only whole, and only by
+// taking the array apart ---
+func from_fixed_array() -> u64 {
+    let a = [JsonValue.Null, JsonValue.Bool(true)]
+    // ERROR: `a[0]` stays in `a`, and `eat` takes it [E0906]
+    return if eat(a[0]) { 1 } else { 0 }
+}
+
 func main() {}
