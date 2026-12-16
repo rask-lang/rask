@@ -1510,13 +1510,14 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
             }
         }
     }
-    // An inlined closure's result local is where its answer leaves the
-    // body, as an `if` result is: what goes in is handed on, even when the
-    // body assigns it once.
+    // A branching expression's result local, and an inlined closure's, is
+    // where a value leaves its branch or body: what goes in is handed on,
+    // even when only one branch reaches it (`if c { mk(1) } else { return }`).
     let joins: std::collections::HashSet<LocalId> = defs
         .iter()
         .filter(|(_, n)| **n > 1)
         .map(|(l, _)| *l)
+        .chain(func.branch_results.iter().copied())
         .chain(func.inlined_params.iter().map(|q| q.result))
         .collect();
     let mut root = HashMap::new();

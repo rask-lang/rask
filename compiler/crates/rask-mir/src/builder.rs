@@ -57,6 +57,7 @@ impl BlockBuilder {
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
+            branch_results: Default::default(),
             moving_parts: Default::default(),
             field_debts: Default::default(),
             instance: None,
@@ -316,6 +317,10 @@ impl BlockBuilder {
 
     pub fn note_taking_temp(&mut self, local: LocalId) {
         self.function.taking_temps.insert(local);
+    }
+
+    pub fn note_branch_result(&mut self, local: LocalId) {
+        self.function.branch_results.insert(local);
     }
 
     /// First note wins: `(a? as x && b) && c` blames `b`, the test right after.

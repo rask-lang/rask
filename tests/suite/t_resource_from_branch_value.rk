@@ -64,6 +64,25 @@ func closed_in_place(c: bool) -> i64 {
     return (if c { mk(12) } else { mk(13) }).close()
 }
 
+// The other branch leaves the function, so only one reaches the `let`.
+func other_branch_returns(c: bool) -> i64 {
+    let t = if c { mk(14) } else { return 0 }
+    return t.close()
+}
+
+func other_arm_returns(c: bool) -> i64 {
+    let t = match c {
+        true => mk(15),
+        false => return 0,
+    }
+    return t.close()
+}
+
+test "a resource from an if whose other branch returns" {
+    assert other_branch_returns(true) == 14 && other_branch_returns(false) == 0
+    assert other_arm_returns(true) == 15 && other_arm_returns(false) == 0
+}
+
 test "a resource from an if, handed straight on" {
     assert handed_to_call(true) == 8 && handed_to_call(false) == 9
     assert returned(false).close() == 11

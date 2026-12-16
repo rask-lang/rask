@@ -1705,7 +1705,7 @@ impl<'a> MirLowerer<'a> {
             } => {
                 let is_stmt = self.discards_value(expr);
                 let lowered = self.lower_if(cond, then_branch, else_branch.as_deref(), is_stmt)?;
-                self.note_joined_linear(expr, is_stmt, &lowered.0);
+                self.note_branch_value(expr, is_stmt, &lowered.0);
                 Ok(lowered)
             }
 
@@ -1719,7 +1719,7 @@ impl<'a> MirLowerer<'a> {
                 let lowered = self.lower_match(scrutinee, arms, is_stmt);
                 self.matched_var = outer;
                 let lowered = lowered?;
-                self.note_joined_linear(expr, is_stmt, &lowered.0);
+                self.note_branch_value(expr, is_stmt, &lowered.0);
                 Ok(lowered)
             }
 
@@ -1797,7 +1797,7 @@ impl<'a> MirLowerer<'a> {
             ExprKind::IfLet { expr: tested, pattern, then_branch, else_branch, else_binding } => {
                 let is_stmt = self.discards_value(expr);
                 let lowered = self.lower_if_let(tested, pattern, then_branch, else_branch.as_deref(), else_binding.as_deref(), is_stmt)?;
-                self.note_joined_linear(expr, is_stmt, &lowered.0);
+                self.note_branch_value(expr, is_stmt, &lowered.0);
                 Ok(lowered)
             }
 
@@ -11805,14 +11805,19 @@ impl<'a> MirLowerer<'a> {
     /// dropped as soon as it's made, a block's last value unless the block
     /// hands it on. A bare name is a variable, owed where it was bound, and
     /// a field of one (`p.b`) is owed by its owner, field by field.
-    /// The local an `if`/`match` joins its arms' values in owes a consume
-    /// of its own when the value is linear: each arm's value pays its debt
-    /// by moving there (`check::moves`), and the join pays by moving on. A
-    /// statement's value is noted where the statement is lowered.
-    fn note_joined_linear(&mut self, e: &Expr, is_stmt: bool, value: &MirOperand) {
-        if !is_stmt {
-            self.note_unnamed_linear(e, value);
+    /// The local an `if`/`match` joins its arms' values in is a join: each
+    /// arm's value pays its debt by moving there (`check::moves`), even when
+    /// the other arms diverge. When the value is linear the join owes a
+    /// consume of its own and pays by moving on. A statement's value is noted
+    /// where the statement is lowered.
+    fn note_branch_value(&mut self, e: &Expr, is_stmt: bool, value: &MirOperand) {
+        if is_stmt {
+            return;
         }
+        if let MirOperand::Local(l) = value {
+            self.builder.note_branch_result(*l);
+        }
+        self.note_unnamed_linear(e, value);
     }
 
     pub(super) fn note_unnamed_linear(&mut self, e: &Expr, value: &MirOperand) {

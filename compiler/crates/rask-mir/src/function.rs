@@ -371,6 +371,10 @@ pub struct MirFunction {
     /// is read, ahead of the store that builds the literal, or the field
     /// `take self.link` reads before it leaves `none` behind.
     pub taking_temps: std::collections::BTreeSet<LocalId>,
+    /// An `if`'s, `match`'s or `if`-pattern's result local. Each branch that
+    /// reaches the end hands its value into it, even when only one does:
+    /// `let t = if c { mk(1) } else { return }` moves `mk(1)` into it.
+    pub branch_results: std::collections::BTreeSet<LocalId>,
     /// Temporaries holding a linear field read, with the path as written
     /// (`p.a`, for messages). Handing one on gives that part of the
     /// variable away; handing on a Copy field's value gives nothing.
