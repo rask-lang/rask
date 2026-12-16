@@ -4083,6 +4083,24 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
+    /// Read element `i` of a tuple whose elements are `fields`, saying where
+    /// it sits and how big it is. The release pass needs both to empty just
+    /// that element when it's handed on: a read without them made
+    /// `let (_, b) = t; return b` count all of `t` as handed on, and the `_`
+    /// part was never released (#2183).
+    pub(crate) fn tuple_part(&self, base: MirOperand, fields: &[MirType], i: usize) -> MirRValue {
+        let target = self.ctx.target();
+        match fields.get(i) {
+            Some(elem) => MirRValue::Field {
+                base,
+                field_index: i as u32,
+                byte_offset: Some(rask_layout::tuple_offsets(fields, target)[i]),
+                access: FieldAccess::for_field(elem, rask_layout::size_of(elem, target)),
+            },
+            None => MirRValue::Field { base, field_index: i as u32, byte_offset: None, access: FieldAccess::Word },
+        }
+    }
+
     /// The arguments `Map_entries` takes for a `Map<key, val>`: the map, then
     /// where a value sits in an entry and how big an entry is. An entry is a
     /// `(key, value)` tuple, read by the same code that reads any tuple, so

@@ -2671,15 +2671,8 @@ impl<'a> MirLowerer<'a> {
                 }
                 _ => self.builder.alloc_temp(elem_ty.clone()),
             };
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                dst,
-                rvalue: MirRValue::Field {
-                    base: base.clone(),
-                    field_index: i as u32,
-                    byte_offset: None,
-                    access: FieldAccess::Word,
-                },
-            }));
+            let rvalue = self.tuple_part(base.clone(), elem_types.as_deref().unwrap_or(&[]), i);
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst, rvalue }));
             let checker_elem = checker_elems.as_ref().and_then(|e| e.get(i));
             match pat {
                 TuplePat::Nested(inner) => {
@@ -2882,15 +2875,8 @@ impl<'a> MirLowerer<'a> {
                     .and_then(|e| e.get(i))
                     .is_some_and(|t| self.ctx.is_copy(t));
                 if part_is_copy {
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                        dst: local_id,
-                        rvalue: MirRValue::Field {
-                            base: init_op.clone(),
-                            field_index: i as u32,
-                            byte_offset: None,
-                            access: FieldAccess::Word,
-                        },
-                    }));
+                    let rvalue = self.tuple_part(init_op.clone(), mir_elem_types.as_deref().unwrap_or(&[]), i);
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: local_id, rvalue }));
                     if let Some(elem) = tuple_elems.as_ref().and_then(|e| e.get(i)) {
                         self.retain_bound_copy(local_id, elem);
                     }
@@ -2915,15 +2901,8 @@ impl<'a> MirLowerer<'a> {
                     }));
                 }
             } else {
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                    dst: local_id,
-                    rvalue: MirRValue::Field {
-                        base: init_op.clone(),
-                        field_index: i as u32,
-                        byte_offset: None,
-                        access: FieldAccess::Word,
-                    },
-                }));
+                let rvalue = self.tuple_part(init_op.clone(), mir_elem_types.as_deref().unwrap_or(&[]), i);
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: local_id, rvalue }));
                 // `let (l, n) = v[0]` copies `l` out of the slot, the same
                 // as `let l = v[0].0` would.
                 if borrowed {

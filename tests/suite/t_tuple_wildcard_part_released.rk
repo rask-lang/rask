@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `let (_, b) = t` hands `b` on and releases the `_` part, whatever `t` is
+// and wherever `b` goes (#2183). The leak gate runs this file.
+
+func mkv(n: i64) -> Vec<string> {
+    mut v = Vec<string>.new()
+    v.push("long string number {n} on the heap")
+    return v
+}
+
+func pair() -> (Vec<string>, Vec<string>) {
+    return (mkv(3), mkv(4))
+}
+
+func from_mutate(mutate t: (Vec<string>, Vec<string>)) -> Vec<string> {
+    let (_, b) = t
+    t = (mkv(5), mkv(6))
+    return b
+}
+
+func from_call() -> Vec<string> {
+    let (_, b) = pair()
+    return b
+}
+
+func from_match(take t: (Vec<string>, Vec<string>)) -> Vec<string> {
+    return match t {
+        (_, b) => b,
+    }
+}
+
+func nested() -> Vec<string> {
+    let ((x, _), _) = ((mkv(7), mkv(8)), mkv(9))
+    return x
+}
+
+test "the part a wildcard names is released" {
+    mut t = (mkv(1), mkv(2))
+    let b = from_mutate(mutate t)
+    assert b[0] == "long string number 2 on the heap"
+    assert t.0[0] == "long string number 5 on the heap"
+    assert from_call()[0] == "long string number 4 on the heap"
+    assert from_match((mkv(10), mkv(11)))[0] == "long string number 11 on the heap"
+    assert nested()[0] == "long string number 7 on the heap"
+}

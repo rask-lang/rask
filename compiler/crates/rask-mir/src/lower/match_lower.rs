@@ -1114,15 +1114,8 @@ impl<'a> MirLowerer<'a> {
                 let mut result = Vec::with_capacity(field_tys.len());
                 for (i, field_ty) in field_tys.iter().enumerate() {
                     let field_local = self.builder.alloc_temp(field_ty.clone());
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                        dst: field_local,
-                        rvalue: MirRValue::Field {
-                            base: op.clone(),
-                            field_index: i as u32,
-                            byte_offset: None,
-                            access: FieldAccess::Word,
-                        },
-                    }));
+                    let rvalue = self.tuple_part(op.clone(), field_tys, i);
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: field_local, rvalue }));
                     result.push((MirOperand::Local(field_local), field_ty.clone()));
                 }
                 result
