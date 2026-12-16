@@ -1184,6 +1184,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         LinkLoss::Deleted => MoveReason::LinkDeleted,
                         LinkLoss::Revoked => MoveReason::LinkRevoked,
                         LinkLoss::RackLeft => MoveReason::LinkRackLeft,
+                        LinkLoss::RackFreed => MoveReason::LinkRackFreed,
                     };
                     let kind = if maybe {
                         K::UseAfterMaybeMove { name, moved_at: deleted_at, reason }

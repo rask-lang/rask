@@ -35,6 +35,19 @@ fn link_deleted_diagnostic(
             .with_fix("read what you need before the rack moves, or do the work inside the task that gets it")
             .with_why("a rack that moves to another task takes its nodes along and cuts its links to everything left behind. The other task may delete the node at any time, so a local link left here would be a pointer nobody keeps alive. A `Link<T>?` field is set to none at the move");
     }
+    if matches!(reason, MoveReason::LinkRackFreed) {
+        let primary = if maybe {
+            format!("`{}` is dead on at least one path reaching here", name)
+        } else {
+            format!("`{}` names a freed node", name)
+        };
+        return Diagnostic::error(format!("`{}` points into a rack that was freed — use after free", name))
+            .with_code("E0328")
+            .with_primary(use_span, primary)
+            .with_secondary(deleted_at, format!("the rack `{}` points into is freed here, with every node in it", name))
+            .with_fix("read what you need before the rack goes, or keep the rack alive until the last read")
+            .with_why("a rack owns its nodes, so freeing it frees them all, and a link into it would point at freed memory [mem.racks/RK9]");
+    }
     let revoked = matches!(reason, MoveReason::LinkRevoked);
     let headline = if maybe || revoked {
         format!("`{}` may name a deleted node — possible use after free", name)
@@ -664,7 +677,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         ),
                         format!("use `{}` before the line that consumes it, or not at all", name),
                     ),
-                    MoveReason::LinkDeleted | MoveReason::LinkRevoked | MoveReason::LinkRackLeft => (
+                    MoveReason::LinkDeleted | MoveReason::LinkRevoked | MoveReason::LinkRackLeft | MoveReason::LinkRackFreed => (
                         // Unreachable — the guarded arms above handle them.
                         format!("`{}` names a deleted node", name),
                         "read the node before deleting it".to_string(),

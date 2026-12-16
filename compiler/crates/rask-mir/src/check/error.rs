@@ -27,6 +27,8 @@ pub enum MoveReason {
     /// A `Link<T>` into a rack that moved to another task. The node lives
     /// on over there, but this side can't reach it any more.
     LinkRackLeft,
+    /// A `Link<T>` into a rack that was freed, with every node in it.
+    LinkRackFreed,
     /// A `Link<T>` moved into another name the ordinary way. Nothing was deleted —
     /// links are affine among locals so that two names for one node can't drift
     /// apart, and this is that rule firing, not a use after free.
@@ -39,7 +41,7 @@ pub enum MoveReason {
 impl MoveReason {
     /// The value is a `Link<T>` that died without moving: E0328, not E0300.
     pub fn ends_link(&self) -> bool {
-        matches!(self, Self::LinkDeleted | Self::LinkRevoked | Self::LinkRackLeft)
+        matches!(self, Self::LinkDeleted | Self::LinkRevoked | Self::LinkRackLeft | Self::LinkRackFreed)
     }
 }
 

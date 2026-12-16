@@ -169,6 +169,8 @@ pub enum LinkLoss {
     Revoked,
     /// Its rack moved to another task.
     RackLeft,
+    /// Its rack was freed: `discard r`, or a value holding the rack.
+    RackFreed,
 }
 
 /// One thing the check found wrong.

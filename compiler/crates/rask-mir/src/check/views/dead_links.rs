@@ -89,6 +89,32 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 None => Vec::new(),
             };
         }
+        // Freeing a rack frees its nodes. Links traced to another rack
+        // local survive; any other link may point into this one. What a
+        // value holding racks holds isn't traced, so freeing one kills all.
+        if let MirStmtKind::Drop { local } = &stmt.kind {
+            if is_rack(*local) {
+                let gone = known.root(*local);
+                // The rack freed may itself be one reached inside a
+                // container, which any untraced rack can be.
+                return links
+                    .iter()
+                    .filter(|&&l| known.rack_of(l).is_none_or(|r| r == gone))
+                    .map(|&l| (l, LinkLoss::RackFreed))
+                    .collect();
+            }
+            if holds_rack(*local) {
+                return every(LinkLoss::RackFreed);
+            }
+            // A vector's type doesn't say it holds racks, but a link into
+            // a rack reached inside this value does.
+            let gone = known.root(*local);
+            return links
+                .iter()
+                .filter(|&&l| known.rack_home(l) == Some(gone))
+                .map(|&l| (l, LinkLoss::RackFreed))
+                .collect();
+        }
         let racks = Racks { params: &program.rack_params, flow: &program.rack_flow };
         match deletes(stmt, &program.deleting, &racks, modes, &is_link, &is_rack, &holds_rack) {
             Some(Deletes::Named(victim)) => named_delete(victim),
