@@ -43,8 +43,14 @@ impl<'a> MirLowerer<'a> {
         // the wrapper twice and Cranelift rejected the duplicate definition.
         let wrapper_name = format!("{}__fnval_{}", self.parent_name, self.closure_counter);
         self.closure_counter += 1;
+        // A closure returning `Ordering` answers with its tag, which is what a
+        // closure written in place does (#729); calls through a closure value
+        // turn it back. A function value has to agree, or `sort_by(cmp)` reads
+        // the address of an `Ordering` as the answer (#1782).
+        let returns_ordering = self.is_ordering_ty(&ret_ty);
         {
-            let mut wb = BlockBuilder::new(wrapper_name.clone(), ret_ty.clone());
+            let wrapper_ret = if returns_ordering { MirType::I64 } else { ret_ty.clone() };
+            let mut wb = BlockBuilder::new(wrapper_name.clone(), wrapper_ret);
             wb.add_param("__env".to_string(), MirType::Ptr, rask_ast::ty::ParamMode::Borrow);
 
             let mut args = Vec::new();
@@ -73,9 +79,16 @@ impl<'a> MirLowerer<'a> {
                 func: FunctionRef::internal(name.to_string()),
                 args,
             }));
-            wb.terminate(MirTerminator::dummy(MirTerminatorKind::Return {
-                value: call_dst.map(MirOperand::Local),
-            }));
+            let value = match call_dst {
+                Some(answer) if returns_ordering => {
+                    let saved = std::mem::replace(&mut self.builder, wb);
+                    let tag = self.emit_ordering_tag_i64(MirOperand::Local(answer));
+                    wb = std::mem::replace(&mut self.builder, saved);
+                    Some(MirOperand::Local(tag))
+                }
+                other => other.map(MirOperand::Local),
+            };
+            wb.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value }));
 
             self.synthesized_functions.push(wb.finish());
         }

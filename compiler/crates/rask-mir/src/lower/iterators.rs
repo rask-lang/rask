@@ -1641,14 +1641,28 @@ impl<'a> MirLowerer<'a> {
             rvalue: MirRValue::Use(init_op),
         }));
 
-        let setup = self.setup_iter_chain_loop(chain)?;
+        let setup = self.setup_iter_chain_loop_calling(chain, &[closure])?;
         let (final_op, final_ty) = self.apply_iter_adapters(
             chain, MirOperand::Local(setup.elem_local), setup.elem_ty.clone(),
             &setup,
         )?;
 
-        // Inline the fold closure with two args: (acc, elem)
-        if let ExprKind::Closure { params, body, .. } = &closure.kind {
+        // A named function, `v.fold(0, mymax)`, is called once per element.
+        // Only a closure written in place used to be handled, so a function
+        // value left the loop empty and the fold answered its init (#1782).
+        if !matches!(closure.kind, ExprKind::Closure { .. }) {
+            let (next, _) = self.inline_closure_call(
+                closure,
+                vec![
+                    (ClosureArg::Value(MirOperand::Local(acc)), init_ty.clone()),
+                    (ClosureArg::Value(final_op), final_ty),
+                ],
+            )?;
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: acc,
+                rvalue: MirRValue::Use(next),
+            }));
+        } else if let ExprKind::Closure { params, body, .. } = &closure.kind {
             if params.len() == 2 {
                 let acc_name = &params[0].name;
                 let elem_name = &params[1].name;
