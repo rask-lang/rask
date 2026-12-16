@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `parse<i128>` and `parse<u128>` read the whole 128-bit range.
+//
+// They had no runtime entry, so both went through the 64-bit parse and any
+// value past i64 came back "out of range" — on native and on the interpreter:
+//   "170141183460469231731687303715884105727".parse<i128>()   // i128::MAX
+// gave `err value out of range`.
+
+func i128_of(s: string) -> string {
+    let r = s.parse<i128>()
+    if r is i128 as n {
+        return "{n}"
+    } else as e {
+        return "err {e}"
+    }
+}
+
+func u128_of(s: string) -> string {
+    let r = s.parse<u128>()
+    if r is u128 as n {
+        return "{n}"
+    } else as e {
+        return "err {e}"
+    }
+}
+
+test "std.strings — parse<i128> covers i128" {
+    assert i128_of("170141183460469231731687303715884105727") == "170141183460469231731687303715884105727"
+    assert i128_of("-170141183460469231731687303715884105728") == "-170141183460469231731687303715884105728"
+    assert i128_of("170141183460469231731687303715884105728") == "err value out of range"
+    assert i128_of("  +12345678901234567890123 ") == "12345678901234567890123"
+    assert i128_of("-7") == "-7"
+    assert i128_of("12x") == "err non-numeric character"
+    assert i128_of("") == "err no digits found"
+}
+
+test "std.strings — parse<u128> covers u128" {
+    assert u128_of("340282366920938463463374607431768211455") == "340282366920938463463374607431768211455"
+    assert u128_of("340282366920938463463374607431768211456") == "err value out of range"
+    assert u128_of("18446744073709551616") == "18446744073709551616"
+    assert u128_of("-1") == "err value out of range"
+}
+
+func main() {}

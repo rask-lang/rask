@@ -15,6 +15,8 @@ use crate::MirType;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParseWrites {
     Int,
+    /// A 16-byte integer: `parse<i128>` and `parse<u128>`.
+    Int128,
     Float,
 }
 
@@ -31,7 +33,8 @@ const ENTRIES: &[(&str, ParseWrites)] = &[
     ("rask_string_parse_u16_into", ParseWrites::Int),
     ("rask_string_parse_u32_into", ParseWrites::Int),
     ("rask_string_parse_uint_into", ParseWrites::Int),
-    ("rask_string_parse_float_into", ParseWrites::Float),
+    ("rask_string_parse_i128_into", ParseWrites::Int128),
+    ("rask_string_parse_u128_into", ParseWrites::Int128),
     ("rask_string_parse_float_into", ParseWrites::Float),
 ];
 
@@ -47,6 +50,8 @@ pub fn entry_for_slot(ok: &MirType) -> Option<&'static str> {
         MirType::U16 => "rask_string_parse_u16_into",
         MirType::U32 => "rask_string_parse_u32_into",
         MirType::U64 => "rask_string_parse_uint_into",
+        MirType::I128 => "rask_string_parse_i128_into",
+        MirType::U128 => "rask_string_parse_u128_into",
         MirType::F32 => "rask_string_parse_float_into",
         MirType::F64 => "rask_string_parse_float_into",
         _ => return None,
@@ -66,11 +71,13 @@ mod tests {
     fn every_slot_entry_is_listed() {
         for ok in [
             MirType::I8, MirType::I16, MirType::I32, MirType::I64, MirType::U8,
-            MirType::U16, MirType::U32, MirType::U64, MirType::F32, MirType::F64,
+            MirType::U16, MirType::U32, MirType::U64, MirType::I128, MirType::U128,
+            MirType::F32, MirType::F64,
         ] {
             let name = entry_for_slot(&ok).unwrap();
             let w = writes(name).unwrap_or_else(|| panic!("{name} is not in ENTRIES"));
             assert_eq!(w == ParseWrites::Float, matches!(ok, MirType::F32 | MirType::F64));
+            assert_eq!(w == ParseWrites::Int128, matches!(ok, MirType::I128 | MirType::U128));
         }
     }
 

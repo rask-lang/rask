@@ -574,6 +574,56 @@ RASK_PARSE_UNSIGNED(rask_string_parse_u8_into, UINT8_MAX)
 RASK_PARSE_UNSIGNED(rask_string_parse_u16_into, UINT16_MAX)
 RASK_PARSE_UNSIGNED(rask_string_parse_u32_into, UINT32_MAX)
 
+// The 128-bit targets. They had no entry, so `parse<i128>()` went through the
+// 64-bit parse and any value past i64 came back "out of range" — on both
+// backends. libc has no 128-bit strtoll, so the digits are added up here; the
+// rules are the 64-bit ones: surrounding whitespace trimmed, one optional sign
+// (`-` refused for u128, as for u64), at least one digit, nothing after.
+//
+// The magnitude is gathered unsigned so i128::MIN, whose magnitude is one past
+// i128::MAX, still fits before the sign goes on.
+static int64_t parse_u128_magnitude(const RaskStr *s, RaskU128 limit,
+                                    RaskU128 *mag, int *negative) {
+    char buf[64];
+    if (!parse_copy(s, buf, sizeof buf)) return 1 + parse_error_tag(s);
+    const char *p = buf;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    *negative = 0;
+    if (*p == '+' || *p == '-') { *negative = (*p == '-'); p++; }
+    if (*p < '0' || *p > '9') return 1 + parse_error_tag(s);
+    RaskU128 v = 0;
+    for (; *p >= '0' && *p <= '9'; p++) {
+        unsigned digit = (unsigned)(*p - '0');
+        if (v > (limit - digit) / 10) return 1 + parse_error_tag(s);
+        v = v * 10 + digit;
+    }
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (*p != '\0') return 1 + parse_error_tag(s);
+    *mag = v;
+    return 0;
+}
+
+int64_t rask_string_parse_i128_into(const RaskStr *s, RaskI128 *out) {
+    RaskU128 max_pos = ((RaskU128)1 << 127) - 1;
+    RaskU128 mag = 0;
+    int negative = 0;
+    int64_t status = parse_u128_magnitude(s, max_pos + 1, &mag, &negative);
+    if (status != 0) return status;
+    if (!negative && mag > max_pos) return 1 + parse_error_tag(s);
+    *out = negative ? (RaskI128)(0 - mag) : (RaskI128)mag;
+    return 0;
+}
+
+int64_t rask_string_parse_u128_into(const RaskStr *s, RaskU128 *out) {
+    RaskU128 mag = 0;
+    int negative = 0;
+    int64_t status = parse_u128_magnitude(s, ~(RaskU128)0, &mag, &negative);
+    if (status != 0) return status;
+    if (negative) return 1 + parse_error_tag(s);   // as the u64 parse: no sign
+    *out = (RaskU128)mag;
+    return 0;
+}
+
 int64_t rask_string_parse_float_into(const RaskStr *s, double *out) {
     char buf[64];
     if (!parse_copy(s, buf, sizeof buf)) return 1 + parse_error_tag(s);
