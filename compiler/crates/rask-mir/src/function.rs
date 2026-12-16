@@ -92,6 +92,13 @@ pub struct ElementLoss {
     pub at: rask_ast::Span,
 }
 
+/// What spent a value by hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FreedBy {
+    Discard,
+    Drop,
+}
+
 /// What a generic copy frees along with the value it must consume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LossHolder {
@@ -324,6 +331,11 @@ pub struct Owed {
     /// The type, when a bare statement produced the value and nothing ever
     /// named it: `spawn { ... }` with no `let`.
     pub discarded: Option<String>,
+    /// For an optional or an enum: each variant's tag, and whether what it
+    /// carries is owed. A test that proves the value is a variant carrying
+    /// nothing owed (`none`, a payload-free variant) settles it on that
+    /// branch; reading the tag alone settles nothing.
+    pub variants: Vec<(u64, bool)>,
 }
 
 /// MIR function
@@ -376,9 +388,10 @@ pub struct MirFunction {
     pub part_addrs: std::collections::BTreeMap<LocalId, (LocalId, u32)>,
     /// Names a pattern bound out of another variable's storage.
     pub parts: Vec<Part>,
-    /// Where `discard x` released a value: the span of the `Drop` lowering
-    /// emitted for it. Reading the value after is reading a discarded one.
-    pub discards: Vec<rask_ast::Span>,
+    /// Where `discard x` or `drop(x)` released a value: the span of the
+    /// `Drop` lowering emitted for it. The value is spent there, so reading
+    /// it after is an error, and so is releasing one only lent.
+    pub frees: Vec<(rask_ast::Span, FreedBy)>,
     /// Where `drop(x)` freed a `Heap` by hand: the block it freed, and the
     /// argument as written when it is a field path (`h.inner`), for messages.
     pub hand_drops: Vec<HandDrop>,

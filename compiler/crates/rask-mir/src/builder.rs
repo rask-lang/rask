@@ -52,7 +52,7 @@ impl BlockBuilder {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
-            discards: Default::default(),
+            frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
@@ -347,8 +347,8 @@ impl BlockBuilder {
         self.function.hand_drops.push(drop);
     }
 
-    pub fn note_discard(&mut self, at: rask_ast::Span) {
-        self.function.discards.push(at);
+    pub fn note_free(&mut self, at: rask_ast::Span, by: crate::FreedBy) {
+        self.function.frees.push((at, by));
     }
 
     /// The part `local` is, if a pattern bound it.

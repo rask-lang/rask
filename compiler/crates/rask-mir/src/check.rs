@@ -178,7 +178,7 @@ pub enum LinkLoss {
 pub enum Finding {
     UseAfterMove(UseAfterMove),
     /// Read after `discard` released it.
-    UseAfterDiscard { name: String, used: Span, discarded: Span },
+    UseAfterFree { name: String, used: Span, freed: Span, by: crate::FreedBy },
     /// A `Heap` freed by `drop` straight out of a field of `root`, which
     /// still releases it: freed twice.
     DropOfOwnedField { path: String, root: String, ty: String, at: Span },
@@ -1107,6 +1107,72 @@ impl Frame<'_> {
         }
     }
 
+    /// The edge from block `bi` to `to` follows a test of a linear
+    /// variable's variant: the variable it tested, when every variant the
+    /// edge allows carries nothing owed (`none`, a payload-free variant).
+    /// Reading the tag settles nothing by itself; `o == none` with no branch
+    /// leaves `o` owed (#2244).
+    fn proves_empty(&self, bi: usize, to: BlockId) -> Option<LocalId> {
+        let block = &self.func.blocks[bi];
+        let tag_of = |t: LocalId| {
+            block.statements.iter().rev().find_map(|s| match &s.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::EnumTag { value: MirOperand::Local(l) } } if *dst == t => {
+                    self.linear(*l).or_else(|| self.part_of.get(l).copied())
+                }
+                _ => None,
+            })
+        };
+        // The tags the edge allows, as (tested variable, allowed?).
+        let (v, allowed): (LocalId, Box<dyn Fn(u64) -> bool>) = match &block.terminator.kind {
+            MirTerminatorKind::Switch { value: MirOperand::Local(t), cases, default } => {
+                let v = tag_of(*t)?;
+                let listed: Vec<u64> = cases.iter().map(|(k, _)| *k).collect();
+                let here: Vec<u64> = cases.iter().filter(|(_, b)| *b == to).map(|(k, _)| *k).collect();
+                let through_default = *default == to;
+                (v, Box::new(move |k| here.contains(&k) || (through_default && !listed.contains(&k))))
+            }
+            MirTerminatorKind::Branch { cond: MirOperand::Local(c), then_block, else_block } if then_block != else_block => {
+                // `r != none` reaches the branch as `!(tag == 1)`, sometimes
+                // through a copy: walk back to the comparison, flipping on `!`.
+                let assigned = |x: LocalId| {
+                    block.statements.iter().rev().find_map(|s| match &s.kind {
+                        MirStmtKind::Assign { dst, rvalue } if *dst == x => Some(rvalue),
+                        _ => None,
+                    })
+                };
+                let mut cond = *c;
+                let mut flipped = false;
+                let (t, k, eq) = loop {
+                    match assigned(cond)? {
+                        MirRValue::Use(MirOperand::Local(x)) => cond = *x,
+                        MirRValue::UnaryOp { op: crate::operand::UnaryOp::Not, operand: MirOperand::Local(x) } => {
+                            cond = *x;
+                            flipped = !flipped;
+                        }
+                        MirRValue::BinaryOp { op: op @ (BinOp::Eq | BinOp::Ne), left, right } => {
+                            break match (left, right) {
+                                (MirOperand::Local(t), MirOperand::Constant(MirConst::Int(k)))
+                                | (MirOperand::Constant(MirConst::Int(k)), MirOperand::Local(t)) => {
+                                    (*t, *k as u64, matches!(op, BinOp::Eq) != flipped)
+                                }
+                                _ => return None,
+                            };
+                        }
+                        _ => return None,
+                    }
+                };
+                let v = tag_of(t)?;
+                let is_k = (to == *then_block) == eq;
+                (v, Box::new(move |tag| (tag == k) == is_k))
+            }
+            _ => return None,
+        };
+        let variants = &self.func.linear_locals.get(&v)?.variants;
+        let mut reach = variants.iter().filter(|(tag, _)| allowed(*tag)).peekable();
+        reach.peek()?;
+        reach.all(|(_, owes)| !owes).then_some(v)
+    }
+
     /// Whether the `blocks` hand on any variable at all.
     fn consumes_any(&self, index: &HashMap<BlockId, usize>, blocks: &std::collections::HashSet<BlockId>) -> bool {
         blocks.iter().filter_map(|b| index.get(b)).any(|&bi| {
@@ -1418,8 +1484,9 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
     let mut found: Vec<Finding> = check_moves(func, modes)
         .into_iter()
         .map(|f| match f {
-            Finding::UseAfterMove(u) if !u.maybe && func.discards.contains(&u.moved) => {
-                Finding::UseAfterDiscard { name: u.name, used: u.used, discarded: u.moved }
+            Finding::UseAfterMove(u) if !u.maybe && func.frees.iter().any(|(at, _)| *at == u.moved) => {
+                let by = func.frees.iter().find(|(at, _)| *at == u.moved).map(|(_, by)| *by).unwrap_or(crate::FreedBy::Discard);
+                Finding::UseAfterFree { name: u.name, used: u.used, freed: u.moved, by }
             }
             f => f,
         })
@@ -1938,10 +2005,14 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
             if frame.never_taken(&index, bi, s, &state) {
                 continue;
             }
+            let mut out = state.clone();
+            if let Some(v) = frame.proves_empty(bi, s) {
+                frame.settle(v, &mut out);
+            }
             let changed = match &mut entry[si] {
-                Some(e) => join(e, &state),
+                Some(e) => join(e, &out),
                 slot @ None => {
-                    *slot = Some(state.clone());
+                    *slot = Some(out);
                     true
                 }
             };
@@ -2006,7 +2077,7 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
     found.retain(|f| !matches!(f, Finding::UseAfterMove(u) if under_ensure.iter().any(|(n, at)| *n == u.name && *at == u.moved)));
     found.sort_by_key(|f| match f {
         Finding::UseAfterMove(u) => (u.used.start, u.moved.start),
-        Finding::UseAfterDiscard { used, discarded, .. } => (used.start, discarded.start),
+        Finding::UseAfterFree { used, freed, .. } => (used.start, freed.start),
         Finding::DropOfOwnedField { at, .. } => (at.start, at.end),
         Finding::DroppedPart(p) => (p.at.start, p.at.end),
         Finding::BoundMidChain { at, .. } => (at.start, at.end),
@@ -2320,7 +2391,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
         let mut moved =
             if matches!(stmt.kind, MirStmtKind::Call { .. }) { Vec::new() } else { frame.moves(&stmt.kind) };
         if let MirStmtKind::Drop { local } = &stmt.kind {
-            if frame.func.discards.contains(&stmt.span) {
+            if frame.func.frees.iter().any(|(at, _)| *at == stmt.span) {
                 moved.extend(frame.variable(*local));
             }
         }
@@ -2355,11 +2426,6 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
             }
         }
         match &stmt.kind {
-            MirStmtKind::Assign { rvalue: MirRValue::EnumTag { value: MirOperand::Local(l) }, .. } => {
-                if let Some(v) = frame.linear(*l).or_else(|| frame.part_of.get(l).copied()) {
-                    frame.settle(v, state);
-                }
-            }
             MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base, .. } } if frame.keeps(*dst) => {
                 frame.settle_part(base, state);
             }

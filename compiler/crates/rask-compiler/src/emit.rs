@@ -885,7 +885,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (kind, u.used)
                 }
-                Finding::UseAfterDiscard { name, used, discarded } => (K::UseAfterDiscard { name, discarded_at: discarded }, used),
+                Finding::UseAfterFree { name, used, freed, by } => (K::UseAfterFree { name, freed_at: freed, by }, used),
                 Finding::DropOfOwnedField { path, root, ty, at } => (K::DropOfAnOwnedField { path, root, field_ty: ty }, at),
                 Finding::BoundMidChain { name, ty, at, next_test } => {
                     (K::ResourceBoundMidChain { name, type_name: ty, next_test }, at)

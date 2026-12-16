@@ -859,6 +859,13 @@ impl<'a> Frame<'a> {
                     }
                 }
             }
+            // `drop(c.v)` frees what `c` still holds, as a `take` argument
+            // would keep it.
+            MirStmtKind::Drop { local } if self.func.frees.iter().any(|(at, _)| *at == stmt.span) => {
+                if let Some(v) = self.view_op(&MirOperand::Local(*local)) {
+                    out.push((v, Owner::TakeArg("drop".to_string())));
+                }
+            }
             MirStmtKind::ClosureCall { closure, args, modes, .. } => {
                 let callee = self.name_of(*closure).unwrap_or_else(|| "the closure".to_string());
                 for (a, m) in args.iter().zip(modes) {

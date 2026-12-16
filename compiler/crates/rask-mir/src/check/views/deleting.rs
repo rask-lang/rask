@@ -16,7 +16,7 @@
 //! }
 //! ```
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use rask_ast::ty::ParamMode;
 

@@ -3053,6 +3053,21 @@ impl<'a> MirLowerer<'a> {
                         func: FunctionRef::keeping("rask_free", &[0]),
                         args: vec![MirOperand::Local(block)],
                     }));
+                } else if let Some(op) = arg_operands.first().cloned() {
+                    // Anything else is released here by its type's own
+                    // release, as `discard` does, so the free happens where
+                    // the program wrote it and the link check sees it (#2266).
+                    let local = self.as_local(op);
+                    let ty = arg_expr.and_then(|e| self.ctx.lookup_raw_type(e.id));
+                    if let Some(ty) = &ty {
+                        self.note_carrier_loss(ty, "drop", expr.span);
+                    }
+                    if let Some(ty) = ty.filter(|t| !self.ctx.is_copy(t)) {
+                        let cause = self.ctx.move_cause_of(&ty);
+                        self.builder.note_moving(local, cause);
+                    }
+                    self.builder.push_stmt(MirStmt::new(MirStmtKind::Drop { local }, expr.span));
+                    self.builder.note_free(expr.span, crate::FreedBy::Drop);
                 }
                 return Ok((MirOperand::Constant(MirConst::Int(0)), MirType::Void));
             }
@@ -5982,6 +5997,15 @@ impl<'a> MirLowerer<'a> {
             self.builder.note_generic_take(param, expr.span);
         }
 
+        // `x == none` is a tag test, decided before any other dispatch gets to
+        // treat it as a call to the optional's `eq`. That call copies `x` and
+        // compares it with a built `none`, which the ownership check can't
+        // follow, so `if r != none { r!.close() }` read as leaving `r` owed
+        // on the `none` path (#2244).
+        if let Some(r) = self.try_lower_option_none_cmp(object, method, args)? {
+            return Ok(r);
+        }
+
         // `io.IoError.NotFound("x")` — a payload-carrying variant reached
         // through the module that exports its enum, which is the spelling IM1
         // asks for. The `module.Type.method()` flattening below turned it into
@@ -6140,9 +6164,6 @@ impl<'a> MirLowerer<'a> {
             return Ok(r);
         }
 
-        if let Some(r) = self.try_lower_option_none_cmp(object, method, args, &obj_op)? {
-            return Ok(r);
-        }
 
         if let Some(r) =
             self.try_lower_operator_method(expr.id, object, method, args, &obj_op, &obj_ty)?
@@ -8436,7 +8457,6 @@ impl<'a> MirLowerer<'a> {
         object: &Expr,
         method: &String,
         args: &[CallArg],
-        obj_op: &MirOperand,
     ) -> Result<Option<TypedOperand>, LoweringError> {
         // `x == none` / `x != none`: desugared to x.eq(none) / !(x.eq(none)).
         // Lower as a tag comparison — emit the option tag and compare to 1 (None).
@@ -8446,8 +8466,9 @@ impl<'a> MirLowerer<'a> {
             && self.ctx.lookup_raw_type(object.id)
                 .map_or(false, |ty| ty.is_option());
         if is_option_none_cmp {
-            let niche = self.option_operand_niche(object, obj_op);
-            let tag_local = self.emit_option_tag(obj_op, niche);
+            let (obj_op, _) = self.lower_expr(object)?;
+            let niche = self.option_operand_niche(object, &obj_op);
+            let tag_local = self.emit_option_tag(&obj_op, niche);
             let result = self.builder.alloc_temp(MirType::Bool);
             // tag == 1 means None; tag == 0 means Some.
             // eq(none) → true when None (tag == 1)

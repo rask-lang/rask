@@ -107,6 +107,8 @@ go down.
 | [rack_vec_given_away_under_link.rk](rack_vec_given_away_under_link.rk) | `close_all(v)` takes a `Vec` holding the rack, and a link into the rack is read afterwards (E0328) |
 | [rack_link_after_task_move.rk](rack_link_after_task_move.rk) | A detached task takes the rack while a local link into it is read afterwards (E0328). Reading before the move is fine |
 | [rack_freed_under_link.rk](rack_freed_under_link.rk) | `discard` of a rack, a `Rack?`, a `Vec<Rack>`, or a rack taken out of a `Vec`, then a link into it is read (E0328). Freeing a different rack leaves the link good |
+| [drop_spends_value.rk](drop_spends_value.rk) | `drop(x)` on a non-`Heap` value: reading `x` after (E0811), dropping a borrowed parameter (E0835), dropping a field its struct still holds (E0909), reading a link into a dropped rack (E0328). Dropping an unwrapped optional or a Copy value is fine |
+| [resource_optional_only_tested.rk](resource_optional_only_tested.rk) | A resource in an optional or enum that is only compared with `none` or tested with `is` leaks (E0805). Unwrapping it on the paths that carry one is fine, including `if r != none { r!.close() }` |
 | [heap_of_resource_dropped.rk](heap_of_resource_dropped.rk) | `drop(h)` on a `Heap<Tok>` where `Tok` is a `@resource` (E0823). Freeing the box can't consume what it holds |
 | [discard_carrier_of_resource.rk](discard_carrier_of_resource.rk) | `discard` on a `Heap<Tok>` or `Vec<Tok>` (E0389). Freeing a value can't consume the resource inside it; a `Heap` of plain data still discards |
 | [generic_frees_resource.rk](generic_frees_resource.rk) | A generic body that frees its `T` with `drop(h)`, `discard t` or `discard v`, called with a resource (E0823, E0389, E0849). Reported at the call |

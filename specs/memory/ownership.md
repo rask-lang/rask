@@ -89,6 +89,8 @@ process(data.clone())
 discard data   // Explicit: data freed here, not at end of scope
 ```
 
+`drop(x)` does the same for an owned value of any type: it frees `x` where it's written and spends the binding, so D1 and D3 apply to it too. It takes `x` the way a `take` parameter does, so a borrowed value or a field its struct still holds can't be dropped. On a `Heap<T>` it is the consume HP3 asks for.
+
 | Scenario | Example |
 |----------|---------|
 | Resource not needed | `let _ = acquire(); discard _` — prefer `ensure` instead |

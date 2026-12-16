@@ -200,7 +200,7 @@ mod tests {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
-            discards: Default::default(),
+            frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),

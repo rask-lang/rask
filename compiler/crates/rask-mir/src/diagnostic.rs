@@ -1533,13 +1533,22 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 ))
             }
 
-            UseAfterDiscard { name, discarded_at } => {
+            UseAfterFree { name, freed_at, by: crate::FreedBy::Discard } => {
                 Diagnostic::error(format!("use of discarded value: `{}`", name))
                     .with_code("E0811")
                     .with_primary(self.span, "value used here after discard")
-                    .with_secondary(*discarded_at, "value discarded here")
+                    .with_secondary(*freed_at, "value discarded here")
                     .with_help("remove the `discard` or restructure so the value isn't needed after this point")
                     .with_why("`discard` explicitly drops a value and invalidates its binding — using it afterwards is an error")
+            }
+
+            UseAfterFree { name, freed_at, by: crate::FreedBy::Drop } => {
+                Diagnostic::error(format!("use of dropped value: `{}`", name))
+                    .with_code("E0811")
+                    .with_primary(self.span, "value used here after `drop`")
+                    .with_secondary(*freed_at, "freed here")
+                    .with_help("move the `drop` after the last use, or drop a clone")
+                    .with_why("`drop(x)` frees the value where it's written and spends the binding — using it afterwards reads freed memory")
             }
 
             ScopeLimitedClosureEscapes { name, points_at: Some(local), returned: true } => {

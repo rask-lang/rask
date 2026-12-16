@@ -1746,7 +1746,7 @@ impl<'a> MirLowerer<'a> {
                         self.builder.note_moving(local, cause);
                     }
                     self.builder.push_stmt(MirStmt::new(MirStmtKind::Drop { local }, stmt.span));
-                    self.builder.note_discard(stmt.span);
+                    self.builder.note_free(stmt.span, crate::FreedBy::Discard);
                 }
                 Ok(())
             }

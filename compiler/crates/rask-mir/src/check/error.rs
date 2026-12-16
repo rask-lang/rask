@@ -630,10 +630,11 @@ pub enum OwnershipErrorKind {
         loop_span: Span,
     },
 
-    /// D1: use after discard
-    UseAfterDiscard {
+    /// A value read after `discard x` or `drop(x)` spent it.
+    UseAfterFree {
         name: String,
-        discarded_at: Span,
+        freed_at: Span,
+        by: crate::FreedBy,
     },
 
     /// SL2 / MC3: a closure that points at what it captured outlives one of
