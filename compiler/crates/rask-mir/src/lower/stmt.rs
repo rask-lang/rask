@@ -1578,11 +1578,23 @@ impl<'a> MirLowerer<'a> {
                         .into_iter().map(|s| s.to_string()).collect();
                     self.lower_tuple_destructure(&names, init)
                 } else {
-                    let (init_op, init_ty) = self.lower_expr(init)?;
+                    let taken = self.destructured_slot(init);
+                    let (init_op, init_ty) = match &taken {
+                        Some((id, ty)) => (MirOperand::Local(*id), ty.clone()),
+                        None => self.lower_expr(init)?,
+                    };
                     let copied_from = self.reads_borrowed_storage(init)
                         .then(|| self.ctx.lookup_raw_type(init.id).map(std::borrow::Cow::into_owned))
                         .flatten();
-                    self.destructure_tuple_pattern(patterns, &init_op, &init_ty, copied_from.as_ref())
+                    let checked = self.ctx.lookup_raw_type(init.id).map(std::borrow::Cow::into_owned);
+                    self.destructure_tuple_pattern(
+                        patterns,
+                        &init_op,
+                        &init_ty,
+                        copied_from.as_ref(),
+                        checked.as_ref().map(|t| (init, "", t)),
+                        taken.map(|(id, _)| (id, 0, Vec::new())),
+                    )
                 }
             }
 
@@ -2395,7 +2407,9 @@ impl<'a> MirLowerer<'a> {
     /// `t.i`, as `let list = t.1` does (mem.borrowing/S1). A part of a value
     /// that is itself a view (`let (a, b) = v[0]`) views the same storage one
     /// step further down.
-    fn tuple_part_view(&self, init: &Expr, i: usize, ty: Option<&rask_types::Type>) -> Option<crate::View> {
+    /// `let (n, list) = t`, `let Pair(n, list) = p`: the part named `seg`
+    /// read where `init` keeps it, as `t.1` or `p.list` would read it.
+    fn part_view(&self, init: &Expr, seg: &str, ty: Option<&rask_types::Type>) -> Option<crate::View> {
         let ty = ty.filter(|t| !self.ctx.is_copy(t))?;
         let ty_text = self.ctx.type_defs.display_type_names(ty).to_string();
         let carried = self
@@ -2404,7 +2418,7 @@ impl<'a> MirLowerer<'a> {
             .filter(|v| !matches!(v.kind, crate::ViewKind::Box))
             .cloned();
         if let Some(mut view) = carried {
-            view.path = format!("{}.{}", view.path, i);
+            view.path = format!("{}.{}", view.path, seg);
             view.ty = ty_text;
             view.at = init.span;
             view.bound = None;
@@ -2416,7 +2430,7 @@ impl<'a> MirLowerer<'a> {
             return None;
         }
         Some(crate::View {
-            path: format!("{}.{}", root, i),
+            path: format!("{}.{}", root, seg),
             root: root.clone(),
             ty: ty_text,
             at: init.span,
@@ -2677,12 +2691,21 @@ impl<'a> MirLowerer<'a> {
     /// `copied_from`: the checker's type for `base` when it was read out of
     /// borrowed storage, so each Copy element bound takes references of its
     /// own (`retain_bound_copy`).
+    /// `viewed` is the variable read and the path inside it so far, with
+    /// its checked type: each name bound out of it views its part, as a
+    /// flat `let (n, list) = t` does.
+    /// `taken_from` is the slot of a variable this frame owns
+    /// (`destructured_slot`), with the offset and field indices of `base`
+    /// inside it: each part that isn't Copy is taken out of it, as a flat
+    /// `let (n, list) = t` takes them.
     pub(super) fn destructure_tuple_pattern(
         &mut self,
         pats: &[TuplePat],
         base: &MirOperand,
         base_ty: &MirType,
         copied_from: Option<&rask_types::Type>,
+        viewed: Option<(&Expr, &str, &rask_types::Type)>,
+        taken_from: Option<(crate::LocalId, u32, Vec<u32>)>,
     ) -> Result<(), LoweringError> {
         let elem_types = match base_ty {
             MirType::Tuple(fields) => Some(fields.clone()),
@@ -2708,11 +2731,44 @@ impl<'a> MirLowerer<'a> {
                 _ => self.builder.alloc_temp(elem_ty.clone()),
             };
             let rvalue = self.tuple_part(base.clone(), elem_types.as_deref().unwrap_or(&[]), i);
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst, rvalue }));
+            let seg = match viewed {
+                Some((_, prefix, _)) if !prefix.is_empty() => format!("{prefix}.{i}"),
+                _ => i.to_string(),
+            };
+            let part_ty = match viewed {
+                Some((_, _, rask_types::Type::Tuple(elems))) => elems.get(i),
+                _ => None,
+            };
+            let offset = elem_types.as_ref().and_then(|f| rask_layout::tuple_offsets(f, self.ctx.target()).get(i).copied());
+            let part_from = taken_from.as_ref().zip(offset).map(|((slot, at, down), off)| {
+                (*slot, at + off, down.iter().copied().chain([i as u32]).collect::<Vec<u32>>())
+            });
+            let takes = matches!(pat, TuplePat::Name(_)) && part_ty.is_some_and(|t| !self.ctx.is_copy(t));
+            if let (true, Some((slot, off, down)), Some((ExprKind::Ident(root), init))) =
+                (takes, part_from.clone(), viewed.map(|(init, ..)| (&init.kind, init)))
+            {
+                self.take_part(dst, slot, off, down, &elem_ty, format!("{root}.{seg}"), init.span);
+                continue;
+            }
+            let view = match (pat, viewed) {
+                (TuplePat::Name(name), Some((init, ..))) => self.part_view(init, &seg, part_ty).map(|v| (name, init, v)),
+                _ => None,
+            };
+            match view {
+                Some((name, init, view)) => {
+                    let read = self.builder.alloc_temp(elem_ty.clone());
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: read, rvalue }));
+                    self.builder.note_view(read, view.clone());
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(read)) }));
+                    self.builder.note_view(dst, crate::View { bound: Some((name.clone(), init.span)), ..view });
+                }
+                None => self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst, rvalue })),
+            }
             let checker_elem = checker_elems.as_ref().and_then(|e| e.get(i));
             match pat {
                 TuplePat::Nested(inner) => {
-                    self.destructure_tuple_pattern(inner, &MirOperand::Local(dst), &elem_ty, checker_elem)?;
+                    let inner_view = viewed.zip(part_ty).map(|((init, ..), t)| (init, seg.as_str(), t));
+                    self.destructure_tuple_pattern(inner, &MirOperand::Local(dst), &elem_ty, checker_elem, inner_view, part_from)?;
                 }
                 TuplePat::Name(_) => {
                     if let Some(t) = checker_elem {
@@ -2741,15 +2797,17 @@ impl<'a> MirLowerer<'a> {
                 "destructuring binding needs a struct pattern".into(),
             ));
         };
-        let (src_op, src_ty) = self.lower_expr(init)?;
+        let slot = self.destructured_slot(init);
+        let taken = slot.as_ref().map(|(id, _)| *id);
+        let (src_op, src_ty) = match slot {
+            Some((id, ty)) => (MirOperand::Local(id), ty),
+            None => self.lower_expr(init)?,
+        };
         // The checker's field types, for a copy out of borrowed storage. The
         // layout's are as written, so a struct-typed field there is a name
         // rather than a type the Copy rule can answer for.
-        let copied_fields = if self.reads_borrowed_storage(init) {
-            self.ctx.lookup_raw_type(init.id).and_then(|t| self.struct_fields_of(&t))
-        } else {
-            None
-        };
+        let checked_fields = self.ctx.lookup_raw_type(init.id).and_then(|t| self.struct_fields_of(&t));
+        let copied_fields = if self.reads_borrowed_storage(init) { checked_fields.clone() } else { None };
         for (field_name, field_pat) in fields {
             let PatternKind::Ident(binding) = &field_pat.kind else {
                 return Err(LoweringError::InvalidConstruct(format!(
@@ -2766,15 +2824,36 @@ impl<'a> MirLowerer<'a> {
             let field_ty = self.ctx.type_to_mir(&field_layout.ty);
             let (offset, size) = (field_layout.offset, field_layout.size);
             let local = self.builder.alloc_local(binding.clone(), field_ty.clone());
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                dst: local,
-                rvalue: MirRValue::Field {
-                    base: src_op.clone(),
-                    field_index: field_idx as u32,
-                    byte_offset: Some(offset),
-                    access: FieldAccess::for_field(&field_ty, size),
-                },
-            }));
+            let rvalue = MirRValue::Field {
+                base: src_op.clone(),
+                field_index: field_idx as u32,
+                byte_offset: Some(offset),
+                access: FieldAccess::for_field(&field_ty, size),
+            };
+            // The same shape `let list = p.list` lowers to: the read into a
+            // temporary that views the place, then the name, a view under a
+            // name of its own. A linear part or a link is judged elsewhere.
+            let checked = checked_fields.as_ref().and_then(|f| f.iter().find(|(n, _)| n == field_name)).map(|(_, t)| t);
+            if let (Some(slot), Some(true), ExprKind::Ident(root)) =
+                (taken, checked.map(|t| !self.ctx.is_copy(t)), &init.kind)
+            {
+                self.take_part(local, slot, offset, vec![field_idx as u32], &field_ty, format!("{root}.{field_name}"), init.span);
+                self.locals.insert(binding.clone(), (local, field_ty));
+                continue;
+            }
+            let view = checked
+                .filter(|t| !self.ctx.type_defs.is_linear_value(t) && !self.ctx.is_link_type(t))
+                .and_then(|t| self.part_view(init, field_name, Some(t)));
+            match view {
+                Some(view) => {
+                    let read = self.builder.alloc_temp(field_ty.clone());
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: read, rvalue }));
+                    self.builder.note_view(read, view.clone());
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: local, rvalue: MirRValue::Use(MirOperand::Local(read)) }));
+                    self.builder.note_view(local, crate::View { bound: Some((binding.clone(), init.span)), ..view });
+                }
+                None => self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: local, rvalue })),
+            }
             if let Some((_, ty)) = copied_fields.as_ref()
                 .and_then(|f| f.iter().find(|(n, _)| n == field_name))
             {
@@ -2793,6 +2872,69 @@ impl<'a> MirLowerer<'a> {
             .collect();
         self.note_parts_named(init, &names, pattern.span);
         Ok(())
+    }
+
+    /// The variable a destructure takes its parts out of: `init` names a
+    /// tuple or struct this frame owns, that isn't Copy. A lent one (a
+    /// loop's item, a borrowed parameter) is the lender's, and its parts
+    /// are read as views instead. A resource keeps its parts: they leave
+    /// only through its own `take self` methods (mem.ownership/O15), so
+    /// destructuring one consumes it whole.
+    ///
+    /// Read in place, so `lower_expr` never sees it: the variable's move is
+    /// noted here, and an ensure on it stands down.
+    fn destructured_slot(&mut self, init: &Expr) -> Option<(crate::LocalId, MirType)> {
+        let ExprKind::Ident(name) = &init.kind else { return None };
+        let checked = self.ctx.lookup_raw_type(init.id)?;
+        if self.ctx.is_copy(&checked) || self.ctx.type_defs.is_linear_value(&checked) {
+            return None;
+        }
+        let (id, ty) = self.locals.get(name).cloned()?;
+        if !matches!(ty, MirType::Tuple(_) | MirType::Struct(_)) || self.builder.lent(id) {
+            return None;
+        }
+        if let Some(cause) = self.ctx.move_cause(init.id) {
+            self.builder.note_moving(id, cause);
+        }
+        self.mark_consumed_by(init);
+        Some((id, ty))
+    }
+
+    /// `dst` takes the part `offset` bytes into `slot` (`path`, `down` the
+    /// field indices to it): the bytes move to `dst` and the slot is zeroed
+    /// there, so `slot` has nothing left to release at that part. Reading
+    /// the part, or the variable whole, is an error until it's assigned
+    /// again (mem.ownership/O12, O13).
+    #[allow(clippy::too_many_arguments)]
+    fn take_part(
+        &mut self,
+        dst: crate::LocalId,
+        slot: crate::LocalId,
+        offset: u32,
+        down: Vec<u32>,
+        ty: &MirType,
+        path: String,
+        at: rask_ast::Span,
+    ) {
+        let addr = self.builder.alloc_temp(MirType::Ptr);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: addr,
+            rvalue: MirRValue::BinaryOp {
+                op: crate::operand::BinOp::Add,
+                left: MirOperand::Local(slot),
+                right: MirOperand::Constant(MirConst::Int(offset as i64)),
+            },
+        }));
+        self.builder.note_part_addr(addr, slot, down);
+        self.builder.note_field_move(dst, crate::FieldMove { path, at });
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(dst),
+            func: crate::runtime_ops::field_take(),
+            args: vec![
+                MirOperand::Local(addr),
+                MirOperand::Constant(MirConst::Int(rask_layout::size_of(ty, self.ctx.target()) as i64)),
+            ],
+        }));
     }
 
     fn lower_tuple_destructure(&mut self, names: &[String], init: &Expr) -> Result<(), LoweringError> {
@@ -2922,38 +3064,15 @@ impl<'a> MirLowerer<'a> {
                     if let Some(elem) = tuple_elems.as_ref().and_then(|e| e.get(i)) {
                         self.retain_bound_copy(local_id, elem);
                     }
-                } else {
-                    let addr = self.builder.alloc_temp(MirType::Ptr);
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                        dst: addr,
-                        rvalue: MirRValue::BinaryOp {
-                            op: crate::operand::BinOp::Add,
-                            left: MirOperand::Local(base),
-                            right: MirOperand::Constant(MirConst::Int(offset as i64)),
-                        },
-                    }));
-                    self.builder.note_part_addr(addr, base, i as u32);
-                    // The tuple is missing this part from here on: reading
-                    // it, or `t` whole, is an error until it's assigned
-                    // again (mem.ownership/O12, O13).
-                    if let ExprKind::Ident(tuple) = &init.kind {
-                        self.builder.note_field_move(local_id, crate::FieldMove { path: format!("{tuple}.{i}"), at: init.span });
-                    }
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-                        dst: Some(local_id),
-                        func: crate::runtime_ops::field_take(),
-                        args: vec![
-                            MirOperand::Local(addr),
-                            MirOperand::Constant(MirConst::Int(rask_layout::size_of(&elem_ty, self.ctx.target()) as i64)),
-                        ],
-                    }));
+                } else if let ExprKind::Ident(tuple) = &init.kind {
+                    self.take_part(local_id, base, offset, vec![i as u32], &elem_ty, format!("{tuple}.{i}"), init.span);
                 }
             } else {
                 let rvalue = self.tuple_part(init_op.clone(), mir_elem_types.as_deref().unwrap_or(&[]), i);
                 // The same shape `let list = t.1` lowers to: the read into a
                 // temporary that views the place, then the name, a view under
                 // a name of its own.
-                match self.tuple_part_view(init, i, tuple_elems.as_ref().and_then(|e| e.get(i))) {
+                match self.part_view(init, &i.to_string(), tuple_elems.as_ref().and_then(|e| e.get(i))) {
                     Some(view) => {
                         let read = self.builder.alloc_temp(elem_ty.clone());
                         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: read, rvalue }));

@@ -83,6 +83,22 @@ func destructured(mutate keep: Vec<Vec<string>>) -> usize {
     return pair.1.len()
 }
 
+func nested_destructure(mutate keep: Vec<Vec<string>>) -> usize {
+    let t = ((["a"].to_vec(), ["b"].to_vec()), 5)
+    let ((x, y), n) = t
+    keep.push(y)
+    // ERROR: the destructure moved `t.0.0` into `x` [E0959]
+    return x.len() + t.0.0.len()
+}
+
+func struct_destructure(mutate keep: Vec<Vec<string>>) -> usize {
+    let r = mk()
+    let Request(id, body) = r
+    keep.push(body)
+    // ERROR: `body` holds what `r.body` held [E0959]
+    return r.body.len()
+}
+
 func through_a_binding(mutate keep: Vec<Vec<string>>) -> usize {
     let o: Vec<string>? = ["a"].to_vec()
     if o? as v {

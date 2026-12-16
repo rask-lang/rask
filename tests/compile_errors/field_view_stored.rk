@@ -186,6 +186,53 @@ struct Held {
     r: Vec<i64> or Bad
 }
 
+// Why the field stays: each kind of value that can't lose a part says so.
+func from_mutate(mutate src: Bag, mutate out: Vec<Vec<i64>>) {
+    // ERROR: the caller gets `src` back whole [E0909]
+    out.push(src.items)
+}
+
+// Legal: a replacement goes in before the old value goes out.
+func swapped(mutate src: Bag, mutate out: Vec<Vec<i64>>) {
+    let items = src.items
+    src.items = []
+    out.push(items)
+}
+
+func destructured_mutate(mutate src: Bag, mutate out: Vec<Vec<i64>>) {
+    let Bag(items, count) = src
+    // ERROR: a destructure of a `mutate` parameter is a view too [E0909]
+    out.push(items)
+}
+
+func from_heap(mutate out: Vec<Vec<i64>>) {
+    let h = Heap(Bag(items: [1], count: 1))
+    ensure drop(h)
+    // ERROR: a `Heap` hands out what it holds only whole [E0909]
+    out.push(h.items)
+}
+
+@resource
+struct Conn {
+    id: i64
+    buf: Vec<i64>
+}
+
+extend Conn {
+    // Legal: a resource's own `take self` method takes it apart.
+    func close(take self, mutate out: Vec<Vec<i64>>) -> i64 {
+        out.push(self.buf)
+        return self.id
+    }
+    func id_of(take self) -> i64 { return self.id }
+}
+
+func from_resource(take c: Conn, mutate out: Vec<Vec<i64>>) -> i64 {
+    // ERROR: a resource moves whole outside its own methods [E0909]
+    out.push(c.buf)
+    return c.id_of()
+}
+
 // One mistake, reported once: the field read handed to `eat`, not also the
 // unwrapped payload given away.
 func eats_part(h: Held) -> u64 {

@@ -216,7 +216,7 @@ pub enum Finding {
     /// still read afterwards.
     ViewReplaced { view: crate::View, at: Span },
     /// A field view handed to something that keeps it.
-    ViewStored { view: crate::View, into: views::Owner, at: Span },
+    ViewStored { view: crate::View, into: views::Owner, at: Span, kept: Option<error::KeptWhole> },
     /// What holds a box view's box given away or written over
     /// (`operation`) while the view's block runs: the variable, and the
     /// field written when a store names one (layout, field).

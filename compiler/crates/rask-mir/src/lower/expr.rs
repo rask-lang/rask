@@ -3385,7 +3385,13 @@ impl<'a> MirLowerer<'a> {
         let element = self.viewing_local(base).and_then(|v| self.builder.view(v)).filter(|v| matches!(v.kind, crate::ViewKind::Element { .. })).cloned();
         if let Some(mut view) = element {
             {
-                view.path = std::iter::once(view.path.as_str()).chain(fields).collect::<Vec<_>>().join(".");
+                // Through a name bound to the element (`r.body` with `r`
+                // from `v.first()`), the path is the one written.
+                let head = match &base.kind {
+                    ExprKind::Ident(name) => name.as_str(),
+                    _ => view.path.as_str(),
+                };
+                view.path = std::iter::once(head).chain(fields).collect::<Vec<_>>().join(".");
                 view.ty = ty_text;
                 view.at = expr.span;
                 view.bound = None;
@@ -3477,7 +3483,14 @@ impl<'a> MirLowerer<'a> {
         let holder = std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".");
         let path = match call {
             Some(m) => format!("{holder}.{m}(…)"),
-            None => format!("{holder}[…]"),
+            None => match &expr.kind {
+                ExprKind::Index { index, .. } => match &index.kind {
+                    ExprKind::Int(n, _) => format!("{holder}[{n}]"),
+                    ExprKind::Ident(n) => format!("{holder}[{n}]"),
+                    _ => format!("{holder}[…]"),
+                },
+                _ => format!("{holder}[…]"),
+            },
         };
         let defs = &self.ctx.type_defs;
         let lender = match self.ctx.lookup_raw_type(object.id).as_deref() {
@@ -3988,6 +4001,9 @@ impl<'a> MirLowerer<'a> {
                         elem_size,
                     },
                 }));
+                // The array still holds the element: handing it on, or a
+                // part of it, makes a second owner (mem.ownership/O14).
+                self.builder.note_lent_answer(result_local);
                 return Ok((MirOperand::Local(result_local), result_ty));
             }
 

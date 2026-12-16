@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //! Assignment and destructuring.
 
-use rask_ast::expr::{Expr, ExprKind};
+use rask_ast::expr::{Expr, ExprKind, Pattern};
+use rask_types::Type;
 use rask_ast::stmt::TuplePat;
 
+use crate::env::Slot;
 use crate::value::Value;
 
 use super::{Interpreter, RuntimeError};
@@ -26,6 +28,93 @@ fn wrap_like(old: Option<&Value>, new: Value) -> Value {
 impl Interpreter {
     /// Destructure a value according to a list of TuplePat patterns.
     /// Handles nested patterns like `(a, (b, c), _)` recursively.
+    /// A destructure that read variable `init` as a move: the slot it
+    /// queued to empty, taken back off the queue, with the variable's
+    /// type. The destructure moves only the parts it binds
+    /// (mem.ownership/O12), and the caller queues those instead. A
+    /// resource still goes whole: its parts leave only through its own
+    /// `take self` methods (O15).
+    pub(super) fn moved_whole(&mut self, init: &Expr, moves_from: usize) -> Option<(Slot, Type)> {
+        if !matches!(init.kind, ExprKind::Ident(_)) || self.pending_moves.len() != moves_from + 1 {
+            return None;
+        }
+        let ty = self.node_types.get(&init.id)?.clone();
+        if self.types.is_copy(&ty) || self.types.is_linear_value(&ty) {
+            return None;
+        }
+        Some((self.pending_moves.pop()?, ty))
+    }
+
+    /// Queue each part `pats` binds out of the tuple in `slot` that isn't
+    /// Copy. One that doesn't line up with its type keeps the whole move.
+    pub(super) fn move_tuple_parts(&mut self, pats: &[TuplePat], slot: Slot, ty: &Type) {
+        let mut parts = Vec::new();
+        if self.tuple_parts_bound(pats, &slot, ty, &mut parts) {
+            self.pending_moves.extend(parts);
+        } else {
+            self.pending_moves.push(slot);
+        }
+    }
+
+    fn tuple_parts_bound(&self, pats: &[TuplePat], slot: &Slot, ty: &Type, out: &mut Vec<Slot>) -> bool {
+        let Type::Tuple(elems) = ty else { return false };
+        if elems.len() != pats.len() {
+            return false;
+        }
+        pats.iter().zip(elems).enumerate().all(|(i, (pat, elem))| {
+            let part = Slot::TupleElem(Box::new(slot.clone()), i);
+            match pat {
+                TuplePat::Wildcard => true,
+                TuplePat::Name(_) => {
+                    if !self.types.is_copy(elem) {
+                        out.push(part);
+                    }
+                    true
+                }
+                TuplePat::Nested(inner) => self.tuple_parts_bound(inner, &part, elem, out),
+            }
+        })
+    }
+
+    /// Queue each field `fields` binds out of the struct in `slot` that
+    /// isn't Copy. One the type doesn't name keeps the whole move.
+    pub(super) fn move_struct_parts(&mut self, fields: &[(String, Pattern)], slot: Slot, ty: &Type) {
+        let declared = self.struct_field_types(ty);
+        let held = match slot.get() {
+            Some(Value::Struct(ref s)) => Some(s.clone()),
+            _ => None,
+        };
+        let (Some(declared), Some(held)) = (declared, held) else {
+            self.pending_moves.push(slot);
+            return;
+        };
+        let mut parts = Vec::new();
+        for (name, _) in fields {
+            let Some((_, fty)) = declared.iter().find(|(n, _)| n == name) else {
+                self.pending_moves.push(slot);
+                return;
+            };
+            if !self.types.is_copy(fty) {
+                parts.push(Slot::Field(held.clone(), name.clone()));
+            }
+        }
+        self.pending_moves.extend(parts);
+    }
+
+    /// A struct type's fields, with its type arguments filled in.
+    fn struct_field_types(&self, ty: &Type) -> Option<Vec<(String, Type)>> {
+        let (id, args) = match ty {
+            Type::Named(id) => (*id, &[][..]),
+            Type::Generic { base, args } => (*base, args.as_slice()),
+            _ => return None,
+        };
+        let rask_types::TypeDef::Struct { type_params, fields, .. } = self.types.get(id)? else {
+            return None;
+        };
+        let subst = rask_check::TypeTable::generic_field_subst(type_params, args);
+        Some(fields.iter().map(|(n, t)| (n.clone(), rask_check::TypeTable::substitute_generic_field(t, &subst))).collect())
+    }
+
     pub(super) fn destructure_tuple_pats(&mut self, pats: &[TuplePat], value: Value) -> Result<(), RuntimeError> {
         let elements = Self::value_to_elements(value, pats.len())?;
         for (pat, val) in pats.iter().zip(elements) {

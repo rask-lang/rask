@@ -244,6 +244,12 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
                 let from = args.first().map(|a| op_of(limits, a)).unwrap_or_default();
                 set(limits, *d, from);
             }
+            // A part moved out (`let (f, _) = p`) points wherever it did
+            // inside its holder; it doesn't borrow the holder.
+            MirStmtKind::Call { dst: Some(d), func: callee, args } if callee.name == crate::runtime_ops::FIELD_TAKE => {
+                let from = args.first().map(|a| op_of(limits, a)).unwrap_or_default();
+                set(limits, *d, from);
+            }
             MirStmtKind::Call { dst, func: callee, args } => {
                 let link = dst.and_then(ty_of).and_then(can_hold);
                 let mut from = BTreeSet::new();

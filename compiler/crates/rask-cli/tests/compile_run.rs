@@ -8030,7 +8030,7 @@ fn error_int_float_arithmetic() {
 fn parts_move_out_of_owned_values() {
     assert_native_eq_interp(
         "parts_move_out.rk",
-        "1 h1 h1\n2:1\n3:1\n1 0 7\n2 4\n5 true\n6:2\nh8 2 2 8\n",
+        "1 h1 h1\n2:1\n3:1\n1 0 7\n2 4\n5 true\n6:2\n10 10 pb 11\n12 2\nh13\n14\nh8 2 2 15\n",
     );
 }
 
@@ -8040,7 +8040,7 @@ fn parts_move_out_of_owned_values() {
 fn error_part_moved_out() {
     let (failed, out) = compile_error_output("part_moved_out.rk");
     assert!(failed, "a read of a moved-out part must be rejected: {}", out);
-    assert_eq!(out.matches("error[E0959]").count(), 10, "ten sites, no more: {}", out);
+    assert_eq!(out.matches("error[E0959]").count(), 12, "twelve sites, no more: {}", out);
     for said in [
         "`r.body` was moved out, so there's nothing to read",
         "`r` is used whole, but `r.body` was moved out of it",
@@ -8052,6 +8052,9 @@ fn error_part_moved_out() {
         "`v` is bound to `o`'s value",
         "`finish` took `j.bag` here",
         "the closure gets `r.body` and `r` whole at once",
+        "`t.0.0` moved into `x` here",
+        "read `x` instead",
+        "`r.body` moved into `body` here",
     ] {
         assert!(out.contains(said), "should say {:?}: {}", said, out);
     }
@@ -8235,6 +8238,25 @@ fn error_field_view_given_away_once() {
         + 1;
     let at: Vec<_> = error_sites(&out).into_iter().filter(|(l, _)| *l == line).collect();
     assert_eq!(at, vec![(line, Some("E0909".to_string()))], "{out}");
+}
+
+// mem.ownership/O14, O15: a value that can't lose a part says why, and the fix
+// fits the reason: a swap for a `mutate` parameter, `take` for a borrowed one.
+#[test]
+fn error_field_view_stored_says_why_it_stays() {
+    let (failed, out) = compile_error_output("field_view_stored.rk");
+    assert!(failed, "{out}");
+    for said in [
+        "`src` is a `mutate` parameter: the caller gets it back whole",
+        "swap a replacement in: `let items = src.items`, then `src.items = …`",
+        "put a replacement in first: `src.items = …` before handing on `items`",
+        "`src` is borrowed: the caller still owns it",
+        "A `take src` parameter could give `src.items` away",
+        "`h` is a `Heap`: it hands out what it holds only whole",
+        "`c` is a `@resource` `Conn`: it moves whole",
+    ] {
+        assert!(out.contains(said), "should say {said:?}: {out}");
+    }
 }
 
 #[test]

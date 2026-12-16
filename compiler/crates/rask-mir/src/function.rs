@@ -349,10 +349,10 @@ pub struct MirFunction {
     pub holds: Vec<Hold>,
     /// The names `for` loops bind to elements their collection keeps.
     pub loop_items: Vec<LoopItem>,
-    /// Addresses of a tuple element, `a = t + 8`, mapped to the tuple's
-    /// local and the element: `let (x, y) = t` takes each element out
-    /// through one, which pays that element's debt (`field_debts`).
-    pub part_addrs: std::collections::BTreeMap<LocalId, (LocalId, u32)>,
+    /// Addresses of a part, `a = t + 8`, mapped to the variable holding it
+    /// and the field indices down to it: `let ((x, y), n) = t` takes each
+    /// part out through one, which pays that part's debt (`field_debts`).
+    pub part_addrs: std::collections::BTreeMap<LocalId, (LocalId, Vec<u32>)>,
     /// Names a pattern bound out of another variable's storage.
     pub parts: Vec<Part>,
     /// Where `discard x` released a value: the span of the `Drop` lowering

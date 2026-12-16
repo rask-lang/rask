@@ -31,6 +31,7 @@ mod node_writes;
 mod pointers;
 pub use at_once::AtOnce;
 
+use super::error::KeptWhole;
 use super::{keeps_arg, Finding, Modes};
 use crate::analysis::{cfg, uses};
 use crate::MirType;
@@ -55,6 +56,11 @@ impl Region {
             && self.off < other.off.saturating_add(other.len)
             && other.off < self.off.saturating_add(self.len)
     }
+
+    /// Every byte of `other` lies inside `self`.
+    fn covers(self, other: Region) -> bool {
+        self.root == other.root && self.off <= other.off && other.off.saturating_add(other.len) <= self.off.saturating_add(self.len)
+    }
 }
 
 /// Where a local points, or what part of a variable it holds: the root
@@ -67,6 +73,12 @@ struct Place {
     /// The bytes it covers, when it is a field read.
     len: u32,
     dynamic: bool,
+    /// The local holds bytes copied out of the root (a pointer, a number),
+    /// not an address into it.
+    loaded: bool,
+    /// Reached through a pointer the root holds (`w.h.body` with `h` a
+    /// `Heap`): the bytes live in another block, not in the root.
+    through: bool,
 }
 
 /// What a write changes in the bytes it reaches.
@@ -435,20 +447,34 @@ impl<'a> Frame<'a> {
 
     /// Where `l` points, or which bytes of a variable it holds.
     fn place(&self, l: LocalId) -> Place {
-        self.places.get(&l).copied().unwrap_or(Place { root: l, off: 0, len: u32::MAX, dynamic: false })
+        self.places.get(&l).copied().unwrap_or(Place { root: l, off: 0, len: u32::MAX, dynamic: false, loaded: false, through: false })
+    }
+
+    /// Whether going past `b` follows a pointer the root holds: `b` is a
+    /// `Heap`, or a pointer read out of the root.
+    fn derefs(&self, b: LocalId) -> bool {
+        let p = self.place(b);
+        p.through
+            || matches!(self.ty_of(b), Some(MirType::Heap(_)))
+            || (p.loaded && matches!(self.ty_of(b), Some(MirType::Ptr)))
     }
 
     fn place_of_rvalue(&self, rvalue: &MirRValue, fresh: bool) -> Option<Place> {
         match rvalue {
             MirRValue::Field { base: MirOperand::Local(b), byte_offset, access, .. } => {
-                let p = self.place(*b);
+                let p = Place { through: self.derefs(*b), ..self.place(*b) };
                 let len = match access {
                     FieldAccess::Word => 8,
                     FieldAccess::Sized(n) | FieldAccess::InPlace(n) | FieldAccess::InRegister(n) => *n,
                 };
+                let loaded = match access {
+                    FieldAccess::Word | FieldAccess::InRegister(_) => true,
+                    FieldAccess::Sized(n) => *n <= 8,
+                    FieldAccess::InPlace(_) => false,
+                };
                 Some(match byte_offset {
-                    Some(o) => Place { off: p.off.saturating_add(*o), len, ..p },
-                    None => Place { len: u32::MAX, dynamic: true, ..p },
+                    Some(o) => Place { off: p.off.saturating_add(*o), len, loaded, ..p },
+                    None => Place { len: u32::MAX, dynamic: true, loaded, ..p },
                 })
             }
             // A number plus a number is a number: `p.x + 1` copies the
@@ -460,7 +486,7 @@ impl<'a> Frame<'a> {
                 None
             }
             MirRValue::BinaryOp { op: BinOp::Add, left: MirOperand::Local(b), right } => {
-                let p = self.place(*b);
+                let p = Place { through: self.derefs(*b), loaded: false, ..self.place(*b) };
                 Some(match right {
                     MirOperand::Constant(MirConst::Int(k)) if *k >= 0 => {
                         Place { off: p.off.saturating_add(*k as u32), len: u32::MAX, ..p }
@@ -919,29 +945,58 @@ fn reads_of(fns: &[MirFunction], target: Target, bodies: &HashSet<String>) -> Re
 /// (mem.ownership/O12, O14): a local or a `take` parameter. Not a value the
 /// frame was lent, an element a container holds, a `mutate` parameter (the
 /// caller would see the hole if a panic came before the part went back), a
-/// closure's capture, what a `Heap` holds, or a resource (O15).
+/// closure's capture, what a `Heap` holds, or a resource (O15) other
+/// than the receiver of one of its own `take self` methods.
 fn owns_parts(frame: &Frame, root: LocalId) -> bool {
+    kept_whole(frame, root).is_none()
+}
+
+/// Why `root` can't lose a part, or `None` when it can (see `owns_parts`).
+fn kept_whole(frame: &Frame, root: LocalId) -> Option<KeptWhole> {
     let func = frame.func;
     let param = func.params.iter().position(|p| p.id == root);
-    if param.is_none() && frame.name_of(root).is_none() {
-        return false;
+    // An unnamed root is a call's result held for a pattern
+    // (`if maybe()? as r`): the frame's own, as a variable would be.
+    let call_result = || {
+        func.blocks.iter().flat_map(|b| &b.statements).any(|s| matches!(&s.kind, MirStmtKind::Call { dst: Some(d), .. } if *d == root))
+    };
+    if param.is_none() && frame.name_of(root).is_none() && !call_result() {
+        return Some(KeptWhole::Other);
     }
-    if super::lender(func, root, true).is_some() {
-        return false;
+    if let Some(lender) = super::lender(func, root, true) {
+        return Some(match lender {
+            super::Lender::Param { is_mutate: true, .. } => KeptWhole::Mutate,
+            super::Lender::Param { .. } => KeptWhole::Borrowed,
+            super::Lender::Part { from, .. } => KeptWhole::PartOf { from },
+            super::Lender::LoopItem { collection, .. } => KeptWhole::LoopItem { collection },
+            super::Lender::Capture { .. } => KeptWhole::Capture,
+            super::Lender::Const | super::Lender::SequenceItem { .. } => KeptWhole::Other,
+        });
     }
-    if param.and_then(|i| func.param_modes.get(i)).is_some_and(|m| *m != ParamMode::Take)
-        || func.inlined_params.iter().any(|q| q.local == root && q.mode != ParamMode::Take)
-    {
-        return false;
+    let mode = param
+        .and_then(|i| func.param_modes.get(i).copied())
+        .or_else(|| func.inlined_params.iter().find(|q| q.local == root).map(|q| q.mode));
+    match mode {
+        Some(ParamMode::Mutate) => return Some(KeptWhole::Mutate),
+        Some(ParamMode::Borrow) => return Some(KeptWhole::Borrowed),
+        _ => {}
     }
-    if matches!(func.moving_locals.get(&root), Some(rask_check::MoveCause::Resource { .. })) {
-        return false;
+    // `self` is only ever a method's receiver, so a `take self` one is a
+    // method of the resource's own type.
+    let own_take_self = param == Some(0) && func.params[0].name.as_deref() == Some("self");
+    if let Some(rask_check::MoveCause::Resource { type_name }) = func.moving_locals.get(&root) {
+        if !own_take_self {
+            return Some(KeptWhole::Resource { ty: type_name.clone() });
+        }
     }
-    if matches!(frame.ty_of(root), Some(MirType::Heap(_))) || (param.is_none() && matches!(frame.ty_of(root), Some(MirType::Ptr))) {
-        return false;
+    if matches!(frame.ty_of(root), Some(MirType::Heap(_))) {
+        return Some(KeptWhole::Heap);
+    }
+    if param.is_none() && matches!(frame.ty_of(root), Some(MirType::Ptr)) {
+        return Some(KeptWhole::Other);
     }
     let captured = func.blocks.iter().flat_map(|b| &b.statements).any(|s| matches!(&s.kind, MirStmtKind::LoadCapture { dst, .. } if *dst == root));
-    !captured
+    captured.then_some(KeptWhole::Capture)
 }
 
 /// A field view whose hand-off moves the field out of a value this frame
@@ -949,6 +1004,7 @@ fn owns_parts(frame: &Frame, root: LocalId) -> bool {
 fn moves_a_part(frame: &Frame, v: LocalId) -> bool {
     matches!(frame.func.views[&v].kind, ViewKind::Field)
         && !frame.containers.contains_key(&v)
+        && !frame.place(v).through
         && frame.region(v).is_some_and(|r| owns_parts(frame, r.root))
 }
 
@@ -968,7 +1024,7 @@ fn refilled_by_its_statement(frame: &Frame, replaces: &Replaces, v: LocalId) -> 
                 && at.end <= s.span.end
                 && s.span != at
                 && read.is_none_or(|(rb, ri)| rb != b.id || i > ri)
-                && frame.refills(s, replaces).iter().any(|w| w.overlaps(r))
+                && frame.refills(s, replaces).iter().any(|w| w.covers(r))
         })
     })
 }
@@ -1093,8 +1149,13 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
             // `if o? as t { keep.push(t) }`: a name a pattern bound out of
             // a value this frame owns, handed on.
             for (l, into) in handed_on(frame, stmt, modes) {
+                // A part that copies (`let l = t.at!`, a link) leaves the
+                // original where it was.
+                if !func.moving_locals.contains_key(&l) {
+                    continue;
+                }
                 let Some(part) = func.parts.iter().find(|p| p.local == l) else { continue };
-                let Some(region) = frame.region(l).filter(|r| r.root == part.root && owns_parts(frame, r.root)) else { continue };
+                let Some(region) = frame.region(l).filter(|r| r.root == part.root && owns_parts(frame, r.root) && !frame.place(l).through) else { continue };
                 let path = part.shown.clone().or_else(|| frame.name_of(l)).unwrap_or_else(|| part.from.clone());
                 here.push(Take { region, path, at: stmt.span, into: Some(into) });
             }
@@ -1189,7 +1250,7 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
             let is_take = matches!(&stmt.kind, MirStmtKind::Call { func: f, .. } if f.name == crate::runtime_ops::FIELD_TAKE);
             if !is_take {
                 let refills = frame.refills(stmt, replaces);
-                let filled = |t: &usize| refills.iter().any(|w| w.overlaps(takes[*t].region));
+                let filled = |t: &usize| refills.iter().any(|w| w.covers(takes[*t].region));
                 live.may.retain(|t| !filled(t));
                 live.must.retain(|t| !filled(t));
             }
@@ -1208,8 +1269,17 @@ fn part_moves(frame: &Frame, modes: &Modes, program: &Program) -> Vec<Finding> {
             // same statement hands the part on and uses the whole.
             let new: BTreeSet<usize> = made.get(&(bi, si)).into_iter().flatten().copied().collect();
             if !new.is_empty() {
+                // The callee reading the part it's handed is not a second use.
+                let is_part = |op: &MirOperand| uses::operand_local(op).is_some_and(|l| new.iter().any(|t| takes[*t].region == whole(l)));
+                let rest = match &stmt.kind {
+                    MirStmtKind::Call { dst, func: callee, args } => {
+                        let args = args.iter().map(|a| if is_part(a) { MirOperand::Constant(MirConst::Int(0)) } else { a.clone() }).collect();
+                        MirStmt { kind: MirStmtKind::Call { dst: *dst, func: callee.clone(), args }, ..stmt.clone() }
+                    }
+                    _ => stmt.clone(),
+                };
                 let others: Vec<Region> =
-                    reads_of(stmt).into_iter().filter(|r| !new.iter().any(|t| takes[*t].region == *r)).collect();
+                    reads_of(&rest).into_iter().filter(|r| !new.iter().any(|t| takes[*t].region == *r)).collect();
                 check(others, site(stmt), &[], &Live { may: new.clone(), must: new.clone() });
             }
             for t in new {
@@ -1586,7 +1656,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     for w in &func.with_values {
         let Some(v) = frame.view_in(w.value).filter(|v| frame.is_element(*v)) else { continue };
         if let Some(b) = w.bindings.iter().find(|b| **b == func.views[&v].root) {
-            found.push(Finding::ViewStored { view: view(v), into: Owner::WithValue(b.clone()), at: w.at });
+            found.push(Finding::ViewStored { view: view(v), into: Owner::WithValue(b.clone()), at: w.at, kept: None });
         }
     }
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
@@ -1608,7 +1678,8 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
                 continue;
             }
             if !refilled_by_its_statement(&frame, replaces, v) {
-                found.push(Finding::ViewStored { view: view(v), into, at: stmt.span });
+                let kept = frame.region(v).filter(|_| matches!(func.views[&v].kind, ViewKind::Field)).and_then(|r| kept_whole(&frame, r.root));
+                found.push(Finding::ViewStored { view: view(v), into, at: stmt.span, kept });
             }
         }
     }
@@ -1619,7 +1690,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
         let MirTerminatorKind::Return { value: Some(op) } = &b.terminator.kind else { continue };
         let Some(v) = frame.view_op(op) else { continue };
         if matches!(func.views[&v].kind, ViewKind::Box) {
-            found.push(Finding::ViewStored { view: view(v), into: Owner::Returned, at: b.terminator.span });
+            found.push(Finding::ViewStored { view: view(v), into: Owner::Returned, at: b.terminator.span, kept: None });
             continue;
         }
         if lends_from.is_some_and(|p| frame.region(v).is_some_and(|r| r.root == p)) {

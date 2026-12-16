@@ -87,6 +87,9 @@ pub enum OwnershipErrorKind {
         /// `let tmp = src.items` when the view reached the owner under a name
         /// of its own: the name and where it was bound.
         bound: Option<(String, Span)>,
+        /// Why `root` can't lose the field, when it is a value a part
+        /// could otherwise move out of.
+        kept: Option<KeptWhole>,
     },
 
     /// mem.borrowing/S3: a borrowed parameter, or a view into one, returned.
@@ -790,6 +793,28 @@ pub enum Sink {
     Closure,
     /// The value of a `with` block, which outlives the binding it reads.
     WithValue { binding: String },
+}
+
+/// Why a field can't move out of the value it was read from, so the read
+/// stays a view (mem.ownership/O14, O15).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum KeptWhole {
+    /// A parameter without a mode: the caller still owns it.
+    Borrowed,
+    /// A `mutate` parameter: the caller gets it back whole.
+    Mutate,
+    /// A part a pattern read out of `from`, a borrowed parameter.
+    PartOf { from: String },
+    /// A loop's item, an element `collection` still holds.
+    LoopItem { collection: String },
+    /// A closure's capture.
+    Capture,
+    /// A `@resource`, outside its own `take self` methods.
+    Resource { ty: String },
+    /// What a `Heap` holds.
+    Heap,
+    /// Anything else this frame doesn't own outright.
+    Other,
 }
 
 /// What happened to the value a pointer points into (mem.unsafe/PT3).

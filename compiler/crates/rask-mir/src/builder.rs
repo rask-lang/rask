@@ -291,9 +291,9 @@ impl BlockBuilder {
         self.function.loop_items.push(item);
     }
 
-    /// `addr` is the address of element `index` of the tuple in `tuple`.
-    pub fn note_part_addr(&mut self, addr: LocalId, tuple: LocalId, index: u32) {
-        self.function.part_addrs.insert(addr, (tuple, index));
+    /// `addr` is the address of the part of `root` that `path` indexes down to.
+    pub fn note_part_addr(&mut self, addr: LocalId, root: LocalId, path: Vec<u32>) {
+        self.function.part_addrs.insert(addr, (root, path));
     }
 
     pub fn note_part(&mut self, part: crate::Part) {

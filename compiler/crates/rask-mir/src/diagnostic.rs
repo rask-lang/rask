@@ -186,8 +186,8 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
-            FieldViewStored { into, path, root, field_ty, bound } => {
-                use crate::check::error::Sink;
+            FieldViewStored { into, path, root, field_ty, bound, kept } => {
+                use crate::check::error::{KeptWhole, Sink};
                 // The value as written at the store: the field read, or the
                 // name that holds the view.
                 let shown = bound.as_ref().map(|(n, _)| n.as_str()).unwrap_or(path);
@@ -229,7 +229,66 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         "the block's result".to_string(),
                     ),
                 };
-                let fix = match bound {
+                // Why `root` can't give the field up, as a note, and what to
+                // do about it when that beats a clone.
+                let field = path.rsplit('.').next().unwrap_or(path);
+                let (kept_note, kept_fix) = match kept {
+                    Some(KeptWhole::Mutate) => (
+                        Some(format!(
+                            "`{root}` is a `mutate` parameter: the caller gets it back whole, \
+                             so a part can't move out of it, even for a moment"
+                        )),
+                        Some(match bound {
+                            Some((name, _)) => format!(
+                                "put a replacement in first: `{path} = …` before handing on `{name}`"
+                            ),
+                            None => format!(
+                                "swap a replacement in: `let {field} = {path}`, then `{path} = …`, and hand on `{field}`"
+                            ),
+                        }),
+                    ),
+                    Some(KeptWhole::Borrowed) => (
+                        Some(format!(
+                            "`{root}` is borrowed: the caller still owns it, so its parts can't move out \
+                             here. A `take {root}` parameter could give `{path}` away"
+                        )),
+                        None,
+                    ),
+                    Some(KeptWhole::PartOf { from }) => (
+                        Some(format!(
+                            "`{root}` is part of `{from}`, which is borrowed: the caller still owns it, \
+                             so nothing moves out of it here"
+                        )),
+                        None,
+                    ),
+                    Some(KeptWhole::LoopItem { collection }) => (
+                        Some(format!(
+                            "`{root}` is an element `{collection}` still holds: the loop only lends it"
+                        )),
+                        None,
+                    ),
+                    Some(KeptWhole::Capture) => (
+                        Some(format!(
+                            "`{root}` is a capture: the closure reads it, it doesn't own it"
+                        )),
+                        None,
+                    ),
+                    Some(KeptWhole::Resource { ty }) => (
+                        Some(format!(
+                            "`{root}` is a `@resource` `{ty}`: it moves whole, and only `{ty}`'s own \
+                             `take self` methods take it apart"
+                        )),
+                        None,
+                    ),
+                    Some(KeptWhole::Heap) => (
+                        Some(format!(
+                            "`{root}` is a `Heap`: it hands out what it holds only whole"
+                        )),
+                        None,
+                    ),
+                    Some(KeptWhole::Other) | None => (None, None),
+                };
+                let fix = kept_fix.unwrap_or_else(|| match bound {
                     Some((name, _)) => format!(
                         "bind a separate value: `let {} = {}.clone()`",
                         name, path
@@ -241,7 +300,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         ),
                         _ => format!("use a separate value: `{}.clone()`", path),
                     },
-                };
+                });
                 let mut d = Diagnostic::error(headline)
                     .with_code("E0909")
                     .with_primary(
@@ -253,6 +312,9 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     );
                 if let Some((name, at)) = bound {
                     d = d.with_secondary(*at, format!("`{}` views `{}` from here", name, path));
+                }
+                if let Some(note) = kept_note {
+                    d = d.with_note(note);
                 }
                 d.with_fix(fix).with_why(format!(
                     "reading a field gives a view of storage `{}` still holds, \
@@ -382,13 +444,10 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                          or take it out with `{holder}.remove(…)` if `{holder}` is done with it"
                     ),
                     None => format!(
-                        "copy it first: `{call}.clone().{method}()` — the cost of the new `{payload_ty}` shows at the call"
+                        "hand `{method}` a copy: `{call}.clone()`. The cost of the new `{payload_ty}` shows there"
                     ),
                 };
-                Diagnostic::error(format!(
-                    "`{}` lends what `{}` still holds, and `{}` takes it",
-                    call, holder, method
-                ))
+                Diagnostic::error(format!("`{method}` takes `{call}`, which `{holder}` still holds"))
                 .with_code("E0906")
                 .with_primary(
                     self.span,

@@ -15,6 +15,22 @@ extend Bag {
 
 struct Job { id: i64, bag: Bag }
 
+@resource
+struct Conn { id: i64, buf: Vec<string>, log: Vec<string> }
+
+extend Conn {
+    // A resource's own `take self` method takes it apart.
+    func close(take self, mutate out: Vec<Vec<string>>) -> i64 {
+        out.push(self.buf)
+        out.push(self.log)
+        return self.id
+    }
+}
+
+struct Pt { a: Vec<string>, b: string, k: i64 }
+
+func maybe(id: i64) -> Request? { return mk(id) }
+
 func mk(id: i64) -> Request {
     return Request(id: id, head: "h{id}", body: ["a", "b"].to_vec())
 }
@@ -75,6 +91,31 @@ func main() {
     let (req, extra) = pair
     queue.push(extra)
     println(archive(req))
+
+    // Nested and struct destructures leave the parts they don't bind.
+    let nest = ((["n1"].to_vec(), ["n2"].to_vec()), 10)
+    let ((x, y), m) = nest
+    queue.push(y)
+    queue.push(x)
+    let p = Pt(a: ["c"].to_vec(), b: "pb", k: 11)
+    let Pt(a, b) = p
+    queue.push(a)
+    println("{m} {nest.1} {b} {p.k}")
+
+    // Refilling the whole holder covers the part that left it.
+    mut o2 = Outer(inner: Inner(a: ["x"].to_vec(), b: ["y"].to_vec()), list: Vec.new(), n: 12)
+    queue.push(o2.inner.b)
+    o2.inner = Inner(a: Vec.new(), b: ["p", "q"].to_vec())
+    println("{o2.n} {o2.inner.b.len()}")
+
+    // A call's result, held for the pattern, is the frame's own.
+    if maybe(13)? as got {
+        queue.push(got.body)
+        println(got.head)
+    }
+
+    let c = Conn(id: 14, buf: ["b"].to_vec(), log: ["l"].to_vec())
+    println("{c.close(mutate queue)}")
 
     let (head, n) = split(mk(8))
     println("{head} {n} {body_of(mk(9)).len()} {queue.len()}")

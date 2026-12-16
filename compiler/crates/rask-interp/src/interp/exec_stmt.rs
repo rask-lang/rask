@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //! Statement execution.
 
-use rask_ast::expr::ExprKind;
+use rask_ast::expr::{ExprKind, PatternKind};
 use rask_ast::stmt::{ForBinding, Stmt, StmtKind};
 use rask_ast::ty::TypeExpr;
 
@@ -85,6 +85,8 @@ impl Interpreter {
                 let value = self.eval_owned(init)?;
                 if matches!(&init.kind, ExprKind::Ident(name) if self.env.borrows(name)) {
                     self.pending_moves.truncate(moves_from);
+                } else if let Some((whole, ty)) = self.moved_whole(init, moves_from) {
+                    self.move_tuple_parts(patterns, whole, &ty);
                 }
                 self.destructure_tuple_pats(patterns, value)
                     .map_err(|e| RuntimeDiagnostic::new(e, stmt.span))?;
@@ -96,7 +98,15 @@ impl Interpreter {
             // into the current scope. On a miss the guard's else runs and
             // diverges, so its control flow carries out of here.
             StmtKind::LetPattern { pattern, init, else_branch, .. } => {
+                let moves_from = self.pending_moves.len();
                 let value = self.eval_owned(init)?;
+                if let (PatternKind::Struct { fields, .. }, None) = (&pattern.kind, else_branch) {
+                    if fields.iter().all(|(_, p)| matches!(p.kind, PatternKind::Ident(_))) {
+                        if let Some((whole, ty)) = self.moved_whole(init, moves_from) {
+                            self.move_struct_parts(fields, whole, &ty);
+                        }
+                    }
+                }
                 let Some(bindings) = self.match_pattern(pattern, &value) else {
                     if let Some(else_branch) = else_branch {
                         self.eval_expr(else_branch)?;
