@@ -142,7 +142,7 @@ pub fn int_range(name: &str) -> Option<(i128, i128)> {
 /// A condition built from facts only the loop iteration can answer,
 /// combined with `!`, `&&`, `||` and comparisons. `fact` answers one fact
 /// about the item — a method call (`item.has<A>()`) or a property
-/// (`item.is_skipped`, `item.type_name`) — or gives `None`.
+/// (`item.serialized`, `item.type_name`) — or gives `None`.
 ///
 /// A comparison reaches here desugared to a method call (`a.eq(b)`,
 /// `a.lt(b)`, and `!a.eq(b)` for `!=`). It folds when both sides are facts

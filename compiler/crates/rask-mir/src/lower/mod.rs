@@ -2689,7 +2689,7 @@ pub(crate) struct ReflectFieldConst {
     pub(crate) size: u32,
     pub(crate) is_public: bool,
     pub(crate) serial_name: String,
-    pub(crate) is_skipped: bool,
+    pub(crate) serialized: bool,
     pub(crate) has_default: bool,
     /// Raw attribute strings (`indexed(weight:3)`) — what `field.has<A>()`
     /// answers from (type.annotations/AN6).
@@ -8525,6 +8525,7 @@ mod tests {
                         attrs: vec![],
                         has_declared_default: false,
                         is_public: true,
+                        serialized: true,
                         decl_index: 0,
                         is_type_param: false,
                         is_float: false,
@@ -8546,6 +8547,7 @@ mod tests {
                         attrs: vec![],
                         has_declared_default: false,
                         is_public: true,
+                        serialized: true,
                         decl_index: 0,
                         is_type_param: false,
                         is_float: false,
@@ -8779,8 +8781,8 @@ mod tests {
                     payload_offset: 4,
                     payload_size: 8,
                     fields: vec![
-                        FieldLayout { name: "f0".to_string(), ty: rask_types::Type::I32, offset: 0, size: 4, align: 4, attrs: vec![], has_declared_default: false, is_public: true, decl_index: 0, is_type_param: false, is_float: false, bits: None },
-                        FieldLayout { name: "f1".to_string(), ty: rask_types::Type::I32, offset: 4, size: 4, align: 4, attrs: vec![], has_declared_default: false, is_public: true, decl_index: 0, is_type_param: false, is_float: false, bits: None },
+                        FieldLayout { name: "f0".to_string(), ty: rask_types::Type::I32, offset: 0, size: 4, align: 4, attrs: vec![], has_declared_default: false, is_public: true, serialized: true, decl_index: 0, is_type_param: false, is_float: false, bits: None },
+                        FieldLayout { name: "f1".to_string(), ty: rask_types::Type::I32, offset: 4, size: 4, align: 4, attrs: vec![], has_declared_default: false, is_public: true, serialized: true, decl_index: 0, is_type_param: false, is_float: false, bits: None },
                     ],
                     attrs: vec![],
                 },

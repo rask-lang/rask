@@ -11017,7 +11017,7 @@ impl<'a> MirLowerer<'a> {
                     ("size", MirConst::Int(fc.size as i64)),
                     ("is_public", MirConst::Bool(fc.is_public)),
                     ("serial_name", MirConst::String(fc.serial_name.clone())),
-                    ("is_skipped", MirConst::Bool(fc.is_skipped)),
+                    ("serialized", MirConst::Bool(fc.serialized)),
                     ("has_default", MirConst::Bool(fc.has_default)),
                 ]
                 .into_iter()
@@ -11316,7 +11316,7 @@ impl<'a> MirLowerer<'a> {
                         // its own.
                         ("is_public", MirConst::Bool(true)),
                         ("serial_name", MirConst::String(p.name.clone())),
-                        ("is_skipped", MirConst::Bool(false)),
+                        ("serialized", MirConst::Bool(true)),
                         ("has_default", MirConst::Bool(p.has_default)),
                     ]
                     .into_iter()

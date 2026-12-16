@@ -279,8 +279,9 @@ impl<'a> MirLowerer<'a> {
         }));
 
         for (idx, field) in layout.fields_in_declaration_order() {
-            // `@skip` keeps a field out of the serialized form (std.encoding/E19).
-            if rask_ast::decl::field_attrs::is_skipped(&field.attrs) {
+            // A `private` or `@no_serialize` field isn't in the wire form
+            // (std.encoding/E13, E19).
+            if !field.serialized {
                 continue;
             }
             // `@rename` overrides the key; otherwise it's the field's own name (E18).

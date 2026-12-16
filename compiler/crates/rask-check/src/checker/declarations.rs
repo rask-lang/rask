@@ -1950,15 +1950,6 @@ impl TypeChecker {
 
         self.check_field_annotations(s);
 
-        // E19: a `@no_serialize` field never reaches the wire, so it can't
-        // disqualify the type from Encode/Decode.
-        let skipped_fields: Vec<String> = s
-            .fields
-            .iter()
-            .filter(|f| rask_ast::decl::field_attrs::is_skipped(&f.attrs))
-            .map(|f| f.name.clone())
-            .collect();
-
         // E13a: a field the wire form leaves out still needs a value on decode.
         // Its declared default (`type.structs/FD1`, FD6) or an `@default(expr)`
         // override supplies one; with neither there's nothing to build the
@@ -1966,10 +1957,7 @@ impl TypeChecker {
         let undecodable_fields: Vec<String> = s
             .fields
             .iter()
-            .filter(|f| {
-                f.visibility == rask_ast::decl::FieldVisibility::Private
-                    || rask_ast::decl::field_attrs::is_skipped(&f.attrs)
-            })
+            .filter(|f| !f.serialized())
             .filter(|f| {
                 f.default.is_none()
                     && rask_ast::decl::field_attrs::default_value(&f.attrs).is_none()
@@ -2016,7 +2004,6 @@ impl TypeChecker {
             copies,
             is_binary,
             private_fields,
-            skipped_fields,
             undecodable_fields,
             // ER42/L1: refined by `propagate_resource_linearity` after all
             // declarations are collected. @resource is the seed; transitive

@@ -518,13 +518,15 @@ fn interp_field_defaults() {
     assert_eq!(stdout, FIELD_DEFAULTS_EXPECTED);
 }
 
-// Field annotations (@rename/@skip/@default) surface through reflect (#317:
-// `comptime for` over `reflect.fields<T>()` now unrolls on native too).
+// Field annotations (@rename/@no_serialize/@default) and privacy surface
+// through reflect (#317: `comptime for` over `reflect.fields<T>()` now unrolls
+// on native too). `serialized` is false for `@no_serialize` and `private`.
 const FIELD_ANNOTATIONS_EXPECTED: &str =
-    "name user_name false false\n\
-     cache_key cache_key true false\n\
-     login_count login_count false true\n\
-     role role false true\n";
+    "name user_name true false\n\
+     cache_key cache_key false false\n\
+     login_count login_count true true\n\
+     role role true true\n\
+     token token false true\n";
 
 #[test]
 fn native_field_annotations() {

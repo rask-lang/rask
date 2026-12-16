@@ -44,7 +44,7 @@ pub struct FieldFact {
     pub size: u32,
     pub is_public: bool,
     pub serial_name: String,
-    pub is_skipped: bool,
+    pub serialized: bool,
     pub has_default: bool,
     pub attrs: Vec<rask_ast::attr::Attr>,
 }
@@ -91,7 +91,7 @@ pub fn field_facts(typed: &TypedProgram, mono: &MonoProgram, ty: &Type) -> Optio
                     size: fl.size,
                     is_public: fl.is_public,
                     serial_name: field_attrs::serial_name(&fl.attrs, &fl.name),
-                    is_skipped: field_attrs::is_skipped(&fl.attrs),
+                    serialized: fl.serialized,
                     has_default: fl.has_declared_default || field_attrs::default_value(&fl.attrs).is_some(),
                     attrs: fl.attrs.clone(),
                 }
@@ -972,7 +972,7 @@ fn payload_fact(p: rask_mono::reflect::PayloadField) -> FieldFact {
         offset: p.offset,
         size: p.size,
         is_public: true,
-        is_skipped: false,
+        serialized: true,
         has_default: p.has_default,
         attrs: Vec::new(),
     }
@@ -1077,7 +1077,7 @@ impl ItemFacts<'_> {
             "offset" => ExprKind::Int(f.offset as i128, Some(IntSuffix::Usize)),
             "size" => ExprKind::Int(f.size as i128, Some(IntSuffix::Usize)),
             "is_public" => ExprKind::Bool(f.is_public),
-            "is_skipped" => ExprKind::Bool(f.is_skipped),
+            "serialized" => ExprKind::Bool(f.serialized),
             "has_default" => ExprKind::Bool(f.has_default),
             "index" => ExprKind::Int(index as i128, Some(IntSuffix::Usize)),
             _ => return None,

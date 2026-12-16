@@ -297,6 +297,10 @@ pub struct FieldLayout {
     /// field, so a `private` one looked public there and not on the
     /// interpreter (std.encoding/E13).
     pub is_public: bool,
+    /// Part of the wire form: not `private`, not `@no_serialize`
+    /// (std.encoding/E13, E19). Encoders, decoders and `reflect.fields<T>()`
+    /// read this rather than working it out again.
+    pub serialized: bool,
     /// Where the field sits in the *declaration*, which is not where it sits in
     /// memory: `@layout(Rask)` reorders by alignment (S1/L4).
     ///
@@ -967,7 +971,7 @@ fn struct_layout(
 
     // Resolve types and compute sizes for all fields first. A `@binary`
     // struct's fields are already the runtime types its wire specifiers hold.
-    let mut resolved: Vec<(String, Type, u32, u32, Vec<rask_ast::attr::Attr>, bool, bool, bool, u32)> = fields.iter()
+    let mut resolved: Vec<(String, Type, u32, u32, &rask_types::MemberDecl, bool, u32)> = fields.iter()
         .zip(field_decls)
         .enumerate()
         .map(|(decl_index, ((field_name, field_ty), member))| {
@@ -982,9 +986,7 @@ fn struct_layout(
                 field_ty,
                 field_size,
                 field_align,
-                member.attrs.clone(),
-                member.has_default,
-                member.is_public,
+                member,
                 from_param,
                 decl_index as u32,
             )
@@ -1014,7 +1016,11 @@ fn struct_layout(
     let mut bit_offset = 0u64;
     let mut max_align = 1u32;
 
-    for (name, ty, size, align, attrs, has_declared_default, is_public, is_type_param, decl_index) in resolved {
+    for (name, ty, size, align, member, is_type_param, decl_index) in resolved {
+        let attrs = member.attrs.clone();
+        let has_declared_default = member.has_default;
+        let is_public = member.is_public;
+        let serialized = member.serialized;
         max_align = max_align.max(align);
         // TM7: a bitfield shares its declared type's storage unit with the
         // ones before it while it fits, low bits first; one that would cross
@@ -1043,6 +1049,7 @@ fn struct_layout(
                 attrs,
                 has_declared_default,
                 is_public,
+                serialized,
                 decl_index,
                 is_type_param,
                 is_float,
@@ -1065,6 +1072,7 @@ fn struct_layout(
             attrs,
             has_declared_default,
             is_public,
+            serialized,
             decl_index,
             is_type_param,
             is_float,
@@ -1121,6 +1129,7 @@ pub fn compute_union_layout(def: &TypeDef, cache: &LayoutCache) -> StructLayout 
             attrs: member.attrs.clone(),
             has_declared_default: member.has_default,
             is_public: member.is_public,
+            serialized: member.serialized,
             decl_index: decl_index as u32,
             is_type_param: false,
             is_float,
@@ -1251,6 +1260,7 @@ fn enum_layout(
                     has_declared_default: member.has_default,
                     // A variant's payload has no visibility of its own.
                     is_public: true,
+                    serialized: true,
                     decl_index: decl_index as u32,
                     is_type_param: from_param,
                     is_float,
@@ -1846,7 +1856,6 @@ mod tests {
             copies: false,
             is_binary: false,
             private_fields: vec![],
-            skipped_fields: vec![],
             undecodable_fields: vec![],
             is_transitive_resource: false,
             no_encode: false,

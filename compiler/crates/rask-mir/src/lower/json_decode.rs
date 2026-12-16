@@ -395,11 +395,12 @@ impl<'a> MirLowerer<'a> {
             MirConst::Int(layout.size as i64),
         )]);
         for field in &layout.fields {
-            // A `@no_serialize` field isn't in the serialized form at all (E19):
-            // the decoder never looks for it and always runs its default.
+            // A `private` or `@no_serialize` field isn't in the wire form at
+            // all (E13, E19): the decoder never looks for it, even when the
+            // input has the key (E13b), and always runs its default.
             // A claim's input is what a decode could build, so a field the
             // wire form leaves out takes its default for a claim too.
-            let skipped = field_attrs::is_skipped(&field.attrs);
+            let skipped = !field.serialized;
             let fill = self.decode_default_fill(&layout.name, field);
             let (field_shape, flags) = if skipped {
                 // E13a rejects a decode of a type with nothing to fill this.

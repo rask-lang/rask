@@ -1926,7 +1926,7 @@ impl<'a> MirLowerer<'a> {
                     size: fl.size,
                     is_public: fl.is_public,
                     serial_name: field_attrs::serial_name(&fl.attrs, &fl.name),
-                    is_skipped: field_attrs::is_skipped(&fl.attrs),
+                    serialized: fl.serialized,
                     has_default: fl.has_declared_default
                         || field_attrs::default_value(&fl.attrs).is_some(),
                     attrs: fl.attrs.clone(),
