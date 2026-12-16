@@ -1552,8 +1552,8 @@ fn error_namespace_rules() {
         );
     }
     assert_eq!(
-        out.matches("error[").count(), 8,
-        "eight errors, no more: {}", out,
+        out.matches("error[").count(), 9,
+        "nine errors, no more: {}", out,
     );
 }
 
