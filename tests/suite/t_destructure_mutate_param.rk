@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `let (n, list) = t` on a `mutate` parameter reads the parts, as
+// `let list = t.1` does. It used to take them: native handed the caller back
+// an empty vector, and the interpreter left the caller's variable empty.
+
+func hs(n: i64) -> string {
+    return "a string long enough to live on the heap {n}"
+}
+
+func names(n: i64) -> Vec<string> {
+    mut v = Vec<string>.new()
+    for i in 0..n { v.push(hs(i)) }
+    return v
+}
+
+func count(mutate t: (u8, Vec<string>)) -> usize {
+    let (n, list) = t
+    return list.len() + n as usize
+}
+
+func count_items(mutate v: Vec<(u8, Vec<string>)>) -> usize {
+    mut total: usize = 0
+    for mutate item in v {
+        let (n, list) = item
+        total += list.len() + n as usize
+    }
+    return total
+}
+
+test "destructuring a mutate parameter leaves the caller's tuple whole" {
+    mut t = (1u8, names(2))
+    assert count(mutate t) == 3
+    assert t.1.len() == 2
+    assert t.1[1] == hs(1)
+    assert count(mutate t) == 3
+}
+
+test "destructuring a mutate loop item leaves the element whole" {
+    mut v = Vec<(u8, Vec<string>)>.new()
+    v.push((1u8, names(2)))
+    v.push((2u8, names(3)))
+    assert count_items(mutate v) == 8
+    assert v[1].1.len() == 3
+    assert count_items(mutate v) == 8
+}

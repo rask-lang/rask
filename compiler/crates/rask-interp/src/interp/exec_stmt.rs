@@ -75,15 +75,16 @@ impl Interpreter {
                 Ok(Value::Unit)
             }
 
-            StmtKind::MutTuple { patterns, init } => {
+            // `let (n, list) = t` takes the parts out of a tuple this frame
+            // owns. Out of one it only borrows, the caller's variable behind
+            // a `mutate` parameter, it reads them, as `let list = t.1` does:
+            // emptying it handed the caller back nothing.
+            StmtKind::MutTuple { patterns, init } | StmtKind::LetTuple { patterns, init } => {
+                let moves_from = self.pending_moves.len();
                 let value = self.eval_owned(init)?;
-                self.destructure_tuple_pats(patterns, value)
-                    .map_err(|e| RuntimeDiagnostic::new(e, stmt.span))?;
-                Ok(Value::Unit)
-            }
-
-            StmtKind::LetTuple { patterns, init } => {
-                let value = self.eval_owned(init)?;
+                if matches!(&init.kind, ExprKind::Ident(name) if self.env.binding(name).is_some_and(|(_, lent)| lent)) {
+                    self.pending_moves.truncate(moves_from);
+                }
                 self.destructure_tuple_pats(patterns, value)
                     .map_err(|e| RuntimeDiagnostic::new(e, stmt.span))?;
                 Ok(Value::Unit)
@@ -393,7 +394,16 @@ impl Interpreter {
                             in_bounds(i)?;
                             let item = v.lock().unwrap()[i].clone();
                             self.env.push_scope();
-                            self.define_for_binding(binding, item);
+                            // The item is the vector's element, lent to the body
+                            // and written back after it, so a read that would
+                            // move it (`let (n, list) = item`) leaves it whole.
+                            match binding {
+                                ForBinding::Single(name) => self.env.define_lent(
+                                    name.clone(),
+                                    crate::env::Slot::Var(std::sync::Arc::new(std::sync::Mutex::new(item))),
+                                ),
+                                _ => self.define_for_binding(binding, item),
+                            }
                             let outcome = self.exec_stmts(body);
                             // Write back however the body ended. It used to be
                             // written three times — once each for break, continue

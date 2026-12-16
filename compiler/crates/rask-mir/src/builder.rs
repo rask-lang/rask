@@ -429,15 +429,23 @@ impl BlockBuilder {
             .flatten()
     }
 
-    /// `id` names storage this frame only borrows: a value-mode loop's item,
-    /// a parameter without `take` (written or inlined), a borrowed capture, a
-    /// module const, or a part a pattern read out of one of those. Moving out
-    /// of it would empty the lender's copy.
+    /// `id` names storage this frame only borrows: a loop's item, a `with`
+    /// binding, a parameter without `take` (written or inlined, read-only or
+    /// `mutate`), a borrowed capture, a module const, or a part a pattern
+    /// read out of one of those. Moving out of it would empty the lender's
+    /// copy.
     pub fn lent(&self, id: LocalId) -> bool {
+        use rask_ast::ty::ParamMode;
         let f = &self.function;
+        let param_lent = f
+            .params
+            .iter()
+            .position(|p| p.id == id)
+            .is_some_and(|i| f.param_modes.get(i).is_some_and(|m| *m != ParamMode::Take));
         f.loop_items.iter().any(|h| h.local == id)
-            || self.borrowed_param(id).is_some()
-            || f.inlined_params.iter().any(|q| q.local == id && q.mode == rask_ast::ty::ParamMode::Borrow)
+            || f.holds.iter().any(|h| h.binding.as_ref().is_some_and(|(l, _)| *l == id))
+            || param_lent
+            || f.inlined_params.iter().any(|q| q.local == id && q.mode != ParamMode::Take)
             || f.borrowed_captures.iter().any(|c| c.local == id)
             || f.const_locals.contains(&id)
             || f.parts.iter().any(|p| p.local == id && p.root != id && self.lent(p.root))
