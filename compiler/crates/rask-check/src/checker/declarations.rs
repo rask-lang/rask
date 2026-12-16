@@ -3050,6 +3050,12 @@ impl TypeChecker {
     /// instantiation's own clone, a copy for a scalar (#1210). Nothing else
     /// is known about it — `==` on a bare `T` is a type error.
     fn type_has_method_in(&self, ty: &Type, method: &str, params: &[String]) -> bool {
+        // A `Heap`'s clone is a new block holding a clone of its payload.
+        if let Some(payload) = ty.heap_payload() {
+            return method == "clone"
+                && self.type_has_method_in(payload, method, params)
+                && self.types.heap_payload_clones(payload);
+        }
         match ty {
             // Primitives: what their conformances require (CO4 makes floats
             // Comparable, HA4 keeps them out of Hashable). A raw pointer is

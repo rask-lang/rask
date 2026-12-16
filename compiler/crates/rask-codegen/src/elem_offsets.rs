@@ -66,9 +66,10 @@ const KIND_HANDLE: i32 = runtime_abi::RASK_OWNED_HANDLE as i32;
 pub const TRAITBOX_AT_ZERO: i32 = KIND_TRAITBOX << KIND_SHIFT;
 
 /// A `Heap<T>` slot: the pointer at `offset`, then a word counting the entries
-/// after it that describe the block.
-fn heap_entry(offset: i32, count: usize) -> Option<[i32; 2]> {
-    Some([entry(fit_offset(offset)?, KIND_HEAP), fit_word(count as u64)?])
+/// after it that describe the block, then the block's size, which a retain
+/// copies.
+fn heap_entry(offset: i32, count: usize, size: u64) -> Option<[i32; 3]> {
+    Some([entry(fit_offset(offset)?, KIND_HEAP), fit_word(count as u64)?, fit_word(size)?])
 }
 
 fn entry(offset: i32, kind: i32) -> i32 {
@@ -122,9 +123,13 @@ enum Layout {
 
 /// What one element of type `ty` owns, and where, or `None` when it owns
 /// nothing.
+///
+/// A `Heap<T>` inside it is listed with its block, so a free gives the block
+/// back and a copy copies it (`rask_owned_retain`). A `Heap` of the element's
+/// own type is a `SELF` that starts this list over.
 pub fn owned_offsets(ty: &MirType, shapes: Shapes<'_>) -> Option<Vec<i32>> {
     let mut out = Vec::new();
-    describe(ty, 0, shapes, 0, None, &mut out)?;
+    describe(ty, 0, shapes, 0, mir_layout(ty), &mut out)?;
     (!out.is_empty()).then_some(out)
 }
 
@@ -140,17 +145,9 @@ pub fn container_elem_offsets(ty: &MirType, shapes: Shapes<'_>) -> Option<Vec<i3
 }
 
 /// What a value a box owns has to give back when the box dies, or `None`
-/// when it owns nothing.
-///
-/// An element's list, plus its `Heap` fields. An element leaves those out
-/// because a copy of the element would have to copy the block, and a block
-/// carries no size to copy; a box's value is only ever released through this
-/// list, so the block is the box's to free.
+/// when it owns nothing: the same list an element of its type carries.
 pub fn box_owned_offsets(ty: &MirType, shapes: Shapes<'_>) -> Option<Vec<i32>> {
-    let Some(layout) = mir_layout(ty) else { return owned_offsets(ty, shapes) };
-    let mut out = Vec::new();
-    describe_layout(layout, 0, shapes, 0, Some(layout), &mut out)?;
-    (!out.is_empty()).then_some(out)
+    owned_offsets(ty, shapes)
 }
 
 /// What a closure environment owns, and where: each capture the environment
@@ -220,24 +217,23 @@ fn describe(
             flatten(&layout.fields, tys, base, shapes, depth + 1, self_layout, out)?;
         }
         MirType::Enum(id) => enum_arms(id.id, base, shapes, depth + 1, self_layout, out)?,
-        // Only where a self-reference has a layout to match. The
-        // container-element path passes `None`, because a `retain` would have
-        // to copy the block and a block carries no size to copy, so an
-        // element's `Heap` stays nobody's, as a boxed value's contents are.
-        //
         // Read wherever it sits, a `Heap<Node>?` field included. Matched only
         // as a bare field, the optional one was skipped and codegen walked it
         // inline to a fixed depth, leaking from the fourth node on (#2227).
+        //
+        // A payload of the type this list describes is a `SELF`; any other
+        // is described as a list of its own, which a `SELF` inside it starts
+        // over (rask_runtime.h, `RASK_OWNED_HEAP`).
         MirType::Heap(payload) => {
-            let Some(sn) = self_layout else { return Some(()) };
             let mut body = Vec::new();
             match mir_layout(payload) {
-                Some(p) if p == sn => body.push(entry(0, KIND_SELF)),
+                Some(p) if Some(p) == self_layout => body.push(entry(0, KIND_SELF)),
                 Some(p) => describe_layout(p, 0, shapes, depth + 1, Some(p), &mut body)?,
                 // A scalar payload: nothing inside the block to describe.
                 None => {}
             }
-            out.extend(heap_entry(base, body.len())?);
+            let size = rask_layout::size_of(payload.as_ref(), shapes.fields.target);
+            out.extend(heap_entry(base, body.len(), u64::from(size))?);
             out.extend(body);
         }
         // A niche option is the payload's own word with `none` reserved: no

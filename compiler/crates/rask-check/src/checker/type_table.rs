@@ -2245,6 +2245,14 @@ impl TypeTable {
     /// copy it: the value itself, an element of a container whose clone copies
     /// its elements, a field or a payload. Copying the handle's pointer leaves
     /// two owners to free one block (#1887).
+    /// Can a `Heap` holding `ty` be cloned? Its clone is a new block with a
+    /// copy of the value (mem.heap, Cloneable), so it is a new obligation, not
+    /// a second one for the same block. What the copy can't do is duplicate
+    /// something consumed exactly once or a handle with no `clone`.
+    pub fn heap_payload_clones(&self, payload: &Type) -> bool {
+        !self.is_linear_value(payload) && self.uncloneable_handle(payload).is_none()
+    }
+
     pub fn uncloneable_handle(&self, ty: &Type) -> Option<Type> {
         self.uncloneable_handle_in(ty, &mut Vec::new(), 0)
     }

@@ -81,6 +81,14 @@ pub const BOX_SET: CallAbi = CallAbi::new(ArgAdapt::WrapArg1, RetAdapt::None);
 /// into the caller's destination.
 pub const BOX_REPLACE: CallAbi = CallAbi::new(ArgAdapt::WrapArg1AppendOutParam, RetAdapt::FromArgAdapt);
 
+/// `h.clone()` on a `Heap<T>`: a new block holding a copy of the value. The
+/// arguments are the block and the slot's description (`elem_strs::elem` of
+/// the `Heap` type), which says how big the block is and what inside it takes
+/// a reference.
+pub fn heap_clone() -> FunctionRef {
+    FunctionRef::borrowing("rask_heap_clone").with_abi(CallAbi::DIRECT)
+}
+
 /// A string's clone: its 16 bytes copied into the destination, then shared
 /// there.
 pub fn string_clone() -> FunctionRef {

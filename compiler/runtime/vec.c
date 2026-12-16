@@ -167,6 +167,8 @@ typedef enum { OWNED_RELEASE, OWNED_RETAIN } RaskOwnedOp;
 static void owned_walk_from(char *elem, const int32_t *entries, int64_t count,
                             const int32_t *root, int64_t root_count,
                             RaskOwnedOp op);
+static void clone_heap_contents(char *copy, const int32_t *entries, int64_t count,
+                                const int32_t *root, int64_t root_count);
 
 static void queue_drop(void) {
     if (pending) rask_realloc(pending, pending_cap * (int64_t)sizeof *pending, 0);
@@ -375,20 +377,34 @@ static void owned_walk_from(char *elem, const int32_t *entries, int64_t count,
             continue;
         }
         if (kind == RASK_OWNED_HEAP) {
-            int64_t body;
-            if (rask_owned_heap(entries, count, &i, &body) < 0) return;
+            int64_t body, size;
+            if (rask_owned_heap(entries, count, &i, &body, &size) < 0) return;
             char **slot = (char **)(elem + (e & RASK_OWNED_OFFSET_MASK));
             char *block = *slot;
+            // A body that is a lone `SELF` holds the value this walk started
+            // from; any other body is a list of its own (rask_runtime.h).
+            const int32_t *in = entries + i + 1;
+            int back = body == 1 && (uint32_t)in[0] == ((uint32_t)RASK_OWNED_SELF << RASK_OWNED_KIND_SHIFT);
+            const int32_t *broot = back ? root : in;
+            int64_t broot_count = back ? root_count : body;
             if (block) {
-                // What the block holds goes first: after the free there is
-                // nothing left to walk. Only on release — a retain would have
-                // to copy the block, and a block carries no size to copy.
                 if (op == OWNED_RELEASE) {
+                    // What the block holds goes first: after the free there
+                    // is nothing left to walk.
                     release_nested((PendingRelease){
                         .kind = PENDING_HEAP, .p = block,
-                        .entries = entries + i + 1, .count = body,
-                        .root = root, .root_count = root_count });
+                        .entries = in, .count = body,
+                        .root = broot, .root_count = broot_count });
                     *slot = NULL;
+                } else {
+                    // A block has one owner, so the copy gets a block of its
+                    // own (mem.heap, Cloneable). Its contents take their
+                    // references through the clone work list, so a long
+                    // chain of blocks doesn't recurse in C.
+                    char *copy = (char *)rask_alloc(size > 0 ? size : 1);
+                    memcpy(copy, block, (size_t)size);
+                    *slot = copy;
+                    if (body > 0) clone_heap_contents(copy, in, body, broot, broot_count);
                 }
             }
             i += body;
@@ -464,10 +480,16 @@ void rask_owned_retain_all(char *elem, const int32_t *entries, int64_t count) {
 
 #define CLONE_LOCAL 32
 
+// A heap block's copy is one more kind of entry, private to this file: what
+// the block holds, and the list a `SELF` inside it starts over.
+#define CLONE_HEAP ((RaskCloneKind)(RASK_CLONE_CLOSURE + 1))
+
 typedef struct CloneWork {
     RaskCloneKind kind;
     void *copy;
     int64_t next;   // VEC: next element; MAP: next slot
+    const int32_t *entries, *root;   // HEAP only
+    int64_t count, root_count;
 } CloneWork;
 
 static __thread CloneWork *clone_work;  // NULL when no drain is running
@@ -484,7 +506,7 @@ static void clone_work_drop(void) {
     clone_on_heap = 0;
 }
 
-static void clone_push(RaskCloneKind kind, void *copy) {
+static void clone_push_work(CloneWork w) {
     if (clone_len == clone_cap) {
         int64_t cap = clone_cap * 2;
         CloneWork *grown;
@@ -499,7 +521,11 @@ static void clone_push(RaskCloneKind kind, void *copy) {
         clone_work = grown;
         clone_cap = cap;
     }
-    clone_work[clone_len++] = (CloneWork){ .kind = kind, .copy = copy, .next = 0 };
+    clone_work[clone_len++] = w;
+}
+
+static void clone_push(RaskCloneKind kind, void *copy) {
+    clone_push_work((CloneWork){ .kind = kind, .copy = copy });
 }
 
 // One step on the entry on top. Its retain can push, which may move the list,
@@ -539,13 +565,16 @@ static void clone_step(void) {
             clone_len--;
             rask_closure_retain_env(w.copy);
             return;
+        case CLONE_HEAP:
+            clone_len--;
+            owned_walk_from((char *)w.copy, w.entries, w.count, w.root, w.root_count, OWNED_RETAIN);
+            return;
     }
 }
 
-void rask_clone_contents(RaskCloneKind kind, void *copy) {
-    if (!copy) return;
+static void clone_drain(CloneWork first) {
     if (clone_work) {
-        clone_push(kind, copy);
+        clone_push_work(first);
         return;
     }
     CloneWork local[CLONE_LOCAL];
@@ -553,9 +582,35 @@ void rask_clone_contents(RaskCloneKind kind, void *copy) {
     clone_cap = CLONE_LOCAL;
     clone_len = 0;
     clone_on_heap = 0;
-    clone_push(kind, copy);
+    clone_push_work(first);
     while (clone_len > 0) clone_step();
     clone_work_drop();
+}
+
+void rask_clone_contents(RaskCloneKind kind, void *copy) {
+    if (!copy) return;
+    clone_drain((CloneWork){ .kind = kind, .copy = copy });
+}
+
+static void clone_heap_contents(char *copy, const int32_t *entries, int64_t count,
+                                const int32_t *root, int64_t root_count) {
+    clone_drain((CloneWork){ .kind = CLONE_HEAP, .copy = copy, .entries = entries,
+                             .count = count, .root = root, .root_count = root_count });
+}
+
+// `entries` describe the slot: a `HEAP` entry at offset 0 and its body. The
+// retain walk on a slot holding `block` writes the copy's address into it.
+// Without a description the only answer would be the same block, and two
+// owners of one block free it twice, so that's a compiler bug, said loudly.
+void *rask_heap_clone(void *block, const int32_t *entries, int64_t count, int64_t align) {
+    (void)align;
+    if (!block) return NULL;
+    if (!entries || count <= 0) {
+        rask_panic("internal: a `Heap` clone with no description of the block");
+    }
+    void *slot = block;
+    rask_owned_retain_all((char *)&slot, entries, count);
+    return slot;
 }
 
 // Take a reference to everything `count` elements starting at `from` own.
@@ -1087,8 +1142,8 @@ static void links_walk_from(char *elem, const int32_t *entries, int64_t count,
         // What a heap block or a recursive value holds is out of reach of a
         // link slot here: a node never sits behind one.
         if (kind == RASK_OWNED_HEAP) {
-            int64_t body;
-            if (rask_owned_heap(entries, count, &i, &body) < 0) return;
+            int64_t body, size;
+            if (rask_owned_heap(entries, count, &i, &body, &size) < 0) return;
             i += body;
             continue;
         }
@@ -1115,8 +1170,8 @@ static void guarded_walk_from(char *base, const int32_t *entries, int64_t count,
             continue;
         }
         if (kind == RASK_OWNED_HEAP) {
-            int64_t body;
-            if (rask_owned_heap(entries, count, &i, &body) < 0) return;
+            int64_t body, size;
+            if (rask_owned_heap(entries, count, &i, &body, &size) < 0) return;
             i += body;
             continue;
         }
@@ -1154,8 +1209,8 @@ static void containers_walk_from(char *elem, const int32_t *entries, int64_t cou
         }
         // Behind a heap block is out of reach, as for links.
         if (kind == RASK_OWNED_HEAP) {
-            int64_t body;
-            if (rask_owned_heap(entries, count, &i, &body) < 0) return;
+            int64_t body, size;
+            if (rask_owned_heap(entries, count, &i, &body, &size) < 0) return;
             i += body;
             continue;
         }

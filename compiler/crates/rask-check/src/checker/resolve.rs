@@ -755,8 +755,10 @@ impl TypeChecker {
         // mem.linear/L8: a value consumed exactly once has no copy. `clone`
         // answers on every type, so a `@resource` struct cloned into two
         // obligations for one file, and a `Shared` holding one handed out a
-        // second owner (conc.sync/SH9).
-        if method == "clone" && args.is_empty() && self.types.is_linear_value(&ty) {
+        // second owner (conc.sync/SH9). A `Heap`'s clone is a block of its
+        // own, a new obligation rather than a second one for the same block.
+        let heap_clones = ty.heap_payload().is_some_and(|p| self.types.heap_payload_clones(p));
+        if method == "clone" && args.is_empty() && self.types.is_linear_value(&ty) && !heap_clones {
             self.errors.push(TypeError::CloneLinear {
                 ty: self.types.display_type(&ty),
                 payload: self

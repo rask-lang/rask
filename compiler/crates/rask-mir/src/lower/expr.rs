@@ -5239,6 +5239,12 @@ impl<'a> MirLowerer<'a> {
             while let MirType::Option(inner) = payload_ty {
                 payload_ty = *inner;
             }
+            // `Heap<T>?`: the payload is the block, and the field lives in
+            // the `T` it holds (#2260).
+            let block_ty = payload_ty.clone();
+            if let MirType::Heap(inner) = payload_ty {
+                payload_ty = *inner;
+            }
             let struct_field = match &payload_ty {
                 MirType::Struct(StructLayoutId { id, .. }) => self.ctx.struct_layouts
                     .get(*id as usize)
@@ -5286,12 +5292,13 @@ impl<'a> MirLowerer<'a> {
             let value = if is_niche {
                 obj.clone()
             } else {
-                let payload_local = self.emit_option_payload(obj.clone(), payload_ty.clone(), false);
+                let payload_local = self.emit_option_payload(obj.clone(), block_ty.clone(), false);
+                let (base, _) = self.peel_heap_value(MirOperand::Local(payload_local), block_ty.clone());
                 let field_local = self.builder.alloc_temp(field_ty.clone());
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                     dst: field_local,
                     rvalue: MirRValue::Field {
-                        base: MirOperand::Local(payload_local),
+                        base,
                         field_index,
                         byte_offset: Some(byte_offset),
                         access: FieldAccess::Sized(field_size),
@@ -7092,6 +7099,12 @@ impl<'a> MirLowerer<'a> {
             if self.receiver_is_copy_scalar(object) || self.receiver_is_unowned_handle(object) {
                 return Ok((all_args[0].clone(), obj_ty));
             }
+            // A block has one owner, so its clone is a block of its own
+            // holding a copy of the value (mem.heap, Cloneable).
+            if matches!(obj_ty, MirType::Heap(_)) {
+                let cloned = self.emit_heap_clone(all_args[0].clone(), &obj_ty);
+                return Ok((MirOperand::Local(cloned), obj_ty));
+            }
             // A buffer's clone shares it: one more count, whether the bytes
             // are a `string` or `bytes`.
             if matches!(obj_ty, MirType::Buffer) {
@@ -7157,7 +7170,9 @@ impl<'a> MirLowerer<'a> {
                         }));
                         // Deep clone heap types
                         let clone_fn = Self::clone_fn_for_type(&field.ty);
-                        let store_val = if let Some(cfn) = clone_fn {
+                        let store_val = if matches!(field_mir_ty, MirType::Heap(_)) {
+                            MirOperand::Local(self.emit_heap_clone(MirOperand::Local(field_val), &field_mir_ty))
+                        } else if let Some(cfn) = clone_fn {
                             let cloned = self.builder.alloc_temp(field_mir_ty.clone());
                             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                                 dst: Some(cloned),

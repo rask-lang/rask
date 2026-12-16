@@ -1076,6 +1076,17 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
+    /// A new block holding a copy of what the `Heap` `block` points at.
+    pub(super) fn emit_heap_clone(&mut self, block: MirOperand, heap_ty: &MirType) -> crate::LocalId {
+        let cloned = self.builder.alloc_temp(heap_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(cloned),
+            func: crate::runtime_ops::heap_clone(),
+            args: vec![block, crate::elem_strs::elem(heap_ty.clone())],
+        }));
+        cloned
+    }
+
     /// Emit inline clone for an enum value: shallow copy the full block,
     /// then switch on the tag to deep-clone heap fields per variant.
     pub(super) fn lower_enum_clone(

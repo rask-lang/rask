@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `?.field` on a `Heap<T>?` reads the field out of the block (#2260).
+import memory.Heap
+
+struct Bag { tag: string, n: i64 }
+struct Holder { oh: Heap<Bag>? }
+
+test "optional field reads through a heap block" {
+    let h = Holder(oh: Heap(Bag(tag: "a", n: 1)))
+    assert (h.oh?.tag ?? "none") == "a"
+    assert (h.oh?.n ?? 0) == 1
+    let e = Holder(oh: none)
+    assert (e.oh?.tag ?? "none") == "none"
+}

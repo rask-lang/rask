@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Cloning a `Heap`, or anything holding one, copies the block (#2256).
+// The leak gate runs this: a shallow copy leaked or freed twice.
+import memory.Heap
+
+struct Bag { tag: string, n: i64 }
+struct Hold { h: Heap<Bag>, n: i64 }
+enum Ev { A(Heap<Bag>), B(i64) }
+enum List { Cons(i64, Heap<List>), Nil }
+
+test "a struct holding a heap clones the block" {
+    let a = Hold(h: Heap(Bag(tag: "a-long-enough-string-for-heap", n: 1)), n: 4)
+    mut c = a.clone()
+    c.h.n = 99
+    assert a.h.n == 1
+    assert c.h.n == 99
+    assert c.h.tag == a.h.tag
+}
+
+test "a bare heap clones into its own block" {
+    let h = Heap(Bag(tag: "d-long-enough-string-for-heap", n: 9))
+    ensure drop(h)
+    let h2 = h.clone()
+    ensure drop(h2)
+    assert h2.tag == "d-long-enough-string-for-heap"
+    assert h2.n == 9
+}
+
+test "a vec of heap holders clones each block" {
+    mut vh: Vec<Hold> = Vec.new()
+    vh.push(Hold(h: Heap(Bag(tag: "a-long-enough-string-for-heap", n: 1)), n: 4))
+    let wh = vh.clone()
+    assert wh[0].h.tag == "a-long-enough-string-for-heap"
+    mut ve: Vec<Ev> = Vec.new()
+    ve.push(Ev.A(Heap(Bag(tag: "b-long-enough-string-for-heap", n: 2))))
+    ve.push(Ev.B(3))
+    let we = ve.clone()
+    assert we.len() == 2
+}
+
+test "a recursive list in a vec clones every node" {
+    mut l = List.Nil
+    for i in 0..50 { l = List.Cons(i, Heap(l)) }
+    mut vl: Vec<List> = Vec.new()
+    vl.push(l)
+    let wl = vl.clone()
+    assert wl.len() == 1
+}
