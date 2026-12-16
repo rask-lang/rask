@@ -5914,10 +5914,19 @@ impl<'a> FunctionBuilder<'a> {
 
             MirTerminatorKind::Switch { value, cases, default } => {
                 let raw_scrutinee = Self::lower_operand(builder, value, ctx)?;
-                // Extend to i64 if the scrutinee is a narrower type (e.g. u8 enum tag)
+                // Cases are i64, so a narrower scrutinee widens the way its
+                // type reads. A signed one sign-extends: an `i8` tag of -5 is
+                // 0xFB in its byte, and zero-extended it matched no case, so
+                // `enum Code: i8 { Neg = -5 }` fell through every match.
                 let scrutinee_val = {
                     let val_ty = builder.func.dfg.value_type(raw_scrutinee);
-                    if val_ty != types::I64 && val_ty.is_int() {
+                    let signed = matches!(
+                        Self::operand_mir_type(value, ctx.locals),
+                        Some(MirType::I8 | MirType::I16 | MirType::I32)
+                    );
+                    if val_ty != types::I64 && val_ty.is_int() && signed {
+                        builder.ins().sextend(types::I64, raw_scrutinee)
+                    } else if val_ty != types::I64 && val_ty.is_int() {
                         builder.ins().uextend(types::I64, raw_scrutinee)
                     } else {
                         raw_scrutinee

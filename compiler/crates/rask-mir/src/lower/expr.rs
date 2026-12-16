@@ -7280,8 +7280,7 @@ impl<'a> MirLowerer<'a> {
         // Built before the chain below: emitting the wrapper mutates the
         // builder, and the arms are an expression.
         let sort_scalar = if qualified_name == "Vec_sort" {
-            self.collection_elem_of_expr(object)
-                .and_then(|elem| Some((Self::debug_elem_kind(&elem)?, rask_layout::size_of(&elem, self.ctx.target()) as i64)))
+            self.collection_elem_of_expr(object).and_then(|elem| self.sort_scalar_key(&elem))
         } else {
             None
         };
@@ -10735,6 +10734,29 @@ impl<'a> MirLowerer<'a> {
     /// How the runtime should read a slot of this type: the `RASK_DEBUG_ELEM_*`
     /// codes, shared by `Vec_debug` and by the map renderer's key sort. `None`
     /// for anything the runtime can't read a slot at a time.
+    /// How `rask_vec_sort_scalar` reads this element type as one number, and
+    /// the slot width: `(RASK_ELEM_KIND_*, size)`.
+    ///
+    /// A fieldless enum is its tag and nothing else, so it sorts as that
+    /// integer, in declaration (or discriminant) order — the order its
+    /// `compare` gives, which is a tag compare too and has no body of its own
+    /// to call. `Ordering` is one of these (#1574).
+    fn sort_scalar_key(&self, elem: &MirType) -> Option<(i64, i64)> {
+        let size = rask_layout::size_of(elem, self.ctx.target()) as i64;
+        if let Some(kind) = Self::debug_elem_kind(elem) {
+            return Some((kind, size));
+        }
+        let MirType::Enum(EnumLayoutId { id, .. }) = elem else { return None };
+        let layout = self.ctx.enum_layouts.get(*id as usize)?;
+        let tag_only = layout.variants.iter().all(|v| v.fields.is_empty())
+            && layout.tag_offset == 0
+            && layout.size == layout.tag_bytes();
+        if !tag_only {
+            return None;
+        }
+        Some((Self::debug_elem_kind(&self.ctx.type_to_mir(&layout.tag_ty))?, size))
+    }
+
     fn debug_elem_kind(ty: &MirType) -> Option<i64> {
         use rask_mono::runtime_abi::*;
         Some(match ty {
