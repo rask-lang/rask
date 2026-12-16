@@ -1628,16 +1628,22 @@ impl Resolver {
                 // a check stricter than the actual API is worse than no check.
                 // A namespace member without `public` is the module's own, so
                 // `import json.parse` names nothing a program can have (#1410).
+                // `import std.reflect` names a submodule, not a symbol. Only
+                // `std` has submodules: `import random.range` is the function,
+                // though a `range` module exists too, and reading it as the
+                // module left `range(1, 5)` with no type (#1604).
+                let submodule = if pkg_name == "std" {
+                    BuiltinModuleKind::from_name(symbol_name.as_str())
+                } else {
+                    None
+                };
                 let private_member = rask_stdlib::StubRegistry::load()
                     .lookup_method(pkg_name, symbol_name)
                     .is_some_and(|m| !m.is_pub);
                 let known = Self::stdlib_module_exports(pkg_name).contains(&symbol_name.as_str())
                     || (rask_stdlib::mir_metadata::type_has_method(pkg_name, symbol_name) && !private_member)
                     || Self::stdlib_enum_variants(pkg_name, symbol_name).is_some()
-                    // `import std.reflect` names a submodule, not a symbol.
-                    || rask_stdlib::mir_metadata::stdlib_module_names()
-                        .contains(symbol_name.as_str())
-                    || crate::is_builtin_module(symbol_name);
+                    || submodule.is_some();
                 if !known && !self.stdlib_mode {
                     self.errors.push(ResolveError::no_such_stdlib_export(
                         pkg_name.clone(),
@@ -1652,7 +1658,7 @@ impl Resolver {
                 // Without this the name kept whatever the stdlib had already put
                 // in scope and the module's companion types never registered — the
                 // program then compiled natively and died on the interpreter.
-                if let Some(module_kind) = BuiltinModuleKind::from_name(symbol_name.as_str()) {
+                if let Some(module_kind) = submodule {
                     let sym_id = self.symbols.insert(
                         binding_name.clone(),
                         SymbolKind::BuiltinModule { module: module_kind },
