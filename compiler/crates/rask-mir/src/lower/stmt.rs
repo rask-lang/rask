@@ -2391,8 +2391,15 @@ impl<'a> MirLowerer<'a> {
     /// checker's type for the statement is that type.
     /// `let tmp = src.items`: the same view under a name of its own.
     fn bind_view(&mut self, name: &str, init: &Expr, at: rask_ast::Span, mutable: bool) {
-        let Some(t) = self.viewing_local(init) else { return };
         let bound = self.locals.get(name).map(|(l, _)| *l);
+        let Some(t) = self.viewing_local(init) else {
+            // Which path a join took is known only once the view check has
+            // seen them all.
+            if let (true, Some(l)) = (mutable, bound) {
+                self.builder.note_mut_join(l, name, at);
+            }
+            return;
+        };
         // `let m = n` with `n` a box view hands the box to `m`: a second
         // owner, which the check reports, not a second name for the view.
         let view = self.builder.view(t).filter(|v| !matches!(v.kind, crate::ViewKind::Box)).cloned();

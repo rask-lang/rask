@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A field view finished with before its struct is given away is fine
+// (#2257 refuses only a view read after the give).
+struct Box2 { items: Vec<string>, n: i64 }
+
+func names(k: i64) -> Vec<string> {
+    mut v = Vec<string>.new()
+    v.push("n{k}-long-enough-to-be-on-the-heap")
+    return v
+}
+
+test "a view read before the give" {
+    mut keep = Vec<Box2>.new()
+    let b = Box2(items: names(1), n: 0)
+    let x = b.items
+    let first = x[0]
+    keep.push(b)
+    assert first == "n1-long-enough-to-be-on-the-heap"
+    assert keep[0].items.len() == 1
+}
+
+test "a clone outlives the give" {
+    let b = Box2(items: names(2), n: 0)
+    let x = b.items.clone()
+    discard b
+    assert x[0] == "n2-long-enough-to-be-on-the-heap"
+}

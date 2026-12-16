@@ -205,6 +205,7 @@ fn build(owned: &[(String, Release, MirType)]) -> MirFunction {
             box_scopes: Default::default(),
             field_moves: Default::default(),
             destructures: Default::default(),
+            mut_joins: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
             lent_wraps: Default::default(),

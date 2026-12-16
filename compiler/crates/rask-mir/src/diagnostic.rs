@@ -522,7 +522,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("`let old = p.f` followed by a refill of `p.f` in the same block is a move: from the read to the refill the field holds nothing, and what it held is the new binding's [mem.borrowing/S1, mem.parameters/PM7]".to_string())
             }
 
-            ViewOutlivedReplace { name, path, viewed_at, element: true } => {
+            ViewOutlivedReplace { name, path, viewed_at, element: true, given: None } => {
                 Diagnostic::error(format!("`{}` written while `{}` views one of its elements", path, name))
                     .with_code("E0958")
                     .with_primary(self.span, format!("this writes an element of `{}`, which may be the one `{}` reads", path, name))
@@ -534,7 +534,19 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("a binding of an element that isn't Copy is a view: it reads the element where the collection keeps it. The checker doesn't tell one index from another, so a write to any element of the collection while the view lives could be a write under it [mem.borrowing/E4, S5]".to_string())
             }
 
-            ViewOutlivedReplace { name, path, viewed_at, element: false } => {
+            ViewOutlivedReplace { name, path, viewed_at, given: Some(owner), .. } => {
+                Diagnostic::error(format!("`{}` given away while `{}` views `{}`", owner, name, path))
+                    .with_code("E0958")
+                    .with_primary(self.span, format!("this gives `{}` away, and `{}` with it, while `{}` still reads it", owner, path, name))
+                    .with_secondary(*viewed_at, format!("`{}` views `{}` until its block ends", name, path))
+                    .with_fix(format!(
+                        "finish with `{n}` before giving `{o}` away, or keep a separate value with `let {n} = {p}.clone()`",
+                        n = name, o = owner, p = path
+                    ))
+                    .with_why("a field read is a view of storage the struct still holds, valid until its block ends. Giving the struct away hands that storage to its new owner, which can free it while the view still reads it [mem.borrowing/S1]".to_string())
+            }
+
+            ViewOutlivedReplace { name, path, viewed_at, element: false, given: None } => {
                 Diagnostic::error(format!("`{}` written over while `{}` views it", path, name))
                     .with_code("E0958")
                     .with_primary(self.span, format!("this replaces `{}`, freeing what `{}` reads", path, name))

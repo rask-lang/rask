@@ -65,6 +65,7 @@ impl BlockBuilder {
             box_scopes: Default::default(),
             field_moves: Default::default(),
             destructures: Default::default(),
+            mut_joins: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
             lent_wraps: Default::default(),
@@ -214,6 +215,10 @@ impl BlockBuilder {
 
     pub fn note_field_move(&mut self, local: LocalId, m: crate::FieldMove) {
         self.function.field_moves.insert(local, m);
+    }
+
+    pub fn note_mut_join(&mut self, local: LocalId, name: &str, at: rask_ast::Span) {
+        self.function.mut_joins.push((local, name.to_string(), at));
     }
 
     pub fn note_destructure(&mut self, last: LocalId, tuple: LocalId) {

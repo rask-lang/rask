@@ -231,6 +231,9 @@ pub enum OwnershipErrorKind {
         /// The view is of an element (`rows[i]`, `rows.get(i)!`, a pick),
         /// and the write reaches some element of the same collection.
         element: bool,
+        /// The variable holding `path` given away whole (`discard b`,
+        /// `keep.push(b)`) rather than `path` written over.
+        given: Option<String>,
     },
 
     /// `let name = p.f` moved the field out, or a `take self` call on it

@@ -578,6 +578,44 @@ impl<'a> Frame<'a> {
         out
     }
 
+    /// The variables one statement gives away or frees whole: `discard b`,
+    /// `keep.push(b)`, `let c = b`. Their storage goes with them, so a view
+    /// of one of their fields reads what the new owner may free (#2257).
+    fn gives_whole(&self, stmt: &MirStmt, modes: &Modes) -> Vec<LocalId> {
+        let ops: Vec<&MirOperand> = match &stmt.kind {
+            MirStmtKind::Drop { local } => return self.whole(*local).into_iter().collect(),
+            MirStmtKind::Call { func, args, .. } => {
+                args.iter().enumerate().filter(|(i, _)| keeps_arg(modes, func, *i)).map(|(_, a)| a).collect()
+            }
+            MirStmtKind::ClosureCall { args, modes: m, .. } => {
+                args.iter().zip(m).filter(|(_, m)| **m == ParamMode::Take).map(|(a, _)| a).collect()
+            }
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) }
+                if self.func.locals.iter().any(|x| x.id == *dst && x.name.is_some()) && !self.places.contains_key(dst) =>
+            {
+                vec![op]
+            }
+            _ => Vec::new(),
+        };
+        ops.into_iter().filter_map(uses::operand_local).filter_map(|l| self.whole(l)).collect()
+    }
+
+    /// The variables whose storage view `v` reads.
+    fn roots(&self, v: LocalId) -> Vec<LocalId> {
+        [self.region(v), self.slot_region(v)].into_iter().flatten().map(|r| r.root).collect()
+    }
+
+    /// The variable `l` holds all of, when it does and its fields live in
+    /// it. A `Link` handed on is a copy of the handle: the node stays put.
+    fn whole(&self, l: LocalId) -> Option<LocalId> {
+        let p = self.place(l);
+        let inline = matches!(
+            self.ty_of(p.root),
+            Some(MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Array { .. } | MirType::Option(_) | MirType::Result { .. } | MirType::Heap(_))
+        );
+        (inline && !p.dynamic && p.off == 0 && p.len == u32::MAX).then_some(p.root)
+    }
+
     /// Where one statement puts a new value: what it writes over, plus
     /// a plain store, which releases nothing because the old value was
     /// moved out first (`s.chain = Link(v, Heap(s.chain))`).
@@ -1323,6 +1361,13 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
             found.push(Finding::ViewMutable { view: view.clone() });
         }
     }
+    for (l, name, at) in &func.mut_joins {
+        let Some(v) = frame.views_in(*l).into_iter().find(|v| matches!(func.views[v].kind, ViewKind::Element { .. } | ViewKind::Field)) else { continue };
+        let mut view = view(v);
+        view.bound = Some((name.clone(), *at));
+        view.mutable = true;
+        found.push(Finding::ViewMutable { view });
+    }
     // `with rows[0] as r { r.tags.get(0) }`: the block's value would go on
     // reading what `r` holds after `r` ends.
     for w in &func.with_values {
@@ -1385,7 +1430,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     while let Some(b) = work.pop() {
         let bi = index[&b];
         let mut state = entry[bi].clone().unwrap_or_default();
-        run_block(&frame, replaces, bi, &mut state, &mut |_, _, _, _| {});
+        run_block(&frame, replaces, modes, bi, &mut state, &mut |_, _, _, _| {});
         for s in cfg::successors(&func.blocks[bi].terminator) {
             let Some(&si) = index.get(&s) else { continue };
             let changed = match &mut entry[si] {
@@ -1406,11 +1451,19 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
             }
         }
     }
+    // Where a variable is given away whole, so the finding can say so.
+    let given_at: HashMap<Span, Vec<LocalId>> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .map(|s| (s.span, frame.gives_whole(s, modes)))
+        .filter(|(_, g)| !g.is_empty())
+        .collect();
     let mut seen = BTreeSet::new();
     for (bi, e) in entry.iter().enumerate() {
         let Some(e) = e else { continue };
         let mut state = e.clone();
-        run_block(&frame, replaces, bi, &mut state, &mut |v, write, _read, reader| {
+        run_block(&frame, replaces, modes, bi, &mut state, &mut |v, write, _read, reader| {
             if matches!(func.views[&v].kind, ViewKind::Box) {
                 return;
             }
@@ -1421,7 +1474,11 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
                 if view.bound.is_none() {
                     view.bound = frame.name_of(reader).map(|n| (n, view.at));
                 }
-                found.push(Finding::ViewReplaced { view, at: write });
+                let given = given_at
+                    .get(&write)
+                    .and_then(|g| g.iter().find(|g| frame.roots(v).contains(g)))
+                    .and_then(|g| frame.name_of(*g));
+                found.push(Finding::ViewReplaced { view, at: write, given });
             }
         });
     }
@@ -1441,6 +1498,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
 fn run_block(
     frame: &Frame,
     replaces: &Replaces,
+    modes: &Modes,
     bi: usize,
     state: &mut State,
     report: &mut impl FnMut(LocalId, Span, Span, LocalId),
@@ -1464,6 +1522,13 @@ fn run_block(
         for w in frame.refills(stmt, replaces) {
             for &v in frame.func.views.keys() {
                 if frame.region(v).is_some_and(|r| r.overlaps(w)) || frame.slot_region(v).is_some_and(|r| r.overlaps(w)) {
+                    note_write(state, v, stmt.span);
+                }
+            }
+        }
+        for g in frame.gives_whole(stmt, modes) {
+            for &v in frame.func.views.keys() {
+                if frame.roots(v).contains(&g) {
                     note_write(state, v, stmt.span);
                 }
             }

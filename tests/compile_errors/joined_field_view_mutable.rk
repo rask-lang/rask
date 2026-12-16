@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `mut x = b.items` is refused; the same view through an `if` compiled,
+// and `x.push` changed `b.items` although `b` is a `let`.
+struct Box2 {
+    items: Vec<string>
+    n: i64
+}
+
+func names(k: i64) -> Vec<string> {
+    mut v = Vec<string>.new()
+    v.push("n{k}")
+    return v
+}
+
+func main() {
+    let b = Box2(items: names(1), n: 0)
+    // ERROR: `x` and `b.items` would be the same `Vec<string>`, both writable [E0873]
+    mut x = if b.n == 0 { b.items } else { names(2) }
+    x.push("more")
+    println("{x.len()} {b.items.len()}")
+}

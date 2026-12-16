@@ -405,6 +405,10 @@ pub struct MirFunction {
     /// `let (a, b) = t` that takes a part of `t`: the last name bound, to the
     /// tuple it was bound from. The destructure hands all of `t` on.
     pub destructures: std::collections::BTreeMap<LocalId, LocalId>,
+    /// `mut x = if c { b.items } else { … }`: a `mut` name bound to a value
+    /// that may be a view, with where it was bound. The view check refuses
+    /// one that is, as it does `mut x = b.items`.
+    pub mut_joins: Vec<(LocalId, String, rask_ast::Span)>,
     /// Locals holding a module const's value. Every function reads the
     /// same const, so none owns it: giving one away is refused
     /// (mem.ownership/O11).
