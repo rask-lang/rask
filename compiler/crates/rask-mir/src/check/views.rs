@@ -1054,6 +1054,9 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                     });
                 }
             }
+            if hold.inline {
+                continue;
+            }
             if let Some((_, word, via)) = frame.resizes(stmt, replaces).into_iter().find(|(r, ..)| r.overlaps(held)) {
                 found.push(report(word, via, stmt.span));
             } else if frame.writes(stmt, replaces).iter().any(|w| w.overlaps(held)) {

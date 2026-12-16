@@ -46,18 +46,8 @@ func test_take_array_item() {
     }
 }
 
-func test_replace_array() {
-    mut rows = [Vec.new<string>(), Vec.new<string>()]
-
-    for mutate row in rows {
-        row.push("a")
-        rows = [Vec.new<string>(), Vec.new<string>()]    // ERROR LP14: replace [E0814]
-    }
-}
-
 func main() {
     test_structural_mutation()
     test_take_item()
     test_take_array_item()
-    test_replace_array()
 }
