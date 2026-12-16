@@ -1194,6 +1194,8 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     }
 
     let plan = ownership::plan(func, &facts);
+    // Before the unwind pass shifts statements: positions are in `func` as it is now.
+    let taken = takes_from_parts(func, &read_from, &frame.ty_of);
     // A box lent its value frees its block alone; the value is the frame's.
     let drop_of = |local: LocalId| {
         vec![MirStmt::dummy(match lent.contains_key(&local) {
@@ -1208,7 +1210,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         });
 
     // A field handed on leaves its slot empty, so the struct's drop skips it.
-    let mut clears: Vec<(usize, usize, Vec<MirStmt>)> = Vec::new();
+    let mut clears: Vec<(usize, usize, Vec<MirStmt>)> = taken;
     for (bi, si, name, holders, guard) in &plan.moved_out {
         let Some(&Part { root, offset, size, by_address }) = parts.get(name) else { continue };
         let (root, offset) = slot_of(&read_from, root, offset);
@@ -1376,6 +1378,69 @@ fn bytes_read_after(
         work.extend(crate::analysis::cfg::successors(&block.terminator).into_iter().map(|s| (s, live.clone())));
     }
     false
+}
+
+/// `let (n, list) = t` takes `list` out of `t`'s own bytes. When `t` was read
+/// out of something else (`if o? as t`, `Pair(t) =>`), `t` is a copy of
+/// part of `o`, and `o` still held `list` after the take: `o` freed it at the
+/// end of the frame while `list` was in use or already handed on. So the
+/// take empties the same bytes in every slot `t` was read from.
+fn takes_from_parts(
+    func: &MirFunction,
+    read_from: &HashMap<LocalId, (LocalId, u32)>,
+    ty_of: &HashMap<LocalId, MirType>,
+) -> Vec<(usize, usize, Vec<MirStmt>)> {
+    let mut addr_of: HashMap<LocalId, (LocalId, u32)> = HashMap::new();
+    for block in &func.blocks {
+        for stmt in &block.statements {
+            if let MirStmtKind::Assign {
+                dst,
+                rvalue:
+                    MirRValue::BinaryOp {
+                        op: crate::operand::BinOp::Add,
+                        left: MirOperand::Local(base),
+                        right: MirOperand::Constant(crate::MirConst::Int(at)),
+                    },
+            } = &stmt.kind
+            {
+                addr_of.insert(*dst, (*base, *at as u32));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (bi, block) in func.blocks.iter().enumerate() {
+        for (si, stmt) in block.statements.iter().enumerate() {
+            let MirStmtKind::Call { func: callee, args, .. } = &stmt.kind else { continue };
+            if callee.name != crate::runtime_ops::FIELD_TAKE {
+                continue;
+            }
+            let addr = args.first().and_then(uses::operand_local);
+            let size = match args.get(1) {
+                Some(MirOperand::Constant(crate::MirConst::Int(n))) => *n as u32,
+                _ => continue,
+            };
+            let Some(&(mut slot, mut offset)) = addr.and_then(|a| addr_of.get(&a)) else { continue };
+            // Every slot on the way to the root, then the ones of the root's
+            // type: a whole copy of it (an inlined argument) is released as
+            // it, a field copy on the way is not and can't be written.
+            let mut chain = Vec::new();
+            while let Some(&(base, at)) = read_from.get(&slot) {
+                offset += at;
+                slot = base;
+                chain.push((slot, offset));
+            }
+            let root_ty = ty_of.get(&slot);
+            let empty: Vec<MirStmt> = chain
+                .into_iter()
+                .filter(|(l, _)| ty_of.get(l) == root_ty)
+                .flat_map(|(l, at)| zero_stores(l, at, size))
+                .collect();
+            if !empty.is_empty() {
+                out.push((bi, si + 1, empty));
+            }
+        }
+    }
+    out
 }
 
 /// Stores that zero `size` bytes at `offset` in `addr`, the widest first: an
