@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `let list = x.f` followed straight away by `x.f = …` moves the field out,
+// in a loop body as much as at the top of a function. Inside a loop it used
+// to stay a view: on a plain local that was a false error, and on a
+// `for mutate` item the refill freed what `list` went on reading (#2248).
+
+func names(n: i64) -> Vec<string> {
+    mut v = Vec<string>.new()
+    for i in 0..n { v.push("a string long enough to live on the heap {i}") }
+    return v
+}
+
+func swap_all(mutate v: Vec<(u8, Vec<string>)>) -> usize {
+    mut total: usize = 0
+    for mutate item in v {
+        let list = item.1
+        item.1 = names(1)
+        total += list.len()
+    }
+    return total
+}
+
+struct Bag {
+    tag: u8
+    items: Vec<string>
+}
+
+func main() {
+    mut v = Vec<(u8, Vec<string>)>.new()
+    v.push((1u8, names(2)))
+    v.push((2u8, names(3)))
+    println("{swap_all(mutate v)} {v[0].1.len()} {v[1].1.len()}")
+
+    mut bags = Vec<Bag>.new()
+    bags.push(Bag(tag: 1u8, items: names(4)))
+    for mutate b in bags {
+        let old = b.items
+        b.items = names(2)
+        println("{b.tag} {old.len()} {b.items.len()}")
+    }
+
+    mut item = (1u8, names(2))
+    for i in 0..2 {
+        let list = item.1
+        item.1 = names(1)
+        println("for {i} {list.len()} {item.1.len()}")
+    }
+    mut n = 0
+    while n < 2 {
+        let list = item.1
+        item.1 = names(3)
+        println("while {list.len()}")
+        n += 1
+    }
+    loop {
+        let list = item.1
+        item.1 = names(0)
+        println("loop {list.len()}")
+        break
+    }
+}

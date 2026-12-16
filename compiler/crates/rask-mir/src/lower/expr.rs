@@ -1711,7 +1711,7 @@ impl<'a> MirLowerer<'a> {
 
             // Field access
             ExprKind::Field { .. } if self.ctx.field_reuses.contains(&expr.id) => {
-                self.lower_field_move_out(expr)
+                self.lower_field_move_out(expr, true)
             }
             ExprKind::Field { .. } | ExprKind::Index { .. } if self.through_pointer(expr) => {
                 let read = self.read_pointer_place(expr)?;
@@ -3202,7 +3202,7 @@ impl<'a> MirLowerer<'a> {
     /// `rask_field_take`, which copies the bytes like any read but hands them over:
     /// the frame owns what came back and frees it, where a plain read would
     /// be a view of a slot that is about to hold something else.
-    fn lower_field_move_out(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
+    fn lower_field_move_out(&mut self, expr: &Expr, refilled: bool) -> Result<TypedOperand, LoweringError> {
         let ExprKind::Field { object, field } = &expr.kind else {
             unreachable!("lower_field_move_out is only called on a field read");
         };
@@ -3237,7 +3237,7 @@ impl<'a> MirLowerer<'a> {
         let (root, fields) = Self::peel_field_path(expr);
         if let Some(root) = root.name() {
             let path = std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".");
-            self.builder.note_field_move(dst, crate::FieldMove { path, at: expr.span });
+            self.builder.note_field_move(dst, crate::FieldMove { path, at: expr.span, refilled });
         }
         Ok((MirOperand::Local(dst), fty))
     }
@@ -6073,7 +6073,7 @@ impl<'a> MirLowerer<'a> {
             );
         let (obj_op, obj_ty) = match (elem_receiver, placed_receiver) {
             (Some(r), _) | (None, Some(r)) => r,
-            (None, None) if taken_handle => self.lower_field_move_out(object)?,
+            (None, None) if taken_handle => self.lower_field_move_out(object, false)?,
             (None, None) => self.lower_expr(object)?,
         };
 

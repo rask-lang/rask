@@ -10,6 +10,10 @@ pub struct FieldMove {
     /// The field as written: `p.names`.
     pub path: String,
     pub at: rask_ast::Span,
+    /// A later statement of the same list puts a new value in
+    /// (`let old = p.f; p.f = …`), so the slot is never left empty past it.
+    /// A `take self` call on a handle field leaves it empty for good.
+    pub refilled: bool,
 }
 
 /// A linear part a pattern matched without naming it.

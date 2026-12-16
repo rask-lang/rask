@@ -347,7 +347,9 @@ impl<'a> Frame<'a> {
                         if let MirRValue::Use(MirOperand::Local(s)) = rvalue {
                             if let Some(v) = frame.view_in(*s) {
                                 frame.copy_of.entry(*dst).or_insert(v);
-                                frame.lent_view.entry(*dst).or_insert(v);
+                                if frame.owner_of(*s).is_some() {
+                                    frame.lent_view.entry(*dst).or_insert(v);
+                                }
                             }
                         }
                     }
@@ -498,6 +500,14 @@ impl<'a> Frame<'a> {
         if let Some(r) = self.containers.get(&l) {
             return Some(*r);
         }
+        self.slot_region(l)
+    }
+
+    /// The bytes `l` was read from, even when it also belongs to a
+    /// container. A field of a `for mutate` item is written through the
+    /// item, not the container: `let list = item.1; item.1 = …` must see
+    /// the store over `list`'s bytes (#2248).
+    fn slot_region(&self, l: LocalId) -> Option<Region> {
         let p = self.places.get(&l)?;
         Some(Region { root: p.root, off: p.off, len: if p.dynamic { u32::MAX } else { p.len } })
     }
@@ -1036,8 +1046,12 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                 let root = frame.place(*item).root;
                 // Handed on whole, or moved out of where it sits
                 // (`consume(row)` takes the element out of its slot).
+                // A field moved out and refilled straight after leaves the
+                // element whole (`let old = row.f; row.f = …`).
                 let given = if callee.name == crate::runtime_ops::FIELD_TAKE {
-                    matches!(args.first(), Some(MirOperand::Local(a)) if frame.place(*a).root == root)
+                    let refilled = matches!(&stmt.kind, MirStmtKind::Call { dst: Some(d), .. }
+                        if func.field_moves.get(d).is_some_and(|m| m.refilled));
+                    !refilled && matches!(args.first(), Some(MirOperand::Local(a)) if frame.place(*a).root == root)
                 } else {
                     args.iter().enumerate().any(|(j, a)| {
                         matches!(a, MirOperand::Local(l) if l == item) && super::keeps_arg(modes, callee, j)
@@ -1416,7 +1430,7 @@ fn run_block(
         }
         for w in frame.refills(stmt, replaces) {
             for &v in frame.func.views.keys() {
-                if frame.region(v).is_some_and(|r| r.overlaps(w)) {
+                if frame.region(v).is_some_and(|r| r.overlaps(w)) || frame.slot_region(v).is_some_and(|r| r.overlaps(w)) {
                     note_write(state, v, stmt.span);
                 }
             }
