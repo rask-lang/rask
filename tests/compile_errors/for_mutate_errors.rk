@@ -32,7 +32,32 @@ func test_take_item() {
     }
 }
 
+// A fixed array lends its elements the same way. Moving one out emptied the
+// array's slot, and the array freed it again at its end.
+
+func test_take_array_item() {
+    mut first: Vec<string> = Vec.new()
+    first.push("hello")
+    mut rows = [first]
+
+    for mutate row in rows {
+        let kept = row     // ERROR LP16: take from borrowed element [E0815]
+        println("{kept.len()}")
+    }
+}
+
+func test_replace_array() {
+    mut rows = [Vec.new<string>(), Vec.new<string>()]
+
+    for mutate row in rows {
+        row.push("a")
+        rows = [Vec.new<string>(), Vec.new<string>()]    // ERROR LP14: replace [E0814]
+    }
+}
+
 func main() {
     test_structural_mutation()
     test_take_item()
+    test_take_array_item()
+    test_replace_array()
 }

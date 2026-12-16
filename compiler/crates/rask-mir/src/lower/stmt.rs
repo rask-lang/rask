@@ -3326,11 +3326,16 @@ impl<'a> MirLowerer<'a> {
             ensure_depth,
         });
 
-        // A fixed array can't be resized, so walking one holds nothing.
-        let held = (array_len.is_none()).then(|| map_local.unwrap_or(collection));
-        // A `for mutate` binding over a vector is the element where it sits.
+        // A fixed array can't be resized, so a plain walk over a copy of one
+        // holds nothing. A `for mutate` walk holds the array where it sits:
+        // its binding is the element in place, lent like a vector's, so
+        // moving out of it or replacing the array under it is caught.
+        let held = (array_len.is_none() || in_place).then(|| map_local.unwrap_or(collection));
+        // A `for mutate` binding is the element where it sits.
         let in_place_binding = match binding {
-            ForBinding::Single(name) if mutate && !is_map && array_len.is_none() => Some((elem_slot, name.clone())),
+            ForBinding::Single(name) if mutate && !is_map && (array_len.is_none() || in_place) => {
+                Some((elem_slot, name.clone()))
+            }
             _ => None,
         };
         if !mutate {

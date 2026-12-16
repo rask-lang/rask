@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `for mutate` over a fixed array binds each element where it sits, lent the
+// way a vector's is. A destructure of the item read its parts out of the
+// array's slot and emptied it, so the array freed the parts a second time.
+
+func names(n: i64) -> Vec<string> {
+    mut v: Vec<string> = Vec.new()
+    for i in 0..n {
+        v.push("name-{i}-long-enough-to-live-on-the-heap")
+    }
+    return v
+}
+
+test "destructuring a for mutate item leaves the array whole" {
+    mut arr = [(1u8, names(1)), (2u8, names(2))]
+    mut tags = 0u8
+    mut lens: usize = 0
+    for mutate it in arr {
+        let (n, list) = it
+        tags = tags + n
+        lens = lens + list.len()
+    }
+    assert tags == 3
+    assert lens == 3
+    assert arr[0].1.len() == 1
+    assert arr[1].1.len() == 2
+}
+
+test "a for mutate item over a fixed array writes through" {
+    mut arr = [names(1), names(2)]
+    for mutate it in arr {
+        it.push("extra")
+    }
+    assert arr[0].len() == 2
+    assert arr[1].len() == 3
+}
