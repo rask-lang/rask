@@ -447,6 +447,17 @@ impl Interpreter {
         rask_check::bind_header_patterns(&self.types, &patterns, args).unwrap_or_default()
     }
 
+    /// The filed `to_string` that renders the value `object` evaluated to, in
+    /// this instantiation (`TypeTable::rendered_by`).
+    pub(crate) fn rendered_by(&self, object: rask_ast::NodeId) -> Option<String> {
+        let ty = self.node_types.get(&object)?;
+        let ty = match self.generic_frames.last().and_then(|f| f.as_deref()) {
+            Some(outer) => rask_check::substitute_type(ty, outer),
+            None => ty.clone(),
+        };
+        self.types.rendered_by(&ty)
+    }
+
     /// type.generics/GT7: the filed method a call through a bound reaches in
     /// this instantiation, the lookup monomorphization makes for native code.
     pub(crate) fn conformance_call_method(&self, call: rask_ast::NodeId, object: rask_ast::NodeId) -> Option<String> {

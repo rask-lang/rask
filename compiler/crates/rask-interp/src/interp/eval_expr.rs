@@ -1901,6 +1901,20 @@ impl Interpreter {
                 let method = self.parse_target_method(method, type_args, expr.id);
                 let method = self.conformance_call_method(expr.id, object.id).unwrap_or(method);
 
+                // Rendering a type whose `to_string` differs per `extend`
+                // block: the value doesn't say which block it fits, its
+                // checked type does (#1777).
+                if method == "to_string" || (method == "__fmt" && arg_vals.len() == 5) {
+                    if let Some(filed) = self.rendered_by(object.id) {
+                        let result = if method == "__fmt" {
+                            self.render_with_spec_by(receiver, &arg_vals, &filed)
+                        } else {
+                            self.call_method(receiver, &filed, arg_vals, None)
+                        };
+                        return result.map_err(|e| RuntimeDiagnostic::new(e, expr.span));
+                    }
+                }
+
                 // OR1: a pair the checker resolved to a conformance goes
                 // straight to that body. Going through `call_method` would hand
                 // `2.0 * meters` to the float layer, which answers "expected
