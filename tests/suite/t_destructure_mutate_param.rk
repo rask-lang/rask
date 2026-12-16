@@ -3,8 +3,8 @@
 // `let (n, list) = t` on a `mutate` parameter reads the parts, as
 // `let list = t.1` does. It used to take them: native handed the caller back
 // an empty vector, and the interpreter left the caller's variable empty. A
-// closure that borrows `t` reads them the same way; the interpreter emptied
-// the frame's `t` on the first call.
+// closure that borrows `t`, and a `with` binding, read them the same way; the
+// interpreter emptied the frame's `t` and the `with` element.
 
 func hs(n: i64) -> string {
     return "a string long enough to live on the heap {n}"
@@ -56,4 +56,39 @@ test "destructuring a tuple a closure borrows leaves it whole" {
     assert f() == 4
     assert f() == 4
     assert t.1.len() == 3
+}
+
+test "destructuring a with binding leaves the element whole" {
+    mut v = Vec<(u8, Vec<string>)>.new()
+    v.push((1u8, names(2)))
+    v.push((2u8, names(3)))
+    mut seen = 0
+    with v[1] as item {
+        let (n, list) = item
+        seen = list.len() + n as usize
+    }
+    assert seen == 5
+    assert v[1].1.len() == 3
+}
+
+// A closure built inside a borrowing one, and handed out, carries its own
+// copy of `n`; a clone of it carries another.
+func counters() -> i64 {
+    mut n = 10
+    let f = || {
+        return || {
+            n += 1
+            return n
+        }
+    }
+    let g = f()
+    let h = g.clone()
+    let a = g()
+    let b = g()
+    let c = h()
+    return a * 10000 + b * 100 + c
+}
+
+test "a closure from a borrowing closure copies what it carries" {
+    assert counters() == 111211
 }

@@ -76,13 +76,14 @@ impl Interpreter {
             }
 
             // `let (n, list) = t` takes the parts out of a tuple this frame
-            // owns. Out of one it only borrows, the caller's variable behind
-            // a `mutate` parameter, it reads them, as `let list = t.1` does:
-            // emptying it handed the caller back nothing.
+            // owns. Out of one it only borrows (a `mutate` parameter, a `with`
+            // binding, a capture of a closure that stays in its frame) it
+            // reads them, as `let list = t.1` does: emptying it handed the
+            // owner back nothing.
             StmtKind::MutTuple { patterns, init } | StmtKind::LetTuple { patterns, init } => {
                 let moves_from = self.pending_moves.len();
                 let value = self.eval_owned(init)?;
-                if matches!(&init.kind, ExprKind::Ident(name) if self.env.binding(name).is_some_and(|(_, lent)| lent)) {
+                if matches!(&init.kind, ExprKind::Ident(name) if self.env.borrows(name)) {
                     self.pending_moves.truncate(moves_from);
                 }
                 self.destructure_tuple_pats(patterns, value)

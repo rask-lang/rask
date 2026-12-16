@@ -2710,20 +2710,11 @@ impl Interpreter {
                 for name in self.moved_captures.get(&expr.id).into_iter().flatten() {
                     self.env.assign(name, Value::Unit);
                 }
-                // A closure that stays in its frame borrows every capture:
-                // `let (n, list) = t` inside it reads `t`'s parts, as it does
-                // in the frame, rather than emptying the frame's `t`. One that
-                // carries copies borrows only what the frame itself borrowed.
-                let lent = if carried.is_empty() {
-                    captured.keys().cloned().collect()
-                } else {
-                    self.env.lent_names()
-                };
                 Ok(Value::Closure {
                     params: params.iter().map(|p| p.name.clone()).collect(),
                     body: Arc::new((**body).clone()),
                     captured_env: captured,
-                    lent,
+                    lent: self.env.lent_names(),
                     carried,
                     task_bound: self.closure_is_task_bound(expr.id),
                     generics: self.generic_frames.last().cloned().flatten(),
@@ -3231,7 +3222,7 @@ impl Interpreter {
                     WithSource::Index { collection, key } => {
                         let elem = self.index_into(collection, key)
                             .map_err(|e| RuntimeDiagnostic::new(e, expr.span))?;
-                        self.env.define(info.name.clone(), elem);
+                        self.env.define_borrowed(info.name.clone(), crate::env::slot(elem));
                     }
                     WithSource::Mutex(m) => {
                         let guard = crate::lock_waiting(m).map_err(|e| RuntimeDiagnostic::new(
@@ -3244,7 +3235,7 @@ impl Interpreter {
                         // writeback below decides — deep_clone is what makes the
                         // discard on unwind mean anything.
                         let bound = if info.staged { guard.deep_clone() } else { guard.clone() };
-                        self.env.define(info.name.clone(), bound);
+                        self.env.define_borrowed(info.name.clone(), crate::env::slot(bound));
                         mutex_guards.push((info.name.clone(), guard));
                     }
                     WithSource::Cell(c) => {
@@ -3254,7 +3245,7 @@ impl Interpreter {
                             ),
                             expr.span,
                         ))?;
-                        self.env.define(info.name.clone(), guard.clone());
+                        self.env.define_borrowed(info.name.clone(), crate::env::slot(guard.clone()));
                         mutex_guards.push((info.name.clone(), guard));
                     }
                     WithSource::SharedRead(s) => {
@@ -3262,7 +3253,7 @@ impl Interpreter {
                             RuntimeError::Panic(format!("Shared.read: poisoned: {}", e)),
                             expr.span,
                         ))?;
-                        self.env.define(info.name.clone(), guard.clone());
+                        self.env.define_borrowed(info.name.clone(), crate::env::slot(guard.clone()));
                         rw_read_guards.push(guard);
                     }
                     WithSource::SharedWrite(s) => {
@@ -3271,7 +3262,7 @@ impl Interpreter {
                             expr.span,
                         ))?;
                         let bound = if info.staged { guard.deep_clone() } else { guard.clone() };
-                        self.env.define(info.name.clone(), bound);
+                        self.env.define_borrowed(info.name.clone(), crate::env::slot(bound));
                         rw_write_guards.push((info.name.clone(), guard));
                     }
                 }
