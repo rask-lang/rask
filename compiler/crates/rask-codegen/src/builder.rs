@@ -4102,9 +4102,13 @@ impl<'a> FunctionBuilder<'a> {
             let layout = ctx.struct_layouts.get(idx).ok_or_else(|| {
                 CodegenError::UnsupportedFeature("struct layout missing for ordering".into())
             })?;
-            layout.fields.iter()
-                .zip(ctx.field_types.struct_fields(idx as u32))
-                .map(|(f, ty)| (f.offset as i64, ty.clone()))
+            // `layout.fields` is in memory order, which the layout sorts by
+            // alignment; `struct_fields` follows it. The comparison has to go
+            // in declaration order, or `{temp: f32, count: u64}` compared
+            // `count` first and `<` disagreed with `compare` and `sort()`.
+            let tys = ctx.field_types.struct_fields(idx as u32);
+            layout.fields_in_declaration_order().into_iter()
+                .filter_map(|(slot, f)| tys.get(slot).map(|ty| (f.offset as i64, ty.clone())))
                 .collect()
         };
         Self::emit_lexicographic_cmp(builder, ctx, lhs, rhs, &parts)

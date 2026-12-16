@@ -68,3 +68,15 @@ test "a u64 field orders with < and >" {
     assert Pair(left: 1, right: 2.0) < Pair(left: 2, right: 0.0)
     assert Pair(left: 18446744073709551615, right: 0.0) > Pair(left: 1, right: 0.0)
 }
+
+struct Sample { temp: f32, count: u64 }
+
+struct Wide { small: u32, big: u64 }
+
+test "< on a struct goes by declared field order, not memory order" {
+    assert Sample(temp: 1.0, count: 9) < Sample(temp: 2.0, count: 0)
+    assert Wide(small: 1, big: 9) < Wide(small: 2, big: 0)
+    mut v: Vec<Sample> = [Sample(temp: 2.0, count: 0), Sample(temp: 1.0, count: 9)]
+    v.sort()
+    assert v[0] < v[1]
+}
