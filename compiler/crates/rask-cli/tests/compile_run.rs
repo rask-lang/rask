@@ -970,7 +970,7 @@ fn a_keyword_as_a_name_says_it_is_a_keyword() {
 fn a_primitive_type_called_names_the_conversion() {
     let (failed, out) = compile_error_output("primitive_type_called.rk");
     assert!(failed, "{out}");
-    assert_eq!(out.matches("error[E0345]").count(), 3, "{out}");
+    assert_eq!(out.matches("error[E0347]").count(), 3, "{out}");
     assert!(out.contains("`x.to<i32>()` fails"), "narrowing names a policy:\n{out}");
     assert!(out.contains("`f as f64` is the whole conversion"), "lossless is `as`:\n{out}");
     assert!(out.contains("drop the call: an `i32` becomes an `i64`"), "widening is implicit:\n{out}");

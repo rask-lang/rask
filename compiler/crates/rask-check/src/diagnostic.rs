@@ -2978,7 +2978,7 @@ impl ToDiagnostic for crate::TypeError {
                     _ => format!("a `{target}` is written as a literal, or comes from a method on the value"),
                 };
                 Diagnostic::error(format!("`{target}` is a type, not a function"))
-                    .with_code("E0345")
+                    .with_code("E0347")
                     .with_primary(*span, format!("`{target}(…)` calls a function named `{target}`, and there is none"))
                     .with_fix(fix)
                     .with_why(
