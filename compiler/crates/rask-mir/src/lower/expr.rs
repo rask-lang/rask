@@ -11874,6 +11874,12 @@ impl<'a> MirLowerer<'a> {
             return;
         }
         let shown = self.ctx.type_defs.display_type_names(&ty).to_string();
+        // Moving as well as owed: an `if` arm's `{ mk(1) }` hands its value
+        // to the `if`'s result, and only a moving local is seen handed on.
+        // Without it every resource an `if` or `match` arm made was reported
+        // dropped where it was made (#2271).
+        let cause = self.ctx.move_cause_of(&ty);
+        self.builder.note_moving(*l, cause);
         self.builder.note_linear(*l, crate::Owed { discarded: Some(shown), ..Default::default() });
     }
 

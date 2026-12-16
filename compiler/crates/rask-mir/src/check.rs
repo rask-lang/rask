@@ -740,6 +740,15 @@ impl Frame<'_> {
         }
     }
 
+    /// Whether `op` holds an optional, a `T or E` or an enum: a value whose
+    /// fields are some variant's payload.
+    fn is_variant_value(&self, op: &MirOperand) -> bool {
+        let Some(l) = uses::operand_local(op) else { return false };
+        self.func.locals.iter().chain(&self.func.params).any(|x| {
+            x.id == l && matches!(x.ty, MirType::Option(_) | MirType::Result { .. } | MirType::Enum(_))
+        })
+    }
+
     /// Settle the linear variable `op` is a part of, if it is one.
     fn settle_part(&self, op: &MirOperand, state: &mut State) {
         if let Some(v) = uses::operand_local(op).and_then(|l| self.part_of.get(&l)) {
@@ -2428,6 +2437,14 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
         match &stmt.kind {
             MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base, .. } } if frame.keeps(*dst) => {
                 frame.settle_part(base, state);
+                // A match arm binding a variant's payload: what was owed is
+                // the binding's now (`More(h, next) => …` owes `h`, not the
+                // list it came from). Reading the tag alone settles nothing.
+                if frame.can_hold_linear(*dst) && frame.is_variant_value(base) {
+                    if let Some(v) = uses::operand_local(base).and_then(|b| frame.linear(b)) {
+                        frame.settle(v, state);
+                    }
+                }
             }
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } if frame.keeps(*dst) => frame.settle_part(op, state),
             MirStmtKind::Call { func, args, dst: Some(d) }

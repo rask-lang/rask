@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A resource made in an `if` or `match` arm goes to the arm's result. The
+// check saw the arm's value as made and dropped on the spot, so each of
+// these was refused with E0840 (#2271).
+
+@resource
+struct Conn { id: i64 }
+extend Conn { func close(take self) -> i64 { return self.id } }
+func mk(n: i64) -> Conn { return Conn(id: n) }
+
+func pick(c: bool) -> i64 {
+    let x = if c { mk(1) } else { mk(2) }
+    return x.close()
+}
+
+func pick_match(n: i64) -> i64 {
+    let x = match n {
+        0 => mk(10),
+        _ => mk(20),
+    }
+    return x.close()
+}
+
+func maybe(c: bool) -> i64 {
+    let o: Conn? = if c { mk(3) } else { none }
+    if o? as k { return k.close() }
+    return 0
+}
+
+test "a resource made in a branch arm is the branch's value" {
+    assert pick(true) == 1
+    assert pick(false) == 2
+    assert pick_match(0) == 10
+    assert pick_match(5) == 20
+    assert maybe(true) == 3
+    assert maybe(false) == 0
+}
