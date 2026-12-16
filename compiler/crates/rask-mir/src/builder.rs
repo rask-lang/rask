@@ -543,14 +543,10 @@ impl BlockBuilder {
         at: Span,
         binding: Option<(LocalId, String)>,
     ) -> usize {
-        self.function.holds.push(crate::Hold { source, part, collection, form, at, binding, inline: false, body: Vec::new() });
+        self.function.holds.push(crate::Hold { source, part, collection, form, at, binding, body: Vec::new() });
         let h = self.function.holds.len() - 1;
         self.open_holds.push(h);
         h
-    }
-
-    pub fn hold_inline(&mut self, h: usize) {
-        self.function.holds[h].inline = true;
     }
 
     pub fn close_hold(&mut self, h: usize) {

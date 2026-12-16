@@ -276,11 +276,6 @@ pub struct Hold {
     /// The name bound to the element where it sits, when there is one
     /// (`with v[0] as x`, `for mutate x in v`): the collection still owns it.
     pub binding: Option<(LocalId, String)>,
-    /// The elements sit in `source`'s own bytes (a `for mutate` over a fixed
-    /// array): nothing can resize it, and a write over an element or the
-    /// whole array lands where the binding already points, so only giving
-    /// the binding away is the hold's business.
-    pub inline: bool,
     /// The statements of the body, by block and position.
     pub body: Vec<(BlockId, usize)>,
 }

@@ -215,15 +215,12 @@ impl<'a> MirLowerer<'a> {
         walked: &Expr,
         mutate: bool,
         binding: Option<(crate::LocalId, String)>,
-        inline: bool,
+        part: Option<(u32, u32)>,
         body: &[Stmt],
     ) -> Result<(), LoweringError> {
         let Some(source) = source else { return self.lower_body_scoped(body) };
         let form = if mutate { crate::HoldForm::ForMutate } else { crate::HoldForm::For };
-        let h = self.builder.open_hold(source, None, Self::held_name(walked), form, walked.span, binding);
-        if inline {
-            self.builder.hold_inline(h);
-        }
+        let h = self.builder.open_hold(source, part, Self::held_name(walked), form, walked.span, binding);
         let lowered = self.lower_body_scoped(body);
         self.builder.close_hold(h);
         lowered
@@ -3333,8 +3330,7 @@ impl<'a> MirLowerer<'a> {
         // A fixed array can't be resized, so a plain walk over a copy of one
         // holds nothing. A `for mutate` walk holds the array where it sits:
         // its binding is the element in place, lent like a vector's, so
-        // moving out of it is caught. Writes to the array are fine: they
-        // land in the bytes the binding points at.
+        // moving out of it or replacing the array under it is caught.
         let held = (array_len.is_none() || in_place).then(|| map_local.unwrap_or(collection));
         // A `for mutate` binding is the element where it sits.
         let in_place_binding = match binding {
@@ -3346,7 +3342,10 @@ impl<'a> MirLowerer<'a> {
         if !mutate {
             self.note_loop_items(binding, elem_slot, map_local.unwrap_or(collection), iter_expr);
         }
-        self.lower_held_body(held, iter_expr, mutate, in_place_binding, in_place, body)?;
+        // An array walked where it sits is held by its address: its own
+        // bytes, not everything past them (`g.name = …` beside `g.cells`).
+        let part = in_place.then(|| (0, rask_layout::size_of(&iter_ty, self.ctx.target())));
+        self.lower_held_body(held, iter_expr, mutate, in_place_binding, part, body)?;
         self.close_loop_body(ensure_depth, inc_block);
 
         // inc: _i = _i + 1
@@ -4256,7 +4255,7 @@ impl<'a> MirLowerer<'a> {
         if lends {
             self.note_loop_items(for_binding, elem_slot, setup.collection, chain.source);
         }
-        self.lower_held_body(held, chain.source, false, None, false, body)?;
+        self.lower_held_body(held, chain.source, false, None, None, body)?;
 
         self.close_loop_body(ensure_depth, setup.inc_block);
         self.loop_stack.pop();

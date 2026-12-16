@@ -46,8 +46,49 @@ func test_take_array_item() {
     }
 }
 
+func test_replace_array() {
+    mut rows = [Vec.new<string>(), Vec.new<string>()]
+
+    for mutate row in rows {
+        row.push("a")
+        rows = [Vec.new<string>(), Vec.new<string>()]    // ERROR LP14: replace [E0814]
+    }
+}
+
+// An array inside a vector's element moves when the vector grows.
+
+struct Row {
+    cells: [Vec<string>; 2]
+}
+
+func test_grow_around_array() {
+    mut v: Vec<Row> = Vec.new()
+    v.push(Row(cells: [Vec.new<string>(), Vec.new<string>()]))
+
+    for mutate c in v[0].cells {
+        v.push(Row(cells: [Vec.new<string>(), Vec.new<string>()]))    // ERROR LP14: grow [E0814]
+        c.push("a")
+    }
+}
+
+// Handing the walked collection on leaves the binding in what the new owner frees.
+
+func test_give_away_walked() {
+    mut rows = [Vec.new<string>(), Vec.new<string>()]
+    mut keep: Vec<[Vec<string>; 2]> = Vec.new()
+
+    for mutate row in rows {
+        row.push("a")
+        keep.push(rows)    // ERROR LP14: give away [E0814]
+        break
+    }
+}
+
 func main() {
     test_structural_mutation()
     test_take_item()
     test_take_array_item()
+    test_replace_array()
+    test_grow_around_array()
+    test_give_away_walked()
 }

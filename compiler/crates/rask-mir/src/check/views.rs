@@ -1013,9 +1013,14 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
     let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
     let mut found = Vec::new();
     for hold in &func.holds {
-        let held = match hold.part {
-            Some((off, len)) => frame.written(hold.source, off, len),
-            None => frame.region(hold.source).unwrap_or(Region { root: hold.source, off: 0, len: u32::MAX }),
+        // An array walked where it sits inside a vector's or map's element
+        // (`for mutate c in v[0].cells`) moves when that container grows:
+        // the hold covers the container, as a walk over a vector field does.
+        let inside = frame.containers.get(&frame.place(hold.source).root).copied();
+        let held = match (inside, hold.part) {
+            (Some(container), _) => container,
+            (None, Some((off, len))) => frame.written(hold.source, off, len),
+            (None, None) => frame.region(hold.source).unwrap_or(Region { root: hold.source, off: 0, len: u32::MAX }),
         };
         let report = |operation, via, at| Finding::HeldChanged {
             collection: hold.collection.clone(),
@@ -1054,8 +1059,23 @@ fn held_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<Findin
                     });
                 }
             }
-            if hold.inline {
-                continue;
+            // The walked collection handed on whole (`keep.push(rows)`): the
+            // binding is left pointing into what the new owner may free.
+            if let MirStmtKind::Call { func: callee, args, .. } = &stmt.kind {
+                let gives_held = args.iter().enumerate().any(|(j, a)| {
+                    let MirOperand::Local(l) = a else { return false };
+                    // The variable whole, not a part or an element read out of it.
+                    let p = frame.place(*l);
+                    let whole = p.off == 0 && !p.dynamic && p.len == u32::MAX && !frame.containers.contains_key(l);
+                    whole
+                        && p.root == held.root
+                        && super::keeps_arg(modes, callee, j)
+                        && func.moving_locals.contains_key(l)
+                });
+                if gives_held {
+                    found.push(report("give away", None, stmt.span));
+                    continue;
+                }
             }
             if let Some((_, word, via)) = frame.resizes(stmt, replaces).into_iter().find(|(r, ..)| r.overlaps(held)) {
                 found.push(report(word, via, stmt.span));
