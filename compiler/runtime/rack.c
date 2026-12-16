@@ -554,6 +554,11 @@ typedef struct {
     NullCtx            *null;
 } NullValuesCtx;
 
+typedef struct {
+    const RaskElemStrs *strs;
+    void               *rack;
+} NullForeignCtx;
+
 static void null_value_cb(char *value, void *ctx) {
     NullValuesCtx *c = (NullValuesCtx *)ctx;
     rask_elem_links(value, c->strs, null_slot_cb, c->null);
@@ -966,6 +971,8 @@ void *rask_rack_insert(RaskRack *r, const void *value, int64_t elem_size,
 
 static void null_heap_in(RaskRack *r, char *payload);
 
+static int is_link_to(void *value, void *target) { return value == target; }
+
 // Null every edge pointing at `payload` and hand the records back.
 static void fix_incoming(RaskRack *r, char *payload) {
     RackNode *n = node_of(payload);
@@ -1044,7 +1051,7 @@ static void null_heap_in(RaskRack *r, char *payload) {
                 fixed = nc.fixed;
                 break;
             }
-            fixed = rask_map_drop_value_ptr(m, payload);
+            fixed = rask_map_drop_link_values(m, is_link_to, payload);
             break;
         }
         }
@@ -1126,23 +1133,83 @@ int64_t rask_rack_take(RaskRack *r, void *link, void *out) {
 // `Vec<Link<T>>` keeps heap records like any vector. So the nodes forget
 // their own edges first, everything still recorded is from outside, and the
 // nodes record their own edges again at the end.
+// Whether a link names a node outside rack `r`.
+static int is_foreign_link(void *link, void *r) {
+    return !rask_link_is_none(link) && node_of(link)->rack != (RaskRack *)r;
+}
+
+static void null_foreign_cb(void **slot, void *r) {
+    if (is_foreign_link(*slot, r)) *slot = RASK_LINK_NONE;
+}
+
+static void null_foreign_value_cb(char *value, void *ctx) {
+    NullForeignCtx *c = (NullForeignCtx *)ctx;
+    rask_elem_links(value, c->strs, null_foreign_cb, c->rack);
+}
+
+// A node's own links into other racks, whatever holds them: a link field, a
+// link behind a tag, a `Vec` or `Map` of links. The node's records are already
+// gone (`forget_own_edges`), so only the slots change.
+static void null_foreign_out(RaskRack *r, char *payload) {
+    for (int32_t f = 0; f < r->field_count; f++) {
+        void **slot = (void **)(payload + field_offset(r, f));
+        switch (field_kind(r, f)) {
+        case RASK_RACK_FIELD_LINK:
+            null_foreign_cb(slot, r);
+            break;
+        case RASK_RACK_FIELD_VEC: {
+            RaskVec *v = (RaskVec *)*slot;
+            if (!v) break;
+            if (rask_vec_holds_struct_links(v)) {
+                for (int64_t i = 0; i < rask_vec_len(v); i++) {
+                    rask_elem_links(rask_vec_get_unchecked(v, i), rask_vec_elem_strs(v), null_foreign_cb, r);
+                }
+                break;
+            }
+            for (int64_t i = rask_vec_len(v) - 1; i >= 0; i--) {
+                void *elem;
+                memcpy(&elem, rask_vec_get_unchecked(v, i), sizeof(elem));
+                if (is_foreign_link(elem, r)) rask_vec_remove_at(v, i, NULL);
+            }
+            break;
+        }
+        case RASK_RACK_FIELD_MAP: {
+            RaskMap *m = (RaskMap *)*slot;
+            if (!m) break;
+            if (rask_map_holds_struct_links(m)) {
+                NullForeignCtx c = { rask_map_val_strs(m), r };
+                rask_map_each_value(m, null_foreign_value_cb, &c);
+                break;
+            }
+            rask_map_drop_link_values(m, is_foreign_link, r);
+            break;
+        }
+        }
+    }
+    rask_guarded_links(payload, r->owned, r->owned_count, 0, r->elem_size, null_foreign_cb, r);
+}
+
+// The rack is moving to another task (mem.racks/RK24). Every link between it
+// and the rest of this task is cut, both ways: the links into it held outside
+// it (another rack's node, a struct, a container), and its nodes' links into
+// other racks. Links between its own nodes travel with it.
 void rask_rack_sever(RaskRack *r) {
     if (!r) return;
+    // Each node's own records leave the lists they are on, so what is left on
+    // a node's lists afterwards is held from outside the rack.
     for (int64_t i = 0; i < r->high_water; i++) {
         if (i < r->dir_cap && r->directory[i]) forget_own_edges(r, (char *)r->directory[i]);
     }
     for (int64_t i = 0; i < r->high_water; i++) {
-        if (i < r->dir_cap && r->directory[i]) null_heap_in(r, (char *)r->directory[i]);
+        if (i < r->dir_cap && r->directory[i]) fix_incoming(r, (char *)r->directory[i]);
     }
     for (int64_t i = 0; i < r->high_water; i++) {
         if (!(i < r->dir_cap && r->directory[i])) continue;
         char *payload = (char *)r->directory[i];
-        for (int32_t f = 0; f < r->field_count; f++) {
-            if (field_kind(r, f) != RASK_RACK_FIELD_LINK) continue;
-            void **slot = (void **)(payload + field_offset(r, f));
-            if (!rask_link_is_none(*slot) && node_of(*slot)->rack != r) *slot = RASK_LINK_NONE;
-        }
+        null_foreign_out(r, payload);
         register_own_edges(r, payload);
+        // A rack a node holds moves with it.
+        rask_owned_sever_all(payload, r->owned, r->owned_count);
     }
 }
 

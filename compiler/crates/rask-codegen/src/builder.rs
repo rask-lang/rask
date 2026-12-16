@@ -315,6 +315,7 @@ enum HandAdapt {
     VecContains,
     LinkRegisterStruct,
     LinkGuarded,
+    OwnedSever,
     RackInsert,
     Send,
     TrySend,
@@ -333,6 +334,7 @@ fn hand_adaptation(name: &str) -> Option<HandAdapt> {
         "Vec_contains" => HandAdapt::VecContains,
         "rask_link_register_struct" | "rask_link_forget_struct" => HandAdapt::LinkRegisterStruct,
         "rask_link_guarded" => HandAdapt::LinkGuarded,
+        "rask_owned_sever" => HandAdapt::OwnedSever,
         "Sender_send" => HandAdapt::Send,
         "Sender_try_send" => HandAdapt::TrySend,
         "Receiver_receive" | "Receiver_try_receive" => HandAdapt::Receive,
@@ -7631,6 +7633,27 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     /// Spill argument `index` with `value_to_ptr`, at the argument's own type.
+    /// Append a type's owned-entry map as two arguments: how many entries,
+    /// then the address of a stack copy of them (null when there are none).
+    fn push_owned_map(builder: &mut ClifFunctionBuilder, args: &mut Vec<Value>, ty: Option<MirType>, ctx: &CodegenCtx) {
+        let owned = ty
+            .and_then(|t| crate::elem_offsets::owned_offsets(&t, ctx.shapes()))
+            .unwrap_or_default();
+        args.push(builder.ins().iconst(types::I64, owned.len() as i64));
+        if owned.is_empty() {
+            args.push(builder.ins().iconst(types::I64, 0));
+            return;
+        }
+        let ss = LocalSlot::plain(builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot, (owned.len() * 4) as u32, 0,
+        )));
+        for (i, entry) in owned.iter().enumerate() {
+            let e = builder.ins().iconst(types::I32, *entry as i64);
+            ss.store(builder, e, (i * 4) as i32);
+        }
+        args.push(ss.addr(builder, 0));
+    }
+
     fn spill_arg(
         builder: &mut ClifFunctionBuilder,
         args: &mut [Value],
@@ -8206,25 +8229,24 @@ impl<'a> FunctionBuilder<'a> {
                         MirType::Link(sid) => MirType::Struct(sid),
                         other => other,
                     });
-                let owned = ty
-                    .and_then(|t| crate::elem_offsets::owned_offsets(&t, ctx.shapes()))
-                    .unwrap_or_default();
                 if args.len() >= 2 {
                     args.remove(1);
                 }
-                args.push(builder.ins().iconst(types::I64, owned.len() as i64));
-                if owned.is_empty() {
-                    args.push(builder.ins().iconst(types::I64, 0));
-                } else {
-                    let ss = LocalSlot::plain(builder.create_sized_stack_slot(StackSlotData::new(
-                        StackSlotKind::ExplicitSlot, (owned.len() * 4) as u32, 0,
-                    )));
-                    for (i, entry) in owned.iter().enumerate() {
-                        let e = builder.ins().iconst(types::I32, *entry as i64);
-                        ss.store(builder, e, (i * 4) as i32);
-                    }
-                    args.push(ss.addr(builder, 0));
+                Self::push_owned_map(builder, args, ty, ctx);
+                CallAdapt::None
+            }
+
+            // `rask_owned_sever(value)`: the value by address, then its element
+            // map, so the runtime can find each rack it reaches (mem.racks/RK24).
+            // A copy of a value held directly serves as well as the original:
+            // the cut writes what the value points at, never its own bytes.
+            HandAdapt::OwnedSever => {
+                let (_, by_addr) = Self::runtime_arg_slot(mir_args, 0, ctx);
+                if !by_addr && !args.is_empty() {
+                    Self::spill_arg(builder, args, mir_args, 0, ctx.locals);
                 }
+                let ty = mir_args.first().and_then(|op| Self::operand_mir_type(op, ctx.locals));
+                Self::push_owned_map(builder, args, ty, ctx);
                 CallAdapt::None
             }
 

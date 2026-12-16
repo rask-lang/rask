@@ -522,6 +522,16 @@ const RaskElemStrs *rask_map_val_strs(const RaskMap *m) {
     return &m->val_strs;
 }
 
+// Every rack the entries hold, cut loose from this task (mem.racks/RK24).
+void rask_map_sever_racks(RaskMap *m) {
+    if (!m || !m->states) return;
+    for (int64_t i = 0; i < m->cap; i++) {
+        if (m->states[i] != MAP_OCCUPIED) continue;
+        rask_owned_sever_all(m->keys + i * m->key_size, m->key_strs.offsets, m->key_strs.count);
+        rask_owned_sever_all(m->vals + i * m->val_size, m->val_strs.offsets, m->val_strs.count);
+    }
+}
+
 void rask_map_each_value(RaskMap *m, void (*fn)(char *value, void *ctx), void *ctx) {
     if (!m) return;
     for (int64_t i = 0; i < m->cap; i++) {
@@ -782,20 +792,23 @@ RaskMap *rask_map_clone(const RaskMap *m) {
     return dst;
 }
 
-// mem.racks/RK3: drop every entry whose value is this link.
+// Drop every entry whose value is a link `drop` picks: the one a deleted node
+// had (mem.racks/RK3), or each one into another rack when a rack moves to
+// another task (RK24).
 //
 // The index-maintenance move a database makes when a row goes away — the entry
-// leaves, it does not become a `none` under a live key. Values are compared as
-// whole pointers because a link is one; nothing else in the map can match.
-int64_t rask_map_drop_value_ptr(RaskMap *m, const void *target) {
-    map_check_no_borrows(m, "drop_value_ptr");
+// leaves, it does not become a `none` under a live key. The key goes with it,
+// so what it owns is released.
+int64_t rask_map_drop_link_values(RaskMap *m, int (*drop)(void *value, void *ctx), void *ctx) {
+    map_check_no_borrows(m, "drop_link_values");
     if (!m || m->val_size != (int64_t)sizeof(void *)) return 0;
     int64_t dropped = 0;
     for (int64_t i = 0; i < m->cap; i++) {
         if (m->states[i] != MAP_OCCUPIED) continue;
         void *v;
         memcpy(&v, m->vals + i * m->val_size, sizeof(v));
-        if (v != target) continue;
+        if (!drop(v, ctx)) continue;
+        rask_owned_release_all(m->keys + i * m->key_size, m->key_strs.offsets, m->key_strs.count);
         m->states[i] = MAP_TOMBSTONE;
         m->len--;
         m->tombstones++;

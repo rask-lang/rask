@@ -397,6 +397,14 @@ void rask_closure_free(void *ptr) {
     }
 }
 
+// Every rack the environment holds, cut loose from this task (mem.racks/RK24).
+void rask_closure_sever_racks(void *ptr) {
+    if (!ptr) return;
+    int64_t *base = closure_header(ptr);
+    const int32_t *entries = (const int32_t *)(intptr_t)base[1];
+    if (entries) rask_owned_sever_all((char *)ptr + 8, entries, base[2]);
+}
+
 // A second closure with an environment of its own (mem.closures/CV2). Always a
 // heap block: the copy outlives whatever frame the source may live in.
 void *rask_closure_clone(const void *ptr) {

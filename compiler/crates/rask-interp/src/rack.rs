@@ -854,29 +854,139 @@ pub fn sever_rack(rack: &Arc<Mutex<RackData>>) {
         fix_holders(&holders, rack_id, node);
     }
     for node in &nodes {
-        {
-            let mut guard = node.lock().unwrap();
-            for v in guard.fields.values_mut() {
-                if matches!(v, Value::Link { rack_id: id, .. } if *id != rack_id)
-                    || any_link(v).is_some_and(|(id, _)| id != rack_id) && !matches!(v, Value::Link { .. })
-                {
-                    *v = Value::none();
-                }
-            }
-        }
+        null_foreign(&Value::Struct(Arc::clone(node)), rack_id);
         register_nested(&Value::Struct(Arc::clone(node)));
+        // A rack a node holds moves with it.
+        let fields: Vec<Value> = node.lock().unwrap().fields.values().cloned().collect();
+        for f in &fields {
+            sever_racks_in(f);
+        }
     }
 }
 
-/// Sever each rack `value` holds, itself or in a struct field at any depth,
-/// as it leaves for another task. The same places native looks.
+/// Whether `v` is a link, or an optional one, into a rack other than `rack_id`.
+fn is_foreign_link(v: &Value, rack_id: u32) -> bool {
+    any_link(v).is_some_and(|(id, _)| id != rack_id)
+}
+
+/// Null every link in `value` that leads out of rack `rack_id`: native's
+/// `null_foreign_out`. Shared storage (a struct, a `Vec`, a `Map`) changes in
+/// place; a tuple or an enum is rebuilt and returned, `None` when unchanged.
+/// A bare link element leaves its `Vec` or `Map`, as a delete removes one.
+fn null_foreign(value: &Value, rack_id: u32) -> Option<Value> {
+    if crate::stack_nearly_exhausted() {
+        return crate::grow_interp_stack(|| null_foreign(value, rack_id));
+    }
+    match value {
+        Value::Struct(s) => {
+            let fields: Vec<(String, Value)> = {
+                let guard = s.lock().unwrap();
+                guard.fields.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+            };
+            for (name, v) in fields {
+                let next = if is_foreign_link(&v, rack_id) { Some(Value::none()) } else { null_foreign(&v, rack_id) };
+                if let Some(next) = next {
+                    s.lock().unwrap().fields.insert(name, next);
+                }
+            }
+            None
+        }
+        Value::Vec(vec) => {
+            let items: Vec<Value> = vec.lock().unwrap().iter().cloned().collect();
+            let mut guard = vec.lock().unwrap();
+            for i in (0..items.len()).rev() {
+                if is_foreign_link(&items[i], rack_id) {
+                    guard.removed_at(i);
+                    guard.items.remove(i);
+                } else if let Some(next) = null_foreign(&items[i], rack_id) {
+                    guard.items[i] = next;
+                }
+            }
+            None
+        }
+        Value::Map(map) => {
+            let entries: Vec<(MapKey, Value)> =
+                map.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            let mut guard = map.lock().unwrap();
+            for (k, v) in entries {
+                if is_foreign_link(&v, rack_id) {
+                    guard.shift_remove(&k);
+                } else if let Some(next) = null_foreign(&v, rack_id) {
+                    guard.insert(k, next);
+                }
+            }
+            None
+        }
+        Value::Tuple(items) => {
+            let mut changed = false;
+            let next: Vec<Value> = items
+                .iter()
+                .map(|v| {
+                    let n = if is_foreign_link(v, rack_id) { Some(Value::none()) } else { null_foreign(v, rack_id) };
+                    changed |= n.is_some();
+                    n.unwrap_or_else(|| v.clone())
+                })
+                .collect();
+            changed.then(|| Value::tuple(next))
+        }
+        Value::Enum { name, variant, fields, variant_index, origin } => {
+            if is_foreign_link(value, rack_id) {
+                return Some(Value::none());
+            }
+            let mut changed = false;
+            let next: Vec<Value> = fields
+                .iter()
+                .map(|v| {
+                    let n = if is_foreign_link(v, rack_id) { Some(Value::none()) } else { null_foreign(v, rack_id) };
+                    changed |= n.is_some();
+                    n.unwrap_or_else(|| v.clone())
+                })
+                .collect();
+            changed.then(|| Value::Enum {
+                name: name.clone(),
+                variant: variant.clone(),
+                fields: next,
+                variant_index: *variant_index,
+                origin: origin.clone(),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Sever each rack `value` reaches as it leaves for another task: itself, a
+/// field, an element, an entry, an enum payload, a heap block, a closure's
+/// captures. The same places native's `rask_owned_sever` walks.
 pub fn sever_racks_in(value: &Value) {
+    if crate::stack_nearly_exhausted() {
+        return crate::grow_interp_stack(|| sever_racks_in(value));
+    }
     match value {
         Value::Rack(r) => sever_rack(r),
         Value::Struct(s) => {
             let fields: Vec<Value> = s.lock().unwrap().fields.values().cloned().collect();
-            for f in &fields {
-                sever_racks_in(f);
+            fields.iter().for_each(sever_racks_in);
+        }
+        Value::Vec(v) => {
+            let items: Vec<Value> = v.lock().unwrap().iter().cloned().collect();
+            items.iter().for_each(sever_racks_in);
+        }
+        Value::Map(m) => {
+            let entries: Vec<(MapKey, Value)> =
+                m.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            entries.iter().for_each(|(_, v)| sever_racks_in(v));
+        }
+        Value::Tuple(items) => items.iter().for_each(sever_racks_in),
+        Value::Enum { fields, .. } => fields.iter().for_each(sever_racks_in),
+        Value::Cell(c) => {
+            let inner = c.lock().unwrap().clone();
+            sever_racks_in(&inner);
+        }
+        Value::Closure { captured_env, .. } => {
+            for slot in captured_env.values() {
+                if let Some(v) = slot.get() {
+                    sever_racks_in(&v);
+                }
             }
         }
         _ => {}

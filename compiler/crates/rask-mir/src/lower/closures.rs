@@ -405,6 +405,12 @@ impl<'a> MirLowerer<'a> {
         } else {
             crate::CaptureAccess::Borrowed
         };
+        // The checker's type of each capture, in capture order: the MIR type
+        // of a `Vec` or a `Map` doesn't say what the elements are.
+        let capture_types: Vec<Option<rask_types::Type>> = free_vars
+            .iter()
+            .map(|(name, ..)| self.meta(name).and_then(|m| m.checked_type.clone()))
+            .collect();
         let mut captures = crate::stmt::lay_out_captures(
             free_vars.iter().map(|(_, id, ty, moves)| (*id, ty.clone(), by_ref, moves.is_none())),
             self.ctx.target(),
@@ -499,14 +505,14 @@ impl<'a> MirLowerer<'a> {
         // back once the body is lowered.
         let outer_param_names = self.save_names(params.iter().map(|p| p.name.as_str()).collect());
         let mut closure_locals = std::collections::HashMap::new();
+        // A `take` parameter is the closure's to consume, as a function's is.
+        let mut taken_linear: Vec<(String, rask_types::Type)> = Vec::new();
         for (i, param) in params.iter().enumerate() {
             // What the checker inferred first, then the written annotation,
             // then the type the callee declares for this position — the last
             // two only for a closure made after checking.
             let written = param.ty.clone();
             let param_ty = checked_params.get(i).cloned()
-        // A `take` parameter is the closure's to consume, as a function's is.
-        let mut taken_linear: Vec<(String, rask_types::Type)> = Vec::new();
                 .or_else(|| written.as_ref().map(|t| self.ctx.resolve_type_expr(t)))
                 .or_else(|| expected_param_tys.get(i).cloned())
                 .unwrap_or_else(|| crate::fallback::unknown_type("lower/closures:param"));
@@ -517,16 +523,16 @@ impl<'a> MirLowerer<'a> {
             let (scalar_mutate, _) = super::mutate_param_passing(mode, &param.name, &param_ty);
             let local_ty = if scalar_mutate.is_some() { MirType::Ptr } else { param_ty.clone() };
             let param_id = closure_builder.add_param(param.name.clone(), local_ty.clone(), mode);
+            let checked = checked_param_types.get(i).cloned();
+            if let Some(t) = checked.as_ref().filter(|t| param.is_take && self.part_owes(t)) {
+                taken_linear.push((param.name.clone(), t.clone()));
+            }
             closure_builder.declare_param(crate::DeclaredParam {
                 local: param_id,
                 at: param.name_span,
                 of_closure: true,
                 linear: checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t)),
                 declared: rask_check::CopyVerdict::Move,
-            let checked = checked_param_types.get(i).cloned();
-            if let Some(t) = checked.as_ref().filter(|t| param.is_take && self.part_owes(t)) {
-                taken_linear.push((param.name.clone(), t.clone()));
-            }
                 deleting: false,
                 holds_rack: false,
                 pointee: None,
@@ -736,9 +742,12 @@ impl<'a> MirLowerer<'a> {
         // A rack carried into a task leaves no link to its nodes on this side
         // (mem.racks/RK24).
         if task == TaskRole::Carrying {
-            for cap in captures.iter().filter(|c| !c.by_ref && !c.copy && !c.lent) {
-                if let Some(ty) = self.builder.local_type(cap.local_id) {
-                    self.sever_racks(MirOperand::Local(cap.local_id), &ty, 0);
+            for (cap, checked) in captures.iter().zip(&capture_types) {
+                if cap.by_ref || cap.copy || cap.lent {
+                    continue;
+                }
+                if let Some(checked) = checked {
+                    self.sever_racks(MirOperand::Local(cap.local_id), checked);
                 }
             }
         }
@@ -1214,39 +1223,19 @@ impl<'a> MirLowerer<'a> {
         Ok(())
     }
 
-    /// Null the links held outside each rack `value` carries, itself or in a
-    /// struct field at any depth, as it leaves for another task.
-    pub(super) fn sever_racks(&mut self, value: MirOperand, ty: &MirType, depth: u32) {
-        match ty {
-            MirType::Container(crate::ContainerKind::Rack) => {
-                // To this side the nodes are gone, as if freed: a local link
-                // into them is dead after the cut (E0328).
-                let mut func = FunctionRef::borrowing("rask_rack_sever");
-                func.nodes_gone = Some(crate::NodesGone::Left);
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call { dst: None, func, args: vec![value] }));
-            }
-            MirType::Struct(sid) if depth < 16 => {
-                let Some(layout) = self.ctx.struct_layouts.get(sid.id as usize).cloned() else { return };
-                for (i, field) in layout.fields.iter().enumerate() {
-                    if !self.ctx.type_defs.holds_rack(&field.ty) {
-                        continue;
-                    }
-                    let field_ty = self.ctx.type_to_mir(&field.ty);
-                    let part = self.builder.alloc_temp(field_ty.clone());
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                        dst: part,
-                        rvalue: MirRValue::Field {
-                            base: value.clone(),
-                            field_index: i as u32,
-                            byte_offset: Some(field.offset),
-                            access: crate::FieldAccess::for_field(&field_ty, field.size),
-                        },
-                    }));
-                    self.sever_racks(MirOperand::Local(part), &field_ty, depth + 1);
-                }
-            }
-            _ => {}
+    /// Cut every rack `value` reaches loose from this task as it leaves for
+    /// another (mem.racks/RK24): itself, a field, an element of a `Vec` or
+    /// `Map`, an enum payload, a `Heap` block. The runtime walks the value
+    /// with the owned-entry map codegen reads off its type.
+    pub(super) fn sever_racks(&mut self, value: MirOperand, checked: &rask_types::Type) {
+        if !self.ctx.type_defs.holds_rack(checked) {
+            return;
         }
+        // To this side the nodes are gone, as if freed: a local link into
+        // them is dead after the cut (E0328).
+        let mut func = FunctionRef::borrowing("rask_owned_sever");
+        func.nodes_gone = Some(crate::NodesGone::Left);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call { dst: None, func, args: vec![value] }));
     }
 
     /// A task block: `spawn { … }`, `Thread.spawn { … }`, `ThreadPool.spawn { … }`.

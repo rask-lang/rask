@@ -162,7 +162,7 @@ static __thread int64_t pending_len, pending_cap;
 static __thread char *drain_frame;
 static __thread int64_t release_depth;
 
-typedef enum { OWNED_RELEASE, OWNED_RETAIN } RaskOwnedOp;
+typedef enum { OWNED_RELEASE, OWNED_RETAIN, OWNED_SEVER } RaskOwnedOp;
 
 static void owned_walk_from(char *elem, const int32_t *entries, int64_t count,
                             const int32_t *root, int64_t root_count,
@@ -348,6 +348,43 @@ void rask_owned_retain(char *elem, int32_t entry) {
     }
 }
 
+// Cut every rack this entry reaches loose from the task it is leaving
+// (mem.racks/RK24). A rack is a handle whose release is `rask_rack_free`; a
+// container or a closure is searched with its own element map, which it
+// carries. Plain recursion: unlike a drop, this runs once per send, and only
+// for a value whose type holds a rack.
+static void owned_sever(char *elem, int32_t entry) {
+    char *at = elem + (entry & RASK_OWNED_OFFSET_MASK);
+    switch ((uint32_t)entry >> RASK_OWNED_KIND_SHIFT) {
+        case RASK_OWNED_HANDLE: {
+            int32_t bits = entry & RASK_OWNED_OFFSET_MASK;
+            void **slot = (void **)(elem + (bits & RASK_OWNED_HANDLE_OFFSET_MASK));
+            int64_t index = bits >> RASK_OWNED_HANDLE_INDEX_SHIFT;
+            if (index >= 0 && index < rask_handle_release_count
+                && rask_handle_releases[index] == (void (*)(void *))rask_rack_free) {
+                rask_rack_sever((RaskRack *)*slot);
+            }
+            break;
+        }
+        case RASK_OWNED_VEC: {
+            RaskVec *v = *(RaskVec **)at;
+            if (!v || !v->strs.offsets) break;
+            for (int64_t i = 0; i < v->len; i++) {
+                rask_owned_sever_all(v->data + i * v->elem_size, v->strs.offsets, v->strs.count);
+            }
+            break;
+        }
+        case RASK_OWNED_MAP:
+            rask_map_sever_racks(*(RaskMap **)at);
+            break;
+        case RASK_OWNED_CLOSURE:
+            rask_closure_sever_racks(*(void **)at);
+            break;
+        default:
+            break;
+    }
+}
+
 // Walk a whole element map, honouring the tag guards.
 //
 // A guard says "the next N entries apply only if the tag at this offset holds
@@ -387,7 +424,9 @@ static void owned_walk_from(char *elem, const int32_t *entries, int64_t count,
             int back = body == 1 && (uint32_t)in[0] == ((uint32_t)RASK_OWNED_SELF << RASK_OWNED_KIND_SHIFT);
             const int32_t *broot = back ? root : in;
             int64_t broot_count = back ? root_count : body;
-            if (block) {
+            if (block && op == OWNED_SEVER) {
+                owned_walk_from(block, in, body, broot, broot_count, op);
+            } else if (block) {
                 if (op == OWNED_RELEASE) {
                     // What the block holds goes first: after the free there
                     // is nothing left to walk.
@@ -421,6 +460,7 @@ static void owned_walk_from(char *elem, const int32_t *entries, int64_t count,
         switch (op) {
             case OWNED_RELEASE: rask_owned_release(elem, e); break;
             case OWNED_RETAIN:  rask_owned_retain(elem, e);  break;
+            case OWNED_SEVER:   owned_sever(elem, e);        break;
         }
     }
 }
@@ -454,6 +494,16 @@ void rask_heap_field_release(char *slot, const int32_t *entries, int64_t count) 
 
 void rask_owned_retain_all(char *elem, const int32_t *entries, int64_t count) {
     owned_walk(elem, entries, count, OWNED_RETAIN);
+}
+
+void rask_owned_sever_all(char *elem, const int32_t *entries, int64_t count) {
+    owned_walk(elem, entries, count, OWNED_SEVER);
+}
+
+// The compiled form: the value by address, then its owned-entry map, which
+// codegen reads off the value's type.
+void rask_owned_sever(char *value, int64_t count, const int32_t *entries) {
+    owned_walk(value, entries, count, OWNED_SEVER);
 }
 
 // ─── Copying what a copied container holds (#2084) ─────────

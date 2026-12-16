@@ -7359,13 +7359,11 @@ impl<'a> MirLowerer<'a> {
         // A rack handed to another task leaves no link to its nodes on this
         // side (mem.racks/RK24).
         if func.shape.is_some_and(|s| s.crosses_task()) {
-            for (_, arg) in final_args.iter().enumerate().filter(|&(i, _)| func.gives(i)) {
-                let ty = match arg {
-                    MirOperand::Local(l) => self.builder.local_type(*l),
-                    _ => None,
-                };
-                if let Some(ty) = ty {
-                    self.sever_racks(arg.clone(), &ty, 0);
+            // Argument 0 is the receiver, argument i the call's (i - 1)th.
+            for (i, arg) in final_args.iter().enumerate().filter(|&(i, _)| func.gives(i)) {
+                let source = if i == 0 { Some(object) } else { args.get(i - 1).map(|a| &a.expr) };
+                if let Some(checked) = source.and_then(|e| self.ctx.lookup_raw_type(e.id)) {
+                    self.sever_racks(arg.clone(), &checked.into_owned());
                 }
             }
         }

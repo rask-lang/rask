@@ -309,6 +309,11 @@ void rask_handle_release(int64_t index, void *handle);
 // the same list — which is what lets a type that holds itself be described.
 void rask_heap_field_release(char *slot, const int32_t *entries, int64_t count);
 void rask_owned_retain_all(char *elem, const int32_t *entries, int64_t count);
+// Cut every rack the value reaches loose from this task, as a send does
+// (mem.racks/RK24): through its containers, closures and heap blocks.
+void rask_owned_sever_all(char *elem, const int32_t *entries, int64_t count);
+void rask_owned_sever(char *value, int64_t count, const int32_t *entries);
+void rask_closure_sever_racks(void *ptr);
 
 // A container a clone just made, whose contents still need references of their
 // own. They're taken from a work list on the heap, so cloning a value nested
@@ -859,8 +864,9 @@ void     rask_map_insert_pairs(RaskMap *m, const char *pairs, int64_t count,
                                int64_t voff, int64_t stride);
 RaskMap *rask_map_clone(const RaskMap *m);
 int64_t  rask_map_retain_from(RaskMap *m, int64_t slot);
-// mem.racks/RK3: drop every entry whose value is this link.
-int64_t  rask_map_drop_value_ptr(RaskMap *m, const void *target);
+// Drop every entry whose value is a link `drop` picks, key and all.
+void     rask_map_sever_racks(RaskMap *m);
+int64_t  rask_map_drop_link_values(RaskMap *m, int (*drop)(void *value, void *ctx), void *ctx);
 // Rewrite every value in place through `f` (Rack.snapshot re-points links).
 void     rask_map_map_values_ptr(RaskMap *m, void *(*f)(void *value, void *ctx), void *ctx);
 

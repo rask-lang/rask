@@ -73,3 +73,48 @@ test "sending the rack on a channel cuts the links outside it" {
     }
     assert s.conn is none
 }
+
+func racks_len(take v: Vec<Rack<Conn>>) -> Handle<i64> {
+    return spawn {
+        mut n = 0
+        for r in v { n += r.len().clamp<i64>() }
+        n
+    }
+}
+
+test "links between two racks are cut on both sides" {
+    mut left: Rack<Conn> = Rack.new()
+    mut right: Rack<Conn> = Rack.new()
+    let a = left.insert(Conn(fd: 1, peer: none))
+    let b = right.insert(Conn(fd: 2, peer: none))
+    a.peer = b
+    b.peer = a
+    // Every local link dies with the move, so both sides are reached again
+    // through their racks.
+    mut peers = 0
+    using Multitasking {
+        let (tx, rx) = Channel<Rack<Conn>>.buffered(1)
+        tx.send(left) catch _ => {}
+        let got = rx.receive() catch _ => Rack.new()
+        for c in got.nodes() {
+            if c.peer? { peers += 1 }
+        }
+    }
+    for c in right.nodes() {
+        if c.peer? { peers += 10 }
+    }
+    assert peers == 0
+}
+
+test "a rack inside a vector is cut too" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 5, peer: none))
+    let s = Stmt(conn: a)
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    using Multitasking {
+        let h = racks_len(v)
+        assert (h.join() catch _ => 0) == 1
+    }
+    assert s.conn is none
+}
