@@ -320,6 +320,22 @@ impl TypeChecker {
         let mut reported: Vec<Span> = Vec::new();
         for (span, recv, method) in pending {
             let recv = self.ctx.apply(&recv);
+            if method == "drop" {
+                let payload = recv.heap_payload().map(|p| self.resolve_named(p));
+                if let Some(elem) = payload.filter(|p| self.types.type_is_transitive_resource(p)) {
+                    if !reported.contains(&span) {
+                        reported.push(span);
+                        self.errors.push(TypeError::LinearElementLost {
+                            container: "Heap".to_string(),
+                            method,
+                            elem,
+                            kind: rask_ast::decl::ElementLoss::Drops,
+                            span,
+                        });
+                    }
+                }
+                continue;
+            }
             let Type::Generic { base, args } = &recv else { continue };
             if !super::TypeTable::is_obligation_container(&self.types.type_name(*base)) {
                 continue;

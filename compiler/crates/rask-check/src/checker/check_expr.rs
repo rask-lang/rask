@@ -3521,7 +3521,12 @@ impl TypeChecker {
                 // rewrites each argument to `x.to_string()` — the same shape
                 // `{x}` becomes. Nothing to check here (#772).
                 for arg in args {
-                    self.infer_expr(&arg.expr);
+                    let ty = self.infer_expr(&arg.expr);
+                    // mem.heap: freeing the box can't consume a resource in
+                    // it; checked once the type is solved (#2208).
+                    if name == "drop" {
+                        self.pending_element_uses.push((arg.expr.span, ty, "drop".to_string()));
+                    }
                 }
                 // What the declaration in `builtins.rk` says it returns: a
                 // `@noreturn` one (`panic`, `exit`) never comes back.

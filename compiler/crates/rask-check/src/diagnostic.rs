@@ -3867,6 +3867,19 @@ impl ToDiagnostic for crate::TypeError {
                          back and consume it"
                             .to_string(),
                     ),
+                    L::Drops if container == "Heap" => (
+                        format!("dropping this `Heap` would lose the `{}` in it", elem),
+                        format!(
+                            "`{}` must be consumed, and there are no destructors: freeing the box \
+                             can't consume what it holds [mem.resource-types/RC5]",
+                            elem
+                        ),
+                        format!(
+                            "nothing takes a value back out of a `Heap`, so keep the `{}` where it \
+                             can be taken from: a `{}?` field, a `Vec` or a `Rack`",
+                            elem, elem
+                        ),
+                    ),
                     L::Drops => {
                         let what = if method == "=" {
                             "assigning over an element".to_string()
