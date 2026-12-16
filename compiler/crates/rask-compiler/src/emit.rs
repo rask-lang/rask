@@ -1110,7 +1110,9 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::EnsureReadsMoved { name, why, ensure_at }, at)
                 }
-                Finding::TakenFieldRead { path, name, taken_at, at } => (K::TakenFieldRead { path, name, taken_at }, at),
+                Finding::PartMissing { path, root, whole, moved_at, into, kept, reader, when, at } => {
+                    (K::PartMissing { path, root, whole, moved_at, into: into.map(sink_of), kept, reader, when }, at)
+                }
                 Finding::BoxHolderChanged { view, holder, field, operation, at } => {
                     let (part, part_at) = view.bound.unwrap_or((view.path.clone(), view.at));
                     let field = field.and_then(|(l, f)| layouts.get(l as usize)?.fields.get(f as usize).map(|f| f.name.clone()));

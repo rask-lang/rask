@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a part read after it was moved out (E0959)
+//
+// Handing on part of a value you own moves just that part out
+// (mem.ownership/O12). Until the part is assigned again it holds nothing, so
+// reading it, or using the whole value, is an error (O13). Before this, the
+// hand-off itself was refused (E0909) and code had to `.clone()` or swap a
+// fresh value in, or `if o? as t { keep.push(t) }` compiled and the later
+// read of `o` found an empty vector (#2251).
+
+struct Request {
+    id: i64
+    body: Vec<string>
+}
+
+struct Bag {
+    items: Vec<string>
+}
+
+extend Bag {
+    func finish(take self) -> usize { return self.items.len() }
+}
+
+struct Job {
+    id: i64
+    bag: Bag
+}
+
+func mk() -> Request { return Request(id: 1, body: ["a"].to_vec()) }
+func archive(take r: Request) -> i64 { return r.id }
+func size(r: Request) -> usize { return r.body.len() }
+
+func read_after(mutate keep: Vec<Vec<string>>) -> usize {
+    let r = mk()
+    keep.push(r.body)
+    // ERROR: `r.body` went to `push` [E0959]
+    return r.body.len()
+}
+
+func whole_after(mutate keep: Vec<Vec<string>>) -> i64 {
+    let r = mk()
+    keep.push(r.body)
+    // ERROR: `archive` takes all of `r`, and `body` is missing [E0959]
+    return archive(r)
+}
+
+func returned_after(mutate keep: Vec<Vec<string>>) -> Request {
+    let r = mk()
+    keep.push(r.body)
+    // ERROR: returning `r` hands on a value with a hole [E0959]
+    return r
+}
+
+func borrowed_reader_after(mutate keep: Vec<Vec<string>>) -> usize {
+    let r = mk()
+    keep.push(r.body)
+    // ERROR: `size` reads `r.body` [E0959]
+    return size(r)
+}
+
+func one_path(mutate keep: Vec<Vec<string>>, c: bool) -> usize {
+    let r = mk()
+    if c {
+        keep.push(r.body)
+    }
+    // ERROR: the `if` may have taken it [E0959]
+    return r.body.len()
+}
+
+func every_pass(mutate keep: Vec<Vec<string>>) {
+    mut r = mk()
+    for i in 0..2 {
+        // ERROR: the second pass finds it gone [E0959]
+        keep.push(r.body)
+    }
+}
+
+func destructured(mutate keep: Vec<Vec<string>>) -> usize {
+    let pair = (1, ["a"].to_vec())
+    let (n, list) = pair
+    keep.push(list)
+    // ERROR: the destructure moved `pair.1` into `list` [E0959]
+    return pair.1.len()
+}
+
+func through_a_binding(mutate keep: Vec<Vec<string>>) -> usize {
+    let o: Vec<string>? = ["a"].to_vec()
+    if o? as v {
+        keep.push(v)
+    }
+    // ERROR: `v` was `o`'s value [E0959]
+    return o!.len()
+}
+
+func take_self_on_a_part() -> usize {
+    let j = Job(id: 1, bag: Bag(items: ["a"].to_vec()))
+    let n = j.bag.finish()
+    // ERROR: `finish` took `j.bag` [E0959]
+    return n + j.bag.items.len()
+}
+
+func in_one_step() -> func() -> usize {
+    let r = mk()
+    let b = r.body
+    // ERROR: the closure would carry `body` twice [E0959]
+    return || b.len() + r.body.len()
+}
+
+func main() {}

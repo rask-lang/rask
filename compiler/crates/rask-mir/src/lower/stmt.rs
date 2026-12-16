@@ -2933,6 +2933,12 @@ impl<'a> MirLowerer<'a> {
                         },
                     }));
                     self.builder.note_part_addr(addr, base, i as u32);
+                    // The tuple is missing this part from here on: reading
+                    // it, or `t` whole, is an error until it's assigned
+                    // again (mem.ownership/O12, O13).
+                    if let ExprKind::Ident(tuple) = &init.kind {
+                        self.builder.note_field_move(local_id, crate::FieldMove { path: format!("{tuple}.{i}"), at: init.span });
+                    }
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                         dst: Some(local_id),
                         func: crate::runtime_ops::field_take(),

@@ -8022,6 +8022,41 @@ fn error_int_float_arithmetic() {
     );
 }
 
+// mem.ownership/O12: handing on part of a value this frame owns moves that
+// part out and leaves the rest usable; assigning it back makes the value whole.
+// Each case used to be E0909, and `if o? as t { keep.push(t) }` compiled and
+// read an emptied vector afterwards (#2251).
+#[test]
+fn parts_move_out_of_owned_values() {
+    assert_native_eq_interp(
+        "parts_move_out.rk",
+        "1 h1 h1\n2:1\n3:1\n1 0 7\n2 4\n5 true\n6:2\nh8 2 2 8\n",
+    );
+}
+
+// mem.ownership/O13: a part read after it moved out, or its value used whole,
+// one site per way of saying it.
+#[test]
+fn error_part_moved_out() {
+    let (failed, out) = compile_error_output("part_moved_out.rk");
+    assert!(failed, "a read of a moved-out part must be rejected: {}", out);
+    assert_eq!(out.matches("error[E0959]").count(), 10, "ten sites, no more: {}", out);
+    for said in [
+        "`r.body` was moved out, so there's nothing to read",
+        "`r` is used whole, but `r.body` was moved out of it",
+        "`size` reads `r.body`, which is empty here",
+        "may have been moved out on the way here",
+        "was moved out on the loop's previous pass",
+        "`pair.1` moved into `list` here",
+        "part of `o` may have been moved out",
+        "`v` is bound to `o`'s value",
+        "`finish` took `j.bag` here",
+        "the closure gets `r.body` and `r` whole at once",
+    ] {
+        assert!(out.contains(said), "should say {:?}: {}", said, out);
+    }
+}
+
 // mem.borrowing/S5: writing over a field frees what a view of it reads. A
 // `let old = p.f` the refill doesn't always follow stays a view, and reading it
 // after the refill read freed storage natively (#1838).

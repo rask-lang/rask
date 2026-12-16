@@ -34,6 +34,41 @@ take_it(NAMES)            // error: NAMES isn't yours to give
 take_it(NAMES.clone())    // the allocation is written
 ```
 
+## Moving a Part Out
+
+| Rule | Description |
+|------|-------------|
+| **O12: A part moves out on its own** | Handing on a part of a value you own moves that part out and leaves the rest yours. A part is a field at any depth (`req.body`, `o.inner.list`), a tuple element, or a value a pattern bound out of an optional, result or enum (`if o? as t`). Handing on is what moves a whole value: a `take` argument, a store into a field, variable or aggregate, a `return`, a capture by a closure that outlives the frame. A name for the part (`let b = req.body`, `if o? as t`) is still a view until it is handed on, and handing it on moves the part. A destructure (`let (n, list) = o`) moves the parts it binds right there. Reading a part out and assigning it back before anything else can see the hole is a plain move (`mem.parameters/PM7` is that case) |
+| **O13: Missing part, unusable whole** | Until something is assigned back to the part, reading it, or using the whole value, is a compile error (E0959). Using it whole means passing it to a `take` parameter, storing or returning it, or capturing it in a closure. Passing it to a borrowing parameter reads what the callee reads: `name_of(req)` is fine when `name_of` reads `req.head` only. Its other parts stay readable and writable. Matching it reads it, payload and all. Assigning the part, or anything that contains it, makes the value whole again. A part moved on one branch, or in an earlier pass of a loop, counts as moved (O3). Letting the value go with a part missing is fine: the end of the scope, `drop` and `discard` release what is still there |
+| **O14: Only what this frame owns** | The value must be this frame's: a local or a `take` parameter. A `mutate` parameter can't lose a part: a panic between the move and the refill would hand the caller a hole, so it moves out whole or is refilled before anything else runs (`mem.parameters/PM7`). A value you only borrow can't lose a part (`mem.borrowing/S3`), and neither can an element a container holds (`v[0].list`: `remove` the element first, or clone the part), a closure's capture, a fixed-array element, or anything reached through a `Heap` |
+| **O15: Resources move whole** | A `@resource` struct can't lose a part outside its own `take self` methods: its consuming method needs all of it (`mem.resources`). Inside them, the parts can be taken out one by one |
+
+<!-- test: skip -->
+```rask
+func handle(take req: Request) {
+    queue.push(req.body)            // req.body moves out
+    log("{req.head} {req.id}")      // OK: the rest is still req's
+    archive(req)                    // ERROR: req.body was moved out above
+    req.body = Vec.new()
+    archive(req)                    // OK: whole again
+}
+```
+
+The hole has to be named to be filled. For a pattern binding that is the
+nearest place the source can assign: `if h.w? as x { keep.push(x) }` leaves
+`h.w` empty, and `h.w = none` fills it.
+
+Freeing follows the parts: at the end of the scope the frame releases what
+the value still holds, and the moved part goes with its new owner.
+
+**Why per part, and why only for what you own.** Without it, taking a
+request's body meant `.clone()` or swapping an empty `Vec` in by hand, and
+both hide what the code means. In C the field is left pointing at freed
+memory. Rust tracks moves per field, and so does Rask, but only for values
+this frame owns outright. Borrowed values and `mutate`
+parameters stay whole, because the caller sees them again, and a panic
+between move and refill would show it the hole.
+
 
 > **Note:** `string` is Copy (immutable, refcounted, 16 bytes) — assignment copies the header and bumps the refcount. No `.clone()` needed. O2/O4 apply to collections (`Vec`, `Map`), other heap-owning types, and any struct or data-carrying enum not declared `@copies`.
 
@@ -111,6 +146,8 @@ discard data   // Explicit: data freed here, not at end of scope
 ### Rationale
 
 **O1–O4 (single ownership):** I wanted "safety without annotation." Strict ownership plus scoped borrowing that can't escape eliminates use-after-free, dangling pointers, and data races — no scope parameters in function signatures.
+
+**O12–O15 (parts):** I first had handing on a field be an error with a `.clone()` fix, since a field read is a view. That cost a clone, an allocation nobody needed, every time a function took a struct apart and kept some of it. Destructuring dodged it only by making you name every field. Rust tracks moves field by field, and that turns out to be the cheap answer here too: `queue.push(req.body)` shows the move in the line, so nothing about it is hidden. What I left out is Rust's `&` for picking view or move at the read. A name for a field is a view, and becomes the move only where it's handed on.
 
 **D1–D3 (discard):** `_ = value` moves into a wildcard but doesn't communicate intent. `discard` says "I know this has value and I'm deliberately dropping it." It's the ownership equivalent of `// intentionally unused`.
 

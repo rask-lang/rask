@@ -505,22 +505,118 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why("a generic body is checked again for each type it's called with, and a linear value must be consumed exactly once. Fine for an ordinary `T`, this body isn't for that one [mem.linear/L1, L2, type.generics/G6]")
             }
 
-            TakenFieldRead { path, name: None, taken_at } => {
-                Diagnostic::error(format!("`{}` read after a call took it", path))
-                    .with_code("E0959")
-                    .with_primary(self.span, format!("`{}` is empty until it's refilled", path))
-                    .with_secondary(*taken_at, "moved out here by a `take self` call".to_string())
-                    .with_fix(format!("refill it first (`{p} = …`), or call the method on `{p}.clone()`", p = path))
-                    .with_why("a `take self` method called on a field moves the field out: the struct holds nothing there until the field is written again [mem.parameters/PM7]".to_string())
-            }
-
-            TakenFieldRead { path, name: Some(name), taken_at } => {
-                Diagnostic::error(format!("`{}` read while `{}` has it", path, name))
-                    .with_code("E0959")
-                    .with_primary(self.span, format!("`{}` is empty until it's refilled", path))
-                    .with_secondary(*taken_at, format!("moved into `{}` here", name))
-                    .with_fix(format!("read `{}` instead, or move this after the refill of `{}`", name, path))
-                    .with_why("`let old = p.f` followed by a refill of `p.f` in the same block is a move: from the read to the refill the field holds nothing, and what it held is the new binding's [mem.borrowing/S1, mem.parameters/PM7]".to_string())
+            PartMissing { path, root, whole, moved_at, into, kept, reader, when } => {
+                use crate::check::error::{MovedWhen, Sink};
+                // `if o? as t { keep.push(t) }`: the part was named through a
+                // binding of `o`'s value, and that name is gone where `o` is
+                // read again, so the read side talks about `o`.
+                let bound = path.split('.').next().filter(|first| first != root);
+                let part = match bound {
+                    Some(_) => format!("part of `{root}`"),
+                    None => format!("`{path}`"),
+                };
+                let headline = match (whole, when) {
+                    (false, MovedWhen::Always) => format!("{part} was moved out, so there's nothing to read"),
+                    (false, MovedWhen::OnePath) => format!("{part} may have been moved out on the way here"),
+                    (false, MovedWhen::EarlierPass) => format!("{part} was moved out on the loop's previous pass"),
+                    (true, MovedWhen::Always) => format!("`{root}` is used whole, but `{path}` was moved out of it"),
+                    (true, MovedWhen::OnePath) => format!("`{root}` is used whole, but `{path}` may have been moved out of it"),
+                    (true, MovedWhen::EarlierPass) => {
+                        format!("`{root}` is used whole, but the loop's previous pass moved `{path}` out of it")
+                    }
+                };
+                let here = if *whole {
+                    format!("`{root}` is missing `{path}` here")
+                } else {
+                    let part = match bound {
+                        Some(_) => format!("this part of `{root}`"),
+                        None => format!("`{path}`"),
+                    };
+                    match (reader, when) {
+                        (Some(f), MovedWhen::Always) => format!("`{f}` reads {part}, which is empty here"),
+                        (Some(f), _) => format!("`{f}` reads {part}, which may be empty here"),
+                        (None, MovedWhen::Always) => format!("{part} is empty here"),
+                        (None, _) => format!("{part} may be empty here"),
+                    }
+                };
+                let went = match into {
+                    Some(Sink::TakeArg { callee }) => format!("`{callee}` took `{path}` here"),
+                    Some(Sink::Place { place, .. }) => format!("`{path}` moved into `{place}` here"),
+                    Some(Sink::StructField { ty, field }) => format!("`{path}` moved into the new `{ty}`'s `{field}` here"),
+                    Some(Sink::Element) => format!("`{path}` moved into a tuple or array here"),
+                    Some(Sink::Payload { variant }) => format!("`{path}` moved into `{variant}` here"),
+                    Some(Sink::Heap) => format!("`{path}` moved into a `Heap` here"),
+                    Some(Sink::Closure) => format!("`{path}` moved into the closure here"),
+                    Some(Sink::WithValue { .. }) => format!("`{path}` moved out as the `with` block's value here"),
+                    Some(Sink::Return) | None => format!("`{path}` moved out here"),
+                };
+                let went = match when {
+                    MovedWhen::Always => went,
+                    MovedWhen::OnePath => format!("{went}, on one path"),
+                    MovedWhen::EarlierPass => format!("{went}, and the loop comes back round"),
+                };
+                // Refill the hole where it can be named: a bound name is out
+                // of scope by the read, so the whole of `o` is refilled.
+                let target = if bound.is_some() { root } else { path };
+                let refill = match when {
+                    MovedWhen::EarlierPass => format!("assign `{target}` a new value before the next pass (`{target} = …`)"),
+                    MovedWhen::OnePath => format!("assign `{target}` a new value on that path (`{target} = …`)"),
+                    MovedWhen::Always => format!("assign `{target}` a new value before this line (`{target} = …`)"),
+                };
+                let fix = match into {
+                    Some(Sink::Place { place, .. }) if *kept && !*whole && *when == MovedWhen::Always => {
+                        format!("read `{place}` instead, or {refill}")
+                    }
+                    _ if bound.is_some() => format!("hand on `{path}.clone()` there and keep the original, or {refill}"),
+                    _ => format!("{refill}, or hand on `{path}.clone()` there and keep the original"),
+                };
+                // `queue.push(req.body)` alone in a loop, or `if h.w? as x {
+                // keep.push(x) }`: the take sits inside the read, said once.
+                let nested = self.span.start <= moved_at.start && moved_at.end <= self.span.end;
+                // `f(a.items, a)`, `|| tmp.len() + a.items.len()` after
+                // `let tmp = a.items`: one step takes the part and uses the
+                // value it came out of.
+                let together = nested && *when == MovedWhen::Always;
+                let (headline, fix) = if together {
+                    let what = match into {
+                        Some(Sink::TakeArg { callee }) => format!("`{callee}`"),
+                        Some(Sink::Closure) => "the closure".to_string(),
+                        _ => "this".to_string(),
+                    };
+                    let uses = if *whole { format!("`{root}` whole") } else { format!("`{path}`") };
+                    (
+                        format!("{what} gets `{path}` and {uses} at once"),
+                        format!("copy the part where you name it (`{path}.clone()`), so `{root}` keeps its own"),
+                    )
+                } else {
+                    (headline, fix)
+                };
+                let d = if together {
+                    let label = if *whole {
+                        format!("`{path}` moves out of `{root}` here, and `{root}` goes along without it")
+                    } else {
+                        format!("`{path}` moves out here and is read here")
+                    };
+                    Diagnostic::error(headline).with_primary(*moved_at, label)
+                } else if nested {
+                    let again = match into {
+                        Some(Sink::TakeArg { callee }) => format!("`{callee}` takes `{path}` again here, after the previous pass took it"),
+                        _ => format!("this moves `{path}` out again, after the previous pass moved it"),
+                    };
+                    Diagnostic::error(headline).with_primary(*moved_at, again)
+                } else {
+                    Diagnostic::error(headline).with_primary(self.span, here).with_secondary(*moved_at, went)
+                };
+                let d = match bound {
+                    Some(b) => d.with_note(format!("`{b}` is bound to `{root}`'s value, so `{path}` is part of `{root}`")),
+                    None => d,
+                };
+                let held = if bound.is_some() { "that part".to_string() } else { format!("`{path}`") };
+                d.with_code("E0959")
+                    .with_fix(fix)
+                    .with_why(format!(
+                        "handing on part of a value you own moves just that part out. The rest of `{root}` stays yours, but {held} holds nothing until it's assigned again, and a value with a part missing can't be read there or used whole [mem.ownership/O12, O13]"
+                    ))
             }
 
             ViewOutlivedReplace { name, path, viewed_at, element: true } => {

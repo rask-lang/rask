@@ -37,8 +37,6 @@ used to be here was typed by hand and had already gone stale.
 - [ ] **Conformance condition inference** — deferred from the interface review: `Ring<T> implements Interface { }` inferring its `where` clause from the block body (gradual-constraints machinery). Explicit `where` required everywhere for now (`type.generics/CC2`); relaxing to inference is purely additive.
 - [ ] **No unsafe/atomics memory model** — no written memory model or UB catalog for the unsafe/atomics boundary (#527).
 
-- [ ] **Partial moves out of owned values** — `Bag(items: src.items)` from `take src` is E0909 today: a field read is always a view. A function that owns the root should be able to move one field out and free the rest. The checker work is #1501.
-
 - [ ] **Task-local storage syntax** — Deferred until M:N scheduler is real and explicit param passing proves inadequate.
 - [ ] **String C interop** — `as_c_str()`, `string.from_c()`.
 - [ ] **Small string optimization (SSO)** — Hybrid layout: inline ≤15 bytes (no heap, no refcount), refcounted heap for larger. Eliminates atomic overhead for the common case. See `comp.string-refcount-elision` for the heap path.

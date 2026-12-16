@@ -4,7 +4,7 @@
 
 use crate::{MirStmt, MirTerminator, MirType};
 
-/// A field moved out ahead of its refill (`MirFunction::field_moves`).
+/// A part moved out by a read (`MirFunction::field_moves`).
 #[derive(Debug, Clone)]
 pub struct FieldMove {
     /// The field as written: `p.names`.
@@ -395,9 +395,10 @@ pub struct MirFunction {
     /// after the binding, by block and position: while they run, what holds
     /// the box may not be given away or written over.
     pub box_scopes: std::collections::BTreeMap<LocalId, Vec<(BlockId, usize)>>,
-    /// Field reads that move the value out ahead of a refill (`let old =
-    /// p.f` before `p.f = …`, mem.parameters/PM7), by the local the take
-    /// lands in. Until the refill the field is empty: nothing may read it.
+    /// Parts moved out of a value by a read, by the local the take lands
+    /// in: `let old = p.f` before `p.f = …` (mem.parameters/PM7), and each
+    /// part `let (n, list) = t` binds. Until the part is assigned again it
+    /// is empty: nothing may read it (mem.ownership/O13).
     pub field_moves: std::collections::BTreeMap<LocalId, FieldMove>,
     /// Locals holding a module const's value. Every function reads the
     /// same const, so none owns it: giving one away is refused

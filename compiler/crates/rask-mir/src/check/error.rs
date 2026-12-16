@@ -233,14 +233,17 @@ pub enum OwnershipErrorKind {
         element: bool,
     },
 
-    /// `let name = p.f` moved the field out, or a `take self` call on it
-    /// did (no `name` then), and this reads it (or the value around it)
-    /// before a refill puts one back.
-    TakenFieldRead {
+    /// mem.ownership/O12, O13: a part moved out of a value read, or the
+    /// value used whole, before the part is assigned again.
+    PartMissing {
         path: String,
-        name: Option<String>,
-        /// The read that moved it out.
-        taken_at: Span,
+        root: String,
+        whole: bool,
+        moved_at: Span,
+        into: Option<Sink>,
+        kept: bool,
+        reader: Option<String>,
+        when: MovedWhen,
     },
 
     /// conc.sync/SH7: a task-local `Shared` captured by a task block.
@@ -863,4 +866,15 @@ pub enum EnsureHold {
     AlsoCleans(String),
     /// Another cleanup, which runs first, consumes it too.
     CleanedTwice,
+}
+
+/// When a part was moved out, as seen from a read that finds it missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MovedWhen {
+    /// On every path to the read.
+    Always,
+    /// On some path to the read, not all.
+    OnePath,
+    /// Later in a loop's body: on the pass before this one.
+    EarlierPass,
 }

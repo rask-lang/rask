@@ -224,9 +224,23 @@ pub enum Finding {
     /// A variable an `ensure` still needs given away at `at` while the
     /// ensure is owed (ctrl.ensure/C6).
     EnsureNeedsMoved { name: String, needs: EnsureNeeds, ensure_at: Span, at: Span },
-    /// A field moved out into `name` (`let name = p.f`) read, or the value
-    /// around it read, at `at` before its refill.
-    TakenFieldRead { path: String, name: Option<String>, taken_at: Span, at: Span },
+    /// A part moved out of a value (`keep.push(o.list)`, `let (n, list) =
+    /// o`, `let old = p.f`) read at `at`, or the value used whole there,
+    /// before the part was assigned again (mem.ownership/O12, O13).
+    PartMissing {
+        path: String,
+        root: String,
+        /// The read is a use of `root` whole, not of the part.
+        whole: bool,
+        moved_at: Span,
+        into: Option<views::Owner>,
+        /// `into` is a variable that still holds the part where it's read.
+        kept: bool,
+        /// A borrowing call handed `root` that reads the part (`size(r)`).
+        reader: Option<String>,
+        when: error::MovedWhen,
+        at: Span,
+    },
     /// A view into a parameter the caller still owns, returned.
     /// An element a container lends, handed to the caller.
     LentReturned { view: crate::View, at: Span },
@@ -2000,6 +2014,19 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         })
         .collect();
     found.retain(|f| !matches!(f, Finding::UseAfterMove(u) if under_ensure.iter().any(|(n, at)| *n == u.name && *at == u.moved)));
+    // A name read after it was handed on is a use after move, said once:
+    // not also as a read of the part it was bound to.
+    let used_after_move: Vec<Span> = found
+        .iter()
+        .filter_map(|f| match f {
+            Finding::UseAfterMove(u) => Some(u.used),
+            _ => None,
+        })
+        .collect();
+    found.retain(|f| {
+        !matches!(f, Finding::PartMissing { at, .. }
+            if used_after_move.iter().any(|u| u.start <= at.start && at.end <= u.end || at.start <= u.start && u.end <= at.end))
+    });
     found.sort_by_key(|f| match f {
         Finding::UseAfterMove(u) => (u.used.start, u.moved.start),
         Finding::UseAfterDiscard { used, discarded, .. } => (used.start, discarded.start),
@@ -2020,7 +2047,7 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         | Finding::ViewReplaced { at, .. }
         | Finding::ViewStored { at, .. }
         | Finding::BoxHolderChanged { at, .. }
-        | Finding::TakenFieldRead { at, .. }
+        | Finding::PartMissing { at, .. }
         | Finding::EnsureNeedsMoved { at, .. }
         | Finding::ViewReturned { at, .. }
         | Finding::LentReturned { at, .. }
