@@ -93,6 +93,20 @@ pub enum TypeConstraint {
         result: Type,
         span: Span,
     },
+    /// `*operand` — what the `*` reads depends on what the operand is: a
+    /// `Heap<T>` lends its `T`, a raw pointer yields its pointee and needs
+    /// `unsafe`. `*hs.pop()?` doesn't know which until the method's return
+    /// type resolves, so the question waits here (#1700).
+    Deref {
+        operand: Type,
+        result: Type,
+        span: Span,
+        /// Was the `*` inside `unsafe {}`? The solver runs after the walk
+        /// has left the block.
+        in_unsafe: bool,
+        /// `*p = v`: the assignment reports the write itself.
+        assign_target: bool,
+    },
     /// `x!` — the payload of whatever `value` turns out to wrap.
     ///
     /// The shape usually isn't known at the `!`: `v.get(0)!` has to wait for the

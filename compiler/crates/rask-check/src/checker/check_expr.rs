@@ -1242,23 +1242,12 @@ impl TypeChecker {
                     // are written — and they didn't compile, because this
                     // fired on the syntax alone (#737).
                     //
-                    // An operand whose type isn't worked out yet still
-                    // demands `unsafe`: not knowing isn't the same as
-                    // knowing it's safe.
+                    // An operand whose type isn't worked out yet waits:
+                    // `*hs.pop()?` is a `Heap` borrow, `*v.as_ptr()` a raw
+                    // read, and only the solved type says which (#1700).
                     let resolved = self.ctx.apply(&operand_ty);
-                    let needs_unsafe = matches!(resolved, Type::RawPtr(_) | Type::Var(_));
-                    // `*p = v` is one operation. The assignment reports it
-                    // as a deref *write*, which is the more precise of the
-                    // two; reporting the read here as well printed two
-                    // errors on the same span for the same `*`.
-                    if needs_unsafe && !self.in_assign_target {
-                        self.unsafe_ops.push((expr.span, super::UnsafeCategory::PointerDeref));
-                        if !self.in_unsafe {
-                            self.errors.push(TypeError::UnsafeRequired {
-                                operation: "pointer dereference".to_string(),
-                                span: expr.span,
-                            });
-                        }
+                    if matches!(resolved, Type::RawPtr(_)) {
+                        self.note_pointer_deref(expr.span, self.in_unsafe, self.in_assign_target);
                     }
                     // *ptr where ptr: *T yields T. An `Owned<T>` is already
                     // `T` to the checker, so a borrow through it yields the
@@ -1283,20 +1272,21 @@ impl TypeChecker {
                                 _ => unreachable!("matched above"),
                             }
                         }
-                        // The operand's type isn't settled yet — it came
-                        // out of another call, as in `*nums.as_ptr()`.
-                        // Returning the open var left the whole binding
-                        // untypeable ("couldn't work out the type of
-                        // `value`"). Say "you're a pointer to something"
-                        // now and let solving fill the something in (#696).
+                        // The operand's type isn't settled yet — it came out
+                        // of another call, as in `*nums.as_ptr()` or
+                        // `*hs.pop()?`. Returning the open var left the
+                        // binding untypeable (#696); guessing "raw pointer"
+                        // made a `Heap` borrow demand `unsafe` (#1700).
                         Type::Var(_) => {
-                            let pointee = self.ctx.fresh_var();
-                            self.ctx.add_constraint(TypeConstraint::Equal(
-                                operand_ty,
-                                Type::RawPtr(Box::new(pointee.clone())),
-                                expr.span,
-                            ));
-                            pointee
+                            let result = self.ctx.fresh_var();
+                            self.ctx.add_constraint(TypeConstraint::Deref {
+                                operand: operand_ty,
+                                result: result.clone(),
+                                span: expr.span,
+                                in_unsafe: self.in_unsafe,
+                                assign_target: self.in_assign_target,
+                            });
+                            result
                         }
                         _ => operand_ty,
                     }

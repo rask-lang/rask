@@ -81,6 +81,7 @@ impl TypeChecker {
                 TypeConstraint::Coalesce { .. }
                     | TypeConstraint::Projection { .. }
                     | TypeConstraint::Unwrap { .. }
+                    | TypeConstraint::Deref { .. }
                     | TypeConstraint::Index { .. }
                     | TypeConstraint::OptionalChain { .. }
                     | TypeConstraint::TakePlace { .. }
@@ -224,6 +225,7 @@ impl TypeChecker {
                 // read. Dropped here, `let first = r[0]` had no type (#2045).
                 c @ (TypeConstraint::Index { .. }
                 | TypeConstraint::Unwrap { .. }
+                | TypeConstraint::Deref { .. }
                 | TypeConstraint::ErrorBranch { .. }
                 | TypeConstraint::OptionalChain { .. }
                 | TypeConstraint::TakePlace { .. }
@@ -386,6 +388,7 @@ impl TypeChecker {
             TypeConstraint::ElementOf { container, .. } => Some(container),
             TypeConstraint::Index { object, .. } => Some(object),
             TypeConstraint::Unwrap { value, .. }
+            | TypeConstraint::Deref { operand: value, .. }
             | TypeConstraint::ErrorBranch { value, .. }
             | TypeConstraint::Coerce { value, .. } => Some(value),
             TypeConstraint::OptionalChain { field, .. } => Some(field),
@@ -812,6 +815,10 @@ impl TypeChecker {
                 self.resolve_unwrap(value, result, span)
             }
 
+            TypeConstraint::Deref { operand, result, span, in_unsafe, assign_target } => {
+                self.resolve_deref(operand, result, span, in_unsafe, assign_target)
+            }
+
             TypeConstraint::ErrorBranch { value, result, span } => {
                 self.resolve_error_branch(value, result, span)
             }
@@ -1189,6 +1196,70 @@ impl TypeChecker {
                 span,
                 convert: Default::default(),
             }),
+        }
+    }
+
+    /// Settle `*operand` once the operand's type is known (#1700).
+    fn resolve_deref(
+        &mut self,
+        operand: Type,
+        result: Type,
+        span: Span,
+        in_unsafe: bool,
+        assign_target: bool,
+    ) -> Result<bool, TypeError> {
+        let resolved = self.ctx.apply(&operand);
+        let pointee = match &resolved {
+            t if t.heap_payload().is_some() => t.heap_payload().expect("just checked").clone(),
+            Type::RawPtr(inner) => {
+                self.note_pointer_deref(span, in_unsafe, assign_target);
+                (**inner).clone()
+            }
+            Type::Var(_) if !self.final_shape_pass => {
+                self.ctx.add_constraint(TypeConstraint::Deref {
+                    operand,
+                    result,
+                    span,
+                    in_unsafe,
+                    assign_target,
+                });
+                return Ok(false);
+            }
+            // Nothing ever said what the operand is. Not knowing isn't the
+            // same as knowing it's safe, so it's a raw read.
+            Type::Var(_) => {
+                self.note_pointer_deref(span, in_unsafe, assign_target);
+                let pointee = self.ctx.fresh_var();
+                self.unify(&operand, &Type::RawPtr(Box::new(pointee.clone())), span)?;
+                pointee
+            }
+            t if matches!(t.as_option(), Some(Type::RawPtr(_))) => {
+                let inner = match t.as_option() {
+                    Some(Type::RawPtr(inner)) => (**inner).clone(),
+                    _ => unreachable!("matched above"),
+                };
+                self.errors.push(TypeError::DerefOptionalPointer { found: t.clone(), span });
+                inner
+            }
+            // `*` on an `Owned<T>` or a plain value borrows it as is.
+            _ => resolved.clone(),
+        };
+        self.unify(&result, &pointee, span)?;
+        Ok(true)
+    }
+
+    /// A read through a raw pointer: audited, and an error outside `unsafe`.
+    /// `*p = v` is reported by the assignment as a write, so not here.
+    pub(super) fn note_pointer_deref(&mut self, span: Span, in_unsafe: bool, assign_target: bool) {
+        if assign_target {
+            return;
+        }
+        self.unsafe_ops.push((span, super::UnsafeCategory::PointerDeref));
+        if !in_unsafe {
+            self.errors.push(TypeError::UnsafeRequired {
+                operation: "pointer dereference".to_string(),
+                span,
+            });
         }
     }
 
