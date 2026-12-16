@@ -505,6 +505,8 @@ impl<'a> MirLowerer<'a> {
             // two only for a closure made after checking.
             let written = param.ty.clone();
             let param_ty = checked_params.get(i).cloned()
+        // A `take` parameter is the closure's to consume, as a function's is.
+        let mut taken_linear: Vec<(String, rask_types::Type)> = Vec::new();
                 .or_else(|| written.as_ref().map(|t| self.ctx.resolve_type_expr(t)))
                 .or_else(|| expected_param_tys.get(i).cloned())
                 .unwrap_or_else(|| crate::fallback::unknown_type("lower/closures:param"));
@@ -519,8 +521,12 @@ impl<'a> MirLowerer<'a> {
                 local: param_id,
                 at: param.name_span,
                 of_closure: true,
-                linear: false,
+                linear: checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t)),
                 declared: rask_check::CopyVerdict::Move,
+            let checked = checked_param_types.get(i).cloned();
+            if let Some(t) = checked.as_ref().filter(|t| param.is_take && self.part_owes(t)) {
+                taken_linear.push((param.name.clone(), t.clone()));
+            }
                 deleting: false,
                 holds_rack: false,
                 pointee: None,
@@ -532,7 +538,7 @@ impl<'a> MirLowerer<'a> {
                 self.meta_mut(&param.name).assigns_through = true;
             }
             self.meta_mut(&param.name).scalar_through_ptr = scalar_mutate;
-            self.meta_mut(&param.name).checked_type = checked_param_types.get(i).cloned();
+            self.meta_mut(&param.name).checked_type = checked;
         }
 
         // Emit LoadCapture for each free variable
@@ -570,15 +576,14 @@ impl<'a> MirLowerer<'a> {
         }
         // A capture the closure takes is the closure's to consume: a task
         // that only reads a `Conn` it carried away leaks it.
-        let taken_linear: Vec<(String, rask_types::Type)> = if capture_access == crate::CaptureAccess::Taken {
-            free_vars
-                .iter()
-                .filter_map(|(name, ..)| Some((name.clone(), self.meta(name)?.checked_type.clone()?)))
-                .filter(|(_, t)| self.part_owes(t))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        if capture_access == crate::CaptureAccess::Taken {
+            taken_linear.extend(
+                free_vars
+                    .iter()
+                    .filter_map(|(name, ..)| Some((name.clone(), self.meta(name)?.checked_type.clone()?)))
+                    .filter(|(_, t)| self.part_owes(t)),
+            );
+        }
 
         // Lower the closure body using a temporary lowerer
         {
