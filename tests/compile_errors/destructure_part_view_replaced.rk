@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Destructuring a tuple the function doesn't own (a mutate parameter, a loop
+// item) reads its parts in place: each part is a view, as `let list = t.1` is
+// (mem.borrowing/S1). Writing the tuple, or the part, while the view lives
+// freed the vector it read. Native printed garbage or crashed.
+
+// Fine: nothing writes `t` while `list` lives.
+func first_len(mutate t: (u8, Vec<string>)) -> usize {
+    let (n, list) = t
+    return list.len()
+}
+
+// Fine: an owned copy moves its parts, so refilling `t` frees nothing `list` reads.
+func copy_then_refill(mutate t: (u8, Vec<string>)) -> usize {
+    let u = t
+    let (n, list) = u
+    t = (5u8, Vec.new())
+    return list.len()
+}
+
+// ERROR: refilling the whole tuple frees the vector `list` reads [E0958]
+func refill_then_read(mutate t: (u8, Vec<string>)) -> usize {
+    let (n, list) = t
+    t = (5u8, Vec.new())
+    return list.len()
+}
+
+// ERROR: so does writing the part itself [E0958]
+func part_then_read(mutate t: (u8, Vec<string>)) -> usize {
+    let (n, list) = t
+    t.1 = Vec.new()
+    return list.len()
+}
+
+func main() {
+    mut t = (1u8, Vec.new())
+    println("{first_len(mutate t)} {copy_then_refill(mutate t)} {refill_then_read(mutate t)} {part_then_read(mutate t)}")
+}

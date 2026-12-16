@@ -2390,6 +2390,41 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
+    /// `let (n, list) = t` read in place: each part that isn't Copy views
+    /// `t.i`, as `let list = t.1` does (mem.borrowing/S1). A part of a value
+    /// that is itself a view (`let (a, b) = v[0]`) views the same storage one
+    /// step further down.
+    fn tuple_part_view(&self, init: &Expr, i: usize, ty: Option<&rask_types::Type>) -> Option<crate::View> {
+        let ty = ty.filter(|t| !self.ctx.is_copy(t))?;
+        let ty_text = self.ctx.type_defs.display_type_names(ty).to_string();
+        let carried = self
+            .viewing_local(init)
+            .and_then(|t| self.builder.view(t))
+            .filter(|v| !matches!(v.kind, crate::ViewKind::Box))
+            .cloned();
+        if let Some(mut view) = carried {
+            view.path = format!("{}.{}", view.path, i);
+            view.ty = ty_text;
+            view.at = init.span;
+            view.bound = None;
+            view.mutable = false;
+            return Some(view);
+        }
+        let ExprKind::Ident(root) = &init.kind else { return None };
+        if !self.locals.contains_key(root) {
+            return None;
+        }
+        Some(crate::View {
+            path: format!("{}.{}", root, i),
+            root: root.clone(),
+            ty: ty_text,
+            at: init.span,
+            bound: None,
+            mutable: false,
+            kind: crate::ViewKind::Field,
+        })
+    }
+
     /// A name bound to a viewed value as a whole (`y => …` over
     /// `rows.find(…)`) views what that value views.
     pub(super) fn carry_view(&mut self, bound: crate::LocalId, name: &str, from: &MirOperand, at: rask_ast::Span) {
@@ -2908,7 +2943,19 @@ impl<'a> MirLowerer<'a> {
                 }
             } else {
                 let rvalue = self.tuple_part(init_op.clone(), mir_elem_types.as_deref().unwrap_or(&[]), i);
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: local_id, rvalue }));
+                // The same shape `let list = t.1` lowers to: the read into a
+                // temporary that views the place, then the name, a view under
+                // a name of its own.
+                match self.tuple_part_view(init, i, tuple_elems.as_ref().and_then(|e| e.get(i))) {
+                    Some(view) => {
+                        let read = self.builder.alloc_temp(elem_ty.clone());
+                        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: read, rvalue }));
+                        self.builder.note_view(read, view.clone());
+                        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: local_id, rvalue: MirRValue::Use(MirOperand::Local(read)) }));
+                        self.builder.note_view(local_id, crate::View { bound: Some((name.clone(), init.span)), ..view });
+                    }
+                    None => self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: local_id, rvalue })),
+                }
                 // `let (l, n) = v[0]` copies `l` out of the slot, the same
                 // as `let l = v[0].0` would.
                 if borrowed {

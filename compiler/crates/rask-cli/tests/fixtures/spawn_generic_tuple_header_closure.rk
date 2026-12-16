@@ -3,7 +3,7 @@
 // argument apart: `extend Pairs<(K, V)>` on a `Pairs<(string, Vec<Link<Node>>)>`
 // gives `V` the vector. The interpreter used to pair the header's two names
 // with the type's one argument, give up, and let the closure cross (#1382).
-// `take self`: the closure keeps `v`, which a borrowed `self` couldn't give.
+// `self.item`'s parts are views (mem.borrowing/S1): the closure keeps a copy.
 import memory.Link
 
 struct Node {
@@ -16,7 +16,7 @@ struct Pairs<T> {
 
 extend Pairs<(K, V)> {
     func second(take self) -> func() -> i64 {
-        let (k, v) = self.item
+        let (k, v) = self.item.clone()
         return || {
             look(v)
             return 1
