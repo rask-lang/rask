@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An `if`, `if … as`, or `match` whose value comes from one branch while the
+// others leave (`break`, `return`). Native took the value's type from the
+// first branch, so `if i == 6 { break } else { mk(100) }` made a `void`
+// value and the compile stopped on its own consistency check.
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+func mk(n: i64) -> Conn {
+    return Conn(id: n)
+}
+
+func by_if(n: i64) -> i64 {
+    mut sum = 0
+    mut i = 0
+    while i < n {
+        i += 1
+        let u = if i == 6 { break } else { mk(100) }
+        sum += u.close()
+    }
+    return sum
+}
+
+func by_match(n: i64) -> i64 {
+    mut sum = 0
+    mut i = 0
+    while i < n {
+        i += 1
+        let u = match i {
+            6 => break,
+            _ => mk(10),
+        }
+        sum += u.close()
+    }
+    return sum
+}
+
+func by_if_as(o: i64?) -> i64 {
+    let u = if o? as x { mk(x) } else { return -1 }
+    return u.close()
+}
+
+func first_returns(o: i64?) -> i64 {
+    let u = if o == none { return -2 } else { mk(o!) }
+    return u.close()
+}
+
+func float_after_return(c: bool) -> f64 {
+    let x = if c { return 0.5 } else { 2.5 }
+    return x
+}
+
+test "a branch that breaks leaves the value to the other" {
+    assert by_if(10) == 500
+    assert by_match(10) == 50
+}
+
+test "a branch that returns leaves the value to the other" {
+    assert by_if_as(3) == 3
+    assert by_if_as(none) == -1
+    assert first_returns(4) == 4
+    assert first_returns(none) == -2
+    assert float_after_return(false) == 2.5
+    assert float_after_return(true) == 0.5
+}

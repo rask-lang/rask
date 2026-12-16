@@ -238,7 +238,7 @@ impl<'a> MirLowerer<'a> {
         };
         let no_match = self.no_arm_matched_block();
         let merge_block = self.builder.create_block();
-        let mut result_ty = MirType::Void;
+        let mut result_ty: Option<MirType> = None;
         let result_local = self.match_result_slot(is_stmt);
 
         for (i, arm) in arms.iter().enumerate() {
@@ -310,10 +310,12 @@ impl<'a> MirLowerer<'a> {
             }
 
             let (body_val, arm_ty) = self.lower_arm_body(arm)?;
-            if i == 0 {
-                result_ty = arm_ty;
-            }
             if self.builder.current_block_unterminated() {
+                // The first arm that reaches the merge says what the value is: one
+                // that leaves (`0 => break`) has no value to give it.
+                if !self.leaves(&arm.body) {
+                    result_ty.get_or_insert(arm_ty);
+                }
                 self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
@@ -324,7 +326,7 @@ impl<'a> MirLowerer<'a> {
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: no_match }));
 
         self.builder.switch_to_block(merge_block);
-        Ok(self.match_result(result_local, result_ty))
+        Ok(self.match_result(result_local, result_ty.unwrap_or(MirType::Void)))
     }
 
     /// Match expression lowering (spec L2).
@@ -577,7 +579,7 @@ impl<'a> MirLowerer<'a> {
         // `redispatch(from)` is a block that routes the value over the rows
         // from `from` down the way the first switch did: the first of them
         // whose tag it has, else the first catch-all, else no arm.
-        let mut result_ty = MirType::Void;
+        let mut result_ty: Option<MirType> = None;
         let result_local = self.match_result_slot(is_stmt);
         // The checker's type of the scrutinee: a generic enum's payload
         // declared as a type parameter has only a placeholder in the
@@ -699,11 +701,13 @@ impl<'a> MirLowerer<'a> {
             }
 
             let (body_val, arm_ty) = self.lower_arm_body(arm)?;
-            if i == 0 {
-                result_ty = arm_ty;
-            }
 
             if self.builder.current_block_unterminated() {
+                // The first arm that reaches the merge says what the value is: one
+                // that leaves (`0 => break`) has no value to give it.
+                if !self.leaves(&arm.body) {
+                    result_ty.get_or_insert(arm_ty);
+                }
                 self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
@@ -712,7 +716,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         self.builder.switch_to_block(merge_block);
-        Ok(self.match_result(result_local, result_ty))
+        Ok(self.match_result(result_local, result_ty.unwrap_or(MirType::Void)))
     }
 
     /// Read the payloads one row's variant pattern names out of the matched
@@ -1010,7 +1014,7 @@ impl<'a> MirLowerer<'a> {
         let merge_block = self.builder.create_block();
         let no_match = self.no_arm_matched_block();
         let result_local = self.match_result_slot(is_stmt);
-        let mut result_ty = MirType::Void;
+        let mut result_ty: Option<MirType> = None;
 
         // Arms are tried in order, each a test and then its guard; either
         // failing moves on to the next arm. A guard used to be dropped here,
@@ -1065,10 +1069,12 @@ impl<'a> MirLowerer<'a> {
             }
 
             let (body_val, arm_ty) = self.lower_arm_body(arm)?;
-            if i == 0 || result_ty == MirType::Void {
-                result_ty = arm_ty;
-            }
             if self.builder.current_block_unterminated() {
+                // The first arm that reaches the merge says what the value is: one
+                // that leaves (`0 => break`) has no value to give it.
+                if !self.leaves(&arm.body) {
+                    result_ty.get_or_insert(arm_ty);
+                }
                 self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
             }
@@ -1078,7 +1084,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         self.builder.switch_to_block(merge_block);
-        Ok(self.match_result(result_local, result_ty))
+        Ok(self.match_result(result_local, result_ty.unwrap_or(MirType::Void)))
     }
 
     /// Lower match with tuple patterns.
@@ -1134,7 +1140,7 @@ impl<'a> MirLowerer<'a> {
 
         let merge_block = self.builder.create_block();
         let result_local = self.match_result_slot(is_stmt);
-        let mut result_ty = MirType::Void;
+        let mut result_ty: Option<MirType> = None;
 
         // One row per alternative of each arm's or-pattern, `(A | B, C)` being
         // `(A, C)` and `(B, C)`. A row whose test fails tries the next row;
@@ -1266,16 +1272,20 @@ impl<'a> MirLowerer<'a> {
             }
 
             let (body_val, arm_ty) = self.lower_arm_body(arm)?;
-            if i == 0 { result_ty = arm_ty; }
 
             if self.builder.current_block_unterminated() {
+                // The first arm that reaches the merge says what the value is: one
+                // that leaves (`0 => break`) has no value to give it.
+                if !self.leaves(&arm.body) {
+                    result_ty.get_or_insert(arm_ty);
+                }
                 self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
             }
         }
 
         self.builder.switch_to_block(merge_block);
-        Ok(self.match_result(result_local, result_ty))
+        Ok(self.match_result(result_local, result_ty.unwrap_or(MirType::Void)))
     }
 
     /// Chain lowering for scalar (int/char) matches that include range patterns.
@@ -1300,7 +1310,7 @@ impl<'a> MirLowerer<'a> {
         let arm_body_blocks: Vec<BlockId> =
             arms.iter().map(|_| self.builder.create_block()).collect();
         let result_local = self.match_result_slot(is_stmt);
-        let mut result_ty = MirType::Void;
+        let mut result_ty: Option<MirType> = None;
 
         let no_match = self.no_arm_matched_block();
         for (i, arm) in arms.iter().enumerate() {
@@ -1363,11 +1373,13 @@ impl<'a> MirLowerer<'a> {
             }
 
             let (body_val, arm_ty) = self.lower_arm_body(arm)?;
-            if i == 0 {
-                result_ty = arm_ty;
-            }
 
             if self.builder.current_block_unterminated() {
+                // The first arm that reaches the merge says what the value is: one
+                // that leaves (`0 => break`) has no value to give it.
+                if !self.leaves(&arm.body) {
+                    result_ty.get_or_insert(arm_ty);
+                }
                 self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
@@ -1380,7 +1392,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         self.builder.switch_to_block(merge_block);
-        Ok(self.match_result(result_local, result_ty))
+        Ok(self.match_result(result_local, result_ty.unwrap_or(MirType::Void)))
     }
 
     /// Test each field of a struct pattern that can fail, in order, branching
@@ -1487,7 +1499,7 @@ impl<'a> MirLowerer<'a> {
         let merge_block = self.builder.create_block();
         let arm_body_blocks: Vec<BlockId> = arms.iter().map(|_| self.builder.create_block()).collect();
         let result_local = self.match_result_slot(is_stmt);
-        let mut result_ty = MirType::Void;
+        let mut result_ty: Option<MirType> = None;
 
         let no_match = self.no_arm_matched_block();
         for (i, arm) in arms.iter().enumerate() {
@@ -1547,9 +1559,13 @@ impl<'a> MirLowerer<'a> {
             }
 
             let (body_val, arm_ty) = self.lower_arm_body(arm)?;
-            if i == 0 { result_ty = arm_ty; }
 
             if self.builder.current_block_unterminated() {
+                // The first arm that reaches the merge says what the value is: one
+                // that leaves (`0 => break`) has no value to give it.
+                if !self.leaves(&arm.body) {
+                    result_ty.get_or_insert(arm_ty);
+                }
                 self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
@@ -1562,7 +1578,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         self.builder.switch_to_block(merge_block);
-        Ok(self.match_result(result_local, result_ty))
+        Ok(self.match_result(result_local, result_ty.unwrap_or(MirType::Void)))
     }
 
     /// Emit a boolean test for a non-Or pattern and branch accordingly.

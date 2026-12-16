@@ -4633,7 +4633,12 @@ impl<'a> MirLowerer<'a> {
             let (then_val, then_ty) = self.lower_expr(then_branch)?;
             self.restore_names(outer);
             let result_slot = self.match_result_slot(is_stmt);
+            // The type of a branch that reaches the merge, as `lower_if` does.
+            let mut result_ty = None;
             if self.builder.current_block_unterminated() {
+                if !self.leaves(then_branch) {
+                    result_ty = Some(then_ty.clone());
+                }
                 self.assign_arm_result(result_slot, then_val, then_branch.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
             }
@@ -4652,12 +4657,15 @@ impl<'a> MirLowerer<'a> {
                     }));
                     shadowed = Some((name.to_string(), self.locals.insert(name.to_string(), (local, other_ty))));
                 }
-                let (else_val, _) = self.lower_expr(else_expr)?;
+                let (else_val, else_ty) = self.lower_expr(else_expr)?;
                 if let Some((name, prev)) = shadowed {
                     match prev {
                         Some(p) => { self.locals.insert(name, p); }
                         None => { self.locals.remove(&name); }
                     }
+                }
+                if self.builder.current_block_unterminated() && !self.leaves(else_expr) {
+                    result_ty.get_or_insert(else_ty);
                 }
                 if self.builder.current_block_unterminated() {
                     self.assign_arm_result(result_slot, else_val, else_expr.span);
@@ -4671,7 +4679,7 @@ impl<'a> MirLowerer<'a> {
             }
 
             self.builder.switch_to_block(merge_block);
-            Ok(self.match_result(result_slot, then_ty))
+            Ok(self.match_result(result_slot, result_ty.unwrap_or(then_ty)))
         }
 
     /// ER22: what `else as e` holds after `if val is <pattern>` missed — the
@@ -11480,6 +11488,13 @@ impl<'a> MirLowerer<'a> {
         Ok(None)
     }
 
+    /// The checker typed this branch as never finishing (`break`, `return`,
+    /// a `panic`). Lowering carries on after it in a block nothing reaches,
+    /// so an unterminated block doesn't mean the branch has a value.
+    pub(super) fn leaves(&self, branch: &Expr) -> bool {
+        matches!(self.checked_type_of(branch), Some(rask_types::Type::Never))
+    }
+
     /// The checker typed this `if` or `match` as unit: its value is thrown
     /// away, so its branches needn't agree and nothing gathers them.
     pub(super) fn discards_value(&self, expr: &Expr) -> bool {
@@ -11509,8 +11524,14 @@ impl<'a> MirLowerer<'a> {
         self.builder.switch_to_block(then_block);
         let (then_val, then_ty) = self.lower_expr(then_branch)?;
         let result_local = (!is_stmt).then(|| self.builder.alloc_temp(then_ty.clone()));
+        // The value's type is the type of a branch that reaches the merge:
+        // `if i == 6 { break } else { mk(100) }` is `mk`'s, not `break`'s.
+        let mut result_ty = None;
         // Only add merge-goto if the branch didn't already terminate (e.g. return)
         if self.builder.current_block_unterminated() {
+            if !self.leaves(then_branch) {
+                result_ty = Some(then_ty.clone());
+            }
             if let Some(dst) = result_local {
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                     dst,
@@ -11527,8 +11548,11 @@ impl<'a> MirLowerer<'a> {
         self.locals = saved_locals;
         self.builder.switch_to_block(else_block);
         if let Some(else_expr) = else_branch {
-            let (else_val, _) = self.lower_expr(else_expr)?;
+            let (else_val, else_ty) = self.lower_expr(else_expr)?;
             if self.builder.current_block_unterminated() {
+                if !self.leaves(else_expr) {
+                    result_ty.get_or_insert(else_ty);
+                }
                 if let Some(dst) = result_local {
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                         dst,
@@ -11546,7 +11570,11 @@ impl<'a> MirLowerer<'a> {
         self.builder.switch_to_block(merge_block);
 
         match result_local {
-            Some(local) => Ok((MirOperand::Local(local), then_ty)),
+            Some(local) => {
+                let ty = result_ty.unwrap_or(then_ty);
+                self.builder.set_local_type(local, ty.clone());
+                Ok((MirOperand::Local(local), ty))
+            }
             None => Ok((MirOperand::Constant(MirConst::Int(0)), MirType::Void)),
         }
     }
