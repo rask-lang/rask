@@ -352,7 +352,7 @@ impl TypeChecker {
         vec![self.expr_stmt(ExprKind::Match { scrutinee: Box::new(scrutinee), arms })]
     }
 
-    /// Declaration order first, then the payloads in order (type.enums/CO1):
+    /// Declaration order first, then the payloads in order (type.generics/CO1):
     ///
     /// ```text
     /// let __d1 = match self { E.A(_) => 0, E.B => 1 }
