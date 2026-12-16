@@ -327,7 +327,16 @@ impl TypeChecker {
     pub(super) fn variant_of_scrutinee(&mut self, name: &str, scrutinee_ty: &Type) -> Option<(String, usize)> {
         // A box is what it holds to a pattern (mem.heap/HP5), the same as in
         // `check_constructor_pattern`: `List.Cons` against a `Heap<List>`.
-        let resolved = normalize_type(self.ctx.apply(scrutinee_ty).peel_heap(), &self.types);
+        // An optional is what it holds here too: `Shape.Circle` on a
+        // `Shape?` is a tag test of the enum inside, which
+        // `check_constructor_pattern` reaches by unwrapping the option. Not
+        // peeled, the qualified name fell through to a constructor with no
+        // arguments, "expected 1 argument, found 0".
+        let mut resolved = self.ctx.apply(scrutinee_ty);
+        while let Some(inner) = resolved.as_option() {
+            resolved = self.ctx.apply(inner);
+        }
+        let resolved = normalize_type(resolved.peel_heap(), &self.types);
         let id = match resolved {
             Type::Named(id) => id,
             Type::Generic { base, .. } => base,

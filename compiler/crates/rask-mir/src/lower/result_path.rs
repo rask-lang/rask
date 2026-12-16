@@ -122,6 +122,13 @@ impl<'a> MirLowerer<'a> {
         if super::mir_niche_none(val_ty).is_some() {
             return None;
         }
+        // A `State??`: present, then present again inside, then the
+        // variant. Only the outer option was unwrapped before, and the inner
+        // option's tag was read as the enum's.
+        if let MirType::Option(deeper) = inner {
+            let rest = self.option_path(target, inner, deeper)?;
+            return Some(ResultPath { err: false, present: false, member: None, variant: None, inner: Some(Box::new(rest)) });
+        }
         let v = self.find_variant(inner, *enum_id, variant)?;
         Some(ResultPath { err: false, present: false, member: None, variant: Some(v), inner: None })
     }
@@ -188,7 +195,10 @@ impl<'a> MirLowerer<'a> {
     /// enum's payload types come from here.
     fn result_path_checked(&self, path: &ResultPath, val: Option<&rask_types::Type>) -> Option<rask_types::Type> {
         if let Some(inner) = val?.as_option() {
-            return Some(inner.clone());
+            return match &path.inner {
+                Some(deeper) => self.result_path_checked(deeper, Some(inner)),
+                None => Some(inner.clone()),
+            };
         }
         let rask_types::Type::Result { ok, err } = val? else { return None };
         let mut ty: rask_types::Type = if path.err { (**err).clone() } else { (**ok).clone() };
@@ -252,7 +262,8 @@ impl<'a> MirLowerer<'a> {
             let (side, side_ty) = self.result_side_value(val, val_ty, path.err);
             let inner_checked = match checked {
                 Some(rask_types::Type::Result { ok, .. }) => Some(ok.as_ref()),
-                _ => None,
+                Some(t) => t.as_option(),
+                None => None,
             };
             return self.emit_result_path_test(&side, &side_ty, inner_checked, inner, pattern, fail);
         }
