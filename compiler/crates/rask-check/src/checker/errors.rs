@@ -368,9 +368,11 @@ pub enum TypeError {
     /// `if x?` doesn't narrow, so the field is reached through `?.` or a bind.
     #[error("no field `{field}` on `{receiver}`")]
     WrapperFieldCut { field: String, receiver: Type, chained: bool, span: Span },
+    /// A path through a function, or a `{ }`-bodied closure (`function_name`
+    /// `None`), reaches the end where the other paths `return` a value.
     #[error("missing return statement")]
     MissingReturn {
-        function_name: String,
+        function_name: Option<String>,
         expected_type: Type,
         span: Span,
     },
@@ -1597,14 +1599,6 @@ pub enum TypeError {
         span: Span,
     },
 
-    /// A block-bodied closure that returns a value on some path and runs off
-    /// its end on another.
-    #[error("a closure returns a value on one path and ends without one on another")]
-    ClosureMissingReturn {
-        expected_type: Type,
-        span: Span,
-    },
-
     /// A block-bodied closure whose last statement is a value, with no
     /// `return` for it: only `return` gives such a closure its result.
     #[error("a block-bodied closure's last value isn't returned")]
@@ -2209,7 +2203,6 @@ impl TypeError {
             ConstantPatternType { ty, .. } => *ty = f(ty),
             IfWithoutElseValue { found, .. } => *found = f(found),
             ClosureTailNotReturned { found, .. } => *found = f(found),
-            ClosureMissingReturn { expected_type, .. } => *expected_type = f(expected_type),
 
             LinearElementLost { elem, .. } => *elem = f(elem),
             SharedCycle { payload, .. } => *payload = f(payload),

@@ -2572,16 +2572,20 @@ impl TypeChecker {
             // A path that runs off the end of a `{ }` body returns nothing,
             // while its `return`s give a value: a function with that shape
             // is E0318, and so is the closure. Before, each backend made up
-            // the missing value (#2242).
+            // the missing value (#2242). "Can it run off the end" is the
+            // same test a function gets: a `loop` or a `match` whose every
+            // arm returns can't.
             let falls_off = matches!(body.kind, ExprKind::Block(_))
                 && !self.task_bodies.contains(&expr.id)
                 && matches!(self.ctx.apply(&inferred_ret), Type::Unit)
-                && body_returns_a_value(body);
+                && body_returns_a_value(body)
+                && !self.expr_always_returns(body);
             if falls_off && declared_ty.is_none() {
                 let ret = self.ctx.apply(&closure_return_type);
                 if !matches!(ret, Type::Unit | Type::Error) {
                     let end = body.span.end;
-                    self.errors.push(TypeError::ClosureMissingReturn {
+                    self.errors.push(TypeError::MissingReturn {
+                        function_name: None,
                         expected_type: ret,
                         span: Span::with_file(end.saturating_sub(1), end, body.span.file_id),
                     });

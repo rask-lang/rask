@@ -403,7 +403,7 @@ impl TypeChecker {
                     if !self.has_explicit_return(&f.body) {
                         let end_span = Span::with_file(f.span.end.saturating_sub(1), f.span.end, f.span.file_id);
                         self.errors.push(TypeError::MissingReturn {
-                            function_name: f.name.clone(),
+                            function_name: Some(f.name.clone()),
                             expected_type: ret_ty.clone(),
                             span: end_span,
                         });
@@ -415,7 +415,7 @@ impl TypeChecker {
                 if !self.has_explicit_return(&f.body) {
                     let end_span = Span::with_file(f.span.end.saturating_sub(1), f.span.end, f.span.file_id);
                     self.errors.push(TypeError::MissingReturn {
-                        function_name: f.name.clone(),
+                        function_name: Some(f.name.clone()),
                         expected_type: ret_ty.clone(),
                         span: end_span,
                     });

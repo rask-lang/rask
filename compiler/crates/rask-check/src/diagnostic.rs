@@ -1251,11 +1251,7 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("`try` leaves through the enclosing function's error branch, or ends the enclosing test; a constant's initializer has neither")
             }
 
-            MissingReturn {
-                function_name,
-                expected_type,
-                span,
-            } => Diagnostic::error(format!(
+            MissingReturn { function_name: Some(function_name), expected_type, span } => Diagnostic::error(format!(
                 "missing return statement in `{}`",
                 function_name
             ))
@@ -1267,6 +1263,15 @@ impl ToDiagnostic for crate::TypeError {
             ))
             .with_fix(format!("add `return` statement with a value of type `{}`", expected_type))
             .with_why("all code paths in a non-void function must produce a value via explicit `return`"),
+            // The same error in a closure: it has no name to give, and its
+            // return type was read off its `return`s, not written.
+            MissingReturn { function_name: None, expected_type, span } => {
+                Diagnostic::error("this closure can end without returning a value".to_string())
+                    .with_code("E0318")
+                    .with_primary(*span, format!("a path reaches the end here, where the closure's `return`s give a `{}`", expected_type))
+                    .with_fix(format!("end that path in `return` with a `{}`", expected_type))
+                    .with_why("a closure with a `{ }` body returns only through `return`, like a function, so every path needs one [mem.closures]")
+            }
 
             NoReturnFinishes { function_name, span } => Diagnostic::error(format!(
                 "`{}` is `@noreturn`, but its body can finish",
@@ -3401,13 +3406,6 @@ impl ToDiagnostic for crate::TypeError {
                     .with_primary(*span, format!("`{}` needs a value of `{}` to run on", method, ty))
                     .with_fix(format!("call it on a value: `value.{}(…)`", method))
                     .with_why("a method with `self` works on one value, and a type names no value to hand it [type.structs, type.generics/GF7]")
-            }
-            ClosureMissingReturn { expected_type, span } => {
-                Diagnostic::error("this closure can end without returning a value".to_string())
-                    .with_code("E0318")
-                    .with_primary(*span, format!("a path reaches the end here, where the closure's `return`s give a `{}`", expected_type))
-                    .with_fix(format!("end that path in `return` with a `{}`", expected_type))
-                    .with_why("a closure with a `{ }` body returns only through `return`, like a function, so every path needs one [mem.closures]")
             }
             ClosureTailNotReturned { found, span } => {
                 Diagnostic::error("a closure with a `{ }` body returns only what `return` gives it".to_string())
