@@ -6518,15 +6518,14 @@ impl<'a> MirLowerer<'a> {
                 _ => continue,
             };
             let local = self.builder.alloc_local(format!("{local_prefix}_{j}"), elem_ty.clone());
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                dst: local,
-                rvalue: MirRValue::Field {
-                    base: value.clone(),
-                    field_index: j as u32,
-                    byte_offset: None,
-                    access: FieldAccess::Word,
-                },
-            }));
+            // Where the element sits, so the ownership check knows which
+            // part a name bound here is: `((a, b), n)` binding `b` is
+            // `t.0.1`, not all of `t.0`.
+            let rvalue = match ty {
+                MirType::Tuple(parts) => self.tuple_part(value.clone(), parts, j),
+                _ => MirRValue::Field { base: value.clone(), field_index: j as u32, byte_offset: None, access: FieldAccess::Word },
+            };
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: local, rvalue }));
             reads.push((local, elem_ty, elem_checked, pat));
         }
         reads

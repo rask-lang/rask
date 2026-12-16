@@ -1825,25 +1825,7 @@ impl<'a> MirLowerer<'a> {
                 self.builder.note_dropped_part(part);
             }
         }
-        // `rows.find(…)? as m`, `State.Running(job) =>` over `self.state`:
-        // a payload that isn't Copy is what the scrutinee views.
-        if let (rask_ast::expr::PatternKind::Constructor { fields, .. }, Some(from)) =
-            (&pattern.kind, self.expr_views.get(&scrutinee.id).copied())
-        {
-            let mut copies = Vec::new();
-            if let Some(ty) = checked.as_ref() {
-                self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut copies);
-            }
-            copies.retain(|(_, t)| self.ctx.is_copy(t));
-            for p in fields {
-                let rask_ast::expr::PatternKind::Ident(name) = &p.kind else { continue };
-                if copies.iter().any(|(n, _)| n == name) {
-                    continue;
-                }
-                let Some((bound, _)) = self.locals.get(name).cloned() else { continue };
-                self.carry_view(bound, name, &MirOperand::Local(from), p.span);
-            }
-        }
+        self.view_bindings(pattern, scrutinee, scrutinee_ty, checked.as_ref());
         if let Some(ty) = checked.as_ref().filter(|t| !matches!(t, Type::Result { .. })) {
             if !matches!(pattern.kind, rask_ast::expr::PatternKind::Ident(_)) {
                 let mut bound = Vec::new();
@@ -1871,6 +1853,54 @@ impl<'a> MirLowerer<'a> {
             if let Some((local, _)) = self.locals.get(&name).cloned() {
                 self.retain_bound_copy(local, &ty);
             }
+        }
+    }
+
+    /// Names a pattern binds out of storage something else keeps view that
+    /// storage, as `let (a, b) = …` does there: handing one on would leave
+    /// the keeper holding it too. `rows.find(…)? as m`, `State.Running(job)`
+    /// over `self.state`, `Pq(a, b)` over `v[0]`, over `let e = o.inner` or
+    /// over a `mutate` parameter. A struct or tuple part views the field it
+    /// reads (`v[0].a`); a payload views what the scrutinee views.
+    fn view_bindings(&mut self, pattern: &Pattern, scrutinee: &Expr, scrutinee_ty: &MirType, checked: Option<&Type>) {
+        if matches!(pattern.kind, rask_ast::expr::PatternKind::Ident(_)) {
+            return;
+        }
+        let Some(ty) = checked else { return };
+        let carried = self
+            .viewing_local(scrutinee)
+            .and_then(|t| self.builder.view(t))
+            .filter(|v| !matches!(v.kind, crate::ViewKind::Box))
+            .cloned();
+        let held = carried.or_else(|| {
+            let ExprKind::Ident(root) = &scrutinee.kind else { return None };
+            let &(l, _) = self.locals.get(root)?;
+            self.builder.reads_elsewhere(l).then(|| crate::View {
+                path: root.clone(),
+                root: root.clone(),
+                ty: String::new(),
+                at: scrutinee.span,
+                bound: None,
+                mutable: false,
+                kind: crate::ViewKind::Field,
+            })
+        });
+        let Some(held) = held else { return };
+        let mut bound = Vec::new();
+        self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut bound);
+        let mut fields = Vec::new();
+        self.bound_field_paths(pattern, ty, &held.path, &mut fields);
+        for (name, t) in bound {
+            if self.ctx.is_copy(&t) || self.ctx.type_defs.is_linear_value(&t) || self.ctx.is_link_type(&t) {
+                continue;
+            }
+            let Some(&(local, _)) = self.locals.get(&name) else { continue };
+            if self.builder.is_own_copy(local) {
+                continue;
+            }
+            let path = fields.iter().find(|(n, _)| *n == name).map_or_else(|| held.path.clone(), |(_, p)| p.clone());
+            let ty = self.ctx.type_defs.display_type_names(&t).to_string();
+            self.builder.note_view(local, crate::View { path, ty, bound: Some((name, pattern.span)), ..held.clone() });
         }
     }
 

@@ -8040,7 +8040,7 @@ fn parts_move_out_of_owned_values() {
 fn error_part_moved_out() {
     let (failed, out) = compile_error_output("part_moved_out.rk");
     assert!(failed, "a read of a moved-out part must be rejected: {}", out);
-    assert_eq!(out.matches("error[E0959]").count(), 15, "fifteen sites, no more: {}", out);
+    assert_eq!(out.matches("error[E0959]").count(), 16, "sixteen sites, no more: {}", out);
     for said in [
         "`r.body` was moved out, so there's nothing to read",
         "`r` is used whole, but `r.body` was moved out of it",
@@ -8059,6 +8059,7 @@ fn error_part_moved_out() {
         "`push` took `x` here",
         "assign `t.0` a new value before this line",
         "can't write into `t.req`: it was moved out",
+        "the pattern bound `b` to `t.0.1`",
     ] {
         assert!(out.contains(said), "should say {:?}: {}", said, out);
     }
@@ -8257,6 +8258,9 @@ fn error_field_view_stored_says_why_it_stays() {
         "A `take src` parameter could give `src.items` away",
         "`h` is a `Heap`: it hands out what it holds only whole",
         "`c` is a `@resource` `Conn`: it moves whole",
+        "`push` takes `src.items`, which `src` still holds",
+        "`push` takes `t.0`, which `t` still holds",
+        "`push` takes `bags[0].items`, which `bags` still holds",
     ] {
         assert!(out.contains(said), "should say {said:?}: {out}");
     }

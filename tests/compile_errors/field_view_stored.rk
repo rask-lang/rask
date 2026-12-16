@@ -205,6 +205,37 @@ func destructured_mutate(mutate src: Bag, mutate out: Vec<Vec<i64>>) {
     out.push(items)
 }
 
+// A match binds its names where `let` would: out of a `mutate` parameter
+// they read the caller's fields in place.
+func matched_mutate(mutate src: Bag, mutate out: Vec<Vec<i64>>) {
+    match src {
+        // ERROR: `items` reads `src.items`, which the caller gets back [E0909]
+        Bag(items, count) => out.push(items)
+    }
+}
+
+func matched_mutate_tuple(mutate t: (Vec<i64>, i64), mutate out: Vec<Vec<i64>>) {
+    match t {
+        // ERROR: `x` reads `t.0` [E0909]
+        (x, n) => out.push(x)
+    }
+}
+
+// Out of a collection's element: the element is the vector's.
+func matched_element(bags: Vec<Bag>, mutate out: Vec<Vec<i64>>) {
+    match bags[0] {
+        // ERROR: `bags` still holds `bags[0].items` [E0906]
+        Bag(items, count) => out.push(items)
+    }
+}
+
+// Legal: reading what a match bound out of an element.
+func matched_element_read(bags: Vec<Bag>) -> usize {
+    match bags[0] {
+        Bag(items, count) => return items.len()
+    }
+}
+
 func from_heap(mutate out: Vec<Vec<i64>>) {
     let h = Heap(Bag(items: [1], count: 1))
     ensure drop(h)

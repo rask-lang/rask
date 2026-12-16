@@ -161,4 +161,17 @@ func write_into_the_hole(mutate keeps: Vec<Request>) -> usize {
     return 0
 }
 
+// A nested tuple pattern takes the inner part only: `t.0.0` and `t.1`
+// stay readable, `t.0.1` is gone.
+func matched_nested() -> usize {
+    mut q: Vec<Vec<string>> = Vec.new()
+    let t = ((["a"].to_vec(), ["b"].to_vec()), 1)
+    match t {
+        ((a, b), n) => q.push(b)
+    }
+    let kept = t.0.0.len()
+    // ERROR: `t.0.1` went to `push` [E0959]
+    return t.0.1.len() + kept
+}
+
 func main() {}

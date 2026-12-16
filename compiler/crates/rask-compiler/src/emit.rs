@@ -796,11 +796,14 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
             // `eat(s.r!)` with `s` borrowed is one mistake: the views pass
             // reports the field read handed to `eat`, and the move check the
             // unwrapped part given away. The view's message names the clone.
+            // So is `out.push(items)` after `Bag(items, n)` matched out of
+            // a borrowed `bags[0]`: the element is the vector's whatever
+            // `bags` is, so the view's message is the one that holds.
             let viewed: Vec<rask_ast::Span> = found
                 .iter()
-                .filter_map(|x| match x {
-                    Finding::ViewStored { view, .. } => Some(view.at),
-                    _ => None,
+                .flat_map(|x| match x {
+                    Finding::ViewStored { view, at, .. } => vec![view.at, *at],
+                    _ => Vec::new(),
                 })
                 .collect();
             found.retain(|x| {
