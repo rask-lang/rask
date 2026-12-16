@@ -2828,9 +2828,15 @@ impl<'a> MirLowerer<'a> {
         // pass read the whole tuple as given away and nothing ever released
         // the string (#1902); and when `t` was released later, it freed a
         // part a new name was still using (#1870).
+        //
+        // Only from a tuple this frame owns. A loop's item or a borrowed
+        // parameter is the lender's: taking from it emptied a copy of the
+        // element, the name freed the vector, and the collection freed it
+        // again (`for val in v { let (n, vv) = val }`). Those read their
+        // parts as `let vv = val.1` does.
         let takes_parts = matches!(&init.kind, ExprKind::Ident(_))
             && matches!(&init_mir_ty, MirType::Tuple(_))
-            && matches!(&init_op, MirOperand::Local(_))
+            && matches!(&init_op, MirOperand::Local(l) if !self.builder.lent(*l))
             && tuple_elems.as_ref().is_some_and(|_| {
                 self.ctx
                     .lookup_raw_type(init.id)

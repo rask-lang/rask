@@ -429,6 +429,20 @@ impl BlockBuilder {
             .flatten()
     }
 
+    /// `id` names storage this frame only borrows: a value-mode loop's item,
+    /// a parameter without `take` (written or inlined), a borrowed capture, a
+    /// module const, or a part a pattern read out of one of those. Moving out
+    /// of it would empty the lender's copy.
+    pub fn lent(&self, id: LocalId) -> bool {
+        let f = &self.function;
+        f.loop_items.iter().any(|h| h.local == id)
+            || self.borrowed_param(id).is_some()
+            || f.inlined_params.iter().any(|q| q.local == id && q.mode == rask_ast::ty::ParamMode::Borrow)
+            || f.borrowed_captures.iter().any(|c| c.local == id)
+            || f.const_locals.contains(&id)
+            || f.parts.iter().any(|p| p.local == id && p.root != id && self.lent(p.root))
+    }
+
     pub fn borrow_capture(&mut self, capture: crate::BorrowedCapture) {
         self.function.borrowed_captures.push(capture);
     }
