@@ -5307,7 +5307,7 @@ impl<'a> MirLowerer<'a> {
             // Some branch: read field, then either copy through (flattened)
             // or wrap as Some.
             self.builder.switch_to_block(some_block);
-            let (value, value_ty) = if is_niche {
+            let (value, _) = if is_niche {
                 (obj.clone(), field_ty.clone())
             } else {
                 let payload_local = self.emit_option_payload(obj.clone(), payload_ty.clone(), false);
@@ -5333,13 +5333,16 @@ impl<'a> MirLowerer<'a> {
                     rvalue: MirRValue::Use(value),
                 }));
             } else {
-                self.store_wrapper_tag(result_local, &result_ty, rask_mono::runtime_abi::RASK_TAG_PRESENT);
-                self.store_wrapper_payload(result_local, &result_ty, value, &value_ty);
+                // Filled as a new value, so the release pass gives the
+                // result its own release. Written tag and payload apart, it
+                // was never a value of the frame's, and the field copy it
+                // held leaked: `println(o?.s ?? "n")` lost the string (#2226).
+                self.fill_present(result_local, value);
             }
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
 
             self.builder.switch_to_block(none_block);
-            self.store_wrapper_tag(result_local, &result_ty, rask_mono::runtime_abi::RASK_TAG_ABSENT);
+            self.fill_absent(result_local);
             self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
 
             self.builder.switch_to_block(merge_block);
