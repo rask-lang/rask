@@ -1174,8 +1174,12 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             }
         }
         facts.terminator_events.push(term);
-        // A held capture goes back at every `return`, so what it holds is
-        // needed until then.
+        // A caller's slot and a held capture go back at every `return`, so
+        // what they hold is needed until then. Not counted as read there, a
+        // `mutate` slot refilled on one path (`if c { t = … }`) met the
+        // untouched one at the join as two values nothing needed: each was
+        // released on its way in, and the caller got its slot back freed
+        // (#2181).
         let returns = matches!(
             block.terminator.kind,
             MirTerminatorKind::Return { .. } | MirTerminatorKind::CleanupReturn { .. }
@@ -1184,7 +1188,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             names
                 .iter()
                 .copied()
-                .filter(|n| uses::terminator_reads(&block.terminator, *n) || (returns && (held_captures.contains(n) || held_aggregates.contains(n))))
+                .filter(|n| uses::terminator_reads(&block.terminator, *n) || (returns && (slots.contains(n) || held_captures.contains(n) || held_aggregates.contains(n))))
                 .collect(),
         );
     }
