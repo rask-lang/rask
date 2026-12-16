@@ -372,8 +372,9 @@ impl<'a> MirLowerer<'a> {
         }
 
         // A flat `T? or E` wears two tags, and an arm naming a union member
-        // or a variant reads two or three: neither is one switch.
-        let reaches_past_side = matches!(scrutinee_ty, MirType::Result { .. })
+        // or a variant reads two or three: neither is one switch. A variant
+        // of the enum a `T?` holds is the same, present and then the variant.
+        let reaches_past_side = matches!(scrutinee_ty, MirType::Result { .. } | MirType::Option(_))
             && arms.iter().any(|a| {
                 flatten_pattern_alternatives(&a.pattern)
                     .into_iter()

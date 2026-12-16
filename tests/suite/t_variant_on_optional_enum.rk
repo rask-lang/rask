@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A variant pattern on a `State?` tests present, then the variant, and binds
+// the variant's fields (#2114). Native used to read the option's tag as the
+// enum's, so `o is State.Busy(k)` was true of `State.Idle` and `k` held an
+// address.
+
+enum State {
+    Idle
+    Busy(i64)
+    Named(who: string)
+}
+
+func get(n: i64) -> State? {
+    if n == 0 { return none }
+    if n == 1 { return State.Idle }
+    if n == 3 { return State.Named(who: "ann {n}") }
+    return State.Busy(n)
+}
+
+func tested(n: i64) -> string {
+    let o = get(n)
+    if o is State.Busy(k) { return "busy {k}" }
+    if o is State.Named(who) { return "named {who}" }
+    if o is State.Idle { return "idle" }
+    return "none"
+}
+
+func matched(n: i64) -> string {
+    return match get(n) {
+        none => "none",
+        State.Idle => "idle",
+        State.Busy(k) => "busy {k}",
+        State.Named(who) => "named {who}",
+    }
+}
+
+test "is tests the variant inside the option" {
+    assert tested(0) == "none"
+    assert tested(1) == "idle"
+    assert tested(2) == "busy 2"
+    assert tested(3) == "named ann 3"
+}
+
+test "match arms name the variants inside the option" {
+    assert matched(0) == "none"
+    assert matched(1) == "idle"
+    assert matched(2) == "busy 2"
+    assert matched(3) == "named ann 3"
+}

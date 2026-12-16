@@ -10,6 +10,11 @@
 //! this turns the record and the scrutinee's MIR type into the path down, so
 //! every `is` test and every `match` arm reads the same tags in the same
 //! order. Enums are found by their layout's type id, never by name.
+//!
+//! A tagged `T?` takes the same path with one side: its tag is 0 when it holds
+//! a value, as a result's is on the success side, and the value sits where a
+//! success payload does. So `o is State.Busy(k)` on a `State?` tests present,
+//! then the variant, and binds out of the value (#2114).
 
 use super::{LoweringError, MirLowerer};
 use crate::{
@@ -60,6 +65,9 @@ impl<'a> MirLowerer<'a> {
 
     /// The path `target` names inside `val_ty`, a `T or E`.
     fn path_to_target(&self, target: &rask_types::PatternTarget, val_ty: &MirType) -> Option<ResultPath> {
+        if let MirType::Option(inner) = val_ty {
+            return self.option_path(target, val_ty, inner);
+        }
         let MirType::Result { ok, err } = val_ty else { return None };
         match target {
             rask_types::PatternTarget::Side { err: is_err, member, inside } => {
@@ -76,15 +84,7 @@ impl<'a> MirLowerer<'a> {
                 Some(ResultPath { err: *is_err, present: false, member, variant: None, inner })
             }
             rask_types::PatternTarget::Variant { enum_id, variant } => {
-                let find = |t: &MirType| -> Option<PathVariant> {
-                    let MirType::Enum(eid) = t else { return None };
-                    let layout = self.ctx.enum_layouts.get(eid.id as usize)?;
-                    if layout.key.as_ref()?.id != *enum_id {
-                        return None;
-                    }
-                    let index = layout.variants.iter().position(|v| v.name == *variant)?;
-                    Some(PathVariant { enum_ty: t.clone(), layout: eid.id as usize, index })
-                };
+                let find = |t: &MirType| self.find_variant(t, *enum_id, variant);
                 let path = |err, present, member, v| ResultPath {
                     err, present, member, variant: Some(v), inner: None,
                 };
@@ -112,6 +112,29 @@ impl<'a> MirLowerer<'a> {
             }
             rask_types::PatternTarget::Binding | rask_types::PatternTarget::Constant => None,
         }
+    }
+
+    /// The path to a variant of the enum a tagged `T?` holds: present, then
+    /// the variant. A niche option has no tag word to read, and a `T?` names
+    /// no side, so anything else has no path.
+    fn option_path(&self, target: &rask_types::PatternTarget, val_ty: &MirType, inner: &MirType) -> Option<ResultPath> {
+        let rask_types::PatternTarget::Variant { enum_id, variant } = target else { return None };
+        if super::mir_niche_none(val_ty).is_some() {
+            return None;
+        }
+        let v = self.find_variant(inner, *enum_id, variant)?;
+        Some(ResultPath { err: false, present: false, member: None, variant: Some(v), inner: None })
+    }
+
+    /// `variant` of the enum `t`, when `t` is the enum `enum_id`.
+    fn find_variant(&self, t: &MirType, enum_id: rask_types::TypeId, variant: &str) -> Option<PathVariant> {
+        let MirType::Enum(eid) = t else { return None };
+        let layout = self.ctx.enum_layouts.get(eid.id as usize)?;
+        if layout.key.as_ref()?.id != enum_id {
+            return None;
+        }
+        let index = layout.variants.iter().position(|v| v.name == variant)?;
+        Some(PathVariant { enum_ty: t.clone(), layout: eid.id as usize, index })
     }
 
     /// `result_path`, only when it goes deeper than a side: a union member
@@ -164,6 +187,9 @@ impl<'a> MirLowerer<'a> {
     /// `val`'s the same way `result_path_value` walks the bytes. A generic
     /// enum's payload types come from here.
     fn result_path_checked(&self, path: &ResultPath, val: Option<&rask_types::Type>) -> Option<rask_types::Type> {
+        if let Some(inner) = val?.as_option() {
+            return Some(inner.clone());
+        }
         let rask_types::Type::Result { ok, err } = val? else { return None };
         let mut ty: rask_types::Type = if path.err { (**err).clone() } else { (**ok).clone() };
         if let Some(inner) = &path.inner {
@@ -182,10 +208,11 @@ impl<'a> MirLowerer<'a> {
     }
 
     fn result_side_value(&mut self, val: &MirOperand, val_ty: &MirType, err: bool) -> (MirOperand, MirType) {
-        let MirType::Result { ok, err: err_ty } = val_ty else {
-            unreachable!("a result path is only made for a result")
+        let side_ty = match val_ty {
+            MirType::Result { ok, err: err_ty } => if err { (**err_ty).clone() } else { (**ok).clone() },
+            MirType::Option(inner) if !err => (**inner).clone(),
+            _ => unreachable!("a result path is only made for a result or a tagged option"),
         };
-        let side_ty = if err { (**err_ty).clone() } else { (**ok).clone() };
         let side = self.builder.alloc_temp(side_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: side,

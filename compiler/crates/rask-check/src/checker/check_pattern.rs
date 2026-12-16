@@ -1338,6 +1338,24 @@ impl TypeChecker {
             _ => {}
         }
 
+        // A variant of the enum a `T?` holds, `State.Busy(k)` or a bare
+        // `Busy(k)` on a `State?`, is checked against the value inside: the
+        // test is present, then the variant, and the payload binds at the
+        // enum's field types. Left on the option, the payload bound to a
+        // variable nothing solved, and native read the option's tag as the
+        // enum's (#2114).
+        if let Some(inner) = resolved_scrutinee.as_option() {
+            let inner = self.ctx.apply(inner);
+            let qualified = self.qualify_variant_name(name, &inner);
+            let holds = match (self.enum_id_from_pattern_name(&qualified), normalize_type(&inner, &self.types)) {
+                (Some((id, _)), Type::Named(b) | Type::Generic { base: b, .. }) => id == b,
+                _ => false,
+            };
+            if holds {
+                return self.check_constructor_pattern(pat_id, &qualified, fields, &inner, span);
+            }
+        }
+
         // A bare variant against a `T or E` or `T?` names a variant of one of
         // the enums the value can hold (PM8): `Code(c)` on a `State or Fail`
         // is `Fail.Code(c)`. Without this the payload bound to a variable
