@@ -7694,7 +7694,7 @@ impl<'a> FunctionBuilder<'a> {
         let ss = LocalSlot::plain(builder.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot, want.bytes(), 4,
         )));
-        ss.store(builder, val, 0);
+        ss.store(builder, stored, 0);
         ss.addr(builder, 0)
     }
 
