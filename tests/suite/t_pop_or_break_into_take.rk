@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// The value `pop() ?? break` (or `?? return`) gives is handed to a `take`
+// parameter once: natively the callee and the caller's slot both freed it
+// (#1748). `restore` is long only so it isn't inlined, which hid the bug.
+
+enum Op {
+    Whole
+    Other
+}
+
+struct Entry {
+    op: Op
+    idx: i64
+    saved: Vec<i64>
+}
+
+struct Obj {
+    slots: Vec<i64>
+}
+
+struct Holder {
+    objs: Vec<Obj>
+    log: Vec<Entry>
+}
+
+extend Holder {
+    func restore(mutate self, take e: Entry) {
+        let o = e.idx
+        match e.op {
+            Op.Whole => {
+                self.objs[o].slots = e.saved
+            }
+            Op.Other => {
+                // 25 pushes, only so `restore` is too big to inline
+                self.objs[o].slots.push(0)
+                self.objs[o].slots.push(1)
+                self.objs[o].slots.push(2)
+                self.objs[o].slots.push(3)
+                self.objs[o].slots.push(4)
+                self.objs[o].slots.push(5)
+                self.objs[o].slots.push(6)
+                self.objs[o].slots.push(7)
+                self.objs[o].slots.push(8)
+                self.objs[o].slots.push(9)
+                self.objs[o].slots.push(10)
+                self.objs[o].slots.push(11)
+                self.objs[o].slots.push(12)
+                self.objs[o].slots.push(13)
+                self.objs[o].slots.push(14)
+                self.objs[o].slots.push(15)
+                self.objs[o].slots.push(16)
+                self.objs[o].slots.push(17)
+                self.objs[o].slots.push(18)
+                self.objs[o].slots.push(19)
+                self.objs[o].slots.push(20)
+                self.objs[o].slots.push(21)
+                self.objs[o].slots.push(22)
+                self.objs[o].slots.push(23)
+                self.objs[o].slots.push(24)
+            }
+        }
+    }
+
+    func undo_first(mutate self) {
+        let e = self.log.pop() ?? return
+        self.restore(e)
+    }
+
+    func undo(mutate self) {
+        loop {
+            let e = self.log.pop() ?? break
+            self.restore(e)
+        }
+    }
+}
+
+test "undo hands each entry over once" {
+    mut h = Holder(objs: Vec.new(), log: Vec.new())
+    h.objs.push(Obj(slots: Vec<i64>.from([1, 2])))
+    h.log.push(Entry(op: Op.Whole, idx: 0, saved: h.objs[0].slots.clone()))
+    h.objs[0].slots.push(3)
+    h.undo()
+    h.undo_first()
+    h.objs[0].slots.push(99)
+    mut junk: Vec<Vec<i64>> = Vec.new()
+    for k in 0..4 {
+        junk.push(Vec<i64>.from([k, k, k]))
+    }
+    assert h.objs[0].slots.len() == 3
+    assert h.objs[0].slots[0] == 1
+    assert h.objs[0].slots[1] == 2
+    assert junk.len() == 4
+}

@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An ensure's closure that passes a captured local on as `mutate` reads that
+// local, not garbage: natively the push hit a bogus capacity bound (#1698).
+
+func note(mutate log: Vec<i64>, x: i64) {
+    log.push(x)
+}
+
+func apply(f: func(i64)) {
+    f(3)
+}
+
+func run() -> i64 {
+    mut log: Vec<i64> = Vec.new()
+    ensure apply(|x: i64| note(mutate log, x))
+    log.push(7)
+    return log.len().wrap<i64>()
+}
+
+test "the ensure's closure sees the local" {
+    assert run() == 1
+}
