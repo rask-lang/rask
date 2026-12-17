@@ -1818,7 +1818,8 @@ impl TypeChecker {
             // `bool` is Equal and Comparable with `false < true`
             // (type.operators, support table), Hashable and Displayable.
             Type::Bool => self
-                .resolve_provided_method(&ty, &method, &args, &ret, span)
+                .resolve_declared_primitive_method("bool", &ty, &method, &args, &ret, call_node, span)
+                .or_else(|| self.resolve_provided_method(&ty, &method, &args, &ret, span))
                 .unwrap_or_else(|| Err(TypeError::NoSuchMethod { ty, method, span })),
             // Raw pointers. The eager path in check_expr catches these when the
             // receiver's type is already known; it isn't when the pointer came
@@ -2187,8 +2188,8 @@ impl TypeChecker {
     /// A method `extend string`, `char`, `f32` or `f64` declares in the
     /// stdlib, checked like any declared method (`apply_method_sig`): each
     /// argument against its parameter, at the receiver's own width (`to_bits`
-    /// is `u32` on an `f32`). `None` when the type's own `extend` blocks
-    /// declare no such method. The operators (`add`, `eq`, …) come from
+    /// is `u32` on an `f32`). `None` when neither the type's `extend` blocks
+    /// nor a conformance block declares such a method. The operators (`add`, `eq`, …) come from
     /// conformances and keep the caller's arms, which say what's wrong with a
     /// mixed `f64 + i64` instead of "expected `i64`".
     #[allow(clippy::too_many_arguments)]
@@ -2202,7 +2203,12 @@ impl TypeChecker {
         call_node: Option<NodeId>,
         span: Span,
     ) -> Option<Result<bool, TypeError>> {
-        rask_stdlib::lookup_method(primitive, method)?;
+        // A program's own `f64 implements Named` is declared here too, so
+        // `x.name()` is found like a struct's would be (#2285). The operators
+        // stay with the caller's arms unless an `extend` block declares them.
+        if rask_ast::expr::is_operator_method(method) {
+            rask_stdlib::lookup_method(primitive, method)?;
+        }
         let id = self.types.primitive_id(primitive)?;
         let sig = match self.types.get(id)? {
             TypeDef::Primitive { methods, .. } => methods.iter().find(|m| m.name == method)?.clone(),

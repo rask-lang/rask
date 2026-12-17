@@ -404,6 +404,11 @@ impl Interpreter {
             Value::Int(_, kind) => kind.name().to_string(),
             Value::Int128(_) => "i128".to_string(),
             Value::Uint128(_) => "u128".to_string(),
+            // The other scalars, for a program's own `f64 implements Named`:
+            // boxed as `any Named`, `c.name()` found nothing here (#2285).
+            Value::Float(_, kind) => kind.name().to_string(),
+            Value::Bool(_) => "bool".to_string(),
+            Value::Char(_) => "char".to_string(),
             Value::Vec(_) => "Vec".to_string(),
             Value::Map(_) => "Map".to_string(),
             Value::Rack(_) => "Rack".to_string(),
