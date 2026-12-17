@@ -373,6 +373,12 @@ fn qualify_private_helpers(decls: &mut [Decl], module: &str) {
             DeclKind::Struct(t) if !t.is_pub && camel(&t.name) => Some((t.name.clone(), format!("{}_{module}", t.name))),
             DeclKind::Enum(t) if !t.is_pub && camel(&t.name) => Some((t.name.clone(), format!("{}_{module}", t.name))),
             DeclKind::Const(c) if !c.is_pub => Some((c.name.clone(), format!("{}__{module}", c.name))),
+            // C's name stays in `@c_name`; Rask's is the module's own, so a
+            // program `func strlen` and fs.rk's `extern func strlen` are two
+            // functions (#2245). A C macro is no symbol, so nothing collides.
+            DeclKind::Extern(e) if rask_ast::attr::c_macro(&e.attrs).is_none() => {
+                Some((e.name.clone(), format!("{}__{module}", e.name)))
+            }
             _ => None,
         })
         .collect();

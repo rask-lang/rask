@@ -245,7 +245,7 @@ impl Writer<'_, '_> {
             MirType::InterfaceObject { .. } => return Err(gap("an `any` value, which points at a box")),
             MirType::Union(_) => return Err(gap("an error union")),
             _ => {
-                if let ComptimeValue::Function(name) = v {
+                if let ComptimeValue::Function { name, .. } = v {
                     return Err(gap(format!("the function `{name}`: a compile-time value can't be a function")));
                 }
                 let what = match v {
