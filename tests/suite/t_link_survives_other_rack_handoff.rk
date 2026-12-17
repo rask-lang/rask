@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// Handing one rack away kills only the links into its kind of node: a link
-// into a rack of a different node type still reads its node afterwards.
+// Handing one rack away kills only the links into that rack: a link into
+// another rack, of the same node type or not, still reads its node
+// afterwards, and so does a link into a rack moved into a Vec this body
+// still owns.
 import memory.Rack
+import memory.Link
 
 struct Node {
     x: i64
@@ -25,4 +28,38 @@ test "a link into another rack survives a hand-off" {
     assert count == 1
     assert seen == 7
     assert t.name == "kept"
+}
+
+test "a link into another rack of the same node type survives" {
+    mut keep: Rack<Node> = Rack.new()
+    mut gone: Rack<Node> = Rack.new()
+    let a = keep.insert(Node(x: 1))
+    let b = gone.insert(Node(x: 2))
+    assert b.x == 2
+    assert eat(gone) == 1
+    assert a.x == 1
+}
+
+/// A link from the caller names a node of a rack that was there before the
+/// call, so a rack made here and handed away can't hold it.
+func make_and_give(l: Link<Node>) -> i64 {
+    mut mine: Rack<Node> = Rack.new()
+    let _ = mine.insert(Node(x: 9))
+    let _ = eat(mine)
+    return l.x
+}
+
+test "a link parameter survives a rack made and given away in the callee" {
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(x: 5))
+    assert make_and_give(a) == 5
+}
+
+test "a link survives its rack moving into a Vec this body owns" {
+    mut rs: Vec<Rack<Node>> = Vec.new()
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(x: 3))
+    rs.push(r)
+    assert a.x == 3
+    assert rs[0].len() == 1
 }

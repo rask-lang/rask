@@ -47,6 +47,41 @@ func inside_struct() {
     println("{a.x}")
 }
 
+// Racks moved into something this body still owns go with it.
+func pushed_then_freed() {
+    mut rs: Vec<Rack<Node>> = Vec.new()
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(x: 1))
+    rs.push(r)
+    println("{a.x}")
+    discard rs
+    // ERROR: `a` names a node of `rs`, which was freed [E0328]
+    println("{a.x}")
+}
+
+func element_rack_freed() {
+    mut rs: Vec<Rack<Node>> = Vec.new()
+    rs.push(Rack.new())
+    let a = rs[0].insert(Node(x: 1))
+    discard rs
+    // ERROR: `a` names a node of `rs`, which was freed [E0328]
+    println("{a.x}")
+}
+
+enum Slot {
+    Full(Rack<Node>)
+    Empty
+}
+
+func payload_freed() {
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(x: 1))
+    let s = Slot.Full(r)
+    discard s
+    // ERROR: `a` names a node of `s`, which was freed [E0328]
+    println("{a.x}")
+}
+
 // Reading through the link before the hand-off is fine.
 func read_first() {
     mut r: Rack<Node> = Rack.new()
@@ -60,4 +95,7 @@ func main() {
     freed()
     inside_struct()
     read_first()
+    pushed_then_freed()
+    element_rack_freed()
+    payload_freed()
 }
