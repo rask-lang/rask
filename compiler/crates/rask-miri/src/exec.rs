@@ -52,6 +52,8 @@ struct DInst {
     imm: i64,
     cond: Cond,
     dests: Box<[Dest]>,
+    /// The `SourceLoc` bits codegen gave the instruction.
+    loc: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -185,13 +187,23 @@ fn decode(p: &Program, func: &ir::Function) -> Result<Decoded, String> {
                 InstructionData::UnaryGlobalValue { global_value, .. } => global_value.as_u32() as i64,
                 _ => 0,
             };
-            insts.push(DInst { op: data.opcode(), args, results, res_ty, arg_ty, imm, cond, dests });
+            let loc = func.srcloc(inst).bits();
+            insts.push(DInst { op: data.opcode(), args, results, res_ty, arg_ty, imm, cond, dests, loc });
         }
         blocks[block.as_u32() as usize] = DBlock { pos: pos as u32, params, insts: insts.into_boxed_slice() };
     }
     let entry = func.layout.entry_block().ok_or("a function with no blocks")?.as_u32();
     let sigs = func.dfg.signatures.values().map(|s| (s.clone(), OnceLock::new())).collect();
     Ok(Decoded { blocks, entry, nvalues: dfg.num_values(), frame_size, frame_align, sigs, gvs })
+}
+
+/// A panic leaving function `idx` through its call at `loc` goes in a
+/// comptime run's trace.
+#[cold]
+fn unwinding(e: &Trap, idx: usize, loc: u32) {
+    if matches!(e, Trap::Panic { .. }) {
+        ct::unwound(idx, loc);
+    }
 }
 
 /// Call function `idx` of the program: interpreted when it has a body,
@@ -201,7 +213,6 @@ pub(crate) fn call(p: &'static Program, idx: usize, args: &[u128]) -> Result<Vec
         return ffi::call_import(p, idx, args);
     }
     let d = decoded(p, idx)?;
-    ct::tick().map_err(|q| Trap::Stop(ct::Stop::Quota(q)))?;
     ct::enter().map_err(|n| Trap::Stop(ct::Stop::Depth(n)))?;
     let result = call_body(p, idx, d, args);
     ct::leave();
@@ -437,7 +448,7 @@ fn run(p: &'static Program, idx: usize, d: &Decoded, args: &[u128], frame: usize
                 Opcode::Call => {
                     tmp.clear();
                     tmp.extend(inst.args.iter().map(|&r| regs[r as usize]));
-                    let rets = call(p, inst.imm as usize, &tmp)?;
+                    let rets = call(p, inst.imm as usize, &tmp).inspect_err(|e| unwinding(e, idx, inst.loc))?;
                     for (&r, v) in inst.results.iter().zip(rets) {
                         regs[r as usize] = v;
                     }
@@ -449,7 +460,7 @@ fn run(p: &'static Program, idx: usize, d: &Decoded, args: &[u128], frame: usize
                     tmp.extend(inst.args[1..].iter().map(|&r| regs[r as usize]));
                     let interpreted = p.trampolines.read().unwrap().get(&callee).copied();
                     let rets = match interpreted {
-                        Some(target) => call(p, target, &tmp)?,
+                        Some(target) => call(p, target, &tmp).inspect_err(|e| unwinding(e, idx, inst.loc))?,
                         None => {
                             let (sig, native) = &d.sigs[inst.imm as usize];
                             let native = native
@@ -459,7 +470,7 @@ fn run(p: &'static Program, idx: usize, d: &Decoded, args: &[u128], frame: usize
                             if callee == 0 {
                                 return Err(signal(libc::SIGSEGV, "call through a null function pointer"));
                             }
-                            native.call(callee, &tmp)?
+                            native.call(callee, &tmp).inspect_err(|e| unwinding(e, idx, inst.loc))?
                         }
                     };
                     for (&r, v) in inst.results.iter().zip(rets) {

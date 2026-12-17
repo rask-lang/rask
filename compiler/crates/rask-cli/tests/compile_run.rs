@@ -1191,7 +1191,7 @@ fn a_default_argument_that_does_io_is_rejected() {
 fn a_field_default_that_overflows_is_rejected() {
     let (failed, out) = compile_error_output("field_default_overflows.rk");
     assert!(failed, "`@default(200 + 100)` on a u8 must not compile: {out}");
-    assert!(out.contains("300 doesn't fit in `u8`"), "{out}");
+    assert!(out.contains("200 + 100 exceeds u8 range [0, 255]"), "{out}");
 }
 
 /// #1034: `some_u8 == 'h'` type-checked, then native compared the char as its

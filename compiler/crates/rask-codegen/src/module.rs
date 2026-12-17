@@ -109,6 +109,8 @@ pub struct CodeGenerator {
 #[derive(Default)]
 struct Capture {
     functions: HashMap<cranelift_module::FuncId, codegen::ir::Function>,
+    places: HashMap<cranelift_module::FuncId, Vec<rask_ast::Span>>,
+    inlined: HashMap<cranelift_module::FuncId, Vec<rask_mir::InlineRegion>>,
     data: HashMap<cranelift_module::DataId, DataDescription>,
 }
 
@@ -2151,6 +2153,13 @@ impl CodeGenerator {
             }
         }
 
+        if let Some(capture) = &mut self.capture {
+            capture.places.insert(body_id, srclocs.into_spans());
+            if let Some(regions) = self.inline_regions.get(&mir_fn.name) {
+                capture.inlined.insert(body_id, regions.clone());
+            }
+        }
+
         if trampoline {
             self.define_frame_trampoline(mir_fn, func_id, body_id, frame)?;
         }
@@ -2630,6 +2639,8 @@ impl CodeGenerator {
                 linkage: decl.linkage,
                 signature: decl.signature.clone(),
                 body: capture.functions.remove(&id),
+                places: capture.places.remove(&id).unwrap_or_default(),
+                inlined: capture.inlined.remove(&id).unwrap_or_default(),
             })
             .collect();
         let data = decls
@@ -2847,6 +2858,12 @@ pub(crate) fn piece_type(kind: rask_mir::c_call::PieceKind) -> cranelift_codegen
 
 /// The object symbol of a program function C doesn't call by name. The `.`
 /// keeps it out of C's namespace.
-pub(crate) fn program_fn_symbol(name: &str) -> String {
+pub fn program_fn_symbol(name: &str) -> String {
     format!("rask_fn.{name}")
+}
+
+/// The program function behind an object symbol: `program_fn_symbol`
+/// undone, or the symbol itself for one C calls by name.
+pub fn program_fn_name(symbol: &str) -> &str {
+    symbol.strip_prefix("rask_fn.").unwrap_or(symbol)
 }

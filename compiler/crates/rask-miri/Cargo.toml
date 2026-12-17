@@ -8,7 +8,9 @@ license.workspace = true
 # Runs a program by interpreting the Cranelift IR codegen builds for it, over
 # real memory, against the C runtime compiled into the compiler.
 [dependencies]
+rask-ast = { path = "../rask-ast" }
 rask-codegen = { path = "../rask-codegen" }
+rask-mir = { path = "../rask-mir" }
 rask-runtime-sys = { path = "../rask-runtime-sys" }
 cranelift-codegen = "0.114"
 cranelift-module = "0.114"

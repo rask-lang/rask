@@ -11,22 +11,28 @@
 //! Runs once in the compile pipeline (`finalize_compile`), and on the check
 //! path for its errors, so both backends report the same ones.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rask_ast::decl::{Decl, DeclKind};
 use rask_ast::expr::{Expr, ExprKind};
 use rask_ast::Span;
-use rask_comptime::{ComptimeError, ComptimeInterpreter, ComptimeValue, EnumRef};
+use rask_comptime::{ComptimeInterpreter, ComptimeValue, EnumRef};
 use rask_diagnostics::Diagnostic;
-use rask_mir::{ComptimeGlobalMeta, Folded, FoldedForm, FoldedNode, FoldedStmt};
+use rask_mir::Folded;
 use rask_mono::MonoProgram;
 use rask_check::TypedProgram;
 
-use crate::comptime_aggregate::{encode, encode_list, encode_map, natural_type, NoBytes};
 use crate::{is_comptime_init, CfgConfig};
 
+#[cfg(target_arch = "wasm32")]
+use rask_comptime::ComptimeError;
+#[cfg(target_arch = "wasm32")]
+use rask_mir::{ComptimeGlobalMeta, FoldedForm, FoldedNode, FoldedStmt};
+#[cfg(target_arch = "wasm32")]
+use crate::comptime_aggregate::{encode, encode_list, encode_map, natural_type, NoBytes};
+
 /// CT35: backwards branches allowed per fold unless `@comptime_quota` says more.
-const DEFAULT_BRANCH_QUOTA: usize = 1_000;
+pub(crate) const DEFAULT_BRANCH_QUOTA: usize = 1_000;
 
 /// An interpreter for the program's compile-time code: its functions, the
 /// build configuration, and which expressions the checker typed as enums.
@@ -78,9 +84,41 @@ fn enum_refs(typed: &TypedProgram) -> HashMap<rask_ast::NodeId, EnumRef> {
     out
 }
 
-/// Fold every compile-time value in the program. Returns the values and the
-/// errors; a program with any error doesn't compile.
+/// Fold every compile-time value in the program and, with `run_tests`, run
+/// its `comptime test`s (std.testing/T11). Returns the values and the errors;
+/// a program with any error doesn't compile.
+///
+/// `decls` is the whole program, stdlib included; `mono` lays it out.
+#[allow(clippy::too_many_arguments)]
 pub fn fold_comptime(
+    decls: &[Decl],
+    typed: &TypedProgram,
+    mono: &MonoProgram,
+    package_modules: &HashSet<String>,
+    sources: &rask_ast::SourceMap,
+    cfg: Option<&CfgConfig>,
+    run_tests: bool,
+) -> (Folded, Vec<Diagnostic>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = cfg;
+        crate::comptime_miri::fold(decls, typed, mono, package_modules, sources, run_tests)
+    }
+    // No libffi on wasm, so no `rask-miri`: the playground folds on the AST
+    // interpreter.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (package_modules, sources);
+        let (folded, mut diags) = fold_on_ast(decls, typed, mono, cfg);
+        if run_tests {
+            diags.extend(evaluate_comptime_tests(decls, typed, cfg));
+        }
+        (folded, diags)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn fold_on_ast(
     decls: &[Decl],
     typed: &TypedProgram,
     mono: &MonoProgram,
@@ -106,7 +144,7 @@ pub fn fold_comptime(
     for decl in decls {
         let DeclKind::Const(c) = &decl.kind else { continue };
         if is_comptime_init(&c.init, decls) {
-            let quota = fold.quota_of(c, decl.span);
+            let quota = quota_of(c, decl.span, &mut fold.diags);
             let declared = c.ty.as_ref().map(|t| fold.ctx.resolve_type_expr(t));
             if let Some(v) = fold.fold(&c.init, quota, declared) {
                 fold.folded.consts.insert(c.name.clone(), c.init.id);
@@ -137,11 +175,45 @@ pub fn fold_comptime(
         fold.fold_literal(node, conv);
     }
 
-    // A default is a block at every use; its errors are one error, at the
-    // default.
-    let mut seen = std::collections::HashSet::new();
-    fold.diags.retain(|d| seen.insert((d.message.clone(), d.labels.first().map(|l| (l.span.start, l.span.end)))));
-    (fold.folded, fold.diags)
+    (fold.folded, dedup(fold.diags))
+}
+
+/// A default is a block at every use; its errors are one error, at the
+/// default.
+pub(crate) fn dedup(mut diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    let mut seen = HashSet::new();
+    diags.retain(|d| seen.insert((d.message.clone(), d.labels.first().map(|l| (l.span.start, l.span.end)))));
+    diags
+}
+
+/// `@comptime_quota(N)` on a const, else the default.
+pub(crate) fn quota_of(c: &rask_ast::decl::ConstDecl, span: Span, diags: &mut Vec<Diagnostic>) -> usize {
+    let Some(arg) = c.comptime_quota_arg() else { return DEFAULT_BRANCH_QUOTA };
+    match arg.literal() {
+        Some(rask_ast::expr::Literal::Int(n)) if n > 0 => usize::try_from(n).unwrap_or(usize::MAX),
+        _ => {
+            diags.push(
+                Diagnostic::error(format!("`@comptime_quota` wants a positive number of branches, found `{arg}`"))
+                    .with_code("E0383")
+                    .with_primary(span, "on this const")
+                    .with_why("the quota is a branch count (ctrl.comptime/CT35); the default is 1,000"),
+            );
+            DEFAULT_BRANCH_QUOTA
+        }
+    }
+}
+
+/// A value with nothing static that can hold it: `what` says what's in it.
+pub(crate) fn no_constant_form(what: &str, span: Span) -> Diagnostic {
+    Diagnostic::error(format!("this can't be a compile-time value: it holds {what}"))
+        .with_code("E0383")
+        .with_primary(span, "computed here")
+        .with_why(
+            "a `comptime` value goes into the program as constant data of its \
+             type, so nothing in it may point at memory the running program \
+             would own (ctrl.comptime/CT58, CT69). Build this one at run time, \
+             without `comptime`",
+        )
 }
 
 /// Does the program have anything to fold?
@@ -151,6 +223,7 @@ pub(crate) fn has_comptime(decls: &[Decl], typed: &TypedProgram) -> bool {
         || !targets(decls).is_empty()
 }
 
+#[cfg(target_arch = "wasm32")]
 /// Where a recorded value came from: its node, and the span its errors go to.
 struct NodeRef {
     id: rask_ast::NodeId,
@@ -158,7 +231,7 @@ struct NodeRef {
 }
 
 /// A compile-time position: a value, or a `comptime` statement.
-enum Target<'a> {
+pub(crate) enum Target<'a> {
     Value(&'a Expr),
     Stmt(&'a rask_ast::stmt::Stmt, &'a [rask_ast::stmt::Stmt]),
 }
@@ -172,7 +245,7 @@ enum Target<'a> {
 /// Nor inside a `comptime for`: its body is unrolled per field during
 /// lowering, and what it decides can depend on which field it's on. Lowering
 /// settles those, and one it can't settle is an error there.
-fn targets(decls: &[Decl]) -> Vec<Target<'_>> {
+pub(crate) fn targets(decls: &[Decl]) -> Vec<Target<'_>> {
     struct Collect<'a, 'd> {
         decls: &'d [Decl],
         found: Vec<Target<'a>>,
@@ -216,6 +289,7 @@ fn targets(decls: &[Decl]) -> Vec<Target<'_>> {
     c.found
 }
 
+#[cfg(target_arch = "wasm32")]
 struct Fold<'a, 'c> {
     interp: ComptimeInterpreter,
     typed: &'a TypedProgram,
@@ -225,26 +299,8 @@ struct Fold<'a, 'c> {
     diags: Vec<Diagnostic>,
 }
 
+#[cfg(target_arch = "wasm32")]
 impl Fold<'_, '_> {
-    /// `@comptime_quota(N)` on a const, else the default.
-    fn quota_of(&mut self, c: &rask_ast::decl::ConstDecl, span: Span) -> usize {
-        let Some(arg) = c.comptime_quota_arg() else { return DEFAULT_BRANCH_QUOTA };
-        match arg.literal() {
-            Some(rask_ast::expr::Literal::Int(n)) if n > 0 => usize::try_from(n).unwrap_or(usize::MAX),
-            _ => {
-                self.diags.push(
-                    Diagnostic::error(format!(
-                        "`@comptime_quota` wants a positive number of branches, found `{arg}`"
-                    ))
-                    .with_code("E0383")
-                    .with_primary(span, "on this const")
-                    .with_why("the quota is a branch count (ctrl.comptime/CT35); the default is 1,000"),
-                );
-                DEFAULT_BRANCH_QUOTA
-            }
-        }
-    }
-
     /// Compute `node`, write it out as the type it has, and record it. The
     /// value on success, for a const the rest of the fold can read.
     ///
@@ -325,17 +381,7 @@ impl Fold<'_, '_> {
                 None
             }
             Err(NoBytes::Gap(what)) => {
-                self.diags.push(
-                    Diagnostic::error(format!("this can't be a compile-time value: it holds {what}"))
-                        .with_code("E0383")
-                        .with_primary(node.span, "computed here")
-                        .with_why(
-                            "a `comptime` value goes into the program as constant data of its \
-                             type, so nothing in it may point at memory the running program \
-                             would own (ctrl.comptime/CT58, CT69). Build this one at run time, \
-                             without `comptime`",
-                        ),
-                );
+                self.diags.push(no_constant_form(&what, node.span));
                 None
             }
         }
@@ -443,6 +489,7 @@ impl Fold<'_, '_> {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 /// A block that didn't finish, or that asked the evaluator for something it
 /// can't do. Either way the value doesn't exist, and nothing stands in for it.
 fn eval_error(e: &ComptimeError, span: Span) -> Diagnostic {
@@ -467,6 +514,7 @@ fn eval_error(e: &ComptimeError, span: Span) -> Diagnostic {
         .with_why(why)
 }
 
+#[cfg(target_arch = "wasm32")]
 /// A `todo()` met while computing a value: name the function that holds it,
 /// point at the `todo()`, and at each call that led there. The block asking
 /// for the value is the primary label, since that is what failed to compute;
@@ -508,6 +556,7 @@ fn reached_todo(
         })
 }
 
+#[cfg(target_arch = "wasm32")]
 /// Run every `comptime test` in the program (std.testing/T11).
 ///
 /// A `comptime test` is supposed to run during compilation, with a failure
@@ -519,7 +568,7 @@ fn reached_todo(
 /// `assert`. That's what makes the two edge cases in the spec fall out: a test
 /// that opens a file or reaches `spawn` can't run at compile time, so saying so
 /// is the whole answer.
-pub fn evaluate_comptime_tests(decls: &[Decl], typed: &TypedProgram, cfg: Option<&CfgConfig>) -> Vec<Diagnostic> {
+fn evaluate_comptime_tests(decls: &[Decl], typed: &TypedProgram, cfg: Option<&CfgConfig>) -> Vec<Diagnostic> {
     let tests: Vec<(&rask_ast::decl::TestDecl, Span)> = decls
         .iter()
         .filter_map(|d| match &d.kind {
@@ -544,6 +593,7 @@ pub fn evaluate_comptime_tests(decls: &[Decl], typed: &TypedProgram, cfg: Option
     diags
 }
 
+#[cfg(target_arch = "wasm32")]
 fn comptime_test_diagnostic(
     name: &str,
     err: rask_comptime::ComptimeError,

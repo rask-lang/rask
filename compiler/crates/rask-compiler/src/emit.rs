@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use rask_ast::decl::{Decl, DeclKind};
 use rask_ast::Span;
 use rask_diagnostics::{Diagnostic, Severity};
-use rask_mir::{Folded, MirFunction};
+use rask_mir::{Folded, MirFunction, MirType};
 use rask_mono::MonoProgram;
 use rask_check::TypedProgram;
 
@@ -55,6 +55,9 @@ pub enum Entry<'a> {
     Benches(&'a [(String, String)]),
     /// The claims a claims build runs (type.claims).
     Claims(&'a [rask_codegen::ClaimRun]),
+    /// No entry: the module consts' initializers, each run on its own while
+    /// compiling (`comptime_miri`).
+    Comptime,
 }
 
 impl Entry<'_> {
@@ -73,6 +76,8 @@ pub struct Lowered {
     pub pipeline: rask_mir::PipelineResult,
     /// Every layout's field types as MIR types, for codegen.
     pub field_types: rask_mir::FieldTypes,
+    /// What each module const's slot holds, by const name.
+    pub const_slots: HashMap<String, MirType>,
 }
 
 /// Lower to MIR and run the pass pipeline.
@@ -118,6 +123,9 @@ fn lower_then<R>(
     .with_mono_calls(input.mono)
     .with_nominal_underlying(&nominal_underlying)
     .with_sources(input.sources);
+    if matches!(entry, Entry::Comptime) {
+        ctx = ctx.running_comptime();
+    }
 
     let mut errors = Vec::new();
     let mut functions = Vec::new();
@@ -269,7 +277,7 @@ fn run_passes(
             .collect());
     }
 
-    Ok(Lowered { functions, calls_as_lowered, pipeline, field_types: ctx.field_types() })
+    Ok(Lowered { functions, calls_as_lowered, pipeline, field_types: ctx.field_types(), const_slots: ctx.const_slot_types.borrow().clone() })
 }
 
 /// What `emit` produced besides the object file.
@@ -331,7 +339,7 @@ fn outside_roots(
 ) -> std::collections::HashSet<String> {
     let mut roots: std::collections::HashSet<String> = mono.roots.iter().cloned().collect();
     match entry {
-        Entry::Main => {}
+        Entry::Main | Entry::Comptime => {}
         Entry::Tests(runs) | Entry::Benches(runs) => roots.extend(runs.iter().map(|(_, f)| f.clone())),
         Entry::Claims(runs) => roots.extend(runs.iter().map(|c| c.fn_name.clone())),
     }
@@ -428,6 +436,8 @@ pub struct Interp {
     /// variadic, macro and inline calls (`companion_sources` natively). For
     /// the host, to be compiled into a library loaded beside the program.
     pub c_companions: Vec<String>,
+    /// What each module const's slot holds, by const name.
+    pub const_slots: HashMap<String, MirType>,
 }
 
 /// The program as Cranelift IR, for the interpreter (`rask-miri`), with the
@@ -458,7 +468,7 @@ fn emit_inner(
     sink: Sink,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(), Vec<String>> {
-    let Lowered { mut functions, pipeline, field_types, .. } = lowered;
+    let Lowered { mut functions, pipeline, field_types, const_slots, .. } = lowered;
     let has_errors = pipeline.diagnostics.iter().any(|d| d.severity == Severity::Error);
     diagnostics.extend(pipeline.diagnostics);
     if has_errors {
@@ -543,7 +553,7 @@ fn emit_inner(
 
     let const_names = module_const_names(input.decls);
     match entry {
-        Entry::Main => {}
+        Entry::Main | Entry::Comptime => {}
         Entry::Tests(tests) => codegen
             .gen_test_runner(tests, &const_names)
             .map_err(|e| vec![format!("test runner: {}", e)])?,
@@ -573,6 +583,7 @@ fn emit_inner(
             *out = Some(Interp {
                 program: codegen.finish_interp().map_err(fail)?,
                 c_companions: companions.into_iter().map(|(_, src)| src).collect(),
+                const_slots,
             });
             Ok(())
         }

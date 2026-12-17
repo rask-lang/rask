@@ -92,6 +92,8 @@ pub(crate) fn load(program: ClifProgram, libraries: &[&std::path::Path]) -> Resu
                 name: f.name,
                 sig: f.signature,
                 body: f.body,
+                places: f.places,
+                inlined: f.inlined,
                 decoded: OnceLock::new(),
                 native: OnceLock::new(),
                 trampoline: OnceLock::new(),

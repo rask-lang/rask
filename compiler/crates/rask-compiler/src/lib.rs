@@ -40,8 +40,13 @@ pub mod c_macros;
 mod variadic;
 pub mod package_scope;
 pub mod runners;
+#[cfg(target_arch = "wasm32")]
 mod comptime_aggregate;
 mod comptime_eval;
+#[cfg(not(target_arch = "wasm32"))]
+mod comptime_miri;
+#[cfg(not(target_arch = "wasm32"))]
+mod comptime_read;
 
 // Re-export key types so callers don't need direct deps on pipeline crates.
 pub use rask_comptime::CfgConfig;
@@ -752,7 +757,7 @@ fn check_loaded_scoped(
 
     // --- Comptime folds (CT1) and comptime tests (T11) ---
     if !diags.iter().any(|d| matches!(d.severity, Severity::Error)) {
-        diags.extend(comptime_diagnostics_for(&parse_result.decls, &typed, &config.cfg));
+        diags.extend(comptime_diagnostics_for(&parse_result.decls, &typed, builtin_modules(&parse_result.decls), &config.cfg, &source_files));
     }
 
     // --- Ownership verdict, on MIR ---
@@ -802,7 +807,7 @@ fn name_template_instances(diags: &mut [Diagnostic], instances: &[(Span, String)
 }
 
 /// What a failed monomorphization tells the programmer.
-fn mono_error_diagnostic(e: &rask_mono::MonomorphizeError) -> Diagnostic {
+pub(crate) fn mono_error_diagnostic(e: &rask_mono::MonomorphizeError) -> Diagnostic {
     match e {
         rask_mono::MonomorphizeError::InstantiationTooDeep { .. } => Diagnostic::error(e.to_string())
             .with_code("E0927")
@@ -889,13 +894,13 @@ fn has_comptime_length(decls: &[Decl]) -> bool {
 fn comptime_diagnostics_for(
     decls: &[Decl],
     typed: &rask_check::TypedProgram,
+    package_modules: HashSet<String>,
     cfg: &CfgConfig,
+    source_files: &[(PathBuf, String)],
 ) -> Vec<Diagnostic> {
-    // T11 tests need neither typecheck output nor monomorphization — the AST
-    // interpreter runs them straight off the decls.
-    let mut diags = evaluate_comptime_tests(decls, typed, Some(cfg));
-
-    if !comptime_eval::has_comptime(decls, typed) && !has_comptime_length(decls) {
+    let mut diags = Vec::new();
+    let has_comptime_test = decls.iter().any(|d| matches!(&d.kind, DeclKind::Test(t) if t.is_comptime));
+    if !comptime_eval::has_comptime(decls, typed) && !has_comptime_length(decls) && !has_comptime_test {
         return diags;
     }
     // `Roots::Analysis`, not `Roots::Main`: a file of `test` blocks
@@ -923,7 +928,7 @@ fn comptime_diagnostics_for(
         // stays quiet about them rather than reporting them twice.
         Err(_) => return diags,
     };
-    diags.extend(fold_comptime(decls, typed, &mono, Some(cfg)).1);
+    diags.extend(fold_comptime(&layout_decls, typed, &mono, &package_modules, &source_map(source_files), Some(cfg), true).1);
     diags
 }
 
@@ -954,8 +959,8 @@ pub fn ownership_diagnostics(
         Ok(mono) => mono,
         Err(e) => return vec![mono_error_diagnostic(&e)],
     };
-    let (folded, _) = fold_comptime(&decls, typed, &mono, Some(cfg));
     let sources = source_map(source_files);
+    let (folded, _) = fold_comptime(&decls, typed, &mono, &package_modules, &sources, Some(cfg), false);
     let input = emit::BackEnd {
         mono: &mono,
         typed,
@@ -1386,7 +1391,7 @@ fn check_package_scoped(
 
     // --- Comptime folds (CT1) and comptime tests (T11) ---
     if !diags.iter().any(|d| matches!(d.severity, Severity::Error)) {
-        diags.extend(comptime_diagnostics_for(&pkg_ctx.all_decls, &typed, &config.cfg));
+        diags.extend(comptime_diagnostics_for(&pkg_ctx.all_decls, &typed, builtin_modules(&pkg_ctx.all_decls), &config.cfg, &source_files));
     }
 
     // --- Ownership verdict, on MIR ---
@@ -1492,7 +1497,7 @@ pub fn compile_package_with(
 /// interpolate an address instead of the string (#905). The checker already
 /// solved it; this copies the answer in, so the declaration says what the
 /// function actually takes.
-fn write_back_inferred_params(decls: &mut [Decl], typed: &TypedProgram) {
+pub(crate) fn write_back_inferred_params(decls: &mut [Decl], typed: &TypedProgram) {
     fn fill(f: &mut rask_ast::decl::FnDecl, typed: &TypedProgram) {
         let Some(solved) = typed.inferred_fn_params.get(&f.name) else {
             return;
@@ -1586,7 +1591,7 @@ fn finalize_compile_inner(
     // those. Running them again was free only in the sense that a comptime test
     // has no side effects — it still interpreted every body twice on `rask run`
     // and `rask build`.
-    let (folded, ct_diags) = fold_comptime(&check.decls, &check.typed, &mono, Some(&config.cfg));
+    let (folded, ct_diags) = fold_comptime(&check.decls, &check.typed, &mono, &package_modules, &source_map(&pkg_source_files), Some(&config.cfg), false);
     // Check folded these same consts a moment ago, so anything it already
     // reported is in `diags` and would print twice. Both passes fold by
     // design — check has to answer "does this compile" without building the
@@ -1620,7 +1625,7 @@ fn finalize_compile_inner(
 
 // The comptime-global evaluator lives in `comptime_eval` — the single source
 // of truth used by both the pipeline (below) and the CLI's test/bench paths.
-pub use crate::comptime_eval::{evaluate_comptime_tests, fold_comptime, interpreter as comptime_interpreter};
+pub use crate::comptime_eval::{fold_comptime, interpreter as comptime_interpreter};
 
 pub(crate) fn is_comptime_init(init: &rask_ast::expr::Expr, decls: &[Decl]) -> bool {
     use rask_ast::expr::ExprKind;

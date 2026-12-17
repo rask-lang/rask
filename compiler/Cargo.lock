@@ -1685,7 +1685,9 @@ dependencies = [
  "cranelift-module",
  "libc",
  "libffi",
+ "rask-ast",
  "rask-codegen",
+ "rask-mir",
  "rask-runtime-sys",
 ]
 

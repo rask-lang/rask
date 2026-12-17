@@ -18,7 +18,15 @@ pub mod targets;
 mod tests;
 pub mod vtable;
 
-pub use module::CodeGenerator;
+pub use builder::arithmetic_fault;
+pub use module::{program_fn_name, program_fn_symbol, CodeGenerator};
+
+/// An arithmetic check that fired (`arithmetic_fault`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArithmeticFault {
+    Overflow,
+    DivisionByZero,
+}
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -64,6 +72,12 @@ pub struct ClifFunction {
     pub signature: cranelift_codegen::ir::Signature,
     /// None for an import: a runtime or C function.
     pub body: Option<cranelift_codegen::ir::Function>,
+    /// Where the body's instructions came from: `SourceLoc` `n` is
+    /// `places[n - 1]`, and 0 is no place.
+    pub places: Vec<rask_ast::Span>,
+    /// The calls the inliner spliced into the body, so a place inside one
+    /// can name the function it came from.
+    pub inlined: Vec<rask_mir::InlineRegion>,
 }
 
 pub struct ClifData {

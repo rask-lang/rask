@@ -1639,6 +1639,11 @@ impl<'a> MirLowerer<'a> {
         if let Some(folded) = self.ctx.folded.nodes.get(&expr.id).cloned() {
             return self.load_folded(&folded, expr.id);
         }
+        if self.ctx.comptime_inline {
+            if let Some(conv) = self.ctx.typed.and_then(|t| t.literal_conversions.get(&expr.id)) {
+                return self.lower_literal_conversion(conv);
+            }
+        }
         // Which expression form we're walking, for the type-coverage report.
         // A `node_types` miss records this, so `RASK_TRACE_TYPE_COVERAGE=1`
         // says which forms the checker doesn't record rather than only how
@@ -2468,10 +2473,47 @@ impl<'a> MirLowerer<'a> {
             Ok((MirOperand::Local(result_local), result_ty))
         }
 
-    /// A `comptime` block the fold has no value for. Every one the program
-    /// contains is folded before lowering or the program doesn't compile, so
-    /// reaching this means a block was made after the fold ran.
-    fn lower_comptime(&mut self, _body: &[Stmt]) -> Result<TypedOperand, LoweringError> {
+    /// A literal its type builds (type.primitives/L9), in a program that runs
+    /// while compiling: a call to the type's conversion with the literal.
+    fn lower_literal_conversion(&mut self, conv: &rask_check::LiteralConversion) -> Result<TypedOperand, LoweringError> {
+        let typed = self.ctx.typed.ok_or_else(|| LoweringError::InvalidConstruct("a literal conversion with no checked program".into()))?;
+        let symbol = typed
+            .types
+            .method_body(&rask_types::Type::Named(conv.ty), &conv.method, None)
+            .and_then(|decl| self.ctx.symbols.of_decl(decl))
+            .map(str::to_string)
+            .ok_or_else(|| {
+                LoweringError::InvalidConstruct(format!(
+                    "`{}.{}` has no body to run while compiling",
+                    typed.types.type_name(conv.ty),
+                    conv.method
+                ))
+            })?;
+        let arg = match conv.value {
+            rask_check::LiteralValue::Int(n) => MirOperand::Constant(MirConst::Int(n)),
+            rask_check::LiteralValue::Float(x) => MirOperand::Constant(MirConst::Float(x)),
+        };
+        let ret_ty = self
+            .signature(&symbol)
+            .map(|s| s.ret_ty.clone())
+            .ok_or_else(|| LoweringError::InvalidConstruct(format!("no signature for `{symbol}`")))?;
+        let result = self.builder.alloc_temp(ret_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(result),
+            func: FunctionRef::rask_body(symbol),
+            args: vec![arg],
+        }));
+        Ok((MirOperand::Local(result), ret_ty))
+    }
+
+    /// A `comptime` block the fold has no value for. In a program that runs
+    /// while compiling, that is its code. Otherwise every block is folded
+    /// before lowering or the program doesn't compile, so reaching this means
+    /// a block was made after the fold ran.
+    fn lower_comptime(&mut self, body: &[Stmt]) -> Result<TypedOperand, LoweringError> {
+        if self.ctx.comptime_inline {
+            return self.lower_block(body);
+        }
         Err(LoweringError::InvalidConstruct(
             "a `comptime` block reached lowering without a value: it was made after \
              the compile-time fold ran, so nothing computed it"

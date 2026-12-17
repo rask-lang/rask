@@ -19,6 +19,7 @@ mod ct;
 mod exec;
 mod ffi;
 mod load;
+pub mod memory;
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CString};
@@ -26,7 +27,7 @@ use std::sync::{OnceLock, RwLock};
 
 use cranelift_codegen::ir;
 
-pub use ct::{Allowed, Limits, Stop};
+pub use ct::{Allowed, Frame, Limits, Stop};
 pub use load::LoadError;
 
 /// A loaded program. Leaked: C holds pointers into it (data, trampolines)
@@ -50,6 +51,10 @@ struct Func {
     name: String,
     sig: ir::Signature,
     body: Option<ir::Function>,
+    /// `SourceLoc` `n` of the body is `places[n - 1]`.
+    places: Vec<rask_ast::Span>,
+    /// The calls inlined into the body.
+    inlined: Vec<rask_mir::InlineRegion>,
     decoded: OnceLock<Result<exec::Decoded, String>>,
     native: OnceLock<Result<ffi::NativeFn, String>>,
     trampoline: OnceLock<Result<usize, String>>,
@@ -95,15 +100,65 @@ pub fn call_comptime(program: &'static Program, name: &str, limits: &Limits<'_>)
     };
     ct::run(limits, || match exec::call(program, idx, &[]) {
         Ok(_) => Ok(()),
-        Err(Trap::Panic { msg, .. }) => {
+        Err(Trap::Panic { msg, located }) => {
             // SAFETY: a malloc'd C string, owned here.
             let text = unsafe { std::ffi::CStr::from_ptr(msg) }.to_string_lossy().into_owned();
             unsafe { libc::free(msg as *mut c_void) };
-            Err(Stop::Panic(text))
+            let trace = ct::take_trace()
+                .into_iter()
+                .flat_map(|(idx, loc)| {
+                    let f = &program.funcs[idx];
+                    let at = loc.checked_sub(1).and_then(|i| f.places.get(i as usize)).copied();
+                    frames(f, at)
+                })
+                .collect();
+            Err(Stop::Panic { message: strip_location(text, located != 0), trace })
         }
         Err(Trap::Fatal(msg)) => Err(Stop::Fault(msg)),
         Err(Trap::Stop(stop)) => Err(stop),
     })
+}
+
+/// The frames a place in `f` stands for, innermost first: the functions
+/// inlined around it, then `f` itself at the outermost inlined call.
+///
+/// A region is known by the callee's body, so a function inlined at two
+/// calls in `f` names the first of them: the function is right, the call
+/// may not be.
+fn frames(f: &Func, at: Option<rask_ast::Span>) -> Vec<Frame> {
+    let name = rask_codegen::program_fn_name(&f.name).to_string();
+    let Some(at) = at else {
+        return vec![Frame { function: name, at: None }];
+    };
+    let within = |outer: rask_ast::Span, s: rask_ast::Span| {
+        outer.file_id == s.file_id && outer.start <= s.start && s.end <= outer.end && outer.end > 0
+    };
+    let mut around: Vec<&rask_mir::InlineRegion> = f.inlined.iter().filter(|r| within(r.callee_body_span, at)).collect();
+    around.sort_by_key(|r| r.callee_body_span.end - r.callee_body_span.start);
+    around.dedup_by_key(|r| r.callee_body_span);
+    let mut out = Vec::new();
+    let mut here = at;
+    for r in around {
+        out.push(Frame { function: r.callee_name.clone(), at: Some(here) });
+        here = r.call_site;
+    }
+    out.push(Frame { function: name, at: Some(here) });
+    out
+}
+
+/// A located panic's text is `file:line: message` (`rask_panic_at`); the
+/// file can hold colons, the line can't. The trace says where instead.
+fn strip_location(text: String, located: bool) -> String {
+    if located {
+        let bytes = text.as_bytes();
+        for (i, _) in text.match_indices(':') {
+            let digits = bytes[i + 1..].iter().take_while(|b| b.is_ascii_digit()).count();
+            if digits > 0 && text[i + 1 + digits..].starts_with(": ") {
+                return text[i + 3 + digits..].to_string();
+            }
+        }
+    }
+    text
 }
 
 /// The address of data object `name` in a loaded program, to read what a
