@@ -695,11 +695,11 @@ fn udp_bytes(v: Option<&Value>) -> Vec<u8> {
 }
 
 fn some(v: Value) -> Value {
-    Value::Enum { name: "Option".to_string(), variant: "Some".to_string(), fields: vec![v], variant_index: 0, origin: None }
+    Value::Enum { name: "Option".to_string(), variant: "Some".to_string(), fields: vec![v], variant_index: 0, origin: None, type_args: None }
 }
 
 fn none() -> Value {
-    Value::Enum { name: "Option".to_string(), variant: "None".to_string(), fields: vec![], variant_index: 1, origin: None }
+    Value::Enum { name: "Option".to_string(), variant: "None".to_string(), fields: vec![], variant_index: 1, origin: None, type_args: None }
 }
 
 /// One datagram, waiting in a task the way a cancel can interrupt.

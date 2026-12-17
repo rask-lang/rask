@@ -118,7 +118,7 @@ impl Interpreter {
                 }
                 Ok(Value::new_struct(name, out, None))
             }
-            Value::Enum { name, variant, fields, variant_index, origin } => {
+            Value::Enum { name, variant, fields, variant_index, origin, type_args } => {
                 if self.writes_itself(name) {
                     let wire = self.call_rask_method(name, "encode", value.clone(), vec![], None)?;
                     return self.written_as(&wire);
@@ -133,6 +133,7 @@ impl Interpreter {
                     fields: mapped,
                     variant_index: *variant_index,
                     origin: origin.clone(),
+                    type_args: type_args.clone(),
                 })
             }
             Value::Vec(v) => {
@@ -816,7 +817,7 @@ fn value_to_json(
                 name: name.clone(),
                 variant: variant.clone(),
                 fields: fields.clone(),
-                variant_index: *variant_index, origin: None,
+                variant_index: *variant_index, origin: None, type_args: None,
             })
         }
         // std.encoding/E22-E25: unit and tuple-shaped variants. A struct-shaped

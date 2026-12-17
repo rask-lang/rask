@@ -40,6 +40,7 @@ fn dummy_value(type_name: &str) -> Value {
                 name: "Node".to_string(),
                 fields: Default::default(),
                 resource_id: None,
+                type_args: None,
             }));
             rack.lock().unwrap().insert(Arc::clone(&node));
             Value::Link { rack_id, node }
@@ -56,7 +57,7 @@ fn dummy_value(type_name: &str) -> Value {
             name: "JsonValue".to_string(),
             variant: "Null".to_string(),
             fields: vec![],
-            variant_index: 0, origin: None,
+            variant_index: 0, origin: None, type_args: None,
         },
         "Duration" => Value::Duration(0),
         "Instant" => Value::Instant(std::time::Instant::now()),
@@ -136,6 +137,7 @@ fn rask_implemented_types_have_no_rust_copy() {
                     fields: vec![],
                     variant_index: 0,
                     origin: None,
+                    type_args: None,
                 }
             } else {
                 Value::new_struct(name.to_string(), IndexMap::new(), None)

@@ -392,12 +392,13 @@ fn tuple_nulled(v: &Value, rack_id: u32, dead: &Arc<Mutex<StructData>>) -> Optio
         return None;
     }
     Some(match v {
-        Value::Enum { name, variant, variant_index, origin, .. } => Value::Enum {
+        Value::Enum { name, variant, variant_index, origin, type_args, .. } => Value::Enum {
             name: name.clone(),
             variant: variant.clone(),
             fields: rebuilt,
             variant_index: *variant_index,
             origin: origin.clone(),
+            type_args: type_args.clone(),
         },
         _ => Value::tuple(rebuilt),
     })
@@ -935,7 +936,7 @@ fn null_foreign(value: &Value, rack_id: u32) -> Option<Value> {
                 .collect();
             changed.then(|| Value::tuple(next))
         }
-        Value::Enum { name, variant, fields, variant_index, origin } => {
+        Value::Enum { name, variant, fields, variant_index, origin, type_args } => {
             if is_foreign_link(value, rack_id) {
                 return Some(Value::none());
             }
@@ -954,6 +955,7 @@ fn null_foreign(value: &Value, rack_id: u32) -> Option<Value> {
                 fields: next,
                 variant_index: *variant_index,
                 origin: origin.clone(),
+                type_args: type_args.clone(),
             })
         }
         _ => None,
@@ -1135,7 +1137,7 @@ fn rewrite_links(
         }
         // An edge field is `Link<T>?`, so the common case arrives wrapped in an
         // Option rather than bare. Enum payloads generally: rewrite each field.
-        Value::Enum { name, variant, fields, variant_index, origin } => {
+        Value::Enum { name, variant, fields, variant_index, origin, type_args } => {
             let mut changed = false;
             let next: Vec<Value> = fields
                 .iter()
@@ -1153,6 +1155,7 @@ fn rewrite_links(
                 fields: next,
                 variant_index: *variant_index,
                 origin: origin.clone(),
+                type_args: type_args.clone(),
             })
         }
         // A struct value inside a node field. `StructData::clone` copies the field

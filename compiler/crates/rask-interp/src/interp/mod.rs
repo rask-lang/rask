@@ -82,6 +82,7 @@ pub(crate) fn range_struct(
         name: "Range".to_string(),
         fields,
         resource_id: None,
+        type_args: None,
     })))
 }
 
@@ -538,13 +539,52 @@ impl Interpreter {
     /// The generic frame for `object.method(…)` written at `call`, whose
     /// receiver's type also binds the type parameters of the block the method
     /// is declared in.
+    ///
+    /// A receiver typed `any I` says nothing about them: the value `receiver`
+    /// evaluated to does. A `Sq<i64>` remembers `T = i64` from the literal
+    /// that built it, so `name_of<T>()` in its `Shape` methods reads `i64`
+    /// however the call reached it (#1764).
     pub(crate) fn method_call_generics(
         &self,
         call: rask_ast::NodeId,
         object: rask_ast::NodeId,
         method: &str,
+        receiver: &Value,
     ) -> GenericFrame {
-        self.generic_frame_for_call(call, Some((object, method)))
+        let frame = self.generic_frame_for_call(call, Some((object, method)));
+        if !matches!(self.node_types.get(&object), Some(rask_types::Type::InterfaceObject { .. })) {
+            return frame;
+        }
+        let Some(dynamic) = self.value_receiver_type(receiver) else { return frame };
+        let mut merged: HashMap<String, rask_types::Type> =
+            self.receiver_type_params(&dynamic, method).into_iter().collect();
+        if let Some(own) = frame {
+            merged.extend(own.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        (!merged.is_empty()).then(|| Arc::new(merged))
+    }
+
+    /// A generic struct or enum value's own type, `Sq<i64>`, from what it
+    /// remembers its parameters stand for.
+    fn value_receiver_type(&self, receiver: &Value) -> Option<rask_types::Type> {
+        let (name, bound) = match receiver {
+            Value::Struct(s) => {
+                let data = s.lock().unwrap();
+                (data.name.clone(), data.type_args.clone()?)
+            }
+            Value::Enum { name, type_args, .. } => (name.clone(), type_args.clone()?),
+            _ => return None,
+        };
+        let params = match (self.struct_decls.get(&name), self.enums.get(&name)) {
+            (Some(s), _) => &s.type_params,
+            (None, Some(e)) => &e.type_params,
+            (None, None) => return None,
+        };
+        let args = params
+            .iter()
+            .map(|p| bound.get(&p.name).map(|t| rask_types::GenericArg::Type(Box::new(t.clone()))))
+            .collect::<Option<Vec<_>>>()?;
+        Some(rask_types::Type::UnresolvedGeneric { name, args })
     }
 
     /// Does the closure literal `id`, built here, have to stay on this task?
@@ -1101,6 +1141,33 @@ impl Interpreter {
                 None => v,
             })
             .collect()
+    }
+
+    /// A variant of the declared enum `enum_name`, built at `at`. A generic
+    /// enum's value keeps what the checker's type there binds its parameters
+    /// to, for methods called through `any I` (#1764).
+    pub(crate) fn declared_variant(
+        &self,
+        enum_name: &str,
+        variant: &str,
+        fields: Vec<Value>,
+        variant_index: u32,
+        at: rask_ast::NodeId,
+    ) -> Value {
+        let type_args = self
+            .enums
+            .get(enum_name)
+            .and_then(|d| self.literal_type_args(at, &d.type_params))
+            .filter(|a| !a.is_empty())
+            .map(Arc::new);
+        Value::Enum {
+            name: enum_name.to_string(),
+            variant: variant.to_string(),
+            fields,
+            variant_index,
+            origin: None,
+            type_args,
+        }
     }
 
     /// What a generic struct literal's type binds each of the struct's

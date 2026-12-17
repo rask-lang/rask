@@ -181,6 +181,7 @@ impl Interpreter {
                     fields: args,
                     variant_index: *variant_index,
                     origin: None,
+                    type_args: None,
                 })
             }
             closure @ Value::Closure { .. } => {
@@ -766,6 +767,7 @@ impl Interpreter {
             fields,
             variant_index: index as u32,
             origin: None,
+            type_args: None,
         })
     }
 

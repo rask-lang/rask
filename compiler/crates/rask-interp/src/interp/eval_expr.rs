@@ -133,6 +133,7 @@ impl Interpreter {
             fields: vec![inner],
             variant_index,
             origin: None,
+            type_args: None,
         }
     }
 
@@ -773,12 +774,7 @@ impl Interpreter {
                     if let Some((vidx, variant)) = enum_decl.variants.iter().enumerate().find(|(_, v)| v.name == *field) {
                         let field_count = variant.fields.len();
                         if field_count == 0 {
-                            return Ok(Value::Enum {
-                                name: type_name.clone(),
-                                variant: field.to_string(),
-                                fields: vec![],
-                                variant_index: vidx as u32, origin: None,
-                            });
+                            return Ok(self.declared_variant(type_name, field, vec![], vidx as u32, node));
                         } else {
                             return Ok(Value::EnumConstructor {
                                 enum_name: type_name.clone(),
@@ -1466,12 +1462,16 @@ impl Interpreter {
                 }
                 // `Sh.Opt([1], 3)`: each payload takes the optional layers
                 // its declared type has beyond the argument's own.
-                let arg_vals = match &func_val {
-                    Value::EnumConstructor { enum_name, variant_index, .. } => {
-                        self.wrap_variant_payload(enum_name, *variant_index, arg_vals, &places.depths, expr.id)
+                if let Value::EnumConstructor { enum_name, variant_name, field_count, variant_index } = &func_val {
+                    if arg_vals.len() != *field_count {
+                        return Err(RuntimeDiagnostic::new(
+                            RuntimeError::ArityMismatch { expected: *field_count, got: arg_vals.len() },
+                            expr.span,
+                        ));
                     }
-                    _ => arg_vals,
-                };
+                    let fields = self.wrap_variant_payload(enum_name, *variant_index, arg_vals, &places.depths, expr.id);
+                    return Ok(self.declared_variant(enum_name, variant_name, fields, *variant_index, expr.id));
+                }
                 if let Value::Function { name, .. } = &func_val {
                     if let Some(decl) = self.functions.get(name) {
                         let callee = decl.name.clone();
@@ -1553,7 +1553,7 @@ impl Interpreter {
                                     name: name.clone(),
                                     variant: v.name.clone(),
                                     fields: vec![],
-                                    variant_index: idx as u32, origin: None,
+                                    variant_index: idx as u32, origin: None, type_args: None,
                                 }
                             }).collect();
                             return Ok(Value::vec(values));
@@ -1591,6 +1591,7 @@ impl Interpreter {
                                             fields: vec![],
                                             variant_index: idx as u32,
                                             origin: None,
+                                            type_args: None,
                                         }));
                                 }
                             }
@@ -1618,12 +1619,7 @@ impl Interpreter {
                             // type has beyond its own, as a named payload does.
                             let depths: Vec<_> = args.iter().map(|a| self.static_option_depth(&a.expr)).collect();
                             let fields = self.wrap_variant_payload(name, vidx as u32, arg_vals, &depths, expr.id);
-                            return Ok(Value::Enum {
-                                name: name.clone(),
-                                variant: method.clone(),
-                                fields,
-                                variant_index: vidx as u32, origin: None,
-                            });
+                            return Ok(self.declared_variant(name, method, fields, vidx as u32, expr.id));
                         }
                     }
 
@@ -1969,7 +1965,7 @@ impl Interpreter {
                 // and restored around the call so an error swallowed inside it
                 // can't leave a stale span for something later (#1110).
                 let outer = self.failed_call_span.take();
-                let generics = self.method_call_generics(expr.id, object.id, &method);
+                let generics = self.method_call_generics(expr.id, object.id, &method, &receiver);
                 let mut slots = vec![receiver_place];
                 slots.extend(arg_places.slots);
                 let mut depths = vec![None];
@@ -2297,12 +2293,7 @@ impl Interpreter {
                                 depths.push(self.static_option_depth(&f.value));
                             }
                             let payload = self.wrap_variant_payload(enum_name, idx as u32, payload, &depths, expr.id);
-                            return Ok(Value::enum_with_index(
-                                enum_name.to_string(),
-                                variant_name.to_string(),
-                                payload,
-                                idx as u32,
-                            ));
+                            return Ok(self.declared_variant(enum_name, variant_name, payload, idx as u32, expr.id));
                         }
                     }
                 }
@@ -2324,19 +2315,22 @@ impl Interpreter {
                 // wrapped here, the same way an annotated binding is — without
                 // it `Holder { slot: 77 }` stored a raw 77 and `h.slot?` then
                 // complained the value wasn't an optional at all (#376).
-                let field_types = self
+                let decl = self
                     .struct_decls
                     .get(&decl_name)
-                    .or_else(|| self.struct_decls.get(&concrete_name))
-                    .map(|d| {
-                        // A generic struct's fields are written in its own
-                        // parameters, which this literal's type binds:
-                        // `Slot<i64?> { v: none }` fills a `T?` that is `i64??`.
-                        let frame = self.literal_type_args(expr.id, &d.type_params);
-                        d.fields.iter()
-                            .map(|f| (f.name.clone(), self.fill_type_params(&f.ty, frame.as_ref())))
-                            .collect::<Vec<_>>()
-                    });
+                    .or_else(|| self.struct_decls.get(&concrete_name));
+                // What this literal's type binds the struct's parameters to.
+                // The value keeps it, for methods called through `any I`.
+                let type_args = decl.and_then(|d| self.literal_type_args(expr.id, &d.type_params));
+                let field_types = decl.map(|d| {
+                    // A generic struct's fields are written in its own
+                    // parameters, which this literal's type binds:
+                    // `Slot<i64?> { v: none }` fills a `T?` that is `i64??`.
+                    d.fields.iter()
+                        .map(|f| (f.name.clone(), self.fill_type_params(&f.ty, type_args.as_ref())))
+                        .collect::<Vec<_>>()
+                });
+                let type_args = type_args.filter(|a| !a.is_empty()).map(Arc::new);
                 for field in fields {
                     let value = self.eval_owned(&field.value)?;
                     let value = match field_types.as_ref()
@@ -2360,7 +2354,7 @@ impl Interpreter {
                     None
                 };
 
-                let built = Value::new_struct(concrete_name, field_values, resource_id);
+                let built = Value::new_generic_struct(concrete_name, field_values, resource_id, type_args);
                 // `World { entities: store, player: link }` — edges born with
                 // the struct. Record them so a later delete can null them.
                 crate::rack::register_nested(&built);
@@ -2387,12 +2381,7 @@ impl Interpreter {
                         {
                             let field_count = variant.fields.len();
                             if field_count == 0 {
-                                return Ok(Value::Enum {
-                                    name: enum_name.to_string(),
-                                    variant: field.clone(),
-                                    fields: vec![],
-                                    variant_index: vidx as u32, origin: None,
-                                });
+                                return Ok(self.declared_variant(enum_name, field, vec![], vidx as u32, expr.id));
                             } else {
                                 return Ok(Value::EnumConstructor {
                                     enum_name: enum_name.to_string(),
@@ -3654,6 +3643,7 @@ impl Interpreter {
             name: annotation.to_string(),
             fields,
             resource_id: None,
+            type_args: None,
         })))
     }
 }

@@ -491,6 +491,7 @@ mod tests {
             name: "Box2".into(),
             fields: [("n".to_string(), int(1))].into_iter().collect(),
             resource_id: None,
+            type_args: None,
         };
         let s = Arc::new(Mutex::new(data));
         let mut env = Environment::new();

@@ -1016,6 +1016,10 @@ pub struct StructData {
     pub fields: IndexMap<String, Value>,
     /// Resource tracking ID (Some for @resource types).
     pub resource_id: Option<u64>,
+    /// What a generic struct's parameters stand for in this value: `T = i64`
+    /// for a `Sq<i64>`. A method called through `any Shape` reads them here,
+    /// since the receiver's static type no longer says (#1764).
+    pub type_args: GenericFrame,
 }
 
 /// A Map key: the value, and what its type's own `hash` said about it.
@@ -1255,6 +1259,9 @@ pub enum Value {
         variant_index: u32,
         /// Error origin: `"file.rk:42"` — set by `try` at first propagation (ER15).
         origin: Option<Arc<str>>,
+        /// What a generic enum's parameters stand for in this value, as
+        /// `StructData::type_args` (#1764). `None` for the stdlib's enums.
+        type_args: GenericFrame,
     },
     /// Function reference
     Function {
@@ -1548,6 +1555,7 @@ impl Value {
             fields,
             variant_index: tag,
             origin: None,
+            type_args: None,
         }
     }
 
@@ -1596,12 +1604,22 @@ impl Value {
 
     /// Create a new struct value wrapped in Arc<Mutex<>>.
     pub fn new_struct(name: String, fields: IndexMap<String, Value>, resource_id: Option<u64>) -> Self {
-        Value::Struct(Arc::new(Mutex::new(StructData { name, fields, resource_id })))
+        Value::Struct(Arc::new(Mutex::new(StructData { name, fields, resource_id, type_args: None })))
+    }
+
+    /// A struct value of a generic type, with what its parameters stand for.
+    pub fn new_generic_struct(
+        name: String,
+        fields: IndexMap<String, Value>,
+        resource_id: Option<u64>,
+        type_args: GenericFrame,
+    ) -> Self {
+        Value::Struct(Arc::new(Mutex::new(StructData { name, fields, resource_id, type_args })))
     }
 
     /// Create an enum value with an explicit variant index for ordering.
     pub fn enum_with_index(name: String, variant: String, fields: Vec<Value>, variant_index: u32) -> Self {
-        Value::Enum { name, variant, fields, variant_index, origin: None }
+        Value::Enum { name, variant, fields, variant_index, origin: None, type_args: None }
     }
 
     /// Get the type name for error messages.
@@ -1677,14 +1695,15 @@ impl Value {
                 let fields: IndexMap<String, Value> = guard.fields.iter()
                     .map(|(k, v)| (k.clone(), v.copy_on_bind()))
                     .collect();
-                Value::new_struct(guard.name.clone(), fields, guard.resource_id)
+                Value::new_generic_struct(guard.name.clone(), fields, guard.resource_id, guard.type_args.clone())
             }
-            Value::Enum { name, variant, fields, variant_index, origin } => Value::Enum {
+            Value::Enum { name, variant, fields, variant_index, origin, type_args } => Value::Enum {
                 name: name.clone(),
                 variant: variant.clone(),
                 fields: fields.iter().map(|f| f.copy_on_bind()).collect(),
                 variant_index: *variant_index,
                 origin: origin.clone(),
+                type_args: type_args.clone(),
             },
             Value::Nominal { type_name, inner } => Value::Nominal {
                 type_name: type_name.clone(),
@@ -1741,15 +1760,16 @@ impl Value {
                 let deep_fields: IndexMap<String, Value> = guard.fields.iter()
                     .map(|(k, v)| (k.clone(), v.deep_clone()))
                     .collect();
-                Value::new_struct(guard.name.clone(), deep_fields, guard.resource_id)
+                Value::new_generic_struct(guard.name.clone(), deep_fields, guard.resource_id, guard.type_args.clone())
             }
-            Value::Enum { name, variant, fields, variant_index, origin } => {
+            Value::Enum { name, variant, fields, variant_index, origin, type_args } => {
                 Value::Enum {
                     name: name.clone(),
                     variant: variant.clone(),
                     fields: fields.iter().map(Value::deep_clone).collect(),
                     variant_index: *variant_index,
                     origin: origin.clone(),
+                    type_args: type_args.clone(),
                 }
             }
             Value::Cell(c) => {
