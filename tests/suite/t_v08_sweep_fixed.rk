@@ -91,6 +91,54 @@ func bump_then_panic(s: Shared<i64>) -> i64 {
     return 1
 }
 
+struct BigErr {
+    a: i64
+    b: i64
+    c: i64
+    msg: string
+}
+
+BigErr implements Error {
+    func message(self) -> string {
+        return "big {self.a}"
+    }
+}
+
+func f2(n: i64) -> i64 or BigErr {
+    if n < 0 {
+        return BigErr(a: n, b: 2, c: 3, msg: "m")
+    }
+    return n
+}
+
+func boxer(x: i64) -> i64 or Error {
+    return try f2(x)
+}
+
+func box_via_closure(n: i64) -> i64 or Error {
+    let g = |x: i64| -> i64 or Error { return boxer(x) }
+    return try g(n)
+}
+
+func box_via_vec(n: i64) -> i64 or Error {
+    mut fs: Vec<|i64| -> i64 or Error> = Vec.new()
+    fs.push(|x: i64| -> i64 or Error { return try boxer(x) })
+    mut total = 0
+    for f in fs {
+        total += try f(n)
+    }
+    return total
+}
+
+func box_via_take(n: i64) -> i64 or Error {
+    let h = |take r: (i64 or Error)| { return r }
+    return try h(boxer(n))
+}
+
+func ignores(take r: (i64 or Error)) -> i64 {
+    return 1
+}
+
 func main() {}
 
 test "#1835 nested variants in an or-pattern" {
@@ -156,4 +204,12 @@ test "#1879 a panic inside a write block keeps the write" {
     with s.read() as v {
         assert v == 1
     }
+}
+
+test "#1780 boxed errors through closures, a discard and take params are freed" {
+    assert !(box_via_closure(-1) is i64)
+    assert !(box_via_vec(-1) is i64)
+    let _ = boxer(-1)
+    assert !(box_via_take(-1) is i64)
+    assert ignores(boxer(-1)) == 1
 }
