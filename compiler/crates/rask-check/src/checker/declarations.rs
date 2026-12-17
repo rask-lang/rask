@@ -72,6 +72,53 @@ impl TypeChecker {
         }
     }
 
+    /// AT4 for the conformances a primitive has without an `extend` block
+    /// (`primitive_conformances`): `f64` is `Mul` by the compiler's say-so,
+    /// so its `Out` is `Mul`'s default, `Self`, which is `f64`. Nothing
+    /// filed one, so `T.Out` at `T = f64` had no answer: the checker called
+    /// it `f64.Out` and lowering made it a pointer, and `square(2.5)` came
+    /// back 6 (#1762). A binding a written `extend` filed stays.
+    pub(super) fn file_primitive_assoc_defaults(&mut self) {
+        let mut filed = Vec::new();
+        for name in super::type_table::PRIMITIVE_CONFORMANCE_TARGETS {
+            let (Some(id), Ok(prim)) =
+                (self.types.primitive_id(name), resolve_type_expr(&TypeExpr::named(*name), &self.types))
+            else {
+                continue;
+            };
+            for iface in crate::interfaces::primitive_conformances(&prim) {
+                let interface = TypeExpr::named(*iface);
+                let Some(TypeDef::Interface { assoc_types, .. }) =
+                    self.types.interface_decl(&interface).and_then(|i| self.types.get(i))
+                else {
+                    continue;
+                };
+                for a in assoc_types {
+                    let Some(default) = &a.default else { continue };
+                    let ty = if default.is_name("Self") {
+                        prim.clone()
+                    } else {
+                        match resolve_type_expr(default, &self.types) {
+                            Ok(ty) => ty,
+                            Err(_) => continue,
+                        }
+                    };
+                    filed.push((id, interface.clone(), a.name.clone(), ty));
+                }
+            }
+        }
+        // Filed under the exact conformance (`Mul<i64>` for `i64`): `i64`'s
+        // written `Mul<Duration>` answers a bare `Mul` lookup too, when it's
+        // the only one filed, and is no reason to leave this one out.
+        for (id, interface, assoc, ty) in filed {
+            let key = self.types.applied_conformance_key(&interface, &self.types.type_name(id));
+            let written = self.types.assoc_bindings.get(&(id, key)).is_some_and(|m| m.contains_key(&assoc));
+            if !written {
+                self.types.record_assoc_binding(id, &interface, &assoc, ty);
+            }
+        }
+    }
+
     /// type.generics/GT7: a type with more than one conformance of a generic
     /// interface keeps one method per conformance, filed under a name of its
     /// own (`render$0`, `render$1`, in declaration order). The declarations

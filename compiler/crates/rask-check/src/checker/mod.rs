@@ -963,6 +963,7 @@ impl TypeChecker {
             })
             .collect();
         self.collect_type_declarations(decls);
+        self.file_primitive_assoc_defaults();
         self.file_conformance_methods();
         self.extern_c_fns = decls
             .iter()
@@ -1723,6 +1724,7 @@ pub fn typecheck(
     checker.types.stdlib_mode = true;
     checker.collect_type_declarations(stdlib_decls);
     checker.types.stdlib_mode = false;
+    checker.file_primitive_assoc_defaults();
     // The stdlib's bodies are compiled into every program, so they're checked
     // with it. Without that, everything downstream sees them as untyped and
     // lowering has to guess what a call inside them refers to (#425).
