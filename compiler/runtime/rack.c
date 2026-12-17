@@ -669,15 +669,38 @@ static int holder_names(int32_t kind, void *holder, void *target) {
     return c.found;
 }
 
+// Does anything outside a rack's own nodes hold `target` through a slot
+// record? A write through a pointer into a container entry records the slot,
+// not the container, when no loan (below) was open around it: a closure that
+// captured a `with` binding, a `mutate` argument reached through an array
+// inside the element (#1818). Those entries were never counted.
+static int has_slot_records(void *target) {
+    for (RackEdge *e = node_of(target)->heap_in; e; e = e->next) {
+        if (e->kind == RACK_EDGE_SLOT) return 1;
+    }
+    return 0;
+}
+
 // `checked`: the entry that held `target` has really left. A loan (below)
 // takes an entry's count away while the entry still names its targets, so it
 // passes 0 and skips the check.
+//
+// A count that reaches zero drops the record, unless the node also has slot
+// records: then an uncounted entry may still name it, so the container is
+// scanned, and the record stays while one does. Workaround (#2334): the
+// stores that leave those entries uncounted should be counted instead. Popping and deleting nodes
+// nothing else holds stays linear; only nodes some slot also names pay for the
+// scan.
 static void holder_uncount_as(int32_t kind, void *holder, void *target, int checked) {
     if (rask_link_is_none(target)) return;
     RaskRack *r = node_of(target)->rack;
     if (!r) return;
     HeapEdge *h = index_find(r, kind, holder, target);
     if (!h || --h->uses > 0) return;
+    if (checked && has_slot_records(target) && holder_names(kind, holder, target)) {
+        h->uses = 1;
+        return;
+    }
     index_remove(r, h);
     if (checked && rack_check_on() && holder_names(kind, holder, target)) {
         rask_panic("rack: a container's edge record ran out while an entry still names its node");

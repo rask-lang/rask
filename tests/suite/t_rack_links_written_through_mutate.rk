@@ -174,3 +174,42 @@ test "modify closures" {
     assert w[0].id == 1
     assert m.len() == 0
 }
+
+// Two more ways in that skipped the count: a closure that writes through
+// a `with` binding it captured, and a `mutate` argument that is an array
+// slot inside an element. The runtime keeps an entry it can still see
+// pointing at the node rather than trusting the count alone.
+struct Hold {
+    arr: [Cur; 2]
+}
+
+test "a closure writing through a with binding" {
+    mut g: Rack<Nd> = Rack.new()
+    let a = g.insert(Nd(id: 1))
+    let b = g.insert(Nd(id: 2))
+    mut v: Vec<Cur> = Vec.new()
+    v.push(Cur(tag: 10, at: b))
+    v.push(Cur(tag: 11, at: a))
+    with v[1] as c {
+        let f = |to: Link<Nd>| setit(mutate c, to)
+        f(b)
+    }
+    v.remove(0)
+    g.delete(b)
+    let _c = g.insert(Nd(id: 99))
+    assert !names(v[0])
+}
+
+test "an array slot inside an element" {
+    mut g: Rack<Nd> = Rack.new()
+    let a = g.insert(Nd(id: 1))
+    let b = g.insert(Nd(id: 2))
+    mut v: Vec<Hold> = Vec.new()
+    v.push(Hold(arr: [Cur(tag: 0, at: b), Cur(tag: 0, at: none)]))
+    v.push(Hold(arr: [Cur(tag: 1, at: a), Cur(tag: 1, at: a)]))
+    setit(mutate v[1].arr[1], b)
+    v.remove(0)
+    g.delete(b)
+    let _c = g.insert(Nd(id: 99))
+    assert !names(v[0].arr[1])
+}
