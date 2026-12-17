@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: the payload of a `mutate` optional or result parameter given away
+//
+// The caller gets a `mutate` parameter back when the call returns, payload
+// included. `o? as v` and `o!` read the payload where `o` keeps it, so handing
+// it to a `take` left the caller holding a Vec that was gone: the interpreter
+// printed 1, native printed 0 (#2241). The borrowed form was already refused.
+
+func eat(take v: Vec<string>) -> string {
+    return v[0]
+}
+
+func bound(mutate o: Vec<string>?) -> string {
+    if o? as v {
+        // ERROR: `v` is part of `o`, lent with mutate [E0899]
+        return eat(v)
+    }
+    return "none"
+}
+
+func forced(mutate o: Vec<string>?) -> string {
+    // ERROR: `o!` is part of `o`, lent with mutate [E0899]
+    return eat(o!)
+}
+
+func result(mutate r: Vec<string> or Error) -> string {
+    // ERROR: `r!` is part of `r`, lent with mutate [E0899]
+    return eat(r!)
+}
+
+// Moving the whole parameter out and putting a value back is fine.
+func swapped(mutate o: Vec<string>?) -> string {
+    let held = o
+    o = none
+    if held? as v {
+        return eat(v)
+    }
+    return "none"
+}
+
+// A Copy payload is read, not given away.
+func counted(mutate o: i64?) -> i64 {
+    if o? as n {
+        return n
+    }
+    return 0
+}
+
+// Reading the payload in place is fine.
+func peek(mutate o: Vec<string>?) -> usize {
+    if o? as v {
+        return v.len()
+    }
+    return 0
+}
+
+func make() -> Vec<string> or Error {
+    return ["b"]
+}
+
+func main() {
+    mut z: Vec<string>? = ["a"]
+    println(bound(mutate z))
+    println(forced(mutate z))
+    mut r = make()
+    println(result(mutate r))
+    println(swapped(mutate z))
+    mut n: i64? = 3
+    println("{counted(mutate n)}")
+    println("{peek(mutate z)}")
+}
