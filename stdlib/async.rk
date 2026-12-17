@@ -133,15 +133,15 @@ extend Channel<T> {
     /// Create a buffered channel with the given capacity.
     ///
     /// The channel knows what an element owns, so a value nobody received is
-    /// dropped with the channel, and whether it holds a rack, so a value is
-    /// cut loose from the sender as it goes in (mem.racks/RK24).
+    /// dropped with the channel, and whether it may carry a rack, so a value
+    /// is cut loose from the sender as it goes in (mem.racks/RK24).
     @native("rask_channel_new_ptr")
-    @runtime_args(size(T), capacity, holds_rack(T), desc(T))
+    @runtime_args(size(T), capacity, cut_on_crossing(T), desc(T))
     public func buffered(capacity: u64) -> (Sender<T>, Receiver<T>) {}
 
     /// Create an unbuffered (synchronous) channel.
     @native("rask_channel_new_unbuffered")
-    @runtime_args(size(T), holds_rack(T), desc(T))
+    @runtime_args(size(T), cut_on_crossing(T), desc(T))
     public func unbuffered() -> (Sender<T>, Receiver<T>) {}
 }
 

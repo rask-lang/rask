@@ -18,10 +18,11 @@ use rask_stdlib::{FactOf, RuntimeArg, TypeFact};
 #[derive(Clone)]
 pub(super) struct TypeArg {
     pub mir: MirType,
-    /// Whether a value of it holds a rack anywhere: itself, a field, an
-    /// element. The MIR type can't say (a `Vec<Rack<T>>` is a `Vec`), so it
-    /// is read off the checker's type; `None` where there is none.
-    pub holds_rack: Option<bool>,
+    /// Whether a value of it may carry a rack anywhere: itself, a field, an
+    /// element, inside an `any I` box. The MIR type can't say (a
+    /// `Vec<Rack<T>>` is a `Vec`), so it is read off the checker's type;
+    /// `None` where there is none.
+    pub cut_on_crossing: Option<bool>,
 }
 
 /// What `runtime_call_args` built.
@@ -80,7 +81,7 @@ impl MirLowerer<'_> {
             .map(|t| match t {
                 Some(t) if !matches!(t, Type::Var(_)) => Some(TypeArg {
                     mir: self.ctx.type_to_mir(&t),
-                    holds_rack: Some(self.ctx.type_defs.holds_rack(&t)),
+                    cut_on_crossing: Some(self.ctx.type_defs.cut_on_crossing(&t)),
                 }),
                 _ => None,
             })
@@ -132,11 +133,11 @@ impl MirLowerer<'_> {
                             "stdlib call at {call:?}: no type for type argument {p}"
                         ))
                     };
-                    if fact == TypeFact::HoldsRack {
+                    if fact == TypeFact::CutOnCrossing {
                         let FactOf::Param(p) = p else {
-                            unreachable!("the stub parser only lets `holds_rack` name one parameter")
+                            unreachable!("the stub parser only lets `cut_on_crossing` name one parameter")
                         };
-                        let holds = tparams.get(p).and_then(Option::as_ref).and_then(|t| t.holds_rack);
+                        let holds = tparams.get(p).and_then(Option::as_ref).and_then(|t| t.cut_on_crossing);
                         args.push(MirOperand::Constant(MirConst::Int(holds.ok_or_else(|| missing(p))? as i64)));
                         continue;
                     }
@@ -164,7 +165,7 @@ impl MirLowerer<'_> {
                             };
                             args.push(int(rask_layout::tuple_offsets(fields, target)[1] as i64));
                         }
-                        TypeFact::HoldsRack => unreachable!("answered above"),
+                        TypeFact::CutOnCrossing => unreachable!("answered above"),
                         TypeFact::HashEq => {
                             let mir = at.clone();
                             if let Some((hash, eq)) = call.and_then(|c| self.map_key_fn_addrs(c, &mir)) {
@@ -196,7 +197,7 @@ impl MirLowerer<'_> {
                 LoweringError::InvalidConstruct(format!("`{name}` declares no `@runtime_args`"))
             })?;
         let tparams: Vec<Option<TypeArg>> =
-            tparams.iter().map(|t| Some(TypeArg { mir: t.clone(), holds_rack: None })).collect();
+            tparams.iter().map(|t| Some(TypeArg { mir: t.clone(), cut_on_crossing: None })).collect();
         let built = self.runtime_call_args(&decl, None, Vec::new(), &tparams, call)?;
         let key = tparams.first().and_then(Option::as_ref).map(|t| &t.mir);
         Ok((crate::elem_strs::map_ctor_ref(ctor_callee(name, built.keyed, key)), built.args))

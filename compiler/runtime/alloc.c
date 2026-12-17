@@ -470,15 +470,16 @@ void rask_box_retain(void *value) {
 
 // `owns` is false for a borrowed box, whose contents belong to the frame
 // that boxed it (#1144); the block goes and the value's insides stay. A box
-// that owns its value releases them through the vtable's `owned_release`, when
-// the last reference goes.
+// that owns its value releases them through the vtable's owned-entry list,
+// when the last reference goes.
 void rask_box_release(void *value, const int64_t *vtable, int64_t owns) {
     if (!value) return;
     int64_t *refs = ((int64_t *)value) - 1;
     if ((refs[0] -= 1) > 0) return;
-    void (*owned_release)(void *) =
-        (void (*)(void *))(intptr_t)vtable[RASK_VTABLE_OWNED_RELEASE_WORD];
-    if (owns && owned_release) owned_release(value);
+    const int32_t *entries = (const int32_t *)(intptr_t)vtable[RASK_VTABLE_OWNED_ENTRIES_WORD];
+    if (owns && entries) {
+        rask_owned_release_all((char *)value, entries, vtable[RASK_VTABLE_OWNED_COUNT_WORD]);
+    }
     rask_free((char *)value - box_lead(vtable));
 }
 

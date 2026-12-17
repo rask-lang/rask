@@ -112,10 +112,13 @@
 
 // Word indexes into a vtable (`rask_mir::vtable_layout`): the concrete
 // value's size and alignment, which size an interface box's block, and
-// the release for a value the box owns.
+// what the value owns, as an owned-entry list and its length (null and 0
+// for a value that owns nothing). A box's release and a crossing's cut
+// both walk that list.
 #define RASK_VTABLE_SIZE_WORD 0
 #define RASK_VTABLE_ALIGN_WORD 1
-#define RASK_VTABLE_OWNED_RELEASE_WORD 2
+#define RASK_VTABLE_OWNED_ENTRIES_WORD 2
+#define RASK_VTABLE_OWNED_COUNT_WORD 3
 
 // What a rack node's link field holds: `Link<T>` / `Link<T>?`,
 // `Vec<Link<T>>`, `Map<K, Link<T>>`.

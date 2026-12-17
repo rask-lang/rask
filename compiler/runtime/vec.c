@@ -267,7 +267,7 @@ void rask_owned_release(char *elem, int32_t entry) {
         // A box in a container owns its value — it was moved in, which the
         // checker enforces (using the local again after `v.push(h)` is E0800).
         // So the value's own contents go first, through the vtable's
-        // `owned_release`, and then the block. The vtable half points at static
+        // owned-entry list, and then the block. The vtable half points at static
         // data and is nobody's to free.
         //
         // `TraitDrop` deliberately doesn't do this: that one is a box built for
@@ -380,6 +380,19 @@ static void owned_sever(char *elem, int32_t entry) {
         case RASK_OWNED_CLOSURE:
             rask_closure_sever_racks(*(void **)at);
             break;
+        // The element type says only `any I`; the vtable says what the boxed
+        // value owns, so a rack inside it is cut like one in plain sight
+        // (#2291).
+        case RASK_OWNED_TRAITBOX: {
+            int64_t *fat = (int64_t *)at;
+            char *data = (char *)(intptr_t)fat[0];
+            const int64_t *vt = (const int64_t *)(intptr_t)fat[1];
+            if (!data || !vt) break;
+            rask_owned_sever_all(data,
+                                 (const int32_t *)(intptr_t)vt[RASK_VTABLE_OWNED_ENTRIES_WORD],
+                                 vt[RASK_VTABLE_OWNED_COUNT_WORD]);
+            break;
+        }
         default:
             break;
     }

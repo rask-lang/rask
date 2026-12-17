@@ -10,6 +10,7 @@
 // task deleted the node read freed memory.
 import async.Channel
 import async.Handle
+import async.Receiver
 import memory.Link
 import memory.Rack
 
@@ -184,4 +185,68 @@ test "sending a rack leaves links into racks of other node types alone" {
         let back = rx.receive() catch _ => Rack.new()
         assert back.len() == 1
     }
+}
+
+// The element type says only `any Sized`; the vtable says what the boxed
+// value owns, so the rack inside is cut like one in plain sight (#2291).
+interface Sized {
+    func size(self) -> i64
+}
+
+World implements Sized {
+    func size(self) -> i64 {
+        return self.conns.len().clamp<i64>()
+    }
+}
+
+test "sending a rack hidden behind any I cuts the links outside it" {
+    mut w = World(conns: Rack.new())
+    let c = w.conns.insert(Conn(fd: 7, peer: none))
+    let s = Stmt(conn: c)
+    using Multitasking {
+        let (tx, rx) = Channel<any Sized>.buffered(1)
+        tx.send(w) catch _ => {}
+        let got = rx.receive() catch _ => return
+        assert got.size() == 1
+    }
+    assert s.conn is none
+}
+
+func boxed_size(take b: any Sized, take go: Receiver<i64>) -> Handle<i64> {
+    return spawn {
+        let _ = go.receive()
+        b.size()
+    }
+}
+
+test "a task that takes a rack hidden behind any I cuts the links outside it" {
+    mut w = World(conns: Rack.new())
+    let c = w.conns.insert(Conn(fd: 7, peer: none))
+    let s = Stmt(conn: c)
+    mut cut_at_spawn = false
+    using Multitasking {
+        let (tx, rx) = Channel<i64>.buffered(1)
+        let h = boxed_size(w, rx)
+        ensure h.join()
+        // The task still holds the rack; only the cut at the spawn can have
+        // emptied the field.
+        cut_at_spawn = s.conn is none
+        tx.send(1) catch _ => {}
+    }
+    assert cut_at_spawn
+}
+
+test "a vector of any I boxes cuts the racks inside each" {
+    mut w = World(conns: Rack.new())
+    let c = w.conns.insert(Conn(fd: 7, peer: none))
+    let s = Stmt(conn: c)
+    mut v: Vec<any Sized> = Vec.new()
+    v.push(w)
+    using Multitasking {
+        let (tx, rx) = Channel<Vec<any Sized>>.buffered(1)
+        tx.send(v) catch _ => {}
+        let got = rx.receive() catch _ => return
+        assert got.len() == 1
+    }
+    assert s.conn is none
 }
