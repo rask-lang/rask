@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A program type named like a stdlib module's type doesn't take over the
+// module path: `io.IoError` is the stdlib's own even beside a program
+// `IoError`, and `time.Instant` beside a program `Instant` alias.
+
+import io
+import time
+
+enum IoError {
+    Zap
+}
+
+type Instant = i64
+
+test "io.IoError names the stdlib's enum beside a program IoError" {
+    let mine = IoError.Zap
+    match mine {
+        IoError.Zap => assert true
+    }
+    let e = io.IoError.NotFound("cfg.toml")
+    assert e.message() == "not found: cfg.toml"
+    assert io.IoError.BrokenPipe.message() == "broken pipe"
+}
+
+test "time.Instant names the stdlib's type beside a program Instant" {
+    let x = Instant(value: 5)
+    assert x.value == 5
+    let a = time.Instant.now()
+    assert a.elapsed().as_nanos() < 5000000000
+}

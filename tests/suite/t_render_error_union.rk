@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `{e}` on an error union or an `any Error` renders through `message`,
+// and a user interface's `to_string` renders through its vtable. Native
+// used to print the address (#1776).
+
+struct ParseError { s: string }
+ParseError implements Error { func message(self) -> string { return "parse: {self.s}" } }
+struct DivError { n: i64 }
+DivError implements Error { func message(self) -> string { return "div {self.n}" } }
+enum GrowError<T> { Full(T), Other }
+GrowError<T> implements Error { func message(self) -> string { return "grow" } }
+interface Label { func to_string(self) -> string }
+struct Tag { t: string }
+Tag implements Label { func to_string(self) -> string { return "tag {self.t}" } }
+
+func pick(k: i64) -> i64 or (ParseError | DivError | GrowError<f64>) {
+    if k == 0 { return ParseError(s: "x") }
+    if k == 1 { return DivError(n: 4) }
+    if k == 2 { return GrowError.Full(1.5) }
+    return k
+}
+
+func one(k: i64) -> i64 or GrowError<f64> {
+    if k == 2 { return GrowError.Full(1.5) }
+    return k
+}
+
+func boxed(k: i64) -> i64 or Error { return try one(k) }
+
+func union_text(k: i64) -> string {
+    let r = pick(k)
+    if r is i64 as v { return "ok {v}" } else as e { return "[{e}] [{e:>8}] [{e.to_string()}]" }
+}
+
+func boxed_text(k: i64) -> string {
+    let b = boxed(k)
+    if b is i64 as v { return "ok {v}" } else as e { return "[{e}] [{e:<6}]" }
+}
+
+func main() {}
+
+test "an error union renders each member's message" {
+    assert union_text(0) == "[parse: x] [parse: x] [parse: x]"
+    assert union_text(1) == "[div 4] [   div 4] [div 4]"
+    assert union_text(2) == "[grow] [    grow] [grow]"
+    assert union_text(3) == "ok 3"
+}
+
+test "an any Error renders its message" {
+    assert boxed_text(2) == "[grow] [grow  ]"
+    assert boxed_text(1) == "ok 1"
+}
+
+test "an interface object renders through its to_string" {
+    let l: any Label = Tag(t: "a")
+    assert "{l}|{l:>7}" == "tag a|  tag a"
+}

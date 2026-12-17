@@ -1347,16 +1347,6 @@ impl<'a> MirContext<'a> {
         MirType::Struct(StructLayoutId::new(idx, sl.size, sl.align))
     }
 
-    /// The layout for `name`. A program type sharing a stdlib type's name has
-    /// a symbol of its own by now (#1333), so a name names one layout.
-    pub fn find_struct(&self, name: &str) -> Option<(u32, &StructLayout)> {
-        self.struct_layouts
-            .iter()
-            .enumerate()
-            .find(|(_, s)| s.name == name)
-            .map(|(i, s)| (i as u32, s))
-    }
-
     /// The struct layout a checked type lowers to, or `None` when it lowers to
     /// anything else (a container, a handle, a scalar, an optional).
     pub fn struct_of(&self, ty: &Type) -> Option<(u32, &StructLayout)> {
@@ -1481,13 +1471,6 @@ impl<'a> MirContext<'a> {
         rask_layout::size_of(ty, self.target())
     }
 
-    pub fn find_enum(&self, name: &str) -> Option<(u32, &EnumLayout)> {
-        self.enum_layouts
-            .iter()
-            .enumerate()
-            .find(|(_, e)| e.name == name)
-            .map(|(i, e)| (i as u32, e))
-    }
     /// The MIR type of a written type: the checker's resolver turns it into
     /// a checked type, and that lowers like any other. A written type with no
     /// resolution (a stub's bare type parameter) is a word.
@@ -2240,6 +2223,18 @@ impl<'a> MirContext<'a> {
         self.type_defs.copy_verdict_with(ty, &|n| bindings.iter().any(|b| b.param == n), &|n| self.copy_params.contains(n))
     }
 
+    /// A `take` parameter of a copyable aggregate arrives as the address of
+    /// the caller's value, which the caller still owns: it gave a copy. The
+    /// callee writes to a frame-own copy, or `p.x = 50` lands in the
+    /// caller's `b` (#1757). Functions and closures both ask this.
+    pub fn take_gets_own_copy(&self, mir: &MirType, checked: Option<&Type>) -> bool {
+        matches!(
+            mir,
+            MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Array { .. }
+                | MirType::Option(_) | MirType::Result { .. } | MirType::Union(_)
+        ) && checked.is_some_and(|t| self.is_copy(t))
+    }
+
     /// Copied rather than moved (mem.value/VS1). In a stand-in a type
     /// parameter moves unless bounded by `Copy` (type.generics/G1a).
     pub fn is_copy(&self, ty: &Type) -> bool {
@@ -2283,6 +2278,35 @@ impl<'a> MirContext<'a> {
             rask_check::CopyVerdict::Unknown => self.stand_in,
             rask_check::CopyVerdict::Copy => false,
         })
+    }
+
+    /// What the resolver bound the name written at `node` to.
+    pub fn symbol_at(&self, node: NodeId) -> Option<&'a rask_resolve::Symbol> {
+        let typed = self.typed?;
+        typed.symbols.get(*typed.resolutions.get(&node)?)
+    }
+
+    /// The name at `node` is a module: `io` in `io.IoError`, `lib` for a package.
+    pub fn names_a_module(&self, node: NodeId) -> bool {
+        use rask_resolve::SymbolKind as K;
+        matches!(self.symbol_at(node).map(|s| &s.kind), Some(K::BuiltinModule { .. } | K::ExternalPackage { .. }))
+    }
+
+    /// The name at `node` is a type: `Point`, `Vec`, or `io.IoError` as a whole.
+    pub fn names_a_type(&self, node: NodeId) -> bool {
+        use rask_resolve::SymbolKind as K;
+        matches!(
+            self.symbol_at(node).map(|s| &s.kind),
+            Some(K::Struct { .. } | K::Enum { .. } | K::BuiltinType { .. } | K::TypeAlias { .. } | K::Interface { .. })
+        )
+    }
+
+    /// The variant names of the enum the name at `node` is bound to.
+    pub fn enum_variants_at(&self, node: NodeId) -> Option<impl Iterator<Item = &'a str>> {
+        match &self.symbol_at(node)?.kind {
+            rask_resolve::SymbolKind::Enum { variants } => Some(variants.iter().map(|(v, _)| v.as_str())),
+            _ => None,
+        }
     }
 
     pub fn lookup_raw_type(&self, node_id: NodeId) -> Option<std::borrow::Cow<'a, Type>> {
@@ -5337,6 +5361,7 @@ impl<'a> MirLowerer<'a> {
             .flatten();
 
         // Add parameters
+        let mut own_copies: Vec<(String, LocalId, MirType)> = Vec::new();
         for param in &fn_decl.params {
             let written = match &param.ty {
                 Some(t) if t.is_name("Self") => self_type.as_ref().or(param.ty.as_ref()),
@@ -5399,6 +5424,10 @@ impl<'a> MirLowerer<'a> {
             if checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_local_box(t)) {
                 lowerer.builder.note_local_box(local_id);
             }
+            let own_copy = param.is_take && ctx.take_gets_own_copy(&param_ty, checked_param.as_ref());
+            if own_copy {
+                own_copies.push((param.name.clone(), local_id, param_ty.clone()));
+            }
             lowerer.locals.insert(param.name.clone(), (local_id, local_ty));
             {
                 let meta = lowerer.local_meta.entry(param.name.clone()).or_default();
@@ -5413,6 +5442,16 @@ impl<'a> MirLowerer<'a> {
                 // in `to_map`'s copy for one (#1046).
                 meta.checked_type = checked_param.clone();
             }
+        }
+        // After every parameter: passes expect the parameters to be the
+        // first locals.
+        for (name, param_local, ty) in own_copies {
+            let copy = lowerer.builder.alloc_local(name.clone(), ty.clone());
+            lowerer.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: copy,
+                rvalue: MirRValue::Use(MirOperand::Local(param_local)),
+            }));
+            lowerer.locals.insert(name, (copy, ty));
         }
 
         let module_consts = all_decls.iter().filter_map(|d| match &d.kind {

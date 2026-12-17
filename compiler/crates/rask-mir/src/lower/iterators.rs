@@ -1667,7 +1667,13 @@ impl<'a> MirLowerer<'a> {
                 rvalue: MirRValue::Use(next),
             }));
         } else if let ExprKind::Closure { params, body, .. } = &closure.kind {
-            if params.len() == 2 {
+            if params.len() != 2 {
+                return Err(LoweringError::InvalidConstruct(format!(
+                    "internal compiler error: a fold closure takes 2 parameters, this one takes {}",
+                    params.len()
+                )));
+            }
+            {
                 let acc_name = &params[0].name;
                 let elem_name = &params[1].name;
 

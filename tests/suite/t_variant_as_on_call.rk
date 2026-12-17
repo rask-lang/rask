@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `Enum.Variant as x` names one variant of a branch of a `T or E` and binds
+// its payload (type.errors/ER23). Three spellings of it were rejected as
+// "not a branch — this test can never be true" (#1850):
+//
+// - the value tested is a method call, whose type isn't settled yet when
+//   the pattern is read;
+// - the error enum is generic (`GrowError<i64>`);
+// - the variant is on the success side (`Shape.Label as l` on `Shape or Bad`).
+//
+// A dropped `string or (Ae | Be)` whose success side is a heap string leaked
+// that string natively; the leak gate checks the loop at the end.
+
+enum Bad {
+    Code(i64)
+    Other
+}
+
+Bad implements Error {
+    func message(self) -> string {
+        return "bad"
+    }
+}
+
+struct Obj {
+    n: i64
+}
+
+extend Obj {
+    func get(self) -> i64 or Bad {
+        if self.n < 0 {
+            return Bad.Other
+        }
+        return Bad.Code(self.n)
+    }
+}
+
+enum Shape {
+    Label(string)
+    Dot
+}
+
+func shape(n: i64) -> Shape or Bad {
+    if n == 0 {
+        return Shape.Dot
+    }
+    return Shape.Label("hi {n}")
+}
+
+enum GrowError<T> {
+    Full(T)
+    Closed
+}
+
+func grow(n: i64) -> i64 or GrowError<i64> {
+    if n == 0 {
+        return GrowError.Closed
+    }
+    return GrowError.Full(n * 10)
+}
+
+test "a variant of the error side, tested on a method call" {
+    let obj = Obj(n: 4)
+    let r = match obj.get() {
+        Bad.Code as c => "code {c}",
+        _ => "other",
+    }
+    assert r == "code 4"
+    if Obj(n: 7).get() is Bad.Code as c {
+        assert c == 7
+    } else {
+        assert false
+    }
+    assert !(Obj(n: -1).get() is Bad.Code)
+}
+
+test "a variant of a generic error enum" {
+    let g = grow(3)
+    if g is GrowError.Full as n {
+        assert n == 30
+    } else {
+        assert false
+    }
+    assert !(grow(0) is GrowError.Full)
+}
+
+test "a variant of the success side" {
+    if shape(2) is Shape.Label as l {
+        assert l == "hi 2"
+    } else {
+        assert false
+    }
+    assert !(shape(0) is Shape.Label)
+}
+
+struct Ae {
+    why: string
+}
+
+Ae implements Error {
+    func message(self) -> string {
+        return self.why
+    }
+}
+
+struct Be {
+    code: i64
+}
+
+Be implements Error {
+    func message(self) -> string {
+        return "be"
+    }
+}
+
+func mk(n: i64) -> string or (Ae | Be) {
+    if n < 0 {
+        return Be(code: n)
+    }
+    return "a heap string that is long enough {n}"
+}
+
+test "a dropped string or union releases its string" {
+    mut i = 0
+    while i < 5 {
+        let r = mk(i)
+        i += 1
+    }
+    assert i == 5
+}

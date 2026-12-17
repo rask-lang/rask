@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A generic function that hands back its borrowed parameter gives the caller
+// a second name for a value it still owns (#2154). With `Bag` that meant two
+// variables sharing one `Vec`: pushing through `c` changed `b` too.
+struct Bag {
+    items: Vec<i64>
+}
+
+func same<T>(x: T) -> T {
+    // ERROR: returning a borrowed parameter [E0872]
+    return x
+}
+
+func main() {
+    mut v: Vec<i64> = Vec.new()
+    v.push(7)
+    let b = Bag(items: v)
+    mut c = same(b)
+    c.items.push(9)
+    println("{b.items.len()} {c.items.len()}")
+}

@@ -190,9 +190,10 @@ impl Interpreter {
         for (i, (param, arg)) in func.params.iter().zip(args.into_iter()).enumerate() {
             // A by-value parameter receives an independent copy (VS1): mutating
             // it inside the callee can't alias the caller's value. `mutate`/`self`
-            // borrows share the caller's storage by design; `take` moves it, so
-            // the source is already dead — none of those copy.
-            let arg = if param.is_mutate || param.is_take || param.name == "self" {
+            // borrows share the caller's storage by design. A `take` copies too:
+            // a moved value's source is dead, but a copyable one's caller still
+            // has it, and `p.x = 50` reached the caller's `b` (#1757).
+            let arg = if param.is_mutate || (param.name == "self" && !param.is_take) {
                 arg
             } else {
                 arg.copy_on_bind()

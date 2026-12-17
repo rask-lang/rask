@@ -196,11 +196,29 @@ pub fn rename_path_head(name: &mut String, mut new_name: impl FnMut(&str) -> Opt
     }
 }
 
+///
+/// A renamed extern keeps the symbol C knows it by in `@c_name`: the new name
+/// is Rask's, the linker still wants the old one.
 pub fn rename_declaration(decl: &mut Decl, map: &HashMap<String, String>) {
+    if let DeclKind::Extern(e) = &mut decl.kind {
+        let Some(q) = map.get(&e.name) else { return };
+        if crate::attr::c_name(&e.attrs).is_none() {
+            e.attrs.push(c_name_attr(&e.name));
+        }
+        e.name = q.clone();
+        return;
+    }
     let Some(name) = decl.name_mut() else { return };
     if let Some(q) = map.get(name.as_str()) {
         *name = q.clone();
     }
+}
+
+/// `@c_name("name")`.
+fn c_name_attr(name: &str) -> crate::attr::Attr {
+    let spelling = Expr { id: crate::NodeId::DUMMY, kind: ExprKind::String(name.to_string()), span: crate::Span::new(0, 0) };
+    let arg = crate::attr::AttrArg { label: None, value: crate::attr::AttrValue::Expr(spelling) };
+    crate::attr::Attr::synthetic("c_name", Some(vec![arg]))
 }
 
 /// Every name a declaration's bodies bind, anywhere inside them.

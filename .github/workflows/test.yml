@@ -128,6 +128,16 @@ jobs:
       if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
       run: tests/differential.sh
 
+    # libs/ ships with the toolchain and has its own test blocks, which ran
+    # nowhere. A multi-file package is also the only place file order can
+    # change what compiles (#1543).
+    - name: libs/ package tests (both backends)
+      if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
+      run: |
+        for d in libs/*/; do
+          (cd "$d" && ../../compiler/target/release/rask test . && ../../compiler/target/release/rask test --interp .)
+        done
+
   # ── The type x carrier matrix, alone. It builds and runs 267 small programs
   # on both backends, so it is the second long pole (~4m) and doesn't fit in a
   # packed job.

@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `mutate` parameter given away and only put back after a `try`: when the
+// `try` returns early, the caller's `b` is left pointing at freed memory
+// (#2155). The give-away must have a refill on every path out.
+import string.StringBuilder
+
+enum Bad {
+    Nope
+}
+
+func eat_sb(take b: StringBuilder) -> string {
+    return b.build()
+}
+
+func fallible(k: i64) -> i64 or Bad {
+    if k < 0 {
+        return Bad.Nope
+    }
+    return k
+}
+
+func between(mutate b: StringBuilder, k: i64) -> string or Bad {
+    // ERROR: gave `b` away, the `try` can leave without putting it back [E0836]
+    let s = eat_sb(b)
+    let x = try fallible(k)
+    b = StringBuilder.new()
+    return "{s}{x}"
+}
+
+func main() {
+    mut b = StringBuilder.new()
+    b.push("hello")
+    let q = between(mutate b, -1) catch _ => "e"
+    b.push(" world")
+    println("{q} [{b.build()}]")
+}
