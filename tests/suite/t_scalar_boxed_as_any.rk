@@ -3,7 +3,8 @@
 // interpreter filed `f64`, `bool` and `char` values under no type name, so
 // `c.name()` on a boxed `f64` was "no method `name` on type `f64`" (#2285).
 // Natively the call handed the method the box's address where it takes the
-// number itself, so `i64:5` printed as `i64:<an address>` (#1778).
+// number itself, so `i64:5` printed as `i64:<an address>` (#1778). A bare
+// literal, `let a: any Named = 5`, was E0308 instead of boxing as an i64 (#2284).
 
 interface Named {
     func name(self) -> string
@@ -77,4 +78,17 @@ test "a scalar's own method is called directly too" {
     let x: f64 = 1.5
     assert x.name() == "f64:1.5"
     assert false.name() == "bool:false"
+}
+
+test "a bare number literal boxes as its default type" {
+    let a: any Named = 5
+    let b: any Named = 2.5
+    let items: Vec<any Named> = Vec.new()
+    mut v = items
+    v.push(7)
+    v.push(1.5)
+    assert a.name() == "i64:5"
+    assert b.name() == "f64:2.5"
+    assert v[0].name() == "i64:7"
+    assert v[1].name() == "f64:1.5"
 }
