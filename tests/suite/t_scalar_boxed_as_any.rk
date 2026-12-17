@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A program's own interface on a scalar type, called through `any I`. The
+// interpreter filed `f64`, `bool` and `char` values under no type name, so
+// `c.name()` on a boxed `f64` was "no method `name` on type `f64`" (#2285).
+// Natively the call handed the method the box's address where it takes the
+// number itself, so `i64:5` printed as `i64:<an address>` (#1778).
+
+interface Named {
+    func name(self) -> string
+}
+
+interface Tagged {
+    func tag(self, n: i64, s: string) -> string
+}
+
+i64 implements Named {
+    func name(self) -> string {
+        return "i64:{self}"
+    }
+}
+
+i64 implements Tagged {
+    func tag(self, n: i64, s: string) -> string {
+        return "{self}-{n}-{s}"
+    }
+}
+
+string implements Tagged {
+    func tag(self, n: i64, s: string) -> string {
+        return "{self}+{n}+{s}"
+    }
+}
+
+func tag_of(t: any Tagged) -> string {
+    return t.tag(3, "z")
+}
+
+f64 implements Named {
+    func name(self) -> string {
+        return "f64:{self}"
+    }
+}
+
+bool implements Named {
+    func name(self) -> string {
+        return "bool:{self}"
+    }
+}
+
+char implements Named {
+    func name(self) -> string {
+        return "char:{self}"
+    }
+}
+
+test "every scalar boxed as any Named finds its own method" {
+    let items: Vec<any Named> = Vec.new()
+    mut all = items
+    all.push(5 as i64)
+    all.push(2.5 as f64)
+    all.push(true)
+    all.push('x')
+    mut seen = ""
+    for item in all {
+        seen = "{seen}{item.name()};"
+    }
+    assert seen == "i64:5;f64:2.5;bool:true;char:x;"
+}
+
+test "a boxed value's method gets the rest of its arguments" {
+    let word = "hey"
+    assert tag_of(7 as i64) == "7-3-z"
+    assert tag_of(word) == "hey+3+z"
+}
+
+test "a scalar's own method is called directly too" {
+    let x: f64 = 1.5
+    assert x.name() == "f64:1.5"
+    assert false.name() == "bool:false"
+}

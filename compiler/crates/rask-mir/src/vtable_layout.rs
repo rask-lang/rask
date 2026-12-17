@@ -62,3 +62,59 @@ impl VtableBodies {
             .filter(|b| !b.is_empty())
     }
 }
+
+/// The shim a vtable slot points at when its body takes `self` as a value
+/// that fits a register: a number, a `bool`, a `char`, a string.
+///
+/// A box holds its value behind an address, and a call through the vtable
+/// passes that address as `self`. A struct's method takes its `self` by
+/// address anyway, so the slot can point straight at it. `func name(self:
+/// i64)` takes the number itself, and handed the address it read the
+/// address as the number: `let a: any Named = 5` then `a.name()` printed a
+/// pointer (#1778). The shim reads the value out of the box and calls the
+/// method with it.
+pub fn boxed_self_shim_name(symbol: &str) -> String {
+    format!("{symbol}__boxed_self")
+}
+
+/// Does a call through a box need a shim in front of `body`? Only when its
+/// `self` is a value: an aggregate `self`, or a `mutate self`, is an address
+/// already, the box's.
+pub fn needs_boxed_self_shim(body: &crate::MirFunction) -> bool {
+    let Some(this) = body.params.first() else { return false };
+    let mutate = body.param_modes.first() == Some(&rask_ast::ty::ParamMode::Mutate);
+    !mutate && !this.ty.passed_by_address()
+}
+
+/// The shim for `body` (see [`boxed_self_shim_name`]): same parameters, but
+/// `self` is the box's address, read once and handed to `body`.
+pub fn boxed_self_shim(body: &crate::MirFunction) -> crate::MirFunction {
+    use crate::{FunctionRef, MirOperand, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind, MirType};
+    let mut b = crate::BlockBuilder::new(boxed_self_shim_name(&body.name), body.ret_ty.clone());
+    let mut args = Vec::with_capacity(body.params.len());
+    for (i, p) in body.params.iter().enumerate() {
+        let mode = body.param_modes.get(i).copied().unwrap_or(rask_ast::ty::ParamMode::Borrow);
+        let name = p.name.clone().unwrap_or_else(|| format!("__p{i}"));
+        if i == 0 {
+            let boxed = b.add_param(name.clone(), MirType::Ptr, rask_ast::ty::ParamMode::Borrow);
+            let value = b.alloc_local(name, p.ty.clone());
+            b.push_stmt(MirStmt::dummy(MirStmtKind::LoadCapture {
+                dst: value,
+                env_ptr: boxed,
+                offset: 0,
+                access: crate::CaptureAccess::Value,
+            }));
+            args.push(MirOperand::Local(value));
+        } else {
+            args.push(MirOperand::Local(b.add_param(name, p.ty.clone(), mode)));
+        }
+    }
+    let dst = (body.ret_ty != MirType::Void).then(|| b.alloc_temp(body.ret_ty.clone()));
+    b.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+        dst,
+        func: FunctionRef::rask_body(body.name.clone()),
+        args,
+    }));
+    b.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: dst.map(MirOperand::Local) }));
+    b.finish()
+}
