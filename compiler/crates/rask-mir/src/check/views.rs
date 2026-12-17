@@ -637,15 +637,26 @@ impl<'a> Frame<'a> {
         [self.region(v), self.slot_region(v)].into_iter().flatten().map(|r| r.root).collect()
     }
 
-    /// The variable `l` holds all of, when it does and its fields live in
-    /// it. A `Link` handed on is a copy of the handle: the node stays put.
+    /// The variable `l` holds all of, when it owns what a view of it reads:
+    /// its fields live in it, or it owns the buffer behind a container
+    /// handle (`discard rows` frees the elements a view of `rows[0]`
+    /// reads). A `Link` handed on is a copy of the handle: the node stays put.
     fn whole(&self, l: LocalId) -> Option<LocalId> {
         let p = self.place(l);
-        let inline = matches!(
+        let owns = matches!(
             self.ty_of(p.root),
-            Some(MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Array { .. } | MirType::Option(_) | MirType::Result { .. } | MirType::Heap(_))
+            Some(
+                MirType::Struct(_)
+                    | MirType::Enum(_)
+                    | MirType::Tuple(_)
+                    | MirType::Array { .. }
+                    | MirType::Option(_)
+                    | MirType::Result { .. }
+                    | MirType::Heap(_)
+                    | MirType::Container(_)
+            )
         );
-        (inline && !p.dynamic && p.off == 0 && p.len == u32::MAX).then_some(p.root)
+        (owns && !p.dynamic && p.off == 0 && p.len == u32::MAX).then_some(p.root)
     }
 
     /// Where one statement puts a new value: what it writes over, plus
