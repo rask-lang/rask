@@ -267,7 +267,9 @@ pub enum Finding {
     /// An element a container lends, handed to the caller.
     LentReturned { view: crate::View, at: Span },
     /// An element a container lends, bound with `mut`.
-    ViewMutable { view: crate::View },
+    /// `kept` says why the value can't give the field up, when the binding
+    /// took it out (`FieldMove::bound`) rather than viewing it.
+    ViewMutable { view: crate::View, kept: Option<error::KeptWhole> },
     ViewReturned { view: crate::View, at: Span, owner: Lender },
     /// A collection a `with` block or loop holds a place in, resized,
     /// reordered or replaced (`operation`) inside it, by the call `via`
@@ -2171,7 +2173,7 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         | Finding::NodeWriteNeedsWritableRack { at, .. }
         | Finding::TaskBoundSent { at, .. }
         | Finding::OutlivesLimit { at, .. } => (at.start, 0),
-        Finding::ViewMutable { view } => (view.bound.as_ref().map_or(view.at, |b| b.1).start, 0),
+        Finding::ViewMutable { view, .. } => (view.bound.as_ref().map_or(view.at, |b| b.1).start, 0),
     });
     found
 }

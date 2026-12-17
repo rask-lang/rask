@@ -39,7 +39,7 @@ impl Edges {
 
     pub(super) fn holds_rack(&self, ty: &MirType) -> bool {
         match ty {
-            MirType::Container(ContainerKind::Rack) => true,
+            MirType::Container(ContainerKind::Rack(_)) => true,
             MirType::Struct(id) => self.rack_holders.contains(&id.id),
             MirType::Option(inner) => self.holds_rack(inner),
             _ => false,

@@ -48,7 +48,9 @@ public struct FieldInfo {
     public size: usize
     public is_public: bool
     public serial_name: string
-    public is_skipped: bool
+    /// Part of the wire form: false for a `private` field or one marked
+    /// `@no_serialize` (std.encoding/E13, E19).
+    public serialized: bool
     public has_default: bool
 }
 

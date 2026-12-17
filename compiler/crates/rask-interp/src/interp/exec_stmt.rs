@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //! Statement execution.
 
+use std::sync::Arc;
+
 use rask_ast::expr::{ExprKind, PatternKind};
 use rask_ast::stmt::{ForBinding, Stmt, StmtKind};
 use rask_ast::ty::TypeExpr;
 
+use crate::env::Slot;
 use crate::value::{map_entries_seeded, FloatKind, Value};
 
 use super::{Interpreter, RuntimeDiagnostic, RuntimeError};
@@ -299,7 +302,7 @@ impl Interpreter {
                 if let Some(kind) = self.float_step_loop(iter) {
                     return self.exec_float_step(kind, iter, binding, body, loop_label);
                 }
-                let iter_val = self.eval_expr(iter)?;
+                let mut iter_val = self.eval_expr(iter)?;
 
                 // A range walks by index rather than through its own
                 // `as_sequence()`, the same way native fuses `for i in 0..n`
@@ -382,14 +385,21 @@ impl Interpreter {
                     }
                     return Ok(Value::Unit);
                 }
+                // A range the counted walk above can't hold (128-bit bounds)
+                // walks through its own `as_sequence`, the body native runs.
+                if crate::interp::is_range(&iter_val) {
+                    iter_val = self
+                        .call_method(iter_val, "as_sequence", vec![], None)
+                        .map_err(|e| RuntimeDiagnostic::new(e, iter.span))?;
+                }
 
                 match iter_val {
                     Value::Vec(ref v) if *mutate => {
                         let len = v.lock().unwrap().len();
-                        // Each element is read and written back by index, and the
-                        // checker refuses a resize during the loop (LP14). If one
-                        // gets through anyway, say so the way an index does rather
-                        // than abort the interpreter (#1670).
+                        // Each element is bound by index, and the checker refuses
+                        // a resize during the loop (LP14). If one gets through
+                        // anyway, say so the way an index does rather than abort
+                        // the interpreter (#1670).
                         let in_bounds = |i: usize| -> Result<(), RuntimeDiagnostic> {
                             let now = v.lock().unwrap().len();
                             if i < now {
@@ -403,40 +413,25 @@ impl Interpreter {
                         };
                         for i in 0..len {
                             in_bounds(i)?;
-                            let item = v.lock().unwrap()[i].clone();
                             self.env.push_scope();
-                            // The item is the vector's element, lent to the body
-                            // and written back after it, so a read that would
-                            // move it (`let (n, list) = item`) leaves it whole.
+                            // A single name is the element itself, the way a
+                            // `mutate` parameter is its argument's place: a
+                            // write through it lands as it happens, and a write
+                            // to `v[i]` in the body is seen through it. It was
+                            // a copy written back after the body, which undid
+                            // any `v[i] = …` the body made (#2250). Lent, so a
+                            // read that would move it (`let (n, list) = item`)
+                            // leaves it whole.
                             match binding {
-                                ForBinding::Single(name) => self.env.define_lent(
-                                    name.clone(),
-                                    crate::env::Slot::Var(std::sync::Arc::new(std::sync::Mutex::new(item))),
-                                ),
-                                _ => self.define_for_binding(binding, item),
-                            }
-                            let outcome = self.exec_stmts(body);
-                            // Write back however the body ended. It used to be
-                            // written three times — once each for break, continue
-                            // and falling off the end — and the fourth way out was
-                            // missing, so `return item` inside the body handed back
-                            // the new value and left the collection unchanged (#650).
-                            if let ForBinding::Single(name) = binding {
-                                if let Some(val) = self.env.get(name) {
-                                    let val = val.clone();
-                                    if let Err(e) = in_bounds(i) {
-                                        self.env.pop_scope();
-                                        // A panic in the body is the first thing
-                                        // that went wrong; report it, not this.
-                                        return match outcome {
-                                            Err(d) if !breaks_here(&d.error, loop_label)
-                                                && !continues_here(&d.error, loop_label) => Err(d),
-                                            _ => Err(e),
-                                        };
-                                    }
-                                    v.lock().unwrap()[i] = val;
+                                ForBinding::Single(name) => {
+                                    self.env.define_lent(name.clone(), Slot::Elem(Arc::clone(v), i))
+                                }
+                                _ => {
+                                    let item = v.lock().unwrap()[i].clone();
+                                    self.define_for_binding(binding, item)
                                 }
                             }
+                            let outcome = self.exec_stmts(body);
                             self.env.pop_scope();
                             match outcome {
                                 Ok(_) => {}
@@ -447,38 +442,28 @@ impl Interpreter {
                         }
                         Ok(Value::Unit)
                     }
-                    // LP13: for mutate on Map — write back values by key
+                    // LP13: for mutate on Map. The value name is the entry
+                    // itself, as the Vec arm's item is the element (#2250).
                     Value::Map(ref m) if *mutate => {
                         let map_arc = std::sync::Arc::clone(m);
                         let pairs = map_entries_seeded(&map_arc.lock().unwrap());
                         for (key, val) in pairs {
+                            let stored = self.map_key(key.clone())
+                                .map_err(|e| RuntimeDiagnostic::new(e, stmt.span))?;
+                            let at = self.map_index(&map_arc.lock().unwrap(), &stored)
+                                .map_err(|e| RuntimeDiagnostic::new(e, stmt.span))?;
                             self.env.push_scope();
-                            // Bind as tuple (k, v) or single pair
-                            if let ForBinding::Tuple(names) = binding {
-                                if names.len() >= 2 {
-                                    self.env.define(names[0].clone(), key.clone());
-                                    self.env.define(names[1].clone(), val);
+                            match (binding, at) {
+                                (ForBinding::Tuple(names), Some(at)) if names.len() >= 2 => {
+                                    self.env.define(names[0].clone(), key);
+                                    self.env.define_lent(names[1].clone(), Slot::Entry(Arc::clone(&map_arc), at));
                                 }
-                            } else {
-                                let pair = Value::tuple(vec![key.clone(), val]);
-                                self.define_for_binding(binding, pair);
+                                _ => {
+                                    let pair = Value::tuple(vec![key, val]);
+                                    self.define_for_binding(binding, pair);
+                                }
                             }
                             let outcome = self.exec_stmts(body);
-                            // However the body ended — see the Vec arm above (#650).
-                            if let ForBinding::Tuple(names) = binding {
-                                if names.len() >= 2 {
-                                    if let Some(v) = self.env.get(&names[1]) {
-                                        let stored = self.map_key(key.clone())
-                                            .map_err(|e| RuntimeDiagnostic::new(e, stmt.span))?;
-                                        let mut guard = map_arc.lock().unwrap();
-                                        if let Some(i) = self.map_index(&guard, &stored)
-                                            .map_err(|e| RuntimeDiagnostic::new(e, stmt.span))?
-                                        {
-                                            guard[i] = v;
-                                        }
-                                    }
-                                }
-                            }
                             self.env.pop_scope();
                             match outcome {
                                 Ok(_) => {}

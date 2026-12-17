@@ -44,6 +44,17 @@ pub enum Callee {
     },
 }
 
+/// A stdlib module's function named as a value (`TypedProgram::module_function_values`).
+#[derive(Debug, Clone)]
+pub struct ModuleFunctionValue {
+    /// The declaration in the module's `extend` block.
+    pub decl: NodeId,
+    /// The module's own name, whatever an import aliased it to (`fs`).
+    pub module: String,
+    /// The function's own name there (`exists`).
+    pub function: String,
+}
+
 /// A call's parameter modes, in parameter order (the order `place_args`
 /// leaves the arguments in), and whether it takes its receiver.
 #[derive(Debug, Clone, Default)]
@@ -144,6 +155,11 @@ pub enum WrapperMethod {
 }
 
 impl TypedProgram {
+    /// Whether `sym` is an `extern "C"` declaration.
+    pub fn is_extern_fn(&self, sym: SymbolId) -> bool {
+        self.symbols.get(sym).is_some_and(|s| matches!(s.kind, rask_resolve::SymbolKind::ExternFunction { .. }))
+    }
+
     /// What `method` on a value of wrapper type `recv` runs. Asked at an
     /// instance of a generic body, where a call through a bound
     /// (`K: Hashable`) lands on whatever `K` is; outside one the checker
@@ -152,6 +168,38 @@ impl TypedProgram {
     pub fn wrapper_method(&self, recv: &Type, method: &str) -> Option<WrapperMethod> {
         let fns = self.wrapper_fns.iter().find(|w| &w.ty == recv)?;
         fns.methods.iter().find(|(m, _)| m == method).map(|(_, run)| *run)
+    }
+
+    /// A call to one of `reflect`'s functions, however it was written
+    /// (`reflect.fields<T>()`, or `fields<T>()` after `import reflect.fields`):
+    /// the function's name and the type arguments written on it.
+    pub fn reflect_call<'e>(&self, e: &'e rask_ast::expr::Expr) -> Option<(String, &'e [rask_ast::ty::TypeExpr])> {
+        use rask_ast::expr::ExprKind;
+        use rask_resolve::SymbolKind;
+        let written = match &e.kind {
+            ExprKind::MethodCall { type_args: Some(args), .. } => args.as_slice(),
+            ExprKind::Call { func, .. } => func.written_type_args(),
+            _ => return None,
+        };
+        // What the checker bound the call to. The stdlib's bodies have only this.
+        if let Some(Callee::Method { recv, method, .. }) = self.call_targets.get(&e.id) {
+            let module = receiver_name(recv, &self.types)?;
+            return (module == "reflect").then(|| (method.clone(), written));
+        }
+        // A generic body checked per instance has no checked calls as
+        // written; what the resolver bound its names to answers there.
+        let bound = |id: NodeId| self.symbols.get(*self.resolutions.get(&id)?).map(|s| &s.kind);
+        match &e.kind {
+            ExprKind::MethodCall { object, method, .. } => match bound(object.id)? {
+                SymbolKind::BuiltinModule { module } if module.name() == "reflect" => Some((method.clone(), written)),
+                _ => None,
+            },
+            ExprKind::Call { func, .. } => match bound(func.id)? {
+                SymbolKind::ModuleFunction { module, function } if module == "reflect" => Some((function.clone(), written)),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// What a method call's declaration says it does (`@grows`, `@shrinks`,
@@ -638,6 +686,11 @@ pub struct TypedProgram {
     /// expression's NodeId. The single source of truth for dispatch — lowering
     /// and the hidden-param pass read this instead of mangling type names.
     pub call_targets: HashMap<NodeId, Callee>,
+    /// A stdlib module's function named as a value rather than called
+    /// (`exists` after `import fs.exists`, or `fs.exists`): the name's node →
+    /// the function. Its type arguments, when it has any, are in
+    /// `call_type_args` under the same node.
+    pub module_function_values: HashMap<NodeId, ModuleFunctionValue>,
     /// OR1: operator calls the pair resolved to a conformance, keyed by the
     /// MethodCall's NodeId.
     ///

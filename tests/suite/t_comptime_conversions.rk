@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Width conversions inside `comptime`: each is a pure function of a known
+// value, so a comptime block computes it the way run time would (#1580).
+import builtins.ConvertError
+
+const WRAPPED: u8 = comptime {
+    let x: i64 = 300
+    x.wrap<u8>()
+}
+
+const CLAMPED_LOW: i8 = comptime {
+    let x: i64 = -1000
+    x.clamp<i8>()
+}
+
+const CLAMPED_HIGH: u16 = comptime {
+    let x: i64 = 70000
+    x.clamp<u16>()
+}
+
+const EXACT: u8 = comptime {
+    let x: i64 = 200
+    x.to<u8>()!
+}
+
+const ROUNDED: i32 = comptime {
+    let f: f64 = 2.5
+    f.round<i32>()!
+}
+
+const FLOOR_PLUS_CEIL: i32 = comptime {
+    let f: f64 = -2.5
+    f.floor<i32>()! + f.ceil<i32>()!
+}
+
+const AS_FLOAT: f32 = comptime {
+    let x: i64 = 7
+    x.to<f32>()!
+}
+
+const TOO_BIG: i64 = comptime {
+    let x: i64 = 300
+    match x.to<u8>() {
+        u8 as v => v.to<i64>()!,
+        ConvertError as e => -1,
+    }
+}
+
+const FITS: i64 = comptime {
+    let x: i64 = 30
+    match x.to<u8>() {
+        u8 as v => v.to<i64>()!,
+        ConvertError as e => -1,
+    }
+}
+
+func halve(x: i64) -> u8 or ConvertError {
+    let v = try x.to<u8>()
+    return v / 2
+}
+
+const HALVED: u8 = comptime { halve(100)! }
+
+const BYTES: Vec<u8> = comptime {
+    mut out: Vec<u8> = Vec.new()
+    for i in 0..4 {
+        out.push((i * 100).wrap<u8>())
+    }
+    out
+}
+
+test "wrap and clamp" {
+    assert WRAPPED == 44
+    assert CLAMPED_LOW == -128
+    assert CLAMPED_HIGH == 65535
+}
+
+test "fallible conversions unwrap or match" {
+    assert EXACT == 200
+    assert ROUNDED == 2
+    assert FLOOR_PLUS_CEIL == -5
+    assert AS_FLOAT == 7.0
+    assert TOO_BIG == -1
+    assert FITS == 30
+}
+
+test "try inside a function called at comptime" {
+    assert HALVED == 50
+}
+
+test "computed bytes" {
+    assert BYTES[0] == 0
+    assert BYTES[1] == 100
+    assert BYTES[2] == 200
+    assert BYTES[3] == 44
+}

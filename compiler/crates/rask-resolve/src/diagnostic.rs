@@ -402,6 +402,24 @@ impl ToDiagnostic for crate::ResolveError {
                         .with_fix(format!("import {}", module)),
                 }
             }
+            NoSuchPackageMember { package, member, suggestion } => {
+                let d = Diagnostic::error(format!("package `{}` has no public `{}`", package, member))
+                    .with_code("E0227")
+                    .with_primary(self.span, format!("not declared `public` in `{}`", package))
+                    .with_why(
+                        "`pkg.name` reaches only what the package declares `public`; \
+                         everything else stays inside it",
+                    );
+                match suggestion {
+                    Some(name) => d
+                        .with_help(format!("did you mean `{}.{}`?", package, name))
+                        .with_fix(format!("{}.{}", package, name)),
+                    None => d.with_help(format!(
+                        "check the spelling against `{}`'s public declarations",
+                        package
+                    )),
+                }
+            }
         }
     }
 }

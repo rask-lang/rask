@@ -714,7 +714,11 @@ impl<'a> MirLowerer<'a> {
                 // A `mut` can be reassigned, so whatever this name meant to
                 // `value.(name)` before, it doesn't now.
                 self.comptime_strings.remove(name);
-                let r = self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init);
+                let r = if self.mut_takes_field(init) {
+                    self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init, Some(stmt.span))
+                } else {
+                    self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init, None)
+                };
                 self.mark_consumed_by(init);
                 self.bind_view(name, init, stmt.span, true);
                 r
@@ -733,7 +737,7 @@ impl<'a> MirLowerer<'a> {
                     Ok(Some(s)) => { self.comptime_strings.insert(name.clone(), s); }
                     _ => { self.comptime_strings.remove(name); }
                 }
-                let r = self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init);
+                let r = self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init, None);
                 if let Some(&(l, _)) = self.locals.get(name) {
                     self.builder.note_let(l);
                 }
@@ -1929,7 +1933,7 @@ impl<'a> MirLowerer<'a> {
                     size: fl.size,
                     is_public: fl.is_public,
                     serial_name: field_attrs::serial_name(&fl.attrs, &fl.name),
-                    is_skipped: field_attrs::is_skipped(&fl.attrs),
+                    serialized: fl.serialized,
                     has_default: fl.has_declared_default
                         || field_attrs::default_value(&fl.attrs).is_some(),
                     attrs: fl.attrs.clone(),
@@ -1962,15 +1966,26 @@ impl<'a> MirLowerer<'a> {
                     let still_the_const = self.locals.get(name).is_none_or(|(l, _)| self.builder.is_const(*l));
                     return still_the_const.then(|| fact.clone());
                 }
-                // `reflect.name_of<T>()` and the other answers that are one
-                // constant. The list-valued ones build a vector, which a
-                // condition can't compare.
-                ExprKind::MethodCall { object, method, type_args, args }
-                    if matches!(&object.kind, ExprKind::Ident(n) if n == "reflect")
-                        && !matches!(method.as_str(), "fields" | "methods" | "variants" | "interfaces" | "params") =>
-                {
-                    let type_args = self.checked_type_args(type_args);
-                    self.try_lower_reflect_call(object, method, &type_args, args).ok()??
+                // `reflect.name_of<T>()` (or `name_of<T>()` imported by
+                // name) and the other answers that are one constant. The
+                // list-valued ones build a vector, which a condition can't
+                // compare.
+                ExprKind::MethodCall { .. } | ExprKind::Call { .. } => {
+                    let (module, method) = self.ctx.module_function(fact.id)?;
+                    if module != "reflect"
+                        || matches!(method.as_str(), "fields" | "methods" | "variants" | "interfaces" | "params")
+                    {
+                        return None;
+                    }
+                    let (written, args) = match &fact.kind {
+                        ExprKind::MethodCall { type_args, args, .. } => (type_args.clone(), args),
+                        ExprKind::Call { func, args } => {
+                            (Some(func.written_type_args().to_vec()).filter(|t| !t.is_empty()), args)
+                        }
+                        _ => return None,
+                    };
+                    let type_args = self.checked_type_args(&written);
+                    self.try_lower_reflect_call(fact.id, &method, &type_args, args).ok()??
                 }
                 _ => return None,
             };
@@ -2520,9 +2535,40 @@ impl<'a> MirLowerer<'a> {
         );
     }
 
-    fn lower_binding(&mut self, name: &str, annotated: Option<rask_ast::NodeId>, init: &Expr) -> Result<(), LoweringError> {
+    /// `takes_field` is the statement's span when it is a `mut` binding that
+    /// takes a field out of its value (`mut_takes_field`): the binding owns
+    /// what it read, and the take carries the name, so the ownership check
+    /// can refuse it where the value isn't the frame's to take apart.
+    fn lower_binding(
+        &mut self,
+        name: &str,
+        annotated: Option<rask_ast::NodeId>,
+        init: &Expr,
+        takes_field: Option<rask_ast::Span>,
+    ) -> Result<(), LoweringError> {
         let is_closure = matches!(&init.kind, ExprKind::Closure { .. });
-        let (init_op, inferred_ty) = self.lower_moved_value(init)?;
+        let (init_op, inferred_ty) = match takes_field {
+            Some(at) => {
+                let read = self.lower_field_move_out(init, false)?;
+                if let MirOperand::Local(t) = read.0 {
+                    let (base, fields) = Self::peel_field_path(init);
+                    let root = base.name().unwrap_or_default().to_string();
+                    let ty = self.ctx.lookup_raw_type(init.id).map(|t| self.ctx.type_defs.display_type_names(&t).to_string()).unwrap_or_default();
+                    let view = crate::View {
+                        path: std::iter::once(root.as_str()).chain(fields).collect::<Vec<_>>().join("."),
+                        root,
+                        ty,
+                        at: init.span,
+                        bound: Some((name.to_string(), at)),
+                        mutable: true,
+                        kind: crate::ViewKind::Field,
+                    };
+                    self.builder.bind_field_move(t, view);
+                }
+                read
+            }
+            None => self.lower_moved_value(init)?,
+        };
         // A container of links that arrives whole — `let w = h.v.clone()`, a
         // `filter` result — carries edges nothing recorded, the same gap an
         // assignment closes: every stored link is an edge, a local container's
@@ -2949,7 +2995,7 @@ impl<'a> MirLowerer<'a> {
             },
         }));
         self.builder.note_part_addr(addr, slot, down);
-        self.builder.note_field_move(dst, crate::FieldMove { path, at, refilled: false });
+        self.builder.note_field_move(dst, crate::FieldMove { path, at, refilled: false, bound: None });
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(dst),
             func: crate::runtime_ops::field_take(),
@@ -3656,7 +3702,7 @@ impl<'a> MirLowerer<'a> {
 
         // Evaluate end once
         let end_local = end_op.map(|op| {
-            let local = self.builder.alloc_temp(start_ty);
+            let local = self.builder.alloc_temp(start_ty.clone());
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                 dst: local,
                 rvalue: MirRValue::Use(op),
@@ -3711,9 +3757,31 @@ impl<'a> MirLowerer<'a> {
         self.lower_body_scoped(body)?;
         self.close_loop_body(ensure_depth, inc_block);
 
-        // counter = counter + 1
+        // counter = counter + 1, at the counter's own width: an `i64` sum
+        // cut a `u128` counter above `u64::MAX` to its low half (#2273).
         self.builder.switch_to_block(inc_block);
-        let incremented = self.builder.alloc_temp(MirType::I64);
+        // `a..=end` stops at `end` before stepping, so a range that ends at
+        // its type's largest value (`250u8..=255u8`) never computes the
+        // overflowing `end + 1`.
+        if let (true, Some(end_local)) = (inclusive, end_local) {
+            let at_end = self.builder.alloc_temp(MirType::Bool);
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: at_end,
+                rvalue: MirRValue::BinaryOp {
+                    op: BinOp::Eq,
+                    left: MirOperand::Local(counter),
+                    right: MirOperand::Local(end_local),
+                },
+            }));
+            let step_block = self.builder.create_block();
+            self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+                cond: MirOperand::Local(at_end),
+                then_block: exit_block,
+                else_block: step_block,
+            }));
+            self.builder.switch_to_block(step_block);
+        }
+        let incremented = self.builder.alloc_temp(start_ty);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: incremented,
             rvalue: MirRValue::BinaryOp {

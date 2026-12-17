@@ -11,46 +11,22 @@ use std::path::Path;
 
 use crate::{output, Format, collect_rk_files};
 
-/// Resolve a path to the .rk file(s) to process.
-/// - Single file: returns it as-is.
-/// - Directory with build.rk: returns the first .rk file (package detection handles the rest).
-/// - Directory without build.rk: returns all .rk files for per-file processing.
-fn resolve_rk_targets(path: &str) -> Vec<String> {
+/// Stop when a directory holds no Rask source. A directory that does is one
+/// package, checked as one program whether or not it has a manifest
+/// (struct.build/PK4), the way `rask build` compiles it.
+fn require_rk_source(path: &str) {
     let p = Path::new(path);
-    if !p.is_dir() {
-        return vec![path.to_string()];
-    }
-
-    let files = collect_rk_files(p);
-    if files.is_empty() {
+    if p.is_dir() && collect_rk_files(p).is_empty() {
         eprintln!("{}: no .rk files found in {}", output::error_label(), output::file_path(path));
         process::exit(1);
     }
-
-    // A package is checked as one program, from its directory. Handing over
-    // the first file instead checked `build.rk` alone (it sorts first) and
-    // printed OK over type and parse errors in every other file.
-    if rask_resolve::package::is_package_root(p) {
-        return vec![path.to_string()];
-    }
-
-    files
 }
 
 pub fn cmd_typecheck(path: &str, format: Format, verbose: bool) {
-    let files = resolve_rk_targets(path);
-    for file in &files {
-        typecheck_single(file, format, files.len() > 1, verbose);
-    }
-}
-
-fn typecheck_single(path: &str, format: Format, multi: bool, verbose: bool) {
+    require_rk_source(path);
     let mut result = crate::run_check_or_exit(path, format);
 
     if format == Format::Human {
-        if multi {
-            println!("{} {} {}", "===".dimmed(), output::file_path(path), "===".dimmed());
-        }
         // The type table is a debug view, not a check result: it lists every
         // stdlib type as well as the program's, so a one-line file printed 74
         // types before saying OK. Behind --verbose, like the other commands.
@@ -203,14 +179,7 @@ fn category_label(cat: UnsafeCategory) -> &'static str {
 }
 
 pub fn cmd_unsafe_report(path: &str, format: Format) {
-    let files = resolve_rk_targets(path);
-    let multi = files.len() > 1;
-    for file in &files {
-        unsafe_report_single(file, format, multi);
-    }
-}
-
-fn unsafe_report_single(path: &str, format: Format, multi: bool) {
+    require_rk_source(path);
     let result = crate::run_check_or_exit(path, format);
 
     let ops = &result.typed.unsafe_ops;
@@ -230,10 +199,6 @@ fn unsafe_report_single(path: &str, format: Format, multi: bool) {
     }
 
     // Human format
-    if multi {
-        println!("{} {} {}", "===".dimmed(), output::file_path(path), "===".dimmed());
-    }
-
     if ops.is_empty() {
         println!("{}", output::banner_ok("Unsafe Report"));
         println!();

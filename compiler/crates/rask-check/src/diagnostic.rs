@@ -186,6 +186,44 @@ impl ToDiagnostic for crate::TypeError {
                     }
                 }
 
+                // An interface object only goes one way: a value is boxed into
+                // `any I`, and nothing takes it back out by assignment, since
+                // the box may hold any type that implements `I` (#1723).
+                if let crate::Type::InterfaceObject { interface_name, .. } = found {
+                    if !matches!(expected, crate::Type::InterfaceObject { .. }) {
+                        return diag
+                            .with_why(format!(
+                                "an `{found}` holds some type that implements `{interface_name}`, \
+                                 and which one isn't known here; a value goes into the box, \
+                                 never back out of it"
+                            ))
+                            .with_fix(format!(
+                                "call `{interface_name}`'s methods on the box, or keep the \
+                                 `{expected}` in a variable of its own before boxing it"
+                            ))
+                            .with_help(format!("an `{found}` doesn't become a `{expected}`"));
+                    }
+                }
+                // Boxing happens where a value fills a slot. Met anywhere
+                // else (inside another type, as with `Vec<Btn>` against
+                // `Vec<any Widget>`), the two are different layouts.
+                if let crate::Type::InterfaceObject { .. } = expected {
+                    if !matches!(found, crate::Type::InterfaceObject { .. }) {
+                        return diag
+                            .with_why(format!(
+                                "a `{found}` is boxed into `{expected}` where a value fills a slot \
+                                 (a binding, an argument, a field, a return). Here the two meet \
+                                 inside another type, and a collection of values isn't a \
+                                 collection of boxes: they are laid out differently"
+                            ))
+                            .with_fix(format!(
+                                "build the collection of `{expected}` and push each value into it, \
+                                 so each is boxed as it goes in"
+                            ))
+                            .with_help(format!("a `{found}` here isn't an `{expected}`"));
+                    }
+                }
+
                 // Suggest `try` when found is Result<T, E> and expected is T
                 if let crate::Type::Result { ok, .. } = found {
                     if **ok == *expected {
@@ -2939,6 +2977,53 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("private fields restrict access to the type's own extend blocks (V5)")
             }
 
+            PrimitiveTypeCalled { target, from, conversion, value, span } => {
+                let x = value.as_deref().unwrap_or("x");
+                let is_float = |t: &crate::Type| matches!(t, crate::Type::F32 | crate::Type::F64);
+                let is_number = |t: &crate::Type| {
+                    is_float(t)
+                        || matches!(t, crate::Type::I8 | crate::Type::I16 | crate::Type::I32 | crate::Type::I64
+                            | crate::Type::I128 | crate::Type::Isize | crate::Type::U8 | crate::Type::U16
+                            | crate::Type::U32 | crate::Type::U64 | crate::Type::U128 | crate::Type::Usize)
+                };
+                let an = |t: &crate::Type| if matches!(t.to_string().chars().next(), Some('i' | 'f')) { "an" } else { "a" };
+                let fix = match from {
+                    Some(from) if *conversion == crate::checker::FreeConversion::Implicit => {
+                        format!(
+                            "drop the call: {} `{from}` becomes {} `{target}` wherever one is wanted, so `let y: {target} = {x}` is the whole conversion",
+                            an(from), an(target)
+                        )
+                    }
+                    Some(from) if *conversion == crate::checker::FreeConversion::As => format!(
+                        "every `{from}` fits in {} `{target}`, so `{x} as {target}` is the whole conversion",
+                        an(target)
+                    ),
+                    Some(from) if is_float(from) && is_float(target) => format!(
+                        "`{x}.round<{target}>()` gives the nearest `{target}`"
+                    ),
+                    Some(from) if is_float(from) && is_number(target) => format!(
+                        "say how the fraction goes: `{x}.round<{target}>()`, `{x}.floor<{target}>()` or `{x}.ceil<{target}>()`, each a `{target} or ConvertError`"
+                    ),
+                    Some(from) if is_number(from) && is_float(target) => format!(
+                        "`{x}.round<{target}>()` gives the nearest `{target}`, which a wide integer may not hit exactly"
+                    ),
+                    Some(from) if is_number(from) && is_number(target) => format!(
+                        "say what happens when it doesn't fit: `{x}.to<{target}>()` fails, `{x}.wrap<{target}>()` keeps the low bits, `{x}.clamp<{target}>()` pins to the range"
+                    ),
+                    _ if is_number(target) => format!(
+                        "convert with a method on the value: `{x}.to<{target}>()`, `{x}.wrap<{target}>()`, `{x}.clamp<{target}>()` or `{x}.round<{target}>()`"
+                    ),
+                    _ => format!("a `{target}` is written as a literal, or comes from a method on the value"),
+                };
+                Diagnostic::error(format!("`{target}` is a type, not a function"))
+                    .with_code("E0347")
+                    .with_primary(*span, format!("`{target}(…)` calls a function named `{target}`, and there is none"))
+                    .with_fix(fix)
+                    .with_why(
+                        "a conversion is a method whose name says what it does when the value doesn't fit: exact or fail, keep the low bits, pin to the range, round [type.primitives/CV11–CV16]"
+                    )
+            }
+
             TypeCalledAsFunction { name, kind, fields, span } => {
                 let is_enum = kind.ends_with("enum");
                 let fix = if is_enum {
@@ -3913,6 +3998,14 @@ impl ToDiagnostic for crate::TypeError {
                                 "take the old one out first and consume it: `let old = v.remove(i)`, \
                                  then `v.insert(i, new)`"
                                     .to_string()
+                            } else if container == "Heap" {
+                                // Nothing moves a value back out of a box yet
+                                // (mem.heap, Drop Behavior).
+                                format!(
+                                    "a box can't hand its `{}` back, so keep it where it can come \
+                                     out: a `{}?`, a `Vec` or a `Rack`",
+                                    elem, elem
+                                )
                             } else if rack {
                                 "take the node out and consume it: `rack.take(n)` hands it back, \
                                  and `rack.consume(|take x| …)` hands back all of them"

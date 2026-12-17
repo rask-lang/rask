@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Two gaps from #1785. `max(3, 9)` inside a `comptime func` was "undefined
+// function `max` in comptime context": the evaluator knew the program's
+// functions but not the stdlib builtins written in Rask. And on the
+// interpreter, `import hex.encode` (aliased or not) bound nothing, so the
+// call failed with "undefined function", while native printed `ff01`.
+
+import hex.encode as hexenc
+import hex.decode
+
+comptime func biggest() -> i64 {
+    return max(3, 9) * 100 + min(3, 9) * 10 + clamp(12, 0, 5)
+}
+
+comptime func larger_float() -> f64 {
+    return max(1.5, -2.0)
+}
+
+comptime func earlier_letter() -> char {
+    return min('q', 'b')
+}
+
+enum Level {
+    Low
+    High
+}
+
+comptime func is_low(l: Level) -> bool {
+    return l == Level.Low
+}
+
+test "builtins with a Rask body fold at compile time" {
+    assert comptime biggest() == 935
+    assert comptime larger_float() == 1.5
+    assert comptime earlier_letter() == 'b'
+}
+
+test "enum values compare equal at compile time" {
+    assert comptime is_low(Level.Low)
+    assert !(comptime is_low(Level.High))
+}
+
+test "a module function imported bare is the module's function" {
+    let b: Vec<u8> = Vec.from([255, 1])
+    assert hexenc(b) == "ff01"
+    assert hexenc(b, true) == "FF01"
+    let back: Vec<u8> = decode("ff01") catch _ => Vec.new()
+    assert back.len() == 2
+}

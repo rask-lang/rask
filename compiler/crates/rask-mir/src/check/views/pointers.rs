@@ -573,6 +573,14 @@ pub(super) fn check(frame: &Frame, known: &Known, capture_uses: &HashMap<String,
         for (ptr, at) in dead_at_use {
             let Some((pointee, loss, lost_at)) = deaths.get(&(ptr, at)).cloned() else { continue };
             let shown = shown(ptr);
+            // A pointer with no name into a collection a `for mutate` or
+            // `with` holds is the one lowering made to reach the element.
+            // Changing the collection under the hold is E0814's to report;
+            // this would add a second error about a pointer the program
+            // never wrote, with an `unsafe` fix (#2275).
+            if shown.is_none() && func.holds.iter().any(|h| frame.place(h.source).root == pointee) {
+                continue;
+            }
             if !seen.insert((shown.clone(), pointee)) {
                 continue;
             }

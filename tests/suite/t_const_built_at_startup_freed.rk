@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A const built at startup (a string from another const, a struct holding a
+// string and a Vec) reads right, and its contents are given back at exit with
+// the block it sits in (#1542). The leak gate runs this file.
+
+struct Cfg {
+    name: string
+    tags: Vec<string>
+}
+
+const A = "head\n"
+const B = "{A}x = \{ r = 1 \}"
+const C = Cfg(name: "{A}cfg", tags: Vec.from(["a", "b"]))
+const T = ("{A}t", 3)
+
+func length(s: string) -> usize {
+    return s.len()
+}
+
+test "a string const built from another const" {
+    assert B == "head\nx = \{ r = 1 \}"
+    for _ in 0..3 {
+        let copy = B
+        assert length(copy) == 18
+    }
+}
+
+test "a struct const and a tuple const built at startup" {
+    assert C.name == "head\ncfg"
+    assert C.tags.len() == 2
+    assert C.tags[1] == "b"
+    assert T.0 == "head\nt"
+    assert T.1 == 3
+}

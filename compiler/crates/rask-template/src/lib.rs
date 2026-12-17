@@ -44,7 +44,7 @@ pub struct FieldFact {
     pub size: u32,
     pub is_public: bool,
     pub serial_name: String,
-    pub is_skipped: bool,
+    pub serialized: bool,
     pub has_default: bool,
     pub attrs: Vec<rask_ast::attr::Attr>,
 }
@@ -91,7 +91,7 @@ pub fn field_facts(typed: &TypedProgram, mono: &MonoProgram, ty: &Type) -> Optio
                     size: fl.size,
                     is_public: fl.is_public,
                     serial_name: field_attrs::serial_name(&fl.attrs, &fl.name),
-                    is_skipped: field_attrs::is_skipped(&fl.attrs),
+                    serialized: fl.serialized,
                     has_default: fl.has_declared_default || field_attrs::default_value(&fl.attrs).is_some(),
                     attrs: fl.attrs.clone(),
                 }
@@ -458,10 +458,9 @@ impl<'a> Known<'a> {
         use rask_check::reflect::ReflectAnswer;
         match &e.kind {
             ExprKind::Ident(n) => self.consts.get(n).cloned(),
-            ExprKind::MethodCall { object, method, type_args: Some(args), .. }
-                if matches!(&object.kind, ExprKind::Ident(n) if n == "reflect") =>
-            {
-                match rask_check::reflect::answer(method, args.first()?, &self.decls) {
+            ExprKind::MethodCall { .. } | ExprKind::Call { .. } => {
+                let (method, args) = self.decls.typed.reflect_call(e)?;
+                match rask_check::reflect::answer(&method, args.first()?, &self.decls) {
                     ReflectAnswer::Bool(b) => Some(Fact::Bool(b)),
                     ReflectAnswer::Int(n) => Some(Fact::Int(n as i128, None)),
                     ReflectAnswer::Str(s) => Some(Fact::Str(s)),
@@ -719,8 +718,8 @@ impl Unroll<'_, '_> {
     fn unrolled(&mut self, stmt: &Stmt) -> Option<Vec<Stmt>> {
         let StmtKind::ComptimeFor { binding, iter, body } = &stmt.kind else { return None };
         let ForBinding::Single(item) = binding else { return None };
-        let items = match &iter.kind {
-            ExprKind::Array(elems) => {
+        let items = match (&iter.kind, self.ex.typed.reflect_call(iter)) {
+            (ExprKind::Array(elems), _) => {
                 // Each entry is written in where the item is named, so it has
                 // to be known while compiling, and naming it twice can't run
                 // anything twice (ctrl.comptime/CT51).
@@ -733,10 +732,8 @@ impl Unroll<'_, '_> {
                 }
                 elems.iter().cloned().map(Item::Value).collect()
             }
-            ExprKind::MethodCall { object, method, type_args: Some(args), .. }
-                if matches!(&object.kind, ExprKind::Ident(n) if n == "reflect")
-                    && matches!(method.as_str(), "fields" | "params" | "variants") =>
-            {
+            (_, Some((method, args))) if matches!(method.as_str(), "fields" | "params" | "variants") => {
+                let method = method.as_str();
                 let ty = args.first()?;
                 // What the checker took the argument to be: the name alone
                 // can find another type (the stdlib's `Color`).
@@ -972,7 +969,7 @@ fn payload_fact(p: rask_mono::reflect::PayloadField) -> FieldFact {
         offset: p.offset,
         size: p.size,
         is_public: true,
-        is_skipped: false,
+        serialized: true,
         has_default: p.has_default,
         attrs: Vec::new(),
     }
@@ -1077,7 +1074,7 @@ impl ItemFacts<'_> {
             "offset" => ExprKind::Int(f.offset as i128, Some(IntSuffix::Usize)),
             "size" => ExprKind::Int(f.size as i128, Some(IntSuffix::Usize)),
             "is_public" => ExprKind::Bool(f.is_public),
-            "is_skipped" => ExprKind::Bool(f.is_skipped),
+            "serialized" => ExprKind::Bool(f.serialized),
             "has_default" => ExprKind::Bool(f.has_default),
             "index" => ExprKind::Int(index as i128, Some(IntSuffix::Usize)),
             _ => return None,
