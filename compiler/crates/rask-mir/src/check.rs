@@ -181,6 +181,8 @@ pub enum Holder {
 pub enum Loaner {
     /// A parameter the caller lent.
     Caller,
+    /// A part a pattern bound out of `from`, a parameter the caller lent.
+    Part(String),
     /// A `for` item; the collection that still owns it, as written.
     Loop(String),
     /// A `with … as` binding; the collection it sits in.

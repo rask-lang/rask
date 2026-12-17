@@ -95,6 +95,10 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         "the caller's, and the task may run after they free it".to_string(),
                         format!("take it: `take {name}: …` in the signature moves it into the task; or clone what the task needs before the spawn; or join the task in this block so it borrows"),
                     ),
+                    Loaner::Part(from) => (
+                        format!("part of `{from}`, which the caller lent, and the task may run after they free it"),
+                        format!("take the whole value: `take {from}: …` in the signature lets the task own its part; or clone what the task needs before the spawn; or join the task in this block so it borrows"),
+                    ),
                     Loaner::Loop(from) => (
                         format!("an element `{from}` still holds, and the task may run after `{from}` is freed"),
                         format!("clone it for the task (`let mine = {name}.clone()` before the spawn); or walk `{from}.take_all()` so the loop owns each item; or join the task inside the loop so it borrows"),
@@ -121,6 +125,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 };
                 let whose = match lender {
                     Loaner::Caller => "the caller's".to_string(),
+                    Loaner::Part(from) => format!("part of `{from}`, the caller's"),
                     Loaner::Loop(from) => format!("an element `{from}` still holds"),
                     Loaner::With(from) => format!("borrowed inside `{from}`"),
                 };
