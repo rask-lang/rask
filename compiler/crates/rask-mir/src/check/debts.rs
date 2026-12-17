@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rask_ast::Span;
 
-use super::{Finding, Frame, Place};
+use super::{tags, Finding, Frame, Place};
 use crate::analysis::{cfg, uses};
 use crate::{BlockId, LocalId, MirOperand, MirRValue, MirStmt, MirStmtKind, MirTerminatorKind};
 
@@ -42,6 +42,12 @@ impl Owed {
         self.some.remove(&d);
         self.paid.insert(d, at);
         before
+    }
+
+    /// `d` turned out to hold nothing: nothing owed, nothing paid.
+    fn settle(&mut self, d: usize) {
+        self.all.remove(&d);
+        self.some.remove(&d);
     }
 
     fn join(&mut self, other: &Owed) -> bool {
@@ -74,9 +80,15 @@ pub(super) fn unpaid(
             start.owe(d);
         }
     }
+    // Giving a place away pays every debt under it. Taking an optional's
+    // payload pays the optional: `Conn as c` in `match p.c`.
+    let covers = |debt: &crate::FieldDebt, path: &[u32]| {
+        debt.path.starts_with(path)
+            || (debt.payload_whole && path.len() == debt.path.len() + 1 && path.starts_with(&debt.path))
+    };
     let pay = |owed: &mut Owed, (v, path): &Place, at: Span, twice: &mut Vec<Finding>| {
         for (d, debt) in debts.iter().enumerate() {
-            if debt.owner == *v && debt.path.starts_with(path) {
+            if debt.owner == *v && covers(debt, path) {
                 if let Some((moved, every)) = owed.pay(d, at) {
                     twice.push(Finding::UseAfterMove(super::UseAfterMove {
                         name: debt.shown.clone(),
@@ -128,6 +140,26 @@ pub(super) fn unpaid(
         }
     };
 
+    // An edge taken only under a tag that holds nothing settles the
+    // debt whose tag it read: the `none` arm of `match p.c`, or the
+    // branch after `if p.c == none`.
+    let mut def: HashMap<LocalId, Option<&MirStmtKind>> = HashMap::new();
+    for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+        if let Some(d) = uses::stmt_def(stmt) {
+            def.entry(d).and_modify(|k| *k = None).or_insert(Some(&stmt.kind));
+        }
+    }
+    let def_of = |l: LocalId| def.get(&l).copied().flatten();
+    let settled = |term: &MirTerminatorKind, succ: BlockId| -> Vec<usize> {
+        let Some((t, k)) = tags::edge_tag(func, &def_of, term, succ) else { return Vec::new() };
+        let Some((v, path)) = tags::tagged(&def_of, t).and_then(|x| place_of(frame, &MirOperand::Local(x))) else {
+            return Vec::new();
+        };
+        (0..debts.len())
+            .filter(|&d| debts[d].owner == v && debts[d].path == path && debts[d].empty_tags.contains(&k))
+            .collect()
+    };
+
     let mut entry: Vec<Option<Owed>> = vec![None; func.blocks.len()];
     entry[index[&func.entry_block]] = Some(start);
     let mut work = vec![index[&func.entry_block]];
@@ -145,10 +177,14 @@ pub(super) fn unpaid(
             if never.contains(&(bi, s)) {
                 continue;
             }
+            let mut owed = owed.clone();
+            for d in settled(&func.blocks[bi].terminator.kind, s) {
+                owed.settle(d);
+            }
             let changed = match &mut entry[si] {
                 Some(e) => e.join(&owed),
                 slot @ None => {
-                    *slot = Some(owed.clone());
+                    *slot = Some(owed);
                     true
                 }
             };
@@ -194,7 +230,11 @@ fn place_of(frame: &Frame, op: &MirOperand) -> Option<Place> {
 /// What one statement gives away: whole variables, or parts of them.
 fn paid(frame: &Frame, stmt: &MirStmt) -> Vec<Place> {
     let mut out: Vec<Place> = frame.moves(&stmt.kind).into_iter().map(|v| (v, Vec::new())).collect();
-    let part = |op: &MirOperand| uses::operand_local(op).and_then(|l| frame.path_of.get(&l).cloned());
+    // A temporary holding a part, handed on as it was read: `eat(p.a)`. A
+    // variable that holds one, `Conn as c`, already paid it when it took it.
+    let part = |op: &MirOperand| {
+        uses::operand_local(op).filter(|&l| !frame.keeps(l)).and_then(|l| frame.path_of.get(&l).cloned())
+    };
     match &stmt.kind {
         MirStmtKind::Call { func, args, .. } => {
             out.extend(args.iter().enumerate().filter(|(i, a)| frame.gives(func, *i, a)).filter_map(|(_, a)| part(a)));

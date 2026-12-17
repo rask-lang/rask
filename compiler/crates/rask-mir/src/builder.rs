@@ -291,6 +291,11 @@ impl BlockBuilder {
         self.function.linear_locals.insert(local, owed);
     }
 
+    /// Whether `local` owes the part it spells `shown` (`s.c`) on its own.
+    pub fn owes_part(&self, local: LocalId, shown: &str) -> bool {
+        self.function.field_debts.iter().any(|d| d.owner == local && d.shown == shown)
+    }
+
     pub fn is_linear(&self, local: LocalId) -> bool {
         self.function.linear_locals.contains_key(&local)
     }

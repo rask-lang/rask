@@ -239,7 +239,7 @@ impl<'a> MirLowerer<'a> {
 
     /// The tags of `ty` that carry nothing to consume: an optional's `none`,
     /// an enum's variants with no such payload.
-    fn empty_tags(&self, ty: &rask_types::Type) -> Vec<u64> {
+    pub(super) fn empty_tags(&self, ty: &rask_types::Type) -> Vec<u64> {
         match self.ctx.type_to_mir(ty) {
             MirType::Option(_) => vec![crate::OPTION_NONE_TAG],
             MirType::Enum(eid) => self.ctx.enum_layouts.get(eid.id as usize).map_or(Vec::new(), |layout| {

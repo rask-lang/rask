@@ -1952,7 +1952,21 @@ impl<'a> MirLowerer<'a> {
     pub(super) fn owns_scrutinee(&self, scrutinee: &Expr) -> bool {
         match &scrutinee.kind {
             ExprKind::Ident(name) => self.locals.get(name).is_some_and(|&(l, _)| self.builder.is_linear(l)),
-            ExprKind::Field { .. } | ExprKind::Index { .. } => false,
+            // A part the variable owes on its own, `s.c` of a `take s:
+            // Spot`: the pattern takes it out.
+            ExprKind::Field { .. } => {
+                let mut names = Vec::new();
+                let mut cur = scrutinee;
+                while let ExprKind::Field { object, field } = &cur.kind {
+                    names.push(field.as_str());
+                    cur = object;
+                }
+                let ExprKind::Ident(root) = &cur.kind else { return false };
+                names.reverse();
+                let shown = format!("{root}.{}", names.join("."));
+                self.locals.get(root).is_some_and(|&(l, _)| self.builder.owes_part(l, &shown))
+            }
+            ExprKind::Index { .. } => false,
             _ => !self.expr_views.contains_key(&scrutinee.id),
         }
     }
@@ -2010,7 +2024,7 @@ impl<'a> MirLowerer<'a> {
     /// leaves `p.b` owed; a tuple's elements likewise. A `@resource` is the
     /// obligation itself, and an optional or enum keeps the whole-value
     /// obligation.
-    pub(super) fn field_debts(&self, ty: &Type, depth: u32) -> Vec<(Vec<u32>, Vec<String>, String)> {
+    pub(super) fn field_debts(&self, ty: &Type, depth: u32) -> Vec<(Vec<u32>, Vec<String>, Type)> {
         if let Type::Tuple(elems) = ty {
             if depth > 8 {
                 return Vec::new();
@@ -2019,7 +2033,7 @@ impl<'a> MirLowerer<'a> {
             for (index, ety) in elems.iter().enumerate().filter(|(_, t)| self.ctx.type_defs.is_linear_value(t)) {
                 let inner = self.field_debts(ety, depth + 1);
                 if inner.is_empty() {
-                    out.push((vec![index as u32], vec![index.to_string()], self.ctx.type_defs.display_type_names(ety).to_string()));
+                    out.push((vec![index as u32], vec![index.to_string()], ety.clone()));
                 }
                 for (mut at, mut names, t) in inner {
                     at.insert(0, index as u32);
@@ -2047,7 +2061,7 @@ impl<'a> MirLowerer<'a> {
             let Some(index) = layout.fields.iter().position(|f| f.name == *name) else { return Vec::new() };
             let inner = self.field_debts(fty, depth + 1);
             if inner.is_empty() {
-                out.push((vec![index as u32], vec![name.clone()], self.ctx.type_defs.display_type_names(fty).to_string()));
+                out.push((vec![index as u32], vec![name.clone()], fty.clone()));
             }
             for (mut at, mut names, t) in inner {
                 at.insert(0, index as u32);
@@ -2058,10 +2072,26 @@ impl<'a> MirLowerer<'a> {
         out
     }
 
-    pub(super) fn note_field_debts(&mut self, owner: crate::LocalId, name: &str, debts: Vec<(Vec<u32>, Vec<String>, String)>) {
-        for (path, names, ty) in debts {
+    pub(super) fn note_field_debts(&mut self, owner: crate::LocalId, name: &str, debts: Vec<(Vec<u32>, Vec<String>, Type)>) {
+        for (path, names, t) in debts {
             let shown = format!("{name}.{}", names.join("."));
-            self.builder.note_field_debt(crate::FieldDebt { owner, path, shown, ty });
+            let ty = self.ctx.type_defs.display_type_names(&t).to_string();
+            let empty_tags = self.empty_tags(&t);
+            let payload_whole = self.payload_whole(&t);
+            self.builder.note_field_debt(crate::FieldDebt { owner, path, shown, ty, empty_tags, payload_whole });
+        }
+    }
+
+    /// Whether taking a payload out of a `ty` takes all it owes: an
+    /// optional's or a result's payload is all it holds, and so is an enum
+    /// variant's when no variant owes through more than one field.
+    fn payload_whole(&self, ty: &Type) -> bool {
+        match self.ctx.type_to_mir(ty) {
+            MirType::Option(_) | MirType::Result { .. } => true,
+            MirType::Enum(_) => self.ctx.enum_of(ty).is_some_and(|(_, layout)| {
+                layout.variants.iter().all(|v| v.fields.iter().filter(|f| self.ctx.type_defs.is_linear_value(&f.ty)).count() <= 1)
+            }),
+            _ => false,
         }
     }
 

@@ -127,6 +127,12 @@ pub struct FieldDebt {
     pub shown: String,
     /// The type owed at the end of the path, for messages.
     pub ty: String,
+    /// The tags under which the part, an optional or an enum, holds
+    /// nothing: the `none` arm of `match p.c` owes nothing.
+    pub empty_tags: Vec<u64>,
+    /// Taking the payload takes all the part holds: `p.c` is an optional
+    /// or a result, so `Conn as c` in `match p.c` pays it.
+    pub payload_whole: bool,
 }
 
 /// `place = value` where `place` may still hold a value that must be

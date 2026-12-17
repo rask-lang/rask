@@ -26,6 +26,7 @@ use crate::operand::BinOp;
 mod blocks;
 mod debts;
 mod overwrites;
+mod tags;
 pub mod error;
 pub mod lost_writes;
 pub mod views;
@@ -1279,9 +1280,33 @@ impl Frame<'_> {
             _ => return None,
         };
         let variants = &self.func.linear_locals.get(&v)?.variants;
+        if variants.is_empty() {
+            return self.proves_part_empty(bi, to);
+        }
         let mut reach = variants.iter().filter(|(tag, _)| allowed(*tag)).peekable();
         reach.peek()?;
         reach.all(|(_, owes)| !owes).then_some(v)
+    }
+
+    /// The edge tests a part a variable owes on its own, `s.c` of a
+    /// `Spot { n: i64, c: Conn? }`, and allows only a tag under which the
+    /// part holds nothing. Settles the variable, the way giving the part
+    /// away does; `debts::unpaid` keeps the account part by part.
+    fn proves_part_empty(&self, bi: usize, to: BlockId) -> Option<LocalId> {
+        let block = &self.func.blocks[bi];
+        let def_of = |x: LocalId| {
+            block.statements.iter().rev().find_map(|s| match &s.kind {
+                MirStmtKind::Assign { dst, .. } if *dst == x => Some(&s.kind),
+                _ => None,
+            })
+        };
+        let (t, k) = tags::edge_tag(self.func, &def_of, &block.terminator.kind, to)?;
+        let (v, path) = self.path_of.get(&tags::tagged(&def_of, t)?)?;
+        self.func
+            .field_debts
+            .iter()
+            .any(|d| d.owner == *v && d.path == *path && d.empty_tags.contains(&k))
+            .then_some(*v)
     }
 
     /// Whether the `blocks` hand on any variable at all.

@@ -8315,7 +8315,7 @@ fn error_consume_lent_part() {
     let mut sites = error_sites(&out);
     sites.retain(|(_, c)| c.is_some());
     let e = |line| (line, Some("E0994".to_string()));
-    assert_eq!(sites, vec![e(34), e(39), e(44), e(49), e(54), e(56), e(59), e(65), e(68), e(84), e(89), e(97), e(103), e(120), e(126), e(143), e(160), e(167), e(174), (182, Some("E0899".to_string())), e(206), e(214), e(238), e(244)], "{out}");
+    assert_eq!(sites, vec![e(34), e(39), e(44), e(49), e(54), e(56), e(59), e(65), e(68), e(84), e(89), e(97), e(103), e(120), e(126), (148, Some("E0899".to_string())), e(155), e(172), e(179), e(186), (194, Some("E0899".to_string())), e(218), e(226), e(250), e(256)], "{out}");
     assert!(out.contains("put a new value back before returning: `s.c = …`"), "a `mutate` part's fix is refilling it: {out}");
     assert!(out.contains("`take s: …` in the signature"), "a borrowed parameter's fix is `take`: {out}");
     assert!(out.contains("`let e = v.remove(i)`"), "an element's fix is taking it out: {out}");

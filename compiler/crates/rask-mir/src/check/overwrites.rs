@@ -14,6 +14,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::blocks::Blocks;
+use super::tags;
 use super::{Finding, Frame};
 use crate::analysis::{cfg, uses};
 use crate::operand::BinOp;
@@ -349,67 +350,8 @@ pub(super) fn written_over(
     };
     // The ranges a branch's edge to `succ` knows hold nothing.
     let edge_empty = |term: &crate::MirTerminatorKind, succ: BlockId| -> Option<(LocalId, u32, u32)> {
-        match term {
-            crate::MirTerminatorKind::Branch { cond: MirOperand::Local(c), then_block, else_block } => {
-                // Back to `tag(x) == k` through copies, flipping on `!`:
-                // `o != none` is `!(tag(o) == 1)`.
-                let (mut cond, mut flipped) = (*c, false);
-                let (op, t, k) = loop {
-                    match def.get(&cond).copied().flatten()? {
-                        MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(x)), .. } => cond = *x,
-                        MirStmtKind::Assign {
-                            rvalue: MirRValue::UnaryOp { op: crate::operand::UnaryOp::Not, operand: MirOperand::Local(x) },
-                            ..
-                        } => {
-                            cond = *x;
-                            flipped = !flipped;
-                        }
-                        // `tag(x) == k`, or `k == tag(x)` for `none == s.c`.
-                        MirStmtKind::Assign {
-                            rvalue:
-                                MirRValue::BinaryOp { op, left: MirOperand::Local(t), right: MirOperand::Constant(MirConst::Int(k)) }
-                                | MirRValue::BinaryOp { op, left: MirOperand::Constant(MirConst::Int(k)), right: MirOperand::Local(t) },
-                            ..
-                        } => break (*op, *t, *k as u64),
-                        _ => return None,
-                    }
-                };
-                let (yes, no) = if flipped { (else_block, then_block) } else { (then_block, else_block) };
-                if yes == no {
-                    return None;
-                }
-                let equal = match op {
-                    BinOp::Eq => succ == *yes,
-                    BinOp::Ne => succ == *no,
-                    _ => return None,
-                };
-                // An optional has two tags, so not `some` is `none`:
-                // `if s.c? { } else { here }`.
-                let optional = matches!(
-                    def.get(&t).copied().flatten(),
-                    Some(MirStmtKind::Assign { rvalue: MirRValue::EnumTag { value: MirOperand::Local(x) }, .. })
-                        if matches!(func.local_ty(*x), Some(MirType::Option(_)))
-                );
-                let tag = match (equal, optional) {
-                    (true, _) => k,
-                    (false, true) if k <= 1 => 1 - k,
-                    (false, _) => return None,
-                };
-                empty_for(tag_place(t)?, tag)
-            }
-            crate::MirTerminatorKind::Switch { value: MirOperand::Local(t), cases, default } => {
-                if succ == *default {
-                    return None;
-                }
-                let mut ks = cases.iter().filter(|(_, b)| *b == succ).map(|(k, _)| *k);
-                let k = ks.next()?;
-                if ks.next().is_some() {
-                    return None;
-                }
-                empty_for(tag_place(*t)?, k)
-            }
-            _ => None,
-        }
+        let (t, k) = tags::edge_tag(func, &def_of, term, succ)?;
+        empty_for(tag_place(t)?, k)
     };
 
     let mut entry: Vec<Option<Empty>> = vec![None; func.blocks.len()];
