@@ -356,9 +356,9 @@ pub fn cmd_test_sim(path: &str, filter: Option<String>, format: Format, opts: Si
         // A file named on its own must have tests; in a directory, a module
         // with none is ordinary.
         let built = if package {
-            super::run::build_package_test_binary(file, filter.as_deref(), format, true)
+            super::run::build_package_test_binary(file, filter.as_deref(), format, super::run::TestTarget::Sim)
         } else {
-            build_test_binary(file, filter.as_deref(), format, single, true)
+            build_test_binary(file, filter.as_deref(), format, single, super::run::TestTarget::Sim)
         };
         match built {
             Ok(bin) => {
@@ -445,7 +445,9 @@ fn run_file(bin: &super::run::TestBinary, path: &str, run_seed: u64, opts: &SimO
                     .map(|i| {
                         let sweep = sweep_seed(run_seed, i, opts.seeds);
                         let seed = test_seed(sweep, &full_name);
-                        let bin_path = &bin.path;
+                        let super::run::TestExec::Binary(bin_path) = &bin.exec else {
+                            unreachable!("a sim build is a binary")
+                        };
                         let trace = trace.as_ref();
                         scope.spawn(move || (sweep, run_one(bin_path, index, seed, opts.max_steps, trace)))
                     })

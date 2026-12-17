@@ -50,6 +50,30 @@ pub struct ExternFuncSig {
     pub ret_ty: Option<rask_types::Type>,
 }
 
+/// A program as Cranelift IR, for the interpreter (`rask-miri`): what native
+/// compiles, kept uncompiled. Indexed by `FuncId` and `DataId`, whose
+/// numbers are what the IR's external names refer to.
+pub struct ClifProgram {
+    pub functions: Vec<ClifFunction>,
+    pub data: Vec<ClifData>,
+}
+
+pub struct ClifFunction {
+    pub name: String,
+    pub linkage: cranelift_module::Linkage,
+    pub signature: cranelift_codegen::ir::Signature,
+    /// None for an import: a runtime or C function.
+    pub body: Option<cranelift_codegen::ir::Function>,
+}
+
+pub struct ClifData {
+    pub name: String,
+    pub linkage: cranelift_module::Linkage,
+    pub writable: bool,
+    pub tls: bool,
+    pub body: Option<cranelift_module::DataDescription>,
+}
+
 #[derive(Debug, Clone)]
 pub enum CodegenError {
     UnsupportedFeature(String),

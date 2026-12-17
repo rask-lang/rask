@@ -311,7 +311,8 @@ pub fn emit_lowered(
     obj_path: &str,
 ) -> Emitted {
     let mut diagnostics = Vec::new();
-    let errors = match emit_inner(input, entry, lowered, target, build_mode, obj_path, &mut diagnostics) {
+    let sink = Sink::Object { target, obj_path };
+    let errors = match emit_inner(input, entry, lowered, build_mode, sink, &mut diagnostics) {
         Ok(()) => Vec::new(),
         Err(errors) => errors,
     };
@@ -413,13 +414,48 @@ fn referred_to(f: &MirFunction, input: &BackEnd) -> Vec<String> {
     out
 }
 
+/// Where `emit_inner` puts the program: an object file, or IR for the
+/// interpreter.
+enum Sink<'a> {
+    Object { target: Option<&'a str>, obj_path: &'a str },
+    Interp(&'a mut Option<Interp>),
+}
+
+/// A program for the interpreter (`rask-miri`).
+pub struct Interp {
+    pub program: rask_codegen::ClifProgram,
+    /// C the program calls that isn't in any library: the wrappers for its
+    /// variadic, macro and inline calls (`companion_sources` natively). For
+    /// the host, to be compiled into a library loaded beside the program.
+    pub c_companions: Vec<String>,
+}
+
+/// The program as Cranelift IR, for the interpreter (`rask-miri`), with the
+/// MIR analyses' findings. None when one of those is an error.
+pub fn emit_interp(
+    input: &BackEnd,
+    entry: &Entry,
+    build_mode: BuildMode,
+) -> (Option<Interp>, Emitted) {
+    let lowered = match lower(input, entry) {
+        Ok(lowered) => lowered,
+        Err(errors) => return (None, Emitted { diagnostics: Vec::new(), errors }),
+    };
+    let mut diagnostics = Vec::new();
+    let mut program = None;
+    let errors = match emit_inner(input, entry, lowered, build_mode, Sink::Interp(&mut program), &mut diagnostics) {
+        Ok(()) => Vec::new(),
+        Err(errors) => errors,
+    };
+    (program, Emitted { diagnostics, errors })
+}
+
 fn emit_inner(
     input: &BackEnd,
     entry: &Entry,
     lowered: Lowered,
-    target: Option<&str>,
     build_mode: BuildMode,
-    obj_path: &str,
+    sink: Sink,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<(), Vec<String>> {
     let Lowered { mut functions, pipeline, field_types, .. } = lowered;
@@ -432,9 +468,10 @@ fn emit_inner(
         return Err(vec!["no functions to compile".to_string()]);
     }
 
-    let mut codegen = match target {
-        Some(t) => rask_codegen::CodeGenerator::new_with_target(t, build_mode),
-        None => rask_codegen::CodeGenerator::new(build_mode),
+    let mut codegen = match &sink {
+        Sink::Object { target: Some(t), .. } => rask_codegen::CodeGenerator::new_with_target(t, build_mode),
+        Sink::Object { target: None, .. } => rask_codegen::CodeGenerator::new(build_mode),
+        Sink::Interp(_) => rask_codegen::CodeGenerator::new_for_interp(build_mode),
     }
     .map_err(|e| vec![format!("codegen init: {}", e)])?;
     let fail = |e: rask_codegen::CodegenError| vec![e.to_string()];
@@ -467,13 +504,16 @@ fn emit_inner(
     // in a library the program never links.
     let reached = reached_symbols(&functions);
     extern_sigs.retain(|s| reached.contains(&s.name));
-    // Stale companions from an earlier build go; the set changes with the
-    // headers a program's macro calls need.
-    for stale in companion_sources(std::path::Path::new(obj_path)) {
-        let _ = std::fs::remove_file(stale);
-    }
-    write_companion(obj_path, "va", variadic.iter().map(|w| w.source.as_str()).collect::<String>())?;
-    write_companion(obj_path, "macro", macros.plain.iter().map(|w| w.source.as_str()).collect::<String>())?;
+    let target = match &sink {
+        Sink::Object { target, .. } => *target,
+        Sink::Interp(_) => None,
+    };
+    let mut companions = vec![
+        ("va".to_string(), variadic.iter().map(|w| w.source.as_str()).collect::<String>()),
+        ("macro".to_string(), macros.plain.iter().map(|w| w.source.as_str()).collect::<String>()),
+    ];
+    companions.extend(header_companions(input, target, &macros.with_header)?);
+    companions.retain(|(_, src)| !src.is_empty());
     codegen.declare_extern_functions(&extern_sigs, &input.mono.struct_layouts).map_err(fail)?;
     codegen.declare_functions(input.mono, &functions).map_err(fail)?;
     codegen.register_strings(&functions).map_err(fail)?;
@@ -515,23 +555,42 @@ fn emit_inner(
             .map_err(|e| vec![format!("claim runner: {}", e)])?,
     }
 
-    codegen.emit_object(obj_path).map_err(|e| vec![format!("emit object: {}", e)])?;
-    write_inline_wrappers(input, target, obj_path, &macros.with_header)
+    match sink {
+        Sink::Object { obj_path, .. } => {
+            codegen.emit_object(obj_path).map_err(|e| vec![format!("emit object: {}", e)])?;
+            // Stale companions from an earlier build go; the set changes with
+            // the headers a program's macro calls need.
+            for stale in companion_sources(std::path::Path::new(obj_path)) {
+                let _ = std::fs::remove_file(stale);
+            }
+            for (kind, src) in companions {
+                let path = format!("{}.{}.c", obj_path, kind);
+                std::fs::write(&path, src).map_err(|e| vec![format!("writing {}: {}", path, e)])?;
+            }
+            Ok(())
+        }
+        Sink::Interp(out) => {
+            *out = Some(Interp {
+                program: codegen.finish_interp().map_err(fail)?,
+                c_companions: companions.into_iter().map(|(_, src)| src).collect(),
+            });
+            Ok(())
+        }
+    }
 }
 
-/// The C companion of an object that calls a header's inline functions:
-/// `<obj>.inline.c`, which the link step compiles beside it
-/// (struct.c-interop/IN2). A stale one from an earlier build goes.
+/// The C companions that need headers: `inline`, wrappers for a header's
+/// inline functions (struct.c-interop/IN2), and `macro<N>`, a header set's
+/// macro calls.
 ///
-/// Its own file, apart from the variadic wrappers: those declare the C
+/// Each its own file, apart from the variadic wrappers: those declare the C
 /// functions they call without the headers, which a header's own
 /// declaration would contradict.
-fn write_inline_wrappers(
+fn header_companions(
     input: &BackEnd,
     target: Option<&str>,
-    obj_path: &str,
     macros: &[(Vec<String>, crate::variadic::Wrapper)],
-) -> Result<(), Vec<String>> {
+) -> Result<Vec<(String, String)>, Vec<String>> {
     let (arch, os) = match target {
         Some(t) => rask_codegen::targets::arch_and_os(t).map_err(|e| vec![e])?,
         None => (std::env::consts::ARCH.to_string(), std::env::consts::OS.to_string()),
@@ -542,8 +601,7 @@ fn write_inline_wrappers(
         .filter_map(|(id, f)| Some((id, std::path::Path::new(&f.name).parent()?.to_path_buf())))
         .collect();
     let cx = crate::c_import::Context { source_dirs: &dirs, arch: &arch, os: &os };
-    let src = crate::c_import::inline_wrappers(input.decls, &cx)?.unwrap_or_default();
-    write_companion(obj_path, "inline", src)?;
+    let mut out = vec![("inline".to_string(), crate::c_import::inline_wrappers(input.decls, &cx)?.unwrap_or_default())];
     // A C macro that reads memory or calls into C: compiled with its header,
     // which its call is made through (struct.c-interop/PP4), after those of
     // the structs it's handed. One file per set of headers, so two headers'
@@ -583,10 +641,8 @@ fn write_inline_wrappers(
         errors.dedup();
         return Err(errors);
     }
-    for (i, src) in by_header.into_values().enumerate() {
-        write_companion(obj_path, &format!("macro{}", i), src)?;
-    }
-    Ok(())
+    out.extend(by_header.into_values().enumerate().map(|(i, src)| (format!("macro{}", i), src)));
+    Ok(out)
 }
 
 /// The C files beside an object, `<obj>.<kind>.c`: wrappers for a header's
@@ -628,17 +684,6 @@ fn reached_symbols(functions: &[MirFunction]) -> HashSet<String> {
         }
     }
     names
-}
-
-/// `<obj>.<kind>.c`, which the link step compiles beside the object; or no
-/// file, when there's nothing to put in it.
-fn write_companion(obj_path: &str, kind: &str, src: String) -> Result<(), Vec<String>> {
-    let path = format!("{}.{}.c", obj_path, kind);
-    if src.is_empty() {
-        let _ = std::fs::remove_file(&path);
-        return Ok(());
-    }
-    std::fs::write(&path, src).map_err(|e| vec![format!("writing {}: {}", path, e)])
 }
 
 /// Mono's function bodies under their mangled names, with the externs and

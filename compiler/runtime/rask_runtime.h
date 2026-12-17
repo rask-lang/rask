@@ -434,10 +434,14 @@ double math_tan(double x);
 double math_asin(double x);
 double math_acos(double x);
 double math_atan(double x);
+double math_atan2(double y, double x);
 double math_exp(double x);
 double math_ln(double x);
 double math_log2(double x);
 double math_log10(double x);
+double math_hypot(double x, double y);
+double math_to_radians(double degrees);
+double math_to_degrees(double radians);
 double math_fract(double x);
 int8_t math_is_nan(double x);
 int8_t math_is_inf(double x);
@@ -1400,6 +1404,8 @@ int rask_test_call(void (*fn)(void), char **error_msg, int *expects_fail);
 const char *rask_test_record_mark(void);
 // The test and benchmark runners codegen emits (test.c, bench.c).
 void rask_test_start(void);
+// Take RASK_TEST_RECORD_MARK out of the environment; first thing a runner does.
+void rask_test_take_record_mark(void);
 int  rask_test_run(void (*fn)(void), const char *name);
 void rask_test_skip(const char *reason);
 void rask_test_skip_flag(void);
@@ -1787,6 +1793,19 @@ void rask_unwind_pop(RaskUnwindRec *rec);
 
 // Drain the whole stack LIFO (ctrl.panic/U1, U6, E2, E3).
 void rask_ensure_run_all(void);
+
+// A panic carried through frames the runtime doesn't see: the interpreter's,
+// which catch each C call's panic (rask_panic_catch) and hand it outward
+// themselves. Each frame notes the head on entry and runs what a panic would
+// have run down to it on the way out; the outermost raises it again.
+void *rask_unwind_head(void);
+void  rask_unwind_run_to(void *head);
+// Release what a panic releases before it unwinds: the print lock and the
+// held accesses, down to the handler.
+void  rask_panic_release_held(void);
+// Raise a caught panic again: `msg` is malloc'd and owned by this call,
+// `located` says it starts with `file:line: `.
+_Noreturn void rask_panic_rethrow(char *msg, int located);
 
 // Park/resume the current thread's stack head (opaque; for fiber workers).
 void *rask_ensure_stack_take(void);

@@ -278,6 +278,16 @@ void rask_ensure_run_all(void) {
     unwind_to(NULL, 1);
 }
 
+void *rask_unwind_head(void) {
+    return tl_unwind;
+}
+
+// As the panic path does: with a handler to land on, every record runs;
+// with none, the process is ending and only the ensures do (P4).
+void rask_unwind_run_to(void *head) {
+    unwind_to((RaskUnwindRec *)head, panic_ctx.active);
+}
+
 // ─── Held access (ctrl.panic/U3, U4) ───────────────────────
 //
 // The release half of every `with`-block and inline sync access. Codegen emits
@@ -582,6 +592,28 @@ _Noreturn void rask_panic_at_owned(const char *file, int32_t line, int32_t col,
     }
 
     fprintf(stderr, file ? "panic at %s\n" : "panic: %s\n", buf);
+    print_backtrace();
+    exit(101);
+}
+
+void rask_panic_release_held(void) {
+    rask_print_unlock_all();
+    rask_access_release_all();
+}
+
+_Noreturn void rask_panic_rethrow(char *msg, int located) {
+    if (ffi_boundary_depth > 0) {
+        ffi_boundary_abort(msg);
+    }
+    rask_panic_release_held();
+    rask_unwind_for_panic();
+    if (panic_ctx.active) {
+        panic_ctx.message = msg;
+        panic_ctx.located = located;
+        panic_ctx.active = 0;
+        longjmp(panic_ctx.buf, 1);
+    }
+    fprintf(stderr, located ? "panic at %s\n" : "panic: %s\n", msg);
     print_backtrace();
     exit(101);
 }

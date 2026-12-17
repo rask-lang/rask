@@ -518,6 +518,36 @@ pub fn link_executable_with(
     Ok(())
 }
 
+/// Compile `sources`, C the program calls that no library provides
+/// (`rask_compiler::emit::Interp::c_companions`), into a shared library at
+/// `lib`, for the interpreter to load beside the program.
+pub fn shared_companions(sources: &[String], lib: &Path) -> Result<(), String> {
+    let runtime_dir = find_runtime_dir()?;
+    let config = TargetConfig::for_target(None, &runtime_dir, false)?;
+    let mut srcs = Vec::new();
+    for (i, src) in sources.iter().enumerate() {
+        let path = lib.with_extension(format!("{i}.c"));
+        std::fs::write(&path, src).map_err(|e| format!("writing {}: {}", path.display(), e))?;
+        srcs.push(path);
+    }
+    let out = process::Command::new(&config.cc)
+        .args(&config.cc_args)
+        .args(profile_cflags(false))
+        .args(["-shared", "-fPIC", "-o"])
+        .arg(lib)
+        .args(&srcs)
+        .output()
+        .map_err(|e| format!("failed to run {}: {}", config.cc, e));
+    for src in &srcs {
+        let _ = std::fs::remove_file(src);
+    }
+    let out = out?;
+    if !out.status.success() {
+        return Err(format!("compiling the C beside the program failed:\n{}", String::from_utf8_lossy(&out.stderr)));
+    }
+    Ok(())
+}
+
 /// Compile the object's C companions (`rask_compiler::emit::companion_sources`)
 /// with the runtime's compiler and flags, so they're built for the same target.
 fn companions(obj_path: &str, config: &TargetConfig, release: bool) -> Result<Vec<String>, String> {

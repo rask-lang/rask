@@ -25,6 +25,7 @@ rask-describe = { path = "../rask-describe" }
 rask-lint = { path = "../rask-lint" }
 rask-mir = { path = "../rask-mir" }
 rask-codegen = { path = "../rask-codegen" }
+rask-miri = { path = "../rask-miri" }
 rask-stdlib = { path = "../rask-stdlib" }
 rask-c-parse = { path = "../rask-c-parse" }
 rask-compiler = { path = "../rask-compiler" }

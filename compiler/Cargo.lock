@@ -1006,6 +1006,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bcc35a38544a891a5f7c865aca548a982ccb3b8650a5b06d0fd33a10283c56fc"
 
 [[package]]
+name = "libffi"
+version = "4.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b0feebbe0ccd382a2790f78d380540500d7b78ed7a3498b68fcfbc1593749a94"
+dependencies = [
+ "libc",
+ "libffi-sys",
+]
+
+[[package]]
+name = "libffi-sys"
+version = "3.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "90c6c6e17136d4bc439d43a2f3c6ccf0731cccc016d897473a29791d3c2160c3"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "libredox"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1305,7 +1324,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1435,6 +1454,7 @@ dependencies = [
  "rask-lint",
  "rask-manifest",
  "rask-mir",
+ "rask-miri",
  "rask-parser",
  "rask-resolve",
  "rask-spec-test",
@@ -1661,11 +1681,12 @@ dependencies = [
 name = "rask-miri"
 version = "0.7.0"
 dependencies = [
- "rask-ast",
- "rask-check",
- "rask-layout",
- "rask-mir",
- "rask-stdlib",
+ "cranelift-codegen",
+ "cranelift-module",
+ "libc",
+ "libffi",
+ "rask-codegen",
+ "rask-runtime-sys",
 ]
 
 [[package]]

@@ -24,6 +24,25 @@ pub fn symbol(name: &str) -> Option<*const c_void> {
         .map(|&a| a as *const c_void)
 }
 
+extern "C" {
+    fn rask_sys_stack_limit_addr() -> *mut *mut c_char;
+    fn rask_sys_preempt_addr() -> *mut i32;
+}
+
+/// The address of runtime data `name` that compiled code reads directly.
+/// `rask_stack_limit` is thread-local, so its address is the calling
+/// thread's: ask again on every access.
+pub fn data_symbol(name: &str) -> Option<*mut c_void> {
+    // SAFETY: both return the address of a variable the runtime defines.
+    unsafe {
+        match name {
+            "rask_stack_limit" => Some(rask_sys_stack_limit_addr() as *mut c_void),
+            "rask_preempt_requested" => Some(rask_sys_preempt_addr() as *mut c_void),
+            _ => None,
+        }
+    }
+}
+
 /// What the runtime's `main` calls into: the program's body and the free of
 /// its module constants, each handed `ctx`.
 #[derive(Clone, Copy)]
@@ -71,13 +90,14 @@ pub static mut rask_origin_files_ptr: *const *const c_char = std::ptr::null();
 #[no_mangle]
 pub static mut rask_origin_file_count: u64 = 0;
 
-/// Name the origin files: `files` must outlive every program run after this.
+/// Name the origin files: `count` file-name pointers at `table`.
 ///
 /// # Safety
-/// Not while a program runs.
-pub unsafe fn set_origin_files(files: &'static [*const c_char]) {
-    rask_origin_files_ptr = files.as_ptr();
-    rask_origin_file_count = files.len() as u64;
+/// The table must outlive every program run after this, and no program may be
+/// running.
+pub unsafe fn set_origin_files(table: *const *const c_char, count: u64) {
+    rask_origin_files_ptr = table;
+    rask_origin_file_count = count;
 }
 
 extern "C" {

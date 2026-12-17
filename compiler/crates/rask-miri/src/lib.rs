@@ -1,876 +1,278 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 
-//! MIR interpreter for compile-time function evaluation (CTFE).
+//! Runs a Rask program in-process by interpreting the Cranelift IR codegen
+//! builds for it (`rask_codegen::ClifProgram`), over real memory, calling the
+//! C runtime compiled into the compiler (`rask-runtime-sys`).
 //!
-//! Executes MIR basic blocks directly. Same semantics as compiled code.
-//! Uses `StdlibProvider` for dispatch: `PureStdlib` for comptime (no I/O),
-//! `RealStdlib` (future) for scripting.
+//! It is the IR the native backend compiles, so the two agree by
+//! construction: every MIR instruction reaches here through the same
+//! lowering. What differs is only what the machine would do: instructions
+//! are executed one at a time, and a call into C goes through libffi.
+//!
+//! Panics: a C call runs under `rask_panic_catch`, so a panic comes back as a
+//! value instead of a `longjmp` over Rust frames. It travels up the
+//! interpreted frames as `Trap::Panic`, each running the unwind records it
+//! pushed, and is raised again (`rask_panic_rethrow`) where the interpreter
+//! was entered from C.
 
-mod eval;
-pub mod intrinsics;
-pub mod memory;
-pub mod stdlib;
+mod ct;
+mod exec;
+mod ffi;
+mod load;
 
 use std::collections::HashMap;
-use std::fmt;
+use std::ffi::{c_char, c_int, c_void, CString};
+use std::sync::{OnceLock, RwLock};
 
-use rask_mir::{LocalId, MirFunction, StructLayoutId};
-use rask_layout::{StructLayout, EnumLayout};
+use cranelift_codegen::ir;
 
-pub use stdlib::{PureStdlib, StdlibProvider};
+pub use ct::{Allowed, Limits, Stop};
+pub use load::LoadError;
 
-// ── Values ──────────────────────────────────────────────────────────
-
-/// Runtime value in the MIR interpreter.
-#[derive(Debug, Clone)]
-pub enum MiriValue {
-    Unit,
-    Bool(bool),
-    I8(i8),
-    I16(i16),
-    I32(i32),
-    I64(i64),
-    U8(u8),
-    U16(u16),
-    U32(u32),
-    U64(u64),
-    F32(f32),
-    F64(f64),
-    Char(char),
-    String(String),
-    Array(Vec<MiriValue>),
-    Tuple(Vec<MiriValue>),
-    Struct {
-        layout_id: StructLayoutId,
-        fields: Vec<MiriValue>,
-    },
-    Enum {
-        tag: u64,
-        payload: Option<Box<MiriValue>>,
-    },
-    /// Function pointer (by name).
-    FuncPtr(String),
+/// A loaded program. Leaked: C holds pointers into it (data, trampolines)
+/// for as long as the process runs.
+pub struct Program {
+    funcs: Vec<Func>,
+    data: Vec<DataAddr>,
+    by_name: HashMap<String, usize>,
+    data_by_name: HashMap<String, usize>,
+    /// Trampoline code address → function index, so an indirect call
+    /// through one is interpreted directly instead of through libffi.
+    trampolines: RwLock<HashMap<usize, usize>>,
+    /// The origin file table (`rask_origin_files`), for `set_origin_files`.
+    origin_files: Option<(usize, u64)>,
+    /// `dlopen` handles of the libraries loaded with the program, searched
+    /// before the process for a C function.
+    libraries: Vec<usize>,
 }
 
-impl MiriValue {
-    /// Extract as bool, or error.
-    pub fn as_bool(&self) -> Result<bool, MiriError> {
-        match self {
-            MiriValue::Bool(b) => Ok(*b),
-            MiriValue::I64(v) => Ok(*v != 0),
-            _ => Err(MiriError::UnsupportedOperation(
-                format!("expected bool, got {self:?}"),
-            )),
-        }
-    }
+struct Func {
+    name: String,
+    sig: ir::Signature,
+    body: Option<ir::Function>,
+    decoded: OnceLock<Result<exec::Decoded, String>>,
+    native: OnceLock<Result<ffi::NativeFn, String>>,
+    trampoline: OnceLock<Result<usize, String>>,
+}
 
-    /// Try to convert to i64 (for numeric casts).
-    pub fn to_i64(&self) -> Option<i64> {
-        match self {
-            MiriValue::I8(v) => Some(*v as i64),
-            MiriValue::I16(v) => Some(*v as i64),
-            MiriValue::I32(v) => Some(*v as i64),
-            MiriValue::I64(v) => Some(*v),
-            MiriValue::U8(v) => Some(*v as i64),
-            MiriValue::U16(v) => Some(*v as i64),
-            MiriValue::U32(v) => Some(*v as i64),
-            MiriValue::U64(v) => Some(*v as i64),
-            MiriValue::F32(v) => Some(*v as i64),
-            MiriValue::F64(v) => Some(*v as i64),
-            MiriValue::Bool(v) => Some(if *v { 1 } else { 0 }),
-            MiriValue::Char(v) => Some(*v as i64),
-            _ => None,
-        }
-    }
+#[derive(Clone)]
+enum DataAddr {
+    Addr(usize),
+    /// Thread-local runtime data: the address is asked for on every read.
+    Tls(String),
+}
 
-    /// Try to convert to u64 (for numeric casts).
-    pub fn to_u64(&self) -> Option<u64> {
-        match self {
-            MiriValue::I8(v) => Some(*v as u64),
-            MiriValue::I16(v) => Some(*v as u64),
-            MiriValue::I32(v) => Some(*v as u64),
-            MiriValue::I64(v) => Some(*v as u64),
-            MiriValue::U8(v) => Some(*v as u64),
-            MiriValue::U16(v) => Some(*v as u64),
-            MiriValue::U32(v) => Some(*v as u64),
-            MiriValue::U64(v) => Some(*v),
-            MiriValue::F32(v) => Some(*v as u64),
-            MiriValue::F64(v) => Some(*v as u64),
-            MiriValue::Bool(v) => Some(if *v { 1 } else { 0 }),
-            MiriValue::Char(v) => Some(*v as u64),
-            _ => None,
-        }
-    }
+/// Why interpreted code stopped early.
+pub(crate) enum Trap {
+    /// A Rask panic: the message (malloc'd, owned) and whether it starts with
+    /// its location.
+    Panic { msg: *mut c_char, located: c_int },
+    /// Something the interpreter can't do. Ends the process, or a comptime
+    /// run.
+    Fatal(String),
+    /// A comptime limit or forbidden call (`ct`); never outside a comptime
+    /// run.
+    Stop(Stop),
+}
 
-    /// Try to convert to f64 (for numeric casts).
-    pub fn to_f64(&self) -> Option<f64> {
-        match self {
-            MiriValue::I8(v) => Some(*v as f64),
-            MiriValue::I16(v) => Some(*v as f64),
-            MiriValue::I32(v) => Some(*v as f64),
-            MiriValue::I64(v) => Some(*v as f64),
-            MiriValue::U8(v) => Some(*v as f64),
-            MiriValue::U16(v) => Some(*v as f64),
-            MiriValue::U32(v) => Some(*v as f64),
-            MiriValue::U64(v) => Some(*v as f64),
-            MiriValue::F32(v) => Some(*v as f64),
-            MiriValue::F64(v) => Some(*v),
-            _ => None,
-        }
-    }
-
-    /// Serialize to bytes for embedding in data sections.
-    /// Returns None for types that can't be statically embedded.
-    pub fn serialize(&self) -> Option<Vec<u8>> {
-        match self {
-            MiriValue::Unit => Some(vec![]),
-            MiriValue::Bool(v) => Some(vec![*v as u8]),
-            MiriValue::I8(v) => Some(v.to_le_bytes().to_vec()),
-            MiriValue::I16(v) => Some(v.to_le_bytes().to_vec()),
-            MiriValue::I32(v) => Some(v.to_le_bytes().to_vec()),
-            MiriValue::I64(v) => Some(v.to_le_bytes().to_vec()),
-            MiriValue::U8(v) => Some(v.to_le_bytes().to_vec()),
-            MiriValue::U16(v) => Some(v.to_le_bytes().to_vec()),
-            MiriValue::U32(v) => Some(v.to_le_bytes().to_vec()),
-            MiriValue::U64(v) => Some(v.to_le_bytes().to_vec()),
-            MiriValue::F32(v) => Some(v.to_le_bytes().to_vec()),
-            MiriValue::F64(v) => Some(v.to_le_bytes().to_vec()),
-            MiriValue::Char(v) => Some((*v as u32).to_le_bytes().to_vec()),
-            // A vector holds each scalar element in a machine word, so that is
-            // how each one goes in: signed integers sign-extended, the rest
-            // zero-padded. Packed at their own width, a `Vec<bool>` folded at
-            // compile time put eight flags in the word the reader takes as one,
-            // and `FLAGS[2] == true` was false (18_comptime).
-            MiriValue::Array(elems) => {
-                let mut bytes = Vec::with_capacity(elems.len() * 8);
-                for elem in elems {
-                    bytes.extend(elem.serialize_word()?);
-                }
-                Some(bytes)
-            }
-            // A `string` is a two-word runtime value, not its characters, and a
-            // struct or tuple has padding between its fields. Writing the
-            // characters (or the fields back to back) produced a data section
-            // that nothing downstream could read: `const S: string = comptime
-            // { … }` folded to the raw UTF-8 and then `S.to_uppercase()` was
-            // handed those bytes as if they were a string value (#824). None
-            // means "not foldable to a data section", which leaves the const to
-            // be evaluated where it's used.
-            MiriValue::String(_)
-            | MiriValue::Tuple(_)
-            | MiriValue::Struct { .. }
-            | MiriValue::Enum { .. }
-            | MiriValue::FuncPtr(_) => None,
-        }
-    }
-
-    /// One array element as the runtime's vector holds it: a word.
-    fn serialize_word(&self) -> Option<[u8; 8]> {
-        let word: i64 = match self {
-            MiriValue::I8(v) => *v as i64,
-            MiriValue::I16(v) => *v as i64,
-            MiriValue::I32(v) => *v as i64,
-            MiriValue::I64(v) => *v,
-            _ => {
-                let raw = self.serialize()?;
-                if raw.len() > 8 {
-                    return None;
-                }
-                let mut w = [0u8; 8];
-                w[..raw.len()].copy_from_slice(&raw);
-                return Some(w);
-            }
+impl Program {
+    /// Interpret function `name` with no arguments, as C would call it.
+    fn call_by_name(&'static self, name: &str) -> Result<(), Trap> {
+        let Some(&idx) = self.by_name.get(name) else {
+            return Ok(());
         };
-        Some(word.to_le_bytes())
+        exec::call(self, idx, &[]).map(|_| ())
     }
+}
 
-    /// Element count (for arrays/tuples serialized as flat data).
-    pub fn elem_count(&self) -> usize {
-        match self {
-            MiriValue::Array(elems) => elems.len(),
-            MiriValue::Tuple(fields) => fields.len(),
-            // Not a count of one — a scalar has no elements. Answering 1 made a
-            // scalar global look like a one-element array to the reader (#824).
-            _ => 0,
+/// Call `name`, a function taking and returning nothing, under `limits`,
+/// in this process. Comptime code runs this way: nothing it does ends the
+/// process, and what it leaves in memory (the program's constants) stays
+/// for the caller to read.
+pub fn call_comptime(program: &'static Program, name: &str, limits: &Limits<'_>) -> Result<(), Stop> {
+    let Some(&idx) = program.by_name.get(name) else {
+        return Err(Stop::Fault(format!("no function `{name}` in the program")));
+    };
+    ct::run(limits, || match exec::call(program, idx, &[]) {
+        Ok(_) => Ok(()),
+        Err(Trap::Panic { msg, .. }) => {
+            // SAFETY: a malloc'd C string, owned here.
+            let text = unsafe { std::ffi::CStr::from_ptr(msg) }.to_string_lossy().into_owned();
+            unsafe { libc::free(msg as *mut c_void) };
+            Err(Stop::Panic(text))
+        }
+        Err(Trap::Fatal(msg)) => Err(Stop::Fault(msg)),
+        Err(Trap::Stop(stop)) => Err(stop),
+    })
+}
+
+/// The address of data object `name` in a loaded program, to read what a
+/// comptime run left there.
+pub fn data_addr(program: &'static Program, name: &str) -> Option<usize> {
+    program.data_by_name.get(name).and_then(|&i| match program.data[i] {
+        DataAddr::Addr(a) => Some(a),
+        DataAddr::Tls(_) => None,
+    })
+}
+
+/// Load `program`, ready to run, with `libraries`: shared libraries its C
+/// calls may land in, searched in order before the process.
+pub fn load(program: rask_codegen::ClifProgram, libraries: &[&std::path::Path]) -> Result<&'static Program, LoadError> {
+    load::load(program, libraries)
+}
+
+/// Raise `trap` where C entered the interpreter: a panic continues as if
+/// native code had raised it here; anything else ends the process.
+///
+/// # Safety
+/// Nothing on the caller's Rust frame may need dropping: a panic `longjmp`s.
+pub(crate) unsafe fn raise(trap: Trap) -> ! {
+    match trap {
+        Trap::Panic { msg, located } => ffi::rask_panic_rethrow(msg, located),
+        // Under a C call the interpreter made, the trap rides a panic out to
+        // that call, which hands it on as itself.
+        other if ffi::under_catch() => ffi::smuggle(other),
+        Trap::Fatal(msg) => fatal(&msg),
+        Trap::Stop(stop) => fatal(&format!("a comptime stop outside comptime: {stop:?}")),
+    }
+}
+
+fn fatal(msg: &str) -> ! {
+    // SAFETY: flushing C's stdout so output printed before the error stays
+    // ahead of it, as it would natively.
+    unsafe { libc::fflush(std::ptr::null_mut()) };
+    eprintln!("error: interpreter: {msg}");
+    std::process::exit(70);
+}
+
+extern "C" fn entry_main(ctx: *mut c_void) {
+    entry(ctx, "rask_main");
+}
+
+extern "C" fn entry_const_free(ctx: *mut c_void) {
+    entry(ctx, "rask_const_free");
+}
+
+fn entry(ctx: *mut c_void, name: &str) {
+    // SAFETY: `run_main` passes its `&'static Program` as `ctx`.
+    let program: &'static Program = unsafe { &*(ctx as *const Program) };
+    if let Err(trap) = program.call_by_name(name) {
+        // SAFETY: no locals here need dropping.
+        unsafe { raise(trap) }
+    }
+}
+
+/// Run `program`'s `main` the way a native binary runs it, with `args` as
+/// argv (`args[0]` is the program's name). Returns the exit status; a panic
+/// or `exit` ends the process.
+pub fn run_main(program: &'static Program, args: &[String]) -> i32 {
+    if let Some((table, count)) = program.origin_files {
+        // SAFETY: the table lives as long as the leaked program.
+        unsafe { rask_runtime_sys::set_origin_files(table as *const *const c_char, count) };
+    }
+    rask_runtime_sys::set_entry(rask_runtime_sys::Entry {
+        main: entry_main,
+        const_free: entry_const_free,
+        ctx: program as *const Program as *mut c_void,
+    });
+    let argv: Vec<CString> = args
+        .iter()
+        .map(|a| CString::new(a.as_str()).unwrap_or_else(|_| CString::new("?").unwrap()))
+        .collect();
+    let ptrs: Vec<*const c_char> = argv.iter().map(|a| a.as_ptr()).collect();
+    // SAFETY: once per process (the CLI runs one program), entry set above.
+    unsafe { rask_runtime_sys::run_main(&ptrs) }
+}
+
+/// Run `program`'s `main` in a child process, as a native binary would run,
+/// and collect what it printed. `args[0]` is the program's name; `env` is
+/// added to the child's environment.
+///
+/// The child is a `fork` of this process, so a crash, `exit` or leaked lock
+/// in the program ends only the child. Forking is only sound while this
+/// process has one thread, which the CLI guarantees by calling this from the
+/// main thread before it starts any.
+pub fn output(program: &'static Program, args: &[String], env: &[(&str, &str)]) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    use std::os::unix::process::ExitStatusExt;
+
+    if let Ok(tasks) = std::fs::read_dir("/proc/self/task") {
+        if tasks.count() > 1 {
+            return Err(std::io::Error::other("running a program in a child needs a single-threaded process"));
         }
     }
-
-    /// The Rask type name of what an Array holds, spelled the way a type
-    /// annotation would be. A comptime global kept its bytes and its length but
-    /// dropped what those bytes *are*, so indexing one had nothing to resolve.
-    pub fn elem_type_name(&self) -> Option<&'static str> {
-        let MiriValue::Array(elems) = self else { return None };
-        Some(match elems.first()? {
-            MiriValue::Bool(_) => "bool",
-            MiriValue::I8(_) => "i8",
-            MiriValue::I16(_) => "i16",
-            MiriValue::I32(_) => "i32",
-            MiriValue::I64(_) => "i64",
-            MiriValue::U8(_) => "u8",
-            MiriValue::U16(_) => "u16",
-            MiriValue::U32(_) => "u32",
-            MiriValue::U64(_) => "u64",
-            MiriValue::F32(_) => "f32",
-            MiriValue::F64(_) => "f64",
-            MiriValue::Char(_) => "char",
-            MiriValue::String(_) => "string",
-            _ => return None,
-        })
-    }
-
-    /// Type prefix for codegen dispatch — the Rask type name, which is what a
-    /// method call is prefixed with (`i64_to_string`, `string_to_uppercase`,
-    /// `Vec_get`).
-    ///
-    /// This used to answer with the Rust variant name, so a const folded here
-    /// came out spelled `I64` where the AST comptime interpreter spelled the
-    /// same value `i64`. Every reader of a folded const was written against the
-    /// second spelling, so a const that took this path dispatched to
-    /// `I64_to_string` — a function that does not exist — and the whole
-    /// `const A: i64 = comptime { … }` form was broken at every width (#824).
-    /// Keep this in step with `ComptimeValue::type_prefix`.
-    pub fn type_prefix(&self) -> &'static str {
-        match self {
-            MiriValue::Unit => "()",
-            MiriValue::Bool(_) => "bool",
-            MiriValue::I8(_) => "i8",
-            MiriValue::I16(_) => "i16",
-            MiriValue::I32(_) => "i32",
-            MiriValue::I64(_) => "i64",
-            MiriValue::U8(_) => "u8",
-            MiriValue::U16(_) => "u16",
-            MiriValue::U32(_) => "u32",
-            MiriValue::U64(_) => "u64",
-            MiriValue::F32(_) => "f32",
-            MiriValue::F64(_) => "f64",
-            MiriValue::Char(_) => "char",
-            MiriValue::String(_) => "string",
-            MiriValue::Array(_) => "Vec",
-            MiriValue::Tuple(_) => "Tuple",
-            MiriValue::Struct { .. } => "Struct",
-            MiriValue::Enum { .. } => "Enum",
-            MiriValue::FuncPtr(_) => "FuncPtr",
+    let env: Vec<(CString, CString)> = env
+        .iter()
+        .map(|(k, v)| (CString::new(*k).unwrap_or_default(), CString::new(*v).unwrap_or_default()))
+        .collect();
+    let mut out = [0 as c_int; 2];
+    let mut err = [0 as c_int; 2];
+    // SAFETY: plain pipe/fork; the child only touches its own copies.
+    unsafe {
+        if libc::pipe(out.as_mut_ptr()) != 0 || libc::pipe(err.as_mut_ptr()) != 0 {
+            return Err(std::io::Error::last_os_error());
         }
-    }
-}
-
-// ── Errors ──────────────────────────────────────────────────────────
-
-/// Errors during MIR interpretation.
-#[derive(Debug, Clone)]
-pub enum MiriError {
-    UninitializedLocal(LocalId),
-    DivisionByZero,
-    /// Arithmetic overflow at comptime (CT1) — a compile error, not a wrap.
-    IntegerOverflow(String),
-    BranchLimitExceeded(u64),
-    UnsupportedOperation(String),
-    StackOverflow,
-    Unreachable,
-}
-
-impl MiriError {
-    /// Hard errors are genuine compile errors (never a reason to fall back to
-    /// another evaluator): comptime overflow and divide-by-zero.
-    pub fn is_hard(&self) -> bool {
-        matches!(self, MiriError::IntegerOverflow(_) | MiriError::DivisionByZero)
-    }
-}
-
-impl MiriError {
-    /// Shorthand for type mismatch errors.
-    pub fn type_mismatch(expected: &str, got: &MiriValue) -> Self {
-        MiriError::UnsupportedOperation(format!("expected {expected}, got {got:?}"))
-    }
-}
-
-impl fmt::Display for MiriError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            MiriError::UninitializedLocal(id) => write!(f, "use of uninitialized local _{}", id.0),
-            MiriError::DivisionByZero => write!(f, "division by zero"),
-            MiriError::IntegerOverflow(msg) => write!(f, "{msg}"),
-            MiriError::BranchLimitExceeded(limit) => {
-                write!(f, "compile-time evaluation exceeded branch limit ({limit})")
+        libc::fflush(std::ptr::null_mut());
+        let pid = libc::fork();
+        if pid < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if pid == 0 {
+            libc::dup2(out[1], 1);
+            libc::dup2(err[1], 2);
+            for fd in [out[0], out[1], err[0], err[1]] {
+                libc::close(fd);
             }
-            MiriError::UnsupportedOperation(msg) => write!(f, "{msg}"),
-            MiriError::StackOverflow => write!(f, "compile-time evaluation exceeded stack depth"),
-            MiriError::Unreachable => write!(f, "reached unreachable code"),
+            for (k, v) in &env {
+                libc::setenv(k.as_ptr(), v.as_ptr(), 1);
+            }
+            let status = run_main(program, args);
+            // `exit`, not `_exit`: C stdio and the runtime's exit hooks run,
+            // as they do when a native `main` returns.
+            libc::exit(status);
         }
-    }
-}
-
-impl std::error::Error for MiriError {}
-
-// ── Engine ──────────────────────────────────────────────────────────
-
-/// MIR interpreter engine.
-pub struct MiriEngine {
-    /// All available functions (user-defined MIR).
-    pub(crate) functions: HashMap<String, MirFunction>,
-    /// Struct layouts from monomorphization.
-    pub(crate) struct_layouts: Vec<StructLayout>,
-    /// Enum layouts from monomorphization.
-    #[allow(dead_code)]
-    pub(crate) enum_layouts: Vec<EnumLayout>,
-    /// Stdlib dispatch.
-    pub(crate) stdlib: Box<dyn StdlibProvider>,
-    /// Call stack.
-    pub(crate) stack: memory::CallStack,
-    /// Backwards branch quota (default 1000 per spec CT35).
-    pub(crate) branch_limit: u64,
-    /// Current backwards branch count.
-    pub(crate) branch_count: u64,
-    /// Pre-evaluated comptime globals (available to GlobalRef).
-    pub(crate) comptime_globals: HashMap<String, MiriValue>,
-    /// Current source location (for error messages).
-    pub(crate) current_line: u32,
-    pub(crate) current_col: u32,
-}
-
-impl MiriEngine {
-    /// Create a new engine with the given stdlib provider.
-    pub fn new(stdlib: Box<dyn StdlibProvider>) -> Self {
-        Self {
-            functions: HashMap::new(),
-            struct_layouts: Vec::new(),
-            enum_layouts: Vec::new(),
-            stdlib,
-            stack: memory::CallStack::new(),
-            branch_limit: 1_000,
-            branch_count: 0,
-            comptime_globals: HashMap::new(),
-            current_line: 0,
-            current_col: 0,
+        libc::close(out[1]);
+        libc::close(err[1]);
+        // Both pipes drained together, without a thread: forking again for
+        // the next program needs this process back to one thread.
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut open = [Some(std::fs::File::from_raw_fd(out[0])), Some(std::fs::File::from_raw_fd(err[0]))];
+        let mut buf = [0u8; 65536];
+        while open.iter().any(Option::is_some) {
+            let mut fds: Vec<libc::pollfd> = [out[0], err[0]]
+                .iter()
+                .zip(&open)
+                .filter(|(_, f)| f.is_some())
+                .map(|(&fd, _)| libc::pollfd { fd, events: libc::POLLIN, revents: 0 })
+                .collect();
+            if libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) < 0 {
+                let e = std::io::Error::last_os_error();
+                if e.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            for p in fds.iter().filter(|p| p.revents != 0) {
+                let i = if p.fd == out[0] { 0 } else { 1 };
+                let n = open[i].as_mut().expect("polled only open pipes").read(&mut buf)?;
+                if n == 0 {
+                    open[i] = None;
+                } else if i == 0 {
+                    stdout.extend_from_slice(&buf[..n]);
+                } else {
+                    stderr.extend_from_slice(&buf[..n]);
+                }
+            }
         }
-    }
-
-    /// Register a MIR function.
-    pub fn register_function(&mut self, func: MirFunction) {
-        self.functions.insert(func.name.clone(), func);
-    }
-
-    /// Set struct layouts from monomorphization.
-    pub fn set_struct_layouts(&mut self, layouts: Vec<StructLayout>) {
-        self.struct_layouts = layouts;
-    }
-
-    /// Set enum layouts from monomorphization.
-    pub fn set_enum_layouts(&mut self, layouts: Vec<EnumLayout>) {
-        self.enum_layouts = layouts;
-    }
-
-    /// Set the backwards branch limit.
-    pub fn set_branch_limit(&mut self, limit: u64) {
-        self.branch_limit = limit;
-    }
-
-    /// Register a pre-evaluated comptime global.
-    pub fn register_global(&mut self, name: String, value: MiriValue) {
-        self.comptime_globals.insert(name, value);
-    }
-
-    /// Execute a function by name. Resets branch counter.
-    pub fn execute(
-        &mut self,
-        func_name: &str,
-        args: Vec<MiriValue>,
-    ) -> Result<MiriValue, MiriError> {
-        self.branch_count = 0;
-        self.call_function(func_name, args)
-    }
-}
-
-// ── Tests ───────────────────────────────────────────────────────────
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rask_mir::*;
-
-    /// Helper: build a simple MIR function with one block.
-    fn make_func(
-        name: &str,
-        params: Vec<MirLocal>,
-        ret_ty: MirType,
-        locals: Vec<MirLocal>,
-        blocks: Vec<MirBlock>,
-    ) -> MirFunction {
-        MirFunction {
-            name: name.to_string(),
-            moving_locals: Default::default(),
-            declared_params: Default::default(),
-            inlined_params: Default::default(),
-            borrowed_captures: Default::default(),
-            cleanup_copies: Default::default(),
-            linear_locals: Default::default(),
-            empty_values: Default::default(),
-            views: Default::default(),
-            with_values: Default::default(),
-            holds: Default::default(),
-            loop_items: Default::default(),
-            part_addrs: Default::default(),
-            parts: Default::default(),
-            frees: Default::default(),
-            hand_drops: Default::default(),
-            dropped_parts: Default::default(),
-            chain_bindings: Default::default(),
-            taking_temps: Default::default(),
-            branch_results: Default::default(),
-            moving_parts: Default::default(),
-            field_debts: Default::default(),
-            instance: None,
-            scopes: Default::default(),
-            local_scopes: Default::default(),
-            box_scopes: Default::default(),
-            field_moves: Default::default(),
-            mut_joins: Default::default(),
-            const_locals: Default::default(),
-            copies_in: Default::default(),
-            lent_wraps: Default::default(),
-            borrowing_tasks: Default::default(),
-            local_boxes: Default::default(),
-            let_locals: Default::default(),
-            task_bound: Default::default(),
-            source_name: None,
-            carrying_tasks: Default::default(),
-            try_exits: Default::default(),
-            windows: Default::default(),
-            lends_from: None,
-            params,
-            ret_ty,
-            locals,
-            blocks,
-            entry_block: BlockId(0),
-            is_extern_c: false,
-            span: rask_ast::Span::new(0, 0),
-            inline_hint: false,
-            param_modes: Vec::new(),
-            item_mode_from_body: false,
+        let mut status: c_int = 0;
+        while libc::waitpid(pid, &mut status, 0) < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                return Err(e);
+            }
         }
-    }
-
-    fn local(id: u32, ty: MirType) -> MirLocal {
-        MirLocal {
-            id: LocalId(id),
-            name: None,
-            ty,
-            is_param: false,
-        }
-    }
-
-    fn param(id: u32, ty: MirType) -> MirLocal {
-        MirLocal {
-            id: LocalId(id),
-            name: None,
-            ty,
-            is_param: true,
-        }
-    }
-
-    #[test]
-    fn test_return_constant() {
-        // func f() -> i64 { return 42 }
-        let func = make_func(
-            "f",
-            vec![],
-            MirType::I64,
-            vec![],
-            vec![MirBlock {
-                id: BlockId(0),
-                statements: vec![],
-                terminator: MirTerminator::dummy(MirTerminatorKind::Return {
-                    value: Some(MirOperand::Constant(MirConst::Int(42))),
-                }),
-            }],
-        );
-
-        let mut engine = MiriEngine::new(Box::new(PureStdlib));
-        engine.register_function(func);
-        let result = engine.execute("f", vec![]).unwrap();
-        assert!(matches!(result, MiriValue::I64(42)));
-    }
-
-    #[test]
-    fn test_arithmetic() {
-        // func add(a: i64, b: i64) -> i64 { return a + b }
-        let func = make_func(
-            "add",
-            vec![param(0, MirType::I64), param(1, MirType::I64)],
-            MirType::I64,
-            vec![
-                param(0, MirType::I64),
-                param(1, MirType::I64),
-                local(2, MirType::I64),
-            ],
-            vec![MirBlock {
-                id: BlockId(0),
-                statements: vec![MirStmt::dummy(MirStmtKind::Assign {
-                    dst: LocalId(2),
-                    rvalue: MirRValue::BinaryOp {
-                        op: BinOp::Add,
-                        left: MirOperand::Local(LocalId(0)),
-                        right: MirOperand::Local(LocalId(1)),
-                    },
-                })],
-                terminator: MirTerminator::dummy(MirTerminatorKind::Return {
-                    value: Some(MirOperand::Local(LocalId(2))),
-                }),
-            }],
-        );
-
-        let mut engine = MiriEngine::new(Box::new(PureStdlib));
-        engine.register_function(func);
-        let result = engine.execute("add", vec![MiriValue::I64(10), MiriValue::I64(32)]).unwrap();
-        assert!(matches!(result, MiriValue::I64(42)));
-    }
-
-    #[test]
-    fn test_branch() {
-        // func abs(x: i64) -> i64 {
-        //   if x < 0 { return -x } else { return x }
-        // }
-        let func = make_func(
-            "abs",
-            vec![param(0, MirType::I64)],
-            MirType::I64,
-            vec![
-                param(0, MirType::I64),
-                local(1, MirType::Bool),  // cond
-                local(2, MirType::I64),   // result
-            ],
-            vec![
-                MirBlock {
-                    id: BlockId(0),
-                    statements: vec![MirStmt::dummy(MirStmtKind::Assign {
-                        dst: LocalId(1),
-                        rvalue: MirRValue::BinaryOp {
-                            op: BinOp::Lt,
-                            left: MirOperand::Local(LocalId(0)),
-                            right: MirOperand::Constant(MirConst::Int(0)),
-                        },
-                    })],
-                    terminator: MirTerminator::dummy(MirTerminatorKind::Branch {
-                        cond: MirOperand::Local(LocalId(1)),
-                        then_block: BlockId(1),
-                        else_block: BlockId(2),
-                    }),
-                },
-                MirBlock {
-                    id: BlockId(1),
-                    statements: vec![MirStmt::dummy(MirStmtKind::Assign {
-                        dst: LocalId(2),
-                        rvalue: MirRValue::UnaryOp {
-                            op: UnaryOp::Neg,
-                            operand: MirOperand::Local(LocalId(0)),
-                        },
-                    })],
-                    terminator: MirTerminator::dummy(MirTerminatorKind::Return {
-                        value: Some(MirOperand::Local(LocalId(2))),
-                    }),
-                },
-                MirBlock {
-                    id: BlockId(2),
-                    statements: vec![],
-                    terminator: MirTerminator::dummy(MirTerminatorKind::Return {
-                        value: Some(MirOperand::Local(LocalId(0))),
-                    }),
-                },
-            ],
-        );
-
-        let mut engine = MiriEngine::new(Box::new(PureStdlib));
-        engine.register_function(func);
-
-        let r1 = engine.execute("abs", vec![MiriValue::I64(-5)]).unwrap();
-        assert!(matches!(r1, MiriValue::I64(5)));
-
-        let r2 = engine.execute("abs", vec![MiriValue::I64(7)]).unwrap();
-        assert!(matches!(r2, MiriValue::I64(7)));
-    }
-
-    #[test]
-    fn test_loop_with_branch_limit() {
-        // func infinite() -> i64 {
-        //   bb0: goto bb0  (infinite loop)
-        // }
-        let func = make_func(
-            "infinite",
-            vec![],
-            MirType::I64,
-            vec![],
-            vec![MirBlock {
-                id: BlockId(0),
-                statements: vec![],
-                terminator: MirTerminator::dummy(MirTerminatorKind::Goto {
-                    target: BlockId(0),
-                }),
-            }],
-        );
-
-        let mut engine = MiriEngine::new(Box::new(PureStdlib));
-        engine.set_branch_limit(10);
-        engine.register_function(func);
-
-        let result = engine.execute("infinite", vec![]);
-        assert!(matches!(result, Err(MiriError::BranchLimitExceeded(10))));
-    }
-
-    #[test]
-    fn test_function_call() {
-        // func double(x: i64) -> i64 { return x + x }
-        // func main() -> i64 { return double(21) }
-        let double = make_func(
-            "double",
-            vec![param(0, MirType::I64)],
-            MirType::I64,
-            vec![param(0, MirType::I64), local(1, MirType::I64)],
-            vec![MirBlock {
-                id: BlockId(0),
-                statements: vec![MirStmt::dummy(MirStmtKind::Assign {
-                    dst: LocalId(1),
-                    rvalue: MirRValue::BinaryOp {
-                        op: BinOp::Add,
-                        left: MirOperand::Local(LocalId(0)),
-                        right: MirOperand::Local(LocalId(0)),
-                    },
-                })],
-                terminator: MirTerminator::dummy(MirTerminatorKind::Return {
-                    value: Some(MirOperand::Local(LocalId(1))),
-                }),
-            }],
-        );
-
-        let main = make_func(
-            "main",
-            vec![],
-            MirType::I64,
-            vec![local(0, MirType::I64)],
-            vec![MirBlock {
-                id: BlockId(0),
-                statements: vec![MirStmt::dummy(MirStmtKind::Call {
-                    dst: Some(LocalId(0)),
-                    func: FunctionRef::internal("double".to_string()),
-                    args: vec![MirOperand::Constant(MirConst::Int(21))],
-                })],
-                terminator: MirTerminator::dummy(MirTerminatorKind::Return {
-                    value: Some(MirOperand::Local(LocalId(0))),
-                }),
-            }],
-        );
-
-        let mut engine = MiriEngine::new(Box::new(PureStdlib));
-        engine.register_function(double);
-        engine.register_function(main);
-        let result = engine.execute("main", vec![]).unwrap();
-        assert!(matches!(result, MiriValue::I64(42)));
-    }
-
-    #[test]
-    fn test_loop_sum() {
-        // func sum() -> i64 {
-        //   let acc = 0     // local 0
-        //   let i = 0       // local 1
-        //   let cond        // local 2
-        //   bb0: acc = 0, i = 0, goto bb1
-        //   bb1: cond = i < 10, branch cond bb2 bb3
-        //   bb2: acc = acc + i, i = i + 1, goto bb1
-        //   bb3: return acc
-        // }
-        let func = make_func(
-            "sum",
-            vec![],
-            MirType::I64,
-            vec![
-                local(0, MirType::I64),
-                local(1, MirType::I64),
-                local(2, MirType::Bool),
-            ],
-            vec![
-                MirBlock {
-                    id: BlockId(0),
-                    statements: vec![
-                        MirStmt::dummy(MirStmtKind::Assign {
-                            dst: LocalId(0),
-                            rvalue: MirRValue::Use(MirOperand::Constant(MirConst::Int(0))),
-                        }),
-                        MirStmt::dummy(MirStmtKind::Assign {
-                            dst: LocalId(1),
-                            rvalue: MirRValue::Use(MirOperand::Constant(MirConst::Int(0))),
-                        }),
-                    ],
-                    terminator: MirTerminator::dummy(MirTerminatorKind::Goto {
-                        target: BlockId(1),
-                    }),
-                },
-                MirBlock {
-                    id: BlockId(1),
-                    statements: vec![MirStmt::dummy(MirStmtKind::Assign {
-                        dst: LocalId(2),
-                        rvalue: MirRValue::BinaryOp {
-                            op: BinOp::Lt,
-                            left: MirOperand::Local(LocalId(1)),
-                            right: MirOperand::Constant(MirConst::Int(10)),
-                        },
-                    })],
-                    terminator: MirTerminator::dummy(MirTerminatorKind::Branch {
-                        cond: MirOperand::Local(LocalId(2)),
-                        then_block: BlockId(2),
-                        else_block: BlockId(3),
-                    }),
-                },
-                MirBlock {
-                    id: BlockId(2),
-                    statements: vec![
-                        MirStmt::dummy(MirStmtKind::Assign {
-                            dst: LocalId(0),
-                            rvalue: MirRValue::BinaryOp {
-                                op: BinOp::Add,
-                                left: MirOperand::Local(LocalId(0)),
-                                right: MirOperand::Local(LocalId(1)),
-                            },
-                        }),
-                        MirStmt::dummy(MirStmtKind::Assign {
-                            dst: LocalId(1),
-                            rvalue: MirRValue::BinaryOp {
-                                op: BinOp::Add,
-                                left: MirOperand::Local(LocalId(1)),
-                                right: MirOperand::Constant(MirConst::Int(1)),
-                            },
-                        }),
-                    ],
-                    terminator: MirTerminator::dummy(MirTerminatorKind::Goto {
-                        target: BlockId(1),
-                    }),
-                },
-                MirBlock {
-                    id: BlockId(3),
-                    statements: vec![],
-                    terminator: MirTerminator::dummy(MirTerminatorKind::Return {
-                        value: Some(MirOperand::Local(LocalId(0))),
-                    }),
-                },
-            ],
-        );
-
-        let mut engine = MiriEngine::new(Box::new(PureStdlib));
-        engine.register_function(func);
-        let result = engine.execute("sum", vec![]).unwrap();
-        // 0+1+2+...+9 = 45
-        assert!(matches!(result, MiriValue::I64(45)));
-    }
-
-    #[test]
-    fn test_division_by_zero() {
-        let func = make_func(
-            "div",
-            vec![],
-            MirType::I64,
-            vec![local(0, MirType::I64)],
-            vec![MirBlock {
-                id: BlockId(0),
-                statements: vec![MirStmt::dummy(MirStmtKind::Assign {
-                    dst: LocalId(0),
-                    rvalue: MirRValue::BinaryOp {
-                        op: BinOp::Div,
-                        left: MirOperand::Constant(MirConst::Int(10)),
-                        right: MirOperand::Constant(MirConst::Int(0)),
-                    },
-                })],
-                terminator: MirTerminator::dummy(MirTerminatorKind::Return {
-                    value: Some(MirOperand::Local(LocalId(0))),
-                }),
-            }],
-        );
-
-        let mut engine = MiriEngine::new(Box::new(PureStdlib));
-        engine.register_function(func);
-        let result = engine.execute("div", vec![]);
-        assert!(matches!(result, Err(MiriError::DivisionByZero)));
-    }
-
-    #[test]
-    fn test_string_constant() {
-        let func = make_func(
-            "greet",
-            vec![],
-            MirType::Buffer,
-            vec![],
-            vec![MirBlock {
-                id: BlockId(0),
-                statements: vec![],
-                terminator: MirTerminator::dummy(MirTerminatorKind::Return {
-                    value: Some(MirOperand::Constant(MirConst::String("hello".to_string()))),
-                }),
-            }],
-        );
-
-        let mut engine = MiriEngine::new(Box::new(PureStdlib));
-        engine.register_function(func);
-        let result = engine.execute("greet", vec![]).unwrap();
-        assert!(matches!(result, MiriValue::String(s) if s == "hello"));
-    }
-
-    #[test]
-    fn test_serialization() {
-        assert_eq!(MiriValue::I64(42).serialize(), Some(42i64.to_le_bytes().to_vec()));
-        assert_eq!(MiriValue::Bool(true).serialize(), Some(vec![1]));
-        assert_eq!(MiriValue::F64(3.14).serialize(), Some(3.14f64.to_le_bytes().to_vec()));
-
-        let arr = MiriValue::Array(vec![MiriValue::I64(1), MiriValue::I64(2), MiriValue::I64(3)]);
-        let bytes = arr.serialize().unwrap();
-        assert_eq!(bytes.len(), 24); // 3 × 8 bytes
-    }
-
-    #[test]
-    fn test_switch() {
-        // func classify(x: i64) -> i64 {
-        //   switch x { 0 => return 10, 1 => return 20, default => return 30 }
-        // }
-        let func = make_func(
-            "classify",
-            vec![param(0, MirType::I64)],
-            MirType::I64,
-            vec![param(0, MirType::I64)],
-            vec![
-                MirBlock {
-                    id: BlockId(0),
-                    statements: vec![],
-                    terminator: MirTerminator::dummy(MirTerminatorKind::Switch {
-                        value: MirOperand::Local(LocalId(0)),
-                        cases: vec![(0, BlockId(1)), (1, BlockId(2))],
-                        default: BlockId(3),
-                    }),
-                },
-                MirBlock {
-                    id: BlockId(1),
-                    statements: vec![],
-                    terminator: MirTerminator::dummy(MirTerminatorKind::Return {
-                        value: Some(MirOperand::Constant(MirConst::Int(10))),
-                    }),
-                },
-                MirBlock {
-                    id: BlockId(2),
-                    statements: vec![],
-                    terminator: MirTerminator::dummy(MirTerminatorKind::Return {
-                        value: Some(MirOperand::Constant(MirConst::Int(20))),
-                    }),
-                },
-                MirBlock {
-                    id: BlockId(3),
-                    statements: vec![],
-                    terminator: MirTerminator::dummy(MirTerminatorKind::Return {
-                        value: Some(MirOperand::Constant(MirConst::Int(30))),
-                    }),
-                },
-            ],
-        );
-
-        let mut engine = MiriEngine::new(Box::new(PureStdlib));
-        engine.register_function(func);
-
-        assert!(matches!(engine.execute("classify", vec![MiriValue::I64(0)]).unwrap(), MiriValue::I64(10)));
-        assert!(matches!(engine.execute("classify", vec![MiriValue::I64(1)]).unwrap(), MiriValue::I64(20)));
-        assert!(matches!(engine.execute("classify", vec![MiriValue::I64(99)]).unwrap(), MiriValue::I64(30)));
+        Ok(std::process::Output { status: std::process::ExitStatus::from_raw(status), stdout, stderr })
     }
 }

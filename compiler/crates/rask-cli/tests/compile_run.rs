@@ -7914,23 +7914,17 @@ sum=500500
     }
 }
 
-// Unbounded recursion is a reported error, not a vanished process — and now that
-// the interpreter grows its stack rather than stopping at the end of one, the
-// thing that stops it is the cap on how much stack the chain may hold. The depth
-// reached depends on how heavy the frames are and on the build profile, so the
-// test pins the diagnostic and the exit code rather than a number.
+// Unbounded recursion is a panic naming where it ran out of stack, exit 101,
+// not a vanished process (#759). Both backends run the same code and hit the
+// same stack guard, so they report it the same way.
 #[test]
 fn runaway_recursion_is_reported_not_aborted() {
-    let (stdout, stderr, code) = run_capture("--interp", "runaway_recursion.rk");
-    let out = format!("{}{}", stdout, stderr);
-    // Running out of stack is a panic (ctrl.panics/S5), so 101 like native.
-    assert_eq!(code, 101, "should exit 101, not abort: {}", out);
-    assert!(out.contains("R0023"), "should be the recursion diagnostic: {}", out);
-    assert!(out.contains("recursion too deep"), "{}", out);
-    assert!(
-        out.contains("`down`"),
-        "should name the innermost function: {}", out,
-    );
+    for mode in ["--native", "--interp"] {
+        let (stdout, stderr, code) = run_capture(mode, "runaway_recursion.rk");
+        let out = format!("{}{}", stdout, stderr);
+        assert_eq!(code, 101, "{mode}: should exit 101, not abort: {out}");
+        assert!(out.contains("runaway_recursion.rk:6: stack overflow"), "{mode}: {out}");
+    }
 }
 
 // `r is MyErr.Worse as w` was rejected as "not a branch of `i64 or MyErr` — this

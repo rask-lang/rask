@@ -59,6 +59,9 @@ fn main() {
         true
     });
 
+    println!("cargo:rerun-if-changed=c/glue.c");
+    files.push(manifest.join("c/glue.c"));
+
     let mut build = cc::Build::new();
     build
         .files(&files)

@@ -2,7 +2,6 @@
 //! Execution commands: run, test, benchmark.
 
 use colored::Colorize;
-use rask_diagnostics::ToDiagnostic;
 use std::process;
 
 use crate::{output, Format};
@@ -64,35 +63,6 @@ fn exit_code_reporting_signals(status: &process::ExitStatus) -> i32 {
     status.code().unwrap_or(1)
 }
 
-pub fn cmd_run(path: &str, program_args: Vec<String>, format: Format) {
-    let result = crate::run_check_or_exit(path, format);
-
-    // `program_args` already starts with the script path — main.rs puts it
-    // there — so this is argv as std.os/A1 describes it.
-    let mut interp = rask_interp::Interpreter::with_args(program_args);
-    rask_compiler::prepare_interpreter(&mut interp, &result);
-    let all = rask_compiler::program_decls(&result.decls, Some(&result.typed));
-    match interp.run(&all) {
-        Ok(_) => {}
-        Err(diag) if matches!(diag.error, rask_interp::RuntimeError::Exit(..)) => {
-            if let rask_interp::RuntimeError::Exit(code) = diag.error {
-                process::exit(code);
-            }
-        }
-        Err(diag) => {
-            // A panic is a bug, not an error return: exit 101, distinct from an
-            // error propagated out of main (exit 1). (struct.targets/EX4, ctrl.panic/P4)
-            let exit_code = if diag.error.is_panic() { 101 } else { 1 };
-            let diagnostic = diag.to_diagnostic();
-            crate::show_runtime_diagnostic(&diagnostic, &result.source_files, format);
-            if format == Format::Human {
-                eprintln!("\n{}", output::banner_fail("Runtime", 1));
-            }
-            process::exit(exit_code);
-        }
-    }
-}
-
 /// Build a project directory and run the resulting binary.
 pub fn cmd_run_project(path: &str, program_args: Vec<String>, opts: super::build::BuildOptions) {
     let profile = opts.profile.clone();
@@ -120,20 +90,20 @@ pub fn cmd_run_project(path: &str, program_args: Vec<String>, opts: super::build
     }
 }
 
-/// Build a project directory and run its tests natively.
+/// Build a project directory and run its tests on `target`.
 /// Uses the full build pipeline (package resolution, build script, deps)
 /// but compiles with a test runner entry point instead of main().
-pub fn cmd_test_project(path: &str, filter: Option<String>, format: Format) {
+pub fn cmd_test_project(path: &str, filter: Option<String>, format: Format, target: TestTarget) {
     // The claims run with every build (type.claims/R1), and a test run is one.
     if super::claims::check_package_claims(path, format, super::claims::ClaimsMode::Run) == super::claims::ClaimsOutcome::Failed {
         process::exit(1);
     }
-    let bin = match build_package_test_binary(path, filter.as_deref(), format, false) {
+    let bin = match build_package_test_binary(path, filter.as_deref(), format, target) {
         Ok(bin) => bin,
         Err(TestOutcome::Failed) => process::exit(1),
         Err(_) => return,
     };
-    let run_output = test_binary_command(&bin.path).output();
+    let run_output = bin.output(path);
 
     match run_output {
         Ok(out) => {
@@ -158,7 +128,7 @@ pub fn build_package_test_binary(
     path: &str,
     filter: Option<&str>,
     format: Format,
-    sim: bool,
+    target: TestTarget,
 ) -> Result<TestBinary, TestOutcome> {
     use colored::Colorize;
 
@@ -245,36 +215,10 @@ pub fn build_package_test_binary(
         return Err(TestOutcome::Passed);
     }
 
-    // One path per binary, not per process: a directory builds one per file,
-    // and with RASK_KEEP_TEST_BIN set every file overwrote the last one's.
-    static NEXT_BIN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = NEXT_BIN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp_dir = std::env::temp_dir();
-    let bin_path = tmp_dir.join(format!("rask_test_{}_{n}", process::id()));
-    let bin_str = bin_path.to_string_lossy().to_string();
-    let obj_path = format!("{}.o", bin_str);
-
     let input = rask_compiler::emit::BackEnd::of(&compiled);
-    if let Err(errors) = super::compile::emit_object(
-        &input, &rask_compiler::emit::Entry::Tests(&tests), None,
-        rask_compiler::emit::BuildMode::Debug, &obj_path,
-    ) {
-        for e in &errors {
-            eprintln!("{}: compile: {}", output::error_label(), e);
-        }
-        let _ = std::fs::remove_file(&obj_path);
-        return Err(TestOutcome::Failed);
-    }
-
-    let link_opts = super::link::LinkOptions { sim, ..prepared.link_opts };
-    if let Err(e) = super::link::link_executable_with(&obj_path, &bin_str, &link_opts, false, None) {
-        eprintln!("{}: link: {}", output::error_label(), e);
-        let _ = std::fs::remove_file(&obj_path);
-        return Err(TestOutcome::Failed);
-    }
-    let _ = std::fs::remove_file(&obj_path);
-
-    Ok(TestBinary { path: bin_path, tests, comptime_records: String::new(), comptime_count: 0 })
+    let link_opts = super::link::LinkOptions { sim: target == TestTarget::Sim, ..prepared.link_opts };
+    let exec = make_test_exec(&input, &tests, target, &link_opts, None).ok_or(TestOutcome::Failed)?;
+    Ok(TestBinary { exec, tests, comptime_records: String::new(), comptime_count: 0 })
 }
 
 /// How a test binary ended, when it ended badly — "signal 11 (SIGSEGV)" rather
@@ -363,133 +307,6 @@ pub(super) fn forward_test_stderr(stderr: &[u8]) {
     }
 }
 
-/// Compile a .rk file's tests natively and run them.
-/// Compile and run tests with options (verbose, sequential, seed).
-/// Run tests through the tree-walking interpreter (no codegen).
-/// Useful for cross-checking codegen-side regressions and for tests that
-/// don't yet compile natively.
-pub fn cmd_test_interp(path: &str, filter: Option<String>, format: Format) {
-    if !run_test_file_interp(path, filter.as_deref(), format, true) {
-        process::exit(1);
-    }
-}
-
-/// Run one file's — or one package's — `test` blocks on the interpreter.
-///
-/// `require_tests` is the difference between a file named on the command line
-/// and one swept up from a directory: naming a file with no tests is a mistake,
-/// finding one in a folder is not.
-fn run_test_file_interp(
-    path: &str,
-    filter: Option<&str>,
-    format: Format,
-    require_tests: bool,
-) -> bool {
-    // A file that doesn't check is a failed file, not the end of the run. Exiting
-    // here stopped `rask test --interp tests/suite/` at the first such file,
-    // with every file after it never run.
-    let result = match crate::run_check(path, format) {
-        Ok(result) => result,
-        Err(err_count) => {
-            if format == Format::Human {
-                eprintln!("\n{}", output::banner_fail("Check", err_count));
-            }
-            return false;
-        }
-    };
-
-    // Same as `cmd_run`: the program name is argv[0], so a test that reads
-    // `os.args()` sees what it would see natively (std.os/A1).
-    let mut interp = rask_interp::Interpreter::with_args(vec![path.to_string()]);
-    rask_compiler::prepare_interpreter(&mut interp, &result);
-
-    let all = rask_compiler::program_decls(&result.decls, Some(&result.typed));
-    let test_results = interp.run_tests(&all, filter);
-
-    // Render in the same format as native (JSON-per-line, then summarize).
-    let (mut json_lines, comptime_count) =
-        comptime_test_records(&result.decls, filter);
-    for r in &test_results {
-        let escaped_name = json_escape(&r.name);
-        let dur_ns = r.duration.as_nanos() as u64;
-        // The native runner's stdout has the body's prints sitting just ahead of
-        // that test's JSON line, because the line is written once the body is
-        // done. Reproduce that here so one renderer serves both backends and the
-        // two can't drift (#612).
-        json_lines.push_str(&r.output);
-        if !r.output.is_empty() && !r.output.ends_with('\n') {
-            json_lines.push('\n');
-        }
-        if let Some(reason) = &r.skipped {
-            json_lines.push_str(&format!(
-                "{}{{\"name\":\"{}\",\"passed\":true,\"duration_ns\":{},\"skipped\":\"{}\"}}\n",
-                record_mark(), escaped_name, dur_ns, json_escape(reason),
-            ));
-        } else if r.passed {
-            json_lines.push_str(&format!(
-                "{}{{\"name\":\"{}\",\"passed\":true,\"duration_ns\":{}}}\n",
-                record_mark(), escaped_name, dur_ns,
-            ));
-        } else {
-            json_lines.push_str(&format!(
-                "{}{{\"name\":\"{}\",\"passed\":false,\"duration_ns\":{},\"error\":\"{}\"}}\n",
-                record_mark(), escaped_name, dur_ns, json_escape(&r.errors.join("; ")),
-            ));
-        }
-    }
-    display_test_results(&json_lines, path, format, test_results.len() + comptime_count, None);
-
-    // Same rule as native: asked for one file by name and finding nothing in it
-    // is a mistake, not a pass. Both halves matter — `differential.sh` compares
-    // the two backends and calls a file green when both exit 0 with matching
-    // output, so an empty file has to fail on both or it stays green on the
-    // strength of them agreeing about nothing.
-    if test_results.is_empty() && comptime_count == 0 {
-        if !require_tests {
-            return true;
-        }
-        if format == Format::Human {
-            eprintln!(
-                "{}: {} has no tests — a `-f` filter that matches nothing, or the blocks are gone",
-                output::error_label(),
-                path,
-            );
-        }
-        return false;
-    }
-
-    !test_results.iter().any(|r| !r.passed && r.skipped.is_none())
-}
-
-/// A directory of loose `.rk` files, on the interpreter — the mirror of
-/// `cmd_test_files_native`.
-///
-/// Each file runs on its own because there is no `build.rk` binding them into a
-/// package, so two files are free to declare the same type name.
-pub fn cmd_test_files_interp(dir: &str, filter: Option<String>, format: Format) {
-    let dir_path = std::path::Path::new(dir);
-    let files = without_companion_modules(crate::collect_rk_files(dir_path));
-
-    if files.is_empty() {
-        if format == Format::Human {
-            println!("{} Testing {} {}\n", "===".dimmed(), output::file_path(dir), "===".dimmed());
-            println!("  No .rk files found.");
-        }
-        return;
-    }
-
-    if format == Format::Human {
-        println!("{} Test suite: {} ({} files) {}\n",
-            "===".dimmed(), output::file_path(dir), files.len(), "===".dimmed());
-    }
-
-    let failed: Vec<&String> = files
-        .iter()
-        .filter(|file| !run_test_file_interp(file, filter.as_deref(), format, false))
-        .collect();
-    finish_test_dir(format, files.len(), &failed);
-}
-
 /// The end of a directory run: the tally, then the failed files by name, then
 /// the exit code.
 ///
@@ -515,10 +332,11 @@ fn finish_test_dir(format: Format, total: usize, failed: &[&String]) {
     }
 }
 
-pub fn cmd_test_native(path: &str, filter: Option<String>, format: Format) {
+/// Run one file's tests on `target` (native or the interpreter).
+pub fn cmd_test_file(path: &str, filter: Option<String>, format: Format, target: TestTarget) {
     // A named file with no tests is a mistake worth an exit code — see
-    // `run_test_file_native`.
-    match run_test_file_native_req(path, filter.as_deref(), format, true) {
+    // `run_test_file`.
+    match run_test_file(path, filter.as_deref(), format, target, true) {
         TestOutcome::Passed => {}
         TestOutcome::Failed => process::exit(1),
         TestOutcome::Leaked => process::exit(RASK_LEAK_EXIT),
@@ -547,8 +365,8 @@ impl TestOutcome {
     }
 }
 
-/// Run tests for a single file natively.
-/// Unlike `cmd_test_native`, this never calls `process::exit` — failures are
+/// Run tests for a single file.
+/// Unlike `cmd_test_file`, this never calls `process::exit` — failures are
 /// reported via diagnostics and the returned `TestOutcome`, so callers can
 /// iterate over multiple files without aborting on the first failure. Panics anywhere in
 /// the pipeline are caught and reported as a per-file failure.
@@ -561,20 +379,17 @@ impl TestOutcome {
 /// and "No tests found." satisfies that on both). Walking a directory is the
 /// other case: modules sit next to their test files and having no tests is
 /// ordinary, so that path passes `false`.
-pub fn run_test_file_native(path: &str, filter: Option<&str>, format: Format) -> TestOutcome {
-    run_test_file_native_req(path, filter, format, false)
-}
-
-pub fn run_test_file_native_req(
+pub fn run_test_file(
     path: &str,
     filter: Option<&str>,
     format: Format,
+    target: TestTarget,
     require_tests: bool,
 ) -> TestOutcome {
     let path_owned = path.to_string();
     let filter_owned = filter.map(|s| s.to_string());
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_test_file_native_inner(&path_owned, filter_owned.as_deref(), format, require_tests)
+        run_test_file_inner(&path_owned, filter_owned.as_deref(), format, target, require_tests)
     }));
     match result {
         Ok(outcome) => outcome,
@@ -588,7 +403,7 @@ pub fn run_test_file_native_req(
 /// A compiled test binary, ready to run. Deleted on drop unless
 /// `RASK_KEEP_TEST_BIN` is set.
 pub struct TestBinary {
-    pub path: std::path::PathBuf,
+    pub exec: TestExec,
     /// Runtime tests in the binary, display name first.
     pub tests: Vec<(String, String)>,
     /// Records for comptime tests, which already ran during compilation.
@@ -596,29 +411,43 @@ pub struct TestBinary {
     pub comptime_count: usize,
 }
 
-impl Drop for TestBinary {
-    fn drop(&mut self) {
-        // A test binary that dies mid-run takes the evidence with it. Keeping it
-        // is the difference between "something crashed" and a backtrace.
-        if std::env::var_os("RASK_KEEP_TEST_BIN").is_some() {
-            eprintln!("{}: test binary kept at {}", output::warning_label(), self.path.display());
-        } else {
-            let _ = std::fs::remove_file(&self.path);
+impl TestBinary {
+    /// Run every test, capturing what the run printed. `file` is argv[0].
+    pub fn output(&self, file: &str) -> std::io::Result<process::Output> {
+        match &self.exec {
+            TestExec::Binary(path) => test_binary_command(path).output(),
+            TestExec::Interp(program) => {
+                rask_miri::output(program, &[file.to_string()], &[(RECORD_MARK_ENV, &record_mark())])
+            }
         }
     }
 }
 
-fn run_test_file_native_inner(
+impl Drop for TestBinary {
+    fn drop(&mut self) {
+        let TestExec::Binary(path) = &self.exec else { return };
+        // A test binary that dies mid-run takes the evidence with it. Keeping it
+        // is the difference between "something crashed" and a backtrace.
+        if std::env::var_os("RASK_KEEP_TEST_BIN").is_some() {
+            eprintln!("{}: test binary kept at {}", output::warning_label(), path.display());
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn run_test_file_inner(
     path: &str,
     filter: Option<&str>,
     format: Format,
+    target: TestTarget,
     require_tests: bool,
 ) -> TestOutcome {
-    let bin = match build_test_binary(path, filter, format, require_tests, false) {
+    let bin = match build_test_binary(path, filter, format, require_tests, target) {
         Ok(bin) => bin,
         Err(outcome) => return outcome,
     };
-    let run_output = test_binary_command(&bin.path).output();
+    let run_output = bin.output(path);
 
     match run_output {
         Ok(out) => {
@@ -650,7 +479,7 @@ pub fn build_test_binary(
     filter: Option<&str>,
     format: Format,
     require_tests: bool,
-    sim: bool,
+    target: TestTarget,
 ) -> Result<TestBinary, TestOutcome> {
     // One frontend, shared with `rask build` — the test runner is the decl
     // rewrite handed to it, not a second copy of the pipeline (#330).
@@ -704,41 +533,83 @@ pub fn build_test_binary(
             );
         }
         // A file asked for by name with no tests in it is a mistake, not a
-        // pass — see `run_test_file_native`.
+        // pass — see `run_test_file`.
         return Err(if require_tests { TestOutcome::Failed } else { TestOutcome::Passed });
     }
 
-    let tmp_dir = std::env::temp_dir();
-    let bin_path = tmp_dir.join(format!("rask_test_{}", process::id()));
+    let input = rask_compiler::emit::BackEnd::of(&result);
+    let link_opts = super::link::LinkOptions { sim: target == TestTarget::Sim, ..Default::default() };
+    let exec = make_test_exec(&input, &tests, target, &link_opts, Some(path)).ok_or(TestOutcome::Failed)?;
+    Ok(TestBinary { exec, tests, comptime_records, comptime_count })
+}
+
+/// Which backend a test run builds for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestTarget {
+    Native,
+    /// Native, linked against the sim runtime (`rask test --sim`).
+    Sim,
+    /// The MIR interpreter (`rask-miri`), in a child process.
+    Interp,
+}
+
+/// What runs a file's tests.
+pub enum TestExec {
+    Binary(std::path::PathBuf),
+    Interp(&'static rask_miri::Program),
+}
+
+/// Build what runs `tests`: a linked binary, or a program loaded into the
+/// interpreter. Errors are printed; `file` names the file in them when a
+/// directory run needs it said.
+fn make_test_exec(
+    input: &rask_compiler::emit::BackEnd,
+    tests: &[(String, String)],
+    target: TestTarget,
+    link_opts: &super::link::LinkOptions,
+    file: Option<&str>,
+) -> Option<TestExec> {
+    // The file is named because nothing else here does. A failure at this
+    // point prints no `=== Testing` header, so in a directory run an unnamed
+    // error sat under the previous file's results and was blamed on it —
+    // #1369 read three tracked failures that way as state leaking between
+    // files.
+    let report = |what: &str, e: &dyn std::fmt::Display| match file {
+        Some(f) => eprintln!("{}: {what}: {f}: {e}", output::error_label()),
+        None => eprintln!("{}: {what}: {e}", output::error_label()),
+    };
+    let entry = rask_compiler::emit::Entry::Tests(tests);
+    if target == TestTarget::Interp {
+        return match super::compile::interp_program(input, &entry) {
+            Ok(p) => Some(TestExec::Interp(p)),
+            Err(errors) => {
+                errors.iter().for_each(|e| report("compile", e));
+                None
+            }
+        };
+    }
+
+    // One path per binary, not per process: a directory builds one per file,
+    // and with RASK_KEEP_TEST_BIN set every file overwrote the last one's.
+    static NEXT_BIN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT_BIN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let bin_path = std::env::temp_dir().join(format!("rask_test_{}_{n}", process::id()));
     let bin_str = bin_path.to_string_lossy().to_string();
     let obj_path = format!("{}.o", bin_str);
-
-    let input = rask_compiler::emit::BackEnd::of(&result);
     if let Err(errors) = super::compile::emit_object(
-        &input, &rask_compiler::emit::Entry::Tests(&tests), None,
-        rask_compiler::emit::BuildMode::Debug, &obj_path,
+        input, &entry, None, rask_compiler::emit::BuildMode::Debug, &obj_path,
     ) {
-        // The file is named because nothing else here does. A failure at
-        // this point prints no `=== Testing` header, so in a directory run
-        // an unnamed error sat under the previous file's results and was
-        // blamed on it — #1369 read three tracked failures that way as
-        // state leaking between files.
-        for e in &errors {
-            eprintln!("{}: compile: {}: {}", output::error_label(), path, e);
-        }
+        errors.iter().for_each(|e| report("compile", e));
         let _ = std::fs::remove_file(&obj_path);
-        return Err(TestOutcome::Failed);
+        return None;
     }
-
-    let link_opts = super::link::LinkOptions { sim, ..Default::default() };
-    if let Err(e) = super::link::link_executable_with(&obj_path, &bin_str, &link_opts, false, None) {
-        eprintln!("{}: link: {}: {}", output::error_label(), path, e);
-        let _ = std::fs::remove_file(&obj_path);
-        return Err(TestOutcome::Failed);
-    }
+    let linked = super::link::link_executable_with(&obj_path, &bin_str, link_opts, false, None);
     let _ = std::fs::remove_file(&obj_path);
-
-    Ok(TestBinary { path: bin_path, tests, comptime_records, comptime_count })
+    if let Err(e) = linked {
+        report("link", &e);
+        return None;
+    }
+    Some(TestExec::Binary(bin_path))
 }
 
 /// Drop `foo.rk` when `foo_test.rk` sits beside it.
@@ -764,7 +635,7 @@ pub(super) fn without_companion_modules(files: Vec<String>) -> Vec<String> {
 /// types in different files don't collide. Used when the directory has no
 /// `build.rk` manifest — i.e., it's a folder of standalone test files rather
 /// than a single multi-file package. Exits 1 if any file fails.
-pub fn cmd_test_files_native(dir: &str, filter: Option<String>, format: Format) {
+pub fn cmd_test_files(dir: &str, filter: Option<String>, format: Format, target: TestTarget) {
     let dir_path = std::path::Path::new(dir);
     let files = without_companion_modules(crate::collect_rk_files(dir_path));
 
@@ -783,7 +654,7 @@ pub fn cmd_test_files_native(dir: &str, filter: Option<String>, format: Format) 
 
     let failed: Vec<&String> = files
         .iter()
-        .filter(|file| !run_test_file_native(file, filter.as_deref(), format).tests_passed())
+        .filter(|file| !run_test_file(file, filter.as_deref(), format, target, false).tests_passed())
         .collect();
     finish_test_dir(format, files.len(), &failed);
 }
@@ -1144,75 +1015,20 @@ pub fn cmd_run_native(path: &str, program_args: Vec<String>, format: Format, lin
 /// miss, so a benchmark that boxed to `any I` measured the wrong backend
 /// (#1563).
 pub fn cmd_benchmark(path: &str, filter: Option<String>, format: Format, interp: bool) {
-    if interp {
-        cmd_benchmark_interp(path, filter, format);
-        return;
-    }
-    if !try_benchmark_native(path, filter.as_deref(), format) {
+    if !try_benchmark(path, filter.as_deref(), format, interp) {
         process::exit(1);
     }
 }
 
-/// Run benchmarks on the interpreter.
-fn cmd_benchmark_interp(path: &str, filter: Option<String>, format: Format) {
-    let result = crate::run_check_or_exit(path, format);
-
-    let mut interp = rask_interp::Interpreter::with_args(vec![path.to_string()]);
-    rask_compiler::prepare_interpreter(&mut interp, &result);
-    let all = rask_compiler::program_decls(&result.decls, Some(&result.typed));
-    let results = interp.run_benchmarks(&all, filter.as_deref());
-
-    if results.is_empty() {
-        if format == Format::Human {
-            println!("{} Benchmarking {} {}\n", "===".dimmed(), output::file_path(path), "===".dimmed());
-            println!("  No benchmarks found.");
-        }
-        return;
-    }
-
-    if format == Format::Human {
-        println!("{} Benchmarking {} {} (interpreter)\n", "===".dimmed(), output::file_path(path), "===".dimmed());
-
-        for r in &results {
-            // A body that didn't finish has no timings worth printing — the
-            // numbers would measure how long it took to fail (#1182).
-            if let Some(err) = &r.error {
-                println!("  {} {}", r.name, "failed".red());
-                println!("      {}", err);
-                println!();
-                continue;
-            }
-            let ops_per_sec = if r.mean.as_nanos() > 0 {
-                1_000_000_000 / r.mean.as_nanos()
-            } else {
-                0
-            };
-            println!("  {} ({} iterations)",
-                r.name,
-                r.iterations,
-            );
-            println!("      min: {:>10.3}us  max: {:>10.3}us",
-                r.min.as_nanos() as f64 / 1000.0,
-                r.max.as_nanos() as f64 / 1000.0,
-            );
-            println!("     mean: {:>10.3}us  median: {:>7.3}us  ({} ops/sec)",
-                r.mean.as_nanos() as f64 / 1000.0,
-                r.median.as_nanos() as f64 / 1000.0,
-                ops_per_sec,
-            );
-            println!();
-        }
-    }
-}
-
-/// Try compiling and running benchmarks natively. Returns true on success.
-fn try_benchmark_native(path: &str, filter: Option<&str>, format: Format) -> bool {
+/// Compile and run benchmarks, natively or on the interpreter. Returns true
+/// on success.
+fn try_benchmark(path: &str, filter: Option<&str>, format: Format, interp: bool) -> bool {
     // A benchmark body that failed is not a reason to try the interpreter: it
     // will fail there too, and before this it did so silently — the fallback
     // re-ran the body, timed the failure and printed it beside the ones that
     // worked, and the command exited 0 (#1182). The message from
     // `collect_bench_results` has already said what happened.
-    let rask_results = match run_benchmark_file(path, filter, format) {
+    let rask_results = match run_benchmark_file(path, filter, format, interp) {
         BenchRun::Ran(v) => v,
         BenchRun::Died => process::exit(1),
         BenchRun::NoResults => Vec::new(),
@@ -1243,7 +1059,8 @@ fn try_benchmark_native(path: &str, filter: Option<&str>, format: Format) -> boo
     };
 
     if format == Format::Human {
-        println!("{} Benchmarking {} {} (native)\n", "===".dimmed(), output::file_path(path), "===".dimmed());
+        let backend = if interp { "interpreter" } else { "native" };
+        println!("{} Benchmarking {} {} ({backend})\n", "===".dimmed(), output::file_path(path), "===".dimmed());
 
         for result in &rask_results {
             let ops_per_sec = if result.mean_ns > 0 {
@@ -1391,7 +1208,7 @@ pub fn cmd_benchmark_dir(
             println!("  {} {}", "▸".dimmed(), output::file_path(&path_str));
         }
 
-        let rask_results = match run_benchmark_file(&path_str, filter.as_deref(), format) {
+        let rask_results = match run_benchmark_file(&path_str, filter.as_deref(), format, false) {
             BenchRun::Ran(v) => v,
             // One file's failure shouldn't stop the suite, but it must not be
             // read as "this file had nothing to run" either.
@@ -1562,7 +1379,7 @@ fn parse_bench_json_i64(s: &str, key: &str) -> Option<i64> {
 }
 
 /// Run a single .rk benchmark file natively, return parsed results.
-fn run_benchmark_file(path: &str, filter: Option<&str>, format: Format) -> BenchRun {
+fn run_benchmark_file(path: &str, filter: Option<&str>, format: Format, interp: bool) -> BenchRun {
     // Same one frontend as the test runner — the benchmark runner is the decl
     // rewrite handed to it (#330).
     let cfg = rask_comptime::CfgConfig::from_host("debug", vec![]);
@@ -1601,15 +1418,27 @@ fn run_benchmark_file(path: &str, filter: Option<&str>, format: Format) -> Bench
         return BenchRun::NoResults;
     }
     let result = output.result.unwrap();
+    let input = rask_compiler::emit::BackEnd::of(&result);
+    let entry = rask_compiler::emit::Entry::Benches(&benchmarks);
+
+    if interp {
+        let program = match super::compile::interp_program(&input, &entry) {
+            Ok(p) => p,
+            Err(errors) => {
+                errors.iter().for_each(|e| eprintln!("    {}: compile: {}", output::error_label(), e));
+                return BenchRun::NoResults;
+            }
+        };
+        return collect_bench_results(rask_miri::output(program, &[path.to_string()], &[]), "benchmark", format);
+    }
 
     let tmp_dir = std::env::temp_dir();
     let bin_path = tmp_dir.join(format!("rask_bench_{}", process::id()));
     let bin_str = bin_path.to_string_lossy().to_string();
     let obj_path = format!("{}.o", bin_str);
 
-    let input = rask_compiler::emit::BackEnd::of(&result);
     if let Err(errors) = super::compile::emit_object(
-        &input, &rask_compiler::emit::Entry::Benches(&benchmarks), None,
+        &input, &entry, None,
         rask_compiler::emit::BuildMode::Release, &obj_path,
     ) {
         if format == Format::Human {
