@@ -139,6 +139,11 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
         }
     };
 
+    let lent_out = |l: LocalId| {
+        !captured.contains(&l)
+            && func.params.iter().position(|p| p.id == l).is_some_and(|i| func.param_modes.get(i) == Some(&ParamMode::Mutate))
+    };
+
     let of = |limits: &Limits, l: LocalId| -> BTreeSet<Limit> {
         if !may_hold(ty_of(l)) {
             return BTreeSet::new();
@@ -359,16 +364,46 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
     for (bi, b) in func.blocks.iter().enumerate() {
         let Some(mut state) = entry[bi].clone() else { continue };
         for stmt in &b.statements {
-            let stored = match &stmt.kind {
-                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } => Some((*dst, *v)),
-                MirStmtKind::Store { addr, value: MirOperand::Local(v), .. } => Some((frame.place(*addr).root, *v)),
-                _ => None,
+            let stored: Vec<(LocalId, LocalId)> = match &stmt.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } => vec![(*dst, *v)],
+                MirStmtKind::Store { addr, value: MirOperand::Local(v), .. } => vec![(frame.place(*addr).root, *v)],
+                // `v.push(g)` stores `g` in `v` as much as `v[0] = g` does.
+                MirStmtKind::Call { dst, func: callee, args }
+                    if !keeps_arg(modes, callee, 0) && dst.and_then(ty_of).and_then(can_hold).is_none() =>
+                {
+                    match args.first() {
+                        Some(MirOperand::Local(recv)) => {
+                            let to = root(*recv).unwrap_or(*recv);
+                            args.iter()
+                                .enumerate()
+                                .skip(1)
+                                .filter(|(j, _)| keeps_arg(modes, callee, *j))
+                                .filter_map(|(_, a)| match a {
+                                    MirOperand::Local(a) => Some((to, *a)),
+                                    _ => None,
+                                })
+                                .collect()
+                        }
+                        _ => Vec::new(),
+                    }
+                }
+                _ => Vec::new(),
             };
-            if let Some((target, value)) = stored {
+            for (target, value) in stored {
                 let outer = captured.contains(&target);
+                let lent = lent_out(target);
                 if named(target) || outer {
                     for (limit, link, via) in of(&state.limits, value) {
-                        let ends_first = if outer { dies(limit) } else { inside(scope_of(limit), scope_of(target)) };
+                        // A `mutate` parameter is the caller's variable: a
+                        // closure stored in it outlives everything this frame
+                        // can name but the parameter itself.
+                        let ends_first = if lent && !link {
+                            limit != target
+                        } else if outer {
+                            dies(limit)
+                        } else {
+                            inside(scope_of(limit), scope_of(target))
+                        };
                         let named_as = via.filter(|_| link).or_else(|| root(value)).filter(|r| *r != limit);
                         if !ends_first || !seen.insert((stmt.span.start, limit, named_as.filter(|_| link))) {
                             continue;
@@ -377,6 +412,7 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
                             value: named_as.and_then(|r| frame.name_of(r)),
                             limit: frame.name_of(limit).unwrap_or_default(),
                             into: frame.name_of(target),
+                            caller: lent && !link,
                             link,
                             carried: link && ty_of(value).and_then(can_hold) != Some(true),
                             at: stmt.span,
@@ -398,6 +434,7 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
                 value: value.and_then(|r| frame.name_of(r)),
                 limit: frame.name_of(limit).unwrap_or_default(),
                 into: None,
+                caller: false,
                 link,
                 carried: link && ty_of(*v).and_then(can_hold) != Some(true),
                 at: b.terminator.span,

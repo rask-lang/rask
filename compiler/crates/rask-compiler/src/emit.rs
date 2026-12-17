@@ -1031,7 +1031,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (kind, at)
                 }
-                Finding::OutlivesLimit { value, limit, into, link, carried, at } => {
+                Finding::OutlivesLimit { value, limit, into, caller, link, carried, at } => {
                     let kind = if link {
                         K::LinkOutlivesRack {
                             link: value.unwrap_or_else(|| limit.clone()),
@@ -1046,7 +1046,11 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         K::ScopeLimitedClosureEscapes {
                             name: into.clone().or(value).unwrap_or_else(|| "<closure>".to_string()),
                             points_at: Some(limit),
-                            returned: into.is_none(),
+                            via: match (&into, caller) {
+                                (None, _) => rask_mir::check::error::ClosureEscape::Return,
+                                (Some(_), true) => rask_mir::check::error::ClosureEscape::Caller,
+                                (Some(_), false) => rask_mir::check::error::ClosureEscape::Block,
+                            },
                         }
                     };
                     (kind, at)

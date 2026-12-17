@@ -280,7 +280,16 @@ pub enum Finding {
     /// `into` a variable that lives longer. The value is a closure or
     /// sequence pointing at it, or a link (`link`) into it as a rack;
     /// `carried`: the value holds links rather than being one.
-    OutlivesLimit { value: Option<String>, limit: String, into: Option<String>, link: bool, carried: bool, at: Span },
+    /// `caller`: `into` is a `mutate` parameter.
+    OutlivesLimit {
+        value: Option<String>,
+        limit: String,
+        into: Option<String>,
+        caller: bool,
+        link: bool,
+        carried: bool,
+        at: Span,
+    },
     /// A task that borrows its frame and the code before its join touch
     /// one variable, and the side at `at` writes it; `other_writes`: the
     /// side at `other_at` writes it too.

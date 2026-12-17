@@ -659,8 +659,7 @@ pub enum OwnershipErrorKind {
     ScopeLimitedClosureEscapes {
         name: String,
         points_at: Option<String>,
-        /// It escapes by a `return`, past every variable of the frame.
-        returned: bool,
+        via: ClosureEscape,
     },
 
     /// A spawned task writes a capture nothing reads back. The task works on a
@@ -927,4 +926,16 @@ pub enum MovedWhen {
     OnePath,
     /// Later in a loop's body: on the pass before this one.
     EarlierPass,
+}
+
+/// How a closure limited to a variable gets past it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosureEscape {
+    /// A `return`, past every variable of the frame.
+    Return,
+    /// Stored in a variable that outlives the block it points into.
+    Block,
+    /// Stored in a `mutate` parameter: the caller's variable, which outlives
+    /// the call.
+    Caller,
 }
