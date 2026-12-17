@@ -51,3 +51,13 @@ test "giving the value away after keeping its address still moves it" {
     owners.push(s)
     assert owners[0].name == "given"
 }
+
+test "a closure that keeps the address leaves the variable usable" {
+    mut s = Named(name: "a", n: 1)
+    mut ptrs: Vec<*Named> = Vec.new()
+    let keep = |take p: *Named| { ptrs.push(p) }
+    keep(&s)
+    s.n = 2
+    assert s.name == "a"
+    assert s.n == 2
+}

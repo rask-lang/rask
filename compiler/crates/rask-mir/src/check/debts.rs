@@ -201,7 +201,7 @@ fn paid(frame: &Frame, stmt: &MirStmt) -> Vec<Place> {
         }
         MirStmtKind::ClosureCall { args, modes, .. } => {
             out.extend(
-                args.iter().zip(modes).filter(|(_, m)| **m == rask_ast::ty::ParamMode::Take).filter_map(|(a, _)| part(a)),
+                args.iter().zip(modes).filter(|(a, m)| frame.gives_to_closure(**m, a)).filter_map(|(a, _)| part(a)),
             );
         }
         MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } if frame.keeps(*dst) => out.extend(part(op)),

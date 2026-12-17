@@ -814,6 +814,12 @@ impl Frame<'_> {
         keeps_arg(self.modes, func, i) && (func.name == crate::runtime_ops::FIELD_TAKE || !self.is_address(arg))
     }
 
+    /// `gives`, for a closure call: a `take` parameter handed `&s` keeps the
+    /// address, not `s` (#2225).
+    fn gives_to_closure(&self, mode: ParamMode, arg: &MirOperand) -> bool {
+        mode == ParamMode::Take && !self.is_address(arg)
+    }
+
     /// The linear variables a call hands a part of on: `w.conn.close()`.
     fn parts_given(&self, kind: &MirStmtKind) -> Vec<LocalId> {
         let MirStmtKind::Call { func, args, .. } = kind else { return Vec::new() };
@@ -850,7 +856,7 @@ impl Frame<'_> {
             }
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } if self.keeps(*dst) => vec![op],
             MirStmtKind::ClosureCall { args, modes, .. } => {
-                args.iter().zip(modes).filter(|(_, m)| **m == ParamMode::Take).map(|(a, _)| a).collect()
+                args.iter().zip(modes).filter(|(a, m)| self.gives_to_closure(**m, a)).map(|(a, _)| a).collect()
             }
             MirStmtKind::Assign { dst, .. } | MirStmtKind::Store { addr: dst, .. } if self.func.copies_in.contains(dst) => {
                 Vec::new()
@@ -1075,7 +1081,7 @@ impl Frame<'_> {
                 args.iter().enumerate().filter(|(i, a)| self.gives(func, *i, a)).filter_map(|(_, a)| root(a)).collect()
             }
             MirStmtKind::ClosureCall { args, modes, .. } => {
-                args.iter().zip(modes).filter(|(_, m)| **m == ParamMode::Take).filter_map(|(a, _)| root(a)).collect()
+                args.iter().zip(modes).filter(|(a, m)| self.gives_to_closure(**m, a)).filter_map(|(a, _)| root(a)).collect()
             }
             _ => Vec::new(),
         };
@@ -2429,7 +2435,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
             }
             MirStmtKind::ClosureCall { args, modes, .. } => {
                 for (a, m) in args.iter().zip(modes) {
-                    if *m == ParamMode::Take {
+                    if frame.gives_to_closure(*m, a) {
                         frame.settle_part(a, state);
                     }
                 }
