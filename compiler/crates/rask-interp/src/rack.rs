@@ -395,7 +395,7 @@ fn tuple_nulled(v: &Value, rack_id: u32, dead: &Arc<Mutex<StructData>>) -> Optio
         Value::Enum { name, variant, variant_index, origin, type_args, .. } => Value::Enum {
             name: name.clone(),
             variant: variant.clone(),
-            fields: rebuilt,
+            fields: rebuilt.into(),
             variant_index: *variant_index,
             origin: origin.clone(),
             type_args: type_args.clone(),
@@ -961,7 +961,7 @@ fn null_foreign(value: &Value, rack_id: u32) -> Option<Value> {
             changed.then(|| Value::Enum {
                 name: name.clone(),
                 variant: variant.clone(),
-                fields: next,
+                fields: next.into(),
                 variant_index: *variant_index,
                 origin: origin.clone(),
                 type_args: type_args.clone(),
@@ -1161,7 +1161,7 @@ fn rewrite_links(
             changed.then(|| Value::Enum {
                 name: name.clone(),
                 variant: variant.clone(),
-                fields: next,
+                fields: next.into(),
                 variant_index: *variant_index,
                 origin: origin.clone(),
                 type_args: type_args.clone(),

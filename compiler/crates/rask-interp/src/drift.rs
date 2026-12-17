@@ -56,7 +56,7 @@ fn dummy_value(type_name: &str) -> Value {
         "JsonValue" => Value::Enum {
             name: "JsonValue".to_string(),
             variant: "Null".to_string(),
-            fields: vec![],
+            fields: vec![].into(),
             variant_index: 0, origin: None, type_args: None,
         },
         "Duration" => Value::Duration(0),
@@ -134,7 +134,7 @@ fn rask_implemented_types_have_no_rust_copy() {
                 Value::Enum {
                     name: name.to_string(),
                     variant: "Get".to_string(),
-                    fields: vec![],
+                    fields: vec![].into(),
                     variant_index: 0,
                     origin: None,
                     type_args: None,

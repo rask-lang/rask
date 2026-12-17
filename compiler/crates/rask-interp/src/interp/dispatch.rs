@@ -178,7 +178,7 @@ impl Interpreter {
                 Ok(Value::Enum {
                     name: std::mem::take(enum_name),
                     variant: std::mem::take(variant_name),
-                    fields: args,
+                    fields: args.into(),
                     variant_index: *variant_index,
                     origin: None,
                     type_args: None,
@@ -764,7 +764,7 @@ impl Interpreter {
         Ok(Value::Enum {
             name: enum_name.to_string(),
             variant: variant.to_string(),
-            fields,
+            fields: fields.into(),
             variant_index: index as u32,
             origin: None,
             type_args: None,

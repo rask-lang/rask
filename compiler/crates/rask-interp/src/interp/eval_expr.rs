@@ -130,7 +130,7 @@ impl Interpreter {
         Value::Enum {
             name: wrap.enum_name.clone(),
             variant: wrap.variant.clone(),
-            fields: vec![inner],
+            fields: vec![inner].into(),
             variant_index,
             origin: None,
             type_args: None,
@@ -205,7 +205,7 @@ impl Interpreter {
 fn set_result_origin(mut val: Value, origin: &Arc<str>) -> Value {
     if let Value::Enum { variant, fields, origin: existing, .. } = &mut val {
         if variant == "Err" || variant == "None" {
-            for f in fields.iter_mut() {
+            for f in fields.make_mut().iter_mut() {
                 *f = set_error_origin(std::mem::replace(f, Value::Unit), origin);
             }
             existing.get_or_insert_with(|| origin.clone());
@@ -1546,7 +1546,7 @@ impl Interpreter {
                                 Value::Enum {
                                     name: name.clone(),
                                     variant: v.name.clone(),
-                                    fields: vec![],
+                                    fields: vec![].into(),
                                     variant_index: idx as u32, origin: None, type_args: None,
                                 }
                             }).collect();
@@ -1582,7 +1582,7 @@ impl Interpreter {
                                     return Ok(Value::some(Value::Enum {
                                             name: name.clone(),
                                             variant: v.name.clone(),
-                                            fields: vec![],
+                                            fields: vec![].into(),
                                             variant_index: idx as u32,
                                             origin: None,
                                             type_args: None,

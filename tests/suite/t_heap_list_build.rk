@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Building a list through `Heap` is linear on both backends. The interpreter
+// used to copy an enum's whole payload each time a variable holding it was
+// read, and a list is one payload inside the next, so every step copied the
+// list built so far: 4,000 cells took 14 s, 200,000 never finished (#2085).
+
+import memory.Heap
+
+enum List {
+    Nil
+    Cons(i64, Heap<List>)
+}
+
+func build(n: i64) -> List {
+    mut l = List.Nil
+    mut i = 0
+    while i < n {
+        l = List.Cons(i, Heap(l))
+        i += 1
+    }
+    return l
+}
+
+func head(l: List) -> i64 {
+    match l {
+        List.Nil => return -1
+        List.Cons(v, _) => return v
+    }
+}
+
+func second(l: List) -> i64 {
+    match l {
+        List.Nil => return -1
+        List.Cons(_, rest) => return head(rest)
+    }
+}
+
+test "a long list builds in linear time" {
+    let l = build(30000)
+    assert head(l) == 29999
+    assert second(l) == 29998
+}
+
+test "lists built one after another" {
+    mut total = 0
+    for k in 1..20 {
+        let l = build(k * 300)
+        total += head(l)
+    }
+    assert total == 56981
+}

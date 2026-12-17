@@ -1168,7 +1168,7 @@ impl Interpreter {
         Value::Enum {
             name: enum_name.to_string(),
             variant: variant.to_string(),
-            fields,
+            fields: fields.into(),
             variant_index,
             origin: None,
             type_args,

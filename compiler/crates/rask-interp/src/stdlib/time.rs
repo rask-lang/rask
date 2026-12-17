@@ -62,7 +62,7 @@ impl Interpreter {
                     Some(true) => Ok(Value::err(Value::Enum {
                             name: "SysError".to_string(),
                             variant: "Cancelled".to_string(),
-                            fields: vec![],
+                            fields: vec![].into(),
                             // Unsupported(0) Failed(1) Cancelled(2)
                             variant_index: 2, origin: None, type_args: None,
                         })),
