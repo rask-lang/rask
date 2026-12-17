@@ -28,7 +28,7 @@ mod diagnostic;
 
 pub use error::{ResolveError, ResolveErrorKind};
 pub use scope::{Scope, ScopeId, ScopeKind};
-pub use symbol::{Symbol, SymbolId, SymbolKind, SymbolTable, BuiltinFunctionKind};
+pub use symbol::{Symbol, SymbolId, SymbolKind, SymbolTable, BuiltinFunctionKind, BuiltinTypeKind};
 pub use symbol::{is_builtin_type, is_reserved_builtin_fn, is_always_in_scope};
 pub use resolver::Resolver;
 pub use package::{ImportIndex, Package, PackageId, PackageRegistry, PackageError, SourceFile};
@@ -93,6 +93,11 @@ pub struct ResolvedProgram {
     /// the checker, which does know, either binds `amount` itself or reports
     /// a use of a name nothing bound.
     pub field_type_pattern_names: HashMap<SymbolId, FieldTypePattern>,
+    /// Patterns whose name binds over a module constant of the package that
+    /// wrote them, by pattern id: `limit => …` with a `const limit` in
+    /// scope. The checker reports one in a `match` arm or an `is` test
+    /// (E0991), where the writer meant to compare.
+    pub patterns_hiding_constants: HashSet<NodeId>,
     /// The program's `let`/`mut` bindings nothing reads, in source order
     /// (tool.warnings/W3). Warnings, so they ride on a successful resolve.
     pub unused_locals: Vec<UnusedLocal>,

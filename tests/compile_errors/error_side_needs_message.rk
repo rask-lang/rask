@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: an error side with no `message()`, whatever the success side is
+//
+// `T or E` needs `E` to be an error type (type.errors/ER4). `i64 or string`
+// was rejected, but `T or string` on a generic function went through: the
+// check waited for both sides to be known, and `T` isn't until a call binds
+// it (#1767). Natively, `r is string` on the result then came out false.
+
+func first_or_err<T>(xs: Vec<T>) -> T or string {    // ERROR: `string` has no `message` [E0344]
+    if xs.len() == 0 {
+        return "empty"
+    }
+    return xs[0].clone()
+}
+
+func plain(n: i64) -> i64 or string {    // ERROR: `string` has no `message` [E0344]
+    if n < 0 {
+        return "negative"
+    }
+    return n
+}
+
+func main() {
+    let ss: Vec<i64> = Vec.new()
+    if first_or_err(ss) is string {
+        println("err")
+    }
+    if plain(1) is string {
+        println("err")
+    }
+}

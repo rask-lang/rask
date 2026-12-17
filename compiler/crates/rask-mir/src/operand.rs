@@ -248,14 +248,15 @@ pub enum UnaryOp {
 }
 
 /// How a call takes rack nodes away from the code that made it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodesGone {
     /// Freed with the container element holding their rack:
     /// `spares.clear()` on a `Vec<Rack<T>>`.
     Freed,
     /// Their rack moves to another task, which cuts its links to and from
-    /// everything left behind.
-    Left,
+    /// everything left behind. The node layouts of the racks that left;
+    /// `None` when one of them isn't a struct known here, so any may have.
+    Left(Option<Vec<crate::StructLayoutId>>),
 }
 
 /// Function reference for calls

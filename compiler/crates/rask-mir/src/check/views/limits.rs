@@ -157,12 +157,12 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
         MirOperand::Local(l) => of(limits, *l),
         _ => BTreeSet::new(),
     };
-    let is_rack = |l: LocalId| matches!(ty_of(frame.place(l).root), Some(MirType::Container(crate::ContainerKind::Rack)));
+    let is_rack = |l: LocalId| matches!(ty_of(frame.place(l).root), Some(MirType::Container(crate::ContainerKind::Rack(_))));
     // The racks a value holds once it's moved somewhere: the ones moved into
     // it, and itself when it is a rack.
     let carried = |carries: &Carries, l: LocalId| -> BTreeSet<LocalId> {
         let mut s = carries.get(&l).cloned().unwrap_or_default();
-        if matches!(ty_of(l), Some(MirType::Container(crate::ContainerKind::Rack))) {
+        if matches!(ty_of(l), Some(MirType::Container(crate::ContainerKind::Rack(_)))) {
             s.insert(l);
         }
         s

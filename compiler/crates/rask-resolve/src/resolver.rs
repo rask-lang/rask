@@ -36,6 +36,26 @@ fn edit_distance(a: &str, b: &str) -> usize {
     prev[b_len]
 }
 
+/// The candidate a misspelled `symbol` most likely meant, if any is close.
+fn nearest_name<'a>(symbol: &str, candidates: impl Iterator<Item = &'a str>) -> Option<String> {
+    let lower = symbol.to_lowercase();
+    let mut best: Option<(usize, &str)> = None;
+    for cand in candidates.filter(|c| *c != symbol) {
+        // A renamed symbol often keeps its start (`Rng` → `Random`), which
+        // edit distance alone scores badly on short names.
+        let shares_start = {
+            let c = cand.to_lowercase();
+            lower.len() >= 2 && (c.starts_with(&lower) || lower.starts_with(&c))
+        };
+        let d = if shares_start { 0 } else { edit_distance(symbol, cand) };
+        if best.map_or(true, |(bd, _)| d < bd) {
+            best = Some((d, cand));
+        }
+    }
+    best.filter(|(d, _)| *d <= symbol.chars().count() / 2 + 1)
+        .map(|(_, name)| name.to_string())
+}
+
 pub struct Resolver {
     symbols: SymbolTable,
     decl_symbols: HashMap<NodeId, SymbolId>,
@@ -47,6 +67,8 @@ pub struct Resolver {
     /// Names `field: Type` patterns declared in case the learner meant a
     /// rename. See `ResolvedProgram::field_type_pattern_names`.
     field_type_pattern_names: HashMap<SymbolId, crate::FieldTypePattern>,
+    /// See `ResolvedProgram::patterns_hiding_constants`.
+    patterns_hiding_constants: HashSet<NodeId>,
     current_package: Option<PackageId>,
     /// Each extern's C symbol, against the first declaration of it. Two
     /// packages' externs have names of their own and still link one symbol,
@@ -57,6 +79,9 @@ pub struct Resolver {
     /// See [`crate::PackageBuild::written_uses`].
     written_uses: HashMap<crate::PackageId, HashSet<String>>,
     file_package_ids: HashMap<u16, PackageId>,
+    /// The root package's own top-level declarations, by name. A dependency
+    /// doesn't depend on the program, so its code can't see them (#2118).
+    root_globals: HashSet<String>,
     imported_symbols: HashSet<String>,
     /// Packages the manifest declares under a `scope` this build doesn't
     /// link, name -> scope. Read when an import fails, so the error says why
@@ -121,6 +146,8 @@ pub struct Resolver {
     /// Plain-name assignment targets (`x = 2`): a resolution that writes
     /// the binding without reading it.
     write_only: HashSet<NodeId>,
+    /// Bindings a `discard` names: giving a value up is using it.
+    discarded: HashSet<SymbolId>,
     /// The function being resolved says `@allow(unused_variable)`.
     allow_unused_variable: bool,
     /// The program's imports, for the unused-import warning
@@ -146,6 +173,7 @@ impl Resolver {
             decl_symbols: HashMap::new(),
             body_locals: HashMap::new(),
             statement_symbols: HashMap::new(),
+            patterns_hiding_constants: HashSet::new(),
             scopes: ScopeTree::new(),
             resolutions: HashMap::new(),
             errors: Vec::new(),
@@ -155,6 +183,7 @@ impl Resolver {
             written_uses: HashMap::new(),
             extern_symbols: HashMap::new(),
             file_package_ids: HashMap::new(),
+            root_globals: HashSet::new(),
             imported_symbols: HashSet::new(),
             unlinked_scopes: HashMap::new(),
             failed_imports: HashSet::new(),
@@ -171,6 +200,7 @@ impl Resolver {
             builtin_enums: HashSet::new(),
             local_bindings: Vec::new(),
             write_only: HashSet::new(),
+            discarded: HashSet::new(),
             allow_unused_variable: false,
             program_imports: Vec::new(),
             glob_imports: Vec::new(),
@@ -445,8 +475,6 @@ impl Resolver {
     /// offers a suggestion when the names are actually close — a wrong guess
     /// is worse than none.
     fn nearest_export(module: &str, symbol: &str) -> Option<String> {
-        let lower = symbol.to_lowercase();
-        let mut best: Option<(usize, &str)> = None;
         let stub_fns: Vec<&str> = rask_stdlib::StubRegistry::load()
             .methods(module)
             .iter()
@@ -454,21 +482,26 @@ impl Resolver {
             .map(|m| m.name.as_str())
             .collect();
         let exports = Self::stdlib_module_exports(module);
-        let candidates = exports.iter().copied().chain(stub_fns.iter().copied());
-        for cand in candidates {
-            // A renamed symbol often keeps its start (`Rng` → `Random`), which
-            // edit distance alone scores badly on short names.
-            let shares_start = {
-                let c = cand.to_lowercase();
-                lower.len() >= 2 && (c.starts_with(&lower) || lower.starts_with(&c))
-            };
-            let d = if shares_start { 0 } else { edit_distance(symbol, cand) };
-            if best.map_or(true, |(bd, _)| d < bd) {
-                best = Some((d, cand));
-            }
+        nearest_name(symbol, exports.iter().copied().chain(stub_fns.iter().copied()))
+    }
+
+    /// `pkg.member`: the package's export, or E0227 when it has none by
+    /// that name. Left unreported, the name fell through to method lookup
+    /// on the package's internal namespace, and the error that surfaced was
+    /// "couldn't work out the type" or named `__module_pkg` (#1745).
+    fn package_member(&mut self, pkg_id: PackageId, written: &str, member: &str, span: Span) -> Option<SymbolId> {
+        let exports = self.package_exports.get(&pkg_id)?;
+        if let Some(&sym) = exports.get(member) {
+            return Some(sym);
         }
-        best.filter(|(d, _)| *d <= symbol.chars().count() / 2 + 1)
-            .map(|(_, name)| name.to_string())
+        let suggestion = nearest_name(member, exports.keys().map(String::as_str));
+        self.errors.push(ResolveError::no_such_package_member(
+            written.to_string(),
+            member.to_string(),
+            suggestion,
+            span,
+        ));
+        None
     }
 
     /// Returns enum variants if the symbol is a known stdlib enum.
@@ -609,6 +642,7 @@ impl Resolver {
         resolver.stdlib_mode = false;
         let stdlib_globals = resolver.scopes.globals();
         resolver.collect_declarations(decls);
+        resolver.note_root_globals();
         resolver.check_annotations(decls);
 
         resolver.stdlib_mode = true;
@@ -631,6 +665,7 @@ impl Resolver {
                 file_packages,
                 package_deps,
                 field_type_pattern_names: resolver.field_type_pattern_names,
+                patterns_hiding_constants: resolver.patterns_hiding_constants,
                 unused_locals,
                 unused_imports,
                 glob_imports: resolver.glob_imports,
@@ -1644,16 +1679,22 @@ impl Resolver {
                 // a check stricter than the actual API is worse than no check.
                 // A namespace member without `public` is the module's own, so
                 // `import json.parse` names nothing a program can have (#1410).
+                // `import std.reflect` names a submodule, not a symbol. Only
+                // `std` has submodules: `import random.range` is the function,
+                // though a `range` module exists too, and reading it as the
+                // module left `range(1, 5)` with no type (#1604).
+                let submodule = if pkg_name == "std" {
+                    BuiltinModuleKind::from_name(symbol_name.as_str())
+                } else {
+                    None
+                };
                 let private_member = rask_stdlib::StubRegistry::load()
                     .lookup_method(pkg_name, symbol_name)
                     .is_some_and(|m| !m.is_pub);
                 let known = Self::stdlib_module_exports(pkg_name).contains(&symbol_name.as_str())
                     || (rask_stdlib::mir_metadata::type_has_method(pkg_name, symbol_name) && !private_member)
                     || Self::stdlib_enum_variants(pkg_name, symbol_name).is_some()
-                    // `import std.reflect` names a submodule, not a symbol.
-                    || rask_stdlib::mir_metadata::stdlib_module_names()
-                        .contains(symbol_name.as_str())
-                    || crate::is_builtin_module(symbol_name);
+                    || submodule.is_some();
                 if !known && !self.stdlib_mode {
                     self.errors.push(ResolveError::no_such_stdlib_export(
                         pkg_name.clone(),
@@ -1668,7 +1709,7 @@ impl Resolver {
                 // Without this the name kept whatever the stdlib had already put
                 // in scope and the module's companion types never registered — the
                 // program then compiled natively and died on the interpreter.
-                if let Some(module_kind) = BuiltinModuleKind::from_name(symbol_name.as_str()) {
+                if let Some(module_kind) = submodule {
                     let sym_id = self.symbols.insert(
                         binding_name.clone(),
                         SymbolKind::BuiltinModule { module: module_kind },
@@ -1827,6 +1868,7 @@ impl Resolver {
     fn resolve_bodies(&mut self, decls: &[Decl]) {
         self.check_test_names(decls);
         for decl in decls {
+            self.see_from(decl.span);
             match &decl.kind {
                 DeclKind::Fn(fn_decl) => {
                     self.resolve_function(fn_decl);
@@ -2017,6 +2059,43 @@ impl Resolver {
         }
     }
 
+    /// Remember which top-level names the root package declared. Packages are
+    /// merged into one list before resolve, and only a dependency's names are
+    /// renamed apart (`MAX` → `MAX_libpkg`), so the root's would otherwise be
+    /// in reach of every dependency.
+    fn note_root_globals(&mut self) {
+        let Some(root) = self.current_package else { return };
+        let names: HashSet<String> = self
+            .scopes
+            .globals()
+            .into_iter()
+            .filter(|(_, id)| {
+                self.symbols.get(*id).is_some_and(|sym| {
+                    matches!(
+                        sym.kind,
+                        SymbolKind::Constant
+                            | SymbolKind::Function { .. }
+                            | SymbolKind::ExternFunction { .. }
+                            | SymbolKind::Struct { .. }
+                            | SymbolKind::Enum { .. }
+                            | SymbolKind::Interface { .. }
+                    ) && self.package_of(sym.span) == Some(root)
+                })
+            })
+            .map(|(name, _)| name)
+            .collect();
+        self.root_globals = names;
+    }
+
+    /// Resolve the declaration at `span` with what its package can see: a
+    /// dependency's can't see the root package's names.
+    fn see_from(&mut self, span: Span) {
+        let dependency = self.current_package.is_some()
+            && self.package_of(span).is_some_and(|p| Some(p) != self.current_package);
+        let hidden = if dependency { self.root_globals.clone() } else { HashSet::new() };
+        self.scopes.set_hidden(hidden);
+    }
+
     /// The package a span's file belongs to; `None` outside a package build.
     fn package_of(&self, span: Span) -> Option<crate::PackageId> {
         self.file_package_ids.get(&span.file_id).copied()
@@ -2174,6 +2253,7 @@ impl Resolver {
             .iter()
             .filter(|(node, _)| !self.write_only.contains(node))
             .map(|(_, sym)| *sym)
+            .chain(self.discarded.iter().copied())
             .collect();
         let mut unused: Vec<crate::UnusedLocal> = self
             .local_bindings
@@ -2465,6 +2545,7 @@ impl Resolver {
             StmtKind::Discard { name, .. } => {
                 if let Some(sym_id) = self.scopes.lookup(name) {
                     self.statement_symbols.insert(stmt.id, sym_id);
+                    self.discarded.insert(sym_id);
                 }
             }
         }
@@ -2610,6 +2691,7 @@ impl Resolver {
     /// on whether the `import` line happened to come first in the file.
     fn check_annotations(&mut self, decls: &[Decl]) {
         for decl in decls {
+            self.see_from(decl.span);
             self.note_interface_uses(decl);
             self.note_annotation_uses(decl);
             match &decl.kind {
@@ -2756,10 +2838,8 @@ impl Resolver {
                             if let SymbolKind::ExternalPackage { package_id } = &sym.kind {
                                 let pkg_id = *package_id;
                                 self.resolutions.insert(object.id, sym_id);
-                                if let Some(exports) = self.package_exports.get(&pkg_id) {
-                                    if let Some(&method_sym) = exports.get(method) {
-                                        self.resolutions.insert(expr.id, method_sym);
-                                    }
+                                if let Some(method_sym) = self.package_member(pkg_id, name, method, expr.span) {
+                                    self.resolutions.insert(expr.id, method_sym);
                                 }
                                 for arg in args {
                                     self.resolve_expr(&arg.expr);
@@ -2805,11 +2885,8 @@ impl Resolver {
                             if let SymbolKind::ExternalPackage { package_id } = &sym.kind {
                                 let pkg_id = *package_id;
                                 self.resolutions.insert(object.id, sym_id);
-                                if let Some(exports) = self.package_exports.get(&pkg_id) {
-                                    if let Some(&field_sym) = exports.get(field) {
-                                        self.resolutions.insert(expr.id, field_sym);
-                                    }
-                                    // No error for missing field — type checker handles it
+                                if let Some(field_sym) = self.package_member(pkg_id, name, field, expr.span) {
+                                    self.resolutions.insert(expr.id, field_sym);
                                 }
                                 return;
                             }
@@ -2959,10 +3036,8 @@ impl Resolver {
                         if let Some(sym) = self.symbols.get(sym_id) {
                             if let SymbolKind::ExternalPackage { package_id } = &sym.kind {
                                 let pkg_id = *package_id;
-                                if let Some(exports) = self.package_exports.get(&pkg_id) {
-                                    if let Some(&struct_sym) = exports.get(parts[1]) {
-                                        self.resolutions.insert(expr.id, struct_sym);
-                                    }
+                                if let Some(struct_sym) = self.package_member(pkg_id, parts[0], parts[1], expr.span) {
+                                    self.resolutions.insert(expr.id, struct_sym);
                                 }
                             } else {
                                 self.resolutions.insert(expr.id, sym_id);
@@ -3228,6 +3303,19 @@ impl Resolver {
         }
     }
 
+    /// Note `pattern` if the name it binds would hide a module constant its
+    /// own package declared. Asked here rather than in the checker because
+    /// only the resolver's scopes know which package's names a body sees: a
+    /// library's `limit => …` binds freely beside the program's
+    /// `const limit` (#2118).
+    fn note_constant_hidden(&mut self, name: &str, pattern: &Pattern) {
+        let Some(id) = self.scopes.lookup(name) else { return };
+        let Some(sym) = self.symbols.get(id) else { return };
+        if matches!(sym.kind, SymbolKind::Constant) && self.package_of(sym.span) == self.package_of(pattern.span) {
+            self.patterns_hiding_constants.insert(pattern.id);
+        }
+    }
+
     fn define_pattern_binding(&mut self, name: &str, mutable: bool) {
         let sym_id = self.symbols.insert(
             name.to_string(),
@@ -3271,6 +3359,7 @@ impl Resolver {
                     }
                     return;
                 }
+                self.note_constant_hidden(name, pattern);
                 self.define_pattern_binding(name, mutable);
             }
             PatternKind::Literal(expr) => {
@@ -3336,6 +3425,7 @@ impl Resolver {
             PatternKind::TypePat { ty, binding } => {
                 self.check_type_annotation(ty, pattern.span);
                 if let Some(name) = binding {
+                    self.note_constant_hidden(name, pattern);
                     let sym_id = self.symbols.insert(
                         name.clone(),
                         SymbolKind::Variable { mutable: false },

@@ -320,15 +320,18 @@ impl TypeChecker {
         let mut reported: Vec<Span> = Vec::new();
         for (span, recv, method) in pending {
             let recv = self.ctx.apply(&recv);
+            // `drop(h)` frees the box and whatever it owns, nested boxes
+            // included, and there are no destructors to consume a resource
+            // inside it (mem.heap).
             if method == "drop" {
-                let payload = recv.heap_payload().map(|p| self.resolve_named(p));
-                if let Some(elem) = payload.filter(|p| self.types.type_is_transitive_resource(p)) {
-                    if !reported.contains(&span) {
+                if let Some(payload) = recv.heap_payload() {
+                    let payload = self.ctx.apply(payload);
+                    if self.types.release_loses(&payload) && !reported.contains(&span) {
                         reported.push(span);
                         self.errors.push(TypeError::LinearElementLost {
                             container: "Heap".to_string(),
                             method,
-                            elem,
+                            elem: payload,
                             kind: rask_ast::decl::ElementLoss::Drops,
                             span,
                         });
@@ -529,17 +532,21 @@ fn validate_single_result(
     let ok_r = checker.ctx.apply(ok);
     let err_r = checker.ctx.apply(err);
 
-    if is_unresolved(&ok_r) || is_unresolved(&err_r) {
+    if is_unresolved(&err_r) {
         return;
     }
 
     // ER3: disjointness — T ≠ E, and T ∉ components of a union E.
     // ER3b: `none` is exempt. `none?` is a two-layer optional, not a collision.
+    // A success side still open (a type parameter) is checked where it's
+    // bound (E0358); the error side's own rule below doesn't wait for it.
+    // It used to: `func f<T>(…) -> T or string` passed with no `message`
+    // on `string`, while `i64 or string` was rejected (#1767).
     let err_components: Vec<&Type> = match &err_r {
         Type::Union(types) => types.iter().collect(),
         other => vec![other],
     };
-    for comp in err_components.iter().filter(|_| ok_r != Type::None) {
+    for comp in err_components.iter().filter(|_| ok_r != Type::None && !is_unresolved(&ok_r)) {
         if &&ok_r == comp {
             errs.push(TypeError::ResultNotDisjoint {
                 ty: ok_r.clone(),

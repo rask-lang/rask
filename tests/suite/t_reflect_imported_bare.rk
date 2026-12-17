@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A reflect function imported by name and called bare does what
+// `reflect.<name>` does: answers its question, drives a `comptime for`,
+// and decides a `comptime if` (#2268).
+
+import reflect.{name_of, size_of, fields, has_decode}
+
+struct Point {
+    x: i64
+    y: i64
+}
+
+struct Bad {
+    why: string
+}
+
+extend Bad {
+    public func message(self) -> string {
+        return self.why
+    }
+}
+
+@copies
+struct Port {
+    value: u16
+}
+
+Port implements Decode {
+    func decode(raw: u16) -> Port or Bad {
+        return Port(value: raw)
+    }
+}
+
+func codec<T>() -> string {
+    comptime if has_decode<T>() {
+        return "own"
+    }
+    return "derived"
+}
+
+test "std.reflect — a bare name_of and size_of answer" {
+    assert name_of<Point>() == "Point"
+    assert size_of<Point>() == 16
+}
+
+test "std.reflect — a bare fields runs at run time and drives comptime for" {
+    mut seen = Vec<string>.new()
+    for f in fields<Point>() {
+        seen.push(f.name)
+    }
+    comptime for f in fields<Point>() {
+        comptime if name_of<Point>() == "Point" {
+            seen.push("in {f.name}")
+        }
+    }
+    assert seen.len() == 4
+    assert seen[1] == "y"
+    assert seen[3] == "in y"
+}
+
+test "std.reflect — a bare has_decode decides per instance" {
+    assert codec<Port>() == "own"
+    assert codec<Point>() == "derived"
+}

@@ -16,7 +16,8 @@
 //   E0870  two arguments of one call reaching the same storage, one writing
 //   E0871  `mut x = collection[key]` where the element isn't Copy
 //   E0872  returning a borrowed parameter's non-Copy field
-//   E0873  `mut x = value.field` where the field isn't Copy
+//   E0873  `mut x = value.field` where the field isn't Copy and `value` was
+//          lent; from a value the function owns, the field moves into `x`
 
 struct Player {
     health: i32
@@ -101,14 +102,25 @@ test "a take receiver hands the field over, a borrow hands over a copy" {
     assert lender.values.len() == 1
 }
 
-// S5: there is no second name to make. The field is reachable where it lives,
-// and `mut escaped = h.data` would only be another way to say `h.data`.
+// S5: there is no second name to make. The field is reachable where it lives.
 test "a field is written where it lives" {
     mut h = Holder(data: Vec<i64>.new())
     h.data.push(10)
     h.data.push(99)
     assert h.data.len() == 2
     assert h.data[1] == 99
+}
+
+// From a value the function owns, `mut` takes the field out instead
+// (mem.ownership/O12): `h.data` is empty until it's assigned again.
+test "a `mut` binding of an owned value's field moves it" {
+    mut h = Holder(data: Vec<i64>.new())
+    h.data.push(10)
+    mut escaped = h.data
+    escaped.push(99)
+    assert escaped.len() == 2
+    h.data = Vec<i64>.new()
+    assert h.data.len() == 0
 }
 
 // The other half: `.clone()` is what buys a separate value, and it really is

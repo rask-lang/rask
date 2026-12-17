@@ -14,10 +14,12 @@ struct ApiUser {
     public login_count: i32
 
     public role: string = "guest"
+
+    private token: string = ""
 }
 
 func main() {
     comptime for field in reflect.fields<ApiUser>() {
-        println("{field.name} {field.serial_name} {field.is_skipped} {field.has_default}")
+        println("{field.name} {field.serial_name} {field.serialized} {field.has_default}")
     }
 }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // mem.heap/HP3: dereferencing a Heap box is a borrow — safe, and it doesn't
 // consume. These are heap.md's own examples.
+import memory.Heap
+
 
 struct Point {
     x: i64

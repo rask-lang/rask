@@ -169,3 +169,19 @@ test "a select send arm cuts the links outside it" {
     }
     assert s.conn is none
 }
+
+struct Job { id: i64 }
+
+test "sending a rack leaves links into racks of other node types alone" {
+    using Multitasking {
+        mut r: Rack<Conn> = Rack.new()
+        mut q: Rack<Job> = Rack.new()
+        let _ = r.insert(Conn(fd: 1, peer: none))
+        let j = q.insert(Job(id: 7))
+        let (tx, rx) = Channel<Rack<Conn>>.buffered(1)
+        tx.send(r) catch _ => {}
+        assert j.id == 7
+        let back = rx.receive() catch _ => Rack.new()
+        assert back.len() == 1
+    }
+}

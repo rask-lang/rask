@@ -704,18 +704,29 @@ impl<'a> Lexer<'a> {
 
             let kind = match result {
                 Ok(raw) => {
-                    let is_bytes = matches!(raw, RawToken::HexBytes);
+                    // A bad literal is still a literal where it stands: an
+                    // empty one of the same kind takes its place, so the
+                    // parser has nothing to add about it (#1644).
+                    let placeholder = match raw {
+                        RawToken::HexBytes => Some(TokenKind::Bytes(Vec::new())),
+                        RawToken::DecInt | RawToken::HexInt | RawToken::BinInt | RawToken::OctInt => {
+                            Some(TokenKind::Int(0, None))
+                        }
+                        RawToken::Float | RawToken::ScientificFloat => Some(TokenKind::Float(0.0, None)),
+                        RawToken::Char => Some(TokenKind::Char('\0')),
+                        RawToken::String | RawToken::RawString | RawToken::RawHashString => {
+                            Some(TokenKind::String(String::new(), StrPositions::raw(0)))
+                        }
+                        _ => None,
+                    };
                     match self.convert_token(raw, slice, span.start, span.end) {
                         Ok(kind) => kind,
-                        // A bad bytes literal is still a literal where it
-                        // stands, so the parser has nothing to add about it.
-                        Err(e) if is_bytes => {
-                            self.errors.push(e);
-                            TokenKind::Bytes(Vec::new())
-                        }
                         Err(e) => {
                             self.errors.push(e);
-                            continue; // Skip this token and continue
+                            match placeholder {
+                                Some(kind) => kind,
+                                None => continue,
+                            }
                         }
                     }
                 }

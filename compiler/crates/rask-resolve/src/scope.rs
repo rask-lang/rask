@@ -45,6 +45,9 @@ pub struct ScopeTree {
     /// Top-level names that answer differently while the stdlib's bodies
     /// resolve: those the program redeclared over a stdlib or builtin one.
     stdlib_view: HashMap<String, SymbolId>,
+    /// Top-level names the code resolving now can't see: the root package's
+    /// own, while a dependency's declarations resolve.
+    hidden: std::collections::HashSet<String>,
 }
 
 impl ScopeTree {
@@ -60,6 +63,7 @@ impl ScopeTree {
             scopes: vec![global],
             current: ScopeId(0),
             stdlib_view: HashMap::new(),
+            hidden: std::collections::HashSet::new(),
         }
     }
 
@@ -109,6 +113,9 @@ impl ScopeTree {
                     }
                 }
                 if let Some(&symbol) = scope.bindings.get(name) {
+                    if scope.parent.is_none() && self.hidden.contains(name) {
+                        return None;
+                    }
                     return Some(symbol);
                 }
                 scope_id = scope.parent;
@@ -140,13 +147,20 @@ impl ScopeTree {
         };
     }
 
+    /// Hide these top-level names until the next call; an empty set shows
+    /// them all again.
+    pub fn set_hidden(&mut self, names: std::collections::HashSet<String>) {
+        self.hidden = names;
+    }
+
     /// Every name visible from the current scope, innermost first.
     pub fn visible_names(&self) -> impl Iterator<Item = &str> {
         let mut scope_id = Some(self.current);
         std::iter::from_fn(move || {
             let scope = self.scopes.get(scope_id?.0 as usize)?;
+            let global = scope.parent.is_none();
             scope_id = scope.parent;
-            Some(scope.bindings.keys().map(String::as_str))
+            Some(scope.bindings.keys().map(String::as_str).filter(move |n| !(global && self.hidden.contains(*n))))
         })
         .flatten()
     }

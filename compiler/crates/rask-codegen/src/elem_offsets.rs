@@ -194,7 +194,7 @@ fn describe(
         // handle (#1822).
         MirType::Container(ContainerKind::Vec) => out.push(entry(base, KIND_VEC)),
         MirType::Container(ContainerKind::Map) => out.push(entry(base, KIND_MAP)),
-        MirType::Container(kind @ (ContainerKind::Rack | ContainerKind::Handle(_))) => {
+        MirType::Container(kind @ (ContainerKind::Rack(_) | ContainerKind::Handle(_))) => {
             let release = match kind {
                 ContainerKind::Handle(release) => release,
                 _ => "rask_rack_free",

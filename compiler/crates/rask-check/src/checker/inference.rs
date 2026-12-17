@@ -75,6 +75,10 @@ pub enum TypeConstraint {
     TypePatternMatches {
         scrutinee: Type,
         narrow_ty: Type,
+        /// The `as` binding's type, settled to the branch the test picks. A
+        /// generic written bare (`r is TrySendError as e`) binds the branch
+        /// with its arguments, `TrySendError<i64>`, not the bare name.
+        bound: Option<Type>,
         ty_name: String,
         span: Span,
     },
@@ -92,6 +96,20 @@ pub enum TypeConstraint {
         value: Type,
         result: Type,
         span: Span,
+    },
+    /// `*operand` — what the `*` reads depends on what the operand is: a
+    /// `Heap<T>` lends its `T`, a raw pointer yields its pointee and needs
+    /// `unsafe`. `*hs.pop()?` doesn't know which until the method's return
+    /// type resolves, so the question waits here (#1700).
+    Deref {
+        operand: Type,
+        result: Type,
+        span: Span,
+        /// Was the `*` inside `unsafe {}`? The solver runs after the walk
+        /// has left the block.
+        in_unsafe: bool,
+        /// `*p = v`: the assignment reports the write itself.
+        assign_target: bool,
     },
     /// `x!` — the payload of whatever `value` turns out to wrap.
     ///

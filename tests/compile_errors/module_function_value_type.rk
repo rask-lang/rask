@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a module's function used as a value has a function's type
+// Rejects: storing `fs.exists` where an `i64` is expected
+//
+// The checker used to give an imported module function no type of its own,
+// so `let n: i64 = exists` compiled (#1783).
+
+import fs
+import fs.exists
+
+func main() {
+    let n: i64 = fs.exists // ERROR: expected `i64`, found `func(string) -> bool` [E0308]
+    let m: i64 = exists // ERROR: expected `i64`, found `func(string) -> bool` [E0308]
+    println("{n} {m}")
+}

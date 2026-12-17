@@ -9,6 +9,7 @@
 // write, which called this function, until the stack ran out. Only what C
 // calls by name is global now.
 
+import fs
 import net
 import net.TcpConnection
 
@@ -25,6 +26,16 @@ func close(n: i64) -> i64 {
     return n + 1
 }
 
+// `std.fs` declares these as `extern "C"`. A call to the program's own
+// function by bare name went to the C one on native (#2245).
+func fclose(n: i64) -> i64 {
+    return n * 3
+}
+
+func strlen(s: string) -> i64 {
+    return 42
+}
+
 test "a socket write reaches libc, not the program's write" {
     let listener = net.tcp_listen("127.0.0.1:0")!
     let client = net.tcp_connect(listener.local_addr())!
@@ -39,4 +50,14 @@ test "a socket write reaches libc, not the program's write" {
 test "the program's own functions still answer to their names" {
     assert read(21) == 42
     assert close(1) == 2
+}
+
+test "a function named like a C function the stdlib declares is the program's" {
+    let path = "/tmp/rask_t_function_named_like_libc.txt"
+    fs.write_text(path, "hi")!
+    let text = fs.read_text(path)!
+    fs.remove_file(path)!
+    assert text == "hi"
+    assert fclose(2) == 6
+    assert strlen(text) == 42
 }

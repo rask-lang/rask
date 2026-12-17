@@ -73,7 +73,7 @@ extend csv {
     public func encode<T: Encode>(records: Vec<T>, delimiter: char = ',', quote: char = '"', headers: bool = true) -> string {
         mut names: Vec<string> = Vec.new()
         comptime for f in reflect.fields<T>() {
-            if !f.is_skipped {
+            if f.serialized {
                 names.push(f.serial_name)
             }
         }
@@ -244,7 +244,7 @@ func csv_shape<T>() -> CsvShape {
     mut nullable: Vec<bool> = Vec.new()
     mut optional: Vec<bool> = Vec.new()
     comptime for f in reflect.fields<T>() {
-        if !f.is_skipped {
+        if f.serialized {
             names.push(f.serial_name)
             kinds.push(f.wire_kind)
             nullable.push(f.wire_optional)

@@ -57,6 +57,10 @@ pub fn add_const_free(fns: &mut Vec<MirFunction>, thunks: &std::collections::Has
 enum Release {
     /// Passed to this runtime free.
     Call(&'static str),
+    /// A block the value was copied into because it doesn't fit the slot:
+    /// what the block holds (a string, a struct's fields) is released, then
+    /// the block.
+    Block(MirType),
     /// A heap closure: a const holding a function (`const PICK: func() -> i64
     /// = answer`) is one with nothing captured, since a const can't capture.
     Closure,
@@ -77,6 +81,7 @@ fn const_a_thunk_owns(func: &MirFunction) -> Option<(String, Release, MirType)> 
     let mut copied_from: HashMap<LocalId, LocalId> = HashMap::new();
     let mut closures: std::collections::HashSet<LocalId> = std::collections::HashSet::new();
     let mut stored: Option<(String, LocalId)> = None;
+    let mut written: HashMap<LocalId, LocalId> = HashMap::new();
 
     for block in &func.blocks {
         for stmt in &block.statements {
@@ -98,6 +103,8 @@ fn const_a_thunk_owns(func: &MirFunction) -> Option<(String, Release, MirType)> 
                 MirStmtKind::Store { addr, value: MirOperand::Local(v), .. } => {
                     if let Some(slot) = slot_of.get(addr) {
                         stored = Some((slot.clone(), *v));
+                    } else {
+                        written.insert(*addr, *v);
                     }
                 }
                 _ => {}
@@ -133,12 +140,16 @@ fn const_a_thunk_owns(func: &MirFunction) -> Option<(String, Release, MirType)> 
     // nothing freed it: `const LABEL: string = "n is {N}"` was one 16-byte
     // block, definitely lost, on every run.
     //
-    // Only the block. What the block *points at* — a Vec inside a struct
-    // const, say — is the "where did a value go after it crossed into an
-    // aggregate" question (#1035), and freeing the header doesn't answer it or
-    // make it worse.
+    // The thunk takes a reference to what it copies in, so the block owns its
+    // contents too. Freeing only the block left a string built at startup
+    // (`const B = "{A}x = \{"`) held forever (#1542).
     if ctor.name == "rask_alloc" || ctor.name == "rask_alloc_aligned" {
-        return Some((slot, Release::Call("rask_free"), MirType::Ptr));
+        let contents = written
+            .get(&value)
+            .and_then(|v| func.locals.iter().find(|l| l.id == *v))
+            .map(|l| l.ty.clone())
+            .unwrap_or(MirType::Ptr);
+        return Some((slot, Release::Block(contents), MirType::Ptr));
     }
 
     let free_fn = free_for(ctor)?;
@@ -167,14 +178,19 @@ fn build(owned: &[(String, Release, MirType)]) -> MirFunction {
             dst: value,
             rvalue: MirRValue::Deref(MirOperand::Local(addr)),
         }));
-        statements.push(MirStmt::dummy(match release {
-            Release::Call(free_fn) => MirStmtKind::Call {
-                dst: None,
-                func: free_call(free_fn),
-                args: vec![MirOperand::Local(value)],
-            },
-            Release::Closure => MirStmtKind::ClosureDrop { closure: value, made: None },
-        }));
+        let free = |free_fn: &str| MirStmtKind::Call {
+            dst: None,
+            func: free_call(free_fn),
+            args: vec![MirOperand::Local(value)],
+        };
+        match release {
+            Release::Call(free_fn) => statements.push(MirStmt::dummy(free(free_fn))),
+            Release::Closure => statements.push(MirStmt::dummy(MirStmtKind::ClosureDrop { closure: value, made: None })),
+            Release::Block(contents) => {
+                statements.push(MirStmt::dummy(MirStmtKind::ReleaseSlot { addr: value, offset: 0, ty: contents.clone() }));
+                statements.push(MirStmt::dummy(free("rask_free")));
+            }
+        }
     }
 
     MirFunction {
