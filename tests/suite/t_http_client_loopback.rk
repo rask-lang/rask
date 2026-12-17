@@ -7,9 +7,7 @@
 // `http.serve` runs until its task is cancelled; the last tests check that a
 // cancel ends it, or the Multitasking block would wait forever (#1606).
 //
-// `HttpClient.request` sends only the client's default headers, not the
-// request's own, and `with_timeout`/`with_max_redirects` do nothing yet
-// (#1608), so those are checked only as far as they work.
+// `HttpClient.with_timeout` waits on the reactor and is `@unimplemented`.
 //
 // The client functions are imported by name so `rask stdlib-coverage` sees
 // them (#1600); `import http` is for the server half.
@@ -30,7 +28,17 @@ func describe(req: Request) -> string {
     return "{req.method.to_string()} {req.url} [{req.body}] x={tag}"
 }
 
+/// `/hop/N` redirects to `/hop/N-1` with a relative Location, `/hop/0` to
+/// `/landed` with an absolute path; `/see-other` answers a POST with 303.
 func reply(req: Request) -> Response {
+    if req.url.starts_with("/hop/") {
+        let n = req.url[5..].to_string().parse<i64>()!
+        let next = if n == 0 { "/landed" } else { "{n - 1}" }
+        return Response.new(302, "").with_header("Location", next)
+    }
+    if req.url == "/see-other" {
+        return Response.new(303, "").with_header("Location", "/landed")
+    }
     let status: u16 = if req.url.starts_with("/missing") { 404 } else { 200 }
     return Response.new(status, describe(req))
 }
@@ -110,8 +118,6 @@ test "HttpClient sends its default header on every method" {
 
         let client = HttpClient.new()
             .with_header("X-Test", "client")
-            .with_timeout(Duration.seconds(5))
-            .with_max_redirects(0)
         let base = "http://{addr}"
 
         assert client.get("{base}/a")!.body == "GET /a [] x=client"
@@ -121,6 +127,37 @@ test "HttpClient sends its default header on every method" {
         let r = client.request(Request.new(Method.Post, "{base}/e").with_body("pe"))!
         assert r.body == "POST /e [pe] x=client"
 
+    }
+}
+
+test "HttpClient.request sends the request's headers over the client's" {
+    using Multitasking {
+        let addr = start_server(2)
+        let client = HttpClient.new().with_header("X-Test", "client")
+        let own = client.request(Request.new(Method.Get, "http://{addr}/h").with_header("X-Test", "mine"))!
+        assert own.body == "GET /h [] x=mine"
+        let plain = client.request(Request.new(Method.Get, "http://{addr}/h"))!
+        assert plain.body == "GET /h [] x=client"
+    }
+}
+
+test "redirects are followed, up to the client's limit" {
+    using Multitasking {
+        // Three redirects and the landing, then the one refused redirect.
+        let addr = start_server(5)
+        let r = http.get("http://{addr}/hop/2")!
+        assert r.body == "GET /landed [] x=-"
+
+        let strict = HttpClient.new().with_max_redirects(0)
+        assert strict.get("http://{addr}/hop/0") is HttpError.TooManyRedirects
+    }
+}
+
+test "a 303 after a POST is fetched with GET" {
+    using Multitasking {
+        let addr = start_server(2)
+        let r = post("http://{addr}/see-other", "form")!
+        assert r.body == "GET /landed [] x=-"
     }
 }
 

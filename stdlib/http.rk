@@ -772,6 +772,69 @@ func _send_request_impl(method: Method, url: string, body: string, extra_headers
     return parse_http_response(raw_resp)
 }
 
+/// How many redirects the module functions follow (std.http edge cases).
+const DEFAULT_MAX_REDIRECTS: u32 = 10
+
+/// Send a request and follow the redirects it answers with.
+///
+/// A 301, 302, 303, 307 or 308 with a `Location` is followed, up to
+/// `max_redirects` times; one more is `TooManyRedirects`. A 303 always turns
+/// into a GET with no body, and so does a 301 or 302 answering a POST, the
+/// way browsers and curl behave; 307 and 308 resend the same method and body.
+@allow(style/snake-case-func)
+func _send_following(method: Method, url: string, body: string, headers: Headers, max_redirects: u32) -> Response or HttpError {
+    mut m = method
+    mut u = url
+    mut b = body
+    mut hops: u32 = 0
+    loop {
+        let resp = try _send_request_impl(m, u, b, headers)
+        let s = resp.status
+        if s != 301 && s != 302 && s != 303 && s != 307 && s != 308 {
+            return resp
+        }
+        // A redirect status with nowhere to go is the server's answer.
+        let location = resp.headers.get("Location")
+        if location is none {
+            return resp
+        }
+        if hops == max_redirects {
+            return HttpError.TooManyRedirects
+        }
+        hops += 1
+        u = try resolve_location(u, location!)
+        if s == 303 || (s != 307 && s != 308 && m is Method.Post) {
+            m = Method.Get
+            b = ""
+        }
+    }
+}
+
+/// Where a `Location` header points, read against the URL that sent it:
+/// a full URL, `//host/path`, an absolute `/path`, or a path relative to the
+/// directory of the current one.
+func resolve_location(base: string, location: string) -> string or HttpError {
+    if location.starts_with("http://") || location.starts_with("https://") {
+        return location
+    }
+    if location.starts_with("//") {
+        return "http:{location}"
+    }
+    let (host, port, path) = try parse_url(base)
+    if location.starts_with("/") {
+        return "http://{host}:{port}{location}"
+    }
+    // Drop the query, then everything after the last `/`.
+    mut dir = path
+    if path.index_of("?")? as q {
+        dir = path[0..q].to_string()
+    }
+    if dir.last_index_of("/")? as cut {
+        dir = dir[0..cut + 1].to_string()
+    }
+    return "http://{host}:{port}{dir}{location}"
+}
+
 // ─── Server Integration ──────────────────────────────────────────
 
 extend TcpConnection {
@@ -916,19 +979,19 @@ extend http {
         }
     }
     public func get(url: string) -> Response or HttpError {
-        return _send_request_impl(Method.Get, url, "", Headers.new())
+        return _send_following(Method.Get, url, "", Headers.new(), DEFAULT_MAX_REDIRECTS)
     }
     public func post(url: string, body: string) -> Response or HttpError {
-        return _send_request_impl(Method.Post, url, body, Headers.new())
+        return _send_following(Method.Post, url, body, Headers.new(), DEFAULT_MAX_REDIRECTS)
     }
     public func put(url: string, body: string) -> Response or HttpError {
-        return _send_request_impl(Method.Put, url, body, Headers.new())
+        return _send_following(Method.Put, url, body, Headers.new(), DEFAULT_MAX_REDIRECTS)
     }
     public func delete(url: string) -> Response or HttpError {
-        return _send_request_impl(Method.Delete, url, "", Headers.new())
+        return _send_following(Method.Delete, url, "", Headers.new(), DEFAULT_MAX_REDIRECTS)
     }
     public func request(request: Request) -> Response or HttpError {
-        return _send_request_impl(request.method, request.url, request.body, request.headers)
+        return _send_following(request.method, request.url, request.body, request.headers, DEFAULT_MAX_REDIRECTS)
     }
 }
 
@@ -936,37 +999,49 @@ extend http {
 
 public struct HttpClient {
     default_headers: Headers
+    max_redirects: u32
 }
 
 extend HttpClient {
     public func new() -> HttpClient {
-        return HttpClient(default_headers: Headers.new())
+        return HttpClient(default_headers: Headers.new(), max_redirects: DEFAULT_MAX_REDIRECTS)
     }
-    public func with_timeout(take self, timeout: Duration) -> HttpClient {
-        // Timeout not yet wired to socket options
-        return self
-    }
+    /// A socket wait with a deadline needs the reactor, which isn't built
+    /// (see `Timer.after` in time.rk). This used to return the client
+    /// unchanged, so a program that set a timeout waited as long as the
+    /// server liked (#1608).
+    @unimplemented
+    public func with_timeout(take self, timeout: Duration) -> HttpClient {}
     public func with_header(take self, name: string, value: string) -> HttpClient {
         self.default_headers.set(name, value)
         return self
     }
     public func with_max_redirects(take self, n: u32) -> HttpClient {
-        // Redirect following not yet implemented
+        self.max_redirects = n
         return self
     }
     public func get(self, url: string) -> Response or HttpError {
-        return _send_request_impl(Method.Get, url, "", self.default_headers)
+        return _send_following(Method.Get, url, "", self.default_headers, self.max_redirects)
     }
     public func post(self, url: string, body: string) -> Response or HttpError {
-        return _send_request_impl(Method.Post, url, body, self.default_headers)
+        return _send_following(Method.Post, url, body, self.default_headers, self.max_redirects)
     }
     public func put(self, url: string, body: string) -> Response or HttpError {
-        return _send_request_impl(Method.Put, url, body, self.default_headers)
+        return _send_following(Method.Put, url, body, self.default_headers, self.max_redirects)
     }
     public func delete(self, url: string) -> Response or HttpError {
-        return _send_request_impl(Method.Delete, url, "", self.default_headers)
+        return _send_following(Method.Delete, url, "", self.default_headers, self.max_redirects)
     }
     public func request(self, request: Request) -> Response or HttpError {
-        return _send_request_impl(request.method, request.url, request.body, self.default_headers)
+        // The client's headers, then the request's own on top: a header the
+        // request sets itself wins (std.http/C2, C3).
+        mut headers = Headers.new()
+        for (name, value) in self.default_headers.entries {
+            headers.set(name, value)
+        }
+        for (name, value) in request.headers.entries {
+            headers.set(name, value)
+        }
+        return _send_following(request.method, request.url, request.body, headers, self.max_redirects)
     }
 }

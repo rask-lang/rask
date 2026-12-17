@@ -314,7 +314,7 @@ WHY: Could not establish TCP connection to the remote host.
 | Invalid URL | `HttpError.InvalidUrl` | C1 |
 | `https://` URL | `HttpError.InvalidUrl`: TLS is a package ([tls.md](../packages/tls.md)), and the client has no way to take one yet | C1 |
 | Response body too large | Reads fully into memory (no streaming in v1) | T2 |
-| Connection timeout | `HttpError.Timeout` (default: 30s for module functions) | C1 |
+| Connection timeout | `HttpError.Timeout` (default: 30s for module functions). Not built: a deadline on a socket wait needs the reactor, so `with_timeout` is `@unimplemented` and requests wait as long as the server takes | C1 |
 | Malformed HTTP response | `HttpError.InvalidResponse` | C1 |
 | Server accept on closed server | `HttpError.Io(IoError.Other("server closed"))` | S1 |
 | Request with no Content-Type | Header absent, body sent as-is | T1 |
