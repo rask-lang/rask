@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: `drop` on a box that holds a resource
+// Rejects: freeing a `Heap(Tok)` frees the `Tok` inside without consuming it
+//
+// A box can't hand its contents back, so dropping it is the only way to end
+// it. When the contents are a resource that owes a consume, that drop loses
+// it, the same as `clear()` on a `Vec<Tok>`.
+
+import memory.Heap
+
+@resource
+struct Tok {
+    id: i64
+}
+
+extend Tok {
+    public func done(take self) -> void {
+        println("done {self.id}")
+    }
+}
+
+func main() -> void {
+    let h = Heap(Tok(id: 1))
+    // ERROR: the Tok inside is freed, never consumed [E0823]
+    drop(h)
+}

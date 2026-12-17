@@ -46,6 +46,14 @@ struct Box3 {
     public name: string
 }
 
+struct Names {
+    public v: [string; 2]
+}
+
+struct Shelf {
+    public names: Names
+}
+
 func mk(k: i64) -> string {
     return "string number {k}, built at run time so it lives on the heap"
 }
@@ -62,6 +70,10 @@ func mark(mutate a: [string; 3]) {
     for mutate e in a {
         e = "X{e}"
     }
+}
+
+func put(mutate n: Names, i: i64) {
+    n.v[i] = mk(i + 10)
 }
 
 func bump_all(mutate a: [i64; 3], f: |mutate i64|) {
@@ -116,4 +128,20 @@ test "a Heap in the path" {
     mut h = Heap(Box3(pts: [Pt(x: 1, y: 2), Pt(x: 3, y: 4)], name: mk(9)))
     ensure drop(h)
     assert h.name == mk(9)
+}
+
+// `s.v[1] = mk(7)` through a field released nothing: the old element leaked
+// (#1884). Through a field, a nested field, a mutate parameter and a loop.
+test "an element store through a field releases the old element" {
+    mut s = Shelf(names: Names(v: [mk(1), mk(2)]))
+    s.names.v[0] = mk(5)
+    put(mutate s.names, 1)
+    for i in 0..3 {
+        s.names.v[1] = mk(i)
+    }
+    mut n = Names(v: [mk(3), mk(4)])
+    n.v[1] = mk(7)
+    assert s.names.v[0] == mk(5)
+    assert s.names.v[1] == mk(2)
+    assert n.v[1] == mk(7)
 }

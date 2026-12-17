@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A program's own function named `Heap` is called, not turned into a heap
+// allocation (#2274). Natively `Heap(5)` used to print a pointer.
+
+func Heap(n: i64) -> i64 {
+    return n + 1
+}
+
+test "a function named Heap is an ordinary call" {
+    assert Heap(5) == 6
+    let f = Heap
+    assert f(1) == 2
+}

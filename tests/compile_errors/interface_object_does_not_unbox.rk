@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: an `any Interface` value doesn't turn back into a concrete type
+// Rejects: assigning or passing an `any Widget` where a `Btn` goes, and a
+// `Vec<Btn>` where a `Vec<any Widget>` goes
+//
+// Boxing goes one way: a `Btn` is boxed where it fills an `any Widget` slot
+// (TR5). The checker used to treat that as symmetric, so `let b: Btn = w`
+// passed and native read the box's fat pointer as the struct (#1723).
+
+interface Widget {
+    func draw(self) -> string
+}
+
+struct Btn {
+    x: i64
+}
+
+Btn implements Widget {
+    func draw(self) -> string { return "b" }
+}
+
+func use_btn(b: Btn) -> i64 {
+    return b.x
+}
+
+func main() {
+    let w: any Widget = Btn(x: 1)
+    // ERROR: an any Widget doesn't become a Btn [E0308]
+    let b: Btn = w
+    // ERROR: nor as an argument [E0308]
+    println("{use_btn(w)}")
+    let v: Vec<Btn> = Vec.new()
+    // ERROR: a collection of values isn't a collection of boxes [E0308]
+    let ws: Vec<any Widget> = v
+    println("{b.x} {ws.len()}")
+}

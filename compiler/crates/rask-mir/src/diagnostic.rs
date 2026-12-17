@@ -180,7 +180,43 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
-            MutableFieldView { binding, path, field_ty } => {
+            MutableFieldView { binding, path, field_ty, root, kept: Some(kept) } => {
+                use crate::check::error::KeptWhole;
+                // `mut body = req.body` takes the field; `req` was lent.
+                let fix = match kept {
+                    KeptWhole::Mutate => format!(
+                        "assign `{path}` a new value in the same block, before anything \
+                         else runs (`{path} = …`), or take a separate value with \
+                         `mut {binding} = {path}.clone()`"
+                    ),
+                    _ => format!(
+                        "work through the field (`{path}.push(…)`), or take a separate value \
+                         with `mut {binding} = {path}.clone()`"
+                    ),
+                };
+                let mut d = Diagnostic::error(format!("`{binding}` can't take `{path}` out of `{root}`"))
+                    .with_code("E0873")
+                    .with_primary(self.span, format!("`mut` takes the `{field_ty}` out of `{root}`"));
+                let note = match kept {
+                    KeptWhole::Mutate => Some(format!(
+                        "`{root}` is a `mutate` parameter: the caller gets it back whole, \
+                         so `{path}` has to be back in place before anything could return"
+                    )),
+                    _ => kept_whole_note(kept, root, path),
+                };
+                if let Some(note) = note {
+                    d = d.with_note(note);
+                }
+                d.with_fix(fix).with_why(
+                    "a `mut` binding of a field owns what it reads, so the field leaves \
+                     the value until it's assigned again. A value this function was lent \
+                     goes back whole, so nothing can leave it \
+                     [mem.ownership/O12, O14]"
+                        .to_string(),
+                )
+            }
+
+            MutableFieldView { binding, path, field_ty, .. } => {
                 Diagnostic::error(format!(
                     "`{}` and `{}` would be the same `{}`, both writable",
                     binding, path, field_ty
@@ -249,66 +285,19 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 // Why `root` can't give the field up, as a note, and what to
                 // do about it when that beats a clone.
                 let field = path.rsplit('.').next().unwrap_or(path);
-                let (kept_note, kept_fix) = match kept {
-                    Some(KeptWhole::Mutate) => (
-                        Some(format!(
-                            "`{root}` is a `mutate` parameter: the caller gets it back whole, \
-                             so a part can't move out of it, even for a moment"
-                        )),
-                        // A destructure's names are views a refill would
-                        // free, so the swap always binds with its own `let`.
-                        // A payload (`State.Running(job)`) has no field to
-                        // swap into: a copy is the way out.
-                        Some({
-                            let name = bound.as_ref().map(|(n, _)| n.as_str()).unwrap_or(field);
-                            if name == path.as_str() {
-                                format!("hand on a copy: `{name}.clone()`")
-                            } else {
-                                format!("swap a replacement in: `let {name} = {path}`, then `{path} = …`, and hand on `{name}`")
-                            }
-                        }),
-                    ),
-                    Some(KeptWhole::Borrowed) => (
-                        Some(format!(
-                            "`{root}` is borrowed: the caller still owns it, so its parts can't move out \
-                             here. A `take {root}` parameter could give `{path}` away"
-                        )),
-                        None,
-                    ),
-                    Some(KeptWhole::PartOf { from }) => (
-                        Some(format!(
-                            "`{root}` is part of `{from}`, which is borrowed: the caller still owns it, \
-                             so nothing moves out of it here"
-                        )),
-                        None,
-                    ),
-                    Some(KeptWhole::LoopItem { collection }) => (
-                        Some(format!(
-                            "`{root}` is an element `{collection}` still holds: the loop only lends it"
-                        )),
-                        None,
-                    ),
-                    Some(KeptWhole::Capture) => (
-                        Some(format!(
-                            "`{root}` is a capture: the closure reads it, it doesn't own it"
-                        )),
-                        None,
-                    ),
-                    Some(KeptWhole::Resource { ty }) => (
-                        Some(format!(
-                            "`{root}` is a `@resource` `{ty}`: it moves whole, and only `{ty}`'s own \
-                             `take self` methods take it apart"
-                        )),
-                        None,
-                    ),
-                    Some(KeptWhole::Heap) => (
-                        Some(format!(
-                            "`{root}` is a `Heap`: it hands out what it holds only whole"
-                        )),
-                        None,
-                    ),
-                    Some(KeptWhole::Other) | None => (None, None),
-                };
+                let kept_note = kept.as_ref().and_then(|k| kept_whole_note(k, root, path));
+                let kept_fix = matches!(kept, Some(KeptWhole::Mutate)).then(|| {
+                    // A destructure's names are views a refill would
+                    // free, so the swap always binds with its own `let`.
+                    // A payload (`State.Running(job)`) has no field to
+                    // swap into: a copy is the way out.
+                    let name = bound.as_ref().map(|(n, _)| n.as_str()).unwrap_or(field);
+                    if name == path.as_str() {
+                        format!("hand on a copy: `{name}.clone()`")
+                    } else {
+                        format!("swap a replacement in: `let {name} = {path}`, then `{path} = …`, and hand on `{name}`")
+                    }
+                });
                 let fix = kept_fix.unwrap_or_else(|| match bound {
                     Some((name, _)) if name == path => format!("hand on a copy: `{name}.clone()`"),
                     Some((name, _)) => format!(
@@ -2047,6 +2036,35 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
 /// `` `ensure conn.close()` ``, or `` `ensure tx.commit()` or `ensure tx.rollback()` ``
 /// when the type has several consuming methods and nothing says which one
 /// cleans up.
+/// Why `root` can't give `path` up (`KeptWhole`), as a note.
+fn kept_whole_note(kept: &crate::check::error::KeptWhole, root: &str, path: &str) -> Option<String> {
+    use crate::check::error::KeptWhole;
+    Some(match kept {
+        KeptWhole::Mutate => format!(
+            "`{root}` is a `mutate` parameter: the caller gets it back whole, \
+             so a part can't move out of it, even for a moment"
+        ),
+        KeptWhole::Borrowed => format!(
+            "`{root}` is borrowed: the caller still owns it, so its parts can't move out \
+             here. A `take {root}` parameter could give `{path}` away"
+        ),
+        KeptWhole::PartOf { from } => format!(
+            "`{root}` is part of `{from}`, which is borrowed: the caller still owns it, \
+             so nothing moves out of it here"
+        ),
+        KeptWhole::LoopItem { collection } => {
+            format!("`{root}` is an element `{collection}` still holds: the loop only lends it")
+        }
+        KeptWhole::Capture => format!("`{root}` is a capture: the closure reads it, it doesn't own it"),
+        KeptWhole::Resource { ty } => format!(
+            "`{root}` is a `@resource` `{ty}`: it moves whole, and only `{ty}`'s own \
+             `take self` methods take it apart"
+        ),
+        KeptWhole::Heap => format!("`{root}` is a `Heap`: it hands out what it holds only whole"),
+        KeptWhole::Other => return None,
+    })
+}
+
 fn ensure_call(name: &str, consume: &[String]) -> String {
     if consume.is_empty() {
         return format!("`ensure {}.<consuming method>()`", name);

@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `T.Out` at a primitive `T` is what the primitive's own operator answers
+// with. A primitive is `Mul` without an `extend` block, so nothing filed its
+// `Out`: `square(2.5)` came back `6` natively, `square(7)` read `i64`'s
+// `Mul<Duration>` conformance and called the answer a `Duration`, and
+// `let f: func(f64) -> f64 = make_adder(0.5)` was "expected `f64`, found
+// `f64.Out`" (#1762).
+
+func square<T: Mul>(x: T) -> T.Out {
+    return x * x
+}
+
+func make_adder<T: Add>(base: T) -> func(T) -> T.Out {
+    return |x: T| base + x
+}
+
+func negate<T: Neg>(x: T) -> T.Out {
+    return -x
+}
+
+test "a float squared keeps its fraction" {
+    assert square(2.5) == 6.25
+    assert square(1.5f32) == 2.25f32
+}
+
+test "an integer squared is an integer" {
+    assert square(7) == 49
+    let small: u8 = 5
+    assert square(small) == 25
+}
+
+test "a closure answers the primitive's Out" {
+    let add = make_adder(0.5)
+    assert add(1.0) == 1.5
+    let f: func(f64) -> f64 = make_adder(0.5)
+    assert f(2.0) == 2.5
+}
+
+test "a unary operator's Out" {
+    assert negate(2.5) == -2.5
+    assert negate(3) == -3
+}

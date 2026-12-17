@@ -184,7 +184,12 @@ impl TypeChecker {
         }
 
         // ER3/ER4: validate every `T or E` that appears in the return type.
-        self.validate_result_types_in(&ret_ty, f.span);
+        // Not for the adapter desugar writes beside a `decode`: it answers
+        // `Self or string` on purpose, the one fixed shape both runtimes read
+        // a rejection's message out of (std.encoding/E12b).
+        if f.name != rask_ast::decl::field_attrs::DECODE_ADAPTER {
+            self.validate_result_types_in(&ret_ty, f.span);
+        }
         self.current_return_type = Some(ret_ty);
         // `@allow(name)` on the function suppresses that warning inside it.
         let old_allowed = std::mem::replace(

@@ -50,10 +50,31 @@ pub(crate) fn range_value(
     descending: bool,
     bounded: bool,
 ) -> Value {
+    range_struct(
+        Value::int(start),
+        Value::int(end),
+        Value::int(step),
+        inclusive,
+        descending,
+        bounded,
+    )
+}
+
+/// A `Range<T>` whose fields are already values of `T`. The 128-bit integers
+/// don't fit the `i64` fields [`range_value`] builds, so their ranges come
+/// through here and the loop walks them with the stdlib's `as_sequence`.
+pub(crate) fn range_struct(
+    start: Value,
+    end: Value,
+    stride: Value,
+    inclusive: bool,
+    descending: bool,
+    bounded: bool,
+) -> Value {
     let mut fields = IndexMap::new();
-    fields.insert("start".to_string(), Value::int(start));
-    fields.insert("end".to_string(), Value::int(end));
-    fields.insert("stride".to_string(), Value::int(step));
+    fields.insert("start".to_string(), start);
+    fields.insert("end".to_string(), end);
+    fields.insert("stride".to_string(), stride);
     fields.insert("inclusive".to_string(), Value::Bool(inclusive));
     fields.insert("descending".to_string(), Value::Bool(descending));
     fields.insert("bounded".to_string(), Value::Bool(bounded));
@@ -62,6 +83,11 @@ pub(crate) fn range_value(
         fields,
         resource_id: None,
     })))
+}
+
+/// Whether `v` is a `Range` struct, of any element type.
+pub(crate) fn is_range(v: &Value) -> bool {
+    matches!(v, Value::Struct(s) if s.lock().unwrap().name == "Range")
 }
 
 /// The five fields a range's loop and slice paths read, or `None` when the
@@ -445,6 +471,17 @@ impl Interpreter {
             .collect(),
         };
         rask_check::bind_header_patterns(&self.types, &patterns, args).unwrap_or_default()
+    }
+
+    /// The filed `to_string` that renders the value `object` evaluated to, in
+    /// this instantiation (`TypeTable::rendered_by`).
+    pub(crate) fn rendered_by(&self, object: rask_ast::NodeId) -> Option<String> {
+        let ty = self.node_types.get(&object)?;
+        let ty = match self.generic_frames.last().and_then(|f| f.as_deref()) {
+            Some(outer) => rask_check::substitute_type(ty, outer),
+            None => ty.clone(),
+        };
+        self.types.rendered_by(&ty)
     }
 
     /// type.generics/GT7: the filed method a call through a bound reaches in

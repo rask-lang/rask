@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Clearing one rack doesn't kill links into another (#2223).
+//
+//     mut users: Rack<User> = Rack.new()
+//     users.clear()
+//     println("{l.fd}")     // l: Link<File>, from a different rack
+//
+// was E0328, "`l` may name a deleted node". A `Rack<User>` holds `User`
+// nodes; a `User` that holds a `Link<File>` holds a link, not the file, so
+// `clear` there can't delete a `File`. Clearing the file rack itself still
+// kills `l` (rack_link_use_after_delete.rk).
+import memory.Rack
+import memory.Link
+
+struct File { fd: i64 }
+struct User { f: Link<File>? }
+
+struct Store {
+    users: Rack<User>
+}
+
+test "clearing a rack of other nodes leaves the link alive" {
+    mut files: Rack<File> = Rack.new()
+    let l = files.insert(File(fd: 1))
+    mut users: Rack<User> = Rack.new()
+    let _u = users.insert(User(f: l))
+    users.clear()
+    assert l.fd == 1
+    assert users.len() == 0
+}
+
+test "clearing a rack held in a field leaves the link alive" {
+    mut files: Rack<File> = Rack.new()
+    let l = files.insert(File(fd: 7))
+    mut s = Store(users: Rack.new())
+    let _u = s.users.insert(User(f: none))
+    s.users.clear()
+    assert l.fd == 7
+}

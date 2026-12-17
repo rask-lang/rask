@@ -14,6 +14,11 @@ pub struct FieldMove {
     /// (`let old = p.f; p.f = …`), so the slot is never left empty past it.
     /// A `take self` call on a handle field leaves it empty for good.
     pub refilled: bool,
+    /// `mut body = req.body`: the field as the binding would have viewed it,
+    /// named. Only a value the frame owns outright gives a part up this
+    /// way; a refill pairing (`let old = p.f`, then `p.f = …`) leaves this
+    /// `None`.
+    pub bound: Option<crate::View>,
 }
 
 /// A linear part a pattern matched without naming it.

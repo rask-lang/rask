@@ -52,6 +52,29 @@ impl Interpreter {
         }
     }
 
+    /// `import hex.encode`: a function in the `extend hex { }` block of a
+    /// module written in Rask, which has no `ModuleKind`. `hex.encode(b)`
+    /// already reaches it as a method of the `hex` type; the bare name gets the
+    /// same declaration, as the resolver binds it (#1785).
+    fn register_rask_module_function(&mut self, module: &str, member: &str, alias: Option<&str>) {
+        if let Some(name) = self.rask_module_function(module, member) {
+            self.env.define(alias.unwrap_or(member).to_string(), Value::Function { name, generics: None });
+        }
+    }
+
+    /// The key a function of a module written in Rask is called by when it is
+    /// a value: `hex.encode`, or what `import hex.encode` binds. `None` when
+    /// the module's `extend` block has no such function.
+    pub(crate) fn rask_module_function(&mut self, module: &str, member: &str) -> Option<String> {
+        let f = self.methods.get(module).and_then(|m| m.get(member))?;
+        if f.params.first().is_some_and(|p| p.name == "self") {
+            return None;
+        }
+        let key = format!("{module}.{member}");
+        self.functions.insert(key.clone(), Arc::clone(f));
+        Some(key)
+    }
+
     /// Register companion types for glob imports (`import module.*`).
     fn register_glob_companions(env: &mut crate::env::Environment, module: ModuleKind) {
         for name in module.exported_types() {
@@ -257,9 +280,11 @@ impl Interpreter {
                             }
                         }
 
-                        // `reflect` is reached as `std.reflect`, handled above.
+                        // `reflect` as a whole is reached as `std.reflect`,
+                        // handled above; `import reflect.name_of` binds the
+                        // function (#2268).
                         let module_kind = ModuleKind::from_name(module_name)
-                            .filter(|k| *k != ModuleKind::Reflect);
+                            .filter(|k| *k != ModuleKind::Reflect || import.path.len() == 2);
 
                         if let Some(kind) = module_kind {
                             if import.path.len() == 1 && import.is_glob {
@@ -281,6 +306,8 @@ impl Interpreter {
                                 // For now, we'll push a placeholder and handle it after registration
                                 self.register_selective_import(kind, member_name, &alias);
                             }
+                        } else if import.path.len() == 2 && !import.is_glob {
+                            self.register_rask_module_function(module_name, &import.path[1], import.alias.as_deref());
                         }
                     }
                 }

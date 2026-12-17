@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A fieldless enum sorts by its tag, the order its `compare` gives:
+// declaration order, or discriminant order when the enum is backed. Native
+// stopped with an internal error on any of these (#1574), and a negative
+// discriminant matched no arm at all, so `==` panicked.
+
+enum Level { Low, Mid, High }
+enum Code: i8 { Neg = -5, Zero = 0, Pos = 7 }
+
+test "a fieldless enum sorts in declaration order" {
+    mut v: Vec<Level> = Vec.new()
+    v.push(Level.High)
+    v.push(Level.Low)
+    v.push(Level.Mid)
+    v.sort()
+    assert v[0] == Level.Low
+    assert v[1] == Level.Mid
+    assert v[2] == Level.High
+}
+
+test "Ordering sorts Less, Equal, Greater" {
+    mut v: Vec<Ordering> = Vec.new()
+    v.push(Ordering.Greater)
+    v.push(Ordering.Less)
+    v.push(Ordering.Equal)
+    v.sort()
+    assert v[0] == Ordering.Less
+    assert v[1] == Ordering.Equal
+    assert v[2] == Ordering.Greater
+}
+
+test "a backed enum sorts by its signed discriminant" {
+    mut v: Vec<Code> = Vec.new()
+    v.push(Code.Pos)
+    v.push(Code.Neg)
+    v.push(Code.Zero)
+    v.sort()
+    assert v[0] == Code.Neg
+    assert v[1] == Code.Zero
+    assert v[2] == Code.Pos
+}
+
+test "a negative discriminant matches its arm" {
+    let c = Code.Neg
+    let n = match c {
+        Code.Neg => 1,
+        Code.Zero => 2,
+        Code.Pos => 3,
+    }
+    assert n == 1
+}

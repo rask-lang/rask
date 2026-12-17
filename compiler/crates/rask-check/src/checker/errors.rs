@@ -45,6 +45,17 @@ pub enum WireHookProblem {
 
 
 /// What an always-matching guard's value is, for the fix it gets.
+/// How a value reaches a primitive type it was "called" into, `i32(x)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FreeConversion {
+    /// Every value fits and no cast is needed: `i32` where an `i64` is wanted.
+    Implicit,
+    /// Every value fits, said with `as`: `f32` → `f64`, `i32` → `f64`.
+    As,
+    /// Some values don't fit, so a method names what happens to them.
+    NeedsPolicy,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TwoBranch {
     Optional,
@@ -1763,6 +1774,18 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// `i32(x)`: a primitive type's name called like a function.
+    #[error("`{target}` is a type, not a function")]
+    PrimitiveTypeCalled {
+        target: Type,
+        /// The argument's type, when it's settled.
+        from: Option<Type>,
+        conversion: FreeConversion,
+        /// The argument as written, when it's a plain name.
+        value: Option<String>,
+        span: Span,
+    },
+
     /// OPT2/ER2: legacy `Some(x)`/`Ok(x)`/`Err(x)` constructor — migration error
     #[error("`{name}(...)` isn't a constructor in Rask")]
     LegacyWrapperConstructor {
@@ -2429,6 +2452,7 @@ impl TypeError {
             | NegatedAbsenceTest { .. }
             | TryInEnsure { .. }
             | LegacyWrapperConstructor { .. }
+            | PrimitiveTypeCalled { .. }
             | HandleLiteral { .. }
             | LegacyWrapperPattern { .. }
             | InvalidConvert { .. }

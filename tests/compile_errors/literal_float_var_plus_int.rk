@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a float literal in a variable plus an integer (E0401)
+//
+// `let x = 1.5` leaves `x` a float literal until something fixes its type.
+// `x + n` with `n: i64` used to settle it as `i64` and fail later with a
+// plain mismatch, which never said the trouble is int-and-float (#1573).
+
+func main() {
+    let x = 1.5
+    let n: i64 = 2
+    // ERROR: int and float mixed [E0401]
+    println("{x + n}")
+}

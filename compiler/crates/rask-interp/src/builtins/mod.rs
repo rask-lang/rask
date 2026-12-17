@@ -81,6 +81,17 @@ impl Interpreter {
     /// `{x:spec}` placeholder. Display goes through the receiver's own
     /// `to_string()` so a user `Displayable` impl is honoured (std.fmt/D4).
     fn render_with_spec(&mut self, receiver: Value, args: &[Value]) -> Result<Value, RuntimeError> {
+        self.render_with_spec_by(receiver, args, "to_string")
+    }
+
+    /// `render_with_spec` through a `to_string` filed under a name of its own
+    /// (`TypeTable::rendered_by`).
+    pub(crate) fn render_with_spec_by(
+        &mut self,
+        receiver: Value,
+        args: &[Value],
+        to_string: &str,
+    ) -> Result<Value, RuntimeError> {
         let int_at = |i: usize| match args.get(i) {
             Some(Value::Int(n, _)) => *n,
             _ => 0,
@@ -100,7 +111,12 @@ impl Interpreter {
         let display = if matches!(spec.ty, rask_ast::fmt_spec::SpecType::Debug) {
             String::new()
         } else {
-            match self.call_builtin_method(receiver.clone(), "to_string", vec![], None)? {
+            let shown = if to_string == "to_string" {
+                self.call_builtin_method(receiver.clone(), "to_string", vec![], None)?
+            } else {
+                self.call_method(receiver.clone(), to_string, vec![], None)?
+            };
+            match shown {
                 Value::String(ref s) => s.lock().unwrap().clone(),
                 other => format!("{}", other),
             }

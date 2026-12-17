@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// The library doesn't depend on the program, so `limit` in it names nothing,
+// however the program spells its own constant (#2118).
+
+import libpkg
+
+const limit = 5
+
+func main() {
+    println("{libpkg.peek()}")
+}

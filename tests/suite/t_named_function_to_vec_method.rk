@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A named function handed to a Vec method that takes a function. Native's
+// `fold` ignored anything but a closure written in place and answered its
+// init, and `sort_by` read the address of the `Ordering` a function value
+// returned instead of its tag, so the order changed run to run (#1782).
+
+func larger(a: i64, b: i64) -> i64 {
+    if a > b { return a }
+    return b
+}
+
+func joined(acc: string, word: string) -> string {
+    return "{acc}{word}"
+}
+
+func descending(a: i64, b: i64) -> Ordering {
+    return b.compare(a)
+}
+
+func by_length(a: string, b: string) -> Ordering {
+    return a.len().compare(b.len())
+}
+
+test "fold calls a named function per element" {
+    let v: Vec<i64> = [4, 9, 2]
+    assert v.fold(0, larger) == 9
+    let words: Vec<string> = ["ab", "cd", "e"]
+    assert words.fold("", joined) == "abcde"
+}
+
+test "sort_by orders by a named comparator" {
+    mut w: Vec<i64> = [4, 9, 2, 7]
+    w.sort_by(descending)
+    assert w[0] == 9 && w[1] == 7 && w[2] == 4 && w[3] == 2
+    mut s: Vec<string> = ["ccc", "a", "bb"]
+    s.sort_by(by_length)
+    assert s[0] == "a" && s[1] == "bb" && s[2] == "ccc"
+}
+
+test "a comparator held in a variable" {
+    let f = descending
+    assert f(1, 2) == Ordering.Greater
+    mut w: Vec<i64> = [1, 3, 2]
+    w.sort_by(f)
+    assert w[0] == 3 && w[2] == 1
+}
+
+enum Mark { Dot(f64), Tag(string), Blank }
+
+func mark_name(m: Mark) -> string {
+    match m {
+        Mark.Dot(r) => return "d{r}",
+        Mark.Tag(t) => return "t{t}",
+        Mark.Blank => return "b",
+    }
+}
+
+func reversed(a: Mark, b: Mark) -> Ordering {
+    return b.compare(a)
+}
+
+test "sort_by with a named comparator over an enum" {
+    mut s: Vec<Mark> = [Mark.Blank, Mark.Tag("b"), Mark.Dot(2.0), Mark.Tag("a")]
+    s.sort_by(reversed)
+    mut line = ""
+    for m in s { line = "{line} {mark_name(m)}" }
+    assert line == " b tb ta d2"
+}

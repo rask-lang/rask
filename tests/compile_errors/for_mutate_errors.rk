@@ -84,6 +84,20 @@ func test_give_away_walked() {
     }
 }
 
+// Growing a walked map. The loop reaches each value through a pointer of its
+// own, and that pointer drew a second error, E0929 about "the pointer", with
+// an `unsafe` fix the program never asked for (#2275). E0814 says it all.
+
+func test_grow_walked_map() {
+    mut m = Map.new()
+    m.insert("a", 1)
+
+    for mutate (k, v) in m {
+        v += 10
+        m["b"] = 100    // ERROR LP14: grow [E0814]
+    }
+}
+
 func main() {
     test_structural_mutation()
     test_take_item()
@@ -91,4 +105,5 @@ func main() {
     test_replace_array()
     test_grow_around_array()
     test_give_away_walked()
+    test_grow_walked_map()
 }
