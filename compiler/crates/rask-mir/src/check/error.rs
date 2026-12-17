@@ -768,7 +768,7 @@ impl Holds {
         match ty {
             Some(crate::MirType::Container(K::Vec)) => Holds::Vec,
             Some(crate::MirType::Container(K::Map)) => Holds::Map,
-            Some(crate::MirType::Container(K::Rack)) => Holds::Rack,
+            Some(crate::MirType::Container(K::Rack(_))) => Holds::Rack,
             Some(crate::MirType::Container(K::Handle(r))) if rask_stdlib::handles::SHARED_RELEASES.contains(r) => {
                 Holds::Shared
             }

@@ -7067,7 +7067,7 @@ impl<'a> FunctionBuilder<'a> {
         match kind {
             ContainerKind::Vec => "rask_vec_free",
             ContainerKind::Map => "rask_map_free",
-            ContainerKind::Rack => "rask_rack_free",
+            ContainerKind::Rack(_) => "rask_rack_free",
             ContainerKind::Handle(release) => release,
         }
     }

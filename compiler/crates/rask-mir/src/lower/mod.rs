@@ -2013,6 +2013,19 @@ impl<'a> MirContext<'a> {
             return mir;
         }
         if let Some(kind) = crate::ContainerKind::of(ty, self.type_names) {
+            if kind == crate::ContainerKind::Rack(None) {
+                let node = match ty {
+                    Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => match args.first() {
+                        Some(rask_types::GenericArg::Type(t)) => match self.type_to_mir(t) {
+                            MirType::Struct(sid) => Some(sid),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                return MirType::Container(crate::ContainerKind::Rack(node));
+            }
             return MirType::Container(kind);
         }
         // A handle that frees itself, by its declaration's release.
