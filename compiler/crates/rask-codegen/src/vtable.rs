@@ -6,8 +6,8 @@
 //! `InterfaceCall`'s offset and this crate writes the pointers it will read.
 
 pub use rask_mir::vtable_layout::{
-    method_offset, VTABLE_ALIGN_OFFSET, VTABLE_METHODS_START, VTABLE_OWNED_RELEASE_OFFSET,
-    VTABLE_SIZE_OFFSET,
+    method_offset, VTABLE_ALIGN_OFFSET, VTABLE_METHODS_START, VTABLE_OWNED_COUNT_OFFSET,
+    VTABLE_OWNED_ENTRIES_OFFSET, VTABLE_SIZE_OFFSET,
 };
 
 /// Metadata for a single vtable: one (concrete type, interface) pair.
@@ -25,10 +25,10 @@ pub struct VTableInfo {
     pub concrete_align: u32,
     /// Compatible methods in vtable order (interface declaration order, minus incompatible)
     pub methods: Vec<VTableMethod>,
-    /// The concrete value's type, for the release of a box that owns the
-    /// value (a moved-in one). What it owns is described the way a container
-    /// element's is; owning nothing leaves `owned_release` null. A box built
-    /// for a call borrows instead, and `InterfaceDrop` never reads that slot.
+    /// The concrete value's type, for the vtable's owned-entry list: what a
+    /// box that owns the value (a moved-in one) releases, and what a crossing
+    /// cuts. Described the way a container element's is; owning nothing leaves
+    /// the list null.
     pub concrete_mir: Option<rask_mir::MirType>,
 }
 
@@ -39,7 +39,7 @@ pub struct VTableMethod {
     pub name: String,
     /// Monomorphized function name: "Button_draw"
     pub func_name: String,
-    /// Byte offset in the vtable: 24, 32, ...
+    /// Byte offset in the vtable: 32, 40, ...
     pub vtable_offset: u32,
     /// The method takes `self` as a value in a register (a scalar, a
     /// string, a handle) rather than as the address of where it lives.

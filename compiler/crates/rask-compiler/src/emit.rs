@@ -187,8 +187,8 @@ fn run_passes(
     // A captured scalar has to live in memory before SSA runs, or SSA builds
     // phis over a variable whose real home is a stack slot (#1038).
     let target = ctx.target();
-    // Which body each vtable slot can land in: who keeps an argument handed
-    // through one is that body's answer.
+    // Which body each vtable slot can land in, for the passes that follow a
+    // call through one to the body it reaches.
     let mut vtable_bodies = rask_mir::vtable_layout::VtableBodies::default();
     for ((_, interface), vtable) in &input.mono.vtables {
         for slot in &vtable.slots {
@@ -1100,7 +1100,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (kind, at)
                 }
-                Finding::OutlivesLimit { value, limit, into, link, carried, at } => {
+                Finding::OutlivesLimit { value, limit, into, caller, link, carried, at } => {
                     let kind = if link {
                         K::LinkOutlivesRack {
                             link: value.unwrap_or_else(|| limit.clone()),
@@ -1115,7 +1115,11 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         K::ScopeLimitedClosureEscapes {
                             name: into.clone().or(value).unwrap_or_else(|| "<closure>".to_string()),
                             points_at: Some(limit),
-                            returned: into.is_none(),
+                            via: match (&into, caller) {
+                                (None, _) => rask_mir::check::error::ClosureEscape::Return,
+                                (Some(_), true) => rask_mir::check::error::ClosureEscape::Caller,
+                                (Some(_), false) => rask_mir::check::error::ClosureEscape::Block,
+                            },
                         }
                     };
                     (kind, at)

@@ -232,14 +232,11 @@ typedef struct {
 // release needs nothing type-specific and a copy needs no generated glue —
 // which is what a *derived* container (clone, slice, chunk) takes.
 //
-// The block only. What the boxed value holds is a separate question with no
-// answer yet: a box inside a container has no frame outliving it, and #1144's
-// rule is that a boxed value's contents belong to the frame. So a `Vec<any
-// Trait>` of values with containers in them still leaks those — as every box
-// did before #1144 — minus the block. `RASK_OWNED_TRAITBOX`.
-
-// `RASK_VTABLE_OWNED_RELEASE_WORD` is the word index of the vtable's
-// `owned_release`, byte offset 16 in `rask_mir::vtable_layout`.
+// What the boxed value owns is the vtable's owned-entry list
+// (`RASK_VTABLE_OWNED_ENTRIES_WORD`, `RASK_VTABLE_OWNED_COUNT_WORD`): the last
+// release of a box that owns its value walks it, and a sever walks it for the
+// racks inside (#2291). A copy shares the block rather than walking it.
+// `RASK_OWNED_TRAITBOX`.
 
 // A `Heap<T>` at this offset: the slot holds a pointer to a block, the block
 // holds a `T`, and the aggregate owns both. The entries after this one describe
@@ -1943,11 +1940,12 @@ int64_t rask_shared_try_read_ptr(int64_t shared, int64_t closure);
 int64_t rask_shared_try_write_ptr(int64_t shared, int64_t closure);
 
 // Pointer-based channel wrappers for aggregate element types.
-// `holds_rack`: an element holds a rack, so each value is cut loose from the
-// sending task as the channel takes it (mem.racks/RK24).
-int64_t rask_channel_new_ptr(int64_t elem_size, int64_t capacity, int64_t holds_rack,
+// `cut_on_crossing`: an element may carry a rack, in plain sight or inside an
+// `any I` box, so each value is cut loose from the sending task as the
+// channel takes it (mem.racks/RK24).
+int64_t rask_channel_new_ptr(int64_t elem_size, int64_t capacity, int64_t cut_on_crossing,
                              const int32_t *owned, int64_t n_owned, int64_t elem_align);
-int64_t rask_channel_new_unbuffered(int64_t elem_size, int64_t holds_rack,
+int64_t rask_channel_new_unbuffered(int64_t elem_size, int64_t cut_on_crossing,
                                     const int32_t *owned, int64_t n_owned, int64_t elem_align);
 int64_t rask_channel_send_ptr(int64_t tx, int64_t data_ptr);
 int64_t rask_channel_try_send_ptr(int64_t tx, int64_t data_ptr);

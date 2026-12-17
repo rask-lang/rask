@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A closure over a parameter whose type copies carries its own copy, even
+// though the parameter is lent: `take` on an `i64` or a `string` is an error
+// (mem.parameters/PM6c), so the copy is the frame's to give. The limit check
+// used to treat it as pointing at the caller's value, rejecting
+// `return make(k)` and suggesting the very `take k` the checker refuses.
+
+@copies
+struct Point {
+    x: i64
+    y: i64
+}
+
+func make(n: i64) -> func() -> i64 {
+    return || n
+}
+
+func greet(s: string) -> func() -> string {
+    return || "hi {s}"
+}
+
+func sum_of(p: Point) -> func() -> i64 {
+    return || p.x + p.y
+}
+
+func built_here() -> func() -> i64 {
+    let k = 5
+    return make(k)
+}
+
+func greeter() -> func() -> string {
+    let name = "ann"
+    return greet(name)
+}
+
+func setit(mutate g: func() -> i64, n: i64) {
+    g = || n * 2
+}
+
+test "a closure from a copied argument outlives the variable it came from" {
+    assert built_here()() == 5
+    assert greeter()() == "hi ann"
+    let p = Point(x: 2, y: 3)
+    let f = sum_of(p)
+    assert f() == 5
+}
+
+test "a closure over a copied parameter can be stored in a mutate parameter" {
+    mut g: func() -> i64 = || 0
+    setit(mutate g, 21)
+    assert g() == 42
+}

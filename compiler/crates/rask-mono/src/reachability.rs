@@ -163,11 +163,6 @@ pub struct Monomorphizer<'a> {
     /// All declarations, for roots that don't come from a function body
     /// (module-level `const` initializers).
     decls: &'a [Decl],
-    /// Types with a type parameter that carries an interface bound
-    /// (`BufferedReader<R: Reader>`). Their methods call through that
-    /// parameter, so a body only exists per instantiation — see the widening
-    /// in `visit_expr`.
-    bounded_generic_owners: HashSet<String>,
     /// Every vtable a box site needs (`mark_boxed`).
     pub vtables: HashMap<(Type, String), crate::VTable>,
 }
@@ -318,18 +313,6 @@ impl<'a> Monomorphizer<'a> {
             owner_params.insert(bare, params);
         }
 
-        let bounded_generic_owners: HashSet<String> = decls
-            .iter()
-            .filter_map(|decl| match &decl.kind {
-                DeclKind::Struct(s) if s.type_params.iter().any(|p| !p.bounds.is_empty()) => {
-                    Some(s.name.trim().to_string())
-                }
-                DeclKind::Enum(e) if e.type_params.iter().any(|p| !p.bounds.is_empty()) => {
-                    Some(e.name.trim().to_string())
-                }
-                _ => None,
-            })
-            .collect();
 
 
         for decl in decls {
@@ -444,7 +427,6 @@ impl<'a> Monomorphizer<'a> {
             interface_coercions: HashMap::new(),
             decls,
             symbols: crate::Symbols { by_decl: HashMap::new(), owners: method_owners, instantiable: HashSet::new() },
-            bounded_generic_owners,
             vtables: HashMap::new(),
         }
     }
@@ -563,24 +545,10 @@ impl<'a> Monomorphizer<'a> {
                 slots.push(crate::VTableSlot { method, symbol: String::new() });
                 continue;
             };
-            let bindings: Vec<TypeBinding> = match ty {
-                Type::Generic { base, args }
-                    if self.bounded_generic_owners.contains(&typed.types.type_name(*base)) =>
-                {
-                    match self.symbols.owners.get(&qualified) {
-                        Some(owner) => owner
-                            .params
-                            .iter()
-                            .zip(args.iter())
-                            .filter_map(|(param, arg)| match arg {
-                                rask_types::GenericArg::Type(t) => Some(TypeBinding::new(param.clone(), t.as_ref().clone())),
-                            })
-                            .collect(),
-                        None => Vec::new(),
-                    }
-                }
-                _ => Vec::new(),
-            };
+            // The same copy a direct call on this receiver runs, so a body
+            // that asks about its parameters (`reflect.name_of<T>()`) answers
+            // for this instantiation, not for the shared template (#1764).
+            let bindings = self.bindings_for(ty, &qualified);
             let symbol = if bindings.is_empty() {
                 qualified.clone()
             } else {

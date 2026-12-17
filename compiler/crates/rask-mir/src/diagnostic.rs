@@ -77,7 +77,7 @@ fn link_deleted_diagnostic(
 impl ToDiagnostic for crate::check::error::OwnershipError {
     fn to_diagnostic(&self) -> Diagnostic {
         use crate::check::error::OwnershipErrorKind::*;
-        use crate::check::error::EnsureHold;
+        use crate::check::error::{ClosureEscape, EnsureHold};
 
         match &self.kind {
             CarriesUncloneable { captured, ty } => Diagnostic::error(format!(
@@ -1787,7 +1787,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("`drop(x)` frees the value where it's written and spends the binding — using it afterwards reads freed memory")
             }
 
-            ScopeLimitedClosureEscapes { name, points_at: Some(local), returned: true } => {
+            ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Return } => {
                 let shown = if name == "<closure>" { "the returned value".to_string() } else { format!("`{name}`") };
                 Diagnostic::error(format!("{shown} points at `{local}`, which dies when this function returns"))
                     .with_code("E0862")
@@ -1796,7 +1796,15 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("a closure or sequence over a borrowed value lives only as long as that value (SL4), and the limit goes wherever the closure goes, inside a tuple or a struct too (SL5)")
             }
 
-            ScopeLimitedClosureEscapes { name, points_at: Some(local), returned: false } => {
+            ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Caller } => {
+                Diagnostic::error(format!("the closure stored in `{name}` outlives `{local}`, which it points at"))
+                    .with_code("E0862")
+                    .with_primary(self.span, format!("`{name}` is the caller's and outlives this call; `{local}` is lent only for the call"))
+                    .with_fix(format!("take `{local}` (`take {local}: ...`) so the closure can carry it, or build the closure from values it can keep"))
+                    .with_why("a closure kept past the call carries what it captured, but a borrowed parameter isn't this function's to give, so the closure could only point at it (SL4, SL5)")
+            }
+
+            ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Block } => {
                 let shown = if name == "<closure>" { "this closure".to_string() } else { format!("the closure in `{name}`") };
                 Diagnostic::error(format!("{shown} outlives `{local}`, which it points at"))
                     .with_code("E0862")

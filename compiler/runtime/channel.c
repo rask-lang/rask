@@ -665,7 +665,7 @@ int64_t rask_select_rotate(int64_t num_arms) {
 // - send_ptr: sends elem_size bytes from data_ptr
 // - recv_ptr: receives elem_size bytes into out_ptr
 
-int64_t rask_channel_new_ptr(int64_t elem_size, int64_t capacity, int64_t holds_rack,
+int64_t rask_channel_new_ptr(int64_t elem_size, int64_t capacity, int64_t cut_on_crossing,
                              const int32_t *owned, int64_t n_owned, int64_t elem_align) {
     (void)elem_align;
     if (elem_size <= 0) {
@@ -677,13 +677,13 @@ int64_t rask_channel_new_ptr(int64_t elem_size, int64_t capacity, int64_t holds_
     RaskChannel *ch = channel_alloc(elem_size, capacity);
     ch->owned = owned;
     ch->n_owned = n_owned;
-    ch->cuts = holds_rack != 0;
+    ch->cuts = cut_on_crossing != 0;
     return (int64_t)(intptr_t)ch;
 }
 
-int64_t rask_channel_new_unbuffered(int64_t elem_size, int64_t holds_rack,
+int64_t rask_channel_new_unbuffered(int64_t elem_size, int64_t cut_on_crossing,
                                     const int32_t *owned, int64_t n_owned, int64_t elem_align) {
-    return rask_channel_new_ptr(elem_size, 0, holds_rack, owned, n_owned, elem_align);
+    return rask_channel_new_ptr(elem_size, 0, cut_on_crossing, owned, n_owned, elem_align);
 }
 
 int64_t rask_channel_send_ptr(int64_t tx, int64_t data_ptr) {

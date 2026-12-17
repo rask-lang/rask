@@ -7019,20 +7019,17 @@ impl<'a> MirLowerer<'a> {
         // through to the guessing chain below, so this can only add precision.
         let recorded_prefix = self.ctx.recorded_prefix(expr.id).filter(|prefix| {
             // The one thing the record can't be trusted for: it's written
-            // before monomorphization, so a receiver still typed as a bare
-            // type parameter would mangle to `T_method`. Single uppercase
-            // letters are type parameters by rule (type.gradual/PC3), which
-            // is exactly the case to drop.
+            // before monomorphization, so a receiver still typed as one of
+            // this function's type parameters would mangle to `T_method`.
+            // Which names those are comes from the declarations, so
+            // `Output_method` is dropped as surely as `T_method` (#1566).
             //
             // Nothing else needs confirming. Requiring the type to also
             // declare the method in a stub sounded safer and wasn't — it
             // rejected `string.push_str`, which codegen has and no stub
             // declares, sending a call the checker had already resolved back
             // to the guessing chain.
-            let base = prefix.trim();
-            let mut chars = base.chars();
-            !matches!((chars.next(), chars.next()),
-                      (Some(c), None) if c.is_ascii_uppercase())
+            !self.ctx.is_own_type_param(prefix.trim())
         })
         // An integer method is declared once per width (stdlib/int.rk), and
         // the checker records the width it resolved on. The runtime has one

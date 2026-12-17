@@ -221,20 +221,6 @@ pub(crate) fn type_spelling(ty: &Type) -> Option<String> {
 /// A recorded type with the instance's arguments substituted in, or `None` if
 /// it still refers to something only the generic body knows.
 pub(crate) fn concretize(ty: &Type, type_args: &[Type], bindings: &HashMap<&str, &Type>) -> Option<Type> {
-    // A last-resort guess at whether a name is a type parameter, for the
-    // instances that reach here with no name list. `bindings` is the real
-    // answer and is checked first everywhere below.
-    //
-    // It is one uppercase letter, and it used to be the *only* test. That made
-    // every multi-letter parameter invisible: `Output`, `Item`, `Elem` carried
-    // through verbatim, and MIR then resolved the leftover name against real
-    // types. `Vec<Output>` inside `map_all<Item, Output>` got the layout of the
-    // stdlib struct `os.Output` and freed two of its string fields out of an
-    // i32 (#1247).
-    fn looks_like_type_param(name: &str) -> bool {
-        let mut chars = name.chars();
-        matches!((chars.next(), chars.next()), (Some(c), None) if c.is_ascii_uppercase())
-    }
     let all = |tys: &[Type]| tys.iter().map(|t| concretize(t, type_args, bindings)).collect::<Option<Vec<_>>>();
     let args_of = |args: &[GenericArg]| {
         args.iter()
@@ -247,23 +233,19 @@ pub(crate) fn concretize(ty: &Type, type_args: &[Type], bindings: &HashMap<&str,
         // The type parameter itself. Bound by name, which is the only thing
         // that says *which* parameter it is (#425).
         Type::UnresolvedNamed(name) => {
-            if let Some(bound) = bindings.get(name.as_str()) {
-                return Some((*bound).clone());
-            }
-            if !looks_like_type_param(name) {
-                // An ordinary named type, which this instance has nothing to
-                // say about.
-                return Some(ty.clone());
-            }
-            // No name list available: a single argument still pins it.
-            if type_args.len() == 1 { Some(type_args[0].clone()) } else { None }
+            // Every binding carries its parameter's name, so a name none of
+            // them binds is an ordinary named type, which this instance has
+            // nothing to say about. Guessing parameters by spelling made
+            // `Output` in `map_all<Item, Output>` read as the stdlib struct
+            // `os.Output` (#1247).
+            Some(bindings.get(name.as_str()).map_or_else(|| ty.clone(), |bound| (*bound).clone()))
         }
         // `Vec<T>` and friends, only when every argument came through concrete
         // (#814).
         Type::UnresolvedGeneric { name, args } => {
             // A parameter used as the *base* of a generic is one this instance
             // can't name a layout for, whatever it's called.
-            if bindings.contains_key(name.as_str()) || looks_like_type_param(name) {
+            if bindings.contains_key(name.as_str()) {
                 return None;
             }
             Some(Type::UnresolvedGeneric { name: name.clone(), args: args_of(args)? })

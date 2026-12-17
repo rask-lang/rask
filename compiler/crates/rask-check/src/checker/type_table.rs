@@ -33,6 +33,8 @@ enum BoundMode {
     Store,
     /// Does it hold a rack.
     Racks,
+    /// Does it hold a rack, or an `any` box whose value may.
+    Cut,
     /// Does it hold a `Local` box.
     LocalBoxes,
 }
@@ -2503,6 +2505,13 @@ impl TypeTable {
         self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Racks).is_some()
     }
 
+    /// Whether a value of this type has to be walked for racks to cut as it
+    /// leaves for another task (mem.racks/RK24): it holds a rack, or holds an
+    /// `any I` box, whose concrete value only its vtable knows (#2291).
+    pub fn cut_on_crossing(&self, ty: &Type) -> bool {
+        self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Cut).is_some()
+    }
+
     /// The node types of every rack a value of this type holds by value,
     /// however deep: `World { conns: Rack<Conn> }` gives `[Conn]`. A link
     /// owns nothing, so a rack it points into isn't held.
@@ -2658,9 +2667,10 @@ impl TypeTable {
             }
         }
         let generic = |base: &str, args: &[GenericArg], seen: &mut Vec<TypeId>| match base {
-            "Link" => (!matches!(mode, BoundMode::Racks | BoundMode::LocalBoxes)).then_some(TaskBound::Link),
+            "Link" => (!matches!(mode, BoundMode::Racks | BoundMode::Cut | BoundMode::LocalBoxes))
+                .then_some(TaskBound::Link),
             "Rack" => match mode {
-                BoundMode::Side | BoundMode::Racks => Some(TaskBound::Rack),
+                BoundMode::Side | BoundMode::Racks | BoundMode::Cut => Some(TaskBound::Rack),
                 BoundMode::Store => None,
                 // What was seen outside the rack was asked about its links
                 // too, so the nodes get a list of their own.
@@ -2697,6 +2707,7 @@ impl TypeTable {
             Type::Result { ok, err } => self
                 .task_bound_inner(ok, seen, mode)
                 .or_else(|| self.task_bound_inner(err, seen, mode)),
+            Type::InterfaceObject { .. } if mode == BoundMode::Cut => Some(TaskBound::Rack),
             _ => None,
         }
     }
