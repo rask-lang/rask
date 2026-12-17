@@ -1228,16 +1228,40 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why("resource types must be explicitly consumed — this prevents resource leaks")
             }
 
-            LinearOverwritten { name, consume } => {
-                let fix = match consume.first() {
+            LinearOverwritten { name, consume, via } => {
+                use crate::check::error::OverwriteVia;
+                let why = "a linear value is consumed exactly once; writing over it would throw the first one away unconsumed, which is the leak linearity rules out [mem.linear/L1]";
+                let consume_first = match consume.first() {
                     Some(call) => format!("consume it first: `{}`, then assign", call),
                     None => format!("consume `{}` before assigning a new value to it", name),
                 };
-                Diagnostic::error(format!("`{}` still holds a value that has to be consumed", name))
-                    .with_code("E0948")
-                    .with_primary(self.span, "assigning here drops the old value without consuming it")
-                    .with_fix(fix)
-                    .with_why("a linear value is consumed exactly once; writing over it would throw the first one away unconsumed, which is the leak linearity rules out [mem.linear/L1]")
+                let d = Diagnostic::error(format!("`{}` still holds a value that has to be consumed", name)).with_code("E0948");
+                match via {
+                    None => d
+                        .with_primary(self.span, "assigning here drops the old value without consuming it")
+                        .with_fix(consume_first),
+                    Some(OverwriteVia::Mutate { root, declared_at, whole: true }) => d
+                        .with_primary(self.span, "assigning here drops the caller's value without consuming it")
+                        .with_secondary(*declared_at, format!("`{}` is a `mutate` parameter: the caller still owns what it holds", root))
+                        .with_fix(format!(
+                            "take `{0}` with `take {0}` and return the new value, or have the caller consume the old one and pass the new one in",
+                            root
+                        )),
+                    Some(OverwriteVia::Mutate { root, declared_at, whole: false }) => d
+                        .with_primary(self.span, "assigning here drops the caller's value without consuming it")
+                        .with_secondary(*declared_at, format!("`{}` is a `mutate` parameter: the caller still owns what it holds", root))
+                        .with_fix(match consume.first() {
+                            Some(_) => consume_first,
+                            None => format!("move the old value out first (`let old = {}`), assign, then consume `old`", name),
+                        }),
+                    Some(OverwriteVia::Link { link }) => d
+                        .with_primary(self.span, format!("assigning here drops the value in `{}`'s node without consuming it", link))
+                        .with_fix(format!(
+                            "take the node out of its rack (`rack.take({})`), consume `{}` there, and insert the node again",
+                            link, name
+                        )),
+                }
+                .with_why(why)
             }
 
             ResourceNotConsumed { name, consume, maybe } => {

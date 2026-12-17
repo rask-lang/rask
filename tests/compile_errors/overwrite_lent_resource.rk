@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a resource assigned over through a `mutate` parameter or a link
+//
+// The old value is still the caller's, or still in the rack node, and has to
+// be consumed. Assigning over it dropped it unclosed: `g` below printed
+// `close 9` and never `close 1` (#2222). A local was already refused (E0948).
+// A field of a `mutate` parameter may be refilled once its old value was
+// taken out on every path; the legal forms come first.
+import memory.Rack
+import memory.Link
+
+@resource
+struct Conn { id: i64 }
+
+extend Conn {
+    func close(take self) -> void { println("close {self.id}") }
+    func renew(take self) -> Conn { return Conn(id: self.id + 10) }
+}
+
+struct Box2 { c: Conn, n: i64 }
+struct Holder { r: Vec<Conn>, n: i64 }
+struct Slot { conn: Conn, n: i64 }
+
+func close_all(take v: Vec<Conn>) {
+    v.consume(|take x: Conn| x.close())
+}
+
+func closed_then_refilled(mutate b: Box2) {
+    b.c.close()
+    b.c = Conn(id: 2)
+}
+
+func renewed(mutate b: Box2) {
+    b.c = b.c.renew()
+}
+
+func closed_on_both_branches(mutate b: Box2, flag: bool) {
+    if flag {
+        b.c.close()
+    } else {
+        b.c.close()
+    }
+    b.c = Conn(id: 4)
+}
+
+func swapped_out(mutate h: Holder) {
+    let old = h.r
+    ensure close_all(old)
+    h.r = Vec.new()
+}
+
+func plain_field(mutate h: Holder) {
+    h.n = 3
+}
+
+func whole(mutate c: Conn) {
+    // ERROR: `c` still holds a value that has to be consumed [E0948]
+    c = Conn(id: 9)
+}
+
+func whole_container(mutate r: Vec<Conn>) {
+    // ERROR: `r` still holds a value that has to be consumed [E0948]
+    r = Vec.new()
+}
+
+func container_field(mutate h: Holder) {
+    // ERROR: `h.r` still holds a value that has to be consumed [E0948]
+    h.r = Vec.new()
+}
+
+func closed_on_one_branch(mutate b: Box2, flag: bool) {
+    if flag {
+        b.c.close()
+    }
+    // ERROR: `b.c` still holds a value that has to be consumed [E0948]
+    b.c = Conn(id: 6)
+}
+
+func through_link_param(mutate a: Link<Slot>) {
+    // ERROR: `a.conn` still holds a value that has to be consumed [E0948]
+    a.conn = Conn(id: 3)
+}
+
+func main() {
+    mut r: Rack<Slot> = Rack.new()
+    ensure r.consume(|take s: Slot| s.conn.close())
+    let a = r.insert(Slot(conn: Conn(id: 1), n: 0))
+    // ERROR: `a.conn` still holds a value that has to be consumed [E0948]
+    a.conn = Conn(id: 2)
+}

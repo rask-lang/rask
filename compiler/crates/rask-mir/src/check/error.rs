@@ -390,6 +390,8 @@ pub enum OwnershipErrorKind {
         name: String,
         /// As in `ResourceNotConsumed`.
         consume: Vec<String>,
+        /// The place isn't this frame's own (#2222).
+        via: Option<OverwriteVia>,
     },
 
     /// Resource type not consumed before scope exit.
@@ -745,6 +747,16 @@ pub enum OwnershipErrorKind {
         inner: Box<OwnershipErrorKind>,
         inner_span: Span,
     },
+}
+
+/// How a frame reaches a place it writes a resource over without owning it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum OverwriteVia {
+    /// A `mutate` parameter: the caller gets it back. `whole` when the
+    /// place is the parameter itself, which can't be given away first.
+    Mutate { root: String, declared_at: Span, whole: bool },
+    /// A link: the place is in a rack node, and nothing takes it out.
+    Link { link: String },
 }
 
 /// Where a resource handed on by `ConsumeLentPart` still lives.

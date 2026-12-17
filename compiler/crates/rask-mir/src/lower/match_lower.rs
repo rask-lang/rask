@@ -2186,7 +2186,7 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// `p`, `p.inner`: a place written as a variable and its fields.
-    fn place_written(expr: &Expr) -> Option<String> {
+    pub(super) fn place_written(expr: &Expr) -> Option<String> {
         match &expr.kind {
             ExprKind::Ident(name) => Some(name.clone()),
             ExprKind::Field { object, field } => Some(format!("{}.{field}", Self::place_written(object)?)),

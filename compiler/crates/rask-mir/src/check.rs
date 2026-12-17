@@ -250,7 +250,7 @@ pub enum Finding {
     /// cloned, so neither can the closure.
     CarriesUncloneable { name: String, ty: String, at: Span },
     /// A value that has to be consumed written over while still held.
-    Overwritten { name: String, at: Span, consume: Vec<String> },
+    Overwritten { name: String, at: Span, consume: Vec<String>, via: Option<crate::check::error::OverwriteVia> },
     /// A field written over, or emptied, at `at` while a view of it is
     /// still read afterwards.
     ViewReplaced { view: crate::View, at: Span, given: Option<String> },
@@ -698,7 +698,7 @@ impl Frame<'_> {
         // reports it there.
         let unnamed = self.func.linear_locals.get(&l).is_some_and(|o| o.discarded.is_some());
         if !unnamed && owes(state.get(&l).copied()) != Owes::No {
-            report(Finding::Overwritten { name: self.name_of(l), at, consume: self.consume_of(l) });
+            report(Finding::Overwritten { name: self.name_of(l), at, consume: self.consume_of(l), via: None });
         }
     }
 
@@ -1829,7 +1829,7 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
 /// whole borrowed variable is `Frame::give`'s; this is every part below one,
 /// at any depth, traced back through the field reads to where it lives.
 fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
-    if func.moving_parts.is_empty() || func.blocks.is_empty() {
+    if (func.moving_parts.is_empty() && func.linear_writes.is_empty()) || func.blocks.is_empty() {
         return Vec::new();
     }
     let frame = move_frame(func, modes);
@@ -2002,12 +2002,16 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
             && at.is_some_and(|at| refilled(bi, si, root, at))
     };
     let mut found = Vec::new();
+    // Parts handed on, `(block, statement, root, offset)`: each empties
+    // that place until something is stored there again.
+    let mut takes: Vec<(usize, usize, LocalId, u32)> = Vec::new();
     for (bi, b) in func.blocks.iter().enumerate() {
         for (si, stmt) in b.statements.iter().enumerate() {
             let (handed, to): (Vec<&MirOperand>, Option<String>) = match &stmt.kind {
                 MirStmtKind::Call { func: callee, .. } => (frame.handed_on(&stmt.kind), Some(callee.name.clone())),
                 MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => {
                     if let Some((path, holder, root, at)) = holder(*interface_object) {
+                        takes.extend(at.map(|at| (bi, si, root, at)));
                         if !replaced(bi, si, &holder, root, at) {
                             found.push(Finding::GaveAwayPart { path, at: stmt.span, holder, to: None, returned: false });
                         }
@@ -2027,6 +2031,7 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
             };
             for l in handed.into_iter().filter_map(uses::operand_local) {
                 if let Some((path, holder, root, at)) = holder(l) {
+                    takes.extend(at.map(|at| (bi, si, root, at)));
                     if !returned && replaced(bi, si, &holder, root, at) {
                         continue;
                     }
@@ -2040,8 +2045,120 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
             }
         }
     }
+    found.extend(overwritten_in_place(func, &frame, &takes, &lands));
     found.dedup();
     found
+}
+
+/// A resource assigned over a place this frame doesn't own (#2222). The
+/// old value still had to be consumed: through a link nothing can take it
+/// out, a whole `mutate` parameter can't be given away (E0835), and a field
+/// of one must be taken out on every path before the new value lands.
+fn overwritten_in_place(
+    func: &MirFunction,
+    frame: &Frame,
+    takes: &[(usize, usize, LocalId, u32)],
+    lands: &dyn Fn(LocalId, u32, u32) -> (LocalId, u32, u32),
+) -> Vec<Finding> {
+    use crate::check::error::OverwriteVia;
+    let within = |s: Span, w: Span| s.file_id == w.file_id && w.start <= s.start && s.end <= w.end && s.start < s.end;
+    let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+    let preds = cfg::predecessors(func);
+    let mut found = Vec::new();
+    for w in &func.linear_writes {
+        for (bi, b) in func.blocks.iter().enumerate() {
+            for (si, stmt) in b.statements.iter().enumerate() {
+                let MirStmtKind::Store { addr, offset, store_size, .. } = &stmt.kind else { continue };
+                if !within(stmt.span, w.at) {
+                    continue;
+                }
+                let (root, lo, hi) = lands(*addr, *offset, *store_size);
+                let via = if func.local_ty(root).is_some_and(|t| t.as_link().is_some()) {
+                    OverwriteVia::Link { link: w.place.split('.').next().unwrap_or_default().to_string() }
+                } else if let Some((d, ParamMode::Mutate)) = frame.declared(root) {
+                    let name = frame.name_of(root);
+                    let whole = w.place == name;
+                    if !whole && emptied_before(func, &index, &preds, takes, lands, (bi, si), w.at, root, lo, hi) {
+                        continue;
+                    }
+                    OverwriteVia::Mutate { root: name, declared_at: d.at, whole }
+                } else {
+                    continue;
+                };
+                found.push(Finding::Overwritten {
+                    name: w.place.clone(),
+                    at: w.at,
+                    consume: w.consume.clone(),
+                    via: Some(via),
+                });
+            }
+        }
+    }
+    found
+}
+
+/// Every path from entry to statement `at` passes a take of `root`'s bytes
+/// in `[lo, hi)` with no store into them after it, other than `write`'s own.
+#[allow(clippy::too_many_arguments)]
+fn emptied_before(
+    func: &MirFunction,
+    index: &HashMap<BlockId, usize>,
+    preds: &HashMap<BlockId, Vec<BlockId>>,
+    takes: &[(usize, usize, LocalId, u32)],
+    lands: &dyn Fn(LocalId, u32, u32) -> (LocalId, u32, u32),
+    at: (usize, usize),
+    write: Span,
+    root: LocalId,
+    lo: u32,
+    hi: u32,
+) -> bool {
+    // `Some(true)` the statement empties the place, `Some(false)` it fills it.
+    let event = |bi: usize, si: usize| -> Option<bool> {
+        if takes.iter().any(|&(b, s, r, o)| (b, s, r) == (bi, si, root) && lo <= o && o < hi) {
+            return Some(true);
+        }
+        match &func.blocks[bi].statements[si].kind {
+            MirStmtKind::Call { func: callee, args, .. } if callee.name == crate::runtime_ops::FIELD_TAKE => {
+                let Some(MirOperand::Local(a)) = args.first() else { return None };
+                let size = match args.get(1) {
+                    Some(MirOperand::Constant(MirConst::Int(n))) => *n as u32,
+                    _ => return None,
+                };
+                let (r, tlo, thi) = lands(*a, 0, size);
+                (r == root && tlo <= lo && hi <= thi).then_some(true)
+            }
+            // The write's own other stores (one per field of a struct
+            // literal) are part of the same assignment.
+            MirStmtKind::Store { .. } if write.start <= func.blocks[bi].statements[si].span.start
+                && func.blocks[bi].statements[si].span.end <= write.end => None,
+            MirStmtKind::Store { addr, offset, store_size, .. } => {
+                let (r, slo, shi) = lands(*addr, *offset, *store_size);
+                (r == root && slo < hi && lo < shi).then_some(false)
+            }
+            _ => None,
+        }
+    };
+    let mut seen = HashSet::new();
+    let mut work = vec![at];
+    while let Some((bi, end)) = work.pop() {
+        match (0..end).rev().find_map(|si| event(bi, si)) {
+            Some(true) => continue,
+            Some(false) => return false,
+            None => {}
+        }
+        let block = func.blocks[bi].id;
+        if block == func.entry_block {
+            return false;
+        }
+        for p in preds.get(&block).into_iter().flatten() {
+            if let Some(&pi) = index.get(p) {
+                if seen.insert(pi) {
+                    work.push((pi, func.blocks[pi].statements.len()));
+                }
+            }
+        }
+    }
+    true
 }
 
 fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {

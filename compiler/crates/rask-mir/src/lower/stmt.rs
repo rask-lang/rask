@@ -854,6 +854,14 @@ impl<'a> MirLowerer<'a> {
                 if same_place(target, value) {
                     return Ok(());
                 }
+                // The ownership check judges whether the old value could
+                // still be there; a place this frame owns it reads by name.
+                if let Some(ty) = self.ctx.lookup_raw_type(target.id).filter(|t| self.ctx.type_defs.is_linear_value(t)) {
+                    if let Some(place) = Self::place_written(target) {
+                        let consume = self.ctx.type_defs.consume_calls(&ty, &place);
+                        self.builder.note_linear_write(crate::LinearWrite { at: stmt.span, place, consume });
+                    }
+                }
                 let (val_op, val_ty) = self.lower_moved_value(value)?;
                 // Before any widening into `T?`: a link stored into a slot is
                 // registered as the link, not as the optional around it.
