@@ -4,9 +4,8 @@
 // is a task that answers each request with what it saw, so every assertion is
 // about what actually went over the wire.
 //
-// `http.serve` isn't here: a `using Multitasking` block waits for its tasks,
-// and a cancelled `serve` never returns (#1606), so a test that starts
-// one can't end.
+// `http.serve` runs until its task is cancelled; the last tests check that a
+// cancel ends it, or the Multitasking block would wait forever (#1606).
 //
 // `HttpClient.request` sends only the client's default headers, not the
 // request's own, and `with_timeout`/`with_max_redirects` do nothing yet
@@ -20,6 +19,8 @@ import http.{post, put, delete, request}
 import http.{HttpClient, Request, Response, Method, HttpError}
 import net
 import net.TcpConnection
+import io.IoError
+import async.Channel
 import time
 import time.Duration
 
@@ -129,6 +130,26 @@ test "a client with no server to talk to gets an HttpError" {
     let _ = l.close()
     assert HttpClient.new().get("http://{addr}/") is HttpError
     assert post("http://{addr}/", "x") is HttpError
+}
+
+func hello(req: Request) -> Response {
+    return Response.ok("hello {req.url}")
+}
+
+test "a cancelled serve returns, so the block that started it can end" {
+    let (tx, rx) = Channel<bool>.buffered(1)
+    using Multitasking {
+        let addr = free_addr()
+        let server = spawn {
+            let result = http.serve(addr, hello)
+            tx.send(result is HttpError.Io(IoError.Cancelled))!
+        }
+        ensure server.cancel()
+        assert wait_until_up(addr)
+        assert http.get("http://{addr}/x")!.body == "hello /x"
+    }
+    // The block ended, so serve returned; this says it returned the cancel.
+    assert rx.receive()!
 }
 
 func free_addr() -> string {

@@ -39,8 +39,8 @@ func echo(req: Request) -> Response {
 test "serve reports an address it can't listen on" {
     using Multitasking {
         let result = http.serve("not an address", echo)
-        if result is HttpError.Io(msg) {
-            assert msg == "listen failed"
+        if result is HttpError.ConnectionFailed(msg) {
+            assert msg == "failed to bind not an address"
         } else {
             assert false
         }

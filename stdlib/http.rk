@@ -262,7 +262,7 @@ public enum HttpError {
     InvalidUrl(string)
     InvalidResponse(string)
     TooManyRedirects
-    Io(string)
+    Io(IoError)
 }
 
 extend HttpError {
@@ -273,7 +273,7 @@ extend HttpError {
             HttpError.InvalidUrl(msg) => return "invalid URL: {msg}"
             HttpError.InvalidResponse(msg) => return "invalid response: {msg}"
             HttpError.TooManyRedirects => return "too many redirects"
-            HttpError.Io(msg) => return "I/O error: {msg}"
+            HttpError.Io(e) => return "I/O error: {e.message()}"
         }
     }
 }
@@ -447,7 +447,7 @@ extend ReadFailure {
     // wrong is an invalid response.
     func http_error(take self) -> HttpError {
         match self {
-            ReadFailure.Io(e) => return HttpError.Io(e.message())
+            ReadFailure.Io(e) => return HttpError.Io(e)
             ReadFailure.Malformed(m) => return HttpError.InvalidResponse(m)
         }
     }
@@ -817,8 +817,10 @@ public struct HttpServer {
 
 extend HttpServer {
     public func accept(self) -> (Request, Responder) or HttpError {
-        let conn = self.listener.accept() catch _ => {
-            return HttpError.Io("accept failed")
+        // The listener's own error, so a cancel stays `IoError.Cancelled`
+        // and `serve` can tell it from one bad connection.
+        let conn = self.listener.accept() catch e => {
+            return HttpError.Io(e)
         }
         // No responder is handed out on the failure paths, so nothing
         // downstream would ever close this connection. Close it here or the
@@ -860,7 +862,7 @@ extend Responder {
         let sent = self.conn.write_text(format_http_response(response))
         let _ = self.conn.close()
         sent catch e => {
-            return HttpError.Io("could not send the response: {e.message()}")
+            return HttpError.Io(e)
         }
         return
     }
@@ -889,17 +891,20 @@ extend http {
     /// Requires an active `using Multitasking { ... }` scope in the process
     /// (transitively reaches `spawn`).
     public func serve(addr: string, take handler: func(Request) -> Response) -> void or HttpError {
-        mut server = http.listen(addr) catch _ => {
-            return HttpError.Io("listen failed")
-        }
+        mut server = try http.listen(addr)
         ensure server.close()
         loop {
             // Each task gets a handler of its own, since the next request
             // needs one too. Cloned before accept: nothing may come between
             // accept handing back the responder and the task that answers it.
             let h = handler.clone()
-            // A failed accept drops this connection, not the server.
-            let (req, responder) = server.accept() catch _ => {
+            // A failed accept drops this connection, not the server. A
+            // cancel ends the server: every later accept would fail the same
+            // way, so retrying it would spin forever (std.http/S4).
+            let (req, responder) = server.accept() catch e => {
+                if e is HttpError.Io(IoError.Cancelled) {
+                    return e
+                }
                 continue
             }
             // The task carries `req` and `responder` away, so it never reads
