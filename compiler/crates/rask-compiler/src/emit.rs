@@ -473,8 +473,6 @@ fn emit_inner(
     write_companion(obj_path, "va", variadic.iter().map(|w| w.source.as_str()).collect::<String>())?;
     write_companion(obj_path, "macro", macros.plain.iter().map(|w| w.source.as_str()).collect::<String>())?;
     codegen.declare_extern_functions(&extern_sigs, &input.mono.struct_layouts).map_err(fail)?;
-    let mut vtables = collect_vtables(&functions, input.mono);
-    add_boxed_self_shims(&mut functions, &mut vtables);
     codegen.declare_functions(input.mono, &functions).map_err(fail)?;
     codegen.register_strings(&functions).map_err(fail)?;
     codegen.register_comptime_globals(&input.folded.data).map_err(fail)?;
@@ -486,6 +484,7 @@ fn emit_inner(
     codegen.set_inline_regions(pipeline.inline_regions);
     codegen.set_field_types(field_types).map_err(fail)?;
 
+    let vtables = collect_vtables(&functions, input.mono);
     if !vtables.is_empty() {
         codegen.register_vtables(&vtables).map_err(fail)?;
     }
@@ -704,25 +703,6 @@ pub(crate) fn checked_extern_type(ty: &rask_ast::ty::TypeExpr, types: &rask_chec
         ty = underlying.clone();
     }
     ty
-}
-
-/// Points each vtable slot whose body takes `self` as a register-sized value
-/// at a shim that reads it out of the box first, and adds the shims. A call
-/// through a vtable hands over the box's address as `self` (#1778).
-fn add_boxed_self_shims(functions: &mut Vec<MirFunction>, vtables: &mut [rask_codegen::vtable::VTableInfo]) {
-    let mut shims: std::collections::BTreeMap<String, MirFunction> = Default::default();
-    for method in vtables.iter_mut().flat_map(|vt| vt.methods.iter_mut()) {
-        let shim = rask_mir::vtable_layout::boxed_self_shim_name(&method.func_name);
-        if !shims.contains_key(&shim) {
-            let Some(body) = functions.iter().find(|f| f.name == method.func_name) else { continue };
-            if !rask_mir::vtable_layout::needs_boxed_self_shim(body) {
-                continue;
-            }
-            shims.insert(shim.clone(), rask_mir::vtable_layout::boxed_self_shim(body));
-        }
-        method.func_name = shim;
-    }
-    functions.extend(shims.into_values());
 }
 
 /// One vtable per (concrete type, interface) pair some `InterfaceBox` builds.
