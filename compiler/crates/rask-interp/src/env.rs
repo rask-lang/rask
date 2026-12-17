@@ -35,6 +35,16 @@ pub enum Slot {
 }
 
 /// Wrap a value in fresh storage.
+/// A closure's own copy of a captured value. A link in it is an edge the
+/// rack nulls on delete, as it would a field's (#1821).
+pub fn captured_slot(value: Value) -> Slot {
+    let copy = slot(value);
+    if let Slot::Var(c) = &copy {
+        crate::rack::register_captured_link(c);
+    }
+    copy
+}
+
 pub fn slot(value: Value) -> Slot {
     let watched = crate::rack::may_hold_value_links(&value);
     let cell = Arc::new(Mutex::new(value));
@@ -331,7 +341,7 @@ impl Environment {
                 let cell = if scope.lent.contains(name) {
                     cell.clone()
                 } else {
-                    slot(cell.get().unwrap_or(Value::Unit))
+                    captured_slot(cell.get().unwrap_or(Value::Unit))
                 };
                 captured.insert(name.clone(), cell);
             }

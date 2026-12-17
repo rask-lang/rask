@@ -66,6 +66,12 @@ RASK_PANICS void rask_closure_refuse_crossing(void *closure_base);
 void  rask_closure_free(void *ptr);
 void *rask_closure_clone(const void *ptr);
 void  rask_closure_retain_env(void *copy);
+// A closure environment carries copies of the links it captured, in slots of
+// its own, so the rack has to know them: delete nulls them like any other
+// (#1821). Recorded once the captures are stored, forgotten when it is freed.
+void  rask_closure_register_links(void *ptr);
+void  rask_link_register_owned(char *base, const int32_t *entries, int64_t count);
+void  rask_link_forget_owned(char *base, const int32_t *entries, int64_t count);
 
 // A trait object's block: `[refs | value...]`, with the fat pointer's data half
 // pointing at the value. See `rask_box_alloc` in alloc.c for why it counts.
@@ -981,6 +987,9 @@ void    **rask_vec_link_edges(RaskVec *v);
 // Links inside container elements of struct type (`Vec<Cursor>`): the element
 // map's `RASK_OWNED_LINK` entries say where they sit, tag guards included.
 void      rask_elem_links(char *elem, const RaskElemStrs *strs, RaskLinkSlotFn fn, void *ctx);
+// The same walk over a bare owned-entry list, such as a closure environment's.
+void      rask_owned_links(char *base, const int32_t *entries, int64_t count,
+                           RaskLinkSlotFn fn, void *ctx);
 // Each vector or map an element owns, with its kind (`RASK_OWNED_VEC` or
 // `RASK_OWNED_MAP`), under the same tag guards as its links.
 typedef void (*RaskContainerSlotFn)(void **slot, uint32_t kind, void *ctx);

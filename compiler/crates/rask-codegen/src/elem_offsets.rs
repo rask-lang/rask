@@ -153,13 +153,27 @@ pub fn box_owned_offsets(ty: &MirType, shapes: Shapes<'_>) -> Option<Vec<i32>> {
 /// What a closure environment owns, and where: each capture the environment
 /// owns (`ClosureCapture::owns`) described at its slot. Offsets are from the
 /// environment's start, which is what `rask_closure_free` walks from.
+///
+/// A captured link is the environment's own slot, so it is listed even at the
+/// top level, where a container element's isn't: the closure records it when
+/// made and forgets it when freed (#1821).
 pub fn env_owned_offsets(captures: &[rask_mir::ClosureCapture], shapes: Shapes<'_>) -> Option<Vec<i32>> {
     let mut out = Vec::new();
     for c in captures {
         let Some(ty) = &c.owns else { continue };
-        describe(ty, fit_offset(c.offset as i32)?, shapes, 0, None, &mut out)?;
+        let at = fit_offset(c.offset as i32)?;
+        match ty {
+            MirType::Link(_) => out.push(entry(at, KIND_LINK)),
+            MirType::Option(inner) if inner.is_niche_payload() => out.push(entry(at, KIND_LINK)),
+            _ => describe(ty, at, shapes, 0, None, &mut out)?,
+        }
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// Whether an owned-entry list names a link slot anywhere, guarded or not.
+pub fn names_links(entries: &[i32]) -> bool {
+    entries.iter().any(|e| ((*e as u32) >> KIND_SHIFT) as i32 == KIND_LINK)
 }
 
 /// What a value of type `ty` at offset `base` owns, appended to `out`.

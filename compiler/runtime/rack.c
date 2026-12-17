@@ -820,6 +820,27 @@ void rask_link_forget(void **slot) {
     if (!rask_link_is_none(old)) edge_unregister(RACK_EDGE_SLOT, slot, old);
 }
 
+static void owned_slot_register(void **slot, void *ctx) {
+    (void)ctx;
+    if (!rask_link_is_none(*slot)) edge_register(RACK_EDGE_SLOT, slot, *slot);
+}
+
+static void owned_slot_forget(void **slot, void *ctx) {
+    (void)ctx;
+    rask_link_forget(slot);
+}
+
+// Record, and later forget, the link slots an owned-entry list names: a
+// closure environment's captures, which sit in a block of their own rather
+// than in a struct the frame registered.
+void rask_link_register_owned(char *base, const int32_t *entries, int64_t count) {
+    if (base && entries) rask_owned_links(base, entries, count, owned_slot_register, NULL);
+}
+
+void rask_link_forget_owned(char *base, const int32_t *entries, int64_t count) {
+    if (base && entries) rask_owned_links(base, entries, count, owned_slot_forget, NULL);
+}
+
 // The container half of the same thing: a field holding a `Vec`/`Map` of links
 // is overwritten, so the container it held is about to be nobody's. Its records
 // name it by address and live on the targets, which have no way to find out

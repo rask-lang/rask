@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure that carries a link out of its frame, bare or inside a struct,
+// keeps a copy of it in its own environment. Nothing recorded that copy, so
+// `delete` left it naming the freed node, and once an insert reused the slot
+// the closure read the new node's id (#1821). The environment is storage like
+// a field: delete nulls its copy too, a clone's copy as well, and a freed
+// closure takes its record with it.
+
+import memory.Link
+import memory.Rack
+
+struct Leaf {
+    id: i32
+}
+
+struct Cursor {
+    at: Link<Leaf>?
+}
+
+func id_of(x: Link<Leaf>?) -> i32 {
+    if x? as l {
+        return l.id
+    }
+    return -1
+}
+
+func in_struct(x: Link<Leaf>) -> func() -> i32 {
+    let c = Cursor(at: x)
+    return || id_of(c.at)
+}
+
+func bare(x: Link<Leaf>?) -> func() -> i32 {
+    return || id_of(x)
+}
+
+func churn(x: Link<Leaf>) -> i32 {
+    mut total = 0
+    for i in 0..20 {
+        let f = bare(x)
+        total += f()
+    }
+    return total
+}
+
+test "a link inside a captured struct" {
+    mut rack: Rack<Leaf> = Rack.new()
+    let a = rack.insert(Leaf(id: 1))
+    let f = in_struct(a)
+    assert f() == 1
+    rack.delete(a)
+    assert f() == -1
+    let _b = rack.insert(Leaf(id: 2))
+    assert f() == -1
+}
+
+test "a captured optional link, and a clone of the closure" {
+    mut rack: Rack<Leaf> = Rack.new()
+    let a = rack.insert(Leaf(id: 1))
+    let f = bare(a)
+    let g = f.clone()
+    assert g() == 1
+    rack.delete(a)
+    let _b = rack.insert(Leaf(id: 2))
+    assert f() == -1
+    assert g() == -1
+}
+
+test "closures freed before the delete" {
+    mut rack: Rack<Leaf> = Rack.new()
+    let a = rack.insert(Leaf(id: 3))
+    assert churn(a) == 60
+    rack.delete(a)
+    let b = rack.insert(Leaf(id: 4))
+    assert b.id == 4
+}
+
+test "closures in a vector" {
+    mut rack: Rack<Leaf> = Rack.new()
+    let a = rack.insert(Leaf(id: 5))
+    mut fs: Vec<func() -> i32> = Vec.new()
+    fs.push(bare(a))
+    fs.push(in_struct(a))
+    fs.remove(0)
+    rack.delete(a)
+    let _b = rack.insert(Leaf(id: 6))
+    assert fs[0]() == -1
+}

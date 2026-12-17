@@ -1888,7 +1888,7 @@ impl Value {
                 let env: HashMap<String, crate::env::Slot> = captured_env.iter()
                     .map(|(k, v)| {
                         let slot = if carried.contains(k) && !lent.contains(k) {
-                            crate::env::slot(v.get().unwrap_or(Value::Unit).deep_clone())
+                            crate::env::captured_slot(v.get().unwrap_or(Value::Unit).deep_clone())
                         } else {
                             v.clone()
                         };

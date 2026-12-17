@@ -437,6 +437,21 @@ pub fn register_var(cell: &Arc<Mutex<Value>>, old: Option<&Value>, value: &Value
     }
 }
 
+/// A closure carried a copy of a link out of its frame. Its environment is
+/// storage like a field, so delete nulls the copy (#1821). A bare link in a
+/// local is a root the checker guards; one in a closure it can't follow.
+pub fn register_captured_link(cell: &Arc<Mutex<Value>>) {
+    if !links_possible() {
+        return;
+    }
+    let value = cell.lock().unwrap().clone();
+    if let Some((rack_id, target)) = any_link(&value) {
+        if let Some(rack) = crate::value::rack_by_id(rack_id) {
+            rack.lock().unwrap().register_backlink(&target, Backlink::Var(Arc::downgrade(cell)));
+        }
+    }
+}
+
 /// Record an edge inserted into an index. Same one-per-(map, target) shape as
 /// `register_element`; `old` is the displaced value when a key is overwritten.
 pub fn register_entry(
@@ -838,7 +853,12 @@ fn fix_holders(holders: &[Backlink], rack_id: u32, node: &Arc<Mutex<StructData>>
             Backlink::Var(w) => {
                 if let Some(cell) = w.upgrade() {
                     let current = cell.lock().unwrap().clone();
-                    if let Some(fixed) = tuple_nulled(&current, rack_id, node) {
+                    // A closure's own copy of a captured link
+                    // (`register_captured_link`).
+                    if is_link_to(&current, rack_id, node) {
+                        EDGES_FIXED.fetch_add(1, Ordering::Relaxed);
+                        *cell.lock().unwrap() = Value::none();
+                    } else if let Some(fixed) = tuple_nulled(&current, rack_id, node) {
                         *cell.lock().unwrap() = fixed;
                     }
                 }

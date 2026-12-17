@@ -2946,7 +2946,9 @@ impl<'a> FunctionBuilder<'a> {
         // What the environment owns, as the header's entry list: the closure
         // is dropped and cloned by whoever holds it, which is usually not this
         // frame, so the block says it itself.
-        let (entries, count) = match crate::elem_offsets::env_owned_offsets(captures, ctx.shapes()) {
+        let env_offsets = crate::elem_offsets::env_owned_offsets(captures, ctx.shapes());
+        let holds_links = env_offsets.as_ref().is_some_and(|offs| crate::elem_offsets::names_links(offs));
+        let (entries, count) = match env_offsets {
             Some(offs) => {
                 let list = Self::element_offsets_global(builder, &offs, ctx).ok_or_else(|| {
                     CodegenError::UnsupportedFeature(format!(
@@ -2971,6 +2973,13 @@ impl<'a> FunctionBuilder<'a> {
                 builder, func_ptr, &env_layout, ctx.var_map, entries, count, task_bound,
             )?
         };
+        // The environment's copies of captured links are slots the rack must
+        // null on delete, like a struct field's (#1821).
+        if holds_links {
+            let reg = ctx.func_refs.get("rask_closure_register_links")
+                .ok_or_else(|| CodegenError::FunctionNotFound("rask_closure_register_links".to_string()))?;
+            builder.ins().call(*reg, &[closure_ptr]);
+        }
 
         let var = ctx.var_map.get(dst)
             .ok_or_else(|| CodegenError::UnsupportedFeature(

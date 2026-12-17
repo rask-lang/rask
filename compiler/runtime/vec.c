@@ -1276,6 +1276,11 @@ void rask_elem_links(char *elem, const RaskElemStrs *strs, RaskLinkSlotFn fn, vo
     if (strs) links_walk_from(elem, strs->offsets, strs->count, fn, ctx);
 }
 
+void rask_owned_links(char *base, const int32_t *entries, int64_t count,
+                      RaskLinkSlotFn fn, void *ctx) {
+    links_walk_from(base, entries, count, fn, ctx);
+}
+
 static void containers_walk_from(char *elem, const int32_t *entries, int64_t count,
                                  RaskContainerSlotFn fn, void *ctx) {
     if (!elem || !entries) return;
