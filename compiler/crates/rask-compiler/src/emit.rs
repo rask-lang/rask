@@ -786,7 +786,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
         .iter()
         .map(|f| {
             use rask_mir::check::{views::Owner, Finding};
-            let mut found = rask_mir::check::check(f, &modes);
+            let mut found = rask_mir::check::check(f, &modes, target);
             found.extend(rask_mir::check::views::check(f, &modes, &program, target));
             // `let m = n` with `n` a box view is one mistake: `m` never
             // freeing the box is what giving it to `m` would mean.
@@ -998,7 +998,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (K::LinearCaptureCarried { name, ty: Some(ty).filter(|t| !t.is_empty()) }, at)
                 }
                 Finding::CarriesUncloneable { name, ty, at } => (K::CarriesUncloneable { captured: name, ty }, at),
-                Finding::Overwritten { name, at, consume } => (K::LinearOverwritten { name, consume }, at),
+                Finding::Overwritten { name, at, consume, through } => (K::LinearOverwritten { name, consume, through }, at),
                 Finding::CommitDeferred { name, at, acquired_at, ensure: true, consume } => {
                     (K::EnsureConsumesNothing { name, acquired_at, consume }, at)
                 }

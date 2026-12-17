@@ -24,6 +24,7 @@ use rask_ast::Span;
 use crate::analysis::{cfg, uses};
 use crate::operand::BinOp;
 mod debts;
+mod overwrites;
 pub mod error;
 pub mod lost_writes;
 pub mod views;
@@ -213,7 +214,9 @@ pub enum Finding {
     /// cloned, so neither can the closure.
     CarriesUncloneable { name: String, ty: String, at: Span },
     /// A value that has to be consumed written over while still held.
-    Overwritten { name: String, at: Span, consume: Vec<String> },
+    /// `through` is the link or element the place is reached through, which
+    /// nothing can move the old value out of.
+    Overwritten { name: String, at: Span, consume: Vec<String>, through: Option<crate::Through> },
     /// A field written over, or emptied, at `at` while a view of it is
     /// still read afterwards.
     /// `gone` when the write is the whole value freed or given away.
@@ -669,7 +672,7 @@ impl Frame<'_> {
         // reports it there.
         let unnamed = self.func.linear_locals.get(&l).is_some_and(|o| o.discarded.is_some());
         if !unnamed && owes(state.get(&l).copied()) != Owes::No {
-            report(Finding::Overwritten { name: self.name_of(l), at, consume: self.consume_of(l) });
+            report(Finding::Overwritten { name: self.name_of(l), at, consume: self.consume_of(l), through: None });
         }
     }
 
@@ -1439,7 +1442,7 @@ fn ensure_needs(frame: &Frame, index: &HashMap<BlockId, usize>) -> Vec<Finding> 
 }
 
 /// What the check finds wrong in one function.
-pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
+pub fn check(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> Vec<Finding> {
     let name = |l: LocalId| func.locals.iter().find(|x| x.id == l).and_then(|x| x.name.clone()).unwrap_or_default();
     let carried: Vec<Finding> = func
         .borrowed_captures
@@ -1456,7 +1459,7 @@ pub fn check(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
             }
         })
         .collect();
-    let mut found: Vec<Finding> = check_moves(func, modes)
+    let mut found: Vec<Finding> = check_moves(func, modes, target)
         .into_iter()
         .map(|f| match f {
             Finding::UseAfterMove(u) if !u.maybe && func.discards.contains(&u.moved) => {
@@ -1957,8 +1960,12 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
     found
 }
 
-fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
-    if (func.moving_locals.is_empty() && func.linear_locals.is_empty()) || func.blocks.is_empty() {
+fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> Vec<Finding> {
+    // A write over a `mutate` parameter's resource is checked in a function
+    // with no linear variable of its own.
+    let nothing_linear =
+        func.moving_locals.is_empty() && func.linear_locals.is_empty() && func.linear_writes.is_empty();
+    if nothing_linear || func.blocks.is_empty() {
         return Vec::new();
     }
     let frame = move_frame(func, modes);
@@ -2025,6 +2032,7 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         }
     }
     found.extend(debts::unpaid(&frame, &index, &never));
+    found.extend(overwrites::written_over(&frame, &index, &never, target));
     // `let b = make_body(w)` before `ensure w.destroy()` puts `w`'s cleanup
     // after `b`'s, so it runs first and `b`'s reads a destroyed `w`. That is
     // the window's mistake, said there once.

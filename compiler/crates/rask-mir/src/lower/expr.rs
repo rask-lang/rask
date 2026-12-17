@@ -3370,7 +3370,7 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// A field or element path as written, for messages: `p.a`, `v[i].c`.
-    fn place_text(expr: &Expr) -> String {
+    pub(super) fn place_text(expr: &Expr) -> String {
         match &expr.kind {
             ExprKind::Ident(n) => n.to_string(),
             ExprKind::Field { object, field } => format!("{}.{field}", Self::place_text(object)),

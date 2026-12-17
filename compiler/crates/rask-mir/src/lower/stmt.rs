@@ -162,6 +162,54 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
+    /// mem.linear/L1: `place = value` over a place that may still hold a
+    /// value to consume, when the place isn't a plain variable the move
+    /// check follows: a field, a `mutate` parameter, a link's or an
+    /// element's field. The check refuses it unless the old value was moved
+    /// out first (#2222). A whole element (`v[i] = x`) is E0823's.
+    fn note_linear_write(&mut self, target: &Expr, value: &MirOperand) {
+        let tracked = match &target.kind {
+            ExprKind::Field { .. } => true,
+            ExprKind::Ident(name) => self.meta(name).is_some_and(|m| m.assigns_through),
+            _ => false,
+        };
+        if !tracked {
+            return;
+        }
+        let Some(ty) = self.ctx.lookup_raw_type(target.id).map(std::borrow::Cow::into_owned) else { return };
+        if !self.ctx.type_defs.release_loses(&ty) {
+            return;
+        }
+        let shown = Self::place_text(target);
+        let mut through = None;
+        let mut cur = target;
+        while let ExprKind::Field { object, .. } = &cur.kind {
+            let link = self.ctx.lookup_raw_type(object.id).is_some_and(|t| self.ctx.is_link_type(&t));
+            if through.is_none() && link {
+                through = Some(crate::Through::Link(Self::place_text(object)));
+            } else if through.is_none() && matches!(object.kind, ExprKind::Index { .. }) {
+                through = Some(crate::Through::Element(Self::place_text(object)));
+            }
+            cur = object;
+        }
+        if matches!(target.kind, ExprKind::Ident(_)) {
+            through = Some(crate::Through::Caller);
+        } else if through.is_none() && !matches!(cur.kind, ExprKind::Ident(_)) {
+            through = Some(crate::Through::Element(Self::place_text(cur)));
+        }
+        // A part of a `mutate` parameter can be moved out (`let old = h.c`)
+        // but not consumed in place: `h.c.close()` gives away part of a
+        // borrow. Offer only the move-out form there.
+        let borrowed_root = matches!(&cur.kind, ExprKind::Ident(root) if self.meta(root).is_some_and(|m| m.assigns_through));
+        let consume = if borrowed_root { Vec::new() } else { self.ctx.type_defs.consume_calls(&ty, &shown) };
+        let value = match value {
+            MirOperand::Local(l) => Some(*l),
+            _ => None,
+        };
+        let at = self.builder.current_span();
+        self.builder.note_linear_write(crate::LinearWrite { value, at, shown, consume, through });
+    }
+
     /// Strip derefs that are borrows through a transparent `Owned`, leaving a
     /// raw-pointer deref alone. `Owned<T>` is `T` to the checker, so `*p` names
     /// the same storage as `p`; treating it as a place of its own left the
@@ -876,6 +924,7 @@ impl<'a> MirLowerer<'a> {
                     Some(pt) => self.wrap_for_option_place(val_op, val_ty, pt),
                     None => (val_op, val_ty),
                 };
+                self.note_linear_write(target, &val_op);
                 // The container this place *held* is about to be nobody's, and
                 // its records name it by address on every target it points at.
                 // Drop them before the store — a target deleted later would

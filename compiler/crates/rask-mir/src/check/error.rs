@@ -399,6 +399,9 @@ pub enum OwnershipErrorKind {
         name: String,
         /// As in `ResourceNotConsumed`.
         consume: Vec<String>,
+        /// The link or element `name` is reached through: the old value
+        /// can't be moved out of it, so no order of statements fixes this.
+        through: Option<crate::Through>,
     },
 
     /// Resource type not consumed before scope exit.

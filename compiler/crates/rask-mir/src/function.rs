@@ -104,6 +104,35 @@ pub struct FieldDebt {
     pub ty: String,
 }
 
+/// `place = value` where `place` may still hold a value that must be
+/// consumed (mem.linear/L1). The check finds the store by `value` and the
+/// span, and refuses it unless the old value was moved out first.
+#[derive(Debug, Clone)]
+pub struct LinearWrite {
+    /// What the store writes; `None` for a constant (`h.c = none`).
+    pub value: Option<LocalId>,
+    pub at: rask_ast::Span,
+    /// The place as written: `h.c`.
+    pub shown: String,
+    /// The calls that consume the old value, as the fix should spell them.
+    pub consume: Vec<String>,
+    /// What the place is reached through, when the old value can't be
+    /// moved out of it, so the write is always refused.
+    pub through: Option<Through>,
+}
+
+/// What a place is reached through, as written.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Through {
+    /// The place is a whole `mutate` parameter: the caller owns the value,
+    /// and this function can't hand it on to consume it.
+    Caller,
+    /// `a` in `a.conn`: a link, and the place is in its node.
+    Link(String),
+    /// `v[i]` in `v[i].conn`.
+    Element(String),
+}
+
 /// A `Heap` freed by `drop`.
 #[derive(Debug, Clone)]
 pub struct HandDrop {
@@ -387,6 +416,10 @@ pub struct MirFunction {
     /// Linear variables that owe field by field: each resource inside a
     /// plain struct is its own debt, paid when that field is given away.
     pub field_debts: Vec<FieldDebt>,
+    /// Writes over a place that may still hold a value to consume and that
+    /// isn't a plain variable: `h.c = v`, `c = v` on a `mutate` parameter,
+    /// `link.c = v`.
+    pub linear_writes: Vec<LinearWrite>,
     /// The generic declaration and type arguments this function is a copy
     /// of. A mistake found in a copy whose type arguments must be consumed
     /// is reported at the call that chose them.

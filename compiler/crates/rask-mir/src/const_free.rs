@@ -216,6 +216,7 @@ fn build(owned: &[(String, Release, MirType)]) -> MirFunction {
         branch_results: Default::default(),
         moving_parts: Default::default(),
         field_debts: Default::default(),
+        linear_writes: Default::default(),
         instance: None,
             scopes: Default::default(),
             local_scopes: Default::default(),

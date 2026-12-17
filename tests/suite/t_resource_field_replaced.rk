@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Writing a new resource over a field is fine once the old one is out of
+// it on every path: moved out by `let`, or closed in place through a
+// `mutate` parameter (#2222). Each old value is closed exactly once.
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self, mutate log: Vec<i64>) -> void {
+        log.push(self.id)
+    }
+}
+
+struct Holder {
+    n: i64
+    c: Conn
+}
+
+func swap_local(mutate log: Vec<i64>) -> void {
+    mut h = Holder(n: 0, c: Conn(id: 1))
+    let old = h.c
+    old.close(mutate log)
+    h.c = Conn(id: 2)
+    h.c.close(mutate log)
+}
+
+func swap_param_moved(mutate h: Holder, mutate log: Vec<i64>) -> void {
+    let old = h.c
+    old.close(mutate log)
+    h.c = Conn(id: 3)
+}
+
+func swap_param_closed(mutate h: Holder, mutate log: Vec<i64>) -> void {
+    h.c.close(mutate log)
+    h.c = Conn(id: 4)
+}
+
+func swap_on_both_paths(mutate h: Holder, b: bool, mutate log: Vec<i64>) -> void {
+    if b {
+        h.c.close(mutate log)
+    } else {
+        let old = h.c
+        old.close(mutate log)
+    }
+    h.c = Conn(id: 5)
+}
+
+func run(mutate log: Vec<i64>) -> void {
+    swap_local(mutate log)
+    mut h = Holder(n: 0, c: Conn(id: 10))
+    ensure h.c.close(mutate log)
+    swap_param_moved(mutate h, mutate log)
+    swap_param_closed(mutate h, mutate log)
+    swap_on_both_paths(mutate h, true, mutate log)
+    swap_on_both_paths(mutate h, false, mutate log)
+}
+
+test "an emptied field takes a new resource" {
+    mut log: Vec<i64> = Vec.new()
+    run(mutate log)
+    assert log.len() == 7
+    assert log[0] == 1
+    assert log[1] == 2
+    assert log[2] == 10
+    assert log[3] == 3
+    assert log[4] == 4
+    assert log[5] == 5
+    assert log[6] == 5
+}

@@ -60,6 +60,7 @@ impl BlockBuilder {
             branch_results: Default::default(),
             moving_parts: Default::default(),
             field_debts: Default::default(),
+            linear_writes: Default::default(),
             instance: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
@@ -315,6 +316,10 @@ impl BlockBuilder {
 
     pub fn note_field_debt(&mut self, debt: crate::FieldDebt) {
         self.function.field_debts.push(debt);
+    }
+
+    pub fn note_linear_write(&mut self, write: crate::LinearWrite) {
+        self.function.linear_writes.push(write);
     }
 
     /// `local` holds a field read whose value moves.

@@ -1232,16 +1232,44 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why("resource types must be explicitly consumed — this prevents resource leaks")
             }
 
-            LinearOverwritten { name, consume } => {
-                let fix = match consume.first() {
-                    Some(call) => format!("consume it first: `{}`, then assign", call),
-                    None => format!("consume `{}` before assigning a new value to it", name),
-                };
-                Diagnostic::error(format!("`{}` still holds a value that has to be consumed", name))
+            LinearOverwritten { name, consume, through } => {
+                let d = Diagnostic::error(format!("`{}` still holds a value that has to be consumed", name))
                     .with_code("E0948")
                     .with_primary(self.span, "assigning here drops the old value without consuming it")
-                    .with_fix(fix)
-                    .with_why("a linear value is consumed exactly once; writing over it would throw the first one away unconsumed, which is the leak linearity rules out [mem.linear/L1]")
+                    .with_why("a linear value is consumed exactly once; writing over it would throw the first one away unconsumed, which is the leak linearity rules out [mem.linear/L1]");
+                match through {
+                    Some(crate::Through::Caller) => d
+                        .with_note(format!(
+                            "`{}` is a `mutate` parameter: the caller owns the old value, so this function can't consume it",
+                            name
+                        ))
+                        .with_fix(format!(
+                            "change `{}` where it is instead of replacing it, or declare `take {}` and return the new value",
+                            name, name
+                        )),
+                    Some(crate::Through::Link(link)) => d
+                        .with_note(format!(
+                            "`{}` is in the node `{}` links to, and a node can't hand out one field",
+                            name, link
+                        ))
+                        .with_fix(format!(
+                            "take the whole node out with `rack.take({})`, consume what it holds, and insert a new node",
+                            link
+                        )),
+                    Some(crate::Through::Element(elem)) => d
+                        .with_note(format!(
+                            "`{}` is in `{}`, and an element can't hand out one field",
+                            name, elem
+                        ))
+                        .with_fix("swap the whole element out with `vec.replace(i, new)` and consume the old one"),
+                    None => d.with_fix(match consume.first() {
+                        Some(call) => format!("consume it first: `{}`, then assign", call),
+                        None => format!(
+                            "move the old value out first, `let old = {}`, consume `old`, then assign",
+                            name
+                        ),
+                    }),
+                }
             }
 
             ResourceNotConsumed { name, consume, maybe } => {
