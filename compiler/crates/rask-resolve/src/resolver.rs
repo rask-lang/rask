@@ -138,6 +138,8 @@ pub struct Resolver {
     /// Plain-name assignment targets (`x = 2`): a resolution that writes
     /// the binding without reading it.
     write_only: HashSet<NodeId>,
+    /// Bindings a `discard` names: giving a value up is using it.
+    discarded: HashSet<SymbolId>,
     /// The function being resolved says `@allow(unused_variable)`.
     allow_unused_variable: bool,
     /// The program's imports, for the unused-import warning
@@ -187,6 +189,7 @@ impl Resolver {
             builtin_enums: HashSet::new(),
             local_bindings: Vec::new(),
             write_only: HashSet::new(),
+            discarded: HashSet::new(),
             allow_unused_variable: false,
             program_imports: Vec::new(),
             glob_imports: Vec::new(),
@@ -2187,6 +2190,7 @@ impl Resolver {
             .iter()
             .filter(|(node, _)| !self.write_only.contains(node))
             .map(|(_, sym)| *sym)
+            .chain(self.discarded.iter().copied())
             .collect();
         let mut unused: Vec<crate::UnusedLocal> = self
             .local_bindings
@@ -2478,6 +2482,7 @@ impl Resolver {
             StmtKind::Discard { name, .. } => {
                 if let Some(sym_id) = self.scopes.lookup(name) {
                     self.statement_symbols.insert(stmt.id, sym_id);
+                    self.discarded.insert(sym_id);
                 }
             }
         }
@@ -2714,7 +2719,15 @@ impl Resolver {
                 self.resolve_expr(left);
                 self.resolve_expr(right);
             }
-            ExprKind::Unary { operand, .. } => {
+            ExprKind::Unary { op, operand } => {
+                // `Heap(x)` names `Heap` as much as `Heap<T>` does: it needs
+                // `import memory.Heap`, and that import is used by it. The
+                // parser made the call an operator, so the name is checked
+                // here, under the `Heap` the call starts with.
+                if *op == UnaryOp::Heap && !self.stdlib_mode {
+                    let at = Span { end: expr.span.start + "Heap".len(), ..expr.span };
+                    self.report_missing_import("Heap", at);
+                }
                 self.resolve_expr(operand);
             }
             ExprKind::Call { func, args } => {

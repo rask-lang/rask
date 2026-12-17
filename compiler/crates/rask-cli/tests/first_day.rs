@@ -383,6 +383,23 @@ fn an_unused_variable_is_a_warning() {
     assert!(!allowed.all().contains("W0901"), "{allowed:?}");
 }
 
+/// #2270: `Heap(5)` needs `import memory.Heap` like `Heap<T>` does, and is a
+/// use of it; `discard plain` gives the value up, which is reading it. Before,
+/// the program below compiled without the import and, with it, warned that
+/// both the import and `plain` were unused.
+#[test]
+fn heap_needs_its_import_and_discard_is_a_use() {
+    let body = "func main() {\n    let plain = Heap(5)\n    discard plain\n}\n";
+    let run = check_program(&format!("import memory.Heap\n\n{body}"));
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(!run.all().contains("W0201"), "the import is used:\n{run:?}");
+    assert!(!run.all().contains("W0901"), "discard reads `plain`:\n{run:?}");
+    let bare = check_program(body);
+    assert_ne!(bare.code, 0, "{bare:?}");
+    assert!(bare.all().contains("`Heap` is not in scope"), "{bare:?}");
+    assert!(bare.all().contains("import memory.Heap"), "{bare:?}");
+}
+
 /// In a package build a dependency's names reach the resolver renamed
 /// (`libpkg.twice` arrives as `twice_libpkg`), so the import's own name never
 /// shows up. The first W1 called every package import unused. A use through
