@@ -1021,7 +1021,13 @@ fn kept_whole(frame: &Frame, root: LocalId) -> Option<KeptWhole> {
     if param.is_none() && matches!(frame.ty_of(root), Some(MirType::Ptr)) {
         return Some(KeptWhole::Other);
     }
-    let captured = func.blocks.iter().flat_map(|b| &b.statements).any(|s| matches!(&s.kind, MirStmtKind::LoadCapture { dst, .. } if *dst == root));
+    // A task block's capture is the block's own (it runs once, and the
+    // environment frees only what the block never loaded), so the block may
+    // take it apart like a local (#2265). Any other closure's capture is
+    // read again by the next call, which would find the hole.
+    let captured = func.blocks.iter().flat_map(|b| &b.statements).any(|s| {
+        matches!(&s.kind, MirStmtKind::LoadCapture { dst, access, .. } if *dst == root && *access != crate::CaptureAccess::Taken)
+    });
     captured.then_some(KeptWhole::Capture)
 }
 

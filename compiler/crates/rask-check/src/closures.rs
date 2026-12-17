@@ -56,19 +56,22 @@ pub struct Closures {
     pub generic: HashMap<NodeId, Vec<(String, Type)>>,
 }
 
-/// The closure facts for every closure literal in `bodies`. `moving_reads`
-/// and `ensure_subjects` (each ensure's subject, by symbol) say what a task's block gives away, which decides
-/// whether a task joined where it was spawned borrows its frame.
+/// The closure facts for every closure literal in `bodies`. `moving_reads`,
+/// `consumed` (the places given away, by the name at their root) and
+/// `ensure_subjects` (each ensure's subject, by symbol) say what a task's
+/// block gives away, which decides whether a task joined where it was
+/// spawned borrows its frame.
 pub fn find(
     typed: &TypedProgram,
     moving_reads: &HashSet<NodeId>,
+    consumed: &crate::moving_reads::Consumed,
     ensure_subjects: &HashMap<NodeId, SymbolId>,
     bodies: &[&[Decl]],
 ) -> Closures {
     let mut out = Closures::default();
     for decls in bodies {
         for body in crate::bodies::bodies(decls, typed) {
-            Frame::run(typed, moving_reads, ensure_subjects, &body, &mut out);
+            Frame::run(typed, moving_reads, consumed, ensure_subjects, &body, &mut out);
         }
     }
     out
@@ -84,6 +87,7 @@ struct Capture<'a> {
 struct Frame<'a, 'b> {
     typed: &'a TypedProgram,
     moving_reads: &'b HashSet<NodeId>,
+    consumed: &'b crate::moving_reads::Consumed,
     ensure_subjects: &'b HashMap<NodeId, SymbolId>,
     body: &'b Body<'a>,
 }
@@ -92,11 +96,12 @@ impl<'a, 'b> Frame<'a, 'b> {
     fn run(
         typed: &'a TypedProgram,
         moving_reads: &'b HashSet<NodeId>,
+        consumed: &'b crate::moving_reads::Consumed,
         ensure_subjects: &'b HashMap<NodeId, SymbolId>,
         body: &'b Body<'a>,
         out: &mut Closures,
     ) {
-        let frame = Frame { typed, moving_reads, ensure_subjects, body };
+        let frame = Frame { typed, moving_reads, consumed, ensure_subjects, body };
         let literals = frame.literals();
         let captures: HashMap<NodeId, Vec<Capture<'a>>> =
             literals.iter().map(|c| (c.id, frame.captures_of(c))).collect();
@@ -311,7 +316,10 @@ impl<'a, 'b> Frame<'a, 'b> {
         }
         let mut taken = false;
         visit::walk_expr(body, &mut |e| {
-            if self.moving_reads.contains(&e.id) && self.local(e).is_some_and(|s| symbols.contains(&s)) {
+            // The capture, or a part of it: `q.push(b.items)` takes `b`'s
+            // `items`, and a task that leaves the rest of `b` behind has
+            // still taken `b` from its frame (#2265).
+            if self.consumed.contains_key(&e.id) && self.local(e).is_some_and(|s| symbols.contains(&s)) {
                 taken = true;
             }
             // `other => keep(other)` takes the scrutinee in its arm.
