@@ -2609,6 +2609,18 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
+    /// Whether a box read out of `holder` stays where it is: `s.next`,
+    /// `xs[0]` and `*l` are aggregates that go on holding it, and so is a
+    /// box view's own optional. A bare optional or result local is a
+    /// wrapper, not an aggregate: reading it hands the box over.
+    pub(super) fn holds_in_place(&self, holder: &Expr) -> bool {
+        match &holder.kind {
+            ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Unary { op: UnaryOp::Deref, .. } => true,
+            ExprKind::Ident(n) => self.locals.get(n).is_some_and(|(l, _)| self.builder.is_box_view(*l)),
+            _ => false,
+        }
+    }
+
     /// `name`, bound at `local` to a box read out of `holder`, borrows it:
     /// the holder's release frees it (mem.heap/HP3).
     pub(super) fn note_box_binding(&mut self, local: crate::LocalId, name: &str, holder: &Expr, ty: Option<&rask_types::Type>) {

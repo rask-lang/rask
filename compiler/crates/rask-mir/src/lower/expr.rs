@@ -11896,15 +11896,9 @@ impl<'a> MirLowerer<'a> {
         }
         if let Some((bound, _)) = self.locals.get(name).cloned() {
             self.carry_view(bound, name, &val, inner.span);
-            // `s.next? as n` reads the box where `s` keeps it. A bare
-            // `o? as v` moves `o`'s box to `v` instead: a wrapper is not an
-            // aggregate, and only a box view's own optional is still held.
-            let held = match &inner.kind {
-                ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Unary { op: UnaryOp::Deref, .. } => true,
-                ExprKind::Ident(n) => self.locals.get(n).is_some_and(|(l, _)| self.builder.is_box_view(*l)),
-                _ => false,
-            };
-            if held && matches!(payload_ty, MirType::Heap(_)) {
+            // `s.next? as n` reads the box where `s` keeps it; a bare
+            // `o? as v` moves `o`'s box to `v` instead.
+            if self.holds_in_place(inner) && matches!(payload_ty, MirType::Heap(_)) {
                 let ty = self.ctx.lookup_raw_type(inner.id).map(std::borrow::Cow::into_owned);
                 let payload = ty.as_ref().and_then(|t| t.as_option()).cloned();
                 self.note_box_binding(bound, name, inner, payload.as_ref());

@@ -706,6 +706,15 @@ fn variant_payload(fields: &[Value]) -> Value {
 }
 
 fn runtime_type_matches(value: &Value, ty: &TypeExpr) -> bool {
+    // `Heap(x)` evaluates to `x` here: the box has no value of its own, so
+    // `Heap<i64> as b` asks about what it holds (#1791).
+    if let TypeExpr::Named { path, args } = ty {
+        if let ([name], [inner]) = (path.as_slice(), args.as_slice()) {
+            if name == "Heap" {
+                return runtime_type_matches(value, inner);
+            }
+        }
+    }
     let head = ty.name().unwrap_or_default();
     let bare = ty.bare_name().unwrap_or_default();
     match value {

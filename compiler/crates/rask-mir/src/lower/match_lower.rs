@@ -1873,6 +1873,18 @@ impl<'a> MirLowerer<'a> {
                 }
             }
         }
+        // `match s.next { Heap<Step> as n => … }` reads the box where `s`
+        // keeps it, the same as `s.next? as n` (#1791).
+        if let (rask_ast::expr::PatternKind::TypePat { binding: Some(name), .. }, Some(ty)) = (&pattern.kind, checked.as_ref()) {
+            if let Some((local, MirType::Heap(_))) = self.locals.get(name).cloned() {
+                if self.holds_in_place(scrutinee) {
+                    let mut bound = Vec::new();
+                    self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut bound);
+                    let payload = bound.into_iter().next().map(|(_, t)| t).or_else(|| ty.as_option().cloned());
+                    self.note_box_binding(local, name, scrutinee, payload.as_ref());
+                }
+            }
+        }
         if !self.reads_borrowed_storage(scrutinee) {
             return;
         }
