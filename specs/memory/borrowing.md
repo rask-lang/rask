@@ -22,7 +22,7 @@ A view into `point.x` can't go stale — struct fields sit at fixed offsets. But
 | **B2: Growable = views + `with`** | Vec, Map | `let` views an element until the block ends (S1); writes go inline or through `with` | Heap buffer can reallocate, so a view holds the element, not its address |
 | **B5: String slices = inline only** | string | `s[i..j]` temporary for expression | Slice has no refcount; source could be freed |
 
-**The test:** can the source resize? Vec and Map own heap buffers that can reallocate, so a view of an element holds the element and a `Vec` may grow under it, but nothing may change or free its elements. Struct fields and arrays have fixed in-place layout. Strings are immutable but slices are temporary views (S2).
+**The test:** can the source resize? Vec and Map own heap buffers that can reallocate, so a view of an element holds the element and a `Vec` may grow under it, but nothing may change or free its elements. A view of a run of elements (`let row = v[a..b]`, a `[T]`) holds their address instead, so the `Vec` can't grow while it lives (`type.arrays/AR5`). Struct fields and arrays have fixed in-place layout. Strings are immutable but slices are temporary views (S2).
 
 ## Parameter and Receiver Borrows
 
@@ -173,7 +173,7 @@ An inline sync write is at most one store: if the right-hand side panics, the lo
 |------|-------------|
 | **W1: First-class block** | `with` is a real scope — `return` exits the function, `try` propagates to the enclosing function, `break`/`continue` work for surrounding loops |
 | **W2: No structural mutation** | Source collection cannot be structurally mutated inside the `with` block (no insert, remove, push, pop, clear, and no reordering: sort, swap, reverse, because the binding would name a different element afterwards) or replaced (`v = …`, `h.items = …`), however the change gets there: a method on the source, a method on what holds it (`h.reset()` resizing `self.items`), or a helper handed it as `mutate` whose body can resize that parameter, directly or through further calls. Whether a helper can is inferred from its body (`comp.advanced/EF3`); a helper that only writes elements, or grows a vector of its own, is fine. The source may be a field (`with h.items[0]`), and then a change to any other field of `h` is fine too. Reading and writing other elements via inline access is allowed |
-| **W3: Aliasing check** | Multiple bindings from same collection: runtime panic if same key/handle |
+| **W3: Aliasing check** | Multiple bindings from same collection: runtime panic if same key/handle. Ranges are checked for overlap, at compile time where the bounds show it (`type.arrays/AR8`) |
 | **W4: Error semantics** | Panics on invalid handle/OOB (matches direct indexing) |
 | **W5: Mutable binding** | `with` bindings are mutable — the block exists for multi-statement mutation. The binding is the element where it sits in the source, not a copy: a write through it is a write to the element, at once, so leaving the block by any route (a panic included) keeps every write made so far. Read-only access comes from the source, not the binding: `shared.read()` bindings reject mutation (E0360, conc.sync/R1), and plain reads use inline access |
 | **W6: Value production** | Block can produce a value (last expression) — `with` works in expression context |
@@ -187,6 +187,9 @@ with <source>[<key>] as <binding> { <body> }
 
 // Multiple elements
 with <source>[<key1>] as <binding1>, <source>[<key2>] as <binding2> { <body> }
+
+// A run of elements, as a writable [T] (type.arrays/AR7)
+with <source>[<a>..<b>] as <binding> { <body> }
 ```
 
 ### Examples
@@ -281,7 +284,7 @@ One syntax for all container types that hold values behind indirection. Bindings
 | Vec/Map | `with items[k] as e { ... }` | inline reads |
 | Shared | `with shared.write() as v { ... }` | `with shared.read() as v { ... }` — mutation is E0360 |
 
-A source that is neither an element reached by key nor a `Shared` is a compile error (`E0874`). Those are the two cases the block earns its keep in — it keeps one element's access alive across several statements, and it holds the lock for its duration. `with h.data as d { d.push(1) }` has neither, and does exactly what `h.data.push(1)` does. A `Link<T>` has neither either, and for a better reason: it is already the node. A call on anything but a `Shared` is a compile error too (`E0926`), and the worse case: `with c.write() as v` over a user type's `write` returns a value, so `v` is a copy and every write to it is thrown away at block exit. A user type can't take part in `with` yet; [library-protocols.md](../analysis/library-protocols.md) proposes an `Access` conformance for that.
+A source that is neither an element reached by key, a range of elements (`type.arrays/AR7`) nor a `Shared` is a compile error (`E0874`). Those are the two cases the block earns its keep in — it keeps one element's access alive across several statements, and it holds the lock for its duration. `with h.data as d { d.push(1) }` has neither, and does exactly what `h.data.push(1)` does. A `Link<T>` has neither either, and for a better reason: it is already the node. A call on anything but a `Shared` is a compile error too (`E0926`), and the worse case: `with c.write() as v` over a user type's `write` returns a value, so `v` is a copy and every write to it is thrown away at block exit. A user type can't take part in `with` yet; [library-protocols.md](../analysis/library-protocols.md) proposes an `Access` conformance for that.
 
 Shared requires explicit `.read()` or `.write()` — bare `with shared as v` is a compile error. A `.read()` binding is the one read-only binding: mutating through it is rejected at the mutation site (E0360), and it never writes back.
 
@@ -297,6 +300,8 @@ When you pass `value.field` to a function, the borrow checker tracks the borrow 
 | **F2: Non-overlapping** | Borrows on disjoint fields of the same struct can coexist |
 | **F3: Whole-object conflict** | A borrow of the whole struct conflicts with any field-level borrow |
 | **F4: Closure captures** | Closures capture variables at field granularity — disjoint field captures on different threads don't conflict |
+
+A run of elements is the same idea for a collection: `v[..h]` and `v[h..]` are parts of `v` the way `p.x` and `p.y` are parts of `p`. Each is a `[T]`, and binding both in one `with` lends them out at once (`type.arrays/AR8`).
 
 <!-- test: skip -->
 ```rask

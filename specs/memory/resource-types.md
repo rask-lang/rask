@@ -52,7 +52,7 @@ extend File {
         // ... close logic ...
     }
 
-    func read(self, buf: [u8]) -> usize or Error {
+    func read(self, mutate buf: [u8]) -> usize or Error {
         // ... read logic (non-consuming) ...
     }
 }
