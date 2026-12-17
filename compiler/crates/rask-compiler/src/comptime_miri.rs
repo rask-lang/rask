@@ -485,7 +485,7 @@ fn stop_text(stop: &Stop) -> String {
 /// for it.
 fn eval_error(stop: &Stop, span: Span) -> Diagnostic {
     if let Stop::Panic { message, trace } = stop {
-        if let Some(rest) = message.strip_prefix(TODO_PANIC) {
+        if let Some(rest) = message.strip_prefix(rask_mir::TODO_PANIC) {
             return reached_todo(rest.strip_prefix(": "), trace, span);
         }
     }
@@ -506,9 +506,6 @@ fn eval_error(stop: &Stop, span: Span) -> Diagnostic {
         .with_primary(span, "computed here")
         .with_why(why)
 }
-
-/// How lowering words the panic `todo()` raises.
-const TODO_PANIC: &str = "not yet implemented";
 
 /// A `todo()` met while computing a value: name the function that holds it,
 /// point at the `todo()`, and at each call that led there. The block asking

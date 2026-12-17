@@ -4735,8 +4735,8 @@ impl<'a> FunctionBuilder<'a> {
                 Self::lower_operand_as_cstr(builder, arg, ctx)?
             } else {
                 let label = match func.name.as_str() {
-                    "todo" => "not yet implemented",
-                    "unreachable" => "entered unreachable code",
+                    "todo" => rask_mir::TODO_PANIC,
+                    "unreachable" => rask_mir::UNREACHABLE_PANIC,
                     _ => "panic",
                 };
                 ctx.string_globals.get(label)

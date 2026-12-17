@@ -31,12 +31,6 @@ pub(crate) struct Side<'a, 'c> {
     pub mono: &'a MonoProgram,
 }
 
-impl Side<'_, '_> {
-    fn size(&self, ty: &MirType) -> usize {
-        rask_layout::size_of(ty, self.ctx.target()) as usize
-    }
-}
-
 /// A value's type on each side: what the run stored, and what the program
 /// gets.
 pub(crate) struct Typed<'t> {
@@ -78,7 +72,7 @@ pub(crate) unsafe fn read_slot(
                 return Err("a list whose element type isn't known".into());
             };
             let (ptr, len) = rask_miri::memory::vec_parts(*(at as *const usize));
-            let (from, to) = (run.size(ran), prog.size(out_elem));
+            let (from, to) = (rask_layout::size_of(ran, run.ctx.target()) as usize, rask_layout::size_of(out_elem, prog.ctx.target()) as usize);
             let mut out = Reader::new(run, prog, to * len);
             for i in 0..len {
                 out.read(ptr + i * from, Typed { ran, out: out_elem }, i * to)?;
@@ -91,7 +85,7 @@ pub(crate) unsafe fn read_slot(
             };
             let entry = |side: Side, k: &MirType, v: &MirType| {
                 let parts = [k.clone(), v.clone()];
-                (rask_layout::tuple_offsets(&parts, side.ctx.target())[1] as usize, side.size(&MirType::Tuple(parts.to_vec())))
+                (rask_layout::tuple_offsets(&parts, side.ctx.target())[1] as usize, rask_layout::size_of(&MirType::Tuple(parts.to_vec()), side.ctx.target()) as usize)
             };
             let (rvoff, rstride) = entry(run, rk, rv);
             let (ovoff, ostride) = entry(prog, ok, ov);
@@ -105,7 +99,7 @@ pub(crate) unsafe fn read_slot(
             })
         }
         _ => {
-            let mut out = Reader::new(run, prog, prog.size(ty.out));
+            let mut out = Reader::new(run, prog, rask_layout::size_of(ty.out, prog.ctx.target()) as usize);
             out.read(at, Typed { ran: ty.ran, out: ty.out }, 0)?;
             Ok(meta(FoldedForm::Value, out, 0, None, None))
         }
@@ -140,7 +134,7 @@ impl<'a, 'c> Reader<'a, 'c> {
                 | MirType::F32 | MirType::F64 | MirType::SimdVector { .. },
                 _,
             ) if ty.ran == ty.out => {
-                self.copy(src, at, self.prog.size(ty.out));
+                self.copy(src, at, rask_layout::size_of(ty.out, self.prog.ctx.target()) as usize);
             }
             // A `usize` or `isize` on a machine of another width.
             (
@@ -212,7 +206,7 @@ impl<'a, 'c> Reader<'a, 'c> {
                 }
             }
             (MirType::Array { elem: re, len }, MirType::Array { elem: oe, len: olen }) if len == olen => {
-                let (rs, os) = (self.run.size(re), self.prog.size(oe));
+                let (rs, os) = (rask_layout::size_of(re, self.run.ctx.target()) as usize, rask_layout::size_of(oe, self.prog.ctx.target()) as usize);
                 for i in 0..*len as usize {
                     self.read(src + i * rs, Typed { ran: re, out: oe }, at + i * os)?;
                 }

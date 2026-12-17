@@ -7,6 +7,12 @@
 //! non-SSA form; `transform::ssa::construct` converts to pruned SSA before
 //! optimization; `transform::ssa::destruct` lowers back before codegen.
 
+/// The panic message `todo()` lowers to; a message given to it follows
+/// after `": "`. Comptime reads it back to say which function is unwritten.
+pub const TODO_PANIC: &str = "not yet implemented";
+/// The panic message `unreachable()` lowers to.
+pub const UNREACHABLE_PANIC: &str = "entered unreachable code";
+
 pub mod analysis;
 pub mod assign_shapes;
 pub mod c_call;

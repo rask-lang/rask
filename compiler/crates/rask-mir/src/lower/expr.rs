@@ -2998,11 +2998,7 @@ impl<'a> MirLowerer<'a> {
             // shapes linearity should be judging instead.
             // todo()/unreachable() — desugar to panic() with descriptive message
             if builtin && (func_name == "todo" || func_name == "unreachable") {
-                let prefix = if func_name == "todo" {
-                    "not yet implemented"
-                } else {
-                    "entered unreachable code"
-                };
+                let prefix = if func_name == "todo" { crate::TODO_PANIC } else { crate::UNREACHABLE_PANIC };
                 let msg = if let Some(MirOperand::Constant(MirConst::String(s))) = arg_operands.first() {
                     format!("{}: {}", prefix, s)
                 } else {
