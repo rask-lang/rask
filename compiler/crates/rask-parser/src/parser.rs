@@ -3195,9 +3195,16 @@ impl Parser {
             TokenKind::Return => self.parse_return_stmt()?,
             TokenKind::Break => self.parse_break_stmt()?,
             TokenKind::Continue => self.parse_continue_stmt()?,
-            TokenKind::While => self.parse_while_stmt(label)?,
-            TokenKind::Loop => self.parse_loop_stmt(label)?,
-            TokenKind::For => self.parse_for_stmt(label)?,
+            // A loop ends like an `if` statement: newline, `;` or `}`.
+            TokenKind::While | TokenKind::Loop | TokenKind::For => {
+                let kind = match self.current_kind() {
+                    TokenKind::While => self.parse_while_stmt(label)?,
+                    TokenKind::Loop => self.parse_loop_stmt(label)?,
+                    _ => self.parse_for_stmt(label)?,
+                };
+                self.expect_terminator()?;
+                kind
+            }
             TokenKind::Ensure => self.parse_ensure_stmt()?,
             TokenKind::Comptime => self.parse_comptime_stmt()?,
             TokenKind::Discard => self.parse_discard_stmt()?,

@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Repros from v0.8's corpus that now agree on both backends (#2123).
+//
+// Each test was an open issue about a call reaching the wrong target, a layout
+// computed at the wrong type, or reflect reading a shared generic layout. They
+// pass since calls and layouts are resolved from the checker's facts instead
+// of from spellings.
+
+import os as c
+import std.reflect
+import memory.{Link, Rack}
+
+// #1610: `import os as c` then `c.args()` didn't type.
+test "an aliased os module resolves its functions (#1610)" {
+    assert c.args().len() >= 1
+}
+
+// #1725: calling through `any I` when `I` declares a static method panicked
+// codegen: the vtable and the slot index disagreed about the static method.
+interface Widget {
+    func draw(self) -> string
+    func make() -> i64
+}
+
+struct Btn {
+    x: i64
+}
+
+Btn implements Widget {
+    func draw(self) -> string {
+        return "b{self.x}"
+    }
+    func make() -> i64 {
+        return 1
+    }
+}
+
+test "a vtable skips the interface's static methods (#1725)" {
+    let w = Btn(x: 1) as any Widget
+    assert w.draw() == "b1"
+}
+
+// #1740: a program function named `cfg` was shadowed by the built-in on the
+// interpreter.
+func cfg(n: i64) -> i64 {
+    return n + 1
+}
+
+test "a program function named cfg is the one called (#1740)" {
+    assert cfg(1) == 2
+}
+
+// #1763: pushing a T into Vec<any I> inside a generic body wasn't boxed.
+interface Shape {
+    func area(self) -> f64
+}
+
+struct Sq {
+    s: f64
+}
+
+Sq implements Shape {
+    func area(self) -> f64 {
+        return self.s * self.s
+    }
+}
+
+func collect<T: Shape>(take a: T) -> Vec<any Shape> {
+    mut v: Vec<any Shape> = Vec.new()
+    v.push(a)
+    return v
+}
+
+test "a generic body boxes a T it pushes as any I (#1763)" {
+    let w = collect(Sq(s: 3.0))
+    assert w[0].area() == 9.0
+}
+
+// #1775: `.clone()` on an `i64?` through `T: Cloneable` had no function.
+func dup<T: Cloneable>(x: T) -> T {
+    return x.clone()
+}
+
+test "clone through a Cloneable bound on an optional (#1775)" {
+    let o: i64? = 5
+    let o2 = dup(o)
+    assert (o2 ?? 0) == 5
+}
+
+// #2169: `.clone()` of an all-scalar tuple over 16 bytes was taken as a move.
+test "cloning a big scalar tuple leaves the original (#2169)" {
+    let t = (1, 2, 3)
+    let u = t.clone()
+    assert u.0 == 1
+    assert t.0 == 1
+}
+
+// #2216: mono computed a layout for a generic struct at an unsubstituted
+// type parameter.
+struct Duo<Output> {
+    a: Output
+    b: Output
+}
+
+func copy_twice<Item: Copy>(d: Duo<Item>) -> i64 {
+    let x = d.a
+    let y = d.b
+    return 2
+}
+
+test "a generic struct's layout is computed at the instance (#2216)" {
+    assert copy_twice(Duo<i64>(a: 1, b: 2)) == 2
+}
+
+// #1766: a string field read through v.(f.name) in a comptime for printed a
+// pointer natively.
+struct Person {
+    x: i32
+    name: string
+}
+
+test "comptime for reads string fields by name (#1766)" {
+    let v = Person(x: 7, name: "hi")
+    mut out = ""
+    comptime for f in reflect.fields<Person>() {
+        out = "{out}{f.name}={v.(f.name)} "
+    }
+    assert out == "x=7 name=hi "
+}
+
+// #1962: a string chosen by `if` on a spliced bool in a comptime for printed
+// an address.
+struct Rec {
+    a: u16
+    b: u16?
+}
+
+func field_marks<T>() -> Vec<string> {
+    mut out: Vec<string> = Vec.new()
+    comptime for f in reflect.fields<T>() {
+        let q = if f.has_default { "?" } else { "" }
+        out.push("{f.name}{q}")
+    }
+    return out
+}
+
+test "an if on a spliced bool picks a string (#1962)" {
+    assert field_marks<Rec>().join(",") == "a,b"
+}
+
+// #1830: reflect.fields/variants on a generic instance reported the shared
+// layout instead of the instance's.
+struct Big {
+    a: i64
+    b: string
+    c: f64
+}
+
+struct Box2<T> {
+    v: T
+    tag: i64
+}
+
+enum Holder<T> {
+    Full(T)
+    Empty
+}
+
+test "reflect reads a generic instance's own layout (#1830)" {
+    mut out = ""
+    for f in reflect.fields<Box2<Big>>() {
+        out = "{out}{f.name} {f.type_name} {f.offset} {f.size}|"
+    }
+    assert out == "v Big 0 32|tag i64 32 8|"
+    mut vs = ""
+    for v in reflect.variants<Holder<Big>>() {
+        for f in v.fields {
+            vs = "{vs}{v.name} {f.name} {f.type_name} {f.size}|"
+        }
+    }
+    assert vs == "Full _0 Big 32|"
+}
+
+// #1816: a `Link<T>?` inside an enum variant read as none on the interpreter.
+struct Leaf {
+    id: i32
+}
+
+enum Target {
+    Node(Link<Leaf>?)
+    Name(string)
+}
+
+func tid(t: Target) -> string {
+    match t {
+        Target.Node(l) => {
+            if l? as x {
+                return "node{x.id}"
+            }
+            return "node-none"
+        }
+        Target.Name(s) => {
+            return s
+        }
+    }
+}
+
+test "a link inside a variant reads until deleted (#1816)" {
+    mut leaves: Rack<Leaf> = Rack.new()
+    let a = leaves.insert(Leaf(id: 1))
+    let b = leaves.insert(Leaf(id: 2))
+    mut ts: Vec<Target> = Vec.new()
+    ts.push(Target.Node(a as Link<Leaf>?))
+    ts.push(Target.Node(b as Link<Leaf>?))
+    assert "{tid(ts[0])} {tid(ts[1])}" == "node1 node2"
+    leaves.delete(a)
+    assert "{tid(ts[0])} {tid(ts[1])}" == "node-none node2"
+}

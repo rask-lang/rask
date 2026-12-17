@@ -24,10 +24,11 @@ pub enum MoveReason {
     /// nodes went can't be known from here, so every local link into the rack
     /// is dead (mem.parameters/PM9).
     LinkRevoked,
-    /// A `Link<T>` into a rack that was given away whole, to a `take`
-    /// parameter or by `discard`. The rack's new owner frees its nodes when
-    /// it's done, so no local link into them can be trusted after the hand-off.
-    LinkRackGone { rack: String, freed: bool },
+    /// A `Link<T>` into a rack that moved to another task. The node lives
+    /// on over there, but this side can't reach it any more.
+    LinkRackLeft,
+    /// A `Link<T>` into a rack that was freed, with every node in it.
+    LinkRackFreed,
     /// A `Link<T>` moved into another name the ordinary way. Nothing was deleted —
     /// links are affine among locals so that two names for one node can't drift
     /// apart, and this is that rule firing, not a use after free.
@@ -35,6 +36,13 @@ pub enum MoveReason {
     /// The binding holds an `Owned` box — `own` allocated it and something has
     /// already consumed it, so a second use is a second free (mem.linear/L3).
     Owned,
+}
+
+impl MoveReason {
+    /// The value is a `Link<T>` that died without moving: E0328, not E0300.
+    pub fn ends_link(&self) -> bool {
+        matches!(self, Self::LinkDeleted | Self::LinkRevoked | Self::LinkRackLeft | Self::LinkRackFreed)
+    }
 }
 
 /// The kind of ownership error.
@@ -47,23 +55,21 @@ pub enum OwnershipErrorKind {
         reason: MoveReason,
     },
 
-    /// A closure that captured the link `name`, or a view bound through it,
-    /// used after the link died: using it reads the node. `reason` is one of
-    /// the link reasons.
-    LinkReaderDead {
-        name: String,
-        via: crate::check::Via,
-        moved_at: Span,
-        maybe: bool,
-        reason: MoveReason,
-    },
-
     /// Value was moved on some paths but not all (e.g. one `if` branch),
     /// then used after the paths merged. Maybe-moved is treated as moved (O3).
     UseAfterMaybeMove {
         name: String,
         /// One branch's move site.
         moved_at: Span,
+        reason: MoveReason,
+    },
+
+    /// A closure called after a link it captured died (#2269).
+    LinkReaderDead {
+        reader: crate::check::LinkReader,
+        link: String,
+        deleted_at: Span,
+        maybe: bool,
         reason: MoveReason,
     },
 
@@ -255,10 +261,9 @@ pub enum OwnershipErrorKind {
         /// The view is of an element (`rows[i]`, `rows.get(i)!`, a pick),
         /// and the write reaches some element of the same collection.
         element: bool,
-        /// Not a write: `what`, which holds the viewed value, freed
-        /// (`discard b`) or given away whole (`keep.push(b)`), with
-        /// `freed` saying which.
-        gone: Option<(String, bool)>,
+        /// The variable holding `path` given away whole (`discard b`,
+        /// `keep.push(b)`) rather than `path` written over.
+        given: Option<String>,
     },
 
     /// mem.ownership/O12, O13: a part moved out of a value read, or the
@@ -502,6 +507,8 @@ pub enum OwnershipErrorKind {
         from: String,
         /// The scrutinee of the match that bound it.
         matched_at: Span,
+        /// `from` is a `mutate` parameter rather than a borrowed one.
+        is_mutate: bool,
         sink: Option<String>,
     },
 
@@ -655,10 +662,11 @@ pub enum OwnershipErrorKind {
         loop_span: Span,
     },
 
-    /// D1: use after discard
-    UseAfterDiscard {
+    /// A value read after `discard x` or `drop(x)` spent it.
+    UseAfterFree {
         name: String,
-        discarded_at: Span,
+        freed_at: Span,
+        by: crate::FreedBy,
     },
 
     /// SL2 / MC3: a closure that points at what it captured outlives one of
@@ -667,8 +675,7 @@ pub enum OwnershipErrorKind {
     ScopeLimitedClosureEscapes {
         name: String,
         points_at: Option<String>,
-        /// It escapes by a `return`, past every variable of the frame.
-        returned: bool,
+        via: ClosureEscape,
     },
 
     /// A spawned task writes a capture nothing reads back. The task works on a
@@ -739,6 +746,7 @@ pub enum OwnershipErrorKind {
         type_arg: String,
         method: String,
         kind: rask_ast::decl::ElementLoss,
+        holder: crate::LossHolder,
         at: Span,
     },
 
@@ -768,7 +776,7 @@ pub enum LentPlace {
     /// Inside loop item `root`, which `collection` still holds.
     LoopItem { root: String, collection: String, loop_at: Span },
     /// Inside `root`, a part matched out of borrowed `from`.
-    Part { root: String, from: String, matched_at: Span },
+    Part { root: String, from: String, matched_at: Span, is_mutate: bool },
     /// An element of `container`, or inside one.
     Element { container: String, kind: Holds },
     /// Inside the rack node `link` points at.
@@ -934,4 +942,16 @@ pub enum MovedWhen {
     OnePath,
     /// Later in a loop's body: on the pass before this one.
     EarlierPass,
+}
+
+/// How a closure limited to a variable gets past it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosureEscape {
+    /// A `return`, past every variable of the frame.
+    Return,
+    /// Stored in a variable that outlives the block it points into.
+    Block,
+    /// Stored in a `mutate` parameter: the caller's variable, which outlives
+    /// the call.
+    Caller,
 }

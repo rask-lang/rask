@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+//! What a function does with a rack a caller hands it by `take`: frees it,
+//! keeps it somewhere that outlives the call, or hands it back.
+//!
+//! A caller's links into a rack die when the rack's nodes are freed. Handing
+//! the rack to `close_all(take v)` frees it when `close_all` returns, so the
+//! caller's links are dead after the call. Handing it to `Pool.new(take r)`,
+//! which stores it in the `Pool` it returns, frees nothing: the links stay
+//! good for as long as the pool lives.
+//!
+//! ```text
+//! func close_all(take v: Vec<Rack<Conn>>) { … }       // frees: links die
+//! func Pool.new(take r: Rack<Conn>) -> Pool { return Pool(r) }   // returns it
+//! ```
+//!
+//! Each body is followed from the parameter through every local that may
+//! hold the rack. A path frees it when it drops one of those locals, hands
+//! it to a call that frees it, or ends with one still held and not returned.
+//! A path that stores it where the caller can see it, or into a container
+//! or callee that keeps it, gives it away. When it's unclear, the answer is
+//! "frees": a link the caller can no longer read is the safe mistake.
+
+use std::collections::{BTreeSet, HashMap};
+
+use rask_ast::ty::ParamMode;
+
+use crate::analysis::{cfg, uses};
+use crate::check::{keeps_arg, Modes};
+use crate::{BlockId, LocalId, MirFunction, MirRValue, MirStmt, MirStmtKind, MirTerminatorKind, MirType};
+
+/// Per function, per parameter: what the body does with a rack handed to it.
+#[derive(Default)]
+pub struct RackFlow {
+    /// The rack is, or may be, freed before the call returns.
+    pub frees: HashMap<String, Vec<bool>>,
+    /// The rack may come back in the return value.
+    pub returns: HashMap<String, Vec<bool>>,
+}
+
+impl RackFlow {
+    /// Does `func` free the rack handed to it as argument `i`? `None` for a
+    /// function with no body to follow.
+    pub fn frees(&self, func: &str, i: usize) -> Option<bool> {
+        self.frees.get(func).map(|f| f.get(i).copied().unwrap_or(true))
+    }
+
+    fn returns(&self, func: &str, i: usize) -> bool {
+        self.returns.get(func).is_some_and(|r| r.get(i) == Some(&true))
+    }
+}
+
+/// Follow every `take` rack parameter, until no answer changes. Every answer
+/// starts at "keeps it" and only moves to "frees", so a recursive function
+/// settles.
+pub(super) fn rack_flow_of(
+    fns: &[MirFunction],
+    rack_params: &HashMap<String, Vec<bool>>,
+    deleting: &HashMap<String, Vec<bool>>,
+    modes: &Modes,
+) -> RackFlow {
+    let bodies: Vec<&MirFunction> = fns.iter().filter(|f| !f.blocks.is_empty()).collect();
+    let mut flow = RackFlow::default();
+    for f in &bodies {
+        flow.frees.insert(f.name.clone(), vec![false; f.params.len()]);
+        flow.returns.insert(f.name.clone(), vec![false; f.params.len()]);
+    }
+    let followed = |f: &MirFunction, i: usize| {
+        rack_params.get(&f.name).is_some_and(|p| p.get(i) == Some(&true))
+            && f.param_modes.get(i) == Some(&ParamMode::Take)
+    };
+    loop {
+        let mut changed = false;
+        for f in &bodies {
+            for i in (0..f.params.len()).filter(|&i| followed(f, i)) {
+                let out = follow(f, f.params[i].id, &flow, deleting, modes);
+                for (table, now) in [(&mut flow.frees, out.frees), (&mut flow.returns, out.returns)] {
+                    let slot = &mut table.get_mut(&f.name).expect("every body has an entry")[i];
+                    if now && !*slot {
+                        *slot = true;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            return flow;
+        }
+    }
+}
+
+#[derive(Default)]
+struct Out {
+    frees: bool,
+    returns: bool,
+}
+
+/// The locals that may hold the rack here, or `None` once it was given away.
+type Held = Option<BTreeSet<LocalId>>;
+
+fn follow(func: &MirFunction, param: LocalId, flow: &RackFlow, deleting: &HashMap<String, Vec<bool>>, modes: &Modes) -> Out {
+    let index: HashMap<BlockId, usize> = func.blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
+    let mut entry: Vec<Option<Held>> = vec![None; func.blocks.len()];
+    entry[index[&func.entry_block]] = Some(Some(BTreeSet::from([param])));
+    let mut out = Out::default();
+    let mut work = vec![func.entry_block];
+    while let Some(b) = work.pop() {
+        let bi = index[&b];
+        let mut held = entry[bi].clone().flatten();
+        let block = &func.blocks[bi];
+        for stmt in &block.statements {
+            step(func, stmt, &mut held, &mut out, flow, deleting, modes);
+        }
+        if let Some(h) = &held {
+            match &block.terminator.kind {
+                MirTerminatorKind::Return { value } | MirTerminatorKind::CleanupReturn { value, .. } => {
+                    if value.as_ref().and_then(uses::operand_local).is_some_and(|v| h.contains(&v)) {
+                        out.returns = true;
+                    } else {
+                        out.frees = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        for s in cfg::successors(&block.terminator) {
+            let Some(&si) = index.get(&s) else { continue };
+            let changed = match &mut entry[si] {
+                slot @ None => {
+                    *slot = Some(held.clone());
+                    true
+                }
+                Some(e) => join(e, &held),
+            };
+            if changed && !work.contains(&s) {
+                work.push(s);
+            }
+        }
+    }
+    out
+}
+
+/// A rack held along any edge into a block may be held there.
+fn join(into: &mut Held, from: &Held) -> bool {
+    match (into.as_mut(), from) {
+        (_, None) => false,
+        (None, Some(f)) => {
+            *into = Some(f.clone());
+            true
+        }
+        (Some(i), Some(f)) => {
+            let before = i.len();
+            i.extend(f.iter().copied());
+            i.len() != before
+        }
+    }
+}
+
+/// Could a value of this type carry a rack? A field read that comes back a
+/// number is not another name for the rack.
+fn could_hold(ty: Option<&MirType>) -> bool {
+    !matches!(
+        ty,
+        Some(
+            MirType::Void
+                | MirType::Bool
+                | MirType::I8
+                | MirType::I16
+                | MirType::I32
+                | MirType::I64
+                | MirType::I128
+                | MirType::U8
+                | MirType::U16
+                | MirType::U32
+                | MirType::U64
+                | MirType::U128
+                | MirType::F32
+                | MirType::F64
+                | MirType::Char
+                | MirType::Buffer
+                | MirType::FuncPtr(_)
+                | MirType::Link(_)
+        )
+    )
+}
+
+fn step(
+    func: &MirFunction,
+    stmt: &MirStmt,
+    held: &mut Held,
+    out: &mut Out,
+    flow: &RackFlow,
+    deleting: &HashMap<String, Vec<bool>>,
+    modes: &Modes,
+) {
+    let Some(h) = held.as_mut() else { return };
+    let has = |h: &BTreeSet<LocalId>, op: &crate::MirOperand| uses::operand_local(op).is_some_and(|l| h.contains(&l));
+    // Storage this frame owns: a local the body built, not a parameter or a
+    // pointer into somebody else's value.
+    let owned_here = |l: LocalId| {
+        !func.params.iter().any(|p| p.id == l) && !matches!(func.local_ty(l), Some(MirType::Ptr | MirType::RawPtr))
+    };
+    let carries = |from: bool, dst: LocalId, h: &mut BTreeSet<LocalId>| {
+        if from {
+            h.insert(dst);
+        } else {
+            h.remove(&dst);
+        }
+    };
+    match &stmt.kind {
+        MirStmtKind::Assign { dst, rvalue } => {
+            let from = match rvalue {
+                MirRValue::Use(op) | MirRValue::Deref(op) | MirRValue::WrapSome(op) => has(h, op),
+                MirRValue::Field { base, .. } => has(h, base) && could_hold(func.local_ty(*dst)),
+                _ => false,
+            };
+            carries(from, *dst, h);
+        }
+        MirStmtKind::Phi { dst, args } => {
+            let from = args.iter().any(|(_, op)| has(h, op));
+            carries(from, *dst, h);
+        }
+        MirStmtKind::Store { addr, value, .. } | MirStmtKind::ArrayStore { base: addr, value, .. } => {
+            if has(h, value) {
+                if owned_here(*addr) {
+                    h.insert(*addr);
+                } else {
+                    *held = None;
+                }
+            }
+        }
+        MirStmtKind::InterfaceBox { dst, value, .. } => {
+            let from = has(h, value);
+            carries(from, *dst, h);
+        }
+        MirStmtKind::ClosureCreate { dst, captures, .. } => {
+            let from = captures.iter().any(|c| !c.by_ref && h.contains(&c.local_id));
+            carries(from, *dst, h);
+        }
+        MirStmtKind::Drop { local }
+        | MirStmtKind::ClosureDrop { closure: local, .. }
+        | MirStmtKind::InterfaceDrop { interface_object: local, .. } => {
+            if h.contains(local) {
+                out.frees = true;
+                *held = None;
+            }
+        }
+        // A `for` body's `return out` moved it to this frame's caller.
+        MirStmtKind::MovedOut { local } => {
+            if h.contains(local) {
+                out.returns = true;
+                *held = None;
+            }
+        }
+        MirStmtKind::ClosureCall { dst, args, modes: arg_modes, .. } => {
+            if args.iter().zip(arg_modes).any(|(a, m)| *m == ParamMode::Take && has(h, a)) {
+                // A body nothing here can see.
+                out.frees = true;
+                *held = None;
+            } else if let Some(d) = dst {
+                h.remove(d);
+            }
+        }
+        MirStmtKind::InterfaceCall { dst, interface_object, args, .. } => {
+            if h.contains(interface_object) || args.iter().any(|a| has(h, a)) {
+                out.frees = true;
+            }
+            if let (Some(h), Some(d)) = (held.as_mut(), dst) {
+                h.remove(d);
+            }
+        }
+        MirStmtKind::Call { dst, func: f, args } => {
+            let arg_held = |i: usize| args.get(i).is_some_and(|a| has(h, a));
+            let any_held = (0..args.len()).any(arg_held);
+            // Nodes go here whatever happens to the rack after: a `clear`, a
+            // `delete`, a crossing to another task, a callee that deletes.
+            let kills_nodes = f.nodes_gone.is_some()
+                || (arg_held(0) && f.shape.is_some_and(|s| s.empties() || s.shrinks()))
+                || deleting.get(&f.name).is_some_and(|d| d.iter().enumerate().any(|(i, &del)| del && arg_held(i)));
+            if any_held && kills_nodes {
+                out.frees = true;
+            }
+            let Some(given) = (0..args.len()).find(|&i| arg_held(i) && keeps_arg(modes, f, i)) else {
+                if let Some(d) = dst {
+                    h.remove(d);
+                }
+                return;
+            };
+            if f.shape.is_some() {
+                if given == 0 {
+                    out.frees = true;
+                    *held = None;
+                } else {
+                    // Into a container: still this frame's if the container is.
+                    let into = args.first().and_then(uses::operand_local).filter(|&r| owned_here(r));
+                    match into {
+                        Some(r) => {
+                            h.insert(r);
+                        }
+                        None => *held = None,
+                    }
+                    if let (Some(h), Some(d)) = (held.as_mut(), dst) {
+                        h.remove(d);
+                    }
+                }
+                return;
+            }
+            match flow.frees(&f.name, given) {
+                Some(false) => {
+                    let back = flow.returns(&f.name, given);
+                    *held = match dst {
+                        Some(d) if back => Some(BTreeSet::from([*d])),
+                        _ => None,
+                    };
+                }
+                // Freed by the callee, or by a body nothing here can see.
+                Some(true) | None => {
+                    out.frees = true;
+                    *held = None;
+                }
+            }
+        }
+        _ => {
+            if let Some(d) = uses::stmt_def(stmt) {
+                h.remove(&d);
+            }
+        }
+    }
+}

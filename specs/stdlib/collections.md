@@ -680,10 +680,10 @@ FIX: Use try_push to handle capacity limits:
 - 2+ statements: `with vec[i] as v { ... }`
 - Error propagation: `with vec[i] as v { try validate(v) }`
 
-**Storing part of a collection:** there is no slice type, so a run of elements
-is a sequence over the source (`v.skip(a).take(n)`) and a *stored* run is either
-`.to_vec()` — its own value, its own elements — or the two indices, kept as what
-they are. For text, `StringView` is the storable form (`std.strings/V1`).
+**Part of a collection:** `v[a..b]` is a `[T]`, a borrowed view of those
+elements that can't grow (`type.arrays`). It can be passed, viewed with `let`
+or bound with `with`, but not stored. A *stored* run is either `.to_vec()` (its
+own value, its own elements) or the two indices, kept as what they are. For text, `StringView` is the storable form (`std.strings/V1`).
 
 ### See Also
 

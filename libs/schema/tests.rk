@@ -361,3 +361,19 @@ test "a missing required key at the top level says so and names a kind, not a sh
     )
     assert load_error("schema = \"svc@1\"\n", nested).contains("top level: missing required key `server` (table)")
 }
+
+// ─── File order ─────────────────────────────────────────────────
+
+// `tests.rk` sorts before `toml.rk`, which declares `TomlError`. Native
+// lowering of a match binding a type from a later file lost the binding
+// (`unresolved variable e`, #1543).
+func toml_failure(text: string) -> string {
+    match parse_toml(text) {
+        Vec<Entry> => return "",
+        TomlError as e => return e.message(),
+    }
+}
+
+test "a match binds an error type declared in a later file" {
+    assert toml_failure("n = 99999999999999999999\n").contains("fit")
+}

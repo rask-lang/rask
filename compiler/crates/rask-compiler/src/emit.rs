@@ -179,8 +179,8 @@ fn run_passes(
     // A captured scalar has to live in memory before SSA runs, or SSA builds
     // phis over a variable whose real home is a stack slot (#1038).
     let target = ctx.target();
-    // Which body each vtable slot can land in: who keeps an argument handed
-    // through one is that body's answer.
+    // Which body each vtable slot can land in, for the passes that follow a
+    // call through one to the body it reaches.
     let mut vtable_bodies = rask_mir::vtable_layout::VtableBodies::default();
     for ((_, interface), vtable) in &input.mono.vtables {
         for slot in &vtable.slots {
@@ -729,6 +729,7 @@ fn add_boxed_self_shims(functions: &mut Vec<MirFunction>, vtables: &mut [rask_co
 fn collect_vtables(functions: &[MirFunction], mono: &MonoProgram) -> Vec<rask_codegen::vtable::VTableInfo> {
     let by_name: HashMap<&str, &rask_mono::VTable> =
         mono.vtables.values().map(|vt| (vt.name.as_str(), vt)).collect();
+    let by_name_fn: HashMap<&str, &MirFunction> = functions.iter().map(|f| (f.name.as_str(), f)).collect();
     let mut seen = HashSet::new();
     let mut vtables = Vec::new();
     for mir_fn in functions {
@@ -748,6 +749,10 @@ fn collect_vtables(functions: &[MirFunction], mono: &MonoProgram) -> Vec<rask_co
                         name: slot.method.clone(),
                         func_name: slot.symbol.clone(),
                         vtable_offset: rask_codegen::vtable::method_offset(i),
+                        self_by_value: by_name_fn
+                            .get(slot.symbol.as_str())
+                            .and_then(|f| f.params.first())
+                            .is_some_and(|p| self_travels_by_value(&p.ty)),
                     })
                     .collect();
                 let concrete_mir = match value {
@@ -772,6 +777,14 @@ fn collect_vtables(functions: &[MirFunction], mono: &MonoProgram) -> Vec<rask_co
         }
     }
     vtables
+}
+
+/// A `self` of this type is passed as the value itself, not the address of
+/// where it lives: an `i64` or a handle is, a struct, a string or a borrowed
+/// `self` (`Ptr`) isn't. The box holds the value's bytes, so a by-address
+/// `self` is the box's data address as it stands.
+fn self_travels_by_value(ty: &rask_mir::MirType) -> bool {
+    !matches!(ty, rask_mir::MirType::Ptr) && !ty.passed_by_address()
 }
 
 /// What the ownership check on MIR finds (v0.8 part B, #2123). A generic
@@ -897,7 +910,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (kind, u.used)
                 }
-                Finding::UseAfterDiscard { name, used, discarded } => (K::UseAfterDiscard { name, discarded_at: discarded }, used),
+                Finding::UseAfterFree { name, used, freed, by } => (K::UseAfterFree { name, freed_at: freed, by }, used),
                 Finding::DropOfOwnedField { path, root, ty, at } => (K::DropOfAnOwnedField { path, root, field_ty: ty }, at),
                 Finding::BoundMidChain { name, ty, at, next_test } => {
                     (K::ResourceBoundMidChain { name, type_name: ty, next_test }, at)
@@ -931,8 +944,8 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         K::ConsumeLoopItem { name, from: source, by_sequence: true, loop_at, sink: None },
                         at,
                     ),
-                    Lender::Part { from, matched_at, .. } => {
-                        (K::ConsumeBorrowedPart { name, from, matched_at, sink: None }, at)
+                    Lender::Part { from, matched_at, is_mutate, .. } => {
+                        (K::ConsumeBorrowedPart { name, from, matched_at, is_mutate, sink: None }, at)
                     }
                 },
                 Finding::GaveAwayPart { path, at, holder, to, returned } => {
@@ -947,7 +960,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             Lender::Const => P::Const { root },
                             Lender::LoopItem { collection, loop_at } => P::LoopItem { root, collection, loop_at },
                             Lender::SequenceItem { source, loop_at } => P::LoopItem { root, collection: source, loop_at },
-                            Lender::Part { from, matched_at, .. } => P::Part { root, from, matched_at },
+                            Lender::Part { from, matched_at, is_mutate, .. } => P::Part { root, from, matched_at, is_mutate },
                         },
                         Holder::Element { container, kind } => P::Element { container, kind },
                         Holder::Node { link } => P::Node { link },
@@ -979,13 +992,13 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         K::ConsumeLoopItem { name, from: source, by_sequence: true, loop_at, sink: None },
                         at,
                     ),
-                    Lender::Part { from, declared_at, of_closure, .. } => (
+                    Lender::Part { from, declared_at, is_mutate, of_closure, .. } => (
                         K::BorrowedFieldEscapes {
                             path: name,
                             root: from,
                             field_ty: None,
                             declared_at,
-                            is_mutate: false,
+                            is_mutate,
                             of_closure,
                         },
                         at,
@@ -1015,9 +1028,9 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 }
                 Finding::NotConsumed { name, at, opaque: Some(where_), .. } => (K::ResourceNotConsumedOpaque { name, where_ }, at),
                 Finding::NotConsumed { name, at, consume, maybe, .. } => (K::ResourceNotConsumed { name, consume, maybe }, at),
-                Finding::ViewReplaced { view, at, gone } => (
+                Finding::ViewReplaced { view, at, given } => (
                     K::ViewOutlivedReplace {
-                        gone: gone.map(|g| (g.what, g.freed)),
+                        given,
                         name: view.bound.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| view.path.clone()),
                         viewed_at: view.bound.as_ref().map(|(_, s)| *s).unwrap_or(view.at),
                         element: matches!(view.kind, ViewKind::Element { .. }),
@@ -1051,7 +1064,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (kind, at)
                 }
-                Finding::OutlivesLimit { value, limit, into, link, carried, at } => {
+                Finding::OutlivesLimit { value, limit, into, caller, link, carried, at } => {
                     let kind = if link {
                         K::LinkOutlivesRack {
                             link: value.unwrap_or_else(|| limit.clone()),
@@ -1066,7 +1079,11 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         K::ScopeLimitedClosureEscapes {
                             name: into.clone().or(value).unwrap_or_else(|| "<closure>".to_string()),
                             points_at: Some(limit),
-                            returned: into.is_none(),
+                            via: match (&into, caller) {
+                                (None, _) => rask_mir::check::error::ClosureEscape::Return,
+                                (Some(_), true) => rask_mir::check::error::ClosureEscape::Caller,
+                                (Some(_), false) => rask_mir::check::error::ClosureEscape::Block,
+                            },
                         }
                     };
                     (kind, at)
@@ -1197,15 +1214,16 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::PointerEscapes { pointee, into }, at)
                 }
-                Finding::LinkDeleted { name, used, deleted_at, maybe, revoked, gone, via } => {
-                    use rask_mir::check::error::MoveReason;
-                    let reason = match gone {
-                        Some((rack, freed)) => MoveReason::LinkRackGone { rack, freed },
-                        None if revoked => MoveReason::LinkRevoked,
-                        None => MoveReason::LinkDeleted,
+                Finding::LinkDeleted { name, used, deleted_at, maybe, how, reader } => {
+                    use rask_mir::check::{error::MoveReason, LinkLoss};
+                    let reason = match how {
+                        LinkLoss::Deleted => MoveReason::LinkDeleted,
+                        LinkLoss::Revoked => MoveReason::LinkRevoked,
+                        LinkLoss::RackLeft => MoveReason::LinkRackLeft,
+                        LinkLoss::RackFreed => MoveReason::LinkRackFreed,
                     };
-                    let kind = if let Some(via) = via {
-                        K::LinkReaderDead { name, via, moved_at: deleted_at, maybe, reason }
+                    let kind = if let Some(reader) = reader {
+                        K::LinkReaderDead { reader, link: name, deleted_at, maybe, reason }
                     } else if maybe {
                         K::UseAfterMaybeMove { name, moved_at: deleted_at, reason }
                     } else {
@@ -1275,13 +1293,13 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         K::ConsumeLoopItem { name: view.root, from: source, by_sequence: true, loop_at, sink: None },
                         at,
                     ),
-                    Lender::Part { from, declared_at, of_closure, .. } => (
+                    Lender::Part { from, declared_at, is_mutate, of_closure, .. } => (
                         K::BorrowedFieldEscapes {
                             path: view.path,
                             root: from,
                             field_ty: Some(view.ty),
                             declared_at,
-                            is_mutate: false,
+                            is_mutate,
                             of_closure,
                         },
                         at,
@@ -1332,6 +1350,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         type_arg: inst.linear_param.as_ref().map(|p| p.1.clone()).unwrap_or_default(),
                         method: loss.method.clone(),
                         kind: loss.kind,
+                        holder: loss.holder,
                         at: loss.at,
                     },
                     Blamed::Take(take) => K::TakeInGenericInstance {

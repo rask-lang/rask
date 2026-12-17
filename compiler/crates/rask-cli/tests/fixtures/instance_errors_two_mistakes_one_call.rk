@@ -9,19 +9,16 @@ extend Conn {
     }
 }
 
-func eat<T>(take x: T) {
-    discard x
-}
-
-func h<T>(take x: T, take y: T, take z: T, take w: T) {
+func h<T>(take x: T, take y: T, take z: T, take w: T) -> (T, T) {
     mut a = x
     a = y
-    eat(a)
     mut b = z
     b = w
-    eat(b)
+    return (a, b)
 }
 
 func main() {
-    h(Conn(id: 1), Conn(id: 2), Conn(id: 3), Conn(id: 4))
+    let (a, b) = h(Conn(id: 1), Conn(id: 2), Conn(id: 3), Conn(id: 4))
+    a.close()
+    b.close()
 }

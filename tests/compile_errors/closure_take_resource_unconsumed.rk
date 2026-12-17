@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `|take c|` closure owns the resource it is handed, as a `take` function
+// parameter does. One that only reads `c` drops it unclosed, which is how
+// `Rack.consume` and `Vec.consume` lost elements without a word (#2218).
+import memory.Rack
+
+@resource
+struct Conn { id: i64 }
+extend Conn {
+    func close(take self) -> void { println("close {self.id}") }
+}
+
+func main() {
+    mut r: Rack<Conn> = Rack.new()
+    ensure r.consume(|take c| c.close())
+    r.insert(Conn(id: 2))
+
+    mut v: Vec<Conn> = Vec.new()
+    // ERROR: `c` is only read, never closed [E0805]
+    ensure v.consume(|take c| println("{c.id}"))
+    v.push(Conn(id: 5))
+}

@@ -133,15 +133,21 @@ move rule ported: **1081 of 1170** (suite 1078 of 1078, compile_errors 3 of 92;
 `rask check` gives the MIR verdict. 2026-12-10: the facts the walk still worked out for lowering
 moved into the checker, and `rask-ownership` is gone (#2171).
 
-**C. Comptime and `rask run` execute MIR.** Folds in #1556. `rask-miri` is a
-2,000-line sketch with no memory model; whether this part runs MIR over real
-memory against the C runtime or runs the native code in-process is decided when
-it starts. Either way there is one runtime, and it tracks allocations, so a
-double free is a named error on the reference path. `rask-interp` and
-`rask-comptime` are deleted.
+**C. Comptime and `rask run` execute MIR.** Folds in #1556. Decided
+2026-12-16: `rask-miri` grows into a MIR interpreter that works on real memory
+and calls the C runtime, not a JIT of the native code. It can compute comptime
+values with the target's layouts, it can be built for wasm so the playground
+keeps an in-browser engine, and it tracks allocations, so a double free is a
+named error on the reference path. Comptime moves first, then `rask run`, then
+the playground. `rask-interp` and `rask-comptime` are deleted.
 *Number:* suite programs whose `rask run` output comes from MIR.
 *Cost, accepted:* no independent second implementation. A lowering bug is wrong
 on both paths and only an assertion catches it.
+
+**All of it ships as v0.8**, parts C and identity included (decided
+2026-12-16). The corpus in #2123 is part of the gate: each issue there closes
+when a suite file holds it, and 2026-12-16's sweep found 32 that A and B had
+fixed and nobody closed.
 
 **Beside it:** identity. #1564's other half, #1566, #1856, and packages told
 apart by declaration id instead of by renaming `Cat` to `Cat_libpkg`.

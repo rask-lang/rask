@@ -445,6 +445,12 @@ impl<'a> MirLowerer<'a> {
         } else {
             crate::CaptureAccess::Borrowed
         };
+        // The checker's type of each capture, in capture order: the MIR type
+        // of a `Vec` or a `Map` doesn't say what the elements are.
+        let capture_types: Vec<Option<rask_types::Type>> = free_vars
+            .iter()
+            .map(|(name, ..)| self.meta(name).and_then(|m| m.checked_type.clone()))
+            .collect();
         let mut captures = crate::stmt::lay_out_captures(
             free_vars.iter().map(|(_, id, ty, moves)| (*id, ty.clone(), by_ref, moves.is_none())),
             self.ctx.target(),
@@ -539,6 +545,9 @@ impl<'a> MirLowerer<'a> {
         // back once the body is lowered.
         let outer_param_names = self.save_names(params.iter().map(|p| p.name.as_str()).collect());
         let mut closure_locals = std::collections::HashMap::new();
+        // A `take` parameter is the closure's to consume, as a function's is.
+        let mut taken_linear: Vec<(String, rask_types::Type)> = Vec::new();
+        let mut own_copies: Vec<(String, LocalId, MirType)> = Vec::new();
         for (i, param) in params.iter().enumerate() {
             // What the checker inferred first, then the written annotation,
             // then the type the callee declares for this position — the last
@@ -555,11 +564,18 @@ impl<'a> MirLowerer<'a> {
             let (scalar_mutate, _) = super::mutate_param_passing(mode, &param.name, &param_ty);
             let local_ty = if scalar_mutate.is_some() { MirType::Ptr } else { param_ty.clone() };
             let param_id = closure_builder.add_param(param.name.clone(), local_ty.clone(), mode);
+            let checked = checked_param_types.get(i).cloned();
+            if param.is_take && self.ctx.take_gets_own_copy(&param_ty, checked.as_ref()) {
+                own_copies.push((param.name.clone(), param_id, param_ty.clone()));
+            }
+            if let Some(t) = checked.as_ref().filter(|t| param.is_take && self.part_owes(t)) {
+                taken_linear.push((param.name.clone(), t.clone()));
+            }
             closure_builder.declare_param(crate::DeclaredParam {
                 local: param_id,
                 at: param.name_span,
                 of_closure: true,
-                linear: false,
+                linear: checked.as_ref().is_some_and(|t| self.ctx.type_defs.is_linear_value(t)),
                 declared: rask_check::CopyVerdict::Move,
                 deleting: false,
                 holds_rack: false,
@@ -572,7 +588,7 @@ impl<'a> MirLowerer<'a> {
                 self.meta_mut(&param.name).assigns_through = true;
             }
             self.meta_mut(&param.name).scalar_through_ptr = scalar_mutate;
-            self.meta_mut(&param.name).checked_type = checked_param_types.get(i).cloned();
+            self.meta_mut(&param.name).checked_type = checked;
         }
 
         // Emit LoadCapture for each free variable
@@ -610,15 +626,25 @@ impl<'a> MirLowerer<'a> {
         }
         // A capture the closure takes is the closure's to consume: a task
         // that only reads a `Conn` it carried away leaks it.
-        let taken_linear: Vec<(String, rask_types::Type)> = if capture_access == crate::CaptureAccess::Taken {
-            free_vars
-                .iter()
-                .filter_map(|(name, ..)| Some((name.clone(), self.meta(name)?.checked_type.clone()?)))
-                .filter(|(_, t)| self.part_owes(t))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        if capture_access == crate::CaptureAccess::Taken {
+            taken_linear.extend(
+                free_vars
+                    .iter()
+                    .filter_map(|(name, ..)| Some((name.clone(), self.meta(name)?.checked_type.clone()?)))
+                    .filter(|(_, t)| self.part_owes(t)),
+            );
+        }
+
+        // After the parameters and captures, as for a function: passes expect
+        // the parameters to be the first locals.
+        for (name, param_local, ty) in own_copies {
+            let copy = closure_builder.alloc_local(name.clone(), ty.clone());
+            closure_builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: copy,
+                rvalue: MirRValue::Use(MirOperand::Local(param_local)),
+            }));
+            closure_locals.insert(name, (copy, ty));
+        }
 
         // Lower the closure body using a temporary lowerer
         {
@@ -767,6 +793,18 @@ impl<'a> MirLowerer<'a> {
             }
             let Some(ty) = self.builder.local_type(cap.local_id) else { continue };
             cap.local_id = self.take_through_address(cap.local_id, &ty);
+        }
+        // A rack carried into a task leaves no link to its nodes on this side
+        // (mem.racks/RK24).
+        if task == TaskRole::Carrying {
+            for (cap, checked) in captures.iter().zip(&capture_types) {
+                if cap.by_ref || cap.copy || cap.lent {
+                    continue;
+                }
+                if let Some(checked) = checked {
+                    self.sever_racks(MirOperand::Local(cap.local_id), checked);
+                }
+            }
         }
         let result_local = self.builder.alloc_temp(MirType::FuncPtr(crate::types::SignatureId(0)));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ClosureCreate {
@@ -940,6 +978,15 @@ impl<'a> MirLowerer<'a> {
         if let Some(v) = ret_value {
             free_vars.push((format!("__value_{closure_name}"), v, outer_ret.clone(), Some(rask_check::MoveCause::Unknown)));
         }
+        // The flags of the frame's ensures, so a `return g` in the body
+        // stands down the `ensure eat(g)` it hands `g` past. Without them the
+        // ensure still ran on the slot the return emptied (#2135).
+        let mut ensure_flags: Vec<(rask_ast::NodeId, LocalId)> =
+            self.ensure_flags.iter().map(|(e, f)| (*e, *f)).collect();
+        ensure_flags.sort_by_key(|(_, f)| *f);
+        for (i, (_, flag)) in ensure_flags.iter().enumerate() {
+            free_vars.push((format!("__ensure_flag_{closure_name}_{i}"), *flag, MirType::I64, None));
+        }
 
         // A scope-limited closure borrows (mem.closures/MC1). The sequence
         // only calls it, so it never outlives this frame — see
@@ -1001,6 +1048,7 @@ impl<'a> MirLowerer<'a> {
         // The body reaches the loop's variables by address, like any borrowing
         // closure (`addressed_locals`).
         let mut body_captures = std::collections::HashSet::new();
+        let mut body_ensure_flags = std::collections::HashMap::new();
         for (i, (name, outer_id, ty, _)) in free_vars.iter().enumerate() {
             let dst = yb.alloc_local(name.clone(), ty.clone());
             yb.push_stmt(MirStmt::dummy(MirStmtKind::LoadCapture {
@@ -1013,11 +1061,37 @@ impl<'a> MirLowerer<'a> {
                     crate::CaptureAccess::Borrowed
                 },
             }));
-            if *outer_id == ret_flag {
+            if let Some((ensure, _)) = ensure_flags.iter().find(|(_, f)| f == outer_id) {
+                // A cancel writes through the flag's value, so it reads the
+                // flag here, once (`addr_taken` loads it through the capture).
+                let flag = yb.alloc_temp(MirType::I64);
+                yb.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: flag,
+                    rvalue: MirRValue::Use(MirOperand::Local(dst)),
+                }));
+                body_ensure_flags.insert(*ensure, flag);
+            } else if *outer_id == ret_flag {
                 inner_flag = Some(dst);
             } else if Some(*outer_id) == ret_value {
                 inner_value = Some(dst);
             } else {
+                // An enclosing loop's item is still only lent in here:
+                // `for a in xs() { for b in ys() { return a } }` gave `a`
+                // away while `xs()` still released it (#2042).
+                if let Some((d, cause)) = self.builder.lent_loop_item(*outer_id) {
+                    if let Some(c) = cause {
+                        yb.note_moving(dst, c);
+                    }
+                    yb.borrow_capture(crate::BorrowedCapture {
+                        local: dst,
+                        closure_at: iter_expr.span,
+                        ty: String::new(),
+                        linear: false,
+                        carried: false,
+                        cloneable: true,
+                        param: Some(d),
+                    });
+                }
                 yield_locals.insert(name.clone(), (dst, ty.clone()));
                 body_captures.insert(dst);
             }
@@ -1047,7 +1121,7 @@ impl<'a> MirLowerer<'a> {
             // would drain it here, branching to block ids this function does
             // not have — Cranelift reports it as `invalid block reference`.
             let saved_ensure_stack = std::mem::take(&mut self.ensure_stack);
-            let saved_ensure_flags = std::mem::take(&mut self.ensure_flags);
+            let saved_ensure_flags = std::mem::replace(&mut self.ensure_flags, body_ensure_flags);
             let saved_inline = self.inline_return_target.take();
 
             // `break` and `continue` in the body are this loop's, and this loop
@@ -1202,6 +1276,36 @@ impl<'a> MirLowerer<'a> {
         }
         self.builder.switch_to_block(done);
         Ok(())
+    }
+
+    /// The nodes that leave this task with values of these types: those of
+    /// every rack they hold.
+    pub(super) fn left_nodes(&self, checked: &[&rask_types::Type]) -> crate::NodesGone {
+        let layouts = checked
+            .iter()
+            .flat_map(|t| self.ctx.type_defs.rack_nodes(t))
+            .map(|node| match self.ctx.type_to_mir(&node) {
+                MirType::Struct(sid) => Some(sid),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>();
+        crate::NodesGone::Left(layouts)
+    }
+
+    /// Cut every rack `value` reaches loose from this task as it leaves for
+    /// another (mem.racks/RK24): itself, a field, an element of a `Vec` or
+    /// `Map`, an enum payload, a `Heap` block. The runtime walks the value
+    /// with the owned-entry map codegen reads off its type, and an `any I`
+    /// box with the one its vtable carries (#2291).
+    pub(super) fn sever_racks(&mut self, value: MirOperand, checked: &rask_types::Type) {
+        if !self.ctx.type_defs.cut_on_crossing(checked) {
+            return;
+        }
+        // To this side the nodes are gone, as if freed: a local link into
+        // them is dead after the cut (E0328).
+        let mut func = FunctionRef::borrowing("rask_owned_sever");
+        func.nodes_gone = Some(self.left_nodes(&[checked]));
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call { dst: None, func, args: vec![value] }));
     }
 
     /// A task block: `spawn { … }`, `Thread.spawn { … }`, `ThreadPool.spawn { … }`.

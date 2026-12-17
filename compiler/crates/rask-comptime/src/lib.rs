@@ -394,8 +394,9 @@ pub enum ComptimeValue {
         /// Captured environment at time of closure creation.
         captures: Vec<HashMap<String, ComptimeValue>>,
     },
-    /// A named function used as a value (`const PICK = answer`).
-    Function(String),
+    /// A named function used as a value (`const PICK = answer`): the
+    /// declaration the resolver bound the name to, and its name for messages.
+    Function { name: String, decl: rask_ast::NodeId },
 }
 
 impl PartialEq for ComptimeValue {
@@ -429,7 +430,7 @@ impl PartialEq for ComptimeValue {
             ) => n1 == n2 && v1 == v2 && d1 == d2,
             // Closures are never equal (identity semantics)
             (ComptimeValue::Closure { .. }, ComptimeValue::Closure { .. }) => false,
-            (ComptimeValue::Function(a), ComptimeValue::Function(b)) => a == b,
+            (ComptimeValue::Function { decl: a, .. }, ComptimeValue::Function { decl: b, .. }) => a == b,
             _ => false,
         }
     }
@@ -479,7 +480,7 @@ fn show(v: &ComptimeValue) -> String {
         ComptimeValue::Struct { name, .. } => format!("{name} {{ … }}"),
         ComptimeValue::Enum { name, variant, .. } => format!("{name}.{variant}"),
         ComptimeValue::Closure { .. } => "<closure>".to_string(),
-        ComptimeValue::Function(name) => name.clone(),
+        ComptimeValue::Function { name, .. } => name.clone(),
     }
 }
 
@@ -510,7 +511,7 @@ impl ComptimeValue {
             ComptimeValue::Struct { .. } => "Struct",
             ComptimeValue::Enum { .. } => "Enum",
             ComptimeValue::Closure { .. } => "Closure",
-            ComptimeValue::Function(_) => "Function",
+            ComptimeValue::Function { .. } => "Function",
         }
     }
 
@@ -823,8 +824,12 @@ fn is_comptime_type(name: &str) -> bool {
 pub struct ComptimeEnv {
     /// Variable bindings in scope stack.
     scopes: Vec<HashMap<String, ComptimeValue>>,
-    /// Comptime function definitions.
-    functions: HashMap<String, FnDecl>,
+    /// Free functions, by declaration. A call reaches one through the
+    /// resolver's binding, never its spelling: a program `func max` and the
+    /// prelude's `max` share a name, and the name map kept whichever came last.
+    fns: HashMap<rask_ast::NodeId, FnDecl>,
+    /// A type's functions without `self`, as `Type.name`.
+    type_functions: HashMap<String, FnDecl>,
     /// Backwards branch counter (loops + recursion).
     branch_count: usize,
     /// Maximum allowed backwards branches (CT35: default 1,000).
@@ -839,7 +844,8 @@ impl ComptimeEnv {
     pub fn new() -> Self {
         Self {
             scopes: vec![HashMap::new()],
-            functions: HashMap::new(),
+            fns: HashMap::new(),
+            type_functions: HashMap::new(),
             branch_count: 0,
             branch_quota: 1_000, // CT35: default 1,000
             call_depth: 0,
@@ -850,7 +856,8 @@ impl ComptimeEnv {
     pub fn with_quota(quota: usize) -> Self {
         Self {
             scopes: vec![HashMap::new()],
-            functions: HashMap::new(),
+            fns: HashMap::new(),
+            type_functions: HashMap::new(),
             branch_count: 0,
             branch_quota: quota,
             call_depth: 0,
@@ -901,12 +908,12 @@ impl ComptimeEnv {
         false
     }
 
-    fn register_function(&mut self, name: String, func: FnDecl) {
-        self.functions.insert(name, func);
+    fn register_type_function(&mut self, name: String, func: FnDecl) {
+        self.type_functions.insert(name, func);
     }
 
-    fn get_function(&self, name: &str) -> Option<&FnDecl> {
-        self.functions.get(name)
+    fn get_type_function(&self, name: &str) -> Option<&FnDecl> {
+        self.type_functions.get(name)
     }
 
     fn count_branch(&mut self) -> ComptimeResult<()> {
@@ -1387,6 +1394,8 @@ pub struct ComptimeInterpreter {
     nominals: std::collections::HashSet<String>,
     /// Each call the checker typed as a C function-like macro (PP4).
     c_macros: HashMap<rask_ast::NodeId, rask_c_parse::cexpr::MacroCall>,
+    /// Each name bound to a function, with the function's declaration.
+    fn_refs: HashMap<rask_ast::NodeId, rask_ast::NodeId>,
     /// What `usize` is wide as, and the C scalars.
     target: rask_ast::Target,
 }
@@ -1399,6 +1408,7 @@ impl ComptimeInterpreter {
             literals: HashMap::new(),
             nominals: std::collections::HashSet::new(),
             c_macros: HashMap::new(),
+            fn_refs: HashMap::new(),
             target,
         }
     }
@@ -1443,7 +1453,7 @@ impl ComptimeInterpreter {
         for decl in decls {
             if let DeclKind::Fn(f) = &decl.kind {
                 if f.is_comptime || !f.body.is_empty() {
-                    self.env.register_function(f.name.clone(), f.clone());
+                    self.env.fns.insert(f.id, f.clone());
                 }
             }
             if let DeclKind::TypeAlias(a) = &decl.kind {
@@ -1463,19 +1473,19 @@ impl ComptimeInterpreter {
             for m in methods {
                 let takes_self = m.params.first().is_some_and(|p| p.name == "self");
                 if !takes_self && (m.is_comptime || !m.body.is_empty()) {
-                    self.env.register_function(format!("{owner}.{}", m.name), m.clone());
+                    self.env.register_type_function(format!("{owner}.{}", m.name), m.clone());
                 }
             }
         }
     }
 
     /// The stdlib's builtins that have a body in Rask (`max`, `clamp`), so a
-    /// comptime call reaches them as runtime code does. A program function of
-    /// the same name, registered first, keeps the name.
+    /// comptime call reaches them as runtime code does. Keyed by declaration
+    /// like every function, so a program `func max` is a different entry.
     pub fn register_builtin_bodies(&mut self, fns: impl IntoIterator<Item = FnDecl>) {
         for f in fns {
-            if !f.body.is_empty() && self.env.get_function(&f.name).is_none() {
-                self.env.register_function(f.name.clone(), f);
+            if !f.body.is_empty() {
+                self.env.fns.insert(f.id, f);
             }
         }
     }
@@ -1490,7 +1500,7 @@ impl ComptimeInterpreter {
         let qualified = format!("{owner}.{name}");
         let func = self
             .env
-            .get_function(&qualified)
+            .get_type_function(&qualified)
             .cloned()
             .ok_or(ComptimeError::UndefinedFunction(qualified))?;
         self.call_function(&func, args)
@@ -1515,6 +1525,18 @@ impl ComptimeInterpreter {
     }
 
     /// The calls the checker typed as C macros.
+    /// Each name the resolver bound to a function, with that function's
+    /// declaration.
+    pub fn know_fn_refs(&mut self, refs: HashMap<rask_ast::NodeId, rask_ast::NodeId>) {
+        self.fn_refs = refs;
+    }
+
+    /// The function declaration the name at `node` was bound to, when the
+    /// evaluator holds its body.
+    fn fn_named_at(&self, node: rask_ast::NodeId) -> Option<rask_ast::NodeId> {
+        self.fn_refs.get(&node).copied().filter(|d| self.env.fns.contains_key(d))
+    }
+
     pub fn know_c_macros(&mut self, calls: HashMap<rask_ast::NodeId, rask_c_parse::cexpr::MacroCall>) {
         self.c_macros = calls;
     }
@@ -1640,8 +1662,10 @@ impl ComptimeInterpreter {
             // Identifier
             ExprKind::Ident(name) => match self.env.get(name) {
                 Some(v) => v.clone(),
-                None if self.env.get_function(name).is_some() => ComptimeValue::Function(name.clone()),
-                None => return Err(ComptimeError::UndefinedVariable(name.clone())),
+                None => match self.fn_named_at(expr.id) {
+                    Some(decl) => ComptimeValue::Function { name: name.clone(), decl },
+                    None => return Err(ComptimeError::UndefinedVariable(name.clone())),
+                },
             },
 
             // Binary operation (after desugaring, most become method calls)
@@ -2581,12 +2605,12 @@ impl ComptimeInterpreter {
         // a closure or a function value (`const PICK = answer`).
         if let Some(name) = func.name() {
             match self.env.get(name).cloned() {
-                Some(callee @ (ComptimeValue::Closure { .. } | ComptimeValue::Function(_))) => {
+                Some(callee @ (ComptimeValue::Closure { .. } | ComptimeValue::Function { .. })) => {
                     return self.call_value(callee, arg_values);
                 }
                 Some(_) => {}
                 None => {
-                    if let Some(func_decl) = self.env.get_function(name).cloned() {
+                    if let Some(func_decl) = self.fn_named_at(func.id).and_then(|d| self.env.fns.get(&d)).cloned() {
                         self.env.count_branch()?;
                         return self.call_function(&func_decl, arg_values).map_err(|e| match e {
                             ComptimeError::Unimplemented { message, at, function, mut calls } => {
@@ -2626,7 +2650,7 @@ impl ComptimeInterpreter {
         self.env.count_branch()?;
         match callee {
             ComptimeValue::Closure { params, body, captures } => self.call_closure(&params, &body, &captures, args),
-            ComptimeValue::Function(name) => match self.env.get_function(&name).cloned() {
+            ComptimeValue::Function { name, decl } => match self.env.fns.get(&decl).cloned() {
                 Some(decl) => self.call_function(&decl, args),
                 None => Err(ComptimeError::UndefinedFunction(name)),
             },
@@ -2648,7 +2672,7 @@ impl ComptimeInterpreter {
                 return self.call_static_method(name, method, arg_values);
             }
             // A program type's own function: `Fixed.from_int(3)`.
-            if self.env.get(name).is_none() && self.env.get_function(&format!("{name}.{method}")).is_some() {
+            if self.env.get(name).is_none() && self.env.get_type_function(&format!("{name}.{method}")).is_some() {
                 let arg_values: ComptimeResult<Vec<_>> = args.iter().map(|a| self.eval_expr(a)).collect();
                 return self.call_type_function(name, method, arg_values?);
             }

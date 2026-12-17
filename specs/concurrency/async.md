@@ -97,7 +97,7 @@ func total(tree: Tree) -> i64 {
 | Rule | Description |
 |------|-------------|
 | **B1: Joined here, borrowed** | `let h = <spawn> { … }` followed, later in the same block, by `h.join()` as the handle's only use: the task points at what its block names, as a closure that stays does. Nothing is copied or moved in. The join has to run whenever its statement does: not after `&&`, `\|\|` or `??`, not in a branch, a loop or a closure. The value a `match` or `if` tests runs first, so `match h.join() { … }` counts. A block that consumes something it names (hands it to a `take` parameter, calls a `take self` method on it, returns it, moves it into a binding) carries instead, since a task may use up what it carried in (S6). So does anything else done with the handle (stored, passed, detached) ([S5](#spawn-constructs)) |
-| **B2: No conflicts** | If the task writes a place, the code before its join may not read or write it, and the other way round. Giving a value away counts as writing it, and so does calling, or handing on, a closure that writes. Places are compared by path, so `p.x` and `p.y` are separate and `p` overlaps both. Both may read the same thing (E0960). In the statement holding the join, what's written to the join's left runs before it |
+| **B2: No conflicts** | If the task writes a place, the code before its join may not read or write it, and the other way round. Giving a value away counts as writing it, and so does calling, or handing on, a closure that writes. Places are compared by path, so `p.x` and `p.y` are separate and `p` overlaps both. Two ranges of one source are separate when `type.arrays/AR8` can show it at compile time (`v[..h]` and `v[h..]`), and two `with` bindings always are (`type.arrays/AR9`). Both may read the same thing (E0960). In the statement holding the join, what's written to the join's left runs before it |
 | **B3: One side for what stays on one thread** | A `Local` box, a `@local` value (`mem.resources/RL3`), or a value holding either, may be named by the task or the code beside it, not both (E0961). So may a function value taken from a field, a container or a call: two of those can be the same closure lent twice, or a closure and its `.clone()`, which points at the same captures (`mem.closures/CV2`), and nothing says whether it writes what it captured. Racks and links are the exception (`mem.racks/RK16`) |
 | **B4: Function values are checked where they're passed** | A task may call a function-typed parameter. Whoever calls the function is checked instead: the same closure passed where the function may run it twice at once, when it writes what it captured, or two arguments where one writes what the other touches, is an error at the call (E0964). A declared function captures nothing and always passes. A call through a function-typed parameter is followed to what each caller passes: a declared function or a closure literal by what its body runs at once, anything else as though it may run every function argument beside every argument. An argument local to the function making the call is checked there in that cautious way. A name bound more than once is followed by none of its bindings. A closure's `.clone()` counts as the closure itself, since it points at the same captures |
 | **B5: A panic waits for the task** | If the spawning code panics before the join, the unwind waits for the task before any frame goes: the task still points into them. A borrowing task needs no `ensure` (E0882 doesn't apply) |
@@ -114,9 +114,9 @@ one rack, its links and values holding them, as long as both only read it.
 Structural changes go into a `Staged<T>` buffer that the rack applies after
 the join (`mem.racks/RK16`–RK21).
 
-Not covered: two halves of one `Vec`. There's no way yet to lend out two
-non-overlapping index ranges of one buffer, so sorting the halves in place
-needs them in separate values.
+Two halves of one `Vec` go through `with`: `with v[..h] as a, v[h..] as b`
+lends both at once, and a task can take either (`type.arrays/AR8`, AR9).
+`ThreadPool.each_part` does the same for many parts (`type.arrays/AR10`).
 
 ## Must-Use Handles
 
@@ -377,7 +377,7 @@ try consumer.join()
 | `rx.receive()` | `T or ReceiveError` | Receive value, pauses/blocks if empty |
 | `tx.close()` | `void or CloseError` | Explicit close with error handling |
 | `rx.close()` | `void or CloseError` | Explicit close with error handling |
-| `tx.try_send(val)` | `void or TrySendError<T>` | Non-blocking send. `take`s the value; a full or closed channel hands it back inside the error |
+| `tx.try_send(val)` | `void or TrySendError<T>` | Non-blocking send. `take`s the value; a full or closed channel hands it back inside the error, untouched (a rack in it keeps its links, `mem.racks/RK24`) |
 | `rx.try_receive()` | `T or TryReceiveError` | Non-blocking receive |
 
 ### Buffered Items on Close

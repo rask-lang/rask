@@ -244,5 +244,17 @@ func mutate_arm_read(mutate s: Spare) -> i64 {
     }
 }
 
+func whole_optional_payload(mutate o: Conn?) {
+    if o? as c {
+        // ERROR: cannot give away `o` [E0994]
+        c.close()
+    }
+}
+
+func whole_optional_forced(mutate o: Conn?) {
+    // ERROR: cannot give away `o` [E0994]
+    o!.close()
+}
+
 func main() {
 }

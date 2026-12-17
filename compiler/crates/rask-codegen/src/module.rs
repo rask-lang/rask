@@ -89,9 +89,8 @@ pub struct CodeGenerator {
     build_mode: BuildMode,
     /// VTable data sections for interface objects (vtable_name → DataId)
     vtable_data: HashMap<String, cranelift_module::DataId>,
-    /// Per-concrete-type owned-value release, generated once and shared across
-    /// every vtable that boxes the same type behind a different interface.
-    owned_release_fns: HashMap<String, cranelift_module::FuncId>,
+    /// Vtable entries that load a by-value `self` out of the box.
+    load_self_thunks: HashMap<String, cranelift_module::FuncId>,
     /// Collected debug info per function (debug builds only)
     debug_srclocs: Vec<crate::debug_info::FunctionDebugInfo>,
     /// Every source file of the program, by `Span::file_id`: panic
@@ -173,7 +172,7 @@ impl CodeGenerator {
             fn_ret_types: HashMap::new(),
             build_mode,
             vtable_data: HashMap::new(),
-            owned_release_fns: HashMap::new(),
+            load_self_thunks: HashMap::new(),
             debug_srclocs: Vec::new(),
             sources: SourceMap::default(),
             inline_regions: HashMap::new(),
@@ -268,7 +267,7 @@ impl CodeGenerator {
             fn_ret_types: HashMap::new(),
             build_mode,
             vtable_data: HashMap::new(),
-            owned_release_fns: HashMap::new(),
+            load_self_thunks: HashMap::new(),
             debug_srclocs: Vec::new(),
             sources: SourceMap::default(),
             inline_regions: HashMap::new(),
@@ -1082,7 +1081,7 @@ impl CodeGenerator {
         // element map, applied to a slot. The release walk uses it for an interface
         // object in a field, where the box was moved in and the value's
         // contents go with it: that logic already lives in the runtime and
-        // needs the vtable's release hook, which codegen would have to fetch by
+        // needs the vtable's owned-entry list, which codegen would have to fetch by
         // hand otherwise.
         {
             let mut sig = self.module.make_signature();
@@ -1876,7 +1875,8 @@ impl CodeGenerator {
 
     /// Register vtable data sections for interface objects.
     ///
-    /// Each vtable is a static data section: [size, align, drop_fn, method_0, method_1, ...]
+    /// Each vtable is a static data section:
+    /// `[size, align, owned_entries, owned_count, method_0, method_1, ...]`.
     /// Function pointers are emitted as relocations resolved by the linker.
     pub fn register_vtables(
         &mut self,
@@ -1894,13 +1894,11 @@ impl CodeGenerator {
             bytes[0..8].copy_from_slice(&(vt.concrete_size as i64).to_le_bytes());
             // Write align at offset 8
             bytes[8..16].copy_from_slice(&(vt.concrete_align as i64).to_le_bytes());
-            let mut desc = DataDescription::new();
-            desc.define(bytes.into_boxed_slice());
-
-            // The release for a value this box owns, when it owns anything.
-            // Only a moved-in box reads it — a container element, a struct
-            // field, a return. `InterfaceDrop` is the borrowed case and frees the
-            // block alone.
+            // What the boxed value owns, as an owned-entry list: a box that
+            // owns its value (a moved-in one: a container element, a struct
+            // field, a return) releases through it, and a channel send or a
+            // spawn cuts the racks it names (#2291). `InterfaceDrop` is the
+            // borrowed case and frees the block alone.
             let owned = vt.concrete_mir.as_ref().and_then(|ty| {
                 crate::elem_offsets::box_owned_offsets(ty, crate::elem_offsets::Shapes {
                     layouts: &self.struct_layouts,
@@ -1908,15 +1906,25 @@ impl CodeGenerator {
                     fields: &self.field_types,
                 })
             });
+            let count_at = crate::vtable::VTABLE_OWNED_COUNT_OFFSET as usize;
+            let count = owned.as_ref().map_or(0, |o| o.len() as i64);
+            bytes[count_at..count_at + 8].copy_from_slice(&count.to_le_bytes());
+            let mut desc = DataDescription::new();
+            desc.define(bytes.into_boxed_slice());
             if let Some(owned) = owned {
-                let func_id = self.get_or_create_owned_release(&vt.concrete_type, &owned)?;
-                let func_ref = self.module.declare_func_in_data(func_id, &mut desc);
-                desc.write_function_addr(crate::vtable::VTABLE_OWNED_RELEASE_OFFSET, func_ref);
+                self.register_element_offsets(&owned)?;
+                let entries = self.module.declare_data_in_data(self.element_offset_data[&owned], &mut desc);
+                desc.write_data_addr(crate::vtable::VTABLE_OWNED_ENTRIES_OFFSET, entries, 0);
             }
 
             // Write function pointer relocations for each method
             for method in &vt.methods {
                 if let Some(&func_id) = self.func_ids.get(&method.func_name) {
+                    let func_id = if method.self_by_value {
+                        self.get_or_create_load_self_thunk(&method.func_name, func_id)?
+                    } else {
+                        func_id
+                    };
                     let func_ref = self.module.declare_func_in_data(func_id, &mut desc);
                     desc.write_function_addr(method.vtable_offset, func_ref);
                 } else {
@@ -1936,70 +1944,54 @@ impl CodeGenerator {
         Ok(())
     }
 
-    /// Build (or reuse) the release for a concrete type behind a box that owns
-    /// it: `fn(data_ptr: i64)` that walks what the value owns, described the
-    /// way a container element of that type is, `Heap` fields included
-    /// (`box_owned_offsets`).
-    ///
-    /// One walk for both: a box inside the value, an optional or an enum field
-    /// and a `Heap` block are released the same way an element's are. A flat
-    /// list of strings and containers of its own left those out, so a box
-    /// holding another box leaked the inner one.
-    ///
-    /// One per concrete type, shared across every vtable that boxes it behind
-    /// a different interface, because the answer depends on the value and not
-    /// on the interface.
-    fn get_or_create_owned_release(
+    /// A vtable entry for a method whose `self` travels as a value (`i64`,
+    /// `string`). The dispatch passes the box's data address, so this loads
+    /// `self` from it and forwards everything else unchanged (#1778).
+    fn get_or_create_load_self_thunk(
         &mut self,
-        concrete_type: &str,
-        owned: &[i32],
+        callee_name: &str,
+        callee: cranelift_module::FuncId,
     ) -> CodegenResult<cranelift_module::FuncId> {
-        if let Some(&func_id) = self.owned_release_fns.get(concrete_type) {
+        let name = format!(".loadself.{}", callee_name);
+        if let Some(&func_id) = self.load_self_thunks.get(&name) {
             return Ok(func_id);
         }
-        self.register_element_offsets(owned)?;
-        let entries_id = self.element_offset_data[owned];
+        let callee_sig = self.module.declarations().get_function_decl(callee).signature.clone();
+        let self_index = callee_sig
+            .params
+            .iter()
+            .position(|p| p.purpose == cranelift_codegen::ir::ArgumentPurpose::Normal)
+            .ok_or_else(|| CodegenError::UnsupportedFeature(format!("vtable method {} takes no self", callee_name)))?;
+        let self_ty = callee_sig.params[self_index].value_type;
+        let mut sig = callee_sig.clone();
+        sig.params[self_index] = AbiParam::new(types::I64);
 
-        let mut sig = self.module.make_signature();
-        sig.params.push(AbiParam::new(types::I64));
-
-        let name = format!(".ownedrelease.{}", concrete_type);
         let func_id = self
             .module
             .declare_function(&name, Linkage::Local, &sig)
             .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
-
         self.ctx.clear();
         self.ctx.func.signature = sig;
-
-        let release_id = *self
-            .func_ids
-            .get("rask_owned_release_all")
-            .ok_or_else(|| CodegenError::FunctionNotFound("rask_owned_release_all".to_string()))?;
-        let release = self.module.declare_func_in_func(release_id, &mut self.ctx.func);
-        let entries_gv = self.module.declare_data_in_func(entries_id, &mut self.ctx.func);
+        let callee_ref = self.module.declare_func_in_func(callee, &mut self.ctx.func);
 
         let mut fn_builder_ctx = cranelift::prelude::FunctionBuilderContext::new();
-        let mut fb =
-            cranelift::prelude::FunctionBuilder::new(&mut self.ctx.func, &mut fn_builder_ctx);
-
+        let mut fb = cranelift::prelude::FunctionBuilder::new(&mut self.ctx.func, &mut fn_builder_ctx);
         let entry = fb.create_block();
         fb.append_block_params_for_function_params(entry);
         fb.switch_to_block(entry);
         fb.seal_block(entry);
 
-        let data_ptr = fb.block_params(entry)[0];
-        let entries = fb.ins().global_value(types::I64, entries_gv);
-        let count = fb.ins().iconst(types::I64, owned.len() as i64);
-        fb.ins().call(release, &[data_ptr, entries, count]);
-        fb.ins().return_(&[]);
+        let mut args: Vec<Value> = fb.block_params(entry).to_vec();
+        args[self_index] = fb.ins().load(self_ty, MemFlags::trusted(), args[self_index], 0);
+        let call = fb.ins().call(callee_ref, &args);
+        let results = fb.inst_results(call).to_vec();
+        fb.ins().return_(&results);
         fb.finalize();
 
         self.module
             .define_function(func_id, &mut self.ctx)
             .map_err(|e| CodegenError::CraneliftError(format!("{:?}", e)))?;
-
-        self.owned_release_fns.insert(concrete_type.to_string(), func_id);
+        self.load_self_thunks.insert(name, func_id);
         Ok(func_id)
     }
 
@@ -2014,10 +2006,9 @@ impl CodeGenerator {
         // Every offset list this function's container frees will ask for. Has
         // to happen before the borrow below, and before any body references one.
         //
-        // And one per `Heap<T>` field anywhere in the program. Not per function:
-        // which frames release which aggregate is the release walk's business,
-        // and the walk asks for the list by its contents — so the list has to
-        // already be data. Registering is idempotent and the set is tiny.
+        // And one per `Heap<T>` payload a field or a local holds: which frames
+        // release which aggregate is the release walk's business. Registering
+        // is idempotent and the set is tiny.
         let lists: Vec<Vec<i32>> = {
             let shapes = crate::elem_offsets::Shapes {
                 layouts: &self.struct_layouts,
@@ -2025,7 +2016,7 @@ impl CodeGenerator {
                 fields: &self.field_types,
             };
             let mut lists = collect_element_offsets(mir_fn, shapes);
-            lists.extend(collect_heap_descriptors(shapes));
+            lists.extend(collect_heap_descriptors(mir_fn, shapes));
             lists
         };
         for offsets in lists {
@@ -2741,33 +2732,27 @@ impl crate::Backend for CodeGenerator {
     }
 }
 
-/// One descriptor per distinct `Heap<T>` field type in the program.
-///
-/// Keyed by the list's own contents, the way every other offset list is, so the
-/// release walk finds it again by calling `heap_field_descriptor` on the field
-/// it is looking at.
-fn collect_heap_descriptors(shapes: crate::elem_offsets::Shapes<'_>) -> Vec<Vec<i32>> {
-    let (struct_layouts, enum_layouts) = (shapes.layouts, shapes.enums);
-    let mut out: Vec<Vec<i32>> = Vec::new();
-    let take = |ty: &rask_types::Type, out: &mut Vec<Vec<i32>>| {
-        if !crate::elem_offsets::is_heap_field(ty) {
-            return;
-        }
-        if let Some(d) = crate::elem_offsets::heap_field_descriptor(ty, shapes) {
-            if !out.contains(&d) {
-                out.push(d);
-            }
-        }
-    };
-    for l in struct_layouts {
-        for f in &l.fields {
-            take(&f.ty, &mut out);
-        }
+/// One descriptor per distinct `Heap<T>` payload a release can meet: every
+/// one a struct or variant field holds, at any wrapping (`Heap<Node>?`), and
+/// every one a local of `mir_fn` holds. The release walk asks for the list by
+/// its contents, so it has to already be data.
+fn collect_heap_descriptors(mir_fn: &MirFunction, shapes: crate::elem_offsets::Shapes<'_>) -> Vec<Vec<i32>> {
+    let fields = shapes.fields;
+    let mut payloads = Vec::new();
+    let all = fields
+        .structs
+        .iter()
+        .flatten()
+        .chain(fields.variants.iter().flatten().flatten())
+        .chain(mir_fn.locals.iter().chain(mir_fn.params.iter()).map(|l| &l.ty));
+    for ty in all {
+        crate::elem_offsets::heap_payloads(ty, &mut payloads);
     }
-    for l in enum_layouts {
-        for v in &l.variants {
-            for f in &v.fields {
-                take(&f.ty, &mut out);
+    let mut out: Vec<Vec<i32>> = Vec::new();
+    for payload in payloads {
+        if let Some(d) = crate::elem_offsets::heap_block_descriptor(payload, shapes) {
+            if !d.is_empty() && !out.contains(&d) {
+                out.push(d);
             }
         }
     }

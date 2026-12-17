@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a field handed on twice through an `if` value
+//
+// `if c { b.items } else { … }` hands on `b.items` on the first path, the
+// same as `b.items` written alone, so the first `push` moves the field out
+// and the second finds it empty. The move used to go untracked: pushing it
+// twice freed the field twice (#2249).
+
+struct Bag {
+    items: Vec<string>
+    name: string
+}
+
+func one(n: i64) -> Vec<string> {
+    mut v = Vec<string>.new()
+    v.push("a string long enough to live on the heap {n}")
+    return v
+}
+
+func carried(c: bool) -> usize {
+    mut keep: Vec<Vec<string>> = Vec.new()
+    let b = Bag(items: one(0), name: "bag")
+    keep.push(if c { b.items } else { one(1) })
+    // ERROR: `b.items` was moved out, so there's nothing to read [E0959]
+    keep.push(if c { b.items } else { one(2) })
+    return keep.len()
+}
+
+func main() {
+    println("{carried(true)}")
+}

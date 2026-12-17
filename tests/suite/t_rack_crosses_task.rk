@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A rack that moves to another task takes its nodes along. Links held on this
+// side would point into memory the other task may free at any time, so the
+// move cuts them: a `Link<T>?` field outside becomes none and a
+// `Vec<Link<T>>` outside drops the entry. Links between nodes of the moved
+// rack stay, since both ends went together (#2209).
+//
+// Before, the field kept pointing at the node, and reading it after the other
+// task deleted the node read freed memory.
+import async.Channel
+import async.Handle
+import async.Receiver
+import memory.Link
+import memory.Rack
+
+struct Conn { fd: i64, peer: Link<Conn>? }
+struct Stmt { conn: Link<Conn>? }
+struct World { conns: Rack<Conn> }
+
+func peers_sum(take r: Rack<Conn>) -> Handle<i64> {
+    return spawn {
+        mut total = 0
+        for c in r.nodes() {
+            total += c.fd
+            if c.peer? as p { total += 100 * p.fd }
+        }
+        total
+    }
+}
+
+func world_len(take w: World) -> Handle<i64> {
+    return spawn { w.conns.len().clamp<i64>() }
+}
+
+func main() {}
+
+test "a task that takes the rack cuts the links outside it" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3, peer: none))
+    let b = r.insert(Conn(fd: 4, peer: none))
+    a.peer = b
+    let s = Stmt(conn: a)
+    mut held: Vec<Link<Conn>> = Vec.new()
+    held.push(b)
+    using Multitasking {
+        let h = peers_sum(r)
+        assert (h.join() catch _ => 0) == 407
+    }
+    assert s.conn is none
+    assert held.len() == 0
+}
+
+test "a rack inside a struct is cut too" {
+    mut w = World(conns: Rack.new())
+    let c = w.conns.insert(Conn(fd: 7, peer: none))
+    let s = Stmt(conn: c)
+    using Multitasking {
+        let h = world_len(w)
+        assert (h.join() catch _ => 0) == 1
+    }
+    assert s.conn is none
+}
+
+test "sending the rack on a channel cuts the links outside it" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3, peer: none))
+    let s = Stmt(conn: a)
+    using Multitasking {
+        let (tx, rx) = Channel<Rack<Conn>>.buffered(1)
+        tx.send(r) catch _ => {}
+        let got = rx.receive() catch _ => Rack.new()
+        assert got.len() == 1
+    }
+    assert s.conn is none
+}
+
+func racks_len(take v: Vec<Rack<Conn>>) -> Handle<i64> {
+    return spawn {
+        mut n = 0
+        for r in v { n += r.len().clamp<i64>() }
+        n
+    }
+}
+
+test "links between two racks are cut on both sides" {
+    mut left: Rack<Conn> = Rack.new()
+    mut right: Rack<Conn> = Rack.new()
+    let a = left.insert(Conn(fd: 1, peer: none))
+    let b = right.insert(Conn(fd: 2, peer: none))
+    a.peer = b
+    b.peer = a
+    // Every local link dies with the move, so both sides are reached again
+    // through their racks.
+    mut peers = 0
+    using Multitasking {
+        let (tx, rx) = Channel<Rack<Conn>>.buffered(1)
+        tx.send(left) catch _ => {}
+        let got = rx.receive() catch _ => Rack.new()
+        for c in got.nodes() {
+            if c.peer? { peers += 1 }
+        }
+    }
+    for c in right.nodes() {
+        if c.peer? { peers += 10 }
+    }
+    assert peers == 0
+}
+
+test "a rack inside a vector is cut too" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 5, peer: none))
+    let s = Stmt(conn: a)
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    using Multitasking {
+        let h = racks_len(v)
+        assert (h.join() catch _ => 0) == 1
+    }
+    assert s.conn is none
+}
+
+test "a try_send the channel turns away hands the rack back uncut" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3, peer: none))
+    let s = Stmt(conn: a)
+    mut back_len = 0
+    using Multitasking {
+        let (tx, rx) = Channel<Rack<Conn>>.buffered(1)
+        tx.send(Rack.new()) catch _ => {}
+        // The buffer is full, so this one comes back, links and all.
+        if tx.try_send(r) is TrySendError.Full(back) {
+            back_len = back.len().clamp<i64>()
+        }
+        mut fd = 0
+        if s.conn? as c { fd = c.fd }
+        assert fd == 3
+        let _ = rx.receive()
+    }
+    assert back_len == 1
+}
+
+test "a try_send the channel takes cuts the links outside it" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3, peer: none))
+    let s = Stmt(conn: a)
+    using Multitasking {
+        let (tx, rx) = Channel<Rack<Conn>>.buffered(1)
+        mut refused = false
+        if tx.try_send(r) is TrySendError { refused = true }
+        assert !refused
+        let got = rx.receive() catch _ => Rack.new()
+        assert got.len() == 1
+    }
+    assert s.conn is none
+}
+
+test "a select send arm cuts the links outside it" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3, peer: none))
+    let s = Stmt(conn: a)
+    using Multitasking {
+        let (tx, rx) = Channel<Rack<Conn>>.buffered(1)
+        let sent = select {
+            tx <- r => true,
+        }
+        assert sent catch _ => false
+        let got = rx.receive() catch _ => Rack.new()
+        assert got.len() == 1
+    }
+    assert s.conn is none
+}
+
+struct Job { id: i64 }
+
+test "sending a rack leaves links into racks of other node types alone" {
+    using Multitasking {
+        mut r: Rack<Conn> = Rack.new()
+        mut q: Rack<Job> = Rack.new()
+        let _ = r.insert(Conn(fd: 1, peer: none))
+        let j = q.insert(Job(id: 7))
+        let (tx, rx) = Channel<Rack<Conn>>.buffered(1)
+        tx.send(r) catch _ => {}
+        assert j.id == 7
+        let back = rx.receive() catch _ => Rack.new()
+        assert back.len() == 1
+    }
+}
+
+// The element type says only `any Sized`; the vtable says what the boxed
+// value owns, so the rack inside is cut like one in plain sight (#2291).
+interface Sized {
+    func size(self) -> i64
+}
+
+World implements Sized {
+    func size(self) -> i64 {
+        return self.conns.len().clamp<i64>()
+    }
+}
+
+test "sending a rack hidden behind any I cuts the links outside it" {
+    mut w = World(conns: Rack.new())
+    let c = w.conns.insert(Conn(fd: 7, peer: none))
+    let s = Stmt(conn: c)
+    using Multitasking {
+        let (tx, rx) = Channel<any Sized>.buffered(1)
+        tx.send(w) catch _ => {}
+        let got = rx.receive() catch _ => return
+        assert got.size() == 1
+    }
+    assert s.conn is none
+}
+
+func boxed_size(take b: any Sized, take go: Receiver<i64>) -> Handle<i64> {
+    return spawn {
+        let _ = go.receive()
+        b.size()
+    }
+}
+
+test "a task that takes a rack hidden behind any I cuts the links outside it" {
+    mut w = World(conns: Rack.new())
+    let c = w.conns.insert(Conn(fd: 7, peer: none))
+    let s = Stmt(conn: c)
+    mut cut_at_spawn = false
+    using Multitasking {
+        let (tx, rx) = Channel<i64>.buffered(1)
+        let h = boxed_size(w, rx)
+        ensure h.join()
+        // The task still holds the rack; only the cut at the spawn can have
+        // emptied the field.
+        cut_at_spawn = s.conn is none
+        tx.send(1) catch _ => {}
+    }
+    assert cut_at_spawn
+}
+
+test "a vector of any I boxes cuts the racks inside each" {
+    mut w = World(conns: Rack.new())
+    let c = w.conns.insert(Conn(fd: 7, peer: none))
+    let s = Stmt(conn: c)
+    mut v: Vec<any Sized> = Vec.new()
+    v.push(w)
+    using Multitasking {
+        let (tx, rx) = Channel<Vec<any Sized>>.buffered(1)
+        tx.send(v) catch _ => {}
+        let got = rx.receive() catch _ => return
+        assert got.len() == 1
+    }
+    assert s.conn is none
+}

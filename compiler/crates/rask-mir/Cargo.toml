@@ -8,6 +8,7 @@ rask-ast = { path = "../rask-ast" }
 rask-types = { path = "../rask-types" }
 rask-layout = { path = "../rask-layout" }
 rask-check = { path = "../rask-check" }
+rask-resolve = { path = "../rask-resolve" }
 rask-mono = { path = "../rask-mono" }
 rask-diagnostics = { path = "../rask-diagnostics" }
 rask-stdlib = { path = "../rask-stdlib" }

@@ -34,6 +34,30 @@ func fill(mutate s: Spot, id: i64) {
     }
 }
 
+// The `some` test failed, so there is nothing to close.
+func open_unless_some(mutate s: Spot, id: i64) {
+    if s.c? {
+    } else {
+        s.c = Conn(id: id)
+    }
+}
+
+// A whole optional parameter: empty after the early return.
+func open_whole(mutate o: Conn?, id: i64) {
+    if o != none {
+        return
+    }
+    o = Conn(id: id)
+}
+
+// The payload was closed, so the refill loses nothing.
+func reopen_whole(mutate o: Conn?, id: i64, mutate log: Vec<i64>) {
+    if o? as c {
+        c.close(mutate log)
+        o = Conn(id: id)
+    }
+}
+
 // The plain `n` beside the connection is just bytes.
 func renew(mutate w: Wrap, mutate log: Vec<i64>) {
     w.h.c.close(mutate log)
@@ -95,6 +119,18 @@ func spots(mutate log: Vec<i64>) {
     fill(mutate s, 3)
 }
 
+func optionals(mutate log: Vec<i64>) {
+    mut s = Spot(n: 0, c: none)
+    ensure shut_spot(s, mutate log)
+    open_unless_some(mutate s, 50)
+    open_unless_some(mutate s, 51)
+    mut o: Conn? = none
+    open_whole(mutate o, 60)
+    open_whole(mutate o, 61)
+    reopen_whole(mutate o, 62, mutate log)
+    if o? as c { c.close(mutate log) }
+}
+
 func filled(mutate log: Vec<i64>) {
     mut t = Spot(n: 0, c: none)
     ensure shut_spot(t, mutate log)
@@ -121,5 +157,6 @@ test "writes over a field that holds nothing are accepted" {
     filled(mutate log)
     wraps(mutate log)
     stations(mutate log)
-    assert log == [1, 4, 10, 20, 40]
+    optionals(mutate log)
+    assert log == [1, 4, 10, 20, 40, 60, 62, 50]
 }

@@ -2,7 +2,7 @@
 
 //! Where things sit in a vtable.
 //!
-//! Layout: `[size:i64, align:i64, owned_release:i64, method_0:i64, …]`.
+//! Layout: `[size:i64, align:i64, owned_entries:ptr, owned_count:i64, method_0:i64, …]`.
 //!
 //! Lowering picks the offset for a `InterfaceCall` and codegen writes the method
 //! pointers, so both need this and they must agree. They didn't: the header was
@@ -10,29 +10,37 @@
 //! `InterfaceCall` reading one word past its method — a segfault on the first
 //! dispatch.
 //!
-//! `owned_release` is for a box that *owns* the value inside it, which is the
-//! case whenever the value was moved in rather than borrowed. The checker draws
+//! `owned_entries` describes what the concrete value owns, the way a container
+//! element's list does. The release walks it for a box that *owns* the value
+//! inside it, which is the case whenever the value was moved in rather than borrowed. The checker draws
 //! that line already: `boxes.push(h)` moves — using `h` afterwards is E0800 —
 //! while `through_a_box(h)` borrows and leaves `h` usable. So a box in a
 //! container, a struct field or a return value owns its contents and needs a
 //! release for them; a box built for a call does not, and `InterfaceDrop` (which is
-//! only emitted for that borrowed case) must never call this.
+//! only emitted for that borrowed case) must never walk it.
 //!
 //! Getting that backwards is what #1144 was: the slot used to be called for
 //! every box and released the value's strings, so a borrowed box decremented a
 //! buffer the frame still owned. Null for a concrete type whose value owns
 //! nothing.
+//!
+//! The list is data rather than a generated release function so that a
+//! crossing can walk it too: a channel send or a spawn cuts the racks inside a
+//! boxed value, which an `any I` element type can't describe (#2291).
 
 /// Byte offset of the size field. The runtime reads it by word index.
 pub const VTABLE_SIZE_OFFSET: u32 = rask_mono::runtime_abi::RASK_VTABLE_SIZE_WORD as u32 * 8;
 /// Byte offset of the alignment field. The runtime reads it by word index.
 pub const VTABLE_ALIGN_OFFSET: u32 = rask_mono::runtime_abi::RASK_VTABLE_ALIGN_WORD as u32 * 8;
-/// Byte offset of the release for a value the box owns; null when the concrete
-/// type holds nothing that needs one. The runtime reads it by word index.
-pub const VTABLE_OWNED_RELEASE_OFFSET: u32 =
-    rask_mono::runtime_abi::RASK_VTABLE_OWNED_RELEASE_WORD as u32 * 8;
+/// Byte offset of the owned-entry list describing what the concrete value
+/// owns; null when it owns nothing. The runtime reads it by word index.
+pub const VTABLE_OWNED_ENTRIES_OFFSET: u32 =
+    rask_mono::runtime_abi::RASK_VTABLE_OWNED_ENTRIES_WORD as u32 * 8;
+/// Byte offset of that list's length.
+pub const VTABLE_OWNED_COUNT_OFFSET: u32 =
+    rask_mono::runtime_abi::RASK_VTABLE_OWNED_COUNT_WORD as u32 * 8;
 /// Byte offset where method pointers begin.
-pub const VTABLE_METHODS_START: u32 = 24;
+pub const VTABLE_METHODS_START: u32 = 32;
 
 /// Byte offset of the method at `index` among an interface's compatible methods.
 pub fn method_offset(index: usize) -> u32 {

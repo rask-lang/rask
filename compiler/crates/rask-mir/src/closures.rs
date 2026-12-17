@@ -22,22 +22,22 @@ use crate::analysis::uses;
 use crate::vtable_layout::VtableBodies;
 use crate::{LocalId, MirFunction, MirOperand, MirStmt, MirStmtKind, MirTerminatorKind};
 
-/// Optimize closures across all functions with cross-function analysis.
+/// Decide, for every closure, whether it lives on the stack or the heap.
 ///
-/// Builds a callee escape map: for each function, which parameters escape?
-/// This lets the per-function pass distinguish borrow (callee only calls the
-/// closure locally → stack-allocate) from ownership transfer (callee stores/
-/// returns/forwards → heap-allocate, suppress caller drop).
-///
-/// Unknown callees (runtime functions, external) are assumed to take ownership.
+/// A call keeps a closure argument exactly when the callee declares that
+/// parameter `take` (`declared_keeps`); a lent one stays in this frame, so the
+/// closure can stay on its stack. A callee with no body here (a runtime call)
+/// keeps it unless it's written down as using its callback up. A call through
+/// an interface keeps it when a body its slot can land in (`vtables`) declares
+/// it `take`.
 pub fn optimize_all_closures(fns: &mut [MirFunction], vtables: &VtableBodies) {
-    let callee_escapes = build_callee_escape_map(fns, CaptureRule::EscapingClosure, vtables);
+    let callee_escapes = declared_keeps(fns);
     let kept = KeptThroughCalls::build(fns);
     let heap_slots = captures_holding_heap_closures(fns);
     let lent = LentCells::build(fns, heap_slots);
 
     for func in fns.iter_mut() {
-        decide_allocation(func, &callee_escapes, &kept, &lent);
+        decide_allocation(func, &callee_escapes, vtables, &kept, &lent);
     }
 }
 
@@ -280,39 +280,11 @@ impl KeptThroughCalls {
     }
 }
 
-/// Does a call keep argument `i`? A callee with no body of its own keeps what
-/// it isn't known to borrow: its declared shape, or a runtime call that uses
-/// its callback up.
-fn callee_keeps(callee_escapes: &HashMap<String, Vec<bool>>, callee: &crate::FunctionRef, i: usize) -> bool {
-    callee_escapes
-        .get(&callee.name)
-        .and_then(|e| e.get(i))
-        .copied()
-        .unwrap_or_else(|| !uses_up_callback(callee) && callee.shape.map_or(true, |s| s.gives(i)))
-}
-
 /// A bodiless callee that is done with a closure it's handed before it
 /// returns: one written down as using its callback up, or a runtime call
 /// with no shape stated, which only reads what it's handed (#1555).
 fn uses_up_callback(callee: &crate::FunctionRef) -> bool {
     callee.shape.map_or(callee.runtime, |s| s.is_eager_callback())
-}
-
-/// The closures `func` hands to a task: the first argument of each task
-/// block's runtime entry (`lower_spawn`).
-fn task_closures(func: &MirFunction) -> HashSet<LocalId> {
-    func.blocks
-        .iter()
-        .flat_map(|b| b.statements.iter())
-        .filter_map(|st| match &st.kind {
-            MirStmtKind::Call { func: callee, args, .. }
-                if crate::TASK_ENTRIES.contains(&callee.name.as_str()) =>
-            {
-                args.first().and_then(uses::operand_local)
-            }
-            _ => None,
-        })
-        .collect()
 }
 
 /// Heap exactly when the closure outlives this frame.
@@ -326,6 +298,7 @@ fn task_closures(func: &MirFunction) -> HashSet<LocalId> {
 fn decide_allocation(
     func: &mut MirFunction,
     callee_escapes: &HashMap<String, Vec<bool>>,
+    vtables: &VtableBodies,
     kept: &KeptThroughCalls,
     lent: &LentCells,
 ) {
@@ -333,7 +306,7 @@ fn decide_allocation(
     if created.is_empty() {
         return;
     }
-    let escaping = find_escaping_closures(func, &created, callee_escapes, kept, lent);
+    let escaping = find_escaping_closures(func, &created, callee_escapes, vtables, kept, lent);
 
     for block in &mut func.blocks {
         for stmt in &mut block.statements {
@@ -371,7 +344,7 @@ fn decide_allocation(
 /// `MirFunction`s that share nothing but the name. So a closure handed on in one
 /// frame captures by value in all of them.
 pub(crate) fn closures_handed_on(fns: &[MirFunction], vtables: &VtableBodies) -> HashSet<String> {
-    let callee_escapes = build_callee_escape_map(fns, CaptureRule::HeapClosure, vtables);
+    let callee_escapes = declared_keeps(fns);
     let kept = KeptThroughCalls::build(fns);
     let routes = &kept.routes;
     let mut names = HashSet::new();
@@ -436,12 +409,28 @@ pub(crate) fn closures_handed_on(fns: &[MirFunction], vtables: &VtableBodies) ->
                             // and `pred` never left it, so its write to
                             // `total` has to land (#1279). Returned or stored,
                             // the adapter takes `pred` with it.
+                            //
+                            // A lent closure can go there too: SL4 lets the
+                            // result hold what it borrowed. `s.map(|x| x + k)
+                            // .map(…)` returned hands the first adapter, and
+                            // the closure inside it, out of this frame though
+                            // `map` only borrows `f`, so `k` can't stay an
+                            // address into it.
                             let only_in_result = routes
                                 .get(&callee.name)
                                 .and_then(|r| r.get(idx))
                                 .is_some_and(|r| *r == Route::IntoResult);
                             let result_stays = dst.is_none_or(|d| !leaving.contains(&d));
-                            if keeps && !(only_in_result && result_stays) {
+                            let leaves = if only_in_result { !result_stays } else { keeps };
+                            if leaves {
+                                names.extend(name_of(id));
+                            }
+                        }
+                    }
+                    MirStmtKind::InterfaceCall { interface_object, method_name, args, .. } => {
+                        for (i, arg) in args.iter().enumerate() {
+                            let Some(id) = uses::operand_local(arg) else { continue };
+                            if interface_keeps(func, &callee_escapes, vtables, *interface_object, method_name, i) {
                                 names.extend(name_of(id));
                             }
                         }
@@ -799,270 +788,40 @@ fn created_closures(func: &MirFunction) -> HashMap<LocalId, bool> {
     found
 }
 
-/// How a parameter that a closure captures counts in the callee escape map.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CaptureRule {
-    /// Every capture counts, whatever the closure does. For a question that
-    /// has no closure to ask about: a boxed interface value captured by any
-    /// closure is left to it (a leak beats a double free).
-    AnyClosure,
-    /// Only a capture by a closure already on the heap. A stack environment
-    /// dies with the frame, so the caller is still the owner.
-    /// `seq.reduce(|a, b| a + b)` is that case: the `for x in self` desugar
-    /// captures `f` into a scope-limited yield closure, so every closure
-    /// passed to a terminal read as given away and nobody freed it.
-    HeapClosure,
-    /// Only a capture by a closure that leaves its frame, worked out from the
-    /// map as it stands. For deciding stack or heap, when no closure has been
-    /// put on either yet.
-    ///
-    /// Counting every capture here said that a function which only calls a
-    /// closure it captured into a local closure (`let g = || { f() }; g()`)
-    /// gives `f` away. Its caller then put `f` on the heap, which copies what
-    /// it captures, and `f`'s write to the caller's variable landed in the
-    /// copy (#1886).
-    EscapingClosure,
+/// Which parameters each function keeps, by MIR symbol: the ones it declares
+/// `take`. A borrowed parameter can't keep a closure, because a closure value
+/// moves (mem.closures/CV1): the checker refuses storing one that was only lent
+/// (E0835, E0902, E0862), so a call never has to look inside its callee.
+///
+/// Keyed by symbol because closure calls and interface calls reach bodies by
+/// symbol; each symbol is one declaration at one set of type arguments.
+fn declared_keeps(fns: &[MirFunction]) -> HashMap<String, Vec<bool>> {
+    fns.iter()
+        .map(|f| {
+            let keeps = (0..f.params.len())
+                .map(|i| f.param_modes.get(i).is_none_or(|m| *m == rask_ast::ty::ParamMode::Take))
+                .collect();
+            (f.name.clone(), keeps)
+        })
+        .collect()
 }
 
-/// Build a map of callee name → per-parameter escape info.
-///
-/// For each function, checks whether each parameter escapes (appears in
-/// Call args, Store, or Return within the function body). A non-escaping
-/// parameter means the function only uses it locally (e.g., via ClosureCall).
-/// Which parameters each function gives away, by name.
-///
-/// `rule` picks how a parameter captured by a closure counts; see `CaptureRule`.
-pub(crate) fn build_callee_escape_map(
-    fns: &[MirFunction],
-    rule: CaptureRule,
-    vtables: &VtableBodies,
-) -> HashMap<String, Vec<bool>> {
-    let kept = (rule == CaptureRule::EscapingClosure).then(|| KeptThroughCalls::build(fns));
-    // Start from "nothing escapes" and keep adding until nothing new appears.
-    // Handing a parameter on is only an escape if the callee lets it escape,
-    // and that answer is this same map — so one pass can't compute it. A single
-    // pass read every call argument as an escape, which is what put a closure
-    // on the heap the moment it was passed through one function into another:
-    //
-    //     func inner(f: func(i32)) { f(1) }       // borrows f
-    //     func outer(f: func(i32)) { inner(f) }   // read as: gives f away
-    //
-    // A heap environment copies its captures, so `outer(|x| { total = total + x })`
-    // added to a copy and the caller's `total` stayed 0 (#1038 again, from the
-    // other end). Only escapes are ever added, so the loop settles, and a
-    // recursive pair with no escape of its own correctly comes out borrowing.
-    let mut map: HashMap<String, Vec<bool>> = fns
-        .iter()
-        .map(|f| (f.name.clone(), vec![false; f.params.len()]))
-        .collect();
-    let lent = LentCells::build(fns, captures_holding_heap_closures(fns));
-    let targets = crate::closure_targets::ClosureTargets::build_following_returns(fns);
-    loop {
-        let mut changed = false;
-        for func in fns {
-            // Which of this frame's closures leave it, under the answers so far.
-            // They only ever grow, so the loop still settles.
-            let leaving = match &kept {
-                Some(kept) => {
-                    let created = created_closures(func);
-                    if created.is_empty() {
-                        HashSet::new()
-                    } else {
-                        find_escaping_closures(func, &created, &map, kept, &lent)
-                    }
-                }
-                None => HashSet::new(),
-            };
-            for (i, p) in func.params.iter().enumerate() {
-                if map.get(&func.name).is_some_and(|e| e[i]) {
-                    continue;
-                }
-                if param_escapes_from(func, p.id, rule, &leaving, &map, &lent.slots, &targets, vtables) {
-                    if let Some(e) = map.get_mut(&func.name) {
-                        e[i] = true;
-                        changed = true;
-                    }
-                }
-            }
-        }
-        if !changed {
-            return map;
-        }
-    }
-}
-
-/// Check if a parameter escapes from its function.
-///
-/// A parameter "escapes" if it appears in a Call arg, Store value, or Return,
-/// or is an argument of a closure call that reaches a body keeping it. Called
-/// itself, the function merely borrows it.
-fn param_escapes_from(
+/// Whether `object.method(args)` keeps argument `i` (not counting `self`):
+/// when a body the slot can land in declares that parameter `take`. A slot
+/// with no known bodies might. The free pass hands the argument over on the
+/// same answer (`interface_gives`), so a closure it hands over is never one
+/// built on this frame's stack.
+fn interface_keeps(
     func: &MirFunction,
-    param_id: LocalId,
-    rule: CaptureRule,
-    leaving: &HashSet<LocalId>,
-    known: &HashMap<String, Vec<bool>>,
-    heap_slots: &HashSet<(String, u32)>,
-    targets: &crate::closure_targets::ClosureTargets,
+    declared: &HashMap<String, Vec<bool>>,
     vtables: &VtableBodies,
+    object: LocalId,
+    method: &str,
+    i: usize,
 ) -> bool {
-    // A task block captures a lent closure parameter as a view, so for who
-    // frees what the caller's closure stays the caller's. It still has to be
-    // on the heap, which is the other question this map answers.
-    let tasks = if rule == CaptureRule::HeapClosure { task_closures(func) } else { HashSet::new() };
-    // `g = h` lowers through a temporary, so a copy of the parameter going
-    // somewhere is the parameter going there.
-    let mut names = HashSet::from([param_id]);
-    loop {
-        let before = names.len();
-        for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
-            if let MirStmtKind::Assign { dst, rvalue: crate::MirRValue::Use(MirOperand::Local(src)) } = &stmt.kind {
-                if names.contains(src) {
-                    names.insert(*dst);
-                }
-            }
-        }
-        if names.len() == before {
-            break;
-        }
-    }
-    let is_it = |l: &LocalId| names.contains(l);
-    for block in &func.blocks {
-        for stmt in &block.statements {
-            match &stmt.kind {
-                MirStmtKind::ClosureCreate { dst, .. } if tasks.contains(dst) => {}
-                // A parameter captured by a closure leaves with it. This was
-                // missing, and it is how a caller came to free a closure the
-                // callee had handed on: every adapter captures the sequence it
-                // wraps, so `Sequence_filter(self, pred)` reported that neither
-                // parameter escaped, callers read "borrow", and the frame
-                // dropped the source while the returned adapter still pointed
-                // at it (#1051).
-                //
-                // Which closures count is the rule's (`CaptureRule`). Erring
-                // toward escaping costs a leak; erring the other way costs a
-                // use-after-free.
-                // Captured by a body that keeps closures in it, as in a loop
-                // body doing `g = h`: the body takes a reference of its own,
-                // which only a heap closure has.
-                MirStmtKind::ClosureCreate { func_name, captures, .. }
-                    if rule == CaptureRule::EscapingClosure
-                        && captures.iter().any(|c| {
-                            c.by_ref && is_it(&c.local_id) && heap_slots.contains(&(func_name.clone(), c.offset))
-                        }) =>
-                {
-                    return true;
-                }
-                MirStmtKind::ClosureCreate { dst, captures, heap, .. } => {
-                    let takes_it = match rule {
-                        CaptureRule::AnyClosure => true,
-                        CaptureRule::HeapClosure => *heap,
-                        CaptureRule::EscapingClosure => leaving.contains(dst),
-                    };
-                    // A heap environment gets a clone of a lent closure it
-                    // points at (`carry_closures_heap_environments_point_at`),
-                    // so for who frees it, that capture is only a read.
-                    let cloned_for_it = |c: &crate::stmt::ClosureCapture| {
-                        rule == CaptureRule::HeapClosure
-                            && c.lent
-                            && !c.by_ref
-                            && matches!(func.local_ty(c.local_id), Some(crate::MirType::FuncPtr(_)))
-                    };
-                    if takes_it && captures.iter().any(|c| is_it(&c.local_id) && !cloned_for_it(c)) {
-                        return true;
-                    }
-                }
-                // Passed on. Whether that gives it away is the callee's
-                // answer, in the same position — the map being built, or for
-                // a callee with no body, its declared shape. This asks what
-                // `callee_keeps` asks: when the two disagreed, a function
-                // cloning its lent closure for a task (`rask_closure_clone`
-                // borrows) read here as keeping it, so its caller skipped the
-                // drop the clone left it owing.
-                MirStmtKind::Call { func: callee, args, .. } => {
-                    for (arg_idx, arg) in args.iter().enumerate() {
-                        if names.iter().any(|n| uses::operand_reads(arg, *n)) && callee_keeps(known, callee, arg_idx) {
-                            return true;
-                        }
-                    }
-                }
-                // Passed through a closure to bodies that are known: argument
-                // `i` is each body's parameter `i + 1`, after the environment,
-                // and escapes where that parameter does. `let s = set_to;
-                // s(mutate g, h)` keeps `h` as `set_to(mutate g, h)` does; read
-                // as a borrow, the caller built `h` on its stack and the frame
-                // that took it freed it. A call nobody can place stays a
-                // borrow for the closure rules, which ask where an environment
-                // lives. Asked who frees a box (`AnyClosure`), it is kept: the
-                // body behind it may push it somewhere, and read as lent the
-                // caller freed what that body stored.
-                MirStmtKind::ClosureCall { closure, args, .. } => {
-                    let bodies = targets.known(&func.name, *closure);
-                    if bodies.is_none() && rule != CaptureRule::AnyClosure {
-                        continue;
-                    }
-                    for (i, arg) in args.iter().enumerate() {
-                        if !names.iter().any(|n| uses::operand_reads(arg, *n)) {
-                            continue;
-                        }
-                        let keeps = bodies.is_none_or(|bodies| {
-                            bodies.iter().any(|b| known.get(b).and_then(|e| e.get(i + 1)).copied().unwrap_or(true))
-                        });
-                        if keeps {
-                            return true;
-                        }
-                    }
-                }
-                // Through a vtable, every body the slot can land in answers,
-                // with `self` as each body's parameter 0. With no vtable to
-                // ask, the same split as an unplaceable closure call.
-                // `Relay.keep(take o)` doing `s.put(o)` on an `any Sink` read
-                // as keeping nothing, so its caller freed the box `put` had
-                // pushed into a vector.
-                MirStmtKind::InterfaceCall { interface_object, method_name, args, takes_receiver, .. } => {
-                    let bodies = match func.local_ty(*interface_object) {
-                        Some(crate::MirType::InterfaceObject { interface_name }) => {
-                            vtables.bodies(interface_name, method_name)
-                        }
-                        _ => None,
-                    };
-                    let keeps = |slot: usize| match bodies {
-                        Some(bodies) => bodies
-                            .iter()
-                            .any(|b| known.get(b).and_then(|e| e.get(slot)).copied().unwrap_or(true)),
-                        None => rule == CaptureRule::AnyClosure,
-                    };
-                    if *takes_receiver && is_it(interface_object) && keeps(0) {
-                        return true;
-                    }
-                    for (i, arg) in args.iter().enumerate() {
-                        if names.iter().any(|n| uses::operand_reads(arg, *n)) && keeps(i + 1) {
-                            return true;
-                        }
-                    }
-                }
-                // Storing a lent closure into a variable that owns one is
-                // refused by the checker (E0902, fix `f.clone()`), so a store
-                // here leaves the caller's closure the caller's. It still has
-                // to be on the heap.
-                MirStmtKind::Store { addr, value: MirOperand::Local(id), .. }
-                    if is_it(id)
-                        && rule == CaptureRule::HeapClosure
-                        && matches!(func.local_ty(*addr), Some(crate::MirType::FuncPtr(_))) => {}
-                MirStmtKind::Store { value: MirOperand::Local(id), .. } if is_it(id) => {
-                    return true;
-                }
-                _ => {}
-            }
-        }
-        match &block.terminator.kind {
-            MirTerminatorKind::Return { value: Some(MirOperand::Local(id)) }
-            | MirTerminatorKind::CleanupReturn { value: Some(MirOperand::Local(id)), .. }
-                if is_it(id) => return true,
-            _ => {}
-        }
-    }
-    false
+    let Some(crate::MirType::InterfaceObject { interface_name }) = func.local_ty(object) else { return true };
+    let Some(bodies) = vtables.bodies(interface_name, method) else { return true };
+    bodies.iter().any(|b| declared.get(b).and_then(|k| k.get(i + 1)).copied().unwrap_or(true))
 }
 
 /// Scan all blocks to find closure locals that escape.
@@ -1089,6 +848,7 @@ fn find_escaping_closures(
     func: &MirFunction,
     closure_locals: &HashMap<LocalId, bool>,
     callee_escapes: &HashMap<String, Vec<bool>>,
+    vtables: &VtableBodies,
     kept: &KeptThroughCalls,
     lent: &LentCells,
 ) -> HashSet<LocalId> {
@@ -1154,6 +914,21 @@ fn find_escaping_closures(
                         // with a call by name above (#2017).
                         if let Some(var) = addr_of.get(&id) {
                             if kept.lends_to_mutate(&func.name, *closure, i, lent) {
+                                escaping.extend(aliases.origins(var).iter().copied());
+                            }
+                        }
+                    }
+                }
+                MirStmtKind::InterfaceCall { interface_object, method_name, args, mutated, .. } => {
+                    for (i, arg) in args.iter().enumerate() {
+                        let Some(id) = uses::operand_local(arg) else { continue };
+                        if interface_keeps(func, callee_escapes, vtables, *interface_object, method_name, i) {
+                            escaping.extend(aliases.origins(&id).iter().copied());
+                        }
+                        // The variable lent to the method's `mutate` parameter,
+                        // as with a call by name above.
+                        if let Some(var) = addr_of.get(&id) {
+                            if mutated.get(i).copied().unwrap_or(false) {
                                 escaping.extend(aliases.origins(var).iter().copied());
                             }
                         }
@@ -1409,22 +1184,24 @@ mod tests {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
-            discards: Default::default(),
+            frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
             moving_parts: Default::default(),
-            field_debts: Default::default(),
             linear_writes: Default::default(),
+            field_debts: Default::default(),
             instance: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
             field_moves: Default::default(),
+            mut_joins: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -1487,22 +1264,24 @@ mod tests {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
-            discards: Default::default(),
+            frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
             moving_parts: Default::default(),
-            field_debts: Default::default(),
             linear_writes: Default::default(),
+            field_debts: Default::default(),
             instance: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
             field_moves: Default::default(),
+            mut_joins: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -1558,22 +1337,24 @@ mod tests {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
-            discards: Default::default(),
+            frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
             moving_parts: Default::default(),
-            field_debts: Default::default(),
             linear_writes: Default::default(),
+            field_debts: Default::default(),
             instance: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
             field_moves: Default::default(),
+            mut_joins: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -1618,7 +1399,7 @@ mod tests {
 
     #[test]
     fn borrow_callee_gets_stack_and_no_drop() {
-        // apply() only does ClosureCall on its param → borrow.
+        // apply() declares its parameter borrowed, so the closure stays here.
         // Closure doesn't escape, gets stack-allocated. No drop needed.
         let apply_fn = MirFunction {
             name: "apply".to_string(),
@@ -1635,22 +1416,24 @@ mod tests {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
-            discards: Default::default(),
+            frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
             moving_parts: Default::default(),
-            field_debts: Default::default(),
             linear_writes: Default::default(),
+            field_debts: Default::default(),
             instance: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
             field_moves: Default::default(),
+            mut_joins: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -1677,7 +1460,7 @@ mod tests {
             is_extern_c: false,
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
-            param_modes: Vec::new(),
+            param_modes: vec![rask_ast::ty::ParamMode::Borrow],
             item_mode_from_body: false,
         };
 
@@ -1696,22 +1479,24 @@ mod tests {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
-            discards: Default::default(),
+            frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
             moving_parts: Default::default(),
-            field_debts: Default::default(),
             linear_writes: Default::default(),
+            field_debts: Default::default(),
             instance: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
             field_moves: Default::default(),
+            mut_joins: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -1774,22 +1559,24 @@ mod tests {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
-            discards: Default::default(),
+            frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
             moving_parts: Default::default(),
-            field_debts: Default::default(),
             linear_writes: Default::default(),
+            field_debts: Default::default(),
             instance: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
             field_moves: Default::default(),
+            mut_joins: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -1836,22 +1623,24 @@ mod tests {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
-            discards: Default::default(),
+            frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
             moving_parts: Default::default(),
-            field_debts: Default::default(),
             linear_writes: Default::default(),
+            field_debts: Default::default(),
             instance: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
             field_moves: Default::default(),
+            mut_joins: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -1931,22 +1720,24 @@ mod tests {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
-            discards: Default::default(),
+            frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
             moving_parts: Default::default(),
-            field_debts: Default::default(),
             linear_writes: Default::default(),
+            field_debts: Default::default(),
             instance: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
             field_moves: Default::default(),
+            mut_joins: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -2003,22 +1794,24 @@ mod tests {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
-            discards: Default::default(),
+            frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
             moving_parts: Default::default(),
-            field_debts: Default::default(),
             linear_writes: Default::default(),
+            field_debts: Default::default(),
             instance: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
             field_moves: Default::default(),
+            mut_joins: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -2103,22 +1896,24 @@ mod tests {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
-            discards: Default::default(),
+            frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
             moving_parts: Default::default(),
-            field_debts: Default::default(),
             linear_writes: Default::default(),
+            field_debts: Default::default(),
             instance: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
             field_moves: Default::default(),
+            mut_joins: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -2168,22 +1963,24 @@ mod tests {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
-            discards: Default::default(),
+            frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
             moving_parts: Default::default(),
-            field_debts: Default::default(),
             linear_writes: Default::default(),
+            field_debts: Default::default(),
             instance: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
             field_moves: Default::default(),
+            mut_joins: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -2282,22 +2079,24 @@ mod tests {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
-            discards: Default::default(),
+            frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
             moving_parts: Default::default(),
-            field_debts: Default::default(),
             linear_writes: Default::default(),
+            field_debts: Default::default(),
             instance: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
             field_moves: Default::default(),
+            mut_joins: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -2381,22 +2180,24 @@ mod tests {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
-            discards: Default::default(),
+            frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
             moving_parts: Default::default(),
-            field_debts: Default::default(),
             linear_writes: Default::default(),
+            field_debts: Default::default(),
             instance: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
             field_moves: Default::default(),
+            mut_joins: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -2499,22 +2300,24 @@ mod tests {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
-            discards: Default::default(),
+            frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
             branch_results: Default::default(),
             moving_parts: Default::default(),
-            field_debts: Default::default(),
             linear_writes: Default::default(),
+            field_debts: Default::default(),
             instance: None,
             scopes: Default::default(),
             local_scopes: Default::default(),
             box_scopes: Default::default(),
             field_moves: Default::default(),
+            mut_joins: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),

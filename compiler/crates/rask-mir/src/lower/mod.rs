@@ -1347,16 +1347,6 @@ impl<'a> MirContext<'a> {
         MirType::Struct(StructLayoutId::new(idx, sl.size, sl.align))
     }
 
-    /// The layout for `name`. A program type sharing a stdlib type's name has
-    /// a symbol of its own by now (#1333), so a name names one layout.
-    pub fn find_struct(&self, name: &str) -> Option<(u32, &StructLayout)> {
-        self.struct_layouts
-            .iter()
-            .enumerate()
-            .find(|(_, s)| s.name == name)
-            .map(|(i, s)| (i as u32, s))
-    }
-
     /// The struct layout a checked type lowers to, or `None` when it lowers to
     /// anything else (a container, a handle, a scalar, an optional).
     pub fn struct_of(&self, ty: &Type) -> Option<(u32, &StructLayout)> {
@@ -1481,13 +1471,6 @@ impl<'a> MirContext<'a> {
         rask_layout::size_of(ty, self.target())
     }
 
-    pub fn find_enum(&self, name: &str) -> Option<(u32, &EnumLayout)> {
-        self.enum_layouts
-            .iter()
-            .enumerate()
-            .find(|(_, e)| e.name == name)
-            .map(|(i, e)| (i as u32, e))
-    }
     /// The MIR type of a written type: the checker's resolver turns it into
     /// a checked type, and that lowers like any other. A written type with no
     /// resolution (a stub's bare type parameter) is a word.
@@ -2225,7 +2208,7 @@ impl<'a> MirContext<'a> {
         // A guess at a parameter's layout would be wrong code, except in a
         // stand-in: nothing compiles it, and its own parameters are the types
         // its locals have.
-        if crate::fallback::type_is_open(&ty) || (type_names_a_parameter(&ty).is_some() && !self.stand_in) {
+        if crate::fallback::type_is_open(&ty) || (self.mentions_own_type_param(&ty) && !self.stand_in) {
             return None;
         }
         Some(self.type_to_mir(&ty))
@@ -2240,12 +2223,49 @@ impl<'a> MirContext<'a> {
         self.type_defs.copy_verdict_with(ty, &|n| bindings.iter().any(|b| b.param == n), &|n| self.copy_params.contains(n))
     }
 
+    /// Whether `name` is one of the type parameters of the function being
+    /// lowered, its owner's included: one its instance binds, or one it
+    /// declares. Read from the declarations, never the spelling, so `Output`
+    /// in `map_all<Item, Output>` counts as surely as `T` (#1566).
+    ///
+    /// An instance binds every word of its `extend` header, so
+    /// `extend Sequence<StringSlice>` binds `StringSlice` too. A word that
+    /// names a declared type is that type, as `rask_check::header_type_params`
+    /// rules for the checker.
+    pub(crate) fn is_own_type_param(&self, name: &str) -> bool {
+        self.instance_args.is_some_and(|(bindings, _)| {
+            bindings.iter().any(|b| b.param == name) && self.type_defs.get_type_id(name).is_none()
+        }) || self.type_params.iter().chain(self.owner_bounds).any(|p| p.name == name)
+    }
+
+    /// Whether `ty` still mentions one of this function's own type
+    /// parameters. A concrete instance must not: mono substitutes every record
+    /// it copies, so one that survives means a substitution went missing, and
+    /// a guessed layout for it reads back as a plausible 8-byte scalar. That is
+    /// how a `string` element ended up in an 8-byte slot with no refcount on it
+    /// (#1020).
+    fn mentions_own_type_param(&self, ty: &Type) -> bool {
+        ty.contains(&|t| matches!(t,
+            Type::UnresolvedNamed(name) | Type::UnresolvedGeneric { name, .. } if self.is_own_type_param(name)))
+    }
+
+    /// A `take` parameter of a copyable aggregate arrives as the address of
+    /// the caller's value, which the caller still owns: it gave a copy. The
+    /// callee writes to a frame-own copy, or `p.x = 50` lands in the
+    /// caller's `b` (#1757). Functions and closures both ask this.
+    pub fn take_gets_own_copy(&self, mir: &MirType, checked: Option<&Type>) -> bool {
+        matches!(
+            mir,
+            MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Array { .. }
+                | MirType::Option(_) | MirType::Result { .. } | MirType::Union(_)
+        ) && checked.is_some_and(|t| self.is_copy(t))
+    }
+
     /// Copied rather than moved (mem.value/VS1). In a stand-in a type
     /// parameter moves unless bounded by `Copy` (type.generics/G1a).
     pub fn is_copy(&self, ty: &Type) -> bool {
         if self.stand_in {
-            let is_param: &dyn Fn(&str) -> bool = &rask_ast::type_params::is_type_param_name;
-            self.type_defs.is_copy_with(ty, is_param, &|n| self.copy_params.contains(n))
+            self.type_defs.is_copy_with(ty, &|n| self.is_own_type_param(n), &|n| self.copy_params.contains(n))
         } else {
             self.type_defs.is_copy(ty)
         }
@@ -2256,7 +2276,7 @@ impl<'a> MirContext<'a> {
     /// Copy (all Copy types are Cloneable, mem.value).
     pub fn cloneable(&self, ty: &Type) -> bool {
         match ty {
-            Type::UnresolvedNamed(n) if self.stand_in && rask_ast::type_params::is_type_param_name(n) => {
+            Type::UnresolvedNamed(n) if self.stand_in && self.is_own_type_param(n) => {
                 self.copy_params.contains(n) || self.param_bounded_by(n, "Cloneable")
             }
             _ => rask_check::implements_interface(self.type_defs, ty, "Cloneable"),
@@ -2266,8 +2286,7 @@ impl<'a> MirContext<'a> {
     /// Which part of the Copy rule makes `ty` move, as `is_copy` sees it.
     pub fn move_cause_of(&self, ty: &Type) -> rask_check::MoveCause {
         if self.stand_in {
-            let is_param: &dyn Fn(&str) -> bool = &rask_ast::type_params::is_type_param_name;
-            self.type_defs.move_cause(ty, is_param, &|n| self.copy_params.contains(n))
+            self.type_defs.move_cause(ty, &|n| self.is_own_type_param(n), &|n| self.copy_params.contains(n))
         } else {
             self.type_defs.move_cause(ty, &rask_layout::no_params, &|_| false)
         }
@@ -2283,6 +2302,35 @@ impl<'a> MirContext<'a> {
             rask_check::CopyVerdict::Unknown => self.stand_in,
             rask_check::CopyVerdict::Copy => false,
         })
+    }
+
+    /// What the resolver bound the name written at `node` to.
+    pub fn symbol_at(&self, node: NodeId) -> Option<&'a rask_resolve::Symbol> {
+        let typed = self.typed?;
+        typed.symbols.get(*typed.resolutions.get(&node)?)
+    }
+
+    /// The name at `node` is a module: `io` in `io.IoError`, `lib` for a package.
+    pub fn names_a_module(&self, node: NodeId) -> bool {
+        use rask_resolve::SymbolKind as K;
+        matches!(self.symbol_at(node).map(|s| &s.kind), Some(K::BuiltinModule { .. } | K::ExternalPackage { .. }))
+    }
+
+    /// The name at `node` is a type: `Point`, `Vec`, or `io.IoError` as a whole.
+    pub fn names_a_type(&self, node: NodeId) -> bool {
+        use rask_resolve::SymbolKind as K;
+        matches!(
+            self.symbol_at(node).map(|s| &s.kind),
+            Some(K::Struct { .. } | K::Enum { .. } | K::BuiltinType { .. } | K::TypeAlias { .. } | K::Interface { .. })
+        )
+    }
+
+    /// The variant names of the enum the name at `node` is bound to.
+    pub fn enum_variants_at(&self, node: NodeId) -> Option<impl Iterator<Item = &'a str>> {
+        match &self.symbol_at(node)?.kind {
+            rask_resolve::SymbolKind::Enum { variants } => Some(variants.iter().map(|(v, _)| v.as_str())),
+            _ => None,
+        }
     }
 
     pub fn lookup_raw_type(&self, node_id: NodeId) -> Option<std::borrow::Cow<'a, Type>> {
@@ -3818,14 +3866,19 @@ impl<'a> MirLowerer<'a> {
     /// afterwards. Handing back the type it was written as let a later step
     /// wrap it a second time: `v.try_insert(0, 5)` on a `Vec<i32?>` passed
     /// `Some(Some(5))` truncated to four bytes, and read back as absent.
+    ///
+    /// `lends`: the parameter only reads it, so a wrapper built around it is a
+    /// view of the argument, not its owner (#2147).
     pub(super) fn coerce_arg(
         &mut self,
         op: MirOperand,
         src_ty: MirType,
         dst_ty: &MirType,
+        lends: bool,
     ) -> (MirOperand, MirType) {
         let wraps = Self::wrapper_layers(dst_ty).0.len() > Self::wrapper_layers(&src_ty).0.len();
-        let op = self.coerce_into_wrapper(rask_ast::coercion::CoercionSite::Argument, op, &src_ty, dst_ty);
+        let site = rask_ast::coercion::CoercionSite::Argument;
+        let op = self.wrap_into(site, op, &src_ty, dst_ty, lends);
         (op, if wraps { dst_ty.clone() } else { src_ty })
     }
 
@@ -3851,6 +3904,20 @@ impl<'a> MirLowerer<'a> {
         val: MirOperand,
         src_ty: &MirType,
         dst_ty: &MirType,
+    ) -> MirOperand {
+        self.wrap_into(site, val, src_ty, dst_ty, false)
+    }
+
+    /// `coerce_into_wrapper`, where `lends` says the wrappers built only lend
+    /// `val`: the value stays its owner's, and releasing a wrapper would
+    /// free it a second time (#2147).
+    fn wrap_into(
+        &mut self,
+        site: rask_ast::coercion::CoercionSite,
+        val: MirOperand,
+        src_ty: &MirType,
+        dst_ty: &MirType,
+        lends: bool,
     ) -> MirOperand {
         // A `return` that goes to the error side never reaches here: the
         // checker recorded it (`err_returns`) and the return builds it. What
@@ -3923,6 +3990,9 @@ impl<'a> MirLowerer<'a> {
             // there inwards is the type of the slot it builds.
             let layer_ty = Self::peel_layers(dst_ty, depth);
             let slot = self.fresh_aggregate(layer_ty.clone());
+            if lends {
+                self.builder.note_lent_wrap(slot);
+            }
             // Some for an Option, Ok for a Result; a success carries no origin.
             self.store_wrapper_tag(slot, &layer_ty, rask_mono::runtime_abi::RASK_TAG_PRESENT);
             self.store_wrapper_payload(slot, &layer_ty, cur_op, &cur_ty);
@@ -3981,8 +4051,9 @@ impl<'a> MirLowerer<'a> {
             return (left, right);
         }
         let wrapper = MirType::Option(Box::new(shared));
-        let left = self.coerce_into_wrapper(site, left, left_ty, &wrapper);
-        let right = self.coerce_into_wrapper(site, right, right_ty, &wrapper);
+        // Comparing only reads: the wrapper lends the bare side (#2147).
+        let left = self.wrap_into(site, left, left_ty, &wrapper, true);
+        let right = self.wrap_into(site, right, right_ty, &wrapper, true);
         (left, right)
     }
 
@@ -5314,6 +5385,7 @@ impl<'a> MirLowerer<'a> {
             .flatten();
 
         // Add parameters
+        let mut own_copies: Vec<(String, LocalId, MirType)> = Vec::new();
         for param in &fn_decl.params {
             let written = match &param.ty {
                 Some(t) if t.is_name("Self") => self_type.as_ref().or(param.ty.as_ref()),
@@ -5376,6 +5448,10 @@ impl<'a> MirLowerer<'a> {
             if checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_local_box(t)) {
                 lowerer.builder.note_local_box(local_id);
             }
+            let own_copy = param.is_take && ctx.take_gets_own_copy(&param_ty, checked_param.as_ref());
+            if own_copy {
+                own_copies.push((param.name.clone(), local_id, param_ty.clone()));
+            }
             lowerer.locals.insert(param.name.clone(), (local_id, local_ty));
             {
                 let meta = lowerer.local_meta.entry(param.name.clone()).or_default();
@@ -5390,6 +5466,16 @@ impl<'a> MirLowerer<'a> {
                 // in `to_map`'s copy for one (#1046).
                 meta.checked_type = checked_param.clone();
             }
+        }
+        // After every parameter: passes expect the parameters to be the
+        // first locals.
+        for (name, param_local, ty) in own_copies {
+            let copy = lowerer.builder.alloc_local(name.clone(), ty.clone());
+            lowerer.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: copy,
+                rvalue: MirRValue::Use(MirOperand::Local(param_local)),
+            }));
+            lowerer.locals.insert(name, (copy, ty));
         }
 
         let module_consts = all_decls.iter().filter_map(|d| match &d.kind {
@@ -7200,53 +7286,6 @@ fn is_type_constructor_name(name: &str) -> bool {
         || rask_stdlib::mir_metadata::stdlib_module_names().contains(name)
 }
 
-/// The type parameter this type still names, if any.
-///
-/// A monomorphized body must not contain one. Mono substitutes every record it
-/// copies into an instance and drops the record when it can't, so a parameter
-/// that survives to here means a substitution went missing — and it has to stay
-/// tellable apart from a real type, because `T` maps to `Ptr` or to `i64`
-/// depending on how it is spelled and both read back as a plausible 8-byte
-/// scalar. That is how a `string` element ended up in an 8-byte slot with no
-/// refcount on it (#1020).
-///
-/// Same rule mono binds parameters by — one uppercase letter — so the two
-/// agree on what counts as one.
-pub(crate) fn type_names_a_parameter(ty: &Type) -> Option<String> {
-    fn is_param(name: &str) -> bool {
-        let mut chars = name.chars();
-        matches!((chars.next(), chars.next()), (Some(c), None) if c.is_ascii_uppercase())
-    }
-    fn arg_ty(arg: &rask_types::GenericArg) -> Option<&Type> {
-        match arg {
-            rask_types::GenericArg::Type(t) => Some(t),
-        }
-    }
-    match ty {
-        Type::UnresolvedNamed(name) if is_param(name) => Some(name.clone()),
-        Type::UnresolvedGeneric { name, args } => {
-            if is_param(name) {
-                return Some(name.clone());
-            }
-            args.iter().filter_map(arg_ty).find_map(type_names_a_parameter)
-        }
-        Type::Generic { args, .. } => {
-            args.iter().filter_map(arg_ty).find_map(type_names_a_parameter)
-        }
-        Type::Tuple(elems) | Type::Union(elems) => elems.iter().find_map(type_names_a_parameter),
-        Type::Array { elem, .. } => type_names_a_parameter(elem),
-        Type::RawPtr(inner) => type_names_a_parameter(inner),
-        Type::Result { ok, err } => {
-            type_names_a_parameter(ok).or_else(|| type_names_a_parameter(err))
-        }
-        Type::Fn { params, ret } => params
-            .iter()
-            .find_map(|p| type_names_a_parameter(&p.ty))
-            .or_else(|| type_names_a_parameter(ret)),
-        _ => None,
-    }
-}
-
 /// Return type for a known stdlib function, resolving a named error type
 /// against the program's layouts.
 ///
@@ -7962,50 +8001,55 @@ mod tests {
     // Type parameters that shouldn't have got this far
     // ═══════════════════════════════════════════════════════════
 
+    fn declared(names: &[&str]) -> Vec<rask_ast::decl::TypeParam> {
+        names
+            .iter()
+            .map(|n| rask_ast::decl::TypeParam {
+                name: n.to_string(),
+                is_comptime: false,
+                comptime_type: None,
+                bounds: vec![],
+                default: None,
+            })
+            .collect()
+    }
+
     #[test]
     fn spots_a_type_parameter_the_substitution_missed() {
         use rask_types::{GenericArg, Type};
-        let t = || Type::UnresolvedNamed("T".to_string());
+        let node_types = HashMap::new();
+        let params = declared(&["T", "Output"]);
+        let mut ctx = MirContext::empty_with_map(&node_types);
+        ctx.type_params = &params;
+        let named = |n: &str| Type::UnresolvedNamed(n.to_string());
 
-        assert_eq!(type_names_a_parameter(&t()), Some("T".to_string()));
-        assert_eq!(
-            type_names_a_parameter(&Type::Result {
-                ok: Box::new(t()),
-                err: Box::new(Type::None),
-            }),
-            Some("T".to_string())
-        );
-        assert_eq!(
-            type_names_a_parameter(&Type::UnresolvedGeneric {
-                name: "Vec".to_string(),
-                args: vec![GenericArg::Type(Box::new(t()))],
-            }),
-            Some("T".to_string())
-        );
-        assert_eq!(
-            type_names_a_parameter(&Type::Tuple(vec![Type::I64, t()])),
-            Some("T".to_string())
-        );
+        assert!(ctx.mentions_own_type_param(&named("T")));
+        // A long name is as much a parameter as a short one (#1566).
+        assert!(ctx.mentions_own_type_param(&named("Output")));
+        assert!(ctx.mentions_own_type_param(&Type::Result { ok: Box::new(named("T")), err: Box::new(Type::None) }));
+        assert!(ctx.mentions_own_type_param(&Type::UnresolvedGeneric {
+            name: "Vec".to_string(),
+            args: vec![GenericArg::Type(Box::new(named("Output")))],
+        }));
+        assert!(ctx.mentions_own_type_param(&Type::Tuple(vec![Type::I64, named("T")])));
     }
 
     #[test]
     fn a_real_type_is_not_a_parameter() {
         use rask_types::{GenericArg, Type};
+        let node_types = HashMap::new();
+        let params = declared(&["T"]);
+        let mut ctx = MirContext::empty_with_map(&node_types);
+        ctx.type_params = &params;
 
-        assert_eq!(type_names_a_parameter(&Type::String), None);
-        assert_eq!(type_names_a_parameter(&Type::I64), None);
-        // Two letters, so it names something — `Ok` is a type, `T` is a hole.
-        assert_eq!(
-            type_names_a_parameter(&Type::UnresolvedNamed("Ok".to_string())),
-            None
-        );
-        assert_eq!(
-            type_names_a_parameter(&Type::UnresolvedGeneric {
-                name: "Vec".to_string(),
-                args: vec![GenericArg::Type(Box::new(Type::String))],
-            }),
-            None
-        );
+        assert!(!ctx.mentions_own_type_param(&Type::String));
+        assert!(!ctx.mentions_own_type_param(&Type::I64));
+        // Not declared here, so a type, however it is spelled.
+        assert!(!ctx.mentions_own_type_param(&Type::UnresolvedNamed("U".to_string())));
+        assert!(!ctx.mentions_own_type_param(&Type::UnresolvedGeneric {
+            name: "Vec".to_string(),
+            args: vec![GenericArg::Type(Box::new(Type::String))],
+        }));
     }
 
     // ═══════════════════════════════════════════════════════════

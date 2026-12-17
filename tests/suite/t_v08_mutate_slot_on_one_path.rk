@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `mutate` parameter assigned on one path only keeps the caller's value on
+// the others. Run under RASK_LEAK_CHECK=1 by the leak gate.
+//
+// #2181: the slot was released at the end of every arm, so the caller's
+// value was freed even when the arm that assigns it never ran.
+struct World {
+    name: string
+    items: Vec<string>
+}
+
+enum Shape {
+    Dot(string)
+    Line(Vec<string>)
+}
+
+func by_if(mutate t: World, c: bool) {
+    if c {
+        t = World(name: "n", items: Vec.new())
+    }
+}
+
+func by_match(mutate s: Shape, k: i64) {
+    match k {
+        1 => { s = Shape.Dot("d") }
+        _ => {}
+    }
+}
+
+func by_option(mutate o: Vec<string>?, c: bool) {
+    if c {
+        o = none
+    }
+}
+
+func by_while(mutate t: World, n: i64) {
+    mut i = 0
+    while i < n {
+        t = World(name: "w{i}", items: Vec.new())
+        i = i + 1
+        if i > 1 {
+            break
+        }
+    }
+}
+
+func by_tuple(mutate p: (string, string), c: bool) {
+    if c {
+        p = ("a", "b")
+    }
+}
+
+func keep_then(mutate t: World, mutate keep: Vec<World>, c: bool) {
+    if c {
+        keep.push(t)
+        t = World(name: "fresh", items: Vec.new())
+    }
+}
+
+func if_value(take b: World, c: bool) -> World {
+    b = if c { b } else { World(name: "else", items: Vec.new()) }
+    return b
+}
+
+func world() -> World {
+    mut v: Vec<string> = Vec.new()
+    v.push("x")
+    return World(name: "w", items: v)
+}
+
+func run(c: bool) -> string {
+    mut w = world()
+    by_if(mutate w, c)
+    mut lines: Vec<string> = Vec.new()
+    lines.push("l")
+    mut s = Shape.Line(lines)
+    by_match(mutate s, if c { 1 } else { 0 })
+    mut ov: Vec<string> = Vec.new()
+    ov.push("o")
+    mut o: Vec<string>? = ov
+    by_option(mutate o, c)
+    mut w2 = world()
+    by_while(mutate w2, if c { 3 } else { 0 })
+    mut p = ("x", "y")
+    by_tuple(mutate p, c)
+    mut keep: Vec<World> = Vec.new()
+    mut w3 = world()
+    keep_then(mutate w3, mutate keep, c)
+    let w4 = if_value(world(), c)
+    let sn = match s {
+        Shape.Dot(d) => d,
+        Shape.Line(l) => "line{l.len()}",
+    }
+    mut on = 0
+    if o? as ol {
+        on = ol.len()
+    }
+    return "{w.name} {w.items.len()} {sn} {on} {w2.name} {p.0} {w3.name} {keep.len()} {w4.name}"
+}
+
+test "mutate parameters keep the caller's value when the assigning path doesn't run" {
+    assert run(false) == "w 1 line1 1 w x w 0 else"
+}
+
+test "mutate parameters take the new value when the assigning path runs" {
+    assert run(true) == "n 0 d 0 w1 a fresh 1 w"
+}

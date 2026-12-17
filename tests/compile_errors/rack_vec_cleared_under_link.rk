@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Clearing a `Vec<Rack<T>>` frees every rack in it, and the nodes with
+// them. A link into one of them is dead afterwards, and a method that
+// clears racks it was handed has to say `deleting` (#2160).
+import memory.Rack
+
+struct Node { id: i32, name: string }
+struct Hoard { spares: Vec<Rack<Node>> }
+
+extend Hoard {
+    // ERROR: clearing the racks deletes nodes the caller never named [E0329]
+    func wipe(mutate self) { self.spares.clear() }
+}
+
+func main() {
+    mut spares: Vec<Rack<Node>> = Vec.new()
+    spares.push(Rack.new())
+    let a = spares[0].insert(Node(id: 41, name: "a"))
+    spares.clear()
+    // ERROR: `a` lived in a rack the clear freed [E0328]
+    println("{a.id} {a.name}")
+    mut h = Hoard(spares: Vec.new())
+    h.wipe()
+}

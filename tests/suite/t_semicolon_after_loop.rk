@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A loop statement ends like an `if` statement: a newline, `;` or `}`, so
+// two statements fit on one line after a loop too (#1732).
+
+func main() {}
+
+test "a semicolon after a loop body starts the next statement" {
+    mut n = 0
+    for i in 0..3 { n += i } ; n += 10
+    while n < 20 { n += 1 } ; n += 100
+    loop { break } ; n += 1000
+    assert n == 1120
+}

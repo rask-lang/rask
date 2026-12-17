@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An `i64` or `string` boxed as `any I` hands its method the value,
+// not the address of the box. Native used to print the address (#1778).
+
+interface Named {
+    func name(self) -> string
+    func scaled(self, k: i64) -> i64
+}
+
+i64 implements Named {
+    func name(self) -> string { return "i64:{self}" }
+    func scaled(self, k: i64) -> i64 { return self * k }
+}
+string implements Named {
+    func name(self) -> string { return "str:{self}" }
+    func scaled(self, k: i64) -> i64 { return self.len().to<i64>()! * k }
+}
+struct Point { x: i64 }
+Point implements Named {
+    func name(self) -> string { return "pt:{self.x}" }
+    func scaled(self, k: i64) -> i64 { return self.x * k }
+}
+
+func describe(n: any Named) -> string { return "{n.name()} {n.scaled(3)}" }
+
+func main() {}
+
+test "an i64 and a string behind any Named get their value" {
+    let a: any Named = 5 as i64
+    let c: any Named = "hi"
+    assert "{a.name()} {a.scaled(3)}" == "i64:5 15"
+    assert "{c.name()} {c.scaled(3)}" == "str:hi 6"
+}
+
+test "a vector of mixed any Named" {
+    mut items: Vec<any Named> = Vec.new()
+    items.push(7 as i64)
+    items.push("abc")
+    items.push(Point(x: 2))
+    assert describe(items[0]) == "i64:7 21"
+    assert describe(items[1]) == "str:abc 9"
+    assert describe(items[2]) == "pt:2 6"
+}
+
+test "a string variable behind any Named" {
+    let s = "hello"
+    let a: any Named = s
+    assert a.name() == "str:hello"
+    let o = "owned-heap-string-{s}-xxxxxxxxxxxxxxxxxxxxxxxx"
+    assert describe(o) == "str:owned-heap-string-hello-xxxxxxxxxxxxxxxxxxxxxxxx 144"
+    mut items: Vec<any Named> = Vec.new()
+    let w = "{s}{s}"
+    items.push(w)
+    assert describe(items[0]) == "str:hellohello 30"
+}

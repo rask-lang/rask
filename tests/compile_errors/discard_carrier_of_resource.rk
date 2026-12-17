@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `discard` frees a value, and there are no destructors, so it can't free one
+// that holds a resource: the `Tok` inside was lost and `done` never ran
+// (#2208). A `Heap` of plain data is still fine to discard.
+
+import memory.Heap
+
+@resource
+struct Tok { id: i64 }
+
+extend Tok {
+    public func done(take self) -> void { println("done {self.id}") }
+}
+
+func main() -> void {
+    let plain = Heap(5)
+    discard plain
+
+    let h = Heap(Tok(id: 1))
+    // ERROR: `h` holds a `Tok` [E0389]
+    discard h
+
+    let v: Vec<Tok> = Vec.new()
+    // ERROR: `v` holds `Tok`s [E0389]
+    discard v
+}

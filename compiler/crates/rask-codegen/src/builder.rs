@@ -315,6 +315,7 @@ enum HandAdapt {
     VecContains,
     LinkRegisterStruct,
     LinkGuarded,
+    OwnedSever,
     RackInsert,
     Send,
     TrySend,
@@ -333,6 +334,7 @@ fn hand_adaptation(name: &str) -> Option<HandAdapt> {
         "Vec_contains" => HandAdapt::VecContains,
         "rask_link_register_struct" | "rask_link_forget_struct" => HandAdapt::LinkRegisterStruct,
         "rask_link_guarded" => HandAdapt::LinkGuarded,
+        "rask_owned_sever" => HandAdapt::OwnedSever,
         "Sender_send" => HandAdapt::Send,
         "Sender_try_send" => HandAdapt::TrySend,
         "Receiver_receive" | "Receiver_try_receive" => HandAdapt::Receive,
@@ -3118,8 +3120,14 @@ impl<'a> FunctionBuilder<'a> {
                     ))?);
                 Self::store_box_scalar(builder, src_val, data_ptr, *concrete_size);
             }
+        } else if let MirOperand::Constant(MirConst::String(_) | MirConst::Bytes(_)) = value {
+            // A string literal lowers to the address of its 16-byte value,
+            // like a string local does, so the box gets those bytes. Storing
+            // the address itself left the box holding a pointer to a string
+            // where every string method expects the string (#1778).
+            let src_ptr = Self::lower_operand(builder, value, ctx)?;
+            copy_bytes(builder, src_ptr, 0, data_ptr, 0, *concrete_size);
         } else {
-            // Constant: lower and store
             let src_val = Self::lower_operand(builder, value, ctx)?;
             Self::store_box_scalar(builder, src_val, data_ptr, *concrete_size);
         }
@@ -7018,8 +7026,7 @@ impl<'a> FunctionBuilder<'a> {
             MirType::Buffer => true,
             // A container owns its byte store whatever the elements are.
             MirType::Container(_) => true,
-            // A block is the slot's whatever is in it, the same way a `Heap<T>`
-            // *field* counts (see `is_heap_field`). Storing one in an aggregate
+            // A block is the slot's whatever is in it. Storing one in an aggregate
             // moves it in (mem.heap/HP4), so the aggregate gives it back.
             MirType::Heap(_) => true,
             // A box moved into a field is the aggregate's: the block, and the
@@ -7091,34 +7098,12 @@ impl<'a> FunctionBuilder<'a> {
             MirType::Container(kind) => Self::emit_container_release(
                 builder, base, offset, Self::container_free_for_kind(*kind), ctx,
             ),
-            // The slot holds the block's address. What the block holds goes
-            // first — after `rask_free` there is nothing left to walk — and
-            // then the block. Same two steps `drop(b)` emits for a named one.
-            // A null block is a slot nothing was stored in yet: an aggregate
-            // a panic caught half built (`ZeroAggregate`).
-            MirType::Heap(payload) => {
-                let block = builder.ins().load(
-                    cranelift_codegen::ir::types::I64,
-                    cranelift_codegen::ir::MemFlags::new(),
-                    base,
-                    offset,
-                );
-                let present = builder.create_block();
-                let done = builder.create_block();
-                builder.ins().brif(block, present, &[], done, &[]);
-                builder.switch_to_block(present);
-                builder.seal_block(present);
-                Self::release_strings_mir(builder, block, 0, payload, ctx, depth + 1)?;
-                let free_ref = ctx
-                    .func_refs
-                    .get("rask_free")
-                    .ok_or_else(|| CodegenError::FunctionNotFound("rask_free".to_string()))?;
-                builder.ins().call(*free_ref, &[block]);
-                builder.ins().jump(done, &[]);
-                builder.switch_to_block(done);
-                builder.seal_block(done);
-                Ok(())
-            }
+            // The runtime walks the block with the descriptor of its payload:
+            // a recursive payload restarts the list against each block, where
+            // an inline walk stops at its depth bound and leaks the rest of a
+            // long list (#1202, #2227). It frees the block, and a null slot
+            // (an aggregate a panic caught half built) is a no-op there.
+            MirType::Heap(payload) => Self::emit_heap_release(builder, base, offset, payload, ctx),
             // The slot *is* the `[data, vtable]` fat pointer. The runtime's own
             // entry walker reads both words and the vtable's release hook, so
             // hand it the slot rather than repeating that here — and the hook
@@ -7238,32 +7223,34 @@ impl<'a> FunctionBuilder<'a> {
     /// Nothing emitted when the descriptor won't build or wasn't registered as
     /// data. That leaks, which is this file's answer everywhere it can't
     /// describe something exactly.
-    fn emit_heap_field_release(
+    fn emit_heap_release(
         builder: &mut ClifFunctionBuilder,
         base: Value,
         offset: i32,
-        ty: &RaskType,
+        payload: &MirType,
         ctx: &CodegenCtx,
     ) -> CodegenResult<()> {
-        let Some(desc) = crate::elem_offsets::heap_field_descriptor(ty, ctx.shapes()) else {
-            return Ok(());
-        };
+        let desc = crate::elem_offsets::heap_block_descriptor(payload, ctx.shapes()).ok_or_else(|| {
+            CodegenError::UnsupportedFeature(format!("releasing a `Heap` of {payload:?}: its payload nests too deep to describe"))
+        })?;
         let release = ctx
             .func_refs
             .get("rask_heap_field_release")
             .ok_or_else(|| CodegenError::FunctionNotFound("rask_heap_field_release".to_string()))?;
         let slot = builder.ins().iadd_imm(base, offset as i64);
         // A scalar payload describes nothing inside the block. The block is
-        // still the aggregate's, so the call still happens — with no list.
+        // still the slot's, so the call still happens, with no list.
         let (entries, count) = match ctx.element_offset_globals.get(&desc) {
             Some(gv) => (
                 builder.ins().global_value(types::I64, *gv),
                 builder.ins().iconst(types::I64, desc.len() as i64),
             ),
-            None => (
-                builder.ins().iconst(types::I64, 0),
-                builder.ins().iconst(types::I64, 0),
-            ),
+            None if desc.is_empty() => (builder.ins().iconst(types::I64, 0), builder.ins().iconst(types::I64, 0)),
+            None => {
+                return Err(CodegenError::UnsupportedFeature(format!(
+                    "no descriptor registered for a `Heap` of {payload:?}"
+                )))
+            }
         };
         builder.ins().call(*release, &[slot, entries, count]);
         Ok(())
@@ -7435,10 +7422,6 @@ impl<'a> FunctionBuilder<'a> {
     /// A runtime handle is freed by what its declared type names: MIR sees a
     /// bare pointer there.
     ///
-    /// A `Heap<T>` field goes to the runtime, which walks the block with the
-    /// descriptor `heap_field_descriptor` built: a recursive payload restarts
-    /// the list against each block, where this walk would stop at its depth
-    /// bound and leak the rest of a long list (#1202).
     fn release_field(
         builder: &mut ClifFunctionBuilder,
         base: Value,
@@ -7448,9 +7431,6 @@ impl<'a> FunctionBuilder<'a> {
         ctx: &CodegenCtx,
         depth: u32,
     ) -> CodegenResult<()> {
-        if matches!(ty, MirType::Heap(_)) {
-            return Self::emit_heap_field_release(builder, base, offset, declared, ctx);
-        }
         if let Some(free_fn) = crate::drop_fields::container_free_for(declared, ctx.type_names, ctx.handle_releases) {
             return Self::emit_container_release(builder, base, offset, free_fn, ctx);
         }
@@ -7702,6 +7682,27 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     /// Spill argument `index` with `value_to_ptr`, at the argument's own type.
+    /// Append a type's owned-entry map as two arguments: how many entries,
+    /// then the address of a stack copy of them (null when there are none).
+    fn push_owned_map(builder: &mut ClifFunctionBuilder, args: &mut Vec<Value>, ty: Option<MirType>, ctx: &CodegenCtx) {
+        let owned = ty
+            .and_then(|t| crate::elem_offsets::owned_offsets(&t, ctx.shapes()))
+            .unwrap_or_default();
+        args.push(builder.ins().iconst(types::I64, owned.len() as i64));
+        if owned.is_empty() {
+            args.push(builder.ins().iconst(types::I64, 0));
+            return;
+        }
+        let ss = LocalSlot::plain(builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot, (owned.len() * 4) as u32, 0,
+        )));
+        for (i, entry) in owned.iter().enumerate() {
+            let e = builder.ins().iconst(types::I32, *entry as i64);
+            ss.store(builder, e, (i * 4) as i32);
+        }
+        args.push(ss.addr(builder, 0));
+    }
+
     fn spill_arg(
         builder: &mut ClifFunctionBuilder,
         args: &mut [Value],
@@ -8277,25 +8278,24 @@ impl<'a> FunctionBuilder<'a> {
                         MirType::Link(sid) => MirType::Struct(sid),
                         other => other,
                     });
-                let owned = ty
-                    .and_then(|t| crate::elem_offsets::owned_offsets(&t, ctx.shapes()))
-                    .unwrap_or_default();
                 if args.len() >= 2 {
                     args.remove(1);
                 }
-                args.push(builder.ins().iconst(types::I64, owned.len() as i64));
-                if owned.is_empty() {
-                    args.push(builder.ins().iconst(types::I64, 0));
-                } else {
-                    let ss = LocalSlot::plain(builder.create_sized_stack_slot(StackSlotData::new(
-                        StackSlotKind::ExplicitSlot, (owned.len() * 4) as u32, 0,
-                    )));
-                    for (i, entry) in owned.iter().enumerate() {
-                        let e = builder.ins().iconst(types::I32, *entry as i64);
-                        ss.store(builder, e, (i * 4) as i32);
-                    }
-                    args.push(ss.addr(builder, 0));
+                Self::push_owned_map(builder, args, ty, ctx);
+                CallAdapt::None
+            }
+
+            // `rask_owned_sever(value)`: the value by address, then its element
+            // map, so the runtime can find each rack it reaches (mem.racks/RK24).
+            // A copy of a value held directly serves as well as the original:
+            // the cut writes what the value points at, never its own bytes.
+            HandAdapt::OwnedSever => {
+                let (_, by_addr) = Self::runtime_arg_slot(mir_args, 0, ctx);
+                if !by_addr && !args.is_empty() {
+                    Self::spill_arg(builder, args, mir_args, 0, ctx.locals);
                 }
+                let ty = mir_args.first().and_then(|op| Self::operand_mir_type(op, ctx.locals));
+                Self::push_owned_map(builder, args, ty, ctx);
                 CallAdapt::None
             }
 

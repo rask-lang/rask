@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+// A generic struct's method reached through `any Shape` runs the copy made
+// for that instantiation, so `T` inside it is the receiver's type argument,
+// the same as on a direct call (#1764).
+
+import std.reflect
+
+interface Shape {
+    func area(self) -> f64
+    func label(self) -> string
+}
+
+struct Sq<T> {
+    side: T
+    scale: f64
+}
+
+Sq<T> implements Shape {
+    func area(self) -> f64 {
+        return self.scale * self.scale
+    }
+
+    func label(self) -> string {
+        return "sq<{reflect.name_of<T>()}>:{self.side}"
+    }
+}
+
+test "a method through the vtable knows its type argument" {
+    mut v: Vec<any Shape> = Vec.new()
+    v.push(Sq(side: 3, scale: 1.5))
+    v.push(Sq(side: "x", scale: 2.0))
+    assert v[0].label() == "sq<i64>:3"
+    assert v[1].label() == "sq<string>:x"
+    assert v[1].area() == 4.0
+}
+
+test "a direct call agrees" {
+    let s = Sq(side: 4, scale: 1.0)
+    assert s.label() == "sq<i64>:4"
+}

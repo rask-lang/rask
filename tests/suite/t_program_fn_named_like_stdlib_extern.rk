@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A program function named like something the stdlib declares is the
+// program's own, wherever it's reached from.
+//
+// fs.rk declares `extern "C" func strlen`; a program `func strlen` used to
+// share its name below the checker, so native called libc (#2245) or, with
+// a different signature, crashed inside `fs.exists` (#1760).
+
+import fs
+
+func strlen(x: i64) -> i64 {
+    return 99
+}
+
+// The spelling fs.rk's extern is renamed to below the checker; a program
+// can't write it, so this one stays separate too.
+func strlen__fs(x: i64) -> i64 {
+    return 1
+}
+
+func min(a: i64, b: i64) -> i64 {
+    return 777
+}
+
+func max(a: i64, b: i64) -> i64 {
+    return 1
+}
+
+comptime func cmax(a: i64, b: i64) -> i64 {
+    return max(a, b)
+}
+
+const PICKED: i64 = cmax(3, 9)
+
+test "the program's strlen, and fs still reaches libc's" {
+    assert strlen(1) == 99
+    assert strlen__fs(1) == 1
+    assert !fs.exists("/no/such/file/anywhere")
+}
+
+test "fold handed a program function calls it" {
+    let xs = Vec.from([1, 2, 3])
+    assert xs.fold(1000, min) == 777
+}
+
+test "a comptime call reaches the program's max, not the prelude's" {
+    assert PICKED == 1
+}

@@ -154,16 +154,40 @@ plan (device gpu:0)
 
 **The honest boundary.** This makes the *structure* transparent — where, when, what fused, how much memory, why an OOM. It does **not** make wall-clock time predictable; that's cache behavior, occupancy, and bandwidth — hardware physics no plan inspector can foretell. So performance *tuning* stays partly empirical. What dies is the structural mystery: you will never again be unable to answer "what is this doing, and how much is it using." That's the bounded, honest claim — not "no more profiling," but "no more flying blind."
 
-## Escape hatch: explicit kernels
+## Outside the algebra: split the buffer
 
-The algebra covers the ~80% that decomposes into primitives. Hand-tuned kernels — custom shared-memory tiling, exotic access patterns — are the other 20%.
+The algebra covers the work that decomposes into primitives. The rest is code
+that writes in place with its own access pattern, like a falling-sand pass that
+moves a grain into the cell below. That runs on the CPU, as fork-join over parts
+of a buffer: each task gets a `[T]` of its own (`type.arrays/AR8`), borrowed
+from the caller's frame (`conc.async/B1`). The compiler checks the parts don't
+overlap, the same way it checks two fields of a struct.
 
 | Rule | Description |
 |------|-------------|
-| **K1: `kernel` is unsafe-tier** | An explicit `kernel(n) |lane| { … }` block writes raw per-lane code. It sits at the same trust level as `unsafe { }` — the compiler does not check per-lane independence. |
-| **K2: You own the proof** | Inside a `kernel`, writing `out[lane]` from data other lanes also write is a data race the compiler will not catch. The block is where "I promise this is independent" lives, spelled out, like raw pointers. |
+| **K1: No unchecked kernels** | There is no `kernel` block and no per-lane code the compiler takes on trust. Code the algebra can't express splits its data into disjoint arrays and forks over them |
 
-The safe algebra is the main road; `kernel` is the labelled off-ramp. An undecidable independence check doesn't belong in the checked language — it belongs behind the same "I promise" boundary as `unsafe`.
+A write that crosses into the next part, like a grain falling out of the
+bottom of its band, waits for a second pass whose parts start half a band
+later, so the old boundary is now inside one part. Both passes are plain
+`each_part` calls, and which grain moves first never depends on the thread
+count:
+
+<!-- test: skip -->
+```rask
+ThreadPool.each_part(mutate cells, band, |mutate part, start| step(mutate part, start))
+with cells[..band / 2] as head, cells[band / 2..] as rest {
+    step(mutate head, 0)
+    ThreadPool.each_part(mutate rest, band, |mutate part, start| step(mutate part, start + band / 2))
+}
+```
+
+An earlier draft had a `kernel(n) |lane| { … }` block at the trust level of
+`unsafe`: the compiler wouldn't check that two lanes never wrote the same
+element. It handed each lane the whole buffer and an index, then had nothing to
+prove independence with. Handing each task only its part leaves nothing to
+prove. What that gives up is shared-memory tiling on a GPU, which no program has
+asked for yet.
 
 ## What belongs in the language, and what doesn't
 
@@ -218,7 +242,7 @@ RUNTIME (returned, not panicked) [conc.data-parallel/C4]: GpuError.OutOfMemory
 | Two lanes scatter to the same index | P8 | Combined by the required `op`; no plain racing scatter exists |
 | Dynamic dispatch inside a staged op | D4 | Compile error |
 | Recursion inside a staged op | D4 | Compile error (device closure can't bound the stack) |
-| Data race inside an explicit `kernel` | K2 | Not caught — programmer's responsibility, like `unsafe` |
+| Two tasks given overlapping parts of one buffer | `type.arrays/AR8` | Compile error when the bounds show it, panic on entering the `with` otherwise |
 | Branchy `map` lambda (divergence) | P1 | Allowed; tooling flags likely divergence (not enforced) |
 
 ---
@@ -251,7 +275,7 @@ The `dispatch |lane|` sketch failed six ways, and this design is the point-by-po
 |-------------|-----------|
 | "No coloring, same bet as async" was false | D1 — GPU *is* colored; put it on data, keep it off functions |
 | No device concurrency/sync model | C1–C6 — the staged plan is the work, `submit` returns a must-use handle, `await` is the join |
-| Per-lane independence check undecidable | P1–P9 — primitives encode dependency; raw lanes only behind `kernel` (K1) |
+| Per-lane independence check undecidable | P1–P9 — primitives encode dependency; the rest splits its buffer into disjoint arrays (K1) |
 | Map-only skipped the cross-lane 80% | P4, P5, P8 — reduce/scan/scatter are first-class |
 | "No fallback" was coloring at the block level | W1/W2 — the algebra *is* the GPU subset, so CPU (a superset) always runs it; portability is structural, not a fallback |
 | Divergence invisible | P6–P8 — irregular ops are named operators, visible in source |

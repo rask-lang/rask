@@ -64,8 +64,10 @@ pub enum Lender {
     /// `source` lends for one pass of the body.
     SequenceItem { source: String, loop_at: Span },
     /// The caller, through `from`, a parameter without `take`: the value is
-    /// a part the pattern at `matched_at` read out of it.
-    Part { from: String, matched_at: Span, declared_at: Span, of_closure: bool },
+    /// a part the pattern at `matched_at` read out of it. A `mutate`
+    /// parameter lends its parts the same way: the caller gets `from` back
+    /// when the call returns, payload included (#2241).
+    Part { from: String, matched_at: Span, declared_at: Span, is_mutate: bool, of_closure: bool },
 }
 
 /// Who owns `l` when `func` only reads it. See `Frame::lender`.
@@ -75,6 +77,9 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
     }
     if let Some(c) = func.borrowed_captures.iter().find(|c| c.local == l) {
         if let Some(d) = c.param.clone() {
+            if let Some((source, loop_at)) = d.lent_by {
+                return func.moving_locals.contains_key(&l).then_some(Lender::SequenceItem { source, loop_at });
+            }
             return Some(Lender::Param { declared_at: d.at, is_mutate: false, of_closure: d.of_closure });
         }
         return Some(Lender::Capture { closure_at: c.closure_at, ty: c.ty.clone(), linear: c.linear });
@@ -94,16 +99,39 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
         if let Some(h) = func.loop_items.iter().find(|h| h.local == p.root) {
             return Some(Lender::LoopItem { collection: h.collection.clone(), loop_at: h.at });
         }
+        // A resource bound out of a `mutate` parameter may be given away
+        // if a new one is put back on every path; `lent_parts`
+        // checks that (E0994). So may the whole value under a second name
+        // (`s => state = advance(s)`), which moves out of `state` like
+        // `state` itself would. Anything else the caller gets back emptied.
+        let refillable = p.whole
+            || matches!(
+                func.moving_locals.get(&l),
+                Some(rask_check::MoveCause::Resource { .. } | rask_check::MoveCause::HeapBox)
+            );
         if let Some(q) = func.inlined_params.iter().find(|q| q.local == p.root) {
-            return (q.mode == ParamMode::Borrow)
-                .then(|| Lender::Part { from: p.from.clone(), matched_at: p.at, declared_at: q.at, of_closure: true });
+            let lent = q.mode == ParamMode::Borrow || (q.mode == ParamMode::Mutate && !refillable);
+            return lent.then(|| Lender::Part {
+                from: p.from.clone(),
+                matched_at: p.at,
+                declared_at: q.at,
+                is_mutate: q.mode == ParamMode::Mutate,
+                of_closure: true,
+            });
         }
         let root = func.params.iter().position(|q| q.id == p.root);
-        if root.and_then(|i| func.param_modes.get(i)) != Some(&ParamMode::Borrow) {
+        let mode = root.and_then(|i| func.param_modes.get(i)).copied();
+        if !(mode == Some(ParamMode::Borrow) || (mode == Some(ParamMode::Mutate) && !refillable)) {
             return None;
         }
         let d = func.declared_params.iter().find(|d| d.local == p.root)?;
-        return Some(Lender::Part { from: p.from.clone(), matched_at: p.at, declared_at: d.at, of_closure: d.of_closure });
+        return Some(Lender::Part {
+            from: p.from.clone(),
+            matched_at: p.at,
+            declared_at: d.at,
+            is_mutate: mode == Some(ParamMode::Mutate),
+            of_closure: d.of_closure,
+        });
     }
     // A closure lowered in place lends its parameters as one lowered on its
     // own does; only the type's Copy-ness is known here, not a declared `T`.
@@ -160,11 +188,26 @@ pub enum Loaner {
 
 /// What reads a dead link's node under a name of its own.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Via {
-    /// A closure that captured the link (#2269).
-    Closure(String),
-    /// A view bound through the link, `let k = a.kids` (#2297).
+pub enum LinkReader {
+    /// A closure that captured the link, or a view through it, called or
+    /// handed on. The view's name and path when it captured one.
+    Closure { name: String, view: Option<(String, String)> },
+    /// A view bound through the link, `let k = a.kids`: it sits in the node.
     View { name: String, path: String },
+}
+
+/// What ended a local link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LinkLoss {
+    /// Its node was deleted.
+    Deleted,
+    /// A delete that didn't name it: it may be a second name for the node
+    /// deleted, or every node went.
+    Revoked,
+    /// Its rack moved to another task.
+    RackLeft,
+    /// Its rack was freed: `discard r`, or a value holding the rack.
+    RackFreed,
 }
 
 /// One thing the check found wrong.
@@ -172,7 +215,7 @@ pub enum Via {
 pub enum Finding {
     UseAfterMove(UseAfterMove),
     /// Read after `discard` released it.
-    UseAfterDiscard { name: String, used: Span, discarded: Span },
+    UseAfterFree { name: String, used: Span, freed: Span, by: crate::FreedBy },
     /// A `Heap` freed by `drop` straight out of a field of `root`, which
     /// still releases it: freed twice.
     DropOfOwnedField { path: String, root: String, ty: String, at: Span },
@@ -229,8 +272,7 @@ pub enum Finding {
     Overwritten { name: String, at: Span, consume: Vec<String>, through: Option<crate::Through> },
     /// A field written over, or emptied, at `at` while a view of it is
     /// still read afterwards.
-    /// `gone` when the write is the whole value freed or given away.
-    ViewReplaced { view: crate::View, at: Span, gone: Option<views::Gone> },
+    ViewReplaced { view: crate::View, at: Span, given: Option<String> },
     /// A field view handed to something that keeps it.
     ViewStored { view: crate::View, into: views::Owner, at: Span, kept: Option<error::KeptWhole> },
     /// What holds a box view's box given away or written over
@@ -279,7 +321,16 @@ pub enum Finding {
     /// `into` a variable that lives longer. The value is a closure or
     /// sequence pointing at it, or a link (`link`) into it as a rack;
     /// `carried`: the value holds links rather than being one.
-    OutlivesLimit { value: Option<String>, limit: String, into: Option<String>, link: bool, carried: bool, at: Span },
+    /// `caller`: `into` is a `mutate` parameter.
+    OutlivesLimit {
+        value: Option<String>,
+        limit: String,
+        into: Option<String>,
+        caller: bool,
+        link: bool,
+        carried: bool,
+        at: Span,
+    },
     /// A task that borrows its frame and the code before its join touch
     /// one variable, and the side at `at` writes it; `other_writes`: the
     /// side at `other_at` writes it too.
@@ -328,12 +379,8 @@ pub enum Finding {
     HeldNodeDeleted { collection: String, link: String, holder_span: Span, in_loop: bool, at: Span },
     /// A link read at `used` after a delete at `deleted_at` freed, or may
     /// have freed, its node (`maybe` when only some paths delete it).
-    /// `revoked` when the delete didn't name it: it may be a second name
-    /// for the node deleted, or every node went.
-    /// `gone`: the rack given away whole that took the node with it, and
-    /// whether `discard` freed it.
-    /// `via`: the closure the link was read through, which captured it.
-    LinkDeleted { name: String, used: Span, deleted_at: Span, maybe: bool, revoked: bool, gone: Option<(String, bool)>, via: Option<Via> },
+    /// `reader`: what read the node at `used` without naming `name`.
+    LinkDeleted { name: String, used: Span, deleted_at: Span, maybe: bool, how: LinkLoss, reader: Option<LinkReader> },
     /// A node written through `link` with no write granted: the rack it
     /// lives in is only readable here (`rack`), or the link arrived as a
     /// view with no writable rack beside it.
@@ -762,6 +809,15 @@ impl Frame<'_> {
         }
     }
 
+    /// Whether `op` holds an optional, a `T or E` or an enum: a value whose
+    /// fields are some variant's payload.
+    fn is_variant_value(&self, op: &MirOperand) -> bool {
+        let Some(l) = uses::operand_local(op) else { return false };
+        self.func.locals.iter().chain(&self.func.params).any(|x| {
+            x.id == l && matches!(x.ty, MirType::Option(_) | MirType::Result { .. } | MirType::Enum(_))
+        })
+    }
+
     /// Settle the linear variable `op` is a part of, if it is one.
     fn settle_part(&self, op: &MirOperand, state: &mut State) {
         if let Some(v) = uses::operand_local(op).and_then(|l| self.part_of.get(&l)) {
@@ -872,7 +928,8 @@ impl Frame<'_> {
             MirStmtKind::ClosureCall { args, modes, .. } => {
                 args.iter().zip(modes).filter(|(a, m)| self.gives_to_closure(**m, a)).map(|(a, _)| a).collect()
             }
-            MirStmtKind::Assign { dst, .. } | MirStmtKind::Store { addr: dst, .. } if self.func.copies_in.contains(dst) => {
+            MirStmtKind::Assign { dst, .. } | MirStmtKind::Store { addr: dst, .. } if self.func.copies_in.contains(dst) || self.func.lent_wraps.contains(dst) =>
+            {
                 Vec::new()
             }
             MirStmtKind::Assign { rvalue: MirRValue::WrapSome(op), .. } => vec![op],
@@ -1159,6 +1216,72 @@ impl Frame<'_> {
             }
             _ => false,
         }
+    }
+
+    /// The edge from block `bi` to `to` follows a test of a linear
+    /// variable's variant: the variable it tested, when every variant the
+    /// edge allows carries nothing owed (`none`, a payload-free variant).
+    /// Reading the tag settles nothing by itself; `o == none` with no branch
+    /// leaves `o` owed (#2244).
+    fn proves_empty(&self, bi: usize, to: BlockId) -> Option<LocalId> {
+        let block = &self.func.blocks[bi];
+        let tag_of = |t: LocalId| {
+            block.statements.iter().rev().find_map(|s| match &s.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::EnumTag { value: MirOperand::Local(l) } } if *dst == t => {
+                    self.linear(*l).or_else(|| self.part_of.get(l).copied())
+                }
+                _ => None,
+            })
+        };
+        // The tags the edge allows, as (tested variable, allowed?).
+        let (v, allowed): (LocalId, Box<dyn Fn(u64) -> bool>) = match &block.terminator.kind {
+            MirTerminatorKind::Switch { value: MirOperand::Local(t), cases, default } => {
+                let v = tag_of(*t)?;
+                let listed: Vec<u64> = cases.iter().map(|(k, _)| *k).collect();
+                let here: Vec<u64> = cases.iter().filter(|(_, b)| *b == to).map(|(k, _)| *k).collect();
+                let through_default = *default == to;
+                (v, Box::new(move |k| here.contains(&k) || (through_default && !listed.contains(&k))))
+            }
+            MirTerminatorKind::Branch { cond: MirOperand::Local(c), then_block, else_block } if then_block != else_block => {
+                // `r != none` reaches the branch as `!(tag == 1)`, sometimes
+                // through a copy: walk back to the comparison, flipping on `!`.
+                let assigned = |x: LocalId| {
+                    block.statements.iter().rev().find_map(|s| match &s.kind {
+                        MirStmtKind::Assign { dst, rvalue } if *dst == x => Some(rvalue),
+                        _ => None,
+                    })
+                };
+                let mut cond = *c;
+                let mut flipped = false;
+                let (t, k, eq) = loop {
+                    match assigned(cond)? {
+                        MirRValue::Use(MirOperand::Local(x)) => cond = *x,
+                        MirRValue::UnaryOp { op: crate::operand::UnaryOp::Not, operand: MirOperand::Local(x) } => {
+                            cond = *x;
+                            flipped = !flipped;
+                        }
+                        MirRValue::BinaryOp { op: op @ (BinOp::Eq | BinOp::Ne), left, right } => {
+                            break match (left, right) {
+                                (MirOperand::Local(t), MirOperand::Constant(MirConst::Int(k)))
+                                | (MirOperand::Constant(MirConst::Int(k)), MirOperand::Local(t)) => {
+                                    (*t, *k as u64, matches!(op, BinOp::Eq) != flipped)
+                                }
+                                _ => return None,
+                            };
+                        }
+                        _ => return None,
+                    }
+                };
+                let v = tag_of(t)?;
+                let is_k = (to == *then_block) == eq;
+                (v, Box::new(move |tag| (tag == k) == is_k))
+            }
+            _ => return None,
+        };
+        let variants = &self.func.linear_locals.get(&v)?.variants;
+        let mut reach = variants.iter().filter(|(tag, _)| allowed(*tag)).peekable();
+        reach.peek()?;
+        reach.all(|(_, owes)| !owes).then_some(v)
     }
 
     /// Whether the `blocks` hand on any variable at all.
@@ -1472,8 +1595,9 @@ pub fn check(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> Vec
     let mut found: Vec<Finding> = check_moves(func, modes, target)
         .into_iter()
         .map(|f| match f {
-            Finding::UseAfterMove(u) if !u.maybe && func.discards.contains(&u.moved) => {
-                Finding::UseAfterDiscard { name: u.name, used: u.used, discarded: u.moved }
+            Finding::UseAfterMove(u) if !u.maybe && func.frees.iter().any(|(at, _)| *at == u.moved) => {
+                let by = func.frees.iter().find(|(at, _)| *at == u.moved).map(|(_, by)| *by).unwrap_or(crate::FreedBy::Discard);
+                Finding::UseAfterFree { name: u.name, used: u.used, freed: u.moved, by }
             }
             f => f,
         })
@@ -1755,7 +1879,10 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
 /// whole borrowed variable is `Frame::give`'s; this is every part below one,
 /// at any depth, traced back through the field reads to where it lives.
 fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
-    if func.moving_parts.is_empty() || func.blocks.is_empty() {
+    // A `mutate` parameter's payload (`o!` of `mutate o: Conn?`) is a part
+    // with no field read in between, so it isn't among `moving_parts`.
+    let mutate_params = func.param_modes.contains(&ParamMode::Mutate);
+    if (func.moving_parts.is_empty() && func.linear_writes.is_empty() && !mutate_params) || func.blocks.is_empty() {
         return Vec::new();
     }
     let frame = move_frame(func, modes);
@@ -1797,12 +1924,16 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         // payload, which is still the part. An `if`/`??` result may be the payload of one
         // (`s.c ?? Conn(7)`); a part copied into it whole is reported where
         // it's copied in, since that assignment hands it on.
+        // `unwrapped`: reached through a payload, which sits below even a
+        // whole `mutate` parameter (`o!` of `mutate o: Conn?`).
         let mut seen = HashSet::new();
-        let mut work = vec![start];
-        let part = loop {
-            let l = work.pop()?;
-            if func.moving_parts.contains_key(&l) {
-                break l;
+        let mut work = vec![(start, false)];
+        let (part, unwrapped) = loop {
+            let (l, unwrapped) = work.pop()?;
+            if func.moving_parts.contains_key(&l)
+                || (unwrapped && matches!(frame.declared(l), Some((_, ParamMode::Mutate))))
+            {
+                break (l, unwrapped);
             }
             let join = frame.joins.contains(&l);
             // A pattern's binding of a part (`Conn as c`) is that part.
@@ -1812,15 +1943,15 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
             }
             for d in defs.get(&l).into_iter().flatten() {
                 match d {
-                    MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(b)), .. } if !join => work.push(*b),
-                    MirStmtKind::Assign { dst, rvalue } => work.extend(payload_of(*dst, rvalue)),
+                    MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(b)), .. } if !join => work.push((*b, unwrapped)),
+                    MirStmtKind::Assign { dst, rvalue } => work.extend(payload_of(*dst, rvalue).into_iter().map(|p| (p, true))),
                     _ => {}
                 }
             }
         };
-        let path = func.moving_parts[&part].clone();
+        let path = func.moving_parts.get(&part).cloned().unwrap_or_else(|| frame.name_of(part));
         let mut cur = part;
-        let mut below = false;
+        let mut below = unwrapped;
         let mut at = Some(0u32);
         let mut block: Option<(LocalId, Option<u32>)> = None;
         loop {
@@ -1923,12 +2054,16 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
             && at.is_some_and(|at| refilled(bi, si, root, at))
     };
     let mut found = Vec::new();
+    // Parts handed on, `(block, statement, root, offset)`: each empties
+    // that place until something is stored there again.
+    let mut takes: Vec<(usize, usize, LocalId, u32)> = Vec::new();
     for (bi, b) in func.blocks.iter().enumerate() {
         for (si, stmt) in b.statements.iter().enumerate() {
             let (handed, to): (Vec<&MirOperand>, Option<String>) = match &stmt.kind {
                 MirStmtKind::Call { func: callee, .. } => (frame.handed_on(&stmt.kind), Some(callee.name.clone())),
                 MirStmtKind::InterfaceCall { interface_object, takes_receiver: true, .. } => {
                     if let Some((path, holder, root, at)) = holder(*interface_object) {
+                        takes.extend(at.map(|at| (bi, si, root, at)));
                         if !replaced(bi, si, &holder, root, at) {
                             found.push(Finding::GaveAwayPart { path, at: stmt.span, holder, to: None, returned: false });
                         }
@@ -1948,6 +2083,7 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
             };
             for l in handed.into_iter().filter_map(uses::operand_local) {
                 if let Some((path, holder, root, at)) = holder(l) {
+                    takes.extend(at.map(|at| (bi, si, root, at)));
                     if !returned && replaced(bi, si, &holder, root, at) {
                         continue;
                     }
@@ -1992,10 +2128,14 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
             if frame.never_taken(&index, bi, s, &state) {
                 continue;
             }
+            let mut out = state.clone();
+            if let Some(v) = frame.proves_empty(bi, s) {
+                frame.settle(v, &mut out);
+            }
             let changed = match &mut entry[si] {
-                Some(e) => join(e, &state),
+                Some(e) => join(e, &out),
                 slot @ None => {
-                    *slot = Some(state.clone());
+                    *slot = Some(out);
                     true
                 }
             };
@@ -2074,7 +2214,7 @@ fn check_moves(func: &MirFunction, modes: &Modes, target: rask_ast::Target) -> V
     });
     found.sort_by_key(|f| match f {
         Finding::UseAfterMove(u) => (u.used.start, u.moved.start),
-        Finding::UseAfterDiscard { used, discarded, .. } => (used.start, discarded.start),
+        Finding::UseAfterFree { used, freed, .. } => (used.start, freed.start),
         Finding::DropOfOwnedField { at, .. } => (at.start, at.end),
         Finding::DroppedPart(p) => (p.at.start, p.at.end),
         Finding::BoundMidChain { at, .. } => (at.start, at.end),
@@ -2388,7 +2528,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
         let mut moved =
             if matches!(stmt.kind, MirStmtKind::Call { .. }) { Vec::new() } else { frame.moves(&stmt.kind) };
         if let MirStmtKind::Drop { local } = &stmt.kind {
-            if frame.func.discards.contains(&stmt.span) {
+            if frame.func.frees.iter().any(|(at, _)| *at == stmt.span) {
                 moved.extend(frame.variable(*local));
             }
         }
@@ -2423,13 +2563,16 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
             }
         }
         match &stmt.kind {
-            MirStmtKind::Assign { rvalue: MirRValue::EnumTag { value: MirOperand::Local(l) }, .. } => {
-                if let Some(v) = frame.linear(*l).or_else(|| frame.part_of.get(l).copied()) {
-                    frame.settle(v, state);
-                }
-            }
             MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base, .. } } if frame.keeps(*dst) => {
                 frame.settle_part(base, state);
+                // A match arm binding a variant's payload: what was owed is
+                // the binding's now (`More(h, next) => …` owes `h`, not the
+                // list it came from). Reading the tag alone settles nothing.
+                if frame.can_hold_linear(*dst) && frame.is_variant_value(base) {
+                    if let Some(v) = uses::operand_local(base).and_then(|b| frame.linear(b)) {
+                        frame.settle(v, state);
+                    }
+                }
             }
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } if frame.keeps(*dst) => frame.settle_part(op, state),
             MirStmtKind::Call { func, args, dst: Some(d) }

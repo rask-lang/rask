@@ -9,44 +9,46 @@ use rask_diagnostics::{Diagnostic, ToDiagnostic};
 /// node, so every name for it is dead. Saying "moved" here would be wrong, and
 /// the generic advice — "add `.clone()`" — would hand back a second dead pointer.
 ///
-/// `revoked` is a link that died without being what the delete named: a
-/// `clear`, a `deleting` call, or a possible alias of the node a delete did
-/// name. Its node may be alive, so "was deleted here" would be a claim about
-/// a node the code never deleted. One error either way, so one code.
+/// A revoked link died without being what the delete named: a `clear`, a
+/// `deleting` call, or a possible alias of the node a delete did name. Its
+/// node may be alive, so "was deleted here" would be a claim about a node the
+/// code never deleted. A link whose rack moved to another task names a node
+/// that lives on over there. One error each way, so one code.
 fn link_deleted_diagnostic(
     name: &str,
     deleted_at: rask_ast::Span,
     use_span: rask_ast::Span,
     maybe: bool,
-    revoked: bool,
-    gone: Option<(&str, bool)>,
+    reason: &crate::check::error::MoveReason,
 ) -> Diagnostic {
-    // The whole rack was handed away or freed (#2211): name it.
-    if let Some((rack, freed)) = gone {
-        let went = if freed { "freed" } else { "given away" };
-        let headline = if maybe {
-            format!("`{name}` may name a node of `{rack}`, which was {went} — possible use after free")
-        } else {
-            format!("`{name}` names a node of `{rack}`, which was {went} — this is a use after free")
-        };
+    use crate::check::error::MoveReason;
+    if matches!(reason, MoveReason::LinkRackLeft) {
         let primary = if maybe {
-            format!("`{rack}` is gone on at least one path reaching here, and its nodes with it")
+            format!("`{}` is dead on at least one path reaching here", name)
         } else {
-            format!("`{name}` may point at freed memory from here on")
+            format!("`{}` can't be followed from here on", name)
         };
-        let secondary = if freed {
-            format!("this frees `{rack}` and every node in it")
-        } else {
-            format!("this hands `{rack}` on, and its new owner can delete any node in it")
-        };
-        return Diagnostic::error(headline)
+        return Diagnostic::error(format!("`{}` points into a rack that moved to another task", name))
             .with_code("E0328")
             .with_primary(use_span, primary)
-            .with_secondary(deleted_at, secondary)
-            .with_help(format!("read what you need through `{name}` before this line"))
-            .with_fix(format!("move the reads above the line that gives `{rack}` away, or lend `{rack}` instead of handing it on"))
-            .with_why("a `Link<T>` points into its rack, and whoever owns the rack decides when its nodes are freed. Once the rack is handed on, a local link into it can't be trusted [mem.parameters/PM9]");
+            .with_secondary(deleted_at, format!("the rack `{}` points into leaves this task here", name))
+            .with_fix("read what you need before the rack moves, or do the work inside the task that gets it")
+            .with_why("a rack that moves to another task takes its nodes along and cuts its links to everything left behind. The other task may delete the node at any time, so a local link left here would be a pointer nobody keeps alive. A `Link<T>?` field is set to none at the move");
     }
+    if matches!(reason, MoveReason::LinkRackFreed) {
+        let primary = if maybe {
+            format!("`{}` is dead on at least one path reaching here", name)
+        } else {
+            format!("`{}` names a freed node", name)
+        };
+        return Diagnostic::error(format!("`{}` points into a rack that was freed — use after free", name))
+            .with_code("E0328")
+            .with_primary(use_span, primary)
+            .with_secondary(deleted_at, format!("the rack `{}` points into is freed here, with every node in it", name))
+            .with_fix("read what you need before the rack goes, or keep the rack alive until the last read")
+            .with_why("a rack owns its nodes, so freeing it frees them all, and a link into it would point at freed memory [mem.racks/RK9]");
+    }
+    let revoked = matches!(reason, MoveReason::LinkRevoked);
     let headline = if maybe || revoked {
         format!("`{}` may name a deleted node — possible use after free", name)
     } else {
@@ -75,7 +77,7 @@ fn link_deleted_diagnostic(
 impl ToDiagnostic for crate::check::error::OwnershipError {
     fn to_diagnostic(&self) -> Diagnostic {
         use crate::check::error::OwnershipErrorKind::*;
-        use crate::check::error::EnsureHold;
+        use crate::check::error::{ClosureEscape, EnsureHold};
 
         match &self.kind {
             CarriesUncloneable { captured, ty } => Diagnostic::error(format!(
@@ -134,56 +136,28 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why("a task whose handle leaves the block that spawned it carries what it names. A Copy value is copied in; anything else would be freed twice, and a generic body is asked for each type it's called with [conc.async/S5, type.generics/G6]")
             }
 
-            LinkReaderDead { name, via, moved_at, maybe, reason } => {
-                use crate::check::error::MoveReason;
-                let (revoked, gone) = match reason {
-                    MoveReason::LinkRackGone { rack, freed } => (false, Some((rack.as_str(), *freed))),
-                    MoveReason::LinkRevoked => (true, None),
-                    _ => (false, None),
-                };
-                let d = link_deleted_diagnostic(name, *moved_at, self.span, *maybe, revoked, gone);
-                match via {
-                    crate::check::Via::Closure(closure) => d.with_note(format!(
-                        "`{closure}` captured `{name}` when it was made, so using `{closure}` reads that node"
-                    )),
-                    crate::check::Via::View { name: view, path } => d
+            UseAfterMove { name, moved_at, reason } | UseAfterMaybeMove { name, moved_at, reason }
+                if reason.ends_link() =>
+            {
+                let maybe = matches!(&self.kind, UseAfterMaybeMove { .. });
+                link_deleted_diagnostic(name, *moved_at, self.span, maybe, reason)
+            }
+
+            LinkReaderDead { reader, link, deleted_at, maybe, reason } => {
+                let d = link_deleted_diagnostic(link, *deleted_at, self.span, *maybe, reason);
+                match reader {
+                    crate::check::LinkReader::Closure { name: closure, view: None } => {
+                        d.with_note(format!("`{closure}` captured `{link}`, so calling `{closure}` follows it"))
+                    }
+                    crate::check::LinkReader::Closure { name: closure, view: Some((view, path)) } => d
                         .with_note(format!(
-                            "`{view}` views `{path}` where it sits in the node `{name}` names, so reading `{view}` reads that node"
+                            "`{closure}` captured `{view}`, which views `{path}` where it sits in the node, so calling `{closure}` reads that node"
                         ))
-                        .with_fix(format!("bind a copy that outlives the node with `let {view} = {path}.clone()`")),
+                        .with_fix(format!("bind a copy that outlives the node: `let {view} = {path}.clone()`")),
+                    crate::check::LinkReader::View { name, path } => d
+                        .with_note(format!("`{name}` views `{path}` where it sits in the node, so reading `{name}` reads that node"))
+                        .with_fix(format!("bind a copy that outlives the node: `let {name} = {path}.clone()`")),
                 }
-            }
-
-            UseAfterMove { name, moved_at, reason: crate::check::error::MoveReason::LinkRackGone { rack, freed } } => {
-                link_deleted_diagnostic(name, *moved_at, self.span, false, false, Some((rack, *freed)))
-            }
-
-            UseAfterMaybeMove { name, moved_at, reason: crate::check::error::MoveReason::LinkRackGone { rack, freed } } => {
-                link_deleted_diagnostic(name, *moved_at, self.span, true, false, Some((rack, *freed)))
-            }
-
-            UseAfterMove { name, moved_at, reason }
-                if matches!(reason, crate::check::error::MoveReason::LinkDeleted) =>
-            {
-                link_deleted_diagnostic(name, *moved_at, self.span, false, false, None)
-            }
-
-            UseAfterMaybeMove { name, moved_at, reason }
-                if matches!(reason, crate::check::error::MoveReason::LinkDeleted) =>
-            {
-                link_deleted_diagnostic(name, *moved_at, self.span, true, false, None)
-            }
-
-            UseAfterMove { name, moved_at, reason }
-                if matches!(reason, crate::check::error::MoveReason::LinkRevoked) =>
-            {
-                link_deleted_diagnostic(name, *moved_at, self.span, false, true, None)
-            }
-
-            UseAfterMaybeMove { name, moved_at, reason }
-                if matches!(reason, crate::check::error::MoveReason::LinkRevoked) =>
-            {
-                link_deleted_diagnostic(name, *moved_at, self.span, true, true, None)
             }
 
             MutableCaptureConflict { name, holder, captured_at, second_closure } => {
@@ -479,11 +453,10 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_fix(fix)
                 .with_why(
                     "a lookup reads the element where the container keeps it, so what \
-                     comes back is the container's, not a copy. A `??` makes that \
-                     invisible: the default side is fresh and the lookup side isn't, \
-                     and one return slot can't be both. Freeing it corrupts the \
-                     container and not freeing it leaks, so the copy is the program's \
-                     to write [mem.borrowing/S3, mem.parameters/PM1]"
+                     comes back is the container's, not a copy. Two owners would free \
+                     it twice, and the container can't hand it over and stay whole, so \
+                     the copy is the program's to write [mem.borrowing/S3, \
+                     mem.parameters/PM1]"
                         .to_string(),
                 )
             }
@@ -556,7 +529,42 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why("`take` empties the box, which is only sound on the last handle. A `Shared` is single-handle only when its value must be consumed, and the body is checked against each type it's called with [conc.sync/SH9]")
             }
 
-            ElementLostInGenericInstance { chain, param, type_arg, method, kind, at } => {
+            ElementLostInGenericInstance { chain, param, type_arg, method, holder: crate::LossHolder::Heap, at, .. } => {
+                let func = chain.last().map(String::as_str).unwrap_or("?");
+                Diagnostic::error(format!(
+                    "`{}` frees a `Heap`, and this call puts `{}` = `{}` in it",
+                    func, param, type_arg
+                ))
+                .with_code("E0849")
+                .with_primary(self.span, format!("`{}` = `{}` here", param, type_arg))
+                .with_secondary(*at, format!("`{}` frees the block and what it holds, in `{}`", method, func))
+                .with_fix(format!(
+                    "nothing takes a value back out of a `Heap`, so keep the `{}` where it can be taken from: a `{}?` field, a `Vec` or a `Rack`",
+                    type_arg, type_arg
+                ))
+                .with_why(format!(
+                    "`{}` must be consumed, and there are no destructors: freeing the box can't consume what it holds. A generic body is checked against each type it's called with [mem.resource-types/RC5]",
+                    type_arg
+                ))
+            }
+
+            ElementLostInGenericInstance { chain, param, type_arg, method, holder: crate::LossHolder::Itself, at, .. } => {
+                let func = chain.last().map(String::as_str).unwrap_or("?");
+                Diagnostic::error(format!(
+                    "`{}` throws a `{}` away with `{}`, and this call makes it `{}`",
+                    func, param, method, type_arg
+                ))
+                .with_code("E0849")
+                .with_primary(self.span, format!("`{}` = `{}` here", param, type_arg))
+                .with_secondary(*at, format!("`{}` frees it without consuming it, in `{}`", method, func))
+                .with_fix(format!("consume it in `{}` instead, or call it with a value that needn't be consumed", func))
+                .with_why(format!(
+                    "`{}` must be consumed exactly once, and there are no destructors. A generic body is checked against each type it's called with [mem.ownership/D3]",
+                    type_arg
+                ))
+            }
+
+            ElementLostInGenericInstance { chain, param, type_arg, method, kind, at, .. } => {
                 use rask_ast::decl::ElementLoss as L;
                 let func = chain.last().map(String::as_str).unwrap_or("?");
                 let verb = match kind {
@@ -764,25 +772,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     ))
             }
 
-            ViewOutlivedReplace { name, path, viewed_at, element, gone: Some((what, freed)) } => {
-                let viewed = if *element { format!("an element of `{path}`") } else { format!("`{path}`") };
-                let (verb, here) = match (*freed, what == path) {
-                    (true, true) => ("freed", format!("this frees `{what}`")),
-                    (true, false) => ("freed", format!("this frees `{what}`, and {viewed} with it")),
-                    (false, _) => ("given away", format!("this hands `{what}` on, and its new owner can free {viewed}")),
-                };
-                let copy = if *element { format!("`{path}[i].clone()`") } else { format!("`{path}.clone()`") };
-                Diagnostic::error(format!("`{what}` {verb} while `{name}` views {viewed}"))
-                    .with_code("E0958")
-                    .with_primary(self.span, here)
-                    .with_secondary(*viewed_at, format!("`{name}` views {viewed} until its block ends"))
-                    .with_fix(format!("finish with `{name}` before this line, or bind a copy that outlives `{what}` with {copy}"))
-                    .with_why(format!(
-                        "a binding of a part that isn't Copy is a view: it reads the part where `{what}` keeps it, valid until its block ends. Freeing `{what}` or handing it to a new owner while the view is still read would leave `{name}` reading memory `{what}` no longer guarantees [mem.borrowing/S1, S5]"
-                    ))
-            }
-
-            ViewOutlivedReplace { name, path, viewed_at, element: true, .. } => {
+            ViewOutlivedReplace { name, path, viewed_at, element: true, given: None } => {
                 Diagnostic::error(format!("`{}` written while `{}` views one of its elements", path, name))
                     .with_code("E0958")
                     .with_primary(self.span, format!("this writes an element of `{}`, which may be the one `{}` reads", path, name))
@@ -794,7 +784,19 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("a binding of an element that isn't Copy is a view: it reads the element where the collection keeps it. The checker doesn't tell one index from another, so a write to any element of the collection while the view lives could be a write under it [mem.borrowing/E4, S5]".to_string())
             }
 
-            ViewOutlivedReplace { name, path, viewed_at, element: false, .. } => {
+            ViewOutlivedReplace { name, path, viewed_at, given: Some(owner), .. } => {
+                Diagnostic::error(format!("`{}` given away while `{}` views `{}`", owner, name, path))
+                    .with_code("E0958")
+                    .with_primary(self.span, format!("this gives `{}` away, and `{}` with it, while `{}` still reads it", owner, path, name))
+                    .with_secondary(*viewed_at, format!("`{}` views `{}` until its block ends", name, path))
+                    .with_fix(format!(
+                        "finish with `{n}` before giving `{o}` away, or keep a separate value with `let {n} = {p}.clone()`",
+                        n = name, o = owner, p = path
+                    ))
+                    .with_why("a field read is a view of storage the struct still holds, valid until its block ends. Giving the struct away hands that storage to its new owner, which can free it while the view still reads it [mem.borrowing/S1]".to_string())
+            }
+
+            ViewOutlivedReplace { name, path, viewed_at, element: false, given: None } => {
                 Diagnostic::error(format!("`{}` written over while `{}` views it", path, name))
                     .with_code("E0958")
                     .with_primary(self.span, format!("this replaces `{}`, freeing what `{}` reads", path, name))
@@ -886,7 +888,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         ),
                         format!("use `{}` before the line that consumes it, or not at all", name),
                     ),
-                    MoveReason::LinkDeleted | MoveReason::LinkRevoked | MoveReason::LinkRackGone { .. } => (
+                    MoveReason::LinkDeleted | MoveReason::LinkRevoked | MoveReason::LinkRackLeft | MoveReason::LinkRackFreed => (
                         // Unreachable — the guarded arms above handle them.
                         format!("`{}` names a deleted node", name),
                         "read the node before deleting it".to_string(),
@@ -1490,9 +1492,13 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         d = d.with_secondary(*loop_at, format!("`{}` only lends each element", collection));
                         format!("walk with `{}.consume(|take {}| …)`, which hands each element over, or take it out first with `{}.remove(i)`", collection, root, collection)
                     }
-                    P::Part { root, from, matched_at } => {
+                    P::Part { root, from, matched_at, is_mutate: false } => {
                         d = d.with_secondary(*matched_at, format!("`{}` comes out of borrowed `{}` here", root, from));
                         format!("take `{}` in the signature: `take {}: …`", from, from)
+                    }
+                    P::Part { root, from, matched_at, is_mutate: true } => {
+                        d = d.with_secondary(*matched_at, format!("`{}` comes out of `{}`, lent with `mutate`, here", root, from));
+                        format!("move the whole of `{from}` out and put a value back before returning: `let held = {from}`, then `{from} = …`")
                     }
                     P::Element { container, kind } => {
                         use crate::check::error::Holds as H;
@@ -1526,23 +1532,36 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 ))
             }
 
-            ConsumeBorrowedPart { name, from, matched_at, sink } => {
+            ConsumeBorrowedPart { name, from, matched_at, is_mutate, sink } => {
                 let label = match sink {
                     Some(s) => format!("`{}` takes ownership, and `{}` isn't yours to give", s, name),
                     None => format!("this takes ownership, and `{}` isn't yours to give", name),
                 };
-                Diagnostic::error(format!(
-                    "cannot give away `{}` — it's part of `{}`, which is borrowed",
-                    name, from
+                let lent = if *is_mutate { "lent with `mutate`" } else { "borrowed" };
+                let d = Diagnostic::error(format!(
+                    "cannot give away `{}` — it's part of `{}`, which is {}",
+                    name, from, lent
                 ))
                 .with_code("E0899")
                 .with_primary(self.span, label)
-                .with_secondary(*matched_at, format!("`{}` comes out of `{}` here", name, from))
-                .with_fix(format!("take `{}` in the signature: `take {}: …`", from, from))
-                .with_why(format!(
-                    "matching a borrowed value doesn't take it apart — the caller still holds `{}`, `{}` included, so giving `{}` away would leave them holding something that's gone. [mem.parameters/PM1, mem.linear/L1]",
-                    from, name, name
-                ))
+                .with_secondary(*matched_at, format!("`{}` comes out of `{}` here", name, from));
+                if *is_mutate {
+                    d.with_fix(format!(
+                        "move the whole of `{from}` out and put a value back before returning: \
+                         `let held = {from}`, then `{from} = …` with a fresh value, then match `held`"
+                    ))
+                    .with_why(format!(
+                        "the caller gets `{from}` back when this returns, `{name}` included. \
+                         Matching doesn't take `{name}` out, so giving it away would hand the \
+                         caller something that's gone [mem.parameters/PM1]"
+                    ))
+                } else {
+                    d.with_fix(format!("take `{}` in the signature: `take {}: …`", from, from))
+                    .with_why(format!(
+                        "matching a borrowed value doesn't take it apart — the caller still holds `{}`, `{}` included, so giving `{}` away would leave them holding something that's gone. [mem.parameters/PM1, mem.linear/L1]",
+                        from, name, name
+                    ))
+                }
             }
 
             GiveAwayHeldPart { name, from, bound_at, sink } => {
@@ -1783,16 +1802,25 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 ))
             }
 
-            UseAfterDiscard { name, discarded_at } => {
+            UseAfterFree { name, freed_at, by: crate::FreedBy::Discard } => {
                 Diagnostic::error(format!("use of discarded value: `{}`", name))
                     .with_code("E0811")
                     .with_primary(self.span, "value used here after discard")
-                    .with_secondary(*discarded_at, "value discarded here")
+                    .with_secondary(*freed_at, "value discarded here")
                     .with_help("remove the `discard` or restructure so the value isn't needed after this point")
                     .with_why("`discard` explicitly drops a value and invalidates its binding — using it afterwards is an error")
             }
 
-            ScopeLimitedClosureEscapes { name, points_at: Some(local), returned: true } => {
+            UseAfterFree { name, freed_at, by: crate::FreedBy::Drop } => {
+                Diagnostic::error(format!("use of dropped value: `{}`", name))
+                    .with_code("E0811")
+                    .with_primary(self.span, "value used here after `drop`")
+                    .with_secondary(*freed_at, "freed here")
+                    .with_help("move the `drop` after the last use, or drop a clone")
+                    .with_why("`drop(x)` frees the value where it's written and spends the binding — using it afterwards reads freed memory")
+            }
+
+            ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Return } => {
                 let shown = if name == "<closure>" { "the returned value".to_string() } else { format!("`{name}`") };
                 Diagnostic::error(format!("{shown} points at `{local}`, which dies when this function returns"))
                     .with_code("E0862")
@@ -1801,7 +1829,15 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("a closure or sequence over a borrowed value lives only as long as that value (SL4), and the limit goes wherever the closure goes, inside a tuple or a struct too (SL5)")
             }
 
-            ScopeLimitedClosureEscapes { name, points_at: Some(local), returned: false } => {
+            ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Caller } => {
+                Diagnostic::error(format!("the closure stored in `{name}` outlives `{local}`, which it points at"))
+                    .with_code("E0862")
+                    .with_primary(self.span, format!("`{name}` is the caller's and outlives this call; `{local}` is lent only for the call"))
+                    .with_fix(format!("take `{local}` (`take {local}: ...`) so the closure can carry it, or build the closure from values it can keep"))
+                    .with_why("a closure kept past the call carries what it captured, but a borrowed parameter isn't this function's to give, so the closure could only point at it (SL4, SL5)")
+            }
+
+            ScopeLimitedClosureEscapes { name, points_at: Some(local), via: ClosureEscape::Block } => {
                 let shown = if name == "<closure>" { "this closure".to_string() } else { format!("the closure in `{name}`") };
                 Diagnostic::error(format!("{shown} outlives `{local}`, which it points at"))
                     .with_code("E0862")

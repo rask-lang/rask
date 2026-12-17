@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Optionals built a part at a time, and long `Heap` chains, release what they
+// hold. Run under RASK_LEAK_CHECK=1 by the leak gate.
+import memory.Heap
+
+@copies
+struct Tag { s: string }
+
+func mk(i: i64) -> string {
+    return "item-{i}-long-enough-to-live-on-the-heap"
+}
+
+// #2226: `o?.s` built its `string?` with a tag store and a payload store and
+// no start of a new value, so nobody released the copy it read.
+test "optional field read releases its copy" {
+    let o: Tag? = Tag(s: mk(1))
+    assert (o?.s ?? "n") == mk(1)
+    let gone: Tag? = none
+    assert (gone?.s ?? "n") == "n"
+}
+
+struct Node { val: string, next: Heap<Node>? }
+struct List { head: Heap<Node>? }
+
+extend List {
+    func push(mutate self, v: string) {
+        self.head = Heap(Node(val: v, next: take self.head))
+    }
+}
+
+// #2227: the release walked `Heap<Node>?` inline to a fixed depth, about
+// three nodes, and leaked the rest.
+test "long heap list releases every node" {
+    mut l = List(head: none)
+    for i in 0..2000 {
+        l.push(mk(i))
+    }
+    if l.head? as h {
+        assert h.val == mk(1999)
+    } else {
+        assert false
+    }
+    l.head = none
+    l.push(mk(0))
+    assert l.head?
+}

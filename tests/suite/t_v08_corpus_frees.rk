@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Repros from v0.8's corpus that the single free pass fixed (#2123).
+//
+// Each test was an open issue in which native leaked or freed twice. They pass
+// since native places frees from the declared moves instead of guessing per
+// kind of value. The leak and memcheck gates hold them; the asserts hold the
+// answers.
+
+import memory.Heap
+import sync.{Shared, Local}
+import io.{Buffer, BufferedReader, BufferedWriter, copy}
+import sequence.Sequence
+
+// #1585: draining a Heap-linked list with `rest = *next` leaked every node.
+enum Chain {
+    Empty
+    More(i64, Heap<Chain>)
+}
+
+func build_chain(n: i64) -> Chain {
+    mut l = Chain.Empty
+    mut i = 0
+    while i < n {
+        l = Chain.More(i, Heap(l))
+        i += 1
+    }
+    return l
+}
+
+func sum_chain(take l: Chain) -> i64 {
+    mut total = 0
+    mut rest = l
+    loop {
+        match rest {
+            Chain.Empty => break
+            Chain.More(v, next) => {
+                total += v
+                rest = *next
+            }
+        }
+    }
+    return total
+}
+
+test "draining a heap list frees each node (#1585)" {
+    assert sum_chain(build_chain(3)) == 3
+}
+
+// #1595: the Vec that Shared.replace hands back was never freed.
+test "the old value Shared.replace hands back is freed (#1595)" {
+    let v = Shared.new(Vec.from([1, 2]))
+    let old = v.replace(Vec.from([3]))
+    assert old.len() == 2
+}
+
+// #1626: assigning a new value to a `with ... write() as h` binding leaked the
+// old payload.
+test "assigning through a write binding frees the old payload (#1626)" {
+    let held: Shared<Vec<u8>, Local> = Shared.local(Vec.new())
+    mut fresh: Vec<u8> = Vec.with_capacity(4)
+    fresh.push(1)
+    with held.write() as h {
+        h = fresh
+    }
+    let n = with held.read() as r { r.len() }
+    assert n == 1
+}
+
+// #1627: io.copy between buffered ends leaked two allocations.
+test "io.copy between buffered ends frees both buffers (#1627)" {
+    let src = BufferedReader.new(Buffer.from([1u8, 2, 3]))
+    let dst = BufferedWriter.new(Buffer.new())
+    let n = copy(src, dst) catch e => 99u64
+    assert n == 3
+}
+
+// #1756: a `take self` method returning `T or E` never freed the fields it
+// didn't hand back.
+enum Oops {
+    Bad
+}
+
+struct Inner {
+    items: Vec<string>
+    name: string
+    more: Vec<string>
+}
+
+extend Inner {
+    func into_items(take self, n: i64) -> Vec<string> or Oops {
+        if n < 0 {
+            return Oops.Bad
+        }
+        return self.items
+    }
+}
+
+test "a take-self method frees the fields it keeps back (#1756)" {
+    let k = 1
+    mut i = Inner(items: Vec.new(), name: "nm{k}", more: Vec.new())
+    i.items.push("v")
+    i.more.push("m")
+    let v = i.into_items(1) catch _ => Vec.new()
+    assert v.len() == 1
+    assert v[0] == "v"
+}
+
+// #1779: a `string or Error` carrying a box released the box twice.
+struct BigErr {
+    a: i64
+    b: i64
+    c: i64
+    msg: string
+}
+
+BigErr implements Error {
+    func message(self) -> string {
+        return "big {self.a} {self.msg}"
+    }
+}
+
+func big_fs(n: i64) -> string or BigErr {
+    if n < 0 {
+        return BigErr(a: n, b: 0, c: 0, msg: "g")
+    }
+    return "s"
+}
+
+func big_a(n: i64) -> string or Error {
+    return try big_fs(n)
+}
+
+func big_b(n: i64) -> string or Error {
+    return try big_a(n)
+}
+
+test "a boxed error passed up twice is released once (#1779)" {
+    mut got = ""
+    if big_b(-3) is string as v {
+        got = v
+    } else as e {
+        got = e.message()
+    }
+    assert got == "big -3 g"
+}
+
+// #1817: an unused binding in a match arm on a `take` enum leaked its payload.
+struct Part {
+    n: i64
+    v: Vec<i64>
+}
+
+enum Pairing {
+    Pair(Part, Part)
+    Nothing
+}
+
+func second_part(take s: Pairing) -> Part {
+    match s {
+        Pairing.Pair(a, b) => {
+            return b
+        }
+        Pairing.Nothing => {
+            return Part(n: 0, v: [])
+        }
+    }
+}
+
+test "an unused arm binding on an owned enum is freed (#1817)" {
+    let s = Pairing.Pair(Part(n: 1, v: [5]), Part(n: 2, v: [6, 7]))
+    let b = second_part(s)
+    assert b.v[1] == 7
+}
+
+// #1846: a Vec literal of `T or E` whose error carries a string segfaulted.
+enum Bad {
+    Msg(string)
+    Code(i64)
+}
+
+func maybe_bad(a: i64) -> i64 or Bad {
+    if a == 1 {
+        return Bad.Msg("hey")
+    }
+    return a
+}
+
+test "a vec literal of results with string errors (#1846)" {
+    let v = [maybe_bad(3), maybe_bad(1)]
+    assert v[0] is i64
+}
+
+// #2048: a pair or option built around a lent element deep-cloned the Vecs in it.
+struct Row {
+    name: string
+    tags: Vec<string>
+}
+
+test "picking a lent element doesn't clone or leak it (#2048)" {
+    let rows = [Row(name: "p", tags: ["1"]), Row(name: "q", tags: ["1", "2"])]
+    mut names = ""
+    for p in rows.enumerate() {
+        names = "{names}{p.0}{p.1.name}"
+    }
+    assert names == "0p1q"
+    let b = rows.max_by_key(|r| r.tags.len())
+    assert b?.name == "q"
+    let e = rows.enumerate().find(|p| p.0 == 1)
+    if e? as pair {
+        assert pair.1.name == "q"
+    } else {
+        assert false
+    }
+}
+
+// #2059: a box passed to an interface method through the vtable leaked.
+interface Other {
+    func area(self) -> i64
+}
+
+interface Shape {
+    func bigger(self, o: any Other) -> bool
+}
+
+struct Sq {
+    s: i64
+}
+
+Sq implements Other {
+    func area(self) -> i64 {
+        return self.s * self.s
+    }
+}
+
+Sq implements Shape {
+    func bigger(self, o: any Other) -> bool {
+        return self.s > o.area()
+    }
+}
+
+test "a box lent through a vtable call is freed by its owner (#2059)" {
+    let a: any Shape = Sq(s: 2)
+    let b: any Other = Sq(s: 3)
+    assert !a.bigger(b)
+}
+
+// #2129: moving a value out of a variable in a sequence loop body leaked it.
+func two_nums() -> Sequence<i64> {
+    return |yield| {
+        if !yield(1) {
+            return
+        }
+        if !yield(2) {
+            return
+        }
+    }
+}
+
+test "a value moved out in a sequence loop body is freed (#2129)" {
+    mut g: Vec<i64> = Vec.from([1])
+    mut total = 0
+    for i in two_nums() {
+        let r = g
+        g = Vec.from([i])
+        total += r[0]
+    }
+    assert total == 2
+    assert g[0] == 2
+}
+
+// #2151: replacing an optional struct field leaked the old value.
+struct Log {
+    n: i64
+    opt: Vec<i64>?
+}
+
+test "replacing an optional field frees the old value (#2151)" {
+    mut w = Log(n: 1, opt: [1])
+    w.opt = [5, 6]
+    if w.opt? as v {
+        assert v.len() == 2
+    } else {
+        assert false
+    }
+}

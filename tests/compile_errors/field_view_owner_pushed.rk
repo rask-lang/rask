@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Pushing `b` hands its storage to `keep`; `keep.clear()` freed `b.items`
+// while `x` still read it.
+struct Box2 {
+    items: Vec<string>
+    n: i64
+}
+
+func names(k: i64) -> Vec<string> {
+    mut v = Vec<string>.new()
+    v.push("n{k}-long-enough-to-be-on-the-heap")
+    return v
+}
+
+func pick() -> string {
+    mut keep = Vec<Box2>.new()
+    let b = Box2(items: names(1), n: 0)
+    let x = if b.n == 0 { b.items } else { names(2) }
+    // ERROR: `b` given away while `x` views `b.items` [E0958]
+    keep.push(b)
+    keep.clear()
+    return x[0]
+}
+
+func main() {
+    println(pick())
+}

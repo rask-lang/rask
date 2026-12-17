@@ -2664,11 +2664,22 @@ impl TypeChecker {
     fn infer_mutate_self_from_places(&mut self, i: &rask_ast::decl::ImplDecl, decl_id: rask_ast::NodeId) -> bool {
         let Some(type_id) = self.impl_target_id(&i.target_ty) else { return false };
         let self_ty = Type::Named(type_id);
+        // A field of a parameter type answers through the parameter's bounds,
+        // the header's and the block's `where` (#2159).
+        let mut block_bounds = self.declared_bounds_for_header(&i.target_ty);
+        for tp in &i.where_bounds {
+            block_bounds.entry(tp.name.clone()).or_default().extend(tp.bound_types());
+        }
+        let saved_bounds = std::mem::take(&mut self.current_type_param_bounds);
         let mut upgrade: Vec<String> = Vec::new();
         for m in &i.methods {
             let plain = m.params.iter().any(|p| p.name == "self" && !p.is_mutate && !p.is_take);
             if m.is_pub || !plain || Self::body_assigns_self(&m.body) {
                 continue;
+            }
+            self.current_type_param_bounds = block_bounds.clone();
+            for tp in m.type_params.iter().filter(|tp| !tp.bounds.is_empty()) {
+                self.current_type_param_bounds.entry(tp.name.clone()).or_default().extend(tp.bound_types());
             }
             if self.body_mutates_self_place(&m.body, &self_ty) {
                 let filed = self
@@ -2680,6 +2691,7 @@ impl TypeChecker {
                 upgrade.push(filed);
             }
         }
+        self.current_type_param_bounds = saved_bounds;
         let mut changed = false;
         if upgrade.is_empty() {
             return changed;
@@ -3084,6 +3096,12 @@ impl TypeChecker {
     /// instantiation's own clone, a copy for a scalar (#1210). Nothing else
     /// is known about it — `==` on a bare `T` is a type error.
     fn type_has_method_in(&self, ty: &Type, method: &str, params: &[String]) -> bool {
+        // A `Heap`'s clone is a new block holding a clone of its payload.
+        if let Some(payload) = ty.heap_payload() {
+            return method == "clone"
+                && self.type_has_method_in(payload, method, params)
+                && self.types.heap_payload_clones(payload);
+        }
         match ty {
             // Primitives: what their conformances require (CO4 makes floats
             // Comparable, HA4 keeps them out of Hashable). A raw pointer is

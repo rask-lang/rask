@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A type arm binds the payload of an optional field the struct still holds,
+// the same as `if h.v? as w`: handing it to a `take` parameter moves the
+// payload out of `h.v`, so reading `h.v` after is refused.
+
+struct Holder { v: Vec<i64>? }
+
+func eat_vec(take v: Vec<i64>) -> usize { return v.len() }
+
+func main() {
+    let h = Holder(v: [1, 2, 3])
+    match h.v {
+        none => {},
+        Vec as w => println("{eat_vec(w)}"),
+    }
+    // ERROR: part of `h` may have been moved out on the way here [E0959]
+    println("{(h.v ?? Vec.new()).len()}")
+}

@@ -801,8 +801,14 @@ fn remove_node(
 
     DELETES.fetch_add(1, Ordering::Relaxed);
     HOLDERS_VISITED.fetch_add(holders.len(), Ordering::Relaxed);
+    fix_holders(&holders, rack_id, node);
 
-    for holder in &holders {
+    Some(Value::Struct(Arc::clone(node)))
+}
+
+/// Null each of `holders`' edges to `node`.
+fn fix_holders(holders: &[Backlink], rack_id: u32, node: &Arc<Mutex<StructData>>) {
+    for holder in holders {
         match holder {
             Backlink::Field(w, field) => {
                 if let Some(s) = w.upgrade() {
@@ -829,8 +835,190 @@ fn remove_node(
             }
         }
     }
+}
 
-    Some(Value::Struct(Arc::clone(node)))
+/// The rack is moving to another task (mem.racks/RK24): null every link held
+/// outside it, and its nodes' links into other racks. Native's
+/// `rask_rack_sever`. The nodes forget their own edges first, so what is
+/// still recorded on them is from outside, and record them again at the end.
+pub fn sever_rack(rack: &Arc<Mutex<RackData>>) {
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(Arc::as_ptr(rack) as *const () as usize);
+    sever_rack_within(rack, &mut seen);
+}
+
+fn sever_rack_within(rack: &Arc<Mutex<RackData>>, seen: &mut std::collections::HashSet<usize>) {
+    let (rack_id, nodes) = {
+        let guard = rack.lock().unwrap();
+        (guard.rack_id, guard.live_nodes())
+    };
+    for node in &nodes {
+        forget_own_edges(&Value::Struct(Arc::clone(node)));
+    }
+    for node in &nodes {
+        let holders = rack.lock().unwrap().take_incoming(node);
+        fix_holders(&holders, rack_id, node);
+    }
+    for node in &nodes {
+        null_foreign(&Value::Struct(Arc::clone(node)), rack_id);
+        register_nested(&Value::Struct(Arc::clone(node)));
+        // A rack a node holds moves with it.
+        let fields: Vec<Value> = node.lock().unwrap().fields.values().cloned().collect();
+        for f in &fields {
+            sever_racks_within(f, seen);
+        }
+    }
+}
+
+/// Whether `v` is a link, or an optional one, into a rack other than `rack_id`.
+fn is_foreign_link(v: &Value, rack_id: u32) -> bool {
+    any_link(v).is_some_and(|(id, _)| id != rack_id)
+}
+
+/// Null every link in `value` that leads out of rack `rack_id`: native's
+/// `null_foreign_out`. Shared storage (a struct, a `Vec`, a `Map`) changes in
+/// place; a tuple or an enum is rebuilt and returned, `None` when unchanged.
+/// A bare link element leaves its `Vec` or `Map`, as a delete removes one.
+fn null_foreign(value: &Value, rack_id: u32) -> Option<Value> {
+    if crate::stack_nearly_exhausted() {
+        return crate::grow_interp_stack(|| null_foreign(value, rack_id));
+    }
+    match value {
+        Value::Struct(s) => {
+            let fields: Vec<(String, Value)> = {
+                let guard = s.lock().unwrap();
+                guard.fields.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+            };
+            for (name, v) in fields {
+                let next = if is_foreign_link(&v, rack_id) { Some(Value::none()) } else { null_foreign(&v, rack_id) };
+                if let Some(next) = next {
+                    s.lock().unwrap().fields.insert(name, next);
+                }
+            }
+            None
+        }
+        Value::Vec(vec) => {
+            let items: Vec<Value> = vec.lock().unwrap().iter().cloned().collect();
+            let mut guard = vec.lock().unwrap();
+            for i in (0..items.len()).rev() {
+                if is_foreign_link(&items[i], rack_id) {
+                    guard.removed_at(i);
+                    guard.items.remove(i);
+                } else if let Some(next) = null_foreign(&items[i], rack_id) {
+                    guard.items[i] = next;
+                }
+            }
+            None
+        }
+        Value::Map(map) => {
+            let entries: Vec<(MapKey, Value)> =
+                map.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            let mut guard = map.lock().unwrap();
+            for (k, v) in entries {
+                if is_foreign_link(&v, rack_id) {
+                    guard.shift_remove(&k);
+                } else if let Some(next) = null_foreign(&v, rack_id) {
+                    guard.insert(k, next);
+                }
+            }
+            None
+        }
+        Value::Tuple(items) => {
+            let mut changed = false;
+            let next: Vec<Value> = items
+                .iter()
+                .map(|v| {
+                    let n = if is_foreign_link(v, rack_id) { Some(Value::none()) } else { null_foreign(v, rack_id) };
+                    changed |= n.is_some();
+                    n.unwrap_or_else(|| v.clone())
+                })
+                .collect();
+            changed.then(|| Value::tuple(next))
+        }
+        Value::Enum { name, variant, fields, variant_index, origin } => {
+            if is_foreign_link(value, rack_id) {
+                return Some(Value::none());
+            }
+            let mut changed = false;
+            let next: Vec<Value> = fields
+                .iter()
+                .map(|v| {
+                    let n = if is_foreign_link(v, rack_id) { Some(Value::none()) } else { null_foreign(v, rack_id) };
+                    changed |= n.is_some();
+                    n.unwrap_or_else(|| v.clone())
+                })
+                .collect();
+            changed.then(|| Value::Enum {
+                name: name.clone(),
+                variant: variant.clone(),
+                fields: next,
+                variant_index: *variant_index,
+                origin: origin.clone(),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Sever each rack `value` reaches as it leaves for another task: itself, a
+/// field, an element, an entry, an enum payload, a heap block, a closure's
+/// captures. The same places native's `rask_owned_sever` walks.
+pub fn sever_racks_in(value: &Value) {
+    sever_racks_within(value, &mut std::collections::HashSet::new());
+}
+
+/// `seen` holds the shared storage already walked: a closure can capture a
+/// cell that holds the closure, and a cycle walked twice never ends.
+fn sever_racks_within(value: &Value, seen: &mut std::collections::HashSet<usize>) {
+    if crate::stack_nearly_exhausted() {
+        return crate::grow_interp_stack(|| sever_racks_within(value, seen));
+    }
+    match value {
+        Value::Rack(r) => {
+            if seen.insert(Arc::as_ptr(r) as *const () as usize) {
+                sever_rack_within(r, seen);
+            }
+        }
+        Value::Struct(s) => {
+            if seen.insert(Arc::as_ptr(s) as *const () as usize) {
+                let fields: Vec<Value> = s.lock().unwrap().fields.values().cloned().collect();
+                fields.iter().for_each(|f| sever_racks_within(f, seen));
+            }
+        }
+        Value::Vec(v) => {
+            if seen.insert(Arc::as_ptr(v) as *const () as usize) {
+                let items: Vec<Value> = v.lock().unwrap().iter().cloned().collect();
+                items.iter().for_each(|f| sever_racks_within(f, seen));
+            }
+        }
+        Value::Map(m) => {
+            if seen.insert(Arc::as_ptr(m) as *const () as usize) {
+                let values: Vec<Value> = m.lock().unwrap().iter().map(|(_, v)| v.clone()).collect();
+                values.iter().for_each(|f| sever_racks_within(f, seen));
+            }
+        }
+        Value::Tuple(items) => items.iter().for_each(|f| sever_racks_within(f, seen)),
+        Value::Enum { fields, .. } => fields.iter().for_each(|f| sever_racks_within(f, seen)),
+        Value::Cell(c) => {
+            if seen.insert(Arc::as_ptr(c) as *const () as usize) {
+                let inner = c.lock().unwrap().clone();
+                sever_racks_within(&inner, seen);
+            }
+        }
+        Value::Closure { captured_env, .. } => {
+            for slot in captured_env.values() {
+                if let crate::env::Slot::Var(cell) = slot {
+                    if !seen.insert(Arc::as_ptr(cell) as *const () as usize) {
+                        continue;
+                    }
+                }
+                if let Some(v) = slot.get() {
+                    sever_racks_within(&v, seen);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Deep-copy a rack, rewriting every edge inside the copy to point at the copy.

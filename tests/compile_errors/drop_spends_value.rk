@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `drop(x)` frees `x` where it's written, whatever its type, so the binding
+// is spent there. Each of these compiled: `drop` on anything but a `Heap`
+// did nothing until scope end, so reading after it or dropping something
+// borrowed went unnoticed.
+import memory.Rack
+
+struct Node { x: i64 }
+
+func lent(v: Vec<string>) {
+    // ERROR: cannot give away `v` — it's borrowed, not owned [E0835]
+    drop(v)
+}
+
+func main() {
+    let w = Vec.from(["a"])
+    drop(w)
+    // ERROR: use of dropped value: `w` [E0811]
+    println(w[0])
+
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(x: 1))
+    drop(r)
+    // ERROR: `a` points into a rack that was freed [E0328]
+    println("{a.x}")
+
+    mut o: Vec<string>? = Vec.from(["c"])
+    drop(o!)
+    let n = 5
+    drop(n)
+    println("{n}")
+    lent(Vec.from(["d"]))
+}

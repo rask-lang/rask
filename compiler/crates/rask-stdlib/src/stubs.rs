@@ -382,6 +382,14 @@ fn qualify_private_helpers(decls: &mut [Decl], module: &str) {
             DeclKind::Struct(t) if !t.is_pub && camel(&t.name) => Some((t.name.clone(), format!("{}_{module}", t.name))),
             DeclKind::Enum(t) if !t.is_pub && camel(&t.name) => Some((t.name.clone(), format!("{}_{module}", t.name))),
             DeclKind::Const(c) if !c.is_pub => Some((c.name.clone(), format!("{}__{module}", c.name))),
+            // C's name stays in `@c_name`; Rask's is the module's own, so a
+            // program `func strlen` and fs.rk's `extern func strlen` are two
+            // functions (#2245). `fs.strlen` has a dot no declared name can,
+            // so not even a program `func strlen__fs` meets it. A C macro is
+            // no symbol, so nothing collides.
+            DeclKind::Extern(e) if rask_ast::attr::c_macro(&e.attrs).is_none() => {
+                Some((e.name.clone(), format!("{module}.{}", e.name)))
+            }
             _ => None,
         })
         .collect();
@@ -671,6 +679,11 @@ pub enum TypeFact {
     HashEq,
     /// `value_offset((K, V))`: where the second field of the pair starts.
     ValueOffset,
+    /// `cut_on_crossing(T)`: 1 when a value may carry a rack anywhere inside
+    /// it — it holds one, or holds an `any I` box whose value might — else 0.
+    /// A channel of such values cuts each one loose as it goes in
+    /// (mem.racks/RK24).
+    CutOnCrossing,
 }
 
 impl RuntimeArg {
@@ -714,6 +727,7 @@ impl RuntimeArg {
                             "atomic_kind" => TypeFact::AtomicKind,
                             "hash_eq" => TypeFact::HashEq,
                             "value_offset" => TypeFact::ValueOffset,
+                            "cut_on_crossing" => TypeFact::CutOnCrossing,
                             other => bad(format!("`{other}` is not a type fact")),
                         },
                         _ => bad("a fact is `name(T)`".into()),
@@ -739,7 +753,7 @@ impl RuntimeArg {
                         (TypeFact::ValueOffset, FactOf::Param(_)) => {
                             bad("`value_offset` is about a pair, `(K, V)`".into())
                         }
-                        (TypeFact::AtomicKind | TypeFact::HashEq, FactOf::Pair(..)) => {
+                        (TypeFact::AtomicKind | TypeFact::HashEq | TypeFact::CutOnCrossing, FactOf::Pair(..)) => {
                             bad("this fact is about one type parameter".into())
                         }
                         _ => out.push(RuntimeArg::Of(fact, of)),

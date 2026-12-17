@@ -511,7 +511,7 @@ impl<'a> MirLowerer<'a> {
         // loop — polling must not re-run them each round.
         enum Probe {
             Recv { rx: MirOperand, buf: crate::LocalId, elem: MirType, binding: String, arm: usize },
-            Send { tx: MirOperand, buf: crate::LocalId, arm: usize },
+            Send { tx: MirOperand, buf: crate::LocalId, arm: usize, leaves: Option<crate::NodesGone> },
         }
         let mut probes = Vec::new();
         let mut default_arm: Option<usize> = None;
@@ -533,6 +533,13 @@ impl<'a> MirLowerer<'a> {
                 SelectArmKind::Send { channel, value } => {
                     let (tx, _) = self.lower_expr(channel)?;
                     let elem = self.channel_elem_type(channel);
+                    // The channel cuts a rack in it as it takes it (RK24);
+                    // the caller's local links into it die at the probe.
+                    let leaves = self
+                        .ctx
+                        .lookup_raw_type(value.id)
+                        .filter(|t| self.ctx.type_defs.holds_rack(t))
+                        .map(|t| self.left_nodes(&[&t]));
                     let (value, value_ty) = self.lower_expr(value)?;
                     // The runtime copies the element out of a buffer, at the
                     // channel's element size — the same one-element slot the
@@ -552,7 +559,7 @@ impl<'a> MirLowerer<'a> {
                         store_size: rask_layout::size_of(&elem, self.ctx.target()),
                         field: None,
                     }));
-                    probes.push(Probe::Send { tx, buf, arm: i });
+                    probes.push(Probe::Send { tx, buf, arm: i, leaves });
                 }
                 SelectArmKind::Default => default_arm = Some(i),
             }
@@ -657,16 +664,20 @@ impl<'a> MirLowerer<'a> {
                     }));
                     (status, *match probe { Probe::Recv { arm, .. } => arm, _ => unreachable!() })
                 }
-                Probe::Send { tx, buf, arm } => {
+                Probe::Send { tx, buf, arm, leaves } => {
                     let addr = self.builder.alloc_temp(MirType::Ptr);
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                         dst: addr,
                         rvalue: MirRValue::Ref(*buf),
                     }));
                     let status = self.builder.alloc_temp(MirType::I64);
+                    let mut func = FunctionRef::reading("rask_channel_try_send_ptr");
+                    if leaves.is_some() {
+                        func.nodes_gone = leaves.clone();
+                    }
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                         dst: Some(status),
-                        func: FunctionRef::reading("rask_channel_try_send_ptr"),
+                        func,
                         args: vec![tx.clone(), MirOperand::Local(addr)],
                     }));
                     (status, *arm)
@@ -867,6 +878,8 @@ impl<'a> MirLowerer<'a> {
     /// builds one.
     fn store_result_arm(&mut self, result: crate::LocalId, tag: i64, val: MirOperand, ty: &MirType) {
         let result_ty = self.builder.local_type(result).unwrap_or(MirType::Void);
+        // Each arm makes the result anew, so the release pass owns what it holds.
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: result }));
         self.store_wrapper_tag(result, &result_ty, tag);
         if matches!(ty, MirType::Void) {
             return;

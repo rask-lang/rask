@@ -74,5 +74,28 @@ func through_heap(mutate b: Heap<Holder>) {
     b.c = Conn(id: 12)
 }
 
+func put(mutate s: Spot) {
+    let old = s.c
+    if old? as o { o.close() }
+    s.c = Conn(id: 5)
+}
+
+func refilled_by_a_call(mutate s: Spot) {
+    if s.c == none {
+        put(mutate s)
+        // ERROR: `put` was lent `s` and filled `s.c` again [E0948]
+        s.c = Conn(id: 13)
+    }
+}
+
+func refilled_by_a_closure(mutate s: Spot) {
+    if s.c == none {
+        let f = || put(mutate s)
+        f()
+        // ERROR: the closure reaches `s` and filled `s.c` again [E0948]
+        s.c = Conn(id: 14)
+    }
+}
+
 func main() {
 }

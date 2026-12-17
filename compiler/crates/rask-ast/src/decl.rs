@@ -250,6 +250,7 @@ impl FnDecl {
             stages_elements: has("stages_elements"),
             moves_out: has("moves_out"),
             places_node: has("places_node"),
+            crosses_task: has("crosses_task"),
             eager_callback: has("eager_callback"),
             deferred_callback: has("deferred_callback"),
             blocks: has("blocks"),
@@ -310,6 +311,11 @@ pub struct DeclaredEffects {
     /// `Staged.insert`). The call carries the node type's layout with it: its
     /// size, where its links are and what it owns.
     pub places_node: bool,
+    /// Hands what it is given to whatever task holds the other end
+    /// (`Sender.send`). A rack in it leaves no link to its nodes behind
+    /// (mem.racks/RK24): the channel cuts it as it takes it, and the caller's
+    /// local links into it die at the call, taken or not.
+    pub crosses_task: bool,
     /// Runs the closure it is handed to completion before it returns and keeps
     /// nothing of it (`sort_by`). A call without this that takes a closure and
     /// has no body to read has to be assumed to keep it, as a lazy adapter
@@ -375,6 +381,7 @@ impl DeclaredEffects {
         stages_elements: false,
         moves_out: false,
         places_node: false,
+        crosses_task: false,
         eager_callback: false,
         deferred_callback: false,
         blocks: false,

@@ -133,14 +133,15 @@ extend Channel<T> {
     /// Create a buffered channel with the given capacity.
     ///
     /// The channel knows what an element owns, so a value nobody received is
-    /// dropped with the channel.
+    /// dropped with the channel, and whether it may carry a rack, so a value
+    /// is cut loose from the sender as it goes in (mem.racks/RK24).
     @native("rask_channel_new_ptr")
-    @runtime_args(size(T), capacity, desc(T))
+    @runtime_args(size(T), capacity, cut_on_crossing(T), desc(T))
     public func buffered(capacity: u64) -> (Sender<T>, Receiver<T>) {}
 
     /// Create an unbuffered (synchronous) channel.
     @native("rask_channel_new_unbuffered")
-    @runtime_args(size(T), desc(T))
+    @runtime_args(size(T), cut_on_crossing(T), desc(T))
     public func unbuffered() -> (Sender<T>, Receiver<T>) {}
 }
 
@@ -163,12 +164,15 @@ extend Sender<T> {
     /// Send a value. Pauses/blocks if buffer full.
     @native("rask_channel_send_ptr")
     @blocks
+    @crosses_task
     public func send(self, take value: T) -> void or SendError {}
 
     /// Non-blocking send. A channel that is full or closed doesn't take the
     /// value; it comes back inside the error, so the caller can retry it, spill
-    /// it or drop it.
+    /// it or drop it. A rack in it is cut loose (mem.racks/RK24) only when the
+    /// channel takes it, so one that comes back still has its outside links.
     @native("rask_channel_try_send_ptr")
+    @crosses_task
     public func try_send(self, take value: T) -> void or TrySendError<T> {}
 
     /// Explicitly close this end. Consumes the sender: closing *is* dropping

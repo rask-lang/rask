@@ -57,13 +57,8 @@ pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> HashSet<NodeId> {
     for decls in bodies {
         for body in crate::bodies::bodies(decls, typed) {
             let mut finder = Finder { typed, writes: &writes, body: &body, found: &mut found };
-            visit::visit_body(body.stmts, &mut finder);
             finder.refills_in(body.stmts);
-            visit::walk_body(body.stmts, &mut |e| {
-                if let ExprKind::Block(stmts) = &e.kind {
-                    finder.refills_in(stmts);
-                }
-            });
+            visit::visit_body(body.stmts, &mut finder);
         }
     }
     found
@@ -79,6 +74,14 @@ struct Finder<'f, 'd> {
 impl<'e> Visit<'e> for Finder<'_, '_> {
     fn expr(&mut self, _expr: &'e Expr) -> bool {
         true
+    }
+
+    /// Every nested statement list pairs its own moves and refills: a block,
+    /// a branch, and a loop body, where `let list = item.1; item.1 = …` on a
+    /// `for mutate` item once stayed a view of the slot the refill freed
+    /// (#2248).
+    fn list(&mut self, stmts: &'e [Stmt], _last_is_value: bool) {
+        self.refills_in(stmts);
     }
 
     fn stmt(&mut self, stmt: &'e Stmt) -> bool {

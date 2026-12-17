@@ -755,8 +755,10 @@ impl TypeChecker {
         // mem.linear/L8: a value consumed exactly once has no copy. `clone`
         // answers on every type, so a `@resource` struct cloned into two
         // obligations for one file, and a `Shared` holding one handed out a
-        // second owner (conc.sync/SH9).
-        if method == "clone" && args.is_empty() && self.types.is_linear_value(&ty) {
+        // second owner (conc.sync/SH9). A `Heap`'s clone is a block of its
+        // own, a new obligation rather than a second one for the same block.
+        let heap_clones = ty.heap_payload().is_some_and(|p| self.types.heap_payload_clones(p));
+        if method == "clone" && args.is_empty() && self.types.is_linear_value(&ty) && !heap_clones {
             self.errors.push(TypeError::CloneLinear {
                 ty: self.types.display_type(&ty),
                 payload: self
@@ -2511,6 +2513,23 @@ impl TypeChecker {
             // sees the same thing (conc.sync/SH2).
             ("Shared", _) if args.len() == 1 && Self::shared_type(Type::Unit, method).is_some() => {
                 let shared_ty = Self::shared_type(args[0].clone(), method).unwrap();
+                // The constructor keeps its argument (`take value`): a later
+                // pass reads that here, so `ensure c.close()` stands down
+                // once `c` went into the box (#2186).
+                if let (Some(call), Some(stub)) = (call_node, rask_stdlib::lookup_method("Shared", method)) {
+                    self.call_modes.entry(call).or_insert_with(|| super::CallModes {
+                        takes_self: false,
+                        params: stub
+                            .param_modes
+                            .iter()
+                            .map(|m| match (m.is_take, m.is_mutate) {
+                                (true, _) => rask_ast::ty::ParamMode::Take,
+                                (_, true) => rask_ast::ty::ParamMode::Mutate,
+                                _ => rask_ast::ty::ParamMode::Borrow,
+                            })
+                            .collect(),
+                    });
+                }
                 self.unify(ret, &shared_ty, span)
             }
             // A strategy holds nothing; `Shared` holds the value and the

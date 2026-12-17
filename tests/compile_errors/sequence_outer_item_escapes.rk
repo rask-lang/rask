@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: an outer sequence loop's item given away from a loop nested inside
+//
+// A sequence lends each item for one pass of the body, and a loop nested in
+// that body is still inside the pass. Returning the outer item from the inner
+// loop was accepted, and native read it after the sequence freed it (#2042).
+import sequence.Sequence
+
+func vecs() -> Sequence<Vec<string>> {
+    return |yield| {
+        for i in 0..4 {
+            if !yield(["item-{i}", "item-{i + 1}"]) { return }
+        }
+    }
+}
+
+func find_pair() -> Vec<string> {
+    for a in vecs() {
+        for b in vecs() {
+            // ERROR: cannot give away `a` [E0902]
+            if b[0] == a[1] { return a }
+        }
+    }
+    return Vec.new()
+}
+
+func main() {
+    println(find_pair().len())
+}

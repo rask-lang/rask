@@ -193,7 +193,8 @@ fact the compiler knows.
 
 ## 6. Bytes without copies
 
-Rask has no slice type. Taking part of a buffer means `.to_vec()`, which copies, or
+Update: `[T]` (`type.arrays`) is proposed and covers the first need below. When this
+was written, Rask had no slice type. Taking part of a buffer meant `.to_vec()`, which copies, or
 passing indices. Two separate needs hide in that.
 
 **Borrowing a range for a call.** `crc(buf[10..20])` should pass those ten bytes without

@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A name bound to an `if` that yields a field on one path views the field,
+// as `let x = h.items` does. Run under RASK_LEAK_CHECK=1 by the leak gate.
+
+struct Bag {
+    items: Vec<string>
+    name: string
+}
+
+func one(n: i64) -> Vec<string> {
+    mut v = Vec<string>.new()
+    v.push("a string long enough to live on the heap {n}")
+    return v
+}
+
+// A borrowed parameter's field: this was E0909, unlike `let x = b.items`.
+func borrowed(b: Bag, c: bool) -> usize {
+    let x = if c { b.items } else { one(1) }
+    return x.len() + b.items.len()
+}
+
+// #2249: an owned variable's field stays in the variable.
+func owned(c: bool) -> usize {
+    let b = Bag(items: one(0), name: "bag")
+    let x = if c { b.items } else { one(1) }
+    return x.len() + b.items.len()
+}
+
+test "a borrowed field through an if" {
+    let b = Bag(items: one(0), name: "bag")
+    assert borrowed(b, true) == 2
+    assert borrowed(b, false) == 2
+}
+
+test "an owned field through an if" {
+    assert owned(true) == 2
+    assert owned(false) == 2
+}

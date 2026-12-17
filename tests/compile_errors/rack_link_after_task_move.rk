@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A rack captured by a task that outlives the block moves to that task, and
+// the task may delete any node at any time. A local link into it can't be
+// followed after the move (#2209). Reading before the move is fine.
+import memory.Rack
+
+struct Conn { fd: i64 }
+
+func main() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    println("{a.fd}")
+    using Multitasking {
+        let h = spawn { r.len() }
+        ensure h.detach()
+        // ERROR: `a` points into the rack the task took [E0328]
+        println("{a.fd}")
+    }
+}

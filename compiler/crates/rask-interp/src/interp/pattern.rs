@@ -372,7 +372,15 @@ impl Interpreter {
                     // "MyErr.Worse", never matched, and descended into the payload
                     // looking for another two-branch value — so the test answered
                     // "no match" for the value it was written for (#766).
-                    if let Some((enum_name, variant_name)) = enum_variant_path(ty) {
+                    if let Some((written_enum, variant_name)) = enum_variant_path(ty) {
+                        // The checker resolved which enum the pattern names;
+                        // a generic one's values carry its declared name
+                        // (`GrowError#192`), not the written `GrowError`.
+                        let declared = match self.pattern_targets.get(&pattern.id) {
+                            Some(PatternTarget::Variant { enum_id, .. }) => Some(self.types.type_name(*enum_id)),
+                            _ => None,
+                        };
+                        let enum_name = declared.as_deref().unwrap_or(written_enum);
                         if let Value::Enum { name, variant: v, fields: payload, .. } = inner {
                             if name == enum_name && v == variant_name {
                                 let mut bindings = HashMap::new();

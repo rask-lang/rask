@@ -33,6 +33,8 @@ enum BoundMode {
     Store,
     /// Does it hold a rack.
     Racks,
+    /// Does it hold a rack, or an `any` box whose value may.
+    Cut,
     /// Does it hold a `Local` box.
     LocalBoxes,
 }
@@ -2290,6 +2292,14 @@ impl TypeTable {
     /// copy it: the value itself, an element of a container whose clone copies
     /// its elements, a field or a payload. Copying the handle's pointer leaves
     /// two owners to free one block (#1887).
+    /// Can a `Heap` holding `ty` be cloned? Its clone is a new block with a
+    /// copy of the value (mem.heap, Cloneable), so it is a new obligation, not
+    /// a second one for the same block. What the copy can't do is duplicate
+    /// something consumed exactly once or a handle with no `clone`.
+    pub fn heap_payload_clones(&self, payload: &Type) -> bool {
+        !self.is_linear_value(payload) && self.uncloneable_handle(payload).is_none()
+    }
+
     pub fn uncloneable_handle(&self, ty: &Type) -> Option<Type> {
         self.uncloneable_handle_in(ty, &mut Vec::new(), 0)
     }
@@ -2495,6 +2505,96 @@ impl TypeTable {
         self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Racks).is_some()
     }
 
+    /// Whether a value of this type has to be walked for racks to cut as it
+    /// leaves for another task (mem.racks/RK24): it holds a rack, or holds an
+    /// `any I` box, whose concrete value only its vtable knows (#2291).
+    pub fn cut_on_crossing(&self, ty: &Type) -> bool {
+        self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Cut).is_some()
+    }
+
+    /// The node types of every rack a value of this type holds by value,
+    /// however deep: `World { conns: Rack<Conn> }` gives `[Conn]`. A link
+    /// owns nothing, so a rack it points into isn't held.
+    pub fn rack_nodes(&self, ty: &Type) -> Vec<Type> {
+        let mut out = Vec::new();
+        self.rack_nodes_in(ty, &mut Vec::new(), &mut out);
+        out
+    }
+
+    fn rack_nodes_in(&self, ty: &Type, seen: &mut Vec<TypeId>, out: &mut Vec<Type>) {
+        let generic = |base: &str, args: &[GenericArg], seen: &mut Vec<TypeId>, out: &mut Vec<Type>| {
+            if base == "Link" {
+                return;
+            }
+            for GenericArg::Type(t) in args {
+                if base == "Rack" {
+                    out.push((**t).clone());
+                }
+                self.rack_nodes_in(t, seen, out);
+            }
+        };
+        match ty {
+            Type::Named(id) => self.def_rack_nodes(*id, seen, out),
+            Type::UnresolvedNamed(name) => {
+                if let Some(&id) = self.type_names.get(name) {
+                    self.def_rack_nodes(id, seen, out);
+                }
+            }
+            Type::Generic { base, args } => {
+                generic(self.type_name(*base).as_str(), args, seen, out);
+                self.def_rack_nodes(*base, seen, out);
+            }
+            Type::UnresolvedGeneric { name, args } => {
+                generic(name, args, seen, out);
+                if let Some(&id) = self.type_names.get(name) {
+                    self.def_rack_nodes(id, seen, out);
+                }
+            }
+            Type::Tuple(elems) | Type::Union(elems) => {
+                for t in elems {
+                    self.rack_nodes_in(t, seen, out);
+                }
+            }
+            Type::Array { elem, .. } => self.rack_nodes_in(elem, seen, out),
+            Type::Result { ok, err } => {
+                self.rack_nodes_in(ok, seen, out);
+                self.rack_nodes_in(err, seen, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn def_rack_nodes(&self, id: TypeId, seen: &mut Vec<TypeId>, out: &mut Vec<Type>) {
+        if seen.contains(&id) {
+            return;
+        }
+        seen.push(id);
+        match self.types.get(id.0 as usize) {
+            Some(TypeDef::Struct { fields, .. }) => {
+                for (_, t) in fields {
+                    self.rack_nodes_in(t, seen, out);
+                }
+            }
+            Some(TypeDef::Enum { variants, .. }) => {
+                for (_, payload) in variants {
+                    for t in payload {
+                        self.rack_nodes_in(t, seen, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Is this a `Rack` itself, rather than something holding one?
+    pub fn is_rack(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Generic { base, .. } => self.type_name(*base) == "Rack",
+            Type::UnresolvedGeneric { name, .. } => name == "Rack",
+            _ => false,
+        }
+    }
+
     /// Whether a value of this type is or holds a `Local` box or a `@local`
     /// value, however deep, whatever links or racks sit beside it
     /// (conc.async/B3).
@@ -2567,9 +2667,10 @@ impl TypeTable {
             }
         }
         let generic = |base: &str, args: &[GenericArg], seen: &mut Vec<TypeId>| match base {
-            "Link" => (!matches!(mode, BoundMode::Racks | BoundMode::LocalBoxes)).then_some(TaskBound::Link),
+            "Link" => (!matches!(mode, BoundMode::Racks | BoundMode::Cut | BoundMode::LocalBoxes))
+                .then_some(TaskBound::Link),
             "Rack" => match mode {
-                BoundMode::Side | BoundMode::Racks => Some(TaskBound::Rack),
+                BoundMode::Side | BoundMode::Racks | BoundMode::Cut => Some(TaskBound::Rack),
                 BoundMode::Store => None,
                 // What was seen outside the rack was asked about its links
                 // too, so the nodes get a list of their own.
@@ -2606,6 +2707,7 @@ impl TypeTable {
             Type::Result { ok, err } => self
                 .task_bound_inner(ok, seen, mode)
                 .or_else(|| self.task_bound_inner(err, seen, mode)),
+            Type::InterfaceObject { .. } if mode == BoundMode::Cut => Some(TaskBound::Rack),
             _ => None,
         }
     }

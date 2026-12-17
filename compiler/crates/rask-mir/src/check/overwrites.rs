@@ -17,6 +17,7 @@ use super::blocks::Blocks;
 use super::{Finding, Frame};
 use crate::analysis::{cfg, uses};
 use crate::operand::BinOp;
+use rask_ast::ty::ParamMode;
 use crate::{BlockId, LinearWrite, LocalId, MirConst, MirOperand, MirRValue, MirStmt, MirStmtKind, MirType};
 
 /// Byte ranges moved out of a variable along every path: `(v, lo, hi)`.
@@ -89,10 +90,12 @@ pub(super) fn written_over(
                     }
                     // Taking the value out of an optional, a result or an
                     // enum empties the whole of it: a write puts back its
-                    // tag too.
+                    // tag too. That holds for a whole `mutate o: Conn?`
+                    // as much as for a field.
                     if matches!(base_ty, MirType::Option(_) | MirType::Result { .. } | MirType::Enum(_)) {
                         start = 0;
                         size = rask_layout::size_of(base_ty, target);
+                        below = true;
                     } else {
                         below |= !(frame.by_pointer(*b) && *o == 0);
                         start += *o;
@@ -147,6 +150,65 @@ pub(super) fn written_over(
         let under = blocks.under(v, lo, hi);
         empty.retain(|&(r, a, b)| (r != v || b <= lo || hi <= a) && !under.contains(&r));
     };
+    // The variable whose bytes an operand reaches: through copies, address
+    // steps and field reads.
+    let variable = |mut cur: LocalId| -> LocalId {
+        for _ in 0..64 {
+            match def_of(cur) {
+                Some(MirStmtKind::Assign {
+                    rvalue:
+                        MirRValue::Field { base: MirOperand::Local(b), .. }
+                        | MirRValue::Ref(b)
+                        | MirRValue::BinaryOp { op: BinOp::Add, left: MirOperand::Local(b), .. },
+                    ..
+                }) => cur = *b,
+                _ => match copied_from(cur) {
+                    Some(b) => cur = b,
+                    None => break,
+                },
+            }
+        }
+        blocks.behind(cur).unwrap_or(cur)
+    };
+    // Variables a closure reaches by address: calling it may write them.
+    let captured_by_ref: Vec<LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::ClosureCreate { captures, .. } => Some(captures),
+            _ => None,
+        })
+        .flatten()
+        .filter(|c| c.by_ref)
+        .map(|c| c.local_id)
+        .collect();
+    // What a call may write into: a `mutate` argument, or for a closure,
+    // what it captured by address. `put(mutate s)` can fill `s.c`, so what
+    // was empty before it may not be after.
+    let lent_mutably = |kind: &MirStmtKind| -> Vec<LocalId> {
+        let mutating = |m: Option<&ParamMode>| matches!(m, Some(ParamMode::Mutate));
+        match kind {
+            MirStmtKind::Call { func: f, args, .. } => {
+                let modes = frame.modes.get(&f.name);
+                args.iter()
+                    .enumerate()
+                    .filter(|(i, _)| mutating(modes.and_then(|m| m.get(*i))))
+                    .filter_map(|(_, a)| uses::operand_local(a))
+                    .map(variable)
+                    .collect()
+            }
+            MirStmtKind::ClosureCall { args, modes, .. } => args
+                .iter()
+                .zip(modes)
+                .filter(|(_, m)| mutating(Some(m)))
+                .filter_map(|(a, _)| uses::operand_local(a))
+                .map(variable)
+                .chain(captured_by_ref.iter().map(|&l| variable(l)))
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
     let run = |bi: usize, empty: &mut Empty, report: &mut dyn FnMut(&LinearWrite)| {
         for stmt in &func.blocks[bi].statements {
             // `mut s = Spot(n: 0, c: none)` builds the value in a temp and
@@ -193,9 +255,13 @@ pub(super) fn written_over(
                 }
             }
             // Zeroed bytes are a value under construction, not an empty one:
-            // `Conn(id: 2)` is built in them.
+            // `Conn(id: 2)` is built in them. A `mutate` parameter written
+            // whole (`o = Conn(6)`) is zeroed first as part of that write,
+            // which is checked and fills it itself.
             if let MirStmtKind::ZeroAggregate { local } = &stmt.kind {
-                fill(empty, (*local, 0, WHOLE));
+                if !func.params.iter().any(|p| p.id == *local) {
+                    fill(empty, (*local, 0, WHOLE));
+                }
                 continue;
             }
             if let MirStmtKind::Call { func: callee, args, .. } = &stmt.kind {
@@ -211,6 +277,9 @@ pub(super) fn written_over(
                         empty.insert((v, lo, hi));
                     }
                 }
+            }
+            for v in lent_mutably(&stmt.kind) {
+                fill(empty, (v, 0, WHOLE));
             }
             for v in frame.moves(&stmt.kind) {
                 fill(empty, (v, 0, WHOLE));
@@ -282,22 +351,51 @@ pub(super) fn written_over(
     let edge_empty = |term: &crate::MirTerminatorKind, succ: BlockId| -> Option<(LocalId, u32, u32)> {
         match term {
             crate::MirTerminatorKind::Branch { cond: MirOperand::Local(c), then_block, else_block } => {
-                let Some(MirStmtKind::Assign {
-                    rvalue: MirRValue::BinaryOp { op, left: MirOperand::Local(t), right: MirOperand::Constant(MirConst::Int(k)) },
-                    ..
-                }) = def.get(c).copied().flatten()
-                else {
-                    return None;
+                // Back to `tag(x) == k` through copies, flipping on `!`:
+                // `o != none` is `!(tag(o) == 1)`.
+                let (mut cond, mut flipped) = (*c, false);
+                let (op, t, k) = loop {
+                    match def.get(&cond).copied().flatten()? {
+                        MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(x)), .. } => cond = *x,
+                        MirStmtKind::Assign {
+                            rvalue: MirRValue::UnaryOp { op: crate::operand::UnaryOp::Not, operand: MirOperand::Local(x) },
+                            ..
+                        } => {
+                            cond = *x;
+                            flipped = !flipped;
+                        }
+                        // `tag(x) == k`, or `k == tag(x)` for `none == s.c`.
+                        MirStmtKind::Assign {
+                            rvalue:
+                                MirRValue::BinaryOp { op, left: MirOperand::Local(t), right: MirOperand::Constant(MirConst::Int(k)) }
+                                | MirRValue::BinaryOp { op, left: MirOperand::Constant(MirConst::Int(k)), right: MirOperand::Local(t) },
+                            ..
+                        } => break (*op, *t, *k as u64),
+                        _ => return None,
+                    }
                 };
-                let holds = match op {
-                    BinOp::Eq => succ == *then_block && succ != *else_block,
-                    BinOp::Ne => succ == *else_block && succ != *then_block,
-                    _ => false,
-                };
-                if !holds {
+                let (yes, no) = if flipped { (else_block, then_block) } else { (then_block, else_block) };
+                if yes == no {
                     return None;
                 }
-                empty_for(tag_place(*t)?, *k as u64)
+                let equal = match op {
+                    BinOp::Eq => succ == *yes,
+                    BinOp::Ne => succ == *no,
+                    _ => return None,
+                };
+                // An optional has two tags, so not `some` is `none`:
+                // `if s.c? { } else { here }`.
+                let optional = matches!(
+                    def.get(&t).copied().flatten(),
+                    Some(MirStmtKind::Assign { rvalue: MirRValue::EnumTag { value: MirOperand::Local(x) }, .. })
+                        if matches!(func.local_ty(*x), Some(MirType::Option(_)))
+                );
+                let tag = match (equal, optional) {
+                    (true, _) => k,
+                    (false, true) if k <= 1 => 1 - k,
+                    (false, _) => return None,
+                };
+                empty_for(tag_place(t)?, tag)
             }
             crate::MirTerminatorKind::Switch { value: MirOperand::Local(t), cases, default } => {
                 if succ == *default {

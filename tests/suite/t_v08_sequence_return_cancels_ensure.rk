@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `return g` inside a sequence loop's body stands down the frame's
+// `ensure eat(g)`, as it does outside a loop (#2135).
+
+func eat(take v: Vec<string>) {
+    assert v.len() == 1
+    assert v[0].len() > 0
+}
+
+func pick(text: string) -> Vec<string> {
+    let g: Vec<string> = ["g-{text.len()}-padding-padding-padding"]
+    ensure eat(g)
+    for w in text.split_whitespace() {
+        if w == "r" {
+            return g
+        }
+    }
+    return ["none"]
+}
+
+func nested(text: string) -> Vec<string> {
+    let g: Vec<string> = ["n-{text.len()}-padding-padding-padding"]
+    ensure eat(g)
+    for a in text.split_whitespace() {
+        for b in text.split_whitespace() {
+            if a == "x" && b == "r" {
+                return g
+            }
+        }
+    }
+    return ["none"]
+}
+
+test "return from a sequence loop cancels the ensure" {
+    assert pick("a r")[0] == "g-3-padding-padding-padding"
+    assert pick("a b")[0] == "none"
+}
+
+test "return from a nested sequence loop cancels the ensure" {
+    assert nested("x r")[0] == "n-3-padding-padding-padding"
+    assert nested("y r")[0] == "none"
+}
