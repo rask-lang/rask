@@ -231,6 +231,8 @@ pub enum OwnershipErrorKind {
         /// True when only *some* paths consumed it — the message differs, and so
         /// does the fix.
         maybe: bool,
+        /// The `try` whose early return is the exit that leaves it empty.
+        early: Option<Span>,
     },
 
     /// S5: `p.f` written over while `name`, a view of it, is still in scope.

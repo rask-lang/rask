@@ -793,22 +793,30 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("a field read is a view of storage the struct still holds, valid until its block ends, and the source can't be replaced while it's held: that frees what the view reads. `let old = p.f` followed by `p.f = …` is a move only when the refill always runs [mem.borrowing/S1, S5]".to_string())
             }
 
-            MutateParamLeftEmpty { name, consumed_at, declared_at, maybe } => {
-                let label = if *maybe {
+            MutateParamLeftEmpty { name, consumed_at, declared_at, maybe, early } => {
+                let label = if early.is_some() {
+                    format!("`{}` is given away here", name)
+                } else if *maybe {
                     format!("`{}` is given away on some paths here and not replaced", name)
                 } else {
                     format!("`{}` is given away here and not replaced", name)
                 };
-                let fix = if *maybe {
+                let fix = if early.is_some() {
+                    format!("put `{}` back before the `try`, or catch the error here and refill `{}` before returning it", name, name)
+                } else if *maybe {
                     format!("put a value back on every path — or move the `{}` out of the branch", name)
                 } else {
                     format!("assign a replacement before returning: `{} = …`", name)
                 };
-                Diagnostic::error(format!("gave `{}` away and didn't put anything back", name))
+                let d = Diagnostic::error(format!("gave `{}` away and didn't put anything back", name))
                     .with_code("E0836")
                     .with_primary(*consumed_at, label)
-                    .with_secondary(*declared_at, format!("`{}` is declared `mutate`", name))
-                    .with_fix(fix)
+                    .with_secondary(*declared_at, format!("`{}` is declared `mutate`", name));
+                let d = match early {
+                    Some(at) => d.with_secondary(*at, format!("this `try` can return early, before `{}` is put back", name)),
+                    None => d,
+                };
+                d.with_fix(fix)
                     .with_why("a `mutate` parameter is exclusive access, not ownership: the caller keeps the value and reads it after the call. Taking it out and writing a replacement back is what the mode is for — leaving the slot empty hands them a hole [mem.parameters/PM2, PM6]".to_string())
             }
 

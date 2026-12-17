@@ -971,8 +971,8 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         at,
                     ),
                 },
-                Finding::MutateLeftEmpty { name, consumed_at, declared_at, maybe } => {
-                    (K::MutateParamLeftEmpty { name, consumed_at, declared_at, maybe }, consumed_at)
+                Finding::MutateLeftEmpty { name, consumed_at, declared_at, maybe, early } => {
+                    (K::MutateParamLeftEmpty { name, consumed_at, declared_at, maybe, early }, consumed_at)
                 }
                 Finding::CarriesLinear { name, ty, at } => {
                     (K::LinearCaptureCarried { name, ty: Some(ty).filter(|t| !t.is_empty()) }, at)

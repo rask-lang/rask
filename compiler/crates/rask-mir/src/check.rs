@@ -186,7 +186,9 @@ pub enum Finding {
     ReturnedBorrowed { name: String, at: Span, owner: Lender },
     /// A `mutate` parameter handed on and not given a new value before a
     /// return, so the caller gets its variable back empty.
-    MutateLeftEmpty { name: String, consumed_at: Span, declared_at: Span, maybe: bool },
+    /// `early`: the `try` whose early return leaves it empty, when that's
+    /// the exit at fault.
+    MutateLeftEmpty { name: String, consumed_at: Span, declared_at: Span, maybe: bool, early: Option<Span> },
     /// A value that has to be consumed still held where the function ends,
     /// along every path (`maybe` false) or some. `heap` when it is a
     /// `Heap`, whose fix is `drop` rather than a consuming method.
@@ -707,7 +709,8 @@ impl Frame<'_> {
     }
 
     /// At a return: each `mutate` parameter that is still empty.
-    fn left_empty(&self, state: &State, report: &mut impl FnMut(Finding)) {
+    fn left_empty(&self, block: BlockId, at: Span, state: &State, report: &mut impl FnMut(Finding)) {
+        let early = self.func.try_exits.contains(&block).then_some(at);
         for d in &self.func.declared_params {
             if !matches!(self.declared(d.local), Some((_, ParamMode::Mutate))) {
                 continue;
@@ -719,6 +722,7 @@ impl Frame<'_> {
                     consumed_at,
                     declared_at: d.at,
                     maybe: g.maybe_moved(),
+                    early,
                 });
             }
         }
@@ -2458,7 +2462,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
         if let Some(op) = value {
             frame.settle_part(op, state);
         }
-        frame.left_empty(state, report);
+        frame.left_empty(block.id, block.terminator.span, state, report);
     }
     match &block.terminator.kind {
         MirTerminatorKind::Return { .. } => frame.held(block.id, block.terminator.span, state, report),

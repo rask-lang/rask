@@ -28,6 +28,39 @@ func maybe_drain(mutate out: Vec<string>, mutate b: StringBuilder) {
     }
 }
 
+enum Bad {
+    Nope
+}
+
+func eat(take b: StringBuilder) -> string {
+    return b.build()
+}
+
+func fallible(k: i64) -> i64 or Bad {
+    if k < 0 {
+        return Bad.Nope
+    }
+    return k
+}
+
+// A refill that comes after a `try` doesn't count on the path where the
+// `try` returns early: the caller gets an empty `b` back (#2155).
+func refill_after_try(mutate b: StringBuilder, k: i64) -> string or Bad {
+    // ERROR: given away, and the `try` below returns before the refill [E0836]
+    let s = eat(b)
+    let x = try fallible(k)
+    b = StringBuilder.new()
+    return "{s}{x}"
+}
+
+// Fine: refilled before anything can return.
+func refill_before_try(mutate b: StringBuilder, k: i64) -> string or Bad {
+    let s = eat(b)
+    b = StringBuilder.new()
+    let x = try fallible(k)
+    return "{s}{x}"
+}
+
 // The way to say "this function keeps it": `take`.
 func consume(take b: StringBuilder) -> string {
     return b.build()
