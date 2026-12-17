@@ -5279,31 +5279,31 @@ impl<'a> MirLowerer<'a> {
                 .collect();
             let result_local = self.builder.alloc_temp(layout_ty.clone());
 
-            let (start_op, start_ty) = match start {
-                Some(s) => self.lower_expr(s)?,
-                None => (MirOperand::Constant(MirConst::Int(0)), MirType::I64),
+            let start = start.map(|s| self.lower_expr(s)).transpose()?;
+            let end = end.map(|e| self.lower_expr(e)).transpose()?;
+            // The element type, for the constants this writes into its
+            // fields: an `i128` field takes a 16-byte constant, and a plain
+            // `1` stored there was read back as an address (#2272).
+            let elem_ty = start.as_ref().or(end.as_ref()).map(|(_, t)| t.clone()).unwrap_or(MirType::I64);
+            let int = |v: i64| match elem_ty {
+                MirType::I128 | MirType::U128 => MirOperand::Constant(MirConst::Int128(v as i128)),
+                MirType::F32 | MirType::F64 => MirOperand::Constant(MirConst::Float(v as f64)),
+                _ => MirOperand::Constant(MirConst::Int(v)),
             };
+            let bounded = end.is_some();
+            let start_op = start.map(|(op, _)| op).unwrap_or_else(|| int(0));
             // An unbounded `0..` has no end to store; `bounded` is what the
             // sequence reads, and the slot keeps `start` so it is never a
             // stale word (R3).
-            let end_op = match end {
-                Some(e) => {
-                    let (op, _) = self.lower_expr(e)?;
-                    op
-                }
-                None => start_op.clone(),
-            };
-            let one = match start_ty {
-                MirType::F32 | MirType::F64 => MirOperand::Constant(MirConst::Float(1.0)),
-                _ => MirOperand::Constant(MirConst::Int(1)),
-            };
+            let end_op = end.map(|(op, _)| op).unwrap_or_else(|| start_op.clone());
+            let one = int(1);
             let values: [(&str, MirOperand); 6] = [
                 ("start", start_op),
                 ("end", end_op),
                 ("stride", one),
                 ("inclusive", MirOperand::Constant(MirConst::Bool(inclusive))),
                 ("descending", MirOperand::Constant(MirConst::Bool(false))),
-                ("bounded", MirOperand::Constant(MirConst::Bool(end.is_some()))),
+                ("bounded", MirOperand::Constant(MirConst::Bool(bounded))),
             ];
             for (name, value) in values {
                 let Some((_, offset, size)) = offsets.iter().find(|(n, _, _)| n == name) else {
