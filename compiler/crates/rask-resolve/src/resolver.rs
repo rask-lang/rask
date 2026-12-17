@@ -100,6 +100,9 @@ pub struct Resolver {
     stdlib_mode: bool,
     /// Symbols defined during stdlib_mode — imports may override these.
     stdlib_symbols: HashSet<SymbolId>,
+    /// The stdlib's own structs and enums by name, so `io.IoError` names the
+    /// stdlib's even when the program declares an `IoError` of its own.
+    stdlib_types: HashMap<String, SymbolId>,
     /// Stdlib functions registered from the stubs, by name. When the stdlib's
     /// own body for one is declared it takes this symbol rather than a second
     /// one: calls resolve to the stub's, and two symbols for one function left
@@ -163,6 +166,7 @@ impl Resolver {
             package_exports: HashMap::new(),
             stdlib_mode: false,
             stdlib_symbols: HashSet::new(),
+            stdlib_types: HashMap::new(),
             stub_functions: HashMap::new(),
             builtin_enums: HashSet::new(),
             local_bindings: Vec::new(),
@@ -418,17 +422,14 @@ impl Resolver {
         }
     }
 
-    /// A type stdlib module `module` exports under `name`, as it's bound at
-    /// the top level.
+    /// The type stdlib module `module` exports as `name`: the stdlib's own
+    /// declaration, never a program type of the same name. A type the
+    /// compiler provides (`memory.Rack`) has no declaration and isn't bound.
     fn module_type(&self, module: &str, name: &str) -> Option<SymbolId> {
         if !rask_stdlib::modules::exports(module).exports_type(name) {
             return None;
         }
-        let sym = *self.scopes.get(ScopeId(0))?.bindings.get(name)?;
-        match self.symbols.get(sym)?.kind {
-            SymbolKind::Struct { .. } | SymbolKind::Enum { .. } | SymbolKind::BuiltinType { .. } => Some(sym),
-            _ => None,
-        }
+        self.stdlib_types.get(name).copied()
     }
 
     /// Everything a stdlib module offers under a selective import — its types,
@@ -1340,6 +1341,7 @@ impl Resolver {
         }
         if self.stdlib_mode {
             self.stdlib_symbols.insert(sym_id);
+            self.stdlib_types.entry(base.clone()).or_insert(sym_id);
         }
 
         // Store type params for extend block resolution
@@ -1418,6 +1420,7 @@ impl Resolver {
         }
         if self.stdlib_mode {
             self.stdlib_symbols.insert(sym_id);
+            self.stdlib_types.entry(base.clone()).or_insert(sym_id);
         }
 
         // Store type params for extend block resolution

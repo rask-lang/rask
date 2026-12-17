@@ -12,6 +12,12 @@ func strlen(x: i64) -> i64 {
     return 99
 }
 
+// The spelling fs.rk's extern is renamed to below the checker; a program
+// can't write it, so this one stays separate too.
+func strlen__fs(x: i64) -> i64 {
+    return 1
+}
+
 func min(a: i64, b: i64) -> i64 {
     return 777
 }
@@ -28,6 +34,7 @@ const PICKED: i64 = cmax(3, 9)
 
 test "the program's strlen, and fs still reaches libc's" {
     assert strlen(1) == 99
+    assert strlen__fs(1) == 1
     assert !fs.exists("/no/such/file/anywhere")
 }
 
