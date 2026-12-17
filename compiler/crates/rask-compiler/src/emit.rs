@@ -1204,8 +1204,8 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         None if revoked => MoveReason::LinkRevoked,
                         None => MoveReason::LinkDeleted,
                     };
-                    let kind = if let Some(closure) = via {
-                        K::CapturedLinkDead { name, closure, moved_at: deleted_at, maybe, reason }
+                    let kind = if let Some(via) = via {
+                        K::LinkReaderDead { name, via, moved_at: deleted_at, maybe, reason }
                     } else if maybe {
                         K::UseAfterMaybeMove { name, moved_at: deleted_at, reason }
                     } else {

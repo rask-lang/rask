@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a view taken through a link, read after the node was freed
+// (E0328)
+//
+// `let k = a.kids` reads the Vec where it sits in `a`'s node. The link check
+// killed `a` when the node or its rack went, but not `k`, so reading `k`
+// read freed memory (#2297).
+
+import memory.Rack
+
+struct Node {
+    x: i64
+    kids: Vec<string>
+}
+
+func after_discard() {
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(x: 1, kids: Vec.new()))
+    let k = a.kids
+    discard r
+    // ERROR: `k` views `a.kids`, whose rack was freed [E0328]
+    println("{k.len()}")
+}
+
+func after_delete() {
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(x: 1, kids: Vec.new()))
+    let k = a.kids
+    r.delete(a)
+    // ERROR: `k` views `a.kids`, whose node was deleted [E0328]
+    println("{k.len()}")
+}
+
+func main() {
+}

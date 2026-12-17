@@ -157,6 +157,15 @@ pub enum Loaner {
     With(String),
 }
 
+/// What reads a dead link's node under a name of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Via {
+    /// A closure that captured the link (#2269).
+    Closure(String),
+    /// A view bound through the link, `let k = a.kids` (#2297).
+    View { name: String, path: String },
+}
+
 /// One thing the check found wrong.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Finding {
@@ -323,7 +332,7 @@ pub enum Finding {
     /// `gone`: the rack given away whole that took the node with it, and
     /// whether `discard` freed it.
     /// `via`: the closure the link was read through, which captured it.
-    LinkDeleted { name: String, used: Span, deleted_at: Span, maybe: bool, revoked: bool, gone: Option<(String, bool)>, via: Option<String> },
+    LinkDeleted { name: String, used: Span, deleted_at: Span, maybe: bool, revoked: bool, gone: Option<(String, bool)>, via: Option<Via> },
     /// A node written through `link` with no write granted: the rack it
     /// lives in is only readable here (`rack`), or the link arrived as a
     /// view with no writable rack beside it.

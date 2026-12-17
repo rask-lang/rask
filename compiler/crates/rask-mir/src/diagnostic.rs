@@ -134,16 +134,24 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why("a task whose handle leaves the block that spawned it carries what it names. A Copy value is copied in; anything else would be freed twice, and a generic body is asked for each type it's called with [conc.async/S5, type.generics/G6]")
             }
 
-            CapturedLinkDead { name, closure, moved_at, maybe, reason } => {
+            LinkReaderDead { name, via, moved_at, maybe, reason } => {
                 use crate::check::error::MoveReason;
                 let (revoked, gone) = match reason {
                     MoveReason::LinkRackGone { rack, freed } => (false, Some((rack.as_str(), *freed))),
                     MoveReason::LinkRevoked => (true, None),
                     _ => (false, None),
                 };
-                link_deleted_diagnostic(name, *moved_at, self.span, *maybe, revoked, gone).with_note(format!(
-                    "`{closure}` captured `{name}` when it was made, so using `{closure}` reads that node"
-                ))
+                let d = link_deleted_diagnostic(name, *moved_at, self.span, *maybe, revoked, gone);
+                match via {
+                    crate::check::Via::Closure(closure) => d.with_note(format!(
+                        "`{closure}` captured `{name}` when it was made, so using `{closure}` reads that node"
+                    )),
+                    crate::check::Via::View { name: view, path } => d
+                        .with_note(format!(
+                            "`{view}` views `{path}` where it sits in the node `{name}` names, so reading `{view}` reads that node"
+                        ))
+                        .with_fix(format!("bind a copy that outlives the node with `let {view} = {path}.clone()`")),
+                }
             }
 
             UseAfterMove { name, moved_at, reason: crate::check::error::MoveReason::LinkRackGone { rack, freed } } => {

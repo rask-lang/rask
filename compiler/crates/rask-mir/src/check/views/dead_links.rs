@@ -267,19 +267,32 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             .unwrap_or_default()
     };
 
-    let run = |bi: usize, state: &mut State, report: &mut dyn FnMut(LocalId, Span, Death, Option<LocalId>)| {
+    // A view bound through a link (`let k = a.kids`) reads the node where
+    // it sits, so it dies with the link (#2297).
+    let viewed_link = |l: LocalId| -> Option<LocalId> {
+        let v = frame.view_in(l)?;
+        let root = frame.region(v)?.root;
+        (root != l && is_link(root)).then_some(root)
+    };
+
+    let run = |bi: usize, state: &mut State, report: &mut dyn FnMut(LocalId, Span, Death, Option<Reader>)| {
         let block = &func.blocks[bi];
         for stmt in &block.statements {
             for l in uses::stmt_uses(stmt) {
                 if let Some(&d) = state.get(&l) {
                     report(l, stmt.span, d, None);
                 }
+                if let Some(link) = viewed_link(l) {
+                    if let Some(&d) = state.get(&link) {
+                        report(link, stmt.span, d, Some(Reader::View(l)));
+                    }
+                }
                 if matches!(stmt.kind, MirStmtKind::ClosureCreate { .. }) {
                     continue;
                 }
                 for link in captured_links(l) {
                     if let Some(&d) = state.get(&link) {
-                        report(link, stmt.span, d, Some(l));
+                        report(link, stmt.span, d, Some(Reader::Closure(l)));
                     }
                 }
             }
@@ -299,9 +312,14 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             if let Some(&d) = state.get(&l) {
                 report(l, block.terminator.span, d, None);
             }
+            if let Some(link) = viewed_link(l) {
+                if let Some(&d) = state.get(&link) {
+                    report(link, block.terminator.span, d, Some(Reader::View(l)));
+                }
+            }
             for link in captured_links(l) {
                 if let Some(&d) = state.get(&link) {
-                    report(link, block.terminator.span, d, Some(l));
+                    report(link, block.terminator.span, d, Some(Reader::Closure(l)));
                 }
             }
         }
@@ -331,20 +349,25 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     }
 
     let mut found = Vec::new();
-    let mut reported: Vec<(LocalId, Span, Option<String>)> = Vec::new();
+    let mut reported: Vec<(LocalId, Span, Option<super::super::Via>)> = Vec::new();
     for (bi, e) in entry.iter().enumerate() {
         let Some(e) = e else { continue };
         let mut state = e.clone();
         run(bi, &mut state, &mut |l, used, d, via| {
             // Only a variable the program named; a temporary copied out of
-            // one is read through that name first. A closure is reported
-            // under its own name, once per closure.
+            // one is read through that name first. A closure or a view is
+            // reported under its own name, once each.
             let Some(name) = frame.name_of(l) else { return };
             let via = match via {
-                Some(c) => match frame.name_of(c) {
-                    Some(n) => Some(n),
+                Some(Reader::Closure(c)) => match frame.name_of(c) {
+                    Some(n) => Some(super::super::Via::Closure(n)),
                     None => return,
                 },
+                Some(Reader::View(v)) => {
+                    let Some(n) = frame.name_of(v) else { return };
+                    let path = frame.view_in(v).and_then(|w| func.views.get(&w)).map(|w| w.path.clone()).unwrap_or_else(|| n.clone());
+                    Some(super::super::Via::View { name: n, path })
+                }
                 None => None,
             };
             if reported.iter().any(|(r, at, v)| *r == l && *at == d.at && *v == via) {
@@ -359,6 +382,15 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         });
     }
     found
+}
+
+/// What reads a dead link's node without naming the link.
+#[derive(Clone, Copy)]
+enum Reader {
+    /// A closure that captured it.
+    Closure(LocalId),
+    /// A view bound through it.
+    View(LocalId),
 }
 
 /// What a statement deletes.

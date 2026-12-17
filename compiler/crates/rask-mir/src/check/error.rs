@@ -47,11 +47,12 @@ pub enum OwnershipErrorKind {
         reason: MoveReason,
     },
 
-    /// A closure that captured the link `name` used after the link died:
-    /// calling it reads the node. `reason` is one of the link reasons.
-    CapturedLinkDead {
+    /// A closure that captured the link `name`, or a view bound through it,
+    /// used after the link died: using it reads the node. `reason` is one of
+    /// the link reasons.
+    LinkReaderDead {
         name: String,
-        closure: String,
+        via: crate::check::Via,
         moved_at: Span,
         maybe: bool,
         reason: MoveReason,
