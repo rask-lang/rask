@@ -5349,6 +5349,11 @@ impl<'a> MirLowerer<'a> {
             if let MirType::Heap(inner) = payload_ty {
                 payload_ty = *inner;
             }
+            // `Link<T>?`: the payload is the node's address, and the field
+            // lives in the node it names, as for `l.field`.
+            if let MirType::Link(node) = payload_ty {
+                payload_ty = MirType::Struct(node);
+            }
             let struct_field = match &payload_ty {
                 MirType::Struct(StructLayoutId { id, .. }) => self.ctx.struct_layouts
                     .get(*id as usize)
@@ -5393,11 +5398,17 @@ impl<'a> MirLowerer<'a> {
             // Some branch: read field, then either copy through (flattened)
             // or wrap as Some.
             self.builder.switch_to_block(some_block);
-            let value = if is_niche {
-                obj.clone()
-            } else {
-                let payload_local = self.emit_option_payload(obj.clone(), block_ty.clone(), false);
-                let (base, _) = self.peel_heap_value(MirOperand::Local(payload_local), block_ty.clone());
+            let value = {
+                // A niche option is the payload itself: the address with
+                // null for `none`. The field is read through it all the
+                // same; handing back the address was the link, not its
+                // field (#1732).
+                let base = if is_niche {
+                    obj.clone()
+                } else {
+                    let payload_local = self.emit_option_payload(obj.clone(), block_ty.clone(), false);
+                    self.peel_heap_value(MirOperand::Local(payload_local), block_ty.clone()).0
+                };
                 let field_local = self.builder.alloc_temp(field_ty.clone());
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                     dst: field_local,

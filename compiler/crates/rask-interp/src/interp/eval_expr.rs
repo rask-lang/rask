@@ -2453,24 +2453,9 @@ impl Interpreter {
                 match obj_val {
                     Value::Enum { ref variant, ref fields, .. } if variant == "Some" => {
                         let inner = fields.first().cloned().unwrap_or(Value::Unit);
-                        // Access field on the inner value
-                        let field_val = match inner {
-                            Value::Struct(ref s) => {
-                                s.lock().unwrap().fields.get(field).cloned().unwrap_or(Value::Unit)
-                            }
-                            Value::Tuple(ref items) if field.parse::<usize>().is_ok_and(|i| i < items.len()) => {
-                                items[field.parse::<usize>().unwrap()].clone()
-                            }
-                            _ => {
-                                return Err(RuntimeDiagnostic::new(
-                                    RuntimeError::TypeError(format!(
-                                        "cannot access field '{}' on {}",
-                                        field, inner.type_name()
-                                    )),
-                                    expr.span,
-                                ));
-                            }
-                        };
+                        // The same read as `x.field`, so a `Link<T>?`
+                        // follows the link to its node (#1732).
+                        let field_val = self.read_field(expr.id, inner, field, expr.span)?;
                         // If the field is already an Option, return it directly
                         if let Value::Enum { ref name, .. } = field_val {
                             if name == "Option" {
