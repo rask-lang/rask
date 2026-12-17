@@ -2503,6 +2503,80 @@ impl TypeTable {
         self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Racks).is_some()
     }
 
+    /// The node types of every rack a value of this type holds by value,
+    /// however deep: `World { conns: Rack<Conn> }` gives `[Conn]`. A link
+    /// owns nothing, so a rack it points into isn't held.
+    pub fn rack_nodes(&self, ty: &Type) -> Vec<Type> {
+        let mut out = Vec::new();
+        self.rack_nodes_in(ty, &mut Vec::new(), &mut out);
+        out
+    }
+
+    fn rack_nodes_in(&self, ty: &Type, seen: &mut Vec<TypeId>, out: &mut Vec<Type>) {
+        let generic = |base: &str, args: &[GenericArg], seen: &mut Vec<TypeId>, out: &mut Vec<Type>| {
+            if base == "Link" {
+                return;
+            }
+            for GenericArg::Type(t) in args {
+                if base == "Rack" {
+                    out.push((**t).clone());
+                }
+                self.rack_nodes_in(t, seen, out);
+            }
+        };
+        match ty {
+            Type::Named(id) => self.def_rack_nodes(*id, seen, out),
+            Type::UnresolvedNamed(name) => {
+                if let Some(&id) = self.type_names.get(name) {
+                    self.def_rack_nodes(id, seen, out);
+                }
+            }
+            Type::Generic { base, args } => {
+                generic(self.type_name(*base).as_str(), args, seen, out);
+                self.def_rack_nodes(*base, seen, out);
+            }
+            Type::UnresolvedGeneric { name, args } => {
+                generic(name, args, seen, out);
+                if let Some(&id) = self.type_names.get(name) {
+                    self.def_rack_nodes(id, seen, out);
+                }
+            }
+            Type::Tuple(elems) | Type::Union(elems) => {
+                for t in elems {
+                    self.rack_nodes_in(t, seen, out);
+                }
+            }
+            Type::Array { elem, .. } => self.rack_nodes_in(elem, seen, out),
+            Type::Result { ok, err } => {
+                self.rack_nodes_in(ok, seen, out);
+                self.rack_nodes_in(err, seen, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn def_rack_nodes(&self, id: TypeId, seen: &mut Vec<TypeId>, out: &mut Vec<Type>) {
+        if seen.contains(&id) {
+            return;
+        }
+        seen.push(id);
+        match self.types.get(id.0 as usize) {
+            Some(TypeDef::Struct { fields, .. }) => {
+                for (_, t) in fields {
+                    self.rack_nodes_in(t, seen, out);
+                }
+            }
+            Some(TypeDef::Enum { variants, .. }) => {
+                for (_, payload) in variants {
+                    for t in payload {
+                        self.rack_nodes_in(t, seen, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Is this a `Rack` itself, rather than something holding one?
     pub fn is_rack(&self, ty: &Type) -> bool {
         match ty {

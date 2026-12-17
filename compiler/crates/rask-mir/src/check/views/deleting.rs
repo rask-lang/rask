@@ -59,7 +59,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         // A rack that leaves for another task was the caller's to give: it
         // came by `take` or the body made it, so no parameter has to say
         // `deleting` for it.
-        if f.nodes_gone == Some(crate::NodesGone::Left) {
+        if matches!(f.nodes_gone, Some(crate::NodesGone::Left(_))) {
             continue;
         }
         if f.nodes_gone.is_some() || f.shape.is_some_and(|s| s.empties()) {

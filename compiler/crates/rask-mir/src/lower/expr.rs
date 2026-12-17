@@ -7537,14 +7537,14 @@ impl<'a> MirLowerer<'a> {
         // says here is that the caller's local links into it die either way.
         if func.shape.is_some_and(|s| s.crosses_task()) {
             // Argument 0 is the receiver, argument i the call's (i - 1)th.
-            let leaves = (0..final_args.len()).filter(|&i| func.gives(i)).any(|i| {
-                let source = if i == 0 { Some(object) } else { args.get(i - 1).map(|a| &a.expr) };
-                source
-                    .and_then(|e| self.ctx.lookup_raw_type(e.id))
-                    .is_some_and(|checked| self.ctx.type_defs.holds_rack(&checked))
-            });
-            if leaves {
-                func.nodes_gone = Some(crate::NodesGone::Left);
+            let leaving = (0..final_args.len())
+                .filter(|&i| func.gives(i))
+                .filter_map(|i| if i == 0 { Some(object) } else { args.get(i - 1).map(|a| &a.expr) })
+                .filter_map(|e| self.ctx.lookup_raw_type(e.id))
+                .filter(|checked| self.ctx.type_defs.holds_rack(checked))
+                .collect::<Vec<_>>();
+            if !leaving.is_empty() {
+                func.nodes_gone = Some(self.left_nodes(&leaving.iter().map(|t| &**t).collect::<Vec<_>>()));
             }
         }
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {

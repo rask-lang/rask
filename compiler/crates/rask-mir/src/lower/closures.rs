@@ -1263,6 +1263,20 @@ impl<'a> MirLowerer<'a> {
         Ok(())
     }
 
+    /// The nodes that leave this task with values of these types: those of
+    /// every rack they hold.
+    pub(super) fn left_nodes(&self, checked: &[&rask_types::Type]) -> crate::NodesGone {
+        let layouts = checked
+            .iter()
+            .flat_map(|t| self.ctx.type_defs.rack_nodes(t))
+            .map(|node| match self.ctx.type_to_mir(&node) {
+                MirType::Struct(sid) => Some(sid),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>();
+        crate::NodesGone::Left(layouts)
+    }
+
     /// Cut every rack `value` reaches loose from this task as it leaves for
     /// another (mem.racks/RK24): itself, a field, an element of a `Vec` or
     /// `Map`, an enum payload, a `Heap` block. The runtime walks the value
@@ -1274,7 +1288,7 @@ impl<'a> MirLowerer<'a> {
         // To this side the nodes are gone, as if freed: a local link into
         // them is dead after the cut (E0328).
         let mut func = FunctionRef::borrowing("rask_owned_sever");
-        func.nodes_gone = Some(crate::NodesGone::Left);
+        func.nodes_gone = Some(self.left_nodes(&[checked]));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call { dst: None, func, args: vec![value] }));
     }
 
