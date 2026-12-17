@@ -315,7 +315,9 @@ pub enum Finding {
     /// have freed, its node (`maybe` when only some paths delete it).
     /// `revoked` when the delete didn't name it: it may be a second name
     /// for the node deleted, or every node went.
-    LinkDeleted { name: String, used: Span, deleted_at: Span, maybe: bool, revoked: bool },
+    /// `gone`: the rack given away whole that took the node with it, and
+    /// whether `discard` freed it.
+    LinkDeleted { name: String, used: Span, deleted_at: Span, maybe: bool, revoked: bool, gone: Option<(String, bool)> },
     /// A node written through `link` with no write granted: the rack it
     /// lives in is only readable here (`rack`), or the link arrived as a
     /// view with no writable rack beside it.

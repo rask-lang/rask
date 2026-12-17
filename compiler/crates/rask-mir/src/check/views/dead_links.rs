@@ -13,6 +13,10 @@
 //! `insert` this body made included (mem.racks/RK9). The `take` link was
 //! handed over, and stays this body's.
 //!
+//! A rack given away whole, to a `take` parameter or by `discard`, takes
+//! its nodes with it: whoever has it now frees them when it's done, so
+//! every local link into that rack's nodes dies there too (#2211).
+//!
 //! ```text
 //! let b = rack.insert(…)
 //! rack.delete(b)
@@ -35,6 +39,8 @@ struct Death {
     at: Span,
     maybe: bool,
     revoked: bool,
+    /// The rack given away whole, and whether `discard` freed it.
+    gone: Option<(LocalId, bool)>,
 }
 
 type State = HashMap<LocalId, Death>;
@@ -86,6 +92,39 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             .map(|&l| (l, true))
             .collect::<Vec<_>>()
     };
+    // A value holding racks given away whole: the links into their nodes.
+    let into_racks = |held: LocalId| -> Vec<LocalId> {
+        let Some(ty) = func.local_ty(held) else { return Vec::new() };
+        let nodes = program.edges.rack_nodes(ty);
+        if nodes.contains(&None) {
+            return links.clone();
+        }
+        links
+            .iter()
+            .copied()
+            .filter(|&l| func.local_ty(l).and_then(|t| t.as_link()).is_some_and(|sid| nodes.contains(&Some(sid))))
+            .collect()
+    };
+    let racks_gone = |stmt: &MirStmt| -> Vec<(LocalId, bool)> {
+        match &stmt.kind {
+            MirStmtKind::Drop { local } => vec![(*local, true)],
+            MirStmtKind::Call { func: f, args, .. } => args
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| keeps_arg(modes, f, *i))
+                .filter_map(|(_, a)| uses::operand_local(a))
+                .map(|l| (l, false))
+                .collect(),
+            MirStmtKind::ClosureCall { args, modes: ms, .. } => args
+                .iter()
+                .zip(ms)
+                .filter(|(_, m)| **m == rask_ast::ty::ParamMode::Take)
+                .filter_map(|(a, _)| uses::operand_local(a))
+                .map(|l| (l, false))
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
     // The links a statement kills, after it has read its operands.
     let kills = |stmt: &MirStmt| -> Vec<(LocalId, bool)> {
         if let MirStmtKind::ClosureCall { closure, .. } = &stmt.kind {
@@ -121,7 +160,12 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 state.remove(&d);
             }
             for (l, revoked) in kills(stmt) {
-                state.insert(l, Death { at: stmt.span, maybe: false, revoked });
+                state.insert(l, Death { at: stmt.span, maybe: false, revoked, gone: None });
+            }
+            for (held, freed) in racks_gone(stmt) {
+                for l in into_racks(held) {
+                    state.insert(l, Death { at: stmt.span, maybe: false, revoked: false, gone: Some((held, freed)) });
+                }
             }
         }
         for l in uses::terminator_uses(&block.terminator) {
@@ -167,7 +211,11 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 return;
             }
             reported.push((l, d.at));
-            found.push(Finding::LinkDeleted { name, used, deleted_at: d.at, maybe: d.maybe, revoked: d.revoked });
+            let gone = d.gone.map(|(held, freed)| {
+                let rack = frame.name_of(held).unwrap_or_else(|| "the rack".to_string());
+                (rack, freed)
+            });
+            found.push(Finding::LinkDeleted { name, used, deleted_at: d.at, maybe: d.maybe, revoked: d.revoked, gone });
         });
     }
     found
@@ -282,7 +330,7 @@ fn join(into: &mut State, from: &State) -> bool {
         match into.get_mut(l) {
             Some(e) if e == d => {}
             Some(e) => {
-                let merged = Death { at: e.at, maybe: true, revoked: e.revoked || d.revoked };
+                let merged = Death { at: e.at, maybe: true, revoked: e.revoked || d.revoked, gone: e.gone.or(d.gone) };
                 if *e != merged {
                     *e = merged;
                     changed = true;

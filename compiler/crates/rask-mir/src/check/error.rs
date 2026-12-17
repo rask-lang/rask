@@ -24,6 +24,10 @@ pub enum MoveReason {
     /// nodes went can't be known from here, so every local link into the rack
     /// is dead (mem.parameters/PM9).
     LinkRevoked,
+    /// A `Link<T>` into a rack that was given away whole, to a `take`
+    /// parameter or by `discard`. The rack's new owner frees its nodes when
+    /// it's done, so no local link into them can be trusted after the hand-off.
+    LinkRackGone { rack: String, freed: bool },
     /// A `Link<T>` moved into another name the ordinary way. Nothing was deleted —
     /// links are affine among locals so that two names for one node can't drift
     /// apart, and this is that rule firing, not a use after free.
@@ -238,14 +242,14 @@ pub enum OwnershipErrorKind {
         /// The view is of an element (`rows[i]`, `rows.get(i)!`, a pick),
         /// and the write reaches some element of the same collection.
         element: bool,
-    },
-
-    /// mem.ownership/O12, O13: a part moved out of a value read, or the
-    /// value used whole, before the part is assigned again.
         /// Not a write: `what`, which holds the viewed value, freed
         /// (`discard b`) or given away whole (`keep.push(b)`), with
         /// `freed` saying which.
         gone: Option<(String, bool)>,
+    },
+
+    /// mem.ownership/O12, O13: a part moved out of a value read, or the
+    /// value used whole, before the part is assigned again.
     PartMissing {
         path: String,
         root: String,

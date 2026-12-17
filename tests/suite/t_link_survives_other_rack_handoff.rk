@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Handing one rack away kills only the links into its kind of node: a link
+// into a rack of a different node type still reads its node afterwards.
+import memory.Rack
+
+struct Node {
+    x: i64
+}
+
+struct Tag {
+    name: string
+}
+
+func eat(take r: Rack<Node>) -> usize {
+    return r.len()
+}
+
+test "a link into another rack survives a hand-off" {
+    mut nodes: Rack<Node> = Rack.new()
+    mut tags: Rack<Tag> = Rack.new()
+    let n = nodes.insert(Node(x: 7))
+    let t = tags.insert(Tag(name: "kept"))
+    let seen = n.x
+    let count = eat(nodes)
+    assert count == 1
+    assert seen == 7
+    assert t.name == "kept"
+}

@@ -45,6 +45,40 @@ fn link_deleted_diagnostic(
         .with_why("a `Link<T>` is a pointer to a node, and `delete` frees the node — so every name for it dies at once. A field can survive, because the rack nulls it and the `?` makes you check; a local can't be reached by the rack, so the compiler proves here that you never follow one")
 }
 
+/// A local link used after its whole rack was handed away (#2211).
+fn link_rack_gone_diagnostic(
+    name: &str,
+    rack: &str,
+    freed: bool,
+    gone_at: rask_ast::Span,
+    use_span: rask_ast::Span,
+    maybe: bool,
+) -> Diagnostic {
+    let went = if freed { "freed" } else { "given away" };
+    let headline = if maybe {
+        format!("`{name}` may name a node of `{rack}`, which was {went} — possible use after free")
+    } else {
+        format!("`{name}` names a node of `{rack}`, which was {went} — this is a use after free")
+    };
+    let primary = if maybe {
+        format!("`{rack}` is gone on at least one path reaching here, and its nodes with it")
+    } else {
+        format!("`{name}` may point at freed memory from here on")
+    };
+    let secondary = if freed {
+        format!("this frees `{rack}` and every node in it")
+    } else {
+        format!("this hands `{rack}` on, and its new owner can delete any node in it")
+    };
+    Diagnostic::error(headline)
+        .with_code("E0328")
+        .with_primary(use_span, primary)
+        .with_secondary(gone_at, secondary)
+        .with_help(format!("read what you need through `{name}` before this line"))
+        .with_fix(format!("move the reads above the line that gives `{rack}` away, or lend `{rack}` instead of handing it on"))
+        .with_why("a `Link<T>` points into its rack, and whoever owns the rack decides when its nodes are freed. Once the rack is handed on, a local link into it can't be trusted [mem.parameters/PM9]")
+}
+
 impl ToDiagnostic for crate::check::error::OwnershipError {
     fn to_diagnostic(&self) -> Diagnostic {
         use crate::check::error::OwnershipErrorKind::*;
@@ -105,6 +139,14 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     "take it in `{func}` (`take {name}: …`) so the task owns it, or join the task in the block that spawns it, or bound the parameter `Copy`"
                 ))
                 .with_why("a task whose handle leaves the block that spawned it carries what it names. A Copy value is copied in; anything else would be freed twice, and a generic body is asked for each type it's called with [conc.async/S5, type.generics/G6]")
+            }
+
+            UseAfterMove { name, moved_at, reason: crate::check::error::MoveReason::LinkRackGone { rack, freed } } => {
+                link_rack_gone_diagnostic(name, rack, *freed, *moved_at, self.span, false)
+            }
+
+            UseAfterMaybeMove { name, moved_at, reason: crate::check::error::MoveReason::LinkRackGone { rack, freed } } => {
+                link_rack_gone_diagnostic(name, rack, *freed, *moved_at, self.span, true)
             }
 
             UseAfterMove { name, moved_at, reason }
@@ -823,7 +865,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         ),
                         format!("use `{}` before the line that consumes it, or not at all", name),
                     ),
-                    MoveReason::LinkDeleted | MoveReason::LinkRevoked => (
+                    MoveReason::LinkDeleted | MoveReason::LinkRevoked | MoveReason::LinkRackGone { .. } => (
                         // Unreachable — the guarded arms above handle them.
                         format!("`{}` names a deleted node", name),
                         "read the node before deleting it".to_string(),
