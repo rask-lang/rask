@@ -215,6 +215,7 @@ impl TypeChecker {
     fn check_struct_shorthand(
         &mut self,
         name: &str,
+        as_type: Option<&str>,
         fields: &[Pattern],
         scrutinee_ty: &Type,
         span: Span,
@@ -237,7 +238,7 @@ impl TypeChecker {
         let Some(TypeDef::Struct { name: struct_name, fields: declared, type_params, .. }) = self.types.get(id) else {
             return None;
         };
-        if struct_name != name {
+        if struct_name != as_type.unwrap_or(name) {
             return None;
         }
         // A generic struct's fields are written in its parameters; the
@@ -326,7 +327,16 @@ impl TypeChecker {
     pub(super) fn variant_of_scrutinee(&mut self, name: &str, scrutinee_ty: &Type) -> Option<(String, usize)> {
         // A box is what it holds to a pattern (mem.heap/HP5), the same as in
         // `check_constructor_pattern`: `List.Cons` against a `Heap<List>`.
-        let resolved = normalize_type(self.ctx.apply(scrutinee_ty).peel_heap(), &self.types);
+        // An optional is what it holds here too: `Shape.Circle` on a
+        // `Shape?` is a tag test of the enum inside, which
+        // `check_constructor_pattern` reaches by unwrapping the option. Not
+        // peeled, the qualified name fell through to a constructor with no
+        // arguments, "expected 1 argument, found 0".
+        let mut resolved = self.ctx.apply(scrutinee_ty);
+        while let Some(inner) = resolved.as_option() {
+            resolved = self.ctx.apply(inner);
+        }
+        let resolved = normalize_type(resolved.peel_heap(), &self.types);
         let id = match resolved {
             Type::Named(id) => id,
             Type::Generic { base, .. } => base,
@@ -695,7 +705,7 @@ impl TypeChecker {
                 vec![]
             }
 
-            PatternKind::Constructor { name, fields } => {
+            PatternKind::Constructor { name, fields, as_type } => {
                 // OPT2/ER2: reject `Ok(v)` / `Err(e)` / `Some(v)` / `None(..)`
                 // when the scrutinee is Result/Option. User enums with these
                 // variant names (e.g. simple_grep.rk's `GrepResult`) are fine.
@@ -710,7 +720,7 @@ impl TypeChecker {
                         return vec![];
                     }
                 }
-                if let Some(bindings) = self.check_struct_shorthand(name, fields, scrutinee_ty, span) {
+                if let Some(bindings) = self.check_struct_shorthand(name, as_type.as_deref(), fields, scrutinee_ty, span) {
                     return bindings;
                 }
                 self.check_constructor_pattern(pattern.id, name, fields, scrutinee_ty, span)
@@ -1336,6 +1346,24 @@ impl TypeChecker {
                 }
             }
             _ => {}
+        }
+
+        // A variant of the enum a `T?` holds, `State.Busy(k)` or a bare
+        // `Busy(k)` on a `State?`, is checked against the value inside: the
+        // test is present, then the variant, and the payload binds at the
+        // enum's field types. Left on the option, the payload bound to a
+        // variable nothing solved, and native read the option's tag as the
+        // enum's (#2114).
+        if let Some(inner) = resolved_scrutinee.as_option() {
+            let inner = self.ctx.apply(inner);
+            let qualified = self.qualify_variant_name(name, &inner);
+            let holds = match (self.enum_id_from_pattern_name(&qualified), normalize_type(&inner, &self.types)) {
+                (Some((id, _)), Type::Named(b) | Type::Generic { base: b, .. }) => id == b,
+                _ => false,
+            };
+            if holds {
+                return self.check_constructor_pattern(pat_id, &qualified, fields, &inner, span);
+            }
         }
 
         // A bare variant against a `T or E` or `T?` names a variant of one of

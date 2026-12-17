@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `x ?? d` on a doubly optional `x` removes one layer: on an `i64??` it is an
+// `i64?`, and a plain fallback gains the layer (#2246).
+//
+//   let x: i64?? = 3
+//   let z: i64? = x ?? 5
+//
+// was rejected with "expected `i64?`, found `i64`": the checker took the
+// fallback's own type for the result and asked `x` to be an `i64?`.
+
+func pick(x: i64??) -> i64? {
+    return x ?? 5
+}
+
+func name_or(x: string??, d: string) -> string? {
+    return x ?? d
+}
+
+test "a literal fallback widens into the inner optional" {
+    let x: i64?? = 3
+    let z: i64? = x ?? 5
+    assert (z ?? 0) == 3
+    let n: i64?? = none
+    let w: i64? = n ?? 5
+    assert (w ?? 0) == 5
+}
+
+test "a present outer layer hands back the inner one, absent or not" {
+    let inner: i64? = none
+    let y: i64?? = inner
+    let v = y ?? 9
+    assert (v ?? -1) == -1
+    assert (pick(none) ?? 0) == 5
+    assert (pick(4) ?? 0) == 4
+}
+
+test "the literal takes the payload's width" {
+    let x: i32?? = none
+    let z = x ?? 7
+    let k: i32 = z ?? 0
+    assert k == 7
+    let f: f64?? = none
+    assert ((f ?? 1.5) ?? 0.0) == 1.5
+}
+
+test "a named fallback, and one that owns memory" {
+    let d: i64 = 11
+    let n: i64?? = none
+    assert ((n ?? d) ?? 0) == 11
+    let s: string?? = none
+    assert (name_or(s, "fallback name long enough to be on the heap") ?? "") == "fallback name long enough to be on the heap"
+    let t: string?? = "kept name long enough to be on the heap"
+    assert (name_or(t, "other") ?? "") == "kept name long enough to be on the heap"
+}
+
+func main() {}

@@ -39,7 +39,7 @@ func main() {
     let f = || v.len()
 
     let outer = Outer(h: Holder(items: [1], n: 1))
-    // ERROR: a spread from a field shares the field's vector [E0909]
+    // Legal: `outer` is this frame's, so the spread moves the parts it uses out of `outer.h`
     let d = Holder(n: 4, ..outer.h)
 
     // FIX: say which side gets a copy

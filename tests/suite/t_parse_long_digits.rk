@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A number written with more than 63 characters still parses. Native copied
+// the text into a 64-byte buffer for `strtoll`/`strtod` and called anything
+// longer out of range; the interpreter parsed it.
+
+func zeros(n: i64) -> string {
+    mut s = ""
+    for _ in 0..n { s = "{s}0" }
+    return s
+}
+
+test "zero-padded integers parse at every width" {
+    let s = "{zeros(80)}42"
+    assert s.parse<i64>()! == 42
+    assert s.parse<u64>()! == 42
+    assert s.parse<i8>()! == 42
+    assert s.parse<i128>()! == 42
+    assert "-{s}".parse<i64>()! == -42
+}
+
+test "a long float parses" {
+    let s = "0.{zeros(70)}5"
+    assert s.parse<f64>()! > 0.0
+    assert "{zeros(70)}1.5".parse<f64>()! == 1.5
+}
+
+test "range and garbage are still caught past 63 characters" {
+    let big = "1{zeros(80)}"
+    assert big.parse<i64>() is ParseError
+    assert "{zeros(80)}1x".parse<i64>() is ParseError
+    assert "-{zeros(80)}1".parse<u64>() is ParseError
+}

@@ -16,6 +16,11 @@
 // A closure that outlives its frame carries what it captures (CM2), so
 // capturing the view is a second owner too. It freed a Plan's closure out
 // from under the Plan once closures moved.
+//
+// A value the function owns, a local or a `take` parameter, gives the field
+// up instead (mem.ownership/O12), so those cases are legal now, and reading
+// the field afterwards is E0959. What stays E0909 is a source the function
+// only borrows.
 
 import memory.Heap
 
@@ -51,7 +56,7 @@ func from_borrowed(src: Bag) -> Bag {
 
 func from_taken(take src: Bag) -> Bag {
     mut out = Bag(items: [], count: 0)
-    // ERROR: a `take` parameter's field is still a view [E0909]
+    // Legal: a `take` parameter is the caller's to give, parts too
     out.items = src.items
     return out
 }
@@ -59,9 +64,9 @@ func from_taken(take src: Bag) -> Bag {
 func from_local() -> u64 {
     let a = Bag(items: [1, 2], count: 2)
     mut out = Bag(items: [], count: 0)
-    // ERROR: a local's field is still a view [E0909]
     out.items = a.items
     out.items.push(9)
+    // ERROR: the line above moved `a.items` out, so it holds nothing [E0959]
     return a.items.len()
 }
 
@@ -78,7 +83,7 @@ func into_literal(src: Bag) -> Bag {
 }
 
 func into_taken_literal(take src: Bag) -> Bag {
-    // ERROR: a `take` parameter's field is still a view [E0909]
+    // Legal: the field moves out of a value this function owns
     return Bag(items: src.items, count: 1)
 }
 
@@ -122,7 +127,7 @@ func via_let(src: Bag) -> Bag {
 func via_let_into_literal() -> Bag {
     let a = Bag(items: [1], count: 1)
     let tmp = a.items
-    // ERROR: a local's field, named, then stored [E0909]
+    // Legal: `items` moved out, and `count` is another part
     return Bag(items: tmp, count: a.count)
 }
 
@@ -141,7 +146,7 @@ func into_closure(src: Bag) -> func() -> u64 {
 func local_into_closure() -> func() -> u64 {
     let a = Bag(items: [1], count: 1)
     let tmp = a.items
-    // ERROR: so it would own a Vec `a` still holds [E0909]
+    // ERROR: the closure would carry `a.items` twice, once in `tmp` and once in `a` [E0959]
     return || tmp.len() + a.items.len()
 }
 
@@ -179,6 +184,93 @@ extend Bad {
 
 struct Held {
     r: Vec<i64> or Bad
+}
+
+// Why the field stays: each kind of value that can't lose a part says so.
+func from_mutate(mutate src: Bag, mutate out: Vec<Vec<i64>>) {
+    // ERROR: the caller gets `src` back whole [E0909]
+    out.push(src.items)
+}
+
+// Legal: a replacement goes in before the old value goes out.
+func swapped(mutate src: Bag, mutate out: Vec<Vec<i64>>) {
+    let items = src.items
+    src.items = []
+    out.push(items)
+}
+
+func destructured_mutate(mutate src: Bag, mutate out: Vec<Vec<i64>>) {
+    let Bag(items, count) = src
+    // ERROR: a destructure of a `mutate` parameter is a view too [E0909]
+    out.push(items)
+}
+
+// A match binds its names where `let` would: out of a `mutate` parameter
+// they read the caller's fields in place.
+func matched_mutate(mutate src: Bag, mutate out: Vec<Vec<i64>>) {
+    match src {
+        // ERROR: `items` reads `src.items`, which the caller gets back [E0909]
+        Bag(items, count) => out.push(items)
+    }
+}
+
+func matched_mutate_tuple(mutate t: (Vec<i64>, i64), mutate out: Vec<Vec<i64>>) {
+    match t {
+        // ERROR: `x` reads `t.0` [E0909]
+        (x, n) => out.push(x)
+    }
+}
+
+// A payload has no field to swap into: the fix is a copy.
+func matched_payload(mutate h: Holder, mutate out: Vec<Vec<i64>>) {
+    match h {
+        // ERROR: `items` reads what `h` holds [E0909]
+        Holder.One(items) => out.push(items),
+        Holder.Zero => {}
+    }
+}
+
+// Out of a collection's element: the element is the vector's.
+func matched_element(bags: Vec<Bag>, mutate out: Vec<Vec<i64>>) {
+    match bags[0] {
+        // ERROR: `bags` still holds `bags[0].items` [E0906]
+        Bag(items, count) => out.push(items)
+    }
+}
+
+// Legal: reading what a match bound out of an element.
+func matched_element_read(bags: Vec<Bag>) -> usize {
+    match bags[0] {
+        Bag(items, count) => return items.len()
+    }
+}
+
+func from_heap(mutate out: Vec<Vec<i64>>) {
+    let h = Heap(Bag(items: [1], count: 1))
+    ensure drop(h)
+    // ERROR: a `Heap` hands out what it holds only whole [E0909]
+    out.push(h.items)
+}
+
+@resource
+struct Conn {
+    id: i64
+    buf: Vec<i64>
+}
+
+extend Conn {
+    // Legal: a resource's own `take self` method takes it apart.
+    func close(take self, mutate out: Vec<Vec<i64>>) -> i64 {
+        out.push(self.buf)
+        return self.id
+    }
+    func id_of(take self) -> i64 { return self.id }
+}
+
+func from_resource(take c: Conn, mutate out: Vec<Vec<i64>>) -> i64 {
+    // ERROR: a resource moves whole outside its own methods [E0909]
+    out.push(c.buf)
+    return c.id_of()
 }
 
 // One mistake, reported once: the field read handed to `eat`, not also the

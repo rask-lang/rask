@@ -191,7 +191,7 @@ impl Interpreter {
                 }
             }
 
-            PatternKind::Constructor { name, fields } => {
+            PatternKind::Constructor { name, fields, .. } => {
                 if let Value::Enum {
                     name: enum_name,
                     variant,

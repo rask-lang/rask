@@ -719,8 +719,19 @@ pub enum ComptimeError {
     /// means "not written yet" — a program full of them still has to compile,
     /// which is the whole point of the placeholder. The value falls back to
     /// runtime, where the same `todo()` panics.
-    #[error("not yet implemented at comptime: {0}")]
-    Unimplemented(String),
+    ///
+    /// Says where: the `todo()` itself, the function it sits in, and the call
+    /// each function on the way up was reached through, innermost first. The
+    /// block that asked for the value is the caller's to name.
+    #[error("`todo()` reached at comptime")]
+    Unimplemented {
+        /// The argument, when `todo("write the table")` gave one.
+        message: Option<String>,
+        at: rask_ast::Span,
+        /// The function holding the `todo()`; `None` in the `comptime` block itself.
+        function: Option<String>,
+        calls: Vec<ComptimeCall>,
+    },
 
     #[error("no field `{field}` on type `{ty}`")]
     NoSuchField { ty: String, field: String },
@@ -751,6 +762,13 @@ pub enum ComptimeError {
     /// empty when the condition isn't a comparison and there's nothing to show.
     #[error("{kind} failed")]
     AssertionFailed { kind: &'static str, label: String, span: rask_ast::Span },
+}
+
+/// A call a `todo()` was reached through: the function called, and the call.
+#[derive(Debug, Clone)]
+pub struct ComptimeCall {
+    pub function: String,
+    pub span: rask_ast::Span,
 }
 
 impl ComptimeError {
@@ -1631,7 +1649,7 @@ impl ComptimeInterpreter {
                 let arg_exprs: Vec<_> = args.iter().map(|a| &a.expr).collect();
                 match self.c_macros.get(&expr.id).cloned() {
                     Some(call) => self.eval_c_macro(&call, &arg_exprs)?,
-                    None => self.eval_call(func, &arg_exprs)?,
+                    None => self.eval_call(func, &arg_exprs, expr.span)?,
                 }
             }
 
@@ -2519,7 +2537,7 @@ impl ComptimeInterpreter {
         }
     }
 
-    fn eval_call(&mut self, func: &Expr, args: &[&Expr]) -> ComptimeResult<ComptimeValue> {
+    fn eval_call(&mut self, func: &Expr, args: &[&Expr], span: rask_ast::Span) -> ComptimeResult<ComptimeValue> {
         // Evaluate arguments first
         let arg_values: ComptimeResult<Vec<_>> = args.iter().map(|a| self.eval_expr(a)).collect();
         let arg_values = arg_values?;
@@ -2535,7 +2553,13 @@ impl ComptimeInterpreter {
                 None => {
                     if let Some(func_decl) = self.env.get_function(name).cloned() {
                         self.env.count_branch()?;
-                        return self.call_function(&func_decl, arg_values);
+                        return self.call_function(&func_decl, arg_values).map_err(|e| match e {
+                            ComptimeError::Unimplemented { message, at, function, mut calls } => {
+                                calls.push(ComptimeCall { function: name.to_string(), span });
+                                ComptimeError::Unimplemented { message, at, function, calls }
+                            }
+                            other => other,
+                        });
                     }
                 }
             }
@@ -2548,7 +2572,7 @@ impl ComptimeInterpreter {
             }
 
             // Check for builtin functions
-            return self.call_builtin(name, arg_values);
+            return self.call_builtin(name, arg_values, span);
         }
 
         // Static method call: Type.method(args) — e.g. Vec.new()
@@ -2644,6 +2668,13 @@ impl ComptimeInterpreter {
         self.env.pop_scope();
         self.env.pop_call();
 
+        // The innermost function a `todo()` unwinds out of is the one holding it.
+        let result = result.map_err(|e| match e {
+            ComptimeError::Unimplemented { message, at, function: None, calls } => {
+                ComptimeError::Unimplemented { message, at, function: Some(func.name.clone()), calls }
+            }
+            other => other,
+        });
         let value = result?.value();
         // The declared return type decides the width too. Without it
         // `comptime func big() -> i32 { return 2147483647 }` handed back an
@@ -2736,7 +2767,7 @@ impl ComptimeInterpreter {
         Ok(result?.value())
     }
 
-    fn call_builtin(&mut self, name: &str, args: Vec<ComptimeValue>) -> ComptimeResult<ComptimeValue> {
+    fn call_builtin(&mut self, name: &str, args: Vec<ComptimeValue>, span: rask_ast::Span) -> ComptimeResult<ComptimeValue> {
         match name {
             "panic" => {
                 let msg = if args.is_empty() {
@@ -2749,12 +2780,11 @@ impl ComptimeInterpreter {
                 Err(ComptimeError::Panic(msg))
             }
             "todo" => {
-                let msg = if let Some(ComptimeValue::String(s)) = args.first() {
-                    s.clone()
-                } else {
-                    "no message".to_string()
+                let message = match args.first() {
+                    Some(ComptimeValue::String(s)) => Some(s.clone()),
+                    _ => None,
                 };
-                Err(ComptimeError::Unimplemented(msg))
+                Err(ComptimeError::Unimplemented { message, at: span, function: None, calls: Vec::new() })
             }
             "unreachable" => {
                 let msg = if let Some(ComptimeValue::String(s)) = args.first() {
@@ -3364,7 +3394,7 @@ impl ComptimeInterpreter {
                 let lit_val = self.eval_expr(lit)?;
                 Ok(lit_val == *value)
             }
-            PatternKind::Constructor { name, fields } => {
+            PatternKind::Constructor { name, fields, .. } => {
                 if let ComptimeValue::Enum { variant, data, .. } = value {
                     if variant != name {
                         return Ok(false);

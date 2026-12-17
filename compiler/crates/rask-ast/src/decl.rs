@@ -87,7 +87,12 @@ pub enum DeclKind {
 /// methods. Attachments (`@name(args)`) type-check like construction (AN3).
 #[derive(Debug, Clone)]
 pub struct AnnotationDecl {
+    /// The name later passes know it by. A dependency's is renamed when its
+    /// package is merged (`tag` becomes `tag_libpkg`).
     pub name: String,
+    /// The name as written, when package scoping changed `name`. The reserved
+    /// names (type.annotations/AN5) are about what the author wrote.
+    pub written_name: Option<String>,
     pub name_span: Span,
     pub fields: Vec<Field>,
     pub is_pub: bool,

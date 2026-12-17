@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `v[i].1 = x` on a Vec of tuples (#2228). The interpreter treats a tuple as a
+// value, and the index-then-field write had no step that rebuilt the tuple and
+// put it back in the slot, so it failed with "cannot assign field on tuple".
+
+test "a field of a tuple in a Vec" {
+    mut v: Vec<(i64, i64)> = Vec.new()
+    v.push((1, 2))
+    v.push((3, 4))
+    v[0].1 = 40
+    assert v[0].0 == 1
+    assert v[0].1 == 40
+    assert v[1].1 == 4
+}
+
+test "a nested tuple in a Vec" {
+    mut v: Vec<(i64, (i64, i64))> = Vec.new()
+    v.push((1, (2, 3)))
+    v[0].1.0 = 20
+    assert v[0].1.0 == 20
+    assert v[0].1.1 == 3
+}
+
+test "a tuple holding a string" {
+    mut v: Vec<(string, i64)> = Vec.new()
+    v.push(("a", 1))
+    v[0].0 = "b"
+    assert v[0].0 == "b"
+    assert v[0].1 == 1
+}
+
+test "a tuple value in a Map" {
+    mut m: Map<i64, (i64, i64)> = Map.new()
+    m.insert(1, (1, 2))
+    m[1].1 = 40
+    assert m[1].0 == 1
+    assert m[1].1 == 40
+}

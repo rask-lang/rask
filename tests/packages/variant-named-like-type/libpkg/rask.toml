@@ -1,0 +1,7 @@
+schema = "rask-package@1"
+
+[package]
+name = "libpkg"
+version = "0.1.0"
+description = "A dependency whose enum variant is spelled like its struct"
+license = "MIT OR Apache-2.0"

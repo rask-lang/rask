@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// A destructure moves every part out of the tuple. Handing one part to a
+// A destructure of an owned tuple moves every part out. Handing one part to a
 // keeper used to free the rest twice when the slot was then refilled (#1876),
 // and leaked the string part (#1902). Rebinding a part with `mut` and using it
 // after the tuple's scope began to end freed it under the new name (#1870).
@@ -9,7 +9,8 @@ func mk(i: i64) -> string {
 }
 
 func destructure_then_refill(mutate t: (string, Vec<string>), mutate keep: Vec<Vec<string>>) -> string {
-    let (name, list) = t
+    let u = t
+    let (name, list) = u
     keep.push(list)
     t = (mk(5), Vec.new())
     return name

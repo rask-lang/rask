@@ -1540,39 +1540,37 @@ impl CodeGenerator {
             }
             let sig = self.rask_fn_signature(mir_fn)?;
 
-            // extern "C" functions keep their exact name for C ABI compatibility.
-            // Regular "main" is renamed to "rask_main" to avoid conflict with C runtime's main().
-            let export_name = if mir_fn.is_extern_c {
-                &mir_fn.name
-            } else if mir_fn.name == "main" {
-                "rask_main"
-            } else {
-                &mir_fn.name
-            };
-
             // Only what C reaches by name is global: `extern "C"` functions,
             // the entry point and the constants' release. Everything else is
             // local to the object. A global `write` or `read` in the program
             // was the one the linker handed the C runtime, so `sock_write`'s
             // call to libc's `write(2)` ran a Rask function instead.
-            let linkage = if mir_fn.is_extern_c
+            let exported = mir_fn.is_extern_c
                 || mir_fn.name == "main"
-                || mir_fn.name == rask_mir::CONST_FREE_FN
-            {
-                Linkage::Export
+                || mir_fn.name == rask_mir::CONST_FREE_FN;
+            let linkage = if exported { Linkage::Export } else { Linkage::Local };
+
+            // `extern "C"` functions keep their exact name for C. `main` is
+            // `rask_main`, since C's `main` is the runtime's. The rest get a
+            // symbol no C function can have: the module holds the C imports
+            // too, and a program's `floor(s: string)` under libc's `floor`
+            // was a second, clashing declaration of one symbol (#2087).
+            let export_name = if mir_fn.is_extern_c || mir_fn.name == rask_mir::CONST_FREE_FN {
+                mir_fn.name.clone()
+            } else if mir_fn.name == "main" {
+                "rask_main".to_string()
             } else {
-                Linkage::Local
+                program_fn_symbol(&mir_fn.name)
             };
 
             // C calls it with a struct by value: the exported name goes to a
             // thunk that follows C's rules, and the body keeps Rask's.
             let func_id = match self.c_entry_plan(mir_fn) {
                 Some((params, ret)) => {
-                    let export_name = export_name.to_string();
                     self.declare_c_entry(mir_fn, &export_name, &sig, params, ret)?
                 }
                 None => self.module
-                    .declare_function(export_name, linkage, &sig)
+                    .declare_function(&export_name, linkage, &sig)
                     .map_err(|e| CodegenError::CraneliftError(e.to_string()))?,
             };
 
@@ -2818,4 +2816,10 @@ pub(crate) fn piece_type(kind: rask_mir::c_call::PieceKind) -> cranelift_codegen
         PieceKind::Vector | PieceKind::F64 => types::F64,
         PieceKind::F32 => types::F32,
     }
+}
+
+/// The object symbol of a program function C doesn't call by name. The `.`
+/// keeps it out of C's namespace.
+pub(crate) fn program_fn_symbol(name: &str) -> String {
+    format!("rask_fn.{name}")
 }

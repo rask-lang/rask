@@ -79,9 +79,9 @@ pub(super) fn expand_or(pattern: &Pattern) -> Vec<Pattern> {
     let rebuilt = |kind: PatternKind| Pattern::new(pattern.id, kind, pattern.span);
     match &pattern.kind {
         PatternKind::Or(alts) => alts.iter().flat_map(expand_or).collect(),
-        PatternKind::Constructor { name, fields } => product(fields.iter().map(expand_or).collect())
+        PatternKind::Constructor { name, fields, as_type } => product(fields.iter().map(expand_or).collect())
             .into_iter()
-            .map(|fields| rebuilt(PatternKind::Constructor { name: name.clone(), fields }))
+            .map(|fields| rebuilt(PatternKind::Constructor { name: name.clone(), fields, as_type: as_type.clone() }))
             .collect(),
         PatternKind::Tuple(fields) => product(fields.iter().map(expand_or).collect())
             .into_iter()
@@ -238,7 +238,7 @@ impl<'a> MirLowerer<'a> {
         };
         let no_match = self.no_arm_matched_block();
         let merge_block = self.builder.create_block();
-        let mut result_ty = MirType::Void;
+        let mut result_ty: Option<MirType> = None;
         let result_local = self.match_result_slot(is_stmt);
 
         for (i, arm) in arms.iter().enumerate() {
@@ -310,10 +310,12 @@ impl<'a> MirLowerer<'a> {
             }
 
             let (body_val, arm_ty) = self.lower_arm_body(arm)?;
-            if i == 0 {
-                result_ty = arm_ty;
-            }
             if self.builder.current_block_unterminated() {
+                // The first arm that reaches the merge says what the value is: one
+                // that leaves (`0 => break`) has no value to give it.
+                if !self.leaves(&arm.body) {
+                    result_ty.get_or_insert(arm_ty);
+                }
                 self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
@@ -324,7 +326,7 @@ impl<'a> MirLowerer<'a> {
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: no_match }));
 
         self.builder.switch_to_block(merge_block);
-        Ok(self.match_result(result_local, result_ty))
+        Ok(self.match_result(result_local, result_ty.unwrap_or(MirType::Void)))
     }
 
     /// Match expression lowering (spec L2).
@@ -372,8 +374,9 @@ impl<'a> MirLowerer<'a> {
         }
 
         // A flat `T? or E` wears two tags, and an arm naming a union member
-        // or a variant reads two or three: neither is one switch.
-        let reaches_past_side = matches!(scrutinee_ty, MirType::Result { .. })
+        // or a variant reads two or three: neither is one switch. A variant
+        // of the enum a `T?` holds is the same, present and then the variant.
+        let reaches_past_side = matches!(scrutinee_ty, MirType::Result { .. } | MirType::Option(_))
             && arms.iter().any(|a| {
                 flatten_pattern_alternatives(&a.pattern)
                     .into_iter()
@@ -576,7 +579,7 @@ impl<'a> MirLowerer<'a> {
         // `redispatch(from)` is a block that routes the value over the rows
         // from `from` down the way the first switch did: the first of them
         // whose tag it has, else the first catch-all, else no arm.
-        let mut result_ty = MirType::Void;
+        let mut result_ty: Option<MirType> = None;
         let result_local = self.match_result_slot(is_stmt);
         // The checker's type of the scrutinee: a generic enum's payload
         // declared as a type parameter has only a placeholder in the
@@ -698,11 +701,13 @@ impl<'a> MirLowerer<'a> {
             }
 
             let (body_val, arm_ty) = self.lower_arm_body(arm)?;
-            if i == 0 {
-                result_ty = arm_ty;
-            }
 
             if self.builder.current_block_unterminated() {
+                // The first arm that reaches the merge says what the value is: one
+                // that leaves (`0 => break`) has no value to give it.
+                if !self.leaves(&arm.body) {
+                    result_ty.get_or_insert(arm_ty);
+                }
                 self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
@@ -711,7 +716,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         self.builder.switch_to_block(merge_block);
-        Ok(self.match_result(result_local, result_ty))
+        Ok(self.match_result(result_local, result_ty.unwrap_or(MirType::Void)))
     }
 
     /// Read the payloads one row's variant pattern names out of the matched
@@ -734,7 +739,7 @@ impl<'a> MirLowerer<'a> {
         let scrutinee_ty = scrutinee_ty.clone();
         let scrutinee_raw = scrutinee_raw.cloned();
         let mut field_tests: Vec<(MirOperand, MirType, Option<rask_types::Type>, Pattern)> = Vec::new();
-        if let PatternKind::Constructor { name, fields } = &pat.kind {
+        if let PatternKind::Constructor { name, fields, .. } = &pat.kind {
             // Qualified variant names like "Tagged.With" — strip the
             // enum prefix so the layout lookup matches the variant's
             // bare name (same as the PatternKind::Struct path below).
@@ -1009,7 +1014,7 @@ impl<'a> MirLowerer<'a> {
         let merge_block = self.builder.create_block();
         let no_match = self.no_arm_matched_block();
         let result_local = self.match_result_slot(is_stmt);
-        let mut result_ty = MirType::Void;
+        let mut result_ty: Option<MirType> = None;
 
         // Arms are tried in order, each a test and then its guard; either
         // failing moves on to the next arm. A guard used to be dropped here,
@@ -1064,10 +1069,12 @@ impl<'a> MirLowerer<'a> {
             }
 
             let (body_val, arm_ty) = self.lower_arm_body(arm)?;
-            if i == 0 || result_ty == MirType::Void {
-                result_ty = arm_ty;
-            }
             if self.builder.current_block_unterminated() {
+                // The first arm that reaches the merge says what the value is: one
+                // that leaves (`0 => break`) has no value to give it.
+                if !self.leaves(&arm.body) {
+                    result_ty.get_or_insert(arm_ty);
+                }
                 self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
             }
@@ -1077,7 +1084,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         self.builder.switch_to_block(merge_block);
-        Ok(self.match_result(result_local, result_ty))
+        Ok(self.match_result(result_local, result_ty.unwrap_or(MirType::Void)))
     }
 
     /// Lower match with tuple patterns.
@@ -1113,15 +1120,8 @@ impl<'a> MirLowerer<'a> {
                 let mut result = Vec::with_capacity(field_tys.len());
                 for (i, field_ty) in field_tys.iter().enumerate() {
                     let field_local = self.builder.alloc_temp(field_ty.clone());
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                        dst: field_local,
-                        rvalue: MirRValue::Field {
-                            base: op.clone(),
-                            field_index: i as u32,
-                            byte_offset: None,
-                            access: FieldAccess::Word,
-                        },
-                    }));
+                    let rvalue = self.tuple_part(op.clone(), field_tys, i);
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: field_local, rvalue }));
                     result.push((MirOperand::Local(field_local), field_ty.clone()));
                 }
                 result
@@ -1140,7 +1140,7 @@ impl<'a> MirLowerer<'a> {
 
         let merge_block = self.builder.create_block();
         let result_local = self.match_result_slot(is_stmt);
-        let mut result_ty = MirType::Void;
+        let mut result_ty: Option<MirType> = None;
 
         // One row per alternative of each arm's or-pattern, `(A | B, C)` being
         // `(A, C)` and `(B, C)`. A row whose test fails tries the next row;
@@ -1272,16 +1272,20 @@ impl<'a> MirLowerer<'a> {
             }
 
             let (body_val, arm_ty) = self.lower_arm_body(arm)?;
-            if i == 0 { result_ty = arm_ty; }
 
             if self.builder.current_block_unterminated() {
+                // The first arm that reaches the merge says what the value is: one
+                // that leaves (`0 => break`) has no value to give it.
+                if !self.leaves(&arm.body) {
+                    result_ty.get_or_insert(arm_ty);
+                }
                 self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
             }
         }
 
         self.builder.switch_to_block(merge_block);
-        Ok(self.match_result(result_local, result_ty))
+        Ok(self.match_result(result_local, result_ty.unwrap_or(MirType::Void)))
     }
 
     /// Chain lowering for scalar (int/char) matches that include range patterns.
@@ -1306,7 +1310,7 @@ impl<'a> MirLowerer<'a> {
         let arm_body_blocks: Vec<BlockId> =
             arms.iter().map(|_| self.builder.create_block()).collect();
         let result_local = self.match_result_slot(is_stmt);
-        let mut result_ty = MirType::Void;
+        let mut result_ty: Option<MirType> = None;
 
         let no_match = self.no_arm_matched_block();
         for (i, arm) in arms.iter().enumerate() {
@@ -1369,11 +1373,13 @@ impl<'a> MirLowerer<'a> {
             }
 
             let (body_val, arm_ty) = self.lower_arm_body(arm)?;
-            if i == 0 {
-                result_ty = arm_ty;
-            }
 
             if self.builder.current_block_unterminated() {
+                // The first arm that reaches the merge says what the value is: one
+                // that leaves (`0 => break`) has no value to give it.
+                if !self.leaves(&arm.body) {
+                    result_ty.get_or_insert(arm_ty);
+                }
                 self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
@@ -1386,7 +1392,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         self.builder.switch_to_block(merge_block);
-        Ok(self.match_result(result_local, result_ty))
+        Ok(self.match_result(result_local, result_ty.unwrap_or(MirType::Void)))
     }
 
     /// Test each field of a struct pattern that can fail, in order, branching
@@ -1493,7 +1499,7 @@ impl<'a> MirLowerer<'a> {
         let merge_block = self.builder.create_block();
         let arm_body_blocks: Vec<BlockId> = arms.iter().map(|_| self.builder.create_block()).collect();
         let result_local = self.match_result_slot(is_stmt);
-        let mut result_ty = MirType::Void;
+        let mut result_ty: Option<MirType> = None;
 
         let no_match = self.no_arm_matched_block();
         for (i, arm) in arms.iter().enumerate() {
@@ -1553,9 +1559,13 @@ impl<'a> MirLowerer<'a> {
             }
 
             let (body_val, arm_ty) = self.lower_arm_body(arm)?;
-            if i == 0 { result_ty = arm_ty; }
 
             if self.builder.current_block_unterminated() {
+                // The first arm that reaches the merge says what the value is: one
+                // that leaves (`0 => break`) has no value to give it.
+                if !self.leaves(&arm.body) {
+                    result_ty.get_or_insert(arm_ty);
+                }
                 self.assign_arm_result(result_local, body_val, arm.body.span);
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
@@ -1568,7 +1578,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         self.builder.switch_to_block(merge_block);
-        Ok(self.match_result(result_local, result_ty))
+        Ok(self.match_result(result_local, result_ty.unwrap_or(MirType::Void)))
     }
 
     /// Emit a boolean test for a non-Or pattern and branch accordingly.
@@ -1815,35 +1825,7 @@ impl<'a> MirLowerer<'a> {
                 self.builder.note_dropped_part(part);
             }
         }
-        // `rows.find(…)? as m`, `State.Running(job) =>` over `self.state`,
-        // `Vec as w =>` over `h.v`: a payload that isn't Copy is what the
-        // scrutinee views. A type arm went without, so `eat(w)` freed a
-        // vector `h.v` still held (#2237).
-        let named: Vec<(&str, rask_ast::Span)> = match &pattern.kind {
-            rask_ast::expr::PatternKind::Constructor { fields, .. } => fields
-                .iter()
-                .filter_map(|p| match &p.kind {
-                    rask_ast::expr::PatternKind::Ident(name) => Some((name.as_str(), p.span)),
-                    _ => None,
-                })
-                .collect(),
-            rask_ast::expr::PatternKind::TypePat { binding: Some(name), .. } => vec![(name.as_str(), pattern.span)],
-            _ => Vec::new(),
-        };
-        if let Some(from) = self.expr_views.get(&scrutinee.id).copied().filter(|_| !named.is_empty()) {
-            let mut copies = Vec::new();
-            if let Some(ty) = checked.as_ref() {
-                self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut copies);
-            }
-            copies.retain(|(_, t)| self.ctx.is_copy(t));
-            for (name, at) in named {
-                if copies.iter().any(|(n, _)| n == name) {
-                    continue;
-                }
-                let Some((bound, _)) = self.locals.get(name).cloned() else { continue };
-                self.carry_view(bound, name, &MirOperand::Local(from), at);
-            }
-        }
+        self.view_bindings(pattern, scrutinee, scrutinee_ty, checked.as_ref());
         if let Some(ty) = checked.as_ref().filter(|t| !matches!(t, Type::Result { .. })) {
             if !matches!(pattern.kind, rask_ast::expr::PatternKind::Ident(_)) {
                 let mut bound = Vec::new();
@@ -1871,6 +1853,65 @@ impl<'a> MirLowerer<'a> {
             if let Some((local, _)) = self.locals.get(&name).cloned() {
                 self.retain_bound_copy(local, &ty);
             }
+        }
+    }
+
+    /// Names a pattern binds out of storage something else keeps view that
+    /// storage, as `let (a, b) = …` does there: handing one on would leave
+    /// the keeper holding it too. `rows.find(…)? as m`, `State.Running(job)`
+    /// over `self.state`, `Pq(a, b)` over `v[0]`, over `let e = o.inner` or
+    /// over a `mutate` parameter. A struct or tuple part views the field it
+    /// reads (`v[0].a`); a payload views what the scrutinee views, under
+    /// its bound name.
+    fn view_bindings(&mut self, pattern: &Pattern, scrutinee: &Expr, scrutinee_ty: &MirType, checked: Option<&Type>) {
+        if matches!(pattern.kind, rask_ast::expr::PatternKind::Ident(_)) {
+            return;
+        }
+        let Some(ty) = checked else { return };
+        let carried = self
+            .viewing_local(scrutinee)
+            .and_then(|t| self.builder.view(t))
+            .filter(|v| !matches!(v.kind, crate::ViewKind::Box))
+            .cloned();
+        // A payload is judged here out of a view or a `mutate` parameter;
+        // out of a borrowed one the move check reports it (E0899).
+        let mut payloads = carried.is_some();
+        let held = carried.or_else(|| {
+            let ExprKind::Ident(root) = &scrutinee.kind else { return None };
+            let &(l, _) = self.locals.get(root)?;
+            payloads = self.builder.mutate_param(l);
+            self.builder.lent(l).then(|| crate::View {
+                path: root.clone(),
+                root: root.clone(),
+                ty: String::new(),
+                at: scrutinee.span,
+                bound: None,
+                mutable: false,
+                kind: crate::ViewKind::Field,
+            })
+        });
+        let Some(held) = held else { return };
+        let mut bound = Vec::new();
+        self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut bound);
+        let mut fields = Vec::new();
+        self.bound_field_paths(pattern, ty, &held.path, &mut fields);
+        for (name, t) in bound {
+            if self.ctx.is_copy(&t) || self.ctx.type_defs.is_linear_value(&t) || self.ctx.is_link_type(&t) {
+                continue;
+            }
+            let Some(&(local, _)) = self.locals.get(&name) else { continue };
+            if self.builder.is_own_copy(local) {
+                continue;
+            }
+            // A payload has no place of its own to write: the name is how
+            // the program reaches it.
+            let field = fields.iter().find(|(n, _)| *n == name).map(|(_, p)| p.clone());
+            if field.is_none() && !payloads {
+                continue;
+            }
+            let path = field.unwrap_or_else(|| name.clone());
+            let ty = self.ctx.type_defs.display_type_names(&t).to_string();
+            self.builder.note_view(local, crate::View { path, ty, bound: Some((name, pattern.span)), ..held.clone() });
         }
     }
 
@@ -2043,7 +2084,7 @@ impl<'a> MirLowerer<'a> {
                     }
                 }
             }
-            PatternKind::Constructor { name, fields } => {
+            PatternKind::Constructor { name, fields, .. } => {
                 let Some((_, payload)) = self.enum_variant_payload(ty, name) else { return };
                 for (index, (pat, t)) in fields.iter().zip(payload.iter()).enumerate() {
                     if matches!(pat.kind, PatternKind::Wildcard) {
@@ -2117,31 +2158,70 @@ impl<'a> MirLowerer<'a> {
         let mut bound = Vec::new();
         self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut bound);
         let names: Vec<String> = bound.into_iter().map(|(n, _)| n).collect();
-        self.note_parts_named(scrutinee, &names, pattern.span);
+        // `match p { Pq(a, b) => … }`: `a` is `p.a`, a field that can be
+        // refilled on its own. A payload or an optional's value has no
+        // such place, so its name stays the name.
+        let mut fields = Vec::new();
+        if let Some(place) = Self::place_written(scrutinee) {
+            self.bound_field_paths(pattern, ty, &place, &mut fields);
+        }
+        self.note_parts_shown(scrutinee, &names, pattern.span, &fields);
     }
 
     /// Record `names`, just bound out of `scrutinee`, as parts of the
     /// variable whose storage `scrutinee` reads.
     pub(super) fn note_parts_named(&mut self, scrutinee: &Expr, names: &[String], at: rask_ast::Span) {
+        self.note_parts_shown(scrutinee, names, at, &[]);
+    }
+
+    fn note_parts_shown(&mut self, scrutinee: &Expr, names: &[String], at: rask_ast::Span, fields: &[(String, String)]) {
         let Some((var, root, from)) = self.part_root(scrutinee) else { return };
         for bound_name in names {
             let Some(&(local, _)) = self.locals.get(bound_name) else { continue };
             if local != var {
-                self.builder.note_part(crate::Part { local, root, from: from.clone(), at, shown: None, whole: false });
+                let shown = fields.iter().find(|(n, _)| n == bound_name).map(|(_, path)| path.clone());
+                self.builder.note_part(crate::Part { local, root, from: from.clone(), at, shown });
             }
         }
     }
 
-    /// `if o? as t` on a variable `o`: `t` is all `o` holds, so giving `t`
-    /// away empties `o`, and a later `o!` reads nothing (#2251).
-    pub(super) fn note_whole_payload(&mut self, scrutinee: &Expr, name: &str) {
-        let ExprKind::Ident(var) = &scrutinee.kind else { return };
-        let Some(&(root, _)) = self.locals.get(var) else { return };
-        let Some(&(local, _)) = self.locals.get(name) else { return };
-        if local == root || self.builder.part(root).is_some() {
-            return;
+    /// `p`, `p.inner`: a place written as a variable and its fields.
+    fn place_written(expr: &Expr) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Ident(name) => Some(name.clone()),
+            ExprKind::Field { object, field } => Some(format!("{}.{field}", Self::place_written(object)?)),
+            _ => None,
         }
-        self.builder.mark_whole_part(local, root);
+    }
+
+    /// The field path each name `pattern` binds reads, through struct and
+    /// tuple patterns only: `Pq(a, b)` against `p` gives `a` → `p.a`.
+    fn bound_field_paths(&self, pattern: &rask_ast::expr::Pattern, ty: &rask_types::Type, place: &str, out: &mut Vec<(String, String)>) {
+        use rask_ast::expr::PatternKind;
+        match &pattern.kind {
+            PatternKind::Ident(name) if !self.pattern_names_variant(pattern) => out.push((name.clone(), place.to_string())),
+            PatternKind::Constructor { name, fields, .. } if self.enum_variant_payload(ty, name).is_none() => {
+                let Some(named) = self.struct_fields_of(ty) else { return };
+                for (pat, (field, field_ty)) in fields.iter().zip(named.iter()) {
+                    self.bound_field_paths(pat, field_ty, &format!("{place}.{field}"), out);
+                }
+            }
+            PatternKind::Struct { name, fields, .. } if self.enum_variant_payload(ty, name).is_none() => {
+                let Some(named) = self.struct_fields_of(ty) else { return };
+                for (field, pat) in fields {
+                    if let Some((_, field_ty)) = named.iter().find(|(n, _)| n == field) {
+                        self.bound_field_paths(pat, field_ty, &format!("{place}.{field}"), out);
+                    }
+                }
+            }
+            PatternKind::Tuple(pats) => {
+                let rask_types::Type::Tuple(elems) = ty else { return };
+                for (i, (pat, elem)) in pats.iter().zip(elems.iter()).enumerate() {
+                    self.bound_field_paths(pat, elem, &format!("{place}.{i}"), out);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// `local` holds `forced!`'s payload, read where `forced` keeps it. For
@@ -2156,7 +2236,7 @@ impl<'a> MirLowerer<'a> {
             self.builder.note_moving(local, cause);
         }
         let shown = format!("{}!", Self::held_name(forced));
-        self.builder.note_part(crate::Part { local, root, from, at, shown: Some(shown), whole: false });
+        self.builder.note_part(crate::Part { local, root, from, at, shown: Some(shown) });
     }
 
     /// The variable whose storage `scrutinee` reads (`s` for `s.val[0]`),
@@ -2191,7 +2271,7 @@ impl<'a> MirLowerer<'a> {
                     out.push((name.clone(), ty.clone()));
                 }
             }
-            PatternKind::Constructor { name, fields } => {
+            PatternKind::Constructor { name, fields, .. } => {
                 let Some((_, payload)) = self.enum_variant_payload(ty, name) else { return };
                 for (pat, field_ty) in fields.iter().zip(payload.iter()) {
                     let field_mir = self.ctx.type_to_mir(field_ty);

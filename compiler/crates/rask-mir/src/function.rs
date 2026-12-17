@@ -4,7 +4,7 @@
 
 use crate::{MirStmt, MirTerminator, MirType};
 
-/// A field moved out ahead of its refill (`MirFunction::field_moves`).
+/// A part moved out by a read (`MirFunction::field_moves`).
 #[derive(Debug, Clone)]
 pub struct FieldMove {
     /// The field as written: `p.names`.
@@ -190,9 +190,6 @@ pub struct Part {
     pub at: rask_ast::Span,
     /// How the source writes a part with no name of its own (`r!`).
     pub shown: Option<String>,
-    /// The binding is all `root` holds (`if o? as t`): handing it on leaves
-    /// `root` empty, the same as handing on `root`.
-    pub whole: bool,
 }
 
 /// `for x in v`, `for (k, b) in m`: a name bound to a copy of an element the
@@ -382,10 +379,10 @@ pub struct MirFunction {
     pub holds: Vec<Hold>,
     /// The names `for` loops bind to elements their collection keeps.
     pub loop_items: Vec<LoopItem>,
-    /// Addresses of a tuple element, `a = t + 8`, mapped to the tuple's
-    /// local and the element: `let (x, y) = t` takes each element out
-    /// through one, which pays that element's debt (`field_debts`).
-    pub part_addrs: std::collections::BTreeMap<LocalId, (LocalId, u32)>,
+    /// Addresses of a part, `a = t + 8`, mapped to the variable holding it
+    /// and the field indices down to it: `let ((x, y), n) = t` takes each
+    /// part out through one, which pays that part's debt (`field_debts`).
+    pub part_addrs: std::collections::BTreeMap<LocalId, (LocalId, Vec<u32>)>,
     /// Names a pattern bound out of another variable's storage.
     pub parts: Vec<Part>,
     /// Where `discard x` or `drop(x)` released a value: the span of the
@@ -405,6 +402,10 @@ pub struct MirFunction {
     /// is read, ahead of the store that builds the literal, or the field
     /// `take self.link` reads before it leaves `none` behind.
     pub taking_temps: std::collections::BTreeSet<LocalId>,
+    /// An `if`'s, `match`'s or `if`-pattern's result local. Each branch that
+    /// reaches the end hands its value into it, even when only one does:
+    /// `let t = if c { mk(1) } else { return }` moves `mk(1)` into it.
+    pub branch_results: std::collections::BTreeSet<LocalId>,
     /// Temporaries holding a linear field read, with the path as written
     /// (`p.a`, for messages). Handing one on gives that part of the
     /// variable away; handing on a Copy field's value gives nothing.
@@ -425,13 +426,11 @@ pub struct MirFunction {
     /// after the binding, by block and position: while they run, what holds
     /// the box may not be given away or written over.
     pub box_scopes: std::collections::BTreeMap<LocalId, Vec<(BlockId, usize)>>,
-    /// Field reads that move the value out ahead of a refill (`let old =
-    /// p.f` before `p.f = …`, mem.parameters/PM7), by the local the take
-    /// lands in. Until the refill the field is empty: nothing may read it.
+    /// Parts moved out of a value by a read, by the local the take lands
+    /// in: `let old = p.f` before `p.f = …` (mem.parameters/PM7), and each
+    /// part `let (n, list) = t` binds. Until the part is assigned again it
+    /// is empty: nothing may read it (mem.ownership/O13).
     pub field_moves: std::collections::BTreeMap<LocalId, FieldMove>,
-    /// `let (a, b) = t` that takes a part of `t`: the last name bound, to the
-    /// tuple it was bound from. The destructure hands all of `t` on.
-    pub destructures: std::collections::BTreeMap<LocalId, LocalId>,
     /// `mut x = if c { b.items } else { … }`: a `mut` name bound to a value
     /// that may be a view, with where it was bound. The view check refuses
     /// one that is, as it does `mut x = b.items`.

@@ -110,10 +110,9 @@ impl TypeChecker {
             StmtKind::Return(_) => Some(Leaves::Return),
             StmtKind::Break { .. } => Some(Leaves::Break),
             StmtKind::Continue(_) => Some(Leaves::Continue),
-            // A `break` anywhere inside counts as a way out, even one that
-            // leaves an inner loop: a warning that is sometimes missed beats
-            // one that is sometimes wrong.
-            StmtKind::Loop { body, .. } => (!Self::contains_break(body)).then_some(Leaves::EndlessLoop),
+            StmtKind::Loop { label, body } => {
+                (!Self::loop_can_break(label.as_deref(), body)).then_some(Leaves::EndlessLoop)
+            }
             StmtKind::Expr(e)
             | StmtKind::Let { init: e, .. }
             | StmtKind::Mut { init: e, .. }
@@ -149,21 +148,46 @@ impl TypeChecker {
         }
     }
 
-    fn contains_break(body: &[Stmt]) -> bool {
-        struct Finder(bool);
-        impl<'a> rask_ast::visit::Visit<'a> for Finder {
-            fn expr(&mut self, _: &'a Expr) -> bool {
-                !self.0
+    /// Can a `break` leave the loop with this label and body? An unlabeled
+    /// `break` counts unless a nested loop catches it; a labeled one counts
+    /// when it names this loop. A closure's body is another function, so a
+    /// `break` there leaves nothing out here.
+    pub(super) fn loop_can_break(label: Option<&str>, body: &[Stmt]) -> bool {
+        struct Finder<'l> {
+            label: Option<&'l str>,
+            nested: bool,
+            found: bool,
+        }
+        impl<'a> rask_ast::visit::Visit<'a> for Finder<'_> {
+            fn expr(&mut self, e: &'a Expr) -> bool {
+                !self.found && !matches!(e.kind, ExprKind::Closure { .. })
             }
             fn stmt(&mut self, s: &'a Stmt) -> bool {
-                if matches!(s.kind, StmtKind::Break { .. }) {
-                    self.0 = true;
+                match &s.kind {
+                    StmtKind::Break { label: None, .. } if !self.nested => self.found = true,
+                    StmtKind::Break { label: Some(l), .. } if self.label == Some(l.as_str()) => {
+                        self.found = true
+                    }
+                    StmtKind::Loop { .. }
+                    | StmtKind::While { .. }
+                    | StmtKind::WhileLet { .. }
+                    | StmtKind::For { .. }
+                    | StmtKind::ComptimeFor { .. }
+                        if !self.nested =>
+                    {
+                        // Inside an inner loop only a labeled `break` reaches out.
+                        let mut inner = Finder { label: self.label, nested: true, found: false };
+                        rask_ast::visit::visit_stmt(s, &mut inner);
+                        self.found |= inner.found;
+                        return false;
+                    }
+                    _ => {}
                 }
-                !self.0
+                !self.found
             }
         }
-        let mut f = Finder(false);
+        let mut f = Finder { label, nested: false, found: false };
         rask_ast::visit::visit_body(body, &mut f);
-        f.0
+        f.found
     }
 }

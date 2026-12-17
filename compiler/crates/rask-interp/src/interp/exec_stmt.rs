@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //! Statement execution.
 
-use rask_ast::expr::ExprKind;
+use rask_ast::expr::{ExprKind, PatternKind};
 use rask_ast::stmt::{ForBinding, Stmt, StmtKind};
 use rask_ast::ty::TypeExpr;
 
@@ -75,15 +75,19 @@ impl Interpreter {
                 Ok(Value::Unit)
             }
 
-            StmtKind::MutTuple { patterns, init } => {
+            // `let (n, list) = t` takes the parts out of a tuple this frame
+            // owns. Out of one it only borrows (a `mutate` parameter, a `with`
+            // binding, a capture of a closure that stays in its frame) it
+            // reads them, as `let list = t.1` does: emptying it handed the
+            // owner back nothing.
+            StmtKind::MutTuple { patterns, init } | StmtKind::LetTuple { patterns, init } => {
+                let moves_from = self.pending_moves.len();
                 let value = self.eval_owned(init)?;
-                self.destructure_tuple_pats(patterns, value)
-                    .map_err(|e| RuntimeDiagnostic::new(e, stmt.span))?;
-                Ok(Value::Unit)
-            }
-
-            StmtKind::LetTuple { patterns, init } => {
-                let value = self.eval_owned(init)?;
+                if matches!(&init.kind, ExprKind::Ident(name) if self.env.borrows(name)) {
+                    self.pending_moves.truncate(moves_from);
+                } else if let Some((whole, ty)) = self.moved_whole(init, moves_from) {
+                    self.move_tuple_parts(patterns, whole, &ty);
+                }
                 self.destructure_tuple_pats(patterns, value)
                     .map_err(|e| RuntimeDiagnostic::new(e, stmt.span))?;
                 Ok(Value::Unit)
@@ -94,7 +98,15 @@ impl Interpreter {
             // into the current scope. On a miss the guard's else runs and
             // diverges, so its control flow carries out of here.
             StmtKind::LetPattern { pattern, init, else_branch, .. } => {
+                let moves_from = self.pending_moves.len();
                 let value = self.eval_owned(init)?;
+                if let (PatternKind::Struct { fields, .. }, None) = (&pattern.kind, else_branch) {
+                    if fields.iter().all(|(_, p)| matches!(p.kind, PatternKind::Ident(_))) {
+                        if let Some((whole, ty)) = self.moved_whole(init, moves_from) {
+                            self.move_struct_parts(fields, whole, &ty);
+                        }
+                    }
+                }
                 let Some(bindings) = self.match_pattern(pattern, &value) else {
                     if let Some(else_branch) = else_branch {
                         self.eval_expr(else_branch)?;
@@ -393,7 +405,16 @@ impl Interpreter {
                             in_bounds(i)?;
                             let item = v.lock().unwrap()[i].clone();
                             self.env.push_scope();
-                            self.define_for_binding(binding, item);
+                            // The item is the vector's element, lent to the body
+                            // and written back after it, so a read that would
+                            // move it (`let (n, list) = item`) leaves it whole.
+                            match binding {
+                                ForBinding::Single(name) => self.env.define_lent(
+                                    name.clone(),
+                                    crate::env::Slot::Var(std::sync::Arc::new(std::sync::Mutex::new(item))),
+                                ),
+                                _ => self.define_for_binding(binding, item),
+                            }
                             let outcome = self.exec_stmts(body);
                             // Write back however the body ended. It used to be
                             // written three times — once each for break, continue
@@ -753,8 +774,6 @@ impl Interpreter {
             let Some(e) = e else { return Ok(None) };
             match this.eval_expr(e)? {
                 Value::Float(f, _) => Ok(Some(f)),
-                // A whole-number literal the checker took as a float.
-                Value::Int(n, _) => Ok(Some(n as f64)),
                 v => Err(RuntimeDiagnostic::new(
                     RuntimeError::TypeError(format!("float range bound is {}", v.type_name())),
                     e.span,

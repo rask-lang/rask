@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A parse trims Unicode whitespace and reads floats by Rust's rules, on both
+// backends. Native trimmed only space, tab, newline and return, so a leading
+// vertical tab or a non-breaking space made `parse` fail there; it took `0x10`
+// as a float through `strtod`, and called `1e400` out of range where the
+// interpreter gave infinity.
+
+func int_or(s: string, d: i64) -> i64 {
+    let r = s.parse<i64>()
+    if r is i64 as v { return v }
+    return d
+}
+
+func float_or(s: string, d: f64) -> f64 {
+    let r = s.parse<f64>()
+    if r is f64 as v { return v }
+    return d
+}
+
+test "whitespace of every kind is trimmed" {
+    assert int_or("\u{b}5", -1) == 5
+    assert int_or("5\u{c}", -1) == 5
+    assert int_or("\u{a0}7\u{a0}", -1) == 7
+    assert float_or("\u{3000}2.5", -1.0) == 2.5
+}
+
+test "floats read as Rust reads them" {
+    assert float_or("0x10", -1.0) == -1.0
+    assert float_or("nan(1)", -1.0) == -1.0
+    assert float_or("1e", -1.0) == -1.0
+    assert float_or("1e400", 0.0) > 1.0e308
+    assert float_or("-Infinity", 0.0) < -1.0e308
+    assert float_or("1e-400", -1.0) == 0.0
+    assert float_or("5.", -1.0) == 5.0
+    assert float_or(".5", -1.0) == 0.5
+}

@@ -123,6 +123,7 @@ pub struct Resolver {
     /// The program's imports, for the unused-import warning
     /// (tool.warnings/W1).
     program_imports: Vec<crate::ProgramImport>,
+    glob_imports: Vec<crate::GlobImport>,
     /// Each name the program's code refers to, with the package the
     /// reference is in. An import counts as used when its package names it.
     /// Package-wide rather than per file, because that's how far an import
@@ -168,6 +169,7 @@ impl Resolver {
             write_only: HashSet::new(),
             allow_unused_variable: false,
             program_imports: Vec::new(),
+            glob_imports: Vec::new(),
             used_names: HashSet::new(),
             else_hidden_names: Vec::new(),
         };
@@ -617,6 +619,7 @@ impl Resolver {
                 field_type_pattern_names: resolver.field_type_pattern_names,
                 unused_locals,
                 unused_imports,
+                glob_imports: resolver.glob_imports,
             })
         } else {
             resolver.drop_failed_import_uses();
@@ -1450,6 +1453,12 @@ impl Resolver {
         if let Err(e) = self.scopes.define(interface_decl.name.clone(), sym_id, span) {
             self.errors.push(e);
         }
+        // Like a stdlib struct or enum: `import fmt.Debug` meets this symbol
+        // and has to know it is the stdlib's own, not the program's, or the
+        // import collides with the very interface it names (#2243).
+        if self.stdlib_mode {
+            self.stdlib_symbols.insert(sym_id);
+        }
     }
 
     // =========================================================================
@@ -1464,12 +1473,7 @@ impl Resolver {
             return;
         }
 
-        if import_decl.is_glob {
-            eprintln!(
-                "warning: glob import `import {}.*` - imports all public symbols",
-                path.join(".")
-            );
-        }
+        self.record_glob_import(import_decl, span);
 
         // The package the path names, from the package this file is in:
         // `import pa.sub` binds `sub` (IM2), and so does `import sub` inside
@@ -1745,9 +1749,11 @@ impl Resolver {
             // every other module needed one (#780).
             if !self.stdlib_mode {
                 self.imported_symbols.insert(binding_name.clone());
-                // A type or a module namespace is a name IM8 protects. A
-                // function (`import async.spawn`) or an enum variant is not.
+                // A type, an interface or a module namespace is a name IM8
+                // protects. A function (`import async.spawn`) or an enum
+                // variant is not.
                 let is_type = rask_stdlib::modules::exports_type(pkg_name, symbol_name)
+                    || rask_stdlib::modules::exports_interface(pkg_name, symbol_name)
                     || crate::symbol::module_builtin_type(pkg_name, symbol_name).is_some()
                     || crate::is_builtin_module(symbol_name);
                 if is_type {
@@ -2082,6 +2088,17 @@ impl Resolver {
         });
         for (name, span) in uses {
             self.note_use(&name, span);
+        }
+    }
+
+    /// Keep a glob import for its warning (modules/IM6). A dependency's own
+    /// globs are its author's to hear about, and the stdlib's never reach the
+    /// program.
+    fn record_glob_import(&mut self, import_decl: &ImportDecl, span: Span) {
+        let other_package = self.current_package.is_some()
+            && self.package_of(span) != self.current_package;
+        if import_decl.is_glob && !self.stdlib_mode && !other_package {
+            self.glob_imports.push(crate::GlobImport { path: import_decl.path.clone(), span });
         }
     }
 
@@ -3232,7 +3249,7 @@ impl Resolver {
             PatternKind::Literal(expr) => {
                 self.resolve_expr(expr);
             }
-            PatternKind::Constructor { name, fields } => {
+            PatternKind::Constructor { name, fields, .. } => {
                 self.note_use(name, pattern.span);
                 for field_pattern in fields {
                     self.resolve_pattern(field_pattern, mutable);
@@ -4070,6 +4087,7 @@ mod tests {
             id: NodeId(240),
             kind: DeclKind::Annotation(AnnotationDecl {
                 name: name.to_string(),
+                written_name: None,
                 name_span: Span::new(0, 0),
                 fields: vec![Field {
                     name: "max".to_string(),

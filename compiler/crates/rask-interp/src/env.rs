@@ -128,6 +128,10 @@ struct Scope {
     /// Names bound to storage this frame borrows from its caller: a `mutate`
     /// parameter, or a closure's capture of one.
     lent: HashSet<String>,
+    /// Names bound to storage this scope reads through but doesn't own: a
+    /// capture of a closure that stays in its frame, or a `with` binding.
+    /// Unlike `lent`, a closure that outlives the frame copies these.
+    borrowed: HashSet<String>,
 }
 
 /// The environment holding variable bindings.
@@ -194,6 +198,7 @@ impl Environment {
         // Redefining in the same scope replaces the binding; the index already
         // has an entry for it and must not get a second one.
         scope.lent.remove(&name);
+        scope.borrowed.remove(&name);
         if scope.bindings.insert(name.clone(), cell).is_none() {
             self.defined_at.entry(name).or_default().push(index);
         }
@@ -208,6 +213,23 @@ impl Environment {
         if let Some(scope) = self.scopes.last_mut() {
             scope.lent.insert(name);
         }
+    }
+
+    /// Bind a name to storage read through, not owned: see `Scope::borrowed`.
+    pub fn define_borrowed(&mut self, name: String, cell: Slot) {
+        self.define_slot(name.clone(), cell);
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.borrowed.insert(name);
+        }
+    }
+
+    /// Whether this frame doesn't own what `name` holds, so taking a part
+    /// out of it (`let (n, list) = t`) reads the part instead.
+    pub fn borrows(&self, name: &str) -> bool {
+        let Some(index) = self.defined_at.get(name).and_then(|ix| ix.last()) else {
+            return false;
+        };
+        self.scopes.get(*index).is_some_and(|s| s.lent.contains(name) || s.borrowed.contains(name))
     }
 
     /// Whether the innermost binding of `name` is borrowed storage.

@@ -158,9 +158,16 @@ impl Shapes {
 
     /// A bare name both a struct with fields and some variant go by.
     fn struct_or_variant(&self, name: &str) -> bool {
-        !name.contains('.')
-            && self.structs.get(name).is_some_and(|f| !f.is_empty())
-            && (self.named_variants.contains_key(name) || self.positional_variants.contains(name))
+        self.struct_and_variant(name, name)
+    }
+
+    /// `ty` is a struct with fields and `variant` is a bare variant name. They
+    /// are spelled alike unless a package's rename gave the struct a new name
+    /// (`Constructor::as_type`).
+    fn struct_and_variant(&self, variant: &str, ty: &str) -> bool {
+        !variant.contains('.')
+            && self.structs.get(ty).is_some_and(|f| !f.is_empty())
+            && (self.named_variants.contains_key(variant) || self.positional_variants.contains(variant))
     }
 
     /// `Enum.Variant`: that variant's fields, if `path` names one.
@@ -421,8 +428,12 @@ impl Construct<'_> {
     }
 
     fn convert(&mut self, p: &mut Pattern, at: Span) {
-        let PatternKind::Constructor { name, fields } = &mut p.kind else { return };
-        if self.shapes.struct_or_variant(name) {
+        let PatternKind::Constructor { name, fields, as_type } = &mut p.kind else { return };
+        let ambiguous = match as_type {
+            Some(ty) => self.shapes.struct_and_variant(name, ty),
+            None => self.shapes.struct_or_variant(name),
+        };
+        if ambiguous {
             return;
         }
         let path: Vec<String> = name.split('.').map(str::to_string).collect();

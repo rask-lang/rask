@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `import fmt.Debug` imports the interface, it doesn't collide with it (#2243).
+//
+// The stdlib's interfaces weren't marked as the stdlib's own when they were
+// declared, so an import that named one met it in scope and took it for the
+// program's: "E0208 `Debug` is already in scope from `fmt`".
+
+import fmt.Debug
+
+struct Point {
+    x: i64
+    y: i64
+}
+
+extend Point {
+    func debug(self) -> string {
+        return "P({self.x}, {self.y})"
+    }
+}
+
+func show<T: Debug>(v: T) -> string {
+    return v.debug()
+}
+
+test "an interface imported by name is the stdlib's" {
+    assert show(Point(x: 1, y: 2)) == "P(1, 2)"
+}
+
+func main() {}

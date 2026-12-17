@@ -1552,8 +1552,8 @@ fn error_namespace_rules() {
         );
     }
     assert_eq!(
-        out.matches("error[").count(), 8,
-        "eight errors, no more: {}", out,
+        out.matches("error[").count(), 9,
+        "nine errors, no more: {}", out,
     );
 }
 
@@ -3152,9 +3152,10 @@ fn error_flow_through_shapes() {
     assert_eq!(out.matches("error[E0879]").count(), 2, "lookup escapes: {}", out);
     assert_eq!(out.matches("error[E0379]").count(), 3, "link escapes, one per link: {}", out);
     // A closure over a dying local: through an `if`, inside a tuple literal,
-    // and carried in a bound tuple then returned whole, destructured, or read
-    // out of a struct field. Kept local, it compiles.
-    assert_eq!(out.matches("error[E0862]").count(), 5, "frame-bound closures: {}", out);
+    // carried in a bound tuple then returned whole, destructured, or read
+    // out of a struct field, and a closure over a closure that reads a dying
+    // local (#2133). Kept local, it compiles.
+    assert_eq!(out.matches("error[E0862]").count(), 6, "frame-bound closures: {}", out);
     assert!(
         out.contains("storing it in `h.items`") && out.contains("a tuple or array holding it"),
         "the lookup message names where it was going: {}",
@@ -4812,6 +4813,22 @@ fn comptime_todo_is_a_compile_error() {
     let (ok, output) = compile_only_succeeds("comptime_todo.rk");
     assert!(!ok, "a comptime `todo()` must fail compilation: {}", output);
     assert!(output.contains("E0383") && output.contains("write the table"), "{}", output);
+    assert!(output.contains("the `comptime` block reached `todo(\"write the table\")`"), "{}", output);
+}
+
+#[test]
+fn comptime_todo_in_a_function_names_it_and_points_at_it() {
+    // #1970: "not yet implemented at comptime: no message", with the arrow on
+    // the `comptime` block and nothing about the function that holds the
+    // `todo()`.
+    let (ok, output) = compile_only_succeeds("comptime_todo_in_function.rk");
+    assert!(!ok, "{}", output);
+    assert!(output.contains("`is_prime` reached `todo(\"write is_prime\")`"), "{}", output);
+    assert!(!output.contains("no message"), "{}", output);
+    // The `todo()` itself, and the call inside `count_primes` that got there.
+    assert!(output.contains("6 |     todo(\"write is_prime\")"), "{}", output);
+    assert!(output.contains("is_prime(n)") && output.contains("`is_prime` is called here"), "{}", output);
+    assert!(output.contains("computed here"), "{}", output);
 }
 
 // ─── Panic semantics: ensure × panic (ctrl.panic, issue #299) ────
@@ -8005,6 +8022,49 @@ fn error_int_float_arithmetic() {
     );
 }
 
+// mem.ownership/O12: handing on part of a value this frame owns moves that
+// part out and leaves the rest usable; assigning it back makes the value whole.
+// Each case used to be E0909, and `if o? as t { keep.push(t) }` compiled and
+// read an emptied vector afterwards (#2251).
+#[test]
+fn parts_move_out_of_owned_values() {
+    assert_native_eq_interp(
+        "parts_move_out.rk",
+        "1 h1 h1\n2:1\n3:1\n1 0 7\n2 4\n5 true\n6:2\n10 10 pb 11\n12 2\nh13\n14\n1 15 1 15 1\n17 1\nh8 2 2 15\n20 2 0 21 17\n",
+    );
+}
+
+// mem.ownership/O13: a part read after it moved out, or its value used whole,
+// one site per way of saying it.
+#[test]
+fn error_part_moved_out() {
+    let (failed, out) = compile_error_output("part_moved_out.rk");
+    assert!(failed, "a read of a moved-out part must be rejected: {}", out);
+    assert_eq!(out.matches("error[E0959]").count(), 16, "sixteen sites, no more: {}", out);
+    for said in [
+        "`r.body` was moved out, so there's nothing to read",
+        "`r` is used whole, but `r.body` was moved out of it",
+        "`size` reads `r.body`, which is empty here",
+        "may have been moved out on the way here",
+        "was moved out on the loop's previous pass",
+        "`pair.1` moved into `list` here",
+        "part of `o` may have been moved out",
+        "`v` is bound to `o`'s value",
+        "`finish` took `j.bag` here",
+        "the closure gets `r.body` and `r` whole at once",
+        "`t.0.0` moved into `x` here",
+        "read `x` instead",
+        "`r.body` moved into `body` here",
+        "the pattern bound `body` to `r.body`",
+        "`push` took `x` here",
+        "assign `t.0` a new value before this line",
+        "can't write into `t.req`: it was moved out",
+        "the pattern bound `b` to `t.0.1`",
+    ] {
+        assert!(out.contains(said), "should say {:?}: {}", said, out);
+    }
+}
+
 // mem.borrowing/S5: writing over a field frees what a view of it reads. A
 // `let old = p.f` the refill doesn't always follow stays a view, and reading it
 // after the refill read freed storage natively (#1838).
@@ -8183,6 +8243,29 @@ fn error_field_view_given_away_once() {
         + 1;
     let at: Vec<_> = error_sites(&out).into_iter().filter(|(l, _)| *l == line).collect();
     assert_eq!(at, vec![(line, Some("E0909".to_string()))], "{out}");
+}
+
+// mem.ownership/O14, O15: a value that can't lose a part says why, and the fix
+// fits the reason: a swap for a `mutate` parameter, `take` for a borrowed one.
+#[test]
+fn error_field_view_stored_says_why_it_stays() {
+    let (failed, out) = compile_error_output("field_view_stored.rk");
+    assert!(failed, "{out}");
+    for said in [
+        "`src` is a `mutate` parameter: the caller gets it back whole",
+        "swap a replacement in: `let items = src.items`, then `src.items = …`",
+        "`src` is borrowed: the caller still owns it",
+        "A `take src` parameter could give `src.items` away",
+        "`h` is a `Heap`: it hands out what it holds only whole",
+        "`c` is a `@resource` `Conn`: it moves whole",
+        "`push` takes `src.items`, which `src` still holds",
+        "`push` takes `t.0`, which `t` still holds",
+        "`push` takes `bags[0].items`, which `bags` still holds",
+        "`push` takes `items`, which `h` still holds",
+        "hand on a copy: `items.clone()`",
+    ] {
+        assert!(out.contains(said), "should say {said:?}: {out}");
+    }
 }
 
 #[test]
@@ -11302,6 +11385,17 @@ fn the_value_cap_counts_the_same_on_a_32_bit_target() {
         .expect("failed to run rask compile");
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(text.contains("E0980"), "wasm32 accepted a value over 64 KiB:\n{text}");
+}
+
+/// A value that only a generic instance makes too large is refused by both
+/// backends. The interpreter used to run it and print 40000 (#2092).
+#[test]
+fn a_value_over_the_cap_that_only_an_instance_makes_is_refused() {
+    for backend in ["--native", "--interp"] {
+        let (stdout, stderr, code) = run_capture(backend, "value_too_large_generic_instance.rk");
+        assert_ne!(code, 0, "{backend}: ran it and printed {stdout:?}");
+        assert!(stderr.contains("E0980"), "{backend}: {stderr}");
+    }
 }
 
 /// A test that panics inside `using ThreadPool` leaves the next test with the

@@ -157,11 +157,12 @@ impl Interpreter {
                 body,
                 captured_env,
                 lent,
+                carried,
                 generics,
                 ret,
                 ..
             } => {
-                self.enter_closure(captured_env, lent, generics);
+                self.enter_closure(captured_env, lent, carried.is_empty(), generics);
                 if let Some(param_name) = params.first() {
                     self.env.define(param_name.clone(), arg);
                 }
@@ -188,6 +189,7 @@ impl Interpreter {
                 body,
                 captured_env,
                 lent,
+                carried,
                 generics,
                 ret,
                 ..
@@ -199,7 +201,7 @@ impl Interpreter {
                     )));
                 }
 
-                self.enter_closure(captured_env, lent, generics);
+                self.enter_closure(captured_env, lent, carried.is_empty(), generics);
                 let result = self.eval_expr(body).map_err(|diag| diag.error);
                 let value = self.closure_outcome(body, result, *ret);
                 self.leave_closure();

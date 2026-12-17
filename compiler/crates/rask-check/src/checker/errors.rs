@@ -368,9 +368,11 @@ pub enum TypeError {
     /// `if x?` doesn't narrow, so the field is reached through `?.` or a bind.
     #[error("no field `{field}` on `{receiver}`")]
     WrapperFieldCut { field: String, receiver: Type, chained: bool, span: Span },
+    /// A path through a function, or a `{ }`-bodied closure (`function_name`
+    /// `None`), reaches the end where the other paths `return` a value.
     #[error("missing return statement")]
     MissingReturn {
-        function_name: String,
+        function_name: Option<String>,
         expected_type: Type,
         span: Span,
     },
@@ -2220,9 +2222,12 @@ impl TypeError {
                 *variant = f(variant);
             }
 
-            IndexTypeMismatch { container, found, .. } => {
+            IndexTypeMismatch { container, found, kind, .. } => {
                 *container = f(container);
                 *found = f(found);
+                if let IndexErrorKind::ExpectedKey(k) = kind {
+                    *k = f(k);
+                }
             }
 
             InvalidCast { src_ty, dst_ty, .. } => {

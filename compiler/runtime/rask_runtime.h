@@ -630,6 +630,9 @@ int32_t     rask_u128_div(RaskU128 a, RaskU128 b, RaskU128 *out);
 int32_t     rask_u128_rem(RaskU128 a, RaskU128 b, RaskU128 *out);
 void        rask_i128_to_string(RaskStr *out, RaskI128 val);
 void        rask_u128_to_string(RaskStr *out, RaskU128 val);
+// `parse<i128>` / `parse<u128>`: status as the other parse entries (string.c).
+int64_t     rask_string_parse_i128_into(const RaskStr *s, RaskI128 *out);
+int64_t     rask_string_parse_u128_into(const RaskStr *s, RaskU128 *out);
 // A 128-bit index that doesn't fit i64 (see the narrowing in MIR lowering).
 RASK_PANICS void rask_panic_index_i128(RaskI128 index);
 RASK_PANICS void rask_panic_index_u128(RaskU128 index);

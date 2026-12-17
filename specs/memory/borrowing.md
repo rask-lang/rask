@@ -56,7 +56,7 @@ Views into fixed sources (struct fields, arrays) persist until the block ends.
 |------|-------------|
 | **S1: Block duration** | View valid from creation until end of enclosing block. A view is a `let` of a non-Copy field (`let old = s.f`), including one reached through an element (`let v = s.boxes[0].names`), and what a `match` arm or `if x is V(p)` binds out of a place (`match self.state { Running(job) => … }`: `job` is a view of `self.state` for the arm). Writing over the viewed place while the view is in scope is an error (E0958); so is removing the element it sits in |
 | **S2: Source outlives borrow** | Source must be valid for borrow's entire duration |
-| **S3: No escape** | Cannot store in struct, return, send cross-task, or hand to a `take` parameter — `m.get(k)!.as_array()` gives `as_array(take self)` a value `m` still holds |
+| **S3: No escape** | A view of something you only borrow cannot be stored in a struct, returned, sent cross-task, or handed to a `take` parameter — `m.get(k)!.as_array()` gives `as_array(take self)` a value `m` still holds. A view of a part of a value you own can: handing it on moves the part out (`mem.ownership/O12`) |
 | **S4: Duration extension** | Borrowing a temporary extends its duration to match borrow |
 | **S5: Exclusive access** | Source cannot be mutated while borrowed; mutable borrow excludes all other access |
 

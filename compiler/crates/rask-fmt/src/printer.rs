@@ -2745,7 +2745,7 @@ impl<'a> Printer<'a> {
             PatternKind::Wildcard => self.emit("_"),
             PatternKind::Ident(name) => self.emit(name),
             PatternKind::Literal(expr) => self.format_expr(expr),
-            PatternKind::Constructor { name, fields } => {
+            PatternKind::Constructor { name, fields, .. } => {
                 self.emit(name);
                 if !fields.is_empty() {
                     self.emit("(");

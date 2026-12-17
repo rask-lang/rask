@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // `drop(x)` frees `x` where it's written, whatever its type, so the binding
 // is spent there. Each of these compiled: `drop` on anything but a `Heap`
-// did nothing until scope end, so reading after it, dropping something
-// borrowed, or dropping a field the struct still holds went unnoticed.
+// did nothing until scope end, so reading after it or dropping something
+// borrowed went unnoticed.
 import memory.Rack
 
 struct Node { x: i64 }
-struct Holder { v: Vec<string> }
 
 func lent(v: Vec<string>) {
     // ERROR: cannot give away `v` — it's borrowed, not owned [E0835]
@@ -18,10 +17,6 @@ func main() {
     drop(w)
     // ERROR: use of dropped value: `w` [E0811]
     println(w[0])
-
-    let h = Holder(v: Vec.from(["b"]))
-    // ERROR: `drop` takes `h.v`, which `h` still holds [E0909]
-    drop(h.v)
 
     mut r: Rack<Node> = Rack.new()
     let a = r.insert(Node(x: 1))

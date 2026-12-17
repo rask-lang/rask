@@ -8,6 +8,7 @@
 //! matched to declarations by name alone.
 
 use rask_ast::attr::ShowConst;
+use rask_ast::comptime_if::{self, Fact};
 use rask_ast::expr::Literal;
 use rask_ast::decl::{AnnotationDecl, Decl, DeclKind};
 use rask_ast::expr::{Expr, ExprKind};
@@ -122,6 +123,32 @@ fn lit_matches(lit: Lit, written: &TypeExpr) -> bool {
     }
 }
 
+/// A module `const` an annotation argument can name: what it was declared as,
+/// and the value the compile-time fold gives it.
+#[derive(Debug, Clone)]
+pub(super) struct ConstArg {
+    /// The written type, if it has one.
+    ty: Option<TypeExpr>,
+    /// What it folds to. `None` for an initializer the fold can't reduce.
+    fact: Option<Fact>,
+}
+
+impl ConstArg {
+    /// Whether the constant can fill a field of type `field`. A typed one has to
+    /// be that type, as a variable would; an untyped integer or float one reads
+    /// like the literal it folds to.
+    fn fits(&self, field: &TypeExpr) -> bool {
+        match (&self.ty, &self.fact) {
+            (Some(ty), _) => ty == field,
+            (None, Some(Fact::Int(..))) => lit_matches(Lit::Int, field),
+            (None, Some(Fact::Float(_))) => lit_matches(Lit::Float, field),
+            (None, Some(Fact::Str(_))) => lit_matches(Lit::Str, field),
+            (None, Some(Fact::Bool(_))) => lit_matches(Lit::Bool, field),
+            (None, None) => false,
+        }
+    }
+}
+
 impl TypeChecker {
     /// AN8 at a binding's declared type. Declaration syntax is swept in
     /// `check_user_annotations`, but a `let`/`mut` annotation lives in a
@@ -152,13 +179,31 @@ impl TypeChecker {
     /// collected; attachment sites are struct/enum/func decls and struct
     /// fields (variants and params carry no attrs yet).
     pub(super) fn check_user_annotations(&mut self, decls: &[Decl]) {
+        // The module constants an argument may name.
+        let facts = comptime_if::const_facts(decls.iter().filter_map(|d| match &d.kind {
+            DeclKind::Const(c) => Some((c.name.as_str(), &c.init, c.ty.as_ref().and_then(|t| t.bare_name()))),
+            _ => None,
+        }));
+        self.annotation_consts = decls
+            .iter()
+            .filter_map(|d| match &d.kind {
+                DeclKind::Const(c) => Some((
+                    c.name.clone(),
+                    ConstArg { ty: c.ty.clone(), fact: facts.get(&c.name).cloned() },
+                )),
+                _ => None,
+            })
+            .collect();
         // Collect declarations; duplicates and reserved names error here.
         let mut declared: HashMap<&str, &AnnotationDecl> = HashMap::new();
         for decl in decls {
             let DeclKind::Annotation(ann) = &decl.kind else { continue };
-            if rask_ast::attr::compiler_attr(&ann.name).is_some() {
+            // The name the author wrote: a dependency's arrives renamed, and the
+            // renamed one is never reserved.
+            let written = ann.written_name.as_ref().unwrap_or(&ann.name);
+            if rask_ast::attr::compiler_attr(written).is_some() {
                 self.errors.push(TypeError::BadAnnotation {
-                    name: ann.name.clone(),
+                    name: written.clone(),
                     problem: "this name is reserved for a compiler-known annotation".to_string(),
                     fix: "pick a different name".to_string(),
                     why: RESERVED_WHY,
@@ -544,6 +589,33 @@ impl TypeChecker {
             // the declaration.
             if field.default.as_ref().is_some_and(|d| d.id == expr.id) {
                 continue;
+            }
+            // A module constant is a comptime constant (AN3): judged by its
+            // own type, not by how it's spelled.
+            if let ExprKind::Ident(name) = &expr.kind {
+                if let Some(constant) = self.annotation_consts.get(name) {
+                    if !constant.fits(&field.ty) {
+                        let problem = match (&constant.ty, &constant.fact) {
+                            (None, None) => format!(
+                                "`{}` has no declared type and the compiler can't fold its value, so it can't fill `{}: {}`",
+                                value, arg_name, field.ty
+                            ),
+                            _ => format!("`{}` is not a `{}` for field `{}`", value, field.ty, arg_name),
+                        };
+                        let fix = match (&constant.ty, &constant.fact) {
+                            (None, None) => format!("write the type: `const {}: {} = ...`", name, field.ty),
+                            _ => "annotation values are comptime constants matching the declared field type".to_string(),
+                        };
+                        self.errors.push(TypeError::BadAnnotation {
+                            name: ann.name.clone(),
+                            problem,
+                            fix,
+                            why: CONST_WHY,
+                            span,
+                        });
+                    }
+                    continue;
+                }
             }
             if !lit_matches(classify(expr), &field.ty) {
                 self.errors.push(TypeError::BadAnnotation {

@@ -57,6 +57,7 @@ impl BlockBuilder {
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
             taking_temps: Default::default(),
+            branch_results: Default::default(),
             moving_parts: Default::default(),
             field_debts: Default::default(),
             instance: None,
@@ -64,7 +65,6 @@ impl BlockBuilder {
             local_scopes: Default::default(),
             box_scopes: Default::default(),
             field_moves: Default::default(),
-            destructures: Default::default(),
             mut_joins: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
@@ -221,10 +221,6 @@ impl BlockBuilder {
         self.function.mut_joins.push((local, name.to_string(), at));
     }
 
-    pub fn note_destructure(&mut self, last: LocalId, tuple: LocalId) {
-        self.function.destructures.insert(last, tuple);
-    }
-
     pub fn is_box_view(&self, local: LocalId) -> bool {
         self.function.box_scopes.contains_key(&local)
     }
@@ -301,20 +297,13 @@ impl BlockBuilder {
         self.function.loop_items.push(item);
     }
 
-    /// `addr` is the address of element `index` of the tuple in `tuple`.
-    pub fn note_part_addr(&mut self, addr: LocalId, tuple: LocalId, index: u32) {
-        self.function.part_addrs.insert(addr, (tuple, index));
+    /// `addr` is the address of the part of `root` that `path` indexes down to.
+    pub fn note_part_addr(&mut self, addr: LocalId, root: LocalId, path: Vec<u32>) {
+        self.function.part_addrs.insert(addr, (root, path));
     }
 
     pub fn note_part(&mut self, part: crate::Part) {
         self.function.parts.push(part);
-    }
-
-    /// The part `local` of `root` is all `root` holds.
-    pub fn mark_whole_part(&mut self, local: crate::LocalId, root: crate::LocalId) {
-        if let Some(p) = self.function.parts.iter_mut().find(|p| p.local == local && p.root == root) {
-            p.whole = true;
-        }
     }
 
     pub fn note_dropped_part(&mut self, part: crate::DroppedPart) {
@@ -334,6 +323,10 @@ impl BlockBuilder {
 
     pub fn note_taking_temp(&mut self, local: LocalId) {
         self.function.taking_temps.insert(local);
+    }
+
+    pub fn note_branch_result(&mut self, local: LocalId) {
+        self.function.branch_results.insert(local);
     }
 
     /// First note wins: `(a? as x && b) && c` blames `b`, the test right after.
@@ -460,6 +453,75 @@ impl BlockBuilder {
             self.function.borrowed_captures.iter().find(|c| c.local == id).and_then(|c| c.param.clone())
         })?;
         d.lent_by.is_some().then(|| (d, self.function.moving_locals.get(&id).cloned()))
+    }
+
+    /// `id` is a `mutate` parameter, written or inlined.
+    pub fn mutate_param(&self, id: LocalId) -> bool {
+        use rask_ast::ty::ParamMode;
+        let f = &self.function;
+        f.params.iter().position(|p| p.id == id).is_some_and(|i| f.param_modes.get(i) == Some(&ParamMode::Mutate))
+            || f.inlined_params.iter().any(|q| q.local == id && q.mode == ParamMode::Mutate)
+    }
+
+    /// `id` names storage this frame only borrows: a loop's item, a `with`
+    /// binding, a parameter without `take` (written or inlined, read-only or
+    /// `mutate`), a borrowed capture, a module const, or a part a pattern
+    /// read out of one of those. Moving out of it would empty the lender's
+    /// copy.
+    pub fn lent(&self, id: LocalId) -> bool {
+        use rask_ast::ty::ParamMode;
+        let f = &self.function;
+        let param_lent = f
+            .params
+            .iter()
+            .position(|p| p.id == id)
+            .is_some_and(|i| f.param_modes.get(i).is_some_and(|m| *m != ParamMode::Take));
+        f.loop_items.iter().any(|h| h.local == id)
+            || f.holds.iter().any(|h| h.binding.as_ref().is_some_and(|(l, _)| *l == id))
+            || param_lent
+            || f.inlined_params.iter().any(|q| q.local == id && q.mode != ParamMode::Take)
+            || f.borrowed_captures.iter().any(|c| c.local == id)
+            || f.const_locals.contains(&id)
+            || f.parts.iter().any(|p| p.local == id && p.root != id && self.lent(p.root))
+    }
+
+    /// `id` holds storage something else keeps: a borrowed name (`lent`),
+    /// a field or element read (`let e = v[0]`, `let e = x.inner`), what a
+    /// call lent back (`v.get(0)? as e`), or a part a pattern read out of
+    /// one of those. Taking a part out of it would empty the keeper's copy.
+    pub fn reads_elsewhere(&self, id: LocalId) -> bool {
+        self.reads_elsewhere_within(id, 8)
+    }
+
+    fn reads_elsewhere_within(&self, id: LocalId, depth: u32) -> bool {
+        let f = &self.function;
+        if depth == 0 || self.lent(id) || f.views.contains_key(&id) || self.lent_answers.contains(&id) {
+            return true;
+        }
+        if f.locals.iter().chain(&f.params).any(|l| l.id == id && matches!(l.ty, MirType::Ptr)) {
+            return true;
+        }
+        if let Some(p) = f.parts.iter().find(|p| p.local == id && p.root != id) {
+            return self.reads_elsewhere_within(p.root, depth - 1);
+        }
+        let defs: Vec<_> = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.statements)
+            .filter_map(|s| match &s.kind {
+                crate::MirStmtKind::Assign { dst, rvalue } if *dst == id => Some(Some(rvalue)),
+                crate::MirStmtKind::Call { dst: Some(d), func, .. } if *d == id => {
+                    if func.returns_a_view() { Some(None) } else { None }
+                }
+                _ => None,
+            })
+            .collect();
+        defs.iter().any(|d| match d {
+            None => true,
+            Some(crate::MirRValue::Use(crate::MirOperand::Local(src))) => self.reads_elsewhere_within(*src, depth - 1),
+            Some(crate::MirRValue::Field { .. } | crate::MirRValue::Deref(_)) => true,
+            _ => false,
+        })
     }
 
     pub fn borrow_capture(&mut self, capture: crate::BorrowedCapture) {

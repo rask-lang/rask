@@ -43,3 +43,61 @@ test "a bare payload variant on an optional binds the payload" {
     assert busy(1) == 0
     assert busy(4) == 4
 }
+
+enum Shape {
+    Circle(f64)
+    Dot
+}
+
+func shape(n: i64) -> Shape? {
+    if n == 0 { return none }
+    if n == 1 { return Shape.Circle(1.5) }
+    return Shape.Dot
+}
+
+// `Shape.Circle` written qualified and without its payload is a tag test too.
+// It was checked as a constructor with no arguments: "expected 1 argument,
+// found 0".
+func circles() -> i64 {
+    mut n = 0
+    for i in 0..3 {
+        if shape(i) is Shape.Circle { n += 1 }
+    }
+    return n
+}
+
+func nested(n: i64) -> State?? {
+    if n == 0 { return none }
+    if n == 1 { return State.Idle }
+    return State.Busy(n)
+}
+
+// Through two optionals the test is present, present, then the variant. Only
+// one was unwrapped: native read the inner option's tag as the enum's and
+// bound garbage, and a `match` stopped with an internal error.
+func nested_busy(n: i64) -> i64 {
+    if nested(n) is State.Busy(k) { return k }
+    return -1
+}
+
+func nested_match(n: i64) -> string {
+    return match nested(n) {
+        State.Busy(k) => "b{k}",
+        State.Idle => "i",
+        none => "n",
+        _ => "?",
+    }
+}
+
+test "a qualified payload variant without its payload on an optional" {
+    assert circles() == 1
+}
+
+test "a variant through two optionals" {
+    assert nested_busy(0) == -1
+    assert nested_busy(1) == -1
+    assert nested_busy(3) == 3
+    assert nested_match(0) == "n"
+    assert nested_match(1) == "i"
+    assert nested_match(4) == "b4"
+}

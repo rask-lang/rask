@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `x ?? none` on a `T??` fills the payload slot: the `none` is the inner
+// absent and the result is `T?` (#2233).
+
+func outer_absent() -> i64?? {
+    return none
+}
+
+test "present value comes through one layer down" {
+    let x: i64?? = 3
+    let y = x ?? none
+    assert (y ?? -1) == 3
+}
+
+test "outer absent becomes the inner absent" {
+    let y = outer_absent() ?? none
+    assert (y ?? -1) == -1
+}
+
+test "on a single optional the result keeps its shape" {
+    let x: i64? = none
+    let y = x ?? none
+    assert (y ?? 7) == 7
+}

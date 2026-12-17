@@ -233,7 +233,7 @@ pub enum Finding {
     /// still read afterwards.
     ViewReplaced { view: crate::View, at: Span, given: Option<String> },
     /// A field view handed to something that keeps it.
-    ViewStored { view: crate::View, into: views::Owner, at: Span },
+    ViewStored { view: crate::View, into: views::Owner, at: Span, kept: Option<error::KeptWhole> },
     /// What holds a box view's box given away or written over
     /// (`operation`) while the view's block runs: the variable, and the
     /// field written when a store names one (layout, field).
@@ -241,9 +241,28 @@ pub enum Finding {
     /// A variable an `ensure` still needs given away at `at` while the
     /// ensure is owed (ctrl.ensure/C6).
     EnsureNeedsMoved { name: String, needs: EnsureNeeds, ensure_at: Span, at: Span },
-    /// A field moved out into `name` (`let name = p.f`) read, or the value
-    /// around it read, at `at` before its refill.
-    TakenFieldRead { path: String, name: Option<String>, taken_at: Span, at: Span },
+    /// A part moved out of a value (`keep.push(o.list)`, `let (n, list) =
+    /// o`, `let old = p.f`) read at `at`, or the value used whole there,
+    /// before the part was assigned again (mem.ownership/O12, O13).
+    PartMissing {
+        path: String,
+        root: String,
+        /// The read is a use of `root` whole, not of the part.
+        whole: bool,
+        moved_at: Span,
+        into: Option<views::Owner>,
+        /// `into` is a variable that still holds the part where it's read.
+        kept: bool,
+        /// A borrowing call handed `root` that reads the part (`size(r)`).
+        reader: Option<String>,
+        when: error::MovedWhen,
+        /// The name a pattern bound the part to, when `path` is the field
+        /// it reads: `a` in `match p { Pq(a, b) => … }`.
+        named: Option<String>,
+        /// The statement writes into the part, not reads it: `o.a.n = 5`.
+        write: bool,
+        at: Span,
+    },
     /// A view into a parameter the caller still owns, returned.
     /// An element a container lends, handed to the caller.
     LentReturned { view: crate::View, at: Span },
@@ -627,11 +646,6 @@ impl Frame<'_> {
             return;
         }
         state.insert(v, Gone::Moved(at));
-        // `if o? as t { keep.push(t) }`: `o` held nothing but `t`.
-        let whole_of = self.func.parts.iter().find(|p| p.local == v && p.whole).map(|p| p.root);
-        if let Some(root) = whole_of.and_then(|r| self.variable(r)).filter(|r| self.lender(*r, true).is_none()) {
-            state.insert(root, Gone::Moved(at));
-        }
     }
 
     /// A store into `addr` hands the value back to the caller: `addr` is a
@@ -786,6 +800,13 @@ impl Frame<'_> {
         })
     }
 
+    /// What handing `op` on pays: a variable, or a fresh linear value
+    /// nothing names yet, which owes a consume where it was made
+    /// (`note_unnamed_linear`).
+    fn op_owed(&self, op: &MirOperand) -> Option<LocalId> {
+        self.op_variable(op).or_else(|| uses::operand_local(op).and_then(|l| self.linear(l)))
+    }
+
     fn op_variable(&self, op: &MirOperand) -> Option<LocalId> {
         uses::operand_local(op).and_then(|l| self.variable(l))
     }
@@ -864,13 +885,22 @@ impl Frame<'_> {
                     .filter_map(|c| self.variable(c.local_id))
                     .collect()
             }
-            // `x = x` hands nothing on.
+            // `x = x` hands nothing on. A fresh linear value nothing names
+            // yet (a block's last value, an arm's, an `if`'s or a `match`'s)
+            // owes a consume where it was made, and handing it on pays it:
+            // `let t = if c { mk(1) } else { mk(2) }` moves each arm's value
+            // into the `if`'s, and that into `t`. Read in place, it stays
+            // owed: `(if c { mk(1) } else { mk(2) }).id` drops one.
             _ => {
                 let dst = match kind {
                     MirStmtKind::Assign { dst, .. } => Some(*dst),
                     _ => None,
                 };
-                self.handed_on(kind).into_iter().filter_map(|op| self.op_variable(op)).filter(|v| Some(*v) != dst).collect()
+                self.handed_on(kind)
+                    .into_iter()
+                    .filter_map(|op| self.op_owed(op))
+                    .filter(|v| Some(*v) != dst)
+                    .collect()
             }
         }
     }
@@ -1591,13 +1621,14 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
             }
         }
     }
-    // An inlined closure's result local is where its answer leaves the
-    // body, as an `if` result is: what goes in is handed on, even when the
-    // body assigns it once.
+    // A branching expression's result local, and an inlined closure's, is
+    // where a value leaves its branch or body: what goes in is handed on,
+    // even when only one branch reaches it (`if c { mk(1) } else { return }`).
     let joins: std::collections::HashSet<LocalId> = defs
         .iter()
         .filter(|(_, n)| **n > 1)
         .map(|(l, _)| *l)
+        .chain(func.branch_results.iter().copied())
         .chain(func.inlined_params.iter().map(|q| q.result))
         .collect();
     let mut root = HashMap::new();
@@ -2084,6 +2115,19 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         })
         .collect();
     found.retain(|f| !matches!(f, Finding::UseAfterMove(u) if under_ensure.iter().any(|(n, at)| *n == u.name && *at == u.moved)));
+    // A name read after it was handed on is a use after move, said once:
+    // not also as a read of the part it was bound to.
+    let used_after_move: Vec<Span> = found
+        .iter()
+        .filter_map(|f| match f {
+            Finding::UseAfterMove(u) => Some(u.used),
+            _ => None,
+        })
+        .collect();
+    found.retain(|f| {
+        !matches!(f, Finding::PartMissing { at, .. }
+            if used_after_move.iter().any(|u| u.start <= at.start && at.end <= u.end || at.start <= u.start && u.end <= at.end))
+    });
     found.sort_by_key(|f| match f {
         Finding::UseAfterMove(u) => (u.used.start, u.moved.start),
         Finding::UseAfterFree { used, freed, .. } => (used.start, freed.start),
@@ -2104,7 +2148,7 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         | Finding::ViewReplaced { at, .. }
         | Finding::ViewStored { at, .. }
         | Finding::BoxHolderChanged { at, .. }
-        | Finding::TakenFieldRead { at, .. }
+        | Finding::PartMissing { at, .. }
         | Finding::EnsureNeedsMoved { at, .. }
         | Finding::ViewReturned { at, .. }
         | Finding::LentReturned { at, .. }
@@ -2376,7 +2420,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                 if let Some(l) = uses::operand_local(a) {
                     read(l, stmt.span, state, report);
                 }
-                if let Some(v) = frame.op_variable(a).filter(|_| frame.gives(func, i)) {
+                if let Some(v) = frame.op_owed(a).filter(|_| frame.gives(func, i)) {
                     frame.give(v, stmt.span, Some(&func.name), state, report);
                 }
             }
@@ -2490,11 +2534,6 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
             if empty && frame.func.linear_locals.contains_key(&d) {
                 state.insert(d, Gone::Settled);
             }
-            // `let (n, list) = t` hands all of `t` on once its last part is
-            // bound, as `let x = t` would.
-            if let Some(v) = frame.func.destructures.get(&d).and_then(|t| frame.variable(*t)) {
-                frame.give(v, stmt.span, None, state, report);
-            }
         }
     }
     if upto.is_some() {
@@ -2504,7 +2543,10 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
         read(l, block.terminator.span, state, report);
     }
     if let MirTerminatorKind::Return { value } | MirTerminatorKind::CleanupReturn { value, .. } = &block.terminator.kind {
-        if let Some(v) = value.as_ref().and_then(|op| frame.op_variable(op)) {
+        // A fresh linear value returned (`return if c { mk(1) } else { mk(2) }`)
+        // goes to the caller, debt and all.
+        let returned = value.as_ref().and_then(|op| frame.op_owed(op));
+        if let Some(v) = returned {
             frame.give_back(v, block.terminator.span, state, report);
         }
         if let Some(op) = value {

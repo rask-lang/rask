@@ -936,16 +936,67 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         all_events.push(events);
     }
 
+    // A copy of a part is that part, and so is a join where one path brings
+    // the part and another a value of its own: `if k == 0 { h.label } else
+    // { Tag(…) }` holds the field on the paths where it was taken. A name
+    // written from two *different* parts is neither: match arms that each
+    // move a field out into the same result, `Poly(v) => v` and
+    // `Name(_, v) => v`, read different offsets. Taking the last one emptied
+    // `Name`'s slot in both arms, so `Poly`'s vector was handed on and also
+    // freed with the enum. Such a name is a value of its own, and each arm's
+    // own field read says what that arm took.
+    //
+    // A name is decided once every name it's copied from is. A cycle of
+    // copies (a loop-carried variable) never settles that way; what's left
+    // is decided from the sources that did.
+    let mut sources: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
+    for (dst, src) in &copies {
+        sources.entry(*dst).or_default().push(*src);
+    }
+    let mut conflicted: HashSet<LocalId> = HashSet::new();
+    let mut plain: HashSet<LocalId> = HashSet::new();
+    let mut forced = false;
     loop {
-        let found: Vec<(LocalId, Part)> = copies
-            .iter()
-            .filter(|(dst, _)| !parts.contains_key(dst))
-            .filter_map(|(dst, src)| parts.get(src).map(|p| (*dst, *p)))
-            .collect();
-        if found.is_empty() {
+        let mut grew = false;
+        for (dst, srcs) in &sources {
+            if parts.contains_key(dst) || conflicted.contains(dst) || plain.contains(dst) {
+                continue;
+            }
+            let settled = |s: &LocalId| {
+                parts.contains_key(s) || conflicted.contains(s) || plain.contains(s) || !sources.contains_key(s)
+            };
+            if !forced && !srcs.iter().all(settled) {
+                continue;
+            }
+            let mut found: Option<Part> = None;
+            let mut clash = srcs.iter().any(|s| conflicted.contains(s));
+            for p in srcs.iter().filter_map(|s| parts.get(s)) {
+                match found {
+                    Some(q) if !q.same_slot(p) => clash = true,
+                    _ => found = Some(*p),
+                }
+            }
+            match found {
+                _ if clash => {
+                    conflicted.insert(*dst);
+                }
+                Some(p) => {
+                    parts.insert(*dst, p);
+                }
+                None if forced || srcs.iter().all(settled) => {
+                    plain.insert(*dst);
+                }
+                None => continue,
+            }
+            grew = true;
+        }
+        if grew {
+            forced = false;
+        } else if !forced && sources.keys().any(|d| !parts.contains_key(d) && !conflicted.contains(d) && !plain.contains(d)) {
+            forced = true;
+        } else {
             break;
         }
-        parts.extend(found);
     }
     // A rewrite splits a part from its struct only where the part has bytes
     // of its own: a copy, or a field loaded out. A field read by address is
@@ -1147,10 +1198,12 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             }
         }
         facts.terminator_events.push(term);
-        // A held capture or a `mutate` slot goes back at every `return`, so
-        // what it holds is needed until then. Left out, a slot assigned on
-        // one arm of an `if` was dead at the join and released on both arms
-        // before the return handed it back (#2181).
+        // A caller's slot and a held capture go back at every `return`, so
+        // what they hold is needed until then. Not counted as read there, a
+        // `mutate` slot refilled on one path (`if c { t = … }`) met the
+        // untouched one at the join as two values nothing needed: each was
+        // released on its way in, and the caller got its slot back freed
+        // (#2181).
         let returns = gives_back(block);
         facts.terminator_reads.push(
             names
@@ -1162,6 +1215,8 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
     }
 
     let plan = ownership::plan(func, &facts);
+    // Before the unwind pass shifts statements: positions are in `func` as it is now.
+    let taken = takes_from_parts(func, &read_from, &frame.ty_of);
     // A box lent its value frees its block alone; the value is the frame's.
     let drop_of = |local: LocalId| {
         vec![MirStmt::dummy(match lent.contains_key(&local) {
@@ -1176,7 +1231,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         });
 
     // A field handed on leaves its slot empty, so the struct's drop skips it.
-    let mut clears: Vec<(usize, usize, Vec<MirStmt>)> = Vec::new();
+    let mut clears: Vec<(usize, usize, Vec<MirStmt>)> = taken;
     for (bi, si, name, holders, guard) in &plan.moved_out {
         let Some(&Part { root, offset, size, by_address }) = parts.get(name) else { continue };
         let (root, offset) = slot_of(&read_from, root, offset);
@@ -1223,6 +1278,12 @@ struct Part {
     offset: u32,
     size: u32,
     by_address: bool,
+}
+
+impl Part {
+    fn same_slot(&self, other: &Part) -> bool {
+        self.root == other.root && self.offset == other.offset && self.size == other.size
+    }
 }
 
 /// Where `offset` in `root` really sits. A field of a field reads the outer
@@ -1338,6 +1399,69 @@ fn bytes_read_after(
         work.extend(crate::analysis::cfg::successors(&block.terminator).into_iter().map(|s| (s, live.clone())));
     }
     false
+}
+
+/// `let (n, list) = t` takes `list` out of `t`'s own bytes. When `t` was read
+/// out of something else (`if o? as t`, `Pair(t) =>`), `t` is a copy of
+/// part of `o`, and `o` still held `list` after the take: `o` freed it at the
+/// end of the frame while `list` was in use or already handed on. So the
+/// take empties the same bytes in every slot `t` was read from.
+fn takes_from_parts(
+    func: &MirFunction,
+    read_from: &HashMap<LocalId, (LocalId, u32)>,
+    ty_of: &HashMap<LocalId, MirType>,
+) -> Vec<(usize, usize, Vec<MirStmt>)> {
+    let mut addr_of: HashMap<LocalId, (LocalId, u32)> = HashMap::new();
+    for block in &func.blocks {
+        for stmt in &block.statements {
+            if let MirStmtKind::Assign {
+                dst,
+                rvalue:
+                    MirRValue::BinaryOp {
+                        op: crate::operand::BinOp::Add,
+                        left: MirOperand::Local(base),
+                        right: MirOperand::Constant(crate::MirConst::Int(at)),
+                    },
+            } = &stmt.kind
+            {
+                addr_of.insert(*dst, (*base, *at as u32));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (bi, block) in func.blocks.iter().enumerate() {
+        for (si, stmt) in block.statements.iter().enumerate() {
+            let MirStmtKind::Call { func: callee, args, .. } = &stmt.kind else { continue };
+            if callee.name != crate::runtime_ops::FIELD_TAKE {
+                continue;
+            }
+            let addr = args.first().and_then(uses::operand_local);
+            let size = match args.get(1) {
+                Some(MirOperand::Constant(crate::MirConst::Int(n))) => *n as u32,
+                _ => continue,
+            };
+            let Some(&(mut slot, mut offset)) = addr.and_then(|a| addr_of.get(&a)) else { continue };
+            // Every slot on the way to the root, then the ones of the root's
+            // type: a whole copy of it (an inlined argument) is released as
+            // it, a field copy on the way is not and can't be written.
+            let mut chain = Vec::new();
+            while let Some(&(base, at)) = read_from.get(&slot) {
+                offset += at;
+                slot = base;
+                chain.push((slot, offset));
+            }
+            let root_ty = ty_of.get(&slot);
+            let empty: Vec<MirStmt> = chain
+                .into_iter()
+                .filter(|(l, _)| ty_of.get(l) == root_ty)
+                .flat_map(|(l, at)| zero_stores(l, at, size))
+                .collect();
+            if !empty.is_empty() {
+                out.push((bi, si + 1, empty));
+            }
+        }
+    }
+    out
 }
 
 /// Stores that zero `size` bytes at `offset` in `addr`, the widest first: an

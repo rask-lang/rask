@@ -8370,10 +8370,12 @@ impl<'a> FunctionBuilder<'a> {
             HandAdapt::Parse => {
                 let writer_ty = match rask_mir::parse_runtime::writes(func_name) {
                     Some(rask_mir::parse_runtime::ParseWrites::Float) => types::F64,
+                    Some(rask_mir::parse_runtime::ParseWrites::Int128) => types::I128,
                     _ => types::I64,
                 };
+                let bytes = writer_ty.bytes();
                 let ss = LocalSlot::plain(builder.create_sized_stack_slot(StackSlotData::new(
-                    StackSlotKind::ExplicitSlot, 8, 0,
+                    StackSlotKind::ExplicitSlot, bytes, bytes.trailing_zeros() as u8,
                 )));
                 args.push(ss.addr(builder, 0));
                 CallAdapt::ParseResult(ss, writer_ty)
