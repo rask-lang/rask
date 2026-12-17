@@ -734,10 +734,7 @@ impl Interpreter {
         }
         let ty = self.node_types.get(&iter.id)?;
         // A `T: Float` loop reads its width off the call's type arguments.
-        let ty = match self.generic_frames.last().and_then(|f| f.as_deref()) {
-            Some(frame) => rask_check::substitute_type(ty, frame),
-            None => ty.clone(),
-        };
+        let ty = self.in_instance(ty);
         let rask_types::Type::Generic { args: elems, .. } = ty else { return None };
         match elems.as_slice() {
             [rask_types::GenericArg::Type(t)] if matches!(**t, rask_types::Type::F32 | rask_types::Type::F64) => {

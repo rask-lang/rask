@@ -1056,14 +1056,19 @@ impl Interpreter {
         self.option_layers(ty)
     }
 
+    /// A checker type as the running generic instance binds it: `T` in
+    /// `func f<T>` is `i64` in `f<i64>`. Outside a generic body, unchanged.
+    pub(crate) fn in_instance(&self, ty: &rask_types::Type) -> rask_types::Type {
+        match self.generic_frames.last().and_then(|f| f.as_deref()) {
+            Some(frame) => rask_check::substitute_type(ty, frame),
+            None => ty.clone(),
+        }
+    }
+
     /// How many optional layers `ty` has, with this frame's type parameters
     /// filled in; `None` while the innermost type is open.
     pub(crate) fn option_layers(&self, ty: &rask_types::Type) -> Option<usize> {
-        let frame = self.generic_frames.last().and_then(|f| f.as_deref());
-        let ty = match frame {
-            Some(frame) => rask_check::substitute_type(ty, frame),
-            None => ty.clone(),
-        };
+        let ty = self.in_instance(ty);
         let mut depth = 0;
         let mut cur = &ty;
         while let Some(inner) = cur.as_option() {

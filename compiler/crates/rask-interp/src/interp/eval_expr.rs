@@ -460,10 +460,7 @@ impl Interpreter {
         let rask_types::Type::Result { ok, .. } = self.node_types.get(&node_id)? else {
             return None;
         };
-        let ok = match self.generic_frames.last().and_then(|f| f.as_deref()) {
-            Some(frame) => rask_check::substitute_type(ok, frame),
-            None => (**ok).clone(),
-        };
+        let ok = self.in_instance(ok);
         (!ok.has_unsolved_var()).then_some(ok)
     }
 
@@ -965,10 +962,7 @@ impl Interpreter {
             return val;
         }
         let Some(ty) = self.node_types.get(&expr.id) else { return val };
-        let ty = match self.generic_frames.last().and_then(|f| f.as_deref()) {
-            Some(frame) => rask_check::substitute_type(ty, frame),
-            None => ty.clone(),
-        };
+        let ty = self.in_instance(ty);
         self.wrap_as_newtype(&ty, val)
     }
 
@@ -984,10 +978,7 @@ impl Interpreter {
             },
             _ => None,
         };
-        let payload = payload.map(|t| match self.generic_frames.last().and_then(|f| f.as_deref()) {
-            Some(frame) => rask_check::substitute_type(&t, frame),
-            None => t,
-        });
+        let payload = payload.map(|t| self.in_instance(&t));
         let zero = payload.as_ref().and_then(|t| self.zero_of(t)).ok_or_else(|| {
             RuntimeError::Panic(format!(
                 "`Atomic.default()` has no zero for {}; use `Atomic.new`",
@@ -1322,7 +1313,10 @@ impl Interpreter {
                             expr.span,
                         ));
                     };
-                    return self.transmute(&value, from, to).map_err(|e| RuntimeDiagnostic::new(e, expr.span));
+                    // In a generic body the checker's types name its
+                    // parameters: `Duo<T>` is `Duo<i64>` in this instance.
+                    let (from, to) = (self.in_instance(from), self.in_instance(to));
+                    return self.transmute(&value, &from, &to).map_err(|e| RuntimeDiagnostic::new(e, expr.span));
                 }
                 if let ExprKind::OptionalField { object, field } = &func.kind {
                     let obj_val = self.eval_expr(object)?;
