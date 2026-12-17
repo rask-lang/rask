@@ -8580,6 +8580,32 @@ fn run_rask_test_source(src: &str, interp: bool) -> String {
     String::from_utf8_lossy(&out.stdout).to_string()
 }
 
+/// Bytes written through an `io.stdout()` handle under `rask test` belong
+/// under that test in the report, the way `println` does. The interpreter
+/// wrote them straight to the terminal, above the report (#1605).
+#[test]
+fn test_report_captures_stdout_handle_writes() {
+    let src = r#"
+import io
+
+test "handle" {
+    mut out = io.stdout()
+    ensure out.close()
+    let _ = out.write_text("via handle\n")
+    out.close()
+}
+
+func main() {}
+"#;
+    for interp in [false, true] {
+        let report = run_rask_test_source(src, interp);
+        assert!(
+            report.contains("│ via handle"),
+            "interp={interp}: the handle's write isn't under its test:\n{report}"
+        );
+    }
+}
+
 const TRY_IN_TEST_SRC: &str = r#"
 enum OpenErr { Denied }
 OpenErr implements Error {

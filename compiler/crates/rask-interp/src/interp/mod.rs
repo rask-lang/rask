@@ -223,7 +223,7 @@ pub struct Interpreter {
     /// Linear resource tracker.
     pub(crate) resource_tracker: ResourceTracker,
     /// Optional output buffer for capturing stdout (used in tests).
-    output_buffer: Option<Arc<Mutex<String>>>,
+    pub(crate) output_buffer: Option<Arc<Mutex<String>>>,
     /// The `using ThreadPool` block this code runs under. Not a variable:
     /// a job's closure carries off only what it names, and lost it.
     pub(crate) thread_pool: Option<Arc<crate::value::ThreadPoolInner>>,
