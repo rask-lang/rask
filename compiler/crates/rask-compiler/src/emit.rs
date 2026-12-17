@@ -1188,7 +1188,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::PointerEscapes { pointee, into }, at)
                 }
-                Finding::LinkDeleted { name, used, deleted_at, maybe, how } => {
+                Finding::LinkDeleted { name, used, deleted_at, maybe, how, captured_by } => {
                     use rask_mir::check::{error::MoveReason, LinkLoss};
                     let reason = match how {
                         LinkLoss::Deleted => MoveReason::LinkDeleted,
@@ -1196,7 +1196,9 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         LinkLoss::RackLeft => MoveReason::LinkRackLeft,
                         LinkLoss::RackFreed => MoveReason::LinkRackFreed,
                     };
-                    let kind = if maybe {
+                    let kind = if let Some(closure) = captured_by {
+                        K::CapturedLinkDead { closure, link: name, deleted_at, maybe, reason }
+                    } else if maybe {
                         K::UseAfterMaybeMove { name, moved_at: deleted_at, reason }
                     } else {
                         K::UseAfterMove { name, moved_at: deleted_at, reason }

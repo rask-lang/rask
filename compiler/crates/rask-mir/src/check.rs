@@ -349,7 +349,8 @@ pub enum Finding {
     HeldNodeDeleted { collection: String, link: String, holder_span: Span, in_loop: bool, at: Span },
     /// A link read at `used` after a delete at `deleted_at` freed, or may
     /// have freed, its node (`maybe` when only some paths delete it).
-    LinkDeleted { name: String, used: Span, deleted_at: Span, maybe: bool, how: LinkLoss },
+    /// `captured_by`: the closure called at `used`, which captured `name`.
+    LinkDeleted { name: String, used: Span, deleted_at: Span, maybe: bool, how: LinkLoss, captured_by: Option<String> },
     /// A node written through `link` with no write granted: the rack it
     /// lives in is only readable here (`rack`), or the link arrived as a
     /// view with no writable rack beside it.

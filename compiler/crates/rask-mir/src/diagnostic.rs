@@ -143,6 +143,11 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 link_deleted_diagnostic(name, *moved_at, self.span, maybe, reason)
             }
 
+            CapturedLinkDead { closure, link, deleted_at, maybe, reason } => {
+                link_deleted_diagnostic(link, *deleted_at, self.span, *maybe, reason)
+                    .with_note(format!("`{closure}` captured `{link}`, so calling `{closure}` follows it"))
+            }
+
             MutableCaptureConflict { name, holder, captured_at, second_closure } => {
                 let primary = if *second_closure {
                     format!("`{}` can't be captured again while `{}` holds it", name, holder)

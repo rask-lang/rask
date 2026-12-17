@@ -64,6 +64,15 @@ pub enum OwnershipErrorKind {
         reason: MoveReason,
     },
 
+    /// A closure called after a link it captured died (#2269).
+    CapturedLinkDead {
+        closure: String,
+        link: String,
+        deleted_at: Span,
+        maybe: bool,
+        reason: MoveReason,
+    },
+
     /// conc.async/S5: a task that leaves its block names something it only
     /// borrows.
     TaskCapturesBorrow {

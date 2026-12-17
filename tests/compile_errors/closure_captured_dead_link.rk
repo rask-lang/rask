@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: calling a closure after a link it captured died
+//
+// The link checker killed the local link at the delete, but not the copy the
+// closure carried, so `f()` read a freed node (#2269). Releasing or copying
+// such a closure is fine; calling it or handing it on follows the link.
+import memory.Rack
+
+struct Conn { fd: i64 }
+
+func run(f: func() -> i64) -> i64 {
+    return f()
+}
+
+func called_before_delete() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    let f = || a.fd
+    println("{f()}")
+    r.delete(a)
+}
+
+func never_called_after() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    let f = || a.fd
+    let _g = f
+    r.delete(a)
+}
+
+func after_delete() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    let f = || a.fd
+    r.delete(a)
+    // ERROR: `a` names a deleted node [E0328]
+    println("{f()}")
+}
+
+func handed_on_after_clear() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    let f = || a.fd
+    r.clear()
+    // ERROR: `a` may name a deleted node [E0328]
+    println("{run(f)}")
+}
+
+func main() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    let f = || a.fd
+    let g = f
+    discard r
+    // ERROR: `a` points into a rack that was freed [E0328]
+    println("{g()}")
+}
