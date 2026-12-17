@@ -3138,8 +3138,14 @@ impl<'a> FunctionBuilder<'a> {
                     ))?);
                 Self::store_box_scalar(builder, src_val, data_ptr, *concrete_size);
             }
+        } else if let MirOperand::Constant(MirConst::String(_) | MirConst::Bytes(_)) = value {
+            // A string literal lowers to the address of its 16-byte value,
+            // like a string local does, so the box gets those bytes. Storing
+            // the address itself left the box holding a pointer to a string
+            // where every string method expects the string (#1778).
+            let src_ptr = Self::lower_operand(builder, value, ctx)?;
+            copy_bytes(builder, src_ptr, 0, data_ptr, 0, *concrete_size);
         } else {
-            // Constant: lower and store
             let src_val = Self::lower_operand(builder, value, ctx)?;
             Self::store_box_scalar(builder, src_val, data_ptr, *concrete_size);
         }

@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Regression tests for v0.8 issues that were already fixed by other work
+// when the corpus sweep reproduced them. Each test names its issue.
+import async.JoinError
+import json
+import sync.Shared
+
+enum Color {
+    Red
+    Green
+    Blue
+}
+
+enum Wrap {
+    Inner(Color)
+    Nothing
+}
+
+// #1835: an or-pattern of nested variants picked the wrong arm natively.
+func wrap(w: Wrap) -> string {
+    return match w {
+        Inner(Blue) | Inner(Red) => "inner br",
+        Inner => "inner other",
+        Nothing => "nothing",
+    }
+}
+
+enum Bad {
+    Code(i64)
+    Pair(i64, string)
+    Other
+}
+
+func pick(i: i64) -> i64 or Bad {
+    if i == 0 {
+        return Bad.Code(40)
+    }
+    if i == 1 {
+        return Bad.Pair(3, "x")
+    }
+    if i == 2 {
+        return Bad.Other
+    }
+    return i
+}
+
+enum Maybe<T> {
+    Has(T)
+    Empty
+}
+
+enum GrowError<T> {
+    Full(T)
+    Other
+}
+
+func grow() -> i64 or GrowError<f64> {
+    return GrowError.Full(2.25)
+}
+
+struct Bag {
+    v: Vec<i64>
+}
+
+struct Holder {
+    id: i32
+    bags: [Bag; 2]
+}
+
+func mk(n: i64) -> Bag {
+    return Bag(v: [n, n].to_vec())
+}
+
+func heap(s: string) -> string {
+    return "{s}, long enough to live on the heap"
+}
+
+struct Config {
+    items: Vec<i64>
+    n: i64
+}
+
+func bump_then_panic(s: Shared<i64>) -> i64 {
+    with s.write() as v {
+        v += 1
+        if v > 0 {
+            panic("inside lock")
+        }
+    }
+    return 1
+}
+
+struct BigErr {
+    a: i64
+    b: i64
+    c: i64
+    msg: string
+}
+
+BigErr implements Error {
+    func message(self) -> string {
+        return "big {self.a}"
+    }
+}
+
+func f2(n: i64) -> i64 or BigErr {
+    if n < 0 {
+        return BigErr(a: n, b: 2, c: 3, msg: "m")
+    }
+    return n
+}
+
+func boxer(x: i64) -> i64 or Error {
+    return try f2(x)
+}
+
+func box_via_closure(n: i64) -> i64 or Error {
+    let g = |x: i64| -> i64 or Error { return boxer(x) }
+    return try g(n)
+}
+
+func box_via_vec(n: i64) -> i64 or Error {
+    mut fs: Vec<|i64| -> i64 or Error> = Vec.new()
+    fs.push(|x: i64| -> i64 or Error { return try boxer(x) })
+    mut total = 0
+    for f in fs {
+        total += try f(n)
+    }
+    return total
+}
+
+func box_via_take(n: i64) -> i64 or Error {
+    let h = |take r: (i64 or Error)| { return r }
+    return try h(boxer(n))
+}
+
+func ignores(take r: (i64 or Error)) -> i64 {
+    return 1
+}
+
+func main() {}
+
+test "#1835 nested variants in an or-pattern" {
+    assert wrap(Wrap.Inner(Color.Red)) == "inner br"
+    assert wrap(Wrap.Inner(Color.Green)) == "inner other"
+    assert wrap(Wrap.Inner(Color.Blue)) == "inner br"
+    assert wrap(Wrap.Nothing) == "nothing"
+}
+
+test "#1848 an or-pattern binding the same name from two error variants" {
+    mut got = Vec.new()
+    for i in 0..4 {
+        let s = match pick(i) {
+            Bad.Code(n) | Bad.Pair(n, _) => "num {n}",
+            Bad.Other => "other",
+            i64 as v => "v {v}",
+        }
+        got.push(s)
+    }
+    assert got[0] == "num 40"
+    assert got[1] == "num 3"
+    assert got[2] == "other"
+    assert got[3] == "v 3"
+}
+
+test "#1852 generic enum payloads in patterns and debug output" {
+    let ls: Maybe<string> = Maybe.Has("ab")
+    assert ls is Maybe.Has("ab")
+    let t: Maybe<(i64, i64)> = Maybe.Has((1, 2))
+    if t is Maybe.Has((x, y)) {
+        assert x == 1
+        assert y == 2
+    } else {
+        assert false
+    }
+    assert "{grow():debug}".contains("2.25")
+}
+
+test "#1812 replacing an array element frees the old one" {
+    mut local = Holder(id: 1, bags: [mk(1), mk(1)])
+    local.bags[1] = mk(3)
+    assert local.bags[1].v[0] == 3
+    mut arr: [string; 3] = [heap("x"), heap("y"), heap("z")]
+    arr[1] = heap("y2")
+    assert arr[1] == "y2, long enough to live on the heap"
+    assert arr[2] == "z, long enough to live on the heap"
+}
+
+test "#1952 a failed json decode frees what it built" {
+    let r = json.decode<Config>("\{\"items\": [1, 2], \"n\": \"x\" \}")
+    assert !(r is Config)
+}
+
+test "#1879 a panic inside a write block keeps the write" {
+    let s = Shared.new(0)
+    let s1 = s.clone()
+    mut panicked = false
+    using Multitasking {
+        let h = spawn { return bump_then_panic(s1) }
+        panicked = h.join() is JoinError
+    }
+    assert panicked
+    with s.read() as v {
+        assert v == 1
+    }
+}
+
+test "#1780 boxed errors through closures, a discard and take params are freed" {
+    assert !(box_via_closure(-1) is i64)
+    assert !(box_via_vec(-1) is i64)
+    let _ = boxer(-1)
+    assert !(box_via_take(-1) is i64)
+    assert ignores(boxer(-1)) == 1
+}

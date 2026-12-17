@@ -214,6 +214,30 @@ func split_between_tasks() -> i64 {
     }
 }
 
+// A closure made before the spawn names what it captured wherever it is
+// called: the task and `beside()` both ran `conn.step()` at once (#2220).
+func through_a_closure() -> i64 {
+    using Multitasking {
+        let conn = Conn(fd: 5)
+        ensure conn.close()
+        let beside = || conn.step()
+        let h = spawn { conn.step() }
+        let y = beside()          // ERROR: the closure carries `conn` [E0961]
+        return h.join()! + y
+    }
+}
+
+func closure_called_after_join() -> i64 {
+    using Multitasking {
+        let conn = Conn(fd: 5)
+        ensure conn.close()
+        let later = || conn.step()
+        let h = spawn { conn.step() }
+        let x = h.join()!
+        return x + later()
+    }
+}
+
 // --- these compile ---
 
 // Made and closed inside the task.

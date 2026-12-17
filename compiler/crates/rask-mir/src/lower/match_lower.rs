@@ -392,7 +392,9 @@ impl<'a> MirLowerer<'a> {
         // the parser only accepted the qualified `Enum.Variant { … }` form, so it
         // never reached lowering at all (#307).
         if matches!(scrutinee_ty, MirType::Struct(_))
-            && arms.iter().any(|a| matches!(&a.pattern.kind, PatternKind::Struct { .. }))
+            && arms.iter().any(|a| {
+                expand_or(&a.pattern).iter().any(|alt| matches!(&alt.kind, PatternKind::Struct { .. }))
+            })
         {
             return self.lower_struct_match(scrutinee, scrutinee_op, scrutinee_ty, arms, is_stmt);
         }
@@ -980,6 +982,18 @@ impl<'a> MirLowerer<'a> {
         let payload_ty = self.payload_type_of_niche(scrutinee, &val_ty, is_niche);
         let mut merged: Vec<(String, crate::LocalId, MirType)> = Vec::new();
         for alt in expand_or(pattern) {
+            // A struct pattern on a plain struct tests fields, not a tag.
+            if matches!(val_ty, MirType::Struct(_)) && matches!(&alt.kind, rask_ast::expr::PatternKind::Struct { .. }) {
+                let bound = self.builder.create_block();
+                let next = self.builder.create_block();
+                let snapshot = self.snapshot_bindable(&alt);
+                self.lower_struct_is_to(scrutinee, val.clone(), val_ty.clone(), &alt, bound, next)?;
+                self.builder.switch_to_block(bound);
+                self.merge_alt_bindings(&snapshot, &mut merged);
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: on_true }));
+                self.builder.switch_to_block(next);
+                continue;
+            }
             let test = self.emit_is_test(scrutinee, &val, &val_ty, niche, &alt)?;
             let bind_block = self.builder.create_block();
             let next = self.builder.create_block();
@@ -1320,46 +1334,51 @@ impl<'a> MirLowerer<'a> {
                 no_match
             };
 
-            // Every field the pattern names is read once, whether it's tested or
-            // bound — a test needs the value and so does the body.
-            let mut reads: Vec<FieldRead> = Vec::new();
-            if let PatternKind::Struct { fields, .. } = &arm.pattern.kind {
-                for (field_name, field_pat) in fields {
-                    let Some((field_idx, field_layout)) =
-                        self.struct_field(&scrutinee_ty, field_name)
-                    else {
-                        continue;
-                    };
-                    let field_ty = self.ctx.type_to_mir(&field_layout.ty);
-                    // Named for the binding when there is one, so debug info and
-                    // the local's name agree.
-                    let local_name = match &field_pat.kind {
-                        PatternKind::Ident(binding) if self.pattern_binds(field_pat) => binding.clone(),
-                        _ => format!("__match_{}", field_name),
-                    };
-                    let local = self.builder.alloc_local(local_name, field_ty.clone());
-                    let fl = field_layout.clone();
-                    self.read_layout_field(local, scrutinee_op.clone(), field_idx as u32, &fl, &field_ty, fl.offset);
-                    reads.push(FieldRead { local, ty: field_ty, checked: fl.ty.clone(), pattern: field_pat });
+            if contains_or(&arm.pattern) {
+                // `Point(x: 0, y: _) | Point(x: _, y: 0)`: each alternative
+                // tests its own fields, falling through to the next, and the
+                // first that passes binds into the locals the body reads.
+                let alts = expand_or(&arm.pattern);
+                let mut merged: Vec<(String, crate::LocalId, MirType)> = Vec::new();
+                for (k, alt) in alts.iter().enumerate() {
+                    let fail = if k + 1 < alts.len() { self.builder.create_block() } else { next_arm };
+                    let reads = self.struct_field_reads(&scrutinee_op, &scrutinee_ty, alt);
+                    self.emit_field_tests(&reads, fail)?;
+                    let snapshot = self.snapshot_bindable(alt);
+                    self.bind_field_reads(&reads);
+                    self.pattern_bound(alt, scrutinee, &scrutinee_ty);
+                    self.merge_alt_bindings(&snapshot, &mut merged);
+                    self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
+                        target: arm_body_blocks[i],
+                    }));
+                    if fail != next_arm {
+                        self.builder.switch_to_block(fail);
+                    }
                 }
+                self.builder.switch_to_block(arm_body_blocks[i]);
+                self.install_merged(&merged);
+            } else {
+                // Every field the pattern names is read once, whether it's
+                // tested or bound — a test needs the value and so does the body.
+                let reads = self.struct_field_reads(&scrutinee_op, &scrutinee_ty, &arm.pattern);
+
+                // A pattern that only binds is a catch-all: nothing to test.
+                self.emit_field_tests(&reads, next_arm)?;
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
+                    target: arm_body_blocks[i],
+                }));
+
+                self.builder.switch_to_block(arm_body_blocks[i]);
+
+                // The bindings the body reads.
+                self.bind_field_reads(&reads);
+                // A whole-value catch-all (`p => …`) binds the struct itself.
+                if let PatternKind::Ident(name) = &arm.pattern.kind {
+                    self.bind_whole(&arm.pattern, arm.guard.is_some(), name, &scrutinee_op, &scrutinee_ty);
+                }
+
+                self.pattern_bound(&arm.pattern, scrutinee, &scrutinee_ty);
             }
-
-            // A pattern that only binds is a catch-all: nothing to test.
-            self.emit_field_tests(&reads, next_arm)?;
-            self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
-                target: arm_body_blocks[i],
-            }));
-
-            self.builder.switch_to_block(arm_body_blocks[i]);
-
-            // The bindings the body reads.
-            self.bind_field_reads(&reads);
-            // A whole-value catch-all (`p => …`) binds the struct itself.
-            if let PatternKind::Ident(name) = &arm.pattern.kind {
-                self.bind_whole(&arm.pattern, arm.guard.is_some(), name, &scrutinee_op, &scrutinee_ty);
-            }
-
-            self.pattern_bound(&arm.pattern, scrutinee, &scrutinee_ty);
 
             if let Some(guard_expr) = &arm.guard {
                 let (guard_val, _) = self.lower_expr(guard_expr)?;
@@ -1393,6 +1412,32 @@ impl<'a> MirLowerer<'a> {
 
         self.builder.switch_to_block(merge_block);
         Ok(self.match_result(result_local, result_ty.unwrap_or(MirType::Void)))
+    }
+
+    /// Read each field a struct pattern names into a local of its own: a
+    /// test needs the value and so does a binding. Nothing for any other
+    /// pattern.
+    fn struct_field_reads<'p>(&mut self, val: &MirOperand, val_ty: &MirType, pattern: &'p Pattern) -> Vec<FieldRead<'p>> {
+        use rask_ast::expr::PatternKind;
+        let mut reads: Vec<FieldRead> = Vec::new();
+        let PatternKind::Struct { fields, .. } = &pattern.kind else { return reads };
+        for (field_name, field_pat) in fields {
+            let Some((field_idx, field_layout)) = self.struct_field(val_ty, field_name) else {
+                continue;
+            };
+            let field_ty = self.ctx.type_to_mir(&field_layout.ty);
+            // Named for the binding when there is one, so debug info and the
+            // local's name agree.
+            let local_name = match &field_pat.kind {
+                PatternKind::Ident(binding) if self.pattern_binds(field_pat) => binding.clone(),
+                _ => format!("__field_{}", field_name),
+            };
+            let local = self.builder.alloc_local(local_name, field_ty.clone());
+            let fl = field_layout.clone();
+            self.read_layout_field(local, val.clone(), field_idx as u32, &fl, &field_ty, fl.offset);
+            reads.push(FieldRead { local, ty: field_ty, checked: fl.ty.clone(), pattern: field_pat });
+        }
+        reads
     }
 
     /// Test each field of a struct pattern that can fail, in order, branching
@@ -1443,25 +1488,10 @@ impl<'a> MirLowerer<'a> {
         on_false: BlockId,
     ) -> Result<(), LoweringError> {
         use rask_ast::expr::PatternKind;
-        let PatternKind::Struct { fields, .. } = &pattern.kind else {
+        if !matches!(&pattern.kind, PatternKind::Struct { .. }) {
             unreachable!("lower_struct_is_to takes a struct pattern");
-        };
-        let mut reads: Vec<FieldRead> = Vec::new();
-        for (field_name, field_pat) in fields {
-            let Some((field_idx, field_layout)) = self.struct_field(&val_ty, field_name) else {
-                continue;
-            };
-            let field_ty = self.ctx.type_to_mir(&field_layout.ty);
-            let local_name = match &field_pat.kind {
-                PatternKind::Ident(binding) if self.pattern_binds(field_pat) => binding.clone(),
-                _ => format!("__is_{}", field_name),
-            };
-            let local = self.builder.alloc_local(local_name, field_ty.clone());
-            let fl = field_layout.clone();
-            self.read_layout_field(local, val.clone(), field_idx as u32, &fl, &field_ty, fl.offset);
-            reads.push(FieldRead { local, ty: field_ty, checked: fl.ty.clone(), pattern: field_pat });
         }
-
+        let reads = self.struct_field_reads(&val, &val_ty, pattern);
         self.emit_field_tests(&reads, on_false)?;
         self.bind_field_reads(&reads);
         self.pattern_bound(pattern, scrutinee, &val_ty);
@@ -2165,32 +2195,69 @@ impl<'a> MirLowerer<'a> {
         if let Some(place) = Self::place_written(scrutinee) {
             self.bound_field_paths(pattern, ty, &place, &mut fields);
         }
-        self.note_parts_shown(scrutinee, &names, pattern.span, &fields);
+        let whole = matches!(pattern.kind, rask_ast::expr::PatternKind::Ident(_))
+            && matches!(scrutinee.kind, rask_ast::expr::ExprKind::Ident(_));
+        self.note_parts_shown(scrutinee, &names, pattern.span, &fields, whole);
     }
 
     /// Record `names`, just bound out of `scrutinee`, as parts of the
     /// variable whose storage `scrutinee` reads.
     pub(super) fn note_parts_named(&mut self, scrutinee: &Expr, names: &[String], at: rask_ast::Span) {
-        self.note_parts_shown(scrutinee, names, at, &[]);
+        self.note_parts_shown(scrutinee, names, at, &[], false);
     }
 
-    fn note_parts_shown(&mut self, scrutinee: &Expr, names: &[String], at: rask_ast::Span, fields: &[(String, String)]) {
+    fn note_parts_shown(&mut self, scrutinee: &Expr, names: &[String], at: rask_ast::Span, fields: &[(String, String)], whole: bool) {
         let Some((var, root, from)) = self.part_root(scrutinee) else { return };
         for bound_name in names {
             let Some(&(local, _)) = self.locals.get(bound_name) else { continue };
             if local != var {
                 let shown = fields.iter().find(|(n, _)| n == bound_name).map(|(_, path)| path.clone());
-                self.builder.note_part(crate::Part { local, root, from: from.clone(), at, shown });
+                self.builder.note_part(crate::Part { local, root, from: from.clone(), at, shown, whole });
             }
         }
     }
 
     /// `p`, `p.inner`: a place written as a variable and its fields.
-    fn place_written(expr: &Expr) -> Option<String> {
+    pub(super) fn place_written(expr: &Expr) -> Option<String> {
         match &expr.kind {
             ExprKind::Ident(name) => Some(name.clone()),
             ExprKind::Field { object, field } => Some(format!("{}.{field}", Self::place_written(object)?)),
             _ => None,
+        }
+    }
+
+    /// The place an assignment writes, as written: names, fields, `x!` and
+    /// `x[i]`. An index other than a name or a number is spelled `[…]`.
+    pub(super) fn linear_place_spelling(expr: &Expr) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Ident(name) => Some(name.clone()),
+            ExprKind::Field { object, field } => Some(format!("{}.{field}", Self::linear_place_spelling(object)?)),
+            ExprKind::Unwrap { expr, .. } => Some(format!("{}!", Self::linear_place_spelling(expr)?)),
+            ExprKind::Index { object, index } => {
+                let at = match &index.kind {
+                    ExprKind::Ident(name) => name.clone(),
+                    ExprKind::Int(n, _) => n.to_string(),
+                    _ => "…".to_string(),
+                };
+                Some(format!("{}[{at}]", Self::linear_place_spelling(object)?))
+            }
+            _ => None,
+        }
+    }
+
+    /// The nearest link a field write goes through: `h.l!.conn` → `h.l!`.
+    pub(super) fn link_written_through(&self, target: &Expr) -> Option<String> {
+        let mut cur = target;
+        loop {
+            cur = match &cur.kind {
+                ExprKind::Field { object, .. } => object,
+                ExprKind::Unwrap { expr, .. } => expr,
+                ExprKind::Index { object, .. } => object,
+                _ => return None,
+            };
+            if self.ctx.lookup_raw_type(cur.id).is_some_and(|t| self.ctx.is_link_type(&t)) {
+                return Self::linear_place_spelling(cur);
+            }
         }
     }
 
@@ -2236,7 +2303,7 @@ impl<'a> MirLowerer<'a> {
             self.builder.note_moving(local, cause);
         }
         let shown = format!("{}!", Self::held_name(forced));
-        self.builder.note_part(crate::Part { local, root, from, at, shown: Some(shown) });
+        self.builder.note_part(crate::Part { local, root, from, at, shown: Some(shown), whole: false });
     }
 
     /// The variable whose storage `scrutinee` reads (`s` for `s.val[0]`),

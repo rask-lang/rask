@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `Shared.new` keeps its argument, so an `ensure` on that value stands down
+// once it went into the box. It used to run anyway and read the freed name
+// on native (#2186).
+
+import sync.Shared
+
+func main() {}
+
+struct Conn {
+    id: i64
+    name: string
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id + self.name.len().to<i64>()!
+    }
+}
+
+func boxed() -> Shared<Conn> {
+    let c = Conn(id: 1, name: "conn-1 with a long heap name")
+    ensure c.close()
+    return Shared.new(c)
+}
+
+test "an ensure stands down when its value goes into Shared.new" {
+    let s = boxed()
+    let id = s.read().id
+    assert id == 1
+}

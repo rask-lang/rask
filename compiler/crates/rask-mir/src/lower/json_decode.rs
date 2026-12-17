@@ -897,7 +897,11 @@ impl<'a> MirLowerer<'a> {
             }
         }
         if let Some(written) = type_args.first() {
-            return Ok(rask_layout::field_type(written));
+            return rask_check::resolve_type_expr(written, self.ctx.type_defs).map_err(|_| {
+                LoweringError::InvalidConstruct(format!(
+                    "internal compiler error: json.decode's type argument `{written}` names no type"
+                ))
+            });
         }
         Err(LoweringError::InvalidConstruct(
             "json.decode needs to know what to build — write it as \

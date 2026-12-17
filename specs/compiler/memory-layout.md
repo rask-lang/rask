@@ -421,8 +421,9 @@ Strings ≤ 15 bytes (including all single-byte-per-char ASCII strings up to 15 
 A reference is ephemeral (expression-scoped) and never stored in a struct, but
 its layout matters for the calling convention: a single pointer, 8 bytes.
 
-There is no slice type — a run of elements is a `Vec<T>`, which is one pointer
-to its header — so nothing here is a fat pointer except an interface object.
+An array `[T]` (`type.arrays/AR3`) is the one other fat pointer besides an
+interface object: a pointer to its first element and a length, 16 bytes. A
+`Vec<T>` is one pointer to its header.
 
 ## Zero-Sized Types (ZST)
 

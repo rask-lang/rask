@@ -260,11 +260,19 @@ pub(super) fn bound_sides(frame: &Frame, program: &Program) -> Vec<Finding> {
         }
         for stmt in beside(frame, task.handle) {
             let used = uses::stmt_uses(stmt);
+            // Releasing a closure runs none of it; calling it or handing it
+            // on reaches what it captured (#2220).
+            let releases = matches!(
+                stmt.kind,
+                MirStmtKind::ClosureDrop { .. } | MirStmtKind::Drop { .. } | MirStmtKind::RcInc { .. } | MirStmtKind::RcDec { .. }
+            );
             let theirs = used.iter().find_map(|&l| {
                 if func.local_boxes.contains(&l) {
                     Some((frame.name_of(l).unwrap_or_default(), false))
                 } else if opaque.contains(&l) {
                     Some((frame.name_of(l).unwrap_or_default(), true))
+                } else if frame.closure_fn.contains_key(&l) && !releases {
+                    closure_bound(frame, program, &opaque, l)
                 } else {
                     None
                 }

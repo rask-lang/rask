@@ -3878,32 +3878,16 @@ impl<'a> MirLowerer<'a> {
                     }
                 }
 
-                // Strategy 3: Search all struct layouts for the field name
+                // The checker typed every field access. Neither the object's
+                // checked type nor its local named a struct with this field,
+                // so guessing a layout by field name would read some other
+                // struct's slot (#1856).
                 if !resolved {
-                    for layout in self.ctx.struct_layouts.iter() {
-                        if let Some((idx, fl)) = layout.fields.iter().enumerate()
-                            .find(|(_, f)| f.name == *field)
-                        {
-                            fi = idx as u32;
-                            rt = self.ctx.type_to_mir(&fl.ty);
-                            bo = Some(fl.offset);
-                            fs = Some(fl.size);
-                            bits = fl.bits;
-                            resolved = true;
-                            break;
-                        }
-                    }
-                }
-
-                if !resolved {
-                    rt = self.ctx.lookup_node_type(expr.id)
-                        .unwrap_or_else(|| {
-                            eprintln!(
-                                "[mir] unresolved field `{}` — defaulting to I64 (should be caught by type checker)",
-                                field
-                            );
-                            MirType::I64
-                        });
+                    return Err(LoweringError::InvalidConstruct(format!(
+                        "internal compiler error: no struct layout for field `{}` (object type {:?})",
+                        field,
+                        self.ctx.lookup_raw_type(object.id),
+                    )));
                 }
 
                 (fi, rt, bo, fs)
@@ -6319,7 +6303,7 @@ impl<'a> MirLowerer<'a> {
             return Ok(r);
         }
 
-        if let Some(r) = self.try_lower_to_string(object, method, args, &obj_op, &obj_ty)? {
+        if let Some(r) = self.try_lower_to_string(expr, object, method, args, &obj_op, &obj_ty)? {
             return Ok(r);
         }
 
@@ -6729,10 +6713,8 @@ impl<'a> MirLowerer<'a> {
                         // module const was read as a type and `CT.to_string()`
                         // compiled to a call to a function named `CT_to_string`
                         // that doesn't exist (#403).
-                        let is_known_type = !self.name_holds_a_value(name)
-                            && (self.ctx.find_struct(name).is_some()
-                                || self.ctx.find_enum(name).is_some()
-                                || is_type_constructor_name(name));
+                        let is_known_type = self.ctx.names_a_type(object.id)
+                            || (!self.name_holds_a_value(name) && is_type_constructor_name(name));
 
                         // CH3: char.from_u32(n) → char?. Reuse the Convert→Option
                         // codegen path (same as `try convert`) with a Char target.
@@ -8006,10 +7988,10 @@ impl<'a> MirLowerer<'a> {
         }
         impl reflect::ReflectDecls for MirDecls<'_, '_> {
             fn declares_struct(&self, name: &str) -> bool {
-                self.0.find_struct(name).is_some()
+                matches!(self.def(name), Some(rask_types::TypeDef::Struct { .. }))
             }
             fn declares_enum(&self, name: &str) -> bool {
-                self.0.find_enum(name).is_some()
+                matches!(self.def(name), Some(rask_types::TypeDef::Enum { .. }))
             }
             fn is_resource(&self, name: &str) -> bool {
                 matches!(self.def(name), Some(rask_types::TypeDef::Struct { is_resource: true, .. }))
@@ -8129,27 +8111,17 @@ impl<'a> MirLowerer<'a> {
     /// `io.IoError` as a method receiver, when `method` names one of its
     /// variants — the enum's own name, or `None` if this isn't that shape.
     ///
-    /// The head isn't checked against a module list: `import http as h` gives a
-    /// name no list knows. It must name no local, and no enum that already has
-    /// a variant by the middle name — `Level.Low.label()` is a method on the
-    /// *value* `Level.Low`, not a variant of a type called `Low` (#400).
+    /// The resolver bound the head to a module and the whole to the enum, so
+    /// `Level.Low.label()`, a method on the *value* `Level.Low` (#400), and a
+    /// local that happens to be called `io` never get here.
     fn module_qualified_enum_receiver(&self, object: &Expr, method: &str) -> Option<String> {
         let ExprKind::Field { object: head, field: type_name } = &object.kind else { return None };
-        let Some(head_name) = head.name() else { return None };
-        if self.name_holds_a_value(head_name) {
+        if !self.ctx.names_a_module(head.id) {
             return None;
         }
-        let head_owns_it = self
-            .ctx
-            .find_enum(head_name)
-            .is_some_and(|(_, l)| l.variants.iter().any(|v| v.name == *type_name));
-        if head_owns_it {
-            return None;
-        }
-        let (_, layout) = self.ctx.find_enum(type_name)?;
-        (layout.variants.iter().any(|v| v.name == method)
-            || rask_ast::decl::GENERATED_ENUM_STATICS.contains(&method))
-        .then(|| type_name.clone())
+        let mut variants = self.ctx.enum_variants_at(object.id)?;
+        (variants.any(|v| v == method) || rask_ast::decl::GENERATED_ENUM_STATICS.contains(&method))
+            .then(|| type_name.clone())
     }
 
     /// `module.Type.method()` → flattened `Type_method` qualified call.
@@ -8160,55 +8132,28 @@ impl<'a> MirLowerer<'a> {
         method: &String,
         args: &[CallArg],
     ) -> Result<Option<TypedOperand>, LoweringError> {
-        // Module.Type.method() pattern: time.Instant.now() → Instant_now
-        // Detect field access on a module name and flatten to a qualified call.
+        // Module.Type.method() pattern: time.Instant.now() → Instant_now.
+        // The resolver bound the qualifier to a module and the whole to a
+        // type; a local, a module const, an enum value (`Level.Low.label()`,
+        // #400) or a scalar constant (`f64.INFINITY.neg()`) is none of those.
         if let ExprKind::Field { object: inner_obj, field: type_name } = &object.kind {
-            if let Some(module_name) = inner_obj.name() {
-                // `Level.Low.label()` looks like the same shape but isn't:
-                // `Level.Low` is an enum *value*, so flattening it to
-                // `Low_label()` threw the receiver away and mangled the call
-                // under the variant name instead of the enum's (#400).
-                let is_enum_variant = self
-                    .ctx
-                    .find_enum(module_name)
-                    .is_some_and(|(_, layout)| layout.variants.iter().any(|v| v.name == *type_name));
-                // The qualifier is a module when it isn't a local and the
-                // *second* name is a type. `is_type_constructor_name` alone
-                // asks whether the qualifier is a known stdlib module, and it
-                // only knows the ones that have an `extend <module>` block in
-                // the stubs — `stdlib/path.rk` has only `extend Path`, so
-                // `path.Path.from("/a")` fell through to ordinary variable
-                // lookup and failed with "unresolved variable `path`" while
-                // the interpreter ran it fine (#851).
-                let names_a_type = self.ctx.find_struct(type_name).is_some()
-                    || self.ctx.find_enum(type_name).is_some()
-                    || rask_stdlib::mir_metadata::stdlib_type_names().contains(type_name);
-                // A scalar names a type, never a module: `f64.INFINITY.neg()`
-                // is a method on a constant, not `INFINITY_neg` in module f64.
-                // A module const holds a value too: `CFG.name.len()` on
-                // `const CFG: Config` was `name_len` in a module `CFG`.
-                if !self.name_holds_a_value(module_name)
-                    && !is_enum_variant
-                    && !rask_ast::primitives::is_scalar(module_name)
-                    && (is_type_constructor_name(module_name) || names_a_type)
-                {
-                    let func_name = format!("{}_{}", type_name, method);
-                    let mut arg_operands = Vec::new();
-                    for arg in args {
-                        let (op, _) = self.lower_expr(&arg.expr)?;
-                        arg_operands.push(op);
-                    }
-                    let ret_ty = self
-                        .sig_ret_ty(&func_name)
-                        .unwrap_or_else(|| self.call_ret_ty(&func_name, expr.id));
-                    let result_local = self.builder.alloc_temp(ret_ty.clone());
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-                        dst: Some(result_local),
-                        func: FunctionRef::internal(func_name),
-                        args: arg_operands,
-                    }));
-                    return Ok(Some((MirOperand::Local(result_local), ret_ty)));
+            if self.ctx.names_a_module(inner_obj.id) && self.ctx.names_a_type(object.id) {
+                let func_name = format!("{}_{}", type_name, method);
+                let mut arg_operands = Vec::new();
+                for arg in args {
+                    let (op, _) = self.lower_expr(&arg.expr)?;
+                    arg_operands.push(op);
                 }
+                let ret_ty = self
+                    .sig_ret_ty(&func_name)
+                    .unwrap_or_else(|| self.call_ret_ty(&func_name, expr.id));
+                let result_local = self.builder.alloc_temp(ret_ty.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: Some(result_local),
+                    func: FunctionRef::internal(func_name),
+                    args: arg_operands,
+                }));
+                return Ok(Some((MirOperand::Local(result_local), ret_ty)));
             }
         }
         Ok(None)
@@ -8736,7 +8681,10 @@ impl<'a> MirLowerer<'a> {
         // #445 were earlier shapes of the same miss). Calls that resolved to an
         // `implements` conformance already returned above.
         let declares_method = self.receiver_declares_method(call, method);
-        let skip_binop = skip_binop || declares_method;
+        // An `any I` receiver has no arithmetic: `adder.add(mutate n)` is the
+        // interface's method, and lowered as `+` it vanished (#1676).
+        let interface_receiver = matches!(obj_ty, MirType::InterfaceObject { .. });
+        let skip_binop = skip_binop || declares_method || interface_receiver;
 
         // std.bits B1 on an integer receiver. These aren't operator methods —
         // they're named calls — but they lower the same way, to a single
@@ -11098,7 +11046,7 @@ impl<'a> MirLowerer<'a> {
                     Some(renderer) => call(self, FunctionRef::borrowing(&renderer), vec![obj_op.clone()]),
                     None => {
                         let (op, _) = self
-                            .try_lower_to_string(object, &"to_string".to_string(), &[], obj_op, obj_ty)?
+                            .try_lower_to_string(expr, object, &"to_string".to_string(), &[], obj_op, obj_ty)?
                             .unwrap_or_else(|| (obj_op.clone(), MirType::Buffer));
                         op
                     }
@@ -11126,8 +11074,14 @@ impl<'a> MirLowerer<'a> {
 
     /// `.to_string()` on a primitive → type-specific runtime call. Types with
     /// their own to_string fall through to normal dispatch.
+    ///
+    /// An error union or an `any I` has no layout name, so it renders here
+    /// too: a union through each member's body, an interface object through
+    /// its vtable's `to_string`, or `message` for an error (std.fmt/D5).
+    /// Both used to reach `rask_i64_to_string` and print the address (#1776).
     fn try_lower_to_string(
         &mut self,
+        expr: &Expr,
         object: &Expr,
         method: &String,
         args: &[CallArg],
@@ -11138,6 +11092,18 @@ impl<'a> MirLowerer<'a> {
         // Types with their own to_string in stdlib dispatch (Path, etc.)
         // fall through to normal method dispatch.
         if method == "to_string" && args.is_empty() {
+            if let MirType::Union(_) = obj_ty {
+                return self.lower_union_method(expr, obj_op, obj_ty, "to_string", &[obj_op.clone()]);
+            }
+            if let MirType::InterfaceObject { interface_name } = obj_ty {
+                let has = |m: &str| {
+                    self.ctx.interface_methods.get(interface_name).is_some_and(|ms| ms.iter().any(|x| x == m))
+                };
+                let render = if has("to_string") { "to_string" } else if has("message") { "message" } else {
+                    return Ok(None);
+                };
+                return self.try_lower_interface_object(expr, &render.to_string(), &[], obj_op, obj_ty);
+            }
             // Check if the type checker knows this is a type with its own to_string
             let has_own_to_string = self.ctx.lookup_raw_type(object.id)
                 .and_then(|ty| super::MirContext::type_prefix(&ty, self.ctx.type_names))
@@ -12000,11 +11966,13 @@ impl<'a> MirLowerer<'a> {
         on_false: crate::BlockId,
     ) -> Result<(), LoweringError> {
         let (val, val_ty) = self.lower_expr(scrutinee)?;
-        if matches!(val_ty, MirType::Struct(_)) && matches!(&pattern.kind, rask_ast::expr::PatternKind::Struct { .. }) {
-            return self.lower_struct_is_to(scrutinee, val, val_ty, pattern, on_true, on_false);
-        }
+        // An or-pattern first: one nested in a struct pattern's field splits
+        // the whole pattern into alternatives (#2116).
         if super::match_lower::contains_or(pattern) {
             return self.lower_is_or_pattern_to(scrutinee, val, val_ty, pattern, on_true, on_false);
+        }
+        if matches!(val_ty, MirType::Struct(_)) && matches!(&pattern.kind, rask_ast::expr::PatternKind::Struct { .. }) {
+            return self.lower_struct_is_to(scrutinee, val, val_ty, pattern, on_true, on_false);
         }
         let niche = self.option_niche(scrutinee, &val_ty);
         let is_niche = niche.is_some();

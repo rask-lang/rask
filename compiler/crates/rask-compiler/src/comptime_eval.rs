@@ -46,7 +46,21 @@ pub fn interpreter(decls: &[Decl], typed: &TypedProgram, cfg: Option<&CfgConfig>
     interp.know_enums(enum_refs(typed));
     interp.know_literals(literal_calls(typed));
     interp.know_c_macros(typed.c_macro_calls.clone());
+    interp.know_fn_refs(fn_refs(typed));
     interp
+}
+
+/// Each name the resolver bound to a function, with that function's declaration.
+fn fn_refs(typed: &TypedProgram) -> HashMap<rask_ast::NodeId, rask_ast::NodeId> {
+    typed
+        .resolutions
+        .iter()
+        .filter_map(|(&node, &sym)| match typed.symbols.get(sym)?.kind {
+            rask_resolve::SymbolKind::Function { decl, .. }
+            | rask_resolve::SymbolKind::BuiltinFunction { decl: Some(decl), .. } => Some((node, decl)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The stdlib functions the program can call bare that are written in Rask:

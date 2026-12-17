@@ -41,6 +41,11 @@ pub struct VTableMethod {
     pub func_name: String,
     /// Byte offset in the vtable: 24, 32, ...
     pub vtable_offset: u32,
+    /// The method takes `self` as a value in a register (a scalar, a
+    /// string, a handle) rather than as the address of where it lives.
+    /// A box only has the address, so the slot points at a thunk that
+    /// loads the value first.
+    pub self_by_value: bool,
 }
 
 impl VTableInfo {

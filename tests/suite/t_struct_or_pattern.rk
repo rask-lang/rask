@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Struct patterns joined with `|` test each alternative's fields, and an
+// or-pattern inside a struct pattern's field splits into alternatives.
+// Native used to test a tag for the first and fail to compile the second
+// (#2116).
+
+func main() {}
+
+struct Point {
+    x: i64
+    y: i64
+}
+
+enum Shape {
+    Circle(i64)
+    Square(i64)
+    Dot
+}
+
+struct Holder {
+    kind: Shape
+    id: i64
+}
+
+struct Tag {
+    k: i64
+    name: string
+    alt: string
+}
+
+func on_axis(p: Point) -> bool {
+    return p is Point(x: 0, y: _) | Point(x: _, y: 0)
+}
+
+func on_axis_match(p: Point) -> bool {
+    match p {
+        Point(x: 0, y: _) | Point(x: _, y: 0) => { return true }
+        _ => { return false }
+    }
+}
+
+func bound(p: Point) -> i64 {
+    if p is Point(x: 0, y as v) | Point(x as v, y: 0) {
+        return v
+    }
+    return -1
+}
+
+func bound_match(p: Point) -> i64 {
+    return match p {
+        Point(x: 0, y as v) | Point(x as v, y: 0) => v,
+        _ => -1,
+    }
+}
+
+func nested(h: Holder) -> i64 {
+    if h is Holder(kind: Shape.Circle(n) | Shape.Square(n), id: 1) {
+        return n
+    }
+    return -1
+}
+
+func pick(t: Tag) -> string {
+    return match t {
+        Tag(k: 0, name as s, alt: _) | Tag(k: 1, name: _, alt as s) => s,
+        _ => "none",
+    }
+}
+
+test "struct alternatives test their fields" {
+    assert on_axis(Point(x: 0, y: 3))
+    assert !on_axis(Point(x: 2, y: 3))
+    assert on_axis(Point(x: 2, y: 0))
+    assert on_axis_match(Point(x: 0, y: 3))
+    assert !on_axis_match(Point(x: 2, y: 3))
+    assert on_axis_match(Point(x: 2, y: 0))
+}
+
+test "struct alternatives bind from the one that matched" {
+    assert bound(Point(x: 0, y: 3)) == 3
+    assert bound(Point(x: 2, y: 3)) == -1
+    assert bound(Point(x: 2, y: 0)) == 2
+    assert bound_match(Point(x: 0, y: 3)) == 3
+    assert bound_match(Point(x: 2, y: 0)) == 2
+    assert pick(Tag(k: 0, name: "first-long-heap-string", alt: "a")) == "first-long-heap-string"
+    assert pick(Tag(k: 1, name: "n", alt: "second-long-heap-string")) == "second-long-heap-string"
+    assert pick(Tag(k: 2, name: "x", alt: "y")) == "none"
+}
+
+test "an or-pattern inside a struct field" {
+    assert nested(Holder(kind: Shape.Circle(3), id: 1)) == 3
+    assert nested(Holder(kind: Shape.Square(4), id: 2)) == -1
+    assert nested(Holder(kind: Shape.Dot, id: 1)) == -1
+}

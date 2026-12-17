@@ -547,6 +547,7 @@ impl<'a> MirLowerer<'a> {
         let mut closure_locals = std::collections::HashMap::new();
         // A `take` parameter is the closure's to consume, as a function's is.
         let mut taken_linear: Vec<(String, rask_types::Type)> = Vec::new();
+        let mut own_copies: Vec<(String, LocalId, MirType)> = Vec::new();
         for (i, param) in params.iter().enumerate() {
             // What the checker inferred first, then the written annotation,
             // then the type the callee declares for this position — the last
@@ -564,6 +565,9 @@ impl<'a> MirLowerer<'a> {
             let local_ty = if scalar_mutate.is_some() { MirType::Ptr } else { param_ty.clone() };
             let param_id = closure_builder.add_param(param.name.clone(), local_ty.clone(), mode);
             let checked = checked_param_types.get(i).cloned();
+            if param.is_take && self.ctx.take_gets_own_copy(&param_ty, checked.as_ref()) {
+                own_copies.push((param.name.clone(), param_id, param_ty.clone()));
+            }
             if let Some(t) = checked.as_ref().filter(|t| param.is_take && self.part_owes(t)) {
                 taken_linear.push((param.name.clone(), t.clone()));
             }
@@ -629,6 +633,17 @@ impl<'a> MirLowerer<'a> {
                     .filter_map(|(name, ..)| Some((name.clone(), self.meta(name)?.checked_type.clone()?)))
                     .filter(|(_, t)| self.part_owes(t)),
             );
+        }
+
+        // After the parameters and captures, as for a function: passes expect
+        // the parameters to be the first locals.
+        for (name, param_local, ty) in own_copies {
+            let copy = closure_builder.alloc_local(name.clone(), ty.clone());
+            closure_builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: copy,
+                rvalue: MirRValue::Use(MirOperand::Local(param_local)),
+            }));
+            closure_locals.insert(name, (copy, ty));
         }
 
         // Lower the closure body using a temporary lowerer
