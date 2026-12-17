@@ -14,3 +14,4 @@
 #   VARIANTS    an enum whose variants differ from the spec's
 #   UNTESTED    built, and no suite program green on both backends calls it
 
+std.http HttpClient.with_timeout UNBUILT  # #2301: std.net has no socket timeouts yet
