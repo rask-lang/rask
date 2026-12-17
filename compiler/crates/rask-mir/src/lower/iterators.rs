@@ -33,10 +33,11 @@ pub(super) struct IterLoopSetup {
     /// `ensure_stack` depth below the cleanup that unregisters it, which the
     /// loop's exit runs (`setup_iter_chain_loop_tracked`).
     pub(super) cursor_depth: Option<usize>,
-    /// What `enumerate` numbers the element with. `idx` for a plain loop; for
-    /// a cursor loop a count of what it visited, since a removal moves the
-    /// index back and the same index would come up twice.
-    pub(super) position: LocalId,
+    /// A counter per `enumerate`, keyed by position in the adapter list: how
+    /// many elements have reached it. Not the source index, which a `skip`
+    /// or `filter` upstream has already moved past (`v.skip(1).enumerate()`
+    /// numbers from 0), and which a cursor loop moves back on a removal.
+    pub(super) numbering: std::collections::HashMap<usize, LocalId>,
 }
 
 /// Which `skip`/`take` adapters can't be loop bounds.
@@ -46,12 +47,18 @@ pub(super) struct IterLoopSetup {
 /// Put a `filter` in front and the two part company: `v.filter(p).take(3)` was
 /// stopping after three *candidates*, so `[0..9].filter(%3==0).take(3)` yielded
 /// one element instead of three. Everything downstream of a filter counts.
+///
+/// So does everything downstream of an `enumerate`, which has to see every
+/// element it numbers: `v.enumerate().skip(1)` as a start index skipped the
+/// element before `enumerate` could count it, and numbered from 0.
 fn counted_skip_take(adapters: &[super::IterAdapter<'_>]) -> std::collections::HashSet<usize> {
     let mut dropping = false;
     let mut out = std::collections::HashSet::new();
     for (i, adapter) in adapters.iter().enumerate() {
         match adapter {
-            super::IterAdapter::Filter { .. } | super::IterAdapter::SkipWhile { .. } => dropping = true,
+            super::IterAdapter::Filter { .. }
+            | super::IterAdapter::SkipWhile { .. }
+            | super::IterAdapter::Enumerate => dropping = true,
             super::IterAdapter::Skip { .. } | super::IterAdapter::Take { .. } if dropping => {
                 out.insert(i);
             }
@@ -996,6 +1003,7 @@ impl<'a> MirLowerer<'a> {
         // Function values the loop calls, in the order they're written, and
         // a flag per `skip_while`.
         let mut skipping = std::collections::HashMap::new();
+        let mut numbering = std::collections::HashMap::new();
         for (adapter_idx, adapter) in chain.adapters.iter().enumerate() {
             match adapter {
                 super::IterAdapter::Filter { closure }
@@ -1009,6 +1017,14 @@ impl<'a> MirLowerer<'a> {
                         rvalue: MirRValue::Use(MirOperand::Constant(MirConst::Bool(true))),
                     }));
                     skipping.insert(adapter_idx, flag);
+                }
+                super::IterAdapter::Enumerate => {
+                    let counter = self.builder.alloc_temp(MirType::I64);
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                        dst: counter,
+                        rvalue: MirRValue::Use(MirOperand::Constant(MirConst::Int(0))),
+                    }));
+                    numbering.insert(adapter_idx, counter);
                 }
                 _ => {}
             }
@@ -1145,12 +1161,7 @@ impl<'a> MirLowerer<'a> {
                     ],
                 }));
                 self.push_cursor_cleanup(collection, cursor, temporary);
-                let visited = self.builder.alloc_temp(MirType::I64);
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                    dst: visited,
-                    rvalue: MirRValue::Use(start_op.clone()),
-                }));
-                (cursor, depth, visited)
+                (cursor, depth)
             });
 
         let idx = self.builder.alloc_temp(MirType::I64);
@@ -1169,7 +1180,7 @@ impl<'a> MirLowerer<'a> {
         // check: idx < end, or the cursor's next index is a real one
         self.builder.switch_to_block(check_block);
         let cond = self.builder.alloc_temp(MirType::Bool);
-        if let Some((cursor, _, _)) = cursor {
+        if let Some((cursor, _)) = cursor {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: Some(idx),
                 func: FunctionRef::runtime("rask_vec_iter_next".to_string()),
@@ -1212,26 +1223,6 @@ impl<'a> MirLowerer<'a> {
             }));
         }
 
-        let position = match cursor {
-            Some((_, _, visited)) => {
-                let position = self.builder.alloc_temp(MirType::I64);
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                    dst: position,
-                    rvalue: MirRValue::Use(MirOperand::Local(visited)),
-                }));
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                    dst: visited,
-                    rvalue: MirRValue::BinaryOp {
-                        op: crate::operand::BinOp::Add,
-                        left: MirOperand::Local(visited),
-                        right: MirOperand::Constant(MirConst::Int(1)),
-                    },
-                }));
-                position
-            }
-            None => idx,
-        };
-
         Ok(IterLoopSetup {
             collection,
             idx,
@@ -1242,8 +1233,8 @@ impl<'a> MirLowerer<'a> {
             check_block,
             counted,
             skipping,
-            cursor_depth: cursor.map(|(_, depth, _)| depth),
-            position,
+            cursor_depth: cursor.map(|(_, depth)| depth),
+            numbering,
         })
     }
 
@@ -1349,10 +1340,24 @@ impl<'a> MirLowerer<'a> {
                     // to release. Unmarked, the pair counted as nobody's and
                     // that reference leaked.
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: tuple_local }));
+                    let counter = setup.numbering[&adapter_idx];
+                    let n = self.builder.alloc_temp(MirType::I64);
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                        dst: n,
+                        rvalue: MirRValue::Use(MirOperand::Local(counter)),
+                    }));
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                        dst: counter,
+                        rvalue: MirRValue::BinaryOp {
+                            op: crate::operand::BinOp::Add,
+                            left: MirOperand::Local(counter),
+                            right: MirOperand::Constant(MirConst::Int(1)),
+                        },
+                    }));
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
                         addr: tuple_local,
                         offset: 0,
-                        value: MirOperand::Local(setup.position),
+                        value: MirOperand::Local(n),
                         store_size: rask_layout::size_of(&MirType::I64, self.ctx.target()),
                         field: None,
                     }));
@@ -2483,10 +2488,18 @@ impl<'a> MirLowerer<'a> {
             dst: found,
             rvalue: MirRValue::Use(MirOperand::Local(setup.idx)),
         }));
-        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-            dst: found_pos,
-            rvalue: MirRValue::Use(MirOperand::Local(setup.position)),
-        }));
+        // The number the one `enumerate` gave this element: it has counted
+        // it already, so one less than it holds now.
+        if let Some(&counter) = setup.numbering.values().next() {
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: found_pos,
+                rvalue: MirRValue::BinaryOp {
+                    op: crate::operand::BinOp::Sub,
+                    left: MirOperand::Local(counter),
+                    right: MirOperand::Constant(MirConst::Int(1)),
+                },
+            }));
+        }
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
             target: if first_wins { setup.exit_block } else { setup.inc_block },
         }));
