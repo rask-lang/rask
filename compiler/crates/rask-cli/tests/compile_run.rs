@@ -8073,7 +8073,7 @@ fn parts_move_out_of_owned_values() {
 fn error_part_moved_out() {
     let (failed, out) = compile_error_output("part_moved_out.rk");
     assert!(failed, "a read of a moved-out part must be rejected: {}", out);
-    assert_eq!(out.matches("error[E0959]").count(), 16, "sixteen sites, no more: {}", out);
+    assert_eq!(out.matches("error[E0959]").count(), 17, "seventeen sites, no more: {}", out);
     for said in [
         "`r.body` was moved out, so there's nothing to read",
         "`r` is used whole, but `r.body` was moved out of it",
