@@ -1078,11 +1078,11 @@ impl Interpreter {
                     .ok_or_else(|| RuntimeError::TypeError("Vec.from requires 1 argument".to_string()))?;
 
                 match arr {
-                    Value::Vec(ref v) => {
-                        let vec = v.lock().unwrap();
-                        let cloned = vec.clone();
-                        Ok(Value::Vec(Arc::new(Mutex::new(cloned))))
-                    }
+                    // Only the elements: the source's other facts (that it is
+                    // a fixed array, the loops walking it) aren't the new
+                    // vector's. Kept, a link's deleted target left `none` in
+                    // the vector instead of removing the entry.
+                    Value::Vec(ref v) => Ok(Value::vec(v.lock().unwrap().items.clone())),
                     _ => Err(RuntimeError::TypeError(
                         "Vec.from expects an array/vec".to_string(),
                     )),
