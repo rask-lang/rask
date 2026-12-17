@@ -4820,21 +4820,9 @@ impl Parser {
                 let args = self.parse_args_with(template)?;
                 self.expect(&TokenKind::RParen)?;
                 let end = self.tokens[self.pos - 1].span.end;
-                // `Heap(expr)` allocates (mem.heap). It reads as an ordinary
-                // call and parses as one, which is the point — it replaced a
-                // keyword, and the keyword is what made `f(own x)` and
-                // `Node(own x)` look alike while meaning different things.
-                if matches!(&lhs.kind, ExprKind::Ident(n) if n == "Heap") && args.len() == 1 {
-                    let arg = args.into_iter().next().unwrap();
-                    return Ok(Expr {
-                        id: self.next_id(),
-                        kind: ExprKind::Unary {
-                            op: UnaryOp::Heap,
-                            operand: Box::new(arg.expr),
-                        },
-                        span: self.span(start, end),
-                    });
-                }
+                // `Heap(expr)` parses as the call it reads as. Whether it
+                // allocates depends on what `Heap` names, which the checker
+                // knows and the parser doesn't (#2274).
                 Ok(Expr { id: self.next_id(), kind: ExprKind::Call { func: Box::new(lhs), args }, span: self.span(start, end) })
             }
 

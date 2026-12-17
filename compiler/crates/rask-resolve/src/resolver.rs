@@ -2719,15 +2719,7 @@ impl Resolver {
                 self.resolve_expr(left);
                 self.resolve_expr(right);
             }
-            ExprKind::Unary { op, operand } => {
-                // `Heap(x)` names `Heap` as much as `Heap<T>` does: it needs
-                // `import memory.Heap`, and that import is used by it. The
-                // parser made the call an operator, so the name is checked
-                // here, under the `Heap` the call starts with.
-                if *op == UnaryOp::Heap && !self.stdlib_mode {
-                    let at = Span { end: expr.span.start + "Heap".len(), ..expr.span };
-                    self.report_missing_import("Heap", at);
-                }
+            ExprKind::Unary { operand, .. } => {
                 self.resolve_expr(operand);
             }
             ExprKind::Call { func, args } => {

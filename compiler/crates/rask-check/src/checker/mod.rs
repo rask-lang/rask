@@ -1578,9 +1578,36 @@ impl TypeChecker {
 /// they mean before anything reads the program. Both backends run these
 /// declarations, so this is one rewrite instead of one per backend.
 fn drop_module_qualifiers(resolved: ResolvedProgram, decls: &mut [Decl]) -> ResolvedProgram {
+    heap_calls_allocate(&resolved, decls);
     let resolved = call_module_functions_bare(resolved, decls);
     strip_module_from_patterns(&resolved, decls);
     resolved
+}
+
+/// `Heap(x)` allocates when its `Heap` is `memory.Heap`, and is an ordinary
+/// call when the program declared a `Heap` of its own (#2274). The parser
+/// can't tell them apart, so the resolver's answer decides here, before any
+/// pass reads the call.
+fn heap_calls_allocate(resolved: &ResolvedProgram, decls: &mut [Decl]) {
+    use rask_ast::expr::{Expr, ExprKind};
+    use rask_resolve::{BuiltinTypeKind, SymbolKind};
+
+    struct Allocations<'a>(&'a ResolvedProgram);
+    impl rask_ast::rewrite::Rewrite for Allocations<'_> {
+        fn expr(&mut self, e: &mut Expr) {
+            let ExprKind::Call { func, .. } = &e.kind else { return };
+            let is_builtin = self
+                .0
+                .resolutions
+                .get(&func.id)
+                .and_then(|sym| self.0.symbols.get(*sym))
+                .is_some_and(|s| matches!(s.kind, SymbolKind::BuiltinType { builtin: BuiltinTypeKind::Heap }));
+            if is_builtin {
+                e.make_heap_allocation();
+            }
+        }
+    }
+    rask_ast::rewrite::rewrite_decls(decls, &mut Allocations(resolved));
 }
 
 /// `async.cancelled()` becomes `cancelled()`: a free function a module
