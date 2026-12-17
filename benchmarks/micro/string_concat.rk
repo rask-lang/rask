@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
+import string.StringBuilder
 
 benchmark "string concat 1k" {
-    mut s = ""
+    mut b = StringBuilder.new()
     mut i = 0
     while i < 1000 {
-        s = s.concat("x")
+        b.push("x")
         i = i + 1
     }
+    let _ = b.build()
 }

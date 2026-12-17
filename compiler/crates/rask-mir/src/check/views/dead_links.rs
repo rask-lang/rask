@@ -203,7 +203,14 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         match deletes(stmt, &program.deleting, &racks, modes, &is_link, &rack, &holds_rack) {
             Some(Deletes::Named(victim)) => named_delete(victim),
             Some(Deletes::Every(node)) => of_nodes(node.as_ref().map(std::slice::from_ref), LinkLoss::Revoked),
-            Some(Deletes::Left(nodes)) => of_nodes(nodes.as_deref(), LinkLoss::RackLeft),
+            // A link survives only when its rack provably never moves in this
+            // body: `world.snapshot()` crossing to a task leaves `world`'s
+            // links alive. A rack that moves anywhere (`w2 = world`, out of an
+            // `if`, through a call that returns it) may be what left.
+            Some(Deletes::Left(nodes)) => of_nodes(nodes.as_deref(), LinkLoss::RackLeft)
+                .into_iter()
+                .filter(|&(l, _)| known.rack_of(l).is_none_or(|r| !known.stays_home(r)))
+                .collect(),
             Some(Deletes::Unnamed) => unnamed(),
             Some(Deletes::Gave(given)) => given.iter().flat_map(|&g| gave(g)).collect(),
             None => Vec::new(),
@@ -456,7 +463,7 @@ pub(super) fn closure_kills(
     let mut unnamed = false;
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         match deletes(stmt, deleting, racks, modes, &is_link, &rack, &holds_rack) {
-            Some(Deletes::Every(_) | Deletes::Left(_) | Deletes::Gave(_)) => return Some(Kill::Every),
+            Some(Deletes::Every(_) | Deletes::Left(..) | Deletes::Gave(_)) => return Some(Kill::Every),
             Some(Deletes::Unnamed) => unnamed = true,
             Some(Deletes::Named(victim)) => match capture_of(victim) {
                 Some(o) => offsets.push(o),

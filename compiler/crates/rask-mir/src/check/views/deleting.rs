@@ -215,6 +215,33 @@ impl<'f> Links<'f> {
         h
     }
 
+    /// Does the rack `rack` (a root, as `rack_of` gives) provably stay in
+    /// this body? Only when every use of it, or of a copy of it, borrows it
+    /// as a method's receiver (`world.insert(..)`, `world.snapshot()`), is
+    /// copied to a name `root` follows, or drops it. Any other use may move
+    /// it somewhere this body doesn't follow: `w2 = world` on a `mut`, an
+    /// `if` or `match` that yields it, a call that returns it. Such a rack
+    /// may be the one that left, so its links can't be vouched for.
+    pub(super) fn stays_home(&self, rack: LocalId) -> bool {
+        let func = self.frame.func;
+        let ours = |u: LocalId| self.root(u) == rack;
+        let stmt_ok = |stmt: &crate::MirStmt| match &stmt.kind {
+            MirStmtKind::Drop { .. } | MirStmtKind::ScopeEnd { .. } => true,
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(u)) } => {
+                self.frame.copied_from.get(dst) == Some(u)
+            }
+            MirStmtKind::Call { func: f, args, .. } => {
+                f.borrows_receiver()
+                    && args.iter().skip(1).all(|a| uses::operand_local(a).is_none_or(|u| !ours(u)))
+            }
+            _ => false,
+        };
+        func.blocks.iter().all(|b| {
+            b.statements.iter().all(|s| stmt_ok(s) || !uses::stmt_uses(s).into_iter().any(ours))
+                && !uses::terminator_uses(&b.terminator).into_iter().any(ours)
+        })
+    }
+
     /// The local `l` is a copy of, followed back as far as it goes.
     pub(super) fn root(&self, mut l: LocalId) -> LocalId {
         for _ in 0..16 {
