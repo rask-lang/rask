@@ -197,7 +197,7 @@ fn paid(frame: &Frame, stmt: &MirStmt) -> Vec<Place> {
     let part = |op: &MirOperand| uses::operand_local(op).and_then(|l| frame.path_of.get(&l).cloned());
     match &stmt.kind {
         MirStmtKind::Call { func, args, .. } => {
-            out.extend(args.iter().enumerate().filter(|(i, _)| frame.gives(func, *i)).filter_map(|(_, a)| part(a)));
+            out.extend(args.iter().enumerate().filter(|(i, a)| frame.gives(func, *i, a)).filter_map(|(_, a)| part(a)));
         }
         MirStmtKind::ClosureCall { args, modes, .. } => {
             out.extend(

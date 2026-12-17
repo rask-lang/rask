@@ -804,9 +804,14 @@ impl Frame<'_> {
             || self.func.locals.iter().any(|x| x.id == l && x.name.is_some())
     }
 
-    /// Whether the call keeps argument `i`.
-    fn gives(&self, func: &crate::FunctionRef, i: usize) -> bool {
-        keeps_arg(self.modes, func, i)
+    /// Whether the call takes the value of argument `i`, `arg`. A call
+    /// that keeps a variable's address (`ptrs.push(&s)`, `take p: *Big`)
+    /// keeps the pointer and leaves `s` where it is (#2225). The one call
+    /// that takes the value out through an address is `rask_field_take`,
+    /// which is how a closure or loop body takes a frame variable
+    /// (`take_through_address`).
+    fn gives(&self, func: &crate::FunctionRef, i: usize, arg: &MirOperand) -> bool {
+        keeps_arg(self.modes, func, i) && (func.name == crate::runtime_ops::FIELD_TAKE || !self.is_address(arg))
     }
 
     /// The linear variables a call hands a part of on: `w.conn.close()`.
@@ -814,28 +819,34 @@ impl Frame<'_> {
         let MirStmtKind::Call { func, args, .. } = kind else { return Vec::new() };
         args.iter()
             .enumerate()
-            .filter(|(i, _)| self.gives(func, *i))
+            .filter(|(i, a)| self.gives(func, *i, a))
             .filter_map(|(_, a)| uses::operand_local(a).and_then(|l| self.part_of.get(&l).copied()))
             .collect()
     }
 
     /// The operands one statement hands to a new owner: arguments a call
-    /// keeps, the value assigned to a variable, a store's value.
+    /// keeps, the value assigned to a variable, a store's value. Storing or
+    /// copying a variable's address (`let sp = &s`) hands on the pointer
+    /// and leaves `s` where it is; a call's arguments are sorted by `gives`.
     fn handed_on<'k>(&self, kind: &'k MirStmtKind) -> Vec<&'k MirOperand> {
         let ops = self.handed_on_any(kind);
         match kind {
-            MirStmtKind::Assign { .. } | MirStmtKind::Store { .. } => ops
-                .into_iter()
-                .filter(|op| !uses::operand_local(op).is_some_and(|l| self.addresses.contains(&l)))
-                .collect(),
+            MirStmtKind::Assign { .. } | MirStmtKind::Store { .. } => {
+                ops.into_iter().filter(|op| !self.is_address(op)).collect()
+            }
             _ => ops,
         }
+    }
+
+    /// `op` is a temporary holding a variable's address (`&s`).
+    fn is_address(&self, op: &MirOperand) -> bool {
+        uses::operand_local(op).is_some_and(|l| self.addresses.contains(&l))
     }
 
     fn handed_on_any<'k>(&self, kind: &'k MirStmtKind) -> Vec<&'k MirOperand> {
         match kind {
             MirStmtKind::Call { func, args, .. } => {
-                args.iter().enumerate().filter(|(i, _)| self.gives(func, *i)).map(|(_, a)| a).collect()
+                args.iter().enumerate().filter(|(i, a)| self.gives(func, *i, a)).map(|(_, a)| a).collect()
             }
             MirStmtKind::Assign { dst, rvalue: MirRValue::Use(op) } if self.keeps(*dst) => vec![op],
             MirStmtKind::ClosureCall { args, modes, .. } => {
@@ -1061,7 +1072,7 @@ impl Frame<'_> {
         let root = |a: &MirOperand| uses::operand_local(a).and_then(|l| self.path_of.get(&l)).map(|p| p.0);
         let part = match kind {
             MirStmtKind::Call { func, args, .. } => {
-                args.iter().enumerate().filter(|(i, _)| self.gives(func, *i)).filter_map(|(_, a)| root(a)).collect()
+                args.iter().enumerate().filter(|(i, a)| self.gives(func, *i, a)).filter_map(|(_, a)| root(a)).collect()
             }
             MirStmtKind::ClosureCall { args, modes, .. } => {
                 args.iter().zip(modes).filter(|(_, m)| **m == ParamMode::Take).filter_map(|(a, _)| root(a)).collect()
@@ -2333,7 +2344,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                 if let Some(l) = uses::operand_local(a) {
                     read(l, stmt.span, state, report);
                 }
-                if let Some(v) = frame.op_owed(a).filter(|_| frame.gives(func, i)) {
+                if let Some(v) = frame.op_owed(a).filter(|_| frame.gives(func, i, a)) {
                     frame.give(v, stmt.span, Some(&func.name), state, report);
                 }
             }
@@ -2411,7 +2422,7 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
             }
             MirStmtKind::Call { func, args, .. } => {
                 for (i, a) in args.iter().enumerate() {
-                    if frame.gives(func, i) {
+                    if frame.gives(func, i, a) {
                         frame.settle_part(a, state);
                     }
                 }

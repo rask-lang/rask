@@ -2,7 +2,9 @@
 // Taking a variable's address doesn't move it. The move check treated the
 // temporary holding `&s` as standing for `s`, so `let sp = &s` moved `s`
 // and the next write to it was "use after move". A struct that copied hid
-// it; one that moves showed it.
+// it; one that moves showed it. Handing the address straight to a call
+// that keeps it (`ptrs.push(&s)`, `take p: *Trio`) moved `s` the same way
+// (#2225): the call keeps the pointer, not the value.
 
 struct Trio {
     a: i64
@@ -16,4 +18,36 @@ test "a moving struct is still usable after its address is taken" {
     s.a = 7
     assert unsafe (*sp).a == 7
     assert s.a == 7
+}
+
+struct Named {
+    name: string
+    n: i64
+}
+
+func keep_ptr(take p: *Named) -> *Named {
+    return p
+}
+
+test "a call that keeps the address leaves the variable usable" {
+    mut s = Named(name: "kept", n: 1)
+    mut ptrs: Vec<*Named> = Vec.new()
+    ptrs.push(&s)
+    s.n = 5
+    let p = keep_ptr(&s)
+    mut m: Map<i64, *Named> = Map.new()
+    m.insert(1, &s)
+    s.n = 6
+    assert unsafe (*p).n == 6
+    assert ptrs.len() == 1
+    assert s.name == "kept"
+}
+
+test "giving the value away after keeping its address still moves it" {
+    mut s = Named(name: "given", n: 1)
+    mut ptrs: Vec<*Named> = Vec.new()
+    ptrs.push(&s)
+    mut owners: Vec<Named> = Vec.new()
+    owners.push(s)
+    assert owners[0].name == "given"
 }
