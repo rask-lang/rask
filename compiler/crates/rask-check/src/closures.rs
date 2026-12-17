@@ -651,6 +651,20 @@ impl Escapes<'_, '_, '_> {
         match &expr.kind {
             ExprKind::Closure { .. } => vec![expr.id],
             ExprKind::Ident(_) => self.symbol(expr).and_then(|s| named.get(&s)).cloned().unwrap_or_default(),
+            // A block, `if` or `match` is worth its last value: `{ let g =
+            // || …; g }` carries `g`'s closure out (#2187).
+            ExprKind::Block(stmts) | ExprKind::Unsafe { body: stmts } => match stmts.last() {
+                Some(Stmt { kind: StmtKind::Expr(v), .. }) => self.closure_ids_of(v, named),
+                _ => Vec::new(),
+            },
+            ExprKind::If { then_branch, else_branch, .. } | ExprKind::IfLet { then_branch, else_branch, .. } => {
+                let mut ids = self.closure_ids_of(then_branch, named);
+                if let Some(e) = else_branch {
+                    ids.extend(self.closure_ids_of(e, named));
+                }
+                ids
+            }
+            ExprKind::Match { arms, .. } => arms.iter().flat_map(|a| self.closure_ids_of(&a.body, named)).collect(),
             ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => args
                 .iter()
                 .flat_map(|a| self.closure_ids_of(&a.expr, named))
