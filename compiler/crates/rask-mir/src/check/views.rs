@@ -562,6 +562,32 @@ impl<'a> Frame<'a> {
         out
     }
 
+    /// What one statement frees or hands to a new owner whole, and which:
+    /// `discard b` frees `b`, `keep.push(b)` gives it away. Either ends
+    /// what a view of `b`'s storage may read: the new owner can free it.
+    ///
+    /// Only a named variable taken whole: a temporary that reads a part
+    /// (`for x in b.items`, `b.items.clone()`) is the read the view is.
+    fn gives_away(&self, stmt: &MirStmt, modes: &Modes) -> Vec<(Region, Gone)> {
+        let whole = |l: LocalId| {
+            if self.region(l).is_some() || self.view_in(l).is_some() {
+                return None;
+            }
+            let what = self.name_of(l)?;
+            Some((Region { root: l, off: 0, len: u32::MAX }, what))
+        };
+        match &stmt.kind {
+            MirStmtKind::Drop { local } => {
+                whole(*local).map(|(r, what)| (r, Gone { what, freed: true })).into_iter().collect()
+            }
+            _ => handed_on(self, stmt, modes)
+                .into_iter()
+                .filter_map(|(l, _)| whole(l))
+                .map(|(r, what)| (r, Gone { what, freed: false }))
+                .collect(),
+        }
+    }
+
     /// Where one statement puts a new value: what it writes over, plus
     /// a plain store, which releases nothing because the old value was
     /// moved out first (`s.chain = Link(v, Heap(s.chain))`).
@@ -1098,6 +1124,15 @@ fn handed_on(frame: &Frame, stmt: &MirStmt, modes: &Modes) -> Vec<(LocalId, Owne
         _ => {}
     }
     out
+}
+
+/// A value freed or given away whole while a view of its storage lives.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Gone {
+    /// The variable, as written.
+    pub what: String,
+    /// `discard` freed it; otherwise something now owns it.
+    pub freed: bool,
 }
 
 /// A part moved out of a value: what it was, and where it went.
@@ -1756,7 +1791,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     while let Some(b) = work.pop() {
         let bi = index[&b];
         let mut state = entry[bi].clone().unwrap_or_default();
-        run_block(&frame, replaces, bi, &mut state, &mut |_, _, _| {});
+        run_block(&frame, replaces, modes, bi, &mut state, &mut |_, _, _| {});
         for s in cfg::successors(&func.blocks[bi].terminator) {
             let Some(&si) = index.get(&s) else { continue };
             let changed = match &mut entry[si] {
@@ -1777,16 +1812,24 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
             }
         }
     }
+    // The statements that free or give away what a view reads, for the
+    // message: a write over it says something else.
+    let gone: HashMap<Span, Gone> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .flat_map(|s| frame.gives_away(s, modes).into_iter().map(move |(_, g)| (s.span, g)))
+        .collect();
     let mut seen = BTreeSet::new();
     for (bi, e) in entry.iter().enumerate() {
         let Some(e) = e else { continue };
         let mut state = e.clone();
-        run_block(&frame, replaces, bi, &mut state, &mut |v, write, _read| {
+        run_block(&frame, replaces, modes, bi, &mut state, &mut |v, write, _read| {
             if matches!(func.views[&v].kind, ViewKind::Box) {
                 return;
             }
             if seen.insert((v, write.start, write.end)) {
-                found.push(Finding::ViewReplaced { view: view(v), at: write });
+                found.push(Finding::ViewReplaced { view: view(v), at: write, gone: gone.get(&write).cloned() });
             }
         });
     }
@@ -1806,6 +1849,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
 fn run_block(
     frame: &Frame,
     replaces: &Replaces,
+    modes: &Modes,
     bi: usize,
     state: &mut State,
     report: &mut impl FnMut(LocalId, Span, Span),
@@ -1827,6 +1871,13 @@ fn run_block(
             read(l, stmt.span, state, report);
         }
         for w in frame.refills(stmt, replaces) {
+            for &v in frame.func.views.keys() {
+                if frame.region(v).is_some_and(|r| r.overlaps(w)) {
+                    note_write(state, v, stmt.span);
+                }
+            }
+        }
+        for (w, _) in frame.gives_away(stmt, modes) {
             for &v in frame.func.views.keys() {
                 if frame.region(v).is_some_and(|r| r.overlaps(w)) {
                     note_write(state, v, stmt.span);

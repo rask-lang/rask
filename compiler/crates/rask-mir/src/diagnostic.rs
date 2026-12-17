@@ -709,7 +709,25 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     ))
             }
 
-            ViewOutlivedReplace { name, path, viewed_at, element: true } => {
+            ViewOutlivedReplace { name, path, viewed_at, element, gone: Some((what, freed)) } => {
+                let viewed = if *element { format!("an element of `{path}`") } else { format!("`{path}`") };
+                let (verb, here) = match (*freed, what == path) {
+                    (true, true) => ("freed", format!("this frees `{what}`")),
+                    (true, false) => ("freed", format!("this frees `{what}`, and {viewed} with it")),
+                    (false, _) => ("given away", format!("this hands `{what}` on, and its new owner can free {viewed}")),
+                };
+                let copy = if *element { format!("`{path}[i].clone()`") } else { format!("`{path}.clone()`") };
+                Diagnostic::error(format!("`{what}` {verb} while `{name}` views {viewed}"))
+                    .with_code("E0958")
+                    .with_primary(self.span, here)
+                    .with_secondary(*viewed_at, format!("`{name}` views {viewed} until its block ends"))
+                    .with_fix(format!("finish with `{name}` before this line, or bind a copy that outlives `{what}` with {copy}"))
+                    .with_why(format!(
+                        "a binding of a part that isn't Copy is a view: it reads the part where `{what}` keeps it, valid until its block ends. Freeing `{what}` or handing it to a new owner while the view is still read would leave `{name}` reading memory `{what}` no longer guarantees [mem.borrowing/S1, S5]"
+                    ))
+            }
+
+            ViewOutlivedReplace { name, path, viewed_at, element: true, .. } => {
                 Diagnostic::error(format!("`{}` written while `{}` views one of its elements", path, name))
                     .with_code("E0958")
                     .with_primary(self.span, format!("this writes an element of `{}`, which may be the one `{}` reads", path, name))
@@ -721,7 +739,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("a binding of an element that isn't Copy is a view: it reads the element where the collection keeps it. The checker doesn't tell one index from another, so a write to any element of the collection while the view lives could be a write under it [mem.borrowing/E4, S5]".to_string())
             }
 
-            ViewOutlivedReplace { name, path, viewed_at, element: false } => {
+            ViewOutlivedReplace { name, path, viewed_at, element: false, .. } => {
                 Diagnostic::error(format!("`{}` written over while `{}` views it", path, name))
                     .with_code("E0958")
                     .with_primary(self.span, format!("this replaces `{}`, freeing what `{}` reads", path, name))

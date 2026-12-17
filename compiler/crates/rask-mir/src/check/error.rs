@@ -242,6 +242,10 @@ pub enum OwnershipErrorKind {
 
     /// mem.ownership/O12, O13: a part moved out of a value read, or the
     /// value used whole, before the part is assigned again.
+        /// Not a write: `what`, which holds the viewed value, freed
+        /// (`discard b`) or given away whole (`keep.push(b)`), with
+        /// `freed` saying which.
+        gone: Option<(String, bool)>,
     PartMissing {
         path: String,
         root: String,

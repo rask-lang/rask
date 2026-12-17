@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A view of a part reads it where its value keeps it, so the value can't be
+// freed or handed on while the view is still read (#2257). Native read freed
+// memory in each of these.
+
+struct Box2 { items: Vec<string>, n: i64 }
+
+func names(k: i64) -> Vec<string> {
+    mut v: Vec<string> = Vec.new()
+    v.push("n{k}")
+    return v
+}
+
+func freed() -> string {
+    let b = Box2(items: names(1), n: 0)
+    let x = b.items
+    // ERROR: `b` freed while `x` views `b.items` [E0958]
+    discard b
+    return x[0]
+}
+
+func pushed(mutate keep: Vec<Box2>) -> string {
+    let b = Box2(items: names(1), n: 0)
+    let x = b.items
+    // ERROR: `b` given away while `x` views `b.items` [E0958]
+    keep.push(b)
+    return x[0]
+}
+
+func renamed() -> string {
+    let b = Box2(items: names(1), n: 0)
+    let x = b.items
+    // ERROR: `b` given away while `x` views `b.items` [E0958]
+    let c = b
+    println("{c.n}")
+    return x[0]
+}
+
+func element() -> string {
+    let rows = [Box2(items: names(1), n: 0)].to_vec()
+    let e = rows[0]
+    // ERROR: `rows` freed while `e` views an element of `rows` [E0958]
+    discard rows
+    return e.items[0]
+}
+
+// Done with the view first: nothing reads it after the value goes.
+func done_first(mutate keep: Vec<Box2>) -> usize {
+    let b = Box2(items: names(1), n: 0)
+    let x = b.items
+    let k = x.len()
+    keep.push(b)
+    return k
+}
+
+func main() {
+    mut keep: Vec<Box2> = Vec.new()
+    println(freed())
+    println(pushed(mutate keep))
+    println(renamed())
+    println(element())
+    println("{done_first(mutate keep)}")
+}
