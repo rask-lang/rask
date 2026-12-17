@@ -2330,8 +2330,18 @@ impl<'a> MirLowerer<'a> {
     /// the variable it is a part of in turn, and that one as written.
     fn part_root(&self, scrutinee: &Expr) -> Option<(crate::LocalId, crate::LocalId, String)> {
         let mut base = scrutinee;
-        while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &base.kind {
-            base = object;
+        loop {
+            match &base.kind {
+                ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => base = object,
+                // `*h` on a `Heap` borrows the block (HP3): what a pattern
+                // binds out of it is still `h`'s, as with `match h`.
+                ExprKind::Unary { op: rask_ast::expr::UnaryOp::Deref, operand }
+                    if self.ctx.lookup_raw_type(operand.id).is_some_and(|t| t.heap_payload().is_some()) =>
+                {
+                    base = operand
+                }
+                _ => break,
+            }
         }
         let ExprKind::Ident(name) = &base.kind else { return None };
         let &(var, _) = self.locals.get(name)?;
