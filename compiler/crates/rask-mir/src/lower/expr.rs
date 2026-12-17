@@ -1355,6 +1355,13 @@ impl<'a> MirLowerer<'a> {
                         rvalue: MirRValue::Deref(MirOperand::Local(addr)),
                     }));
                 }
+                super::ElemWriteback::InterfaceCopyBack { interface_object, dst_addr, size } => {
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::InterfaceWriteBack {
+                        interface_object,
+                        dst_addr,
+                        size,
+                    }));
+                }
             }
         }
     }
@@ -1373,7 +1380,15 @@ impl<'a> MirLowerer<'a> {
         let agg_mut = sig
             .and_then(|s| s.aggregate_mutate_params.get(param).copied())
             .unwrap_or(false);
-        let (op, mir_ty) = self.lower_call_arg(arg, smut.as_ref(), agg_mut)?;
+        let into_any = (agg_mut || smut.is_some()) && self.ctx.interface_coercions.contains_key(&arg.id);
+        let lowered = match into_any {
+            true => self.lower_mutate_into_any(arg)?,
+            false => None,
+        };
+        let (op, mir_ty) = match lowered {
+            Some(r) => r,
+            None => self.lower_call_arg(arg, smut.as_ref(), agg_mut)?,
+        };
         let declared = sig
             .and_then(|s| s.param_tys.get(param))
             .and_then(|o| o.as_ref())
@@ -1383,6 +1398,46 @@ impl<'a> MirLowerer<'a> {
             Some(dst_ty) => self.coerce_arg(op, mir_ty, &dst_ty, borrowed),
             None => (op, mir_ty),
         })
+    }
+
+    /// `read_two(mutate src)` where the parameter is `any Reader` and `src`
+    /// is a concrete value: the box gets a copy of `src`, so reading moved
+    /// the copy's cursor and `src` never saw it. Box it as usual, and copy
+    /// the box's value back into `src` once the call returns.
+    ///
+    /// Only a variable or a field chain off one: a place that can be named
+    /// again after the call without evaluating anything twice. `None` leaves
+    /// the argument to the ordinary path.
+    fn lower_mutate_into_any(&mut self, arg: &Expr) -> Result<Option<TypedOperand>, LoweringError> {
+        let names_a_place = match &arg.kind {
+            ExprKind::Ident(_) => true,
+            ExprKind::Field { .. } => self.lower_place_chain(arg).is_some(),
+            _ => false,
+        };
+        if !names_a_place {
+            return Ok(None);
+        }
+        let Some(concrete) = self.ctx.lookup_raw_type(arg.id).map(|t| self.ctx.type_to_mir(&t)) else {
+            return Ok(None);
+        };
+        if !concrete.passed_by_address() {
+            return Ok(None);
+        }
+        let Some((MirOperand::Local(dst_addr), place_ty)) = self.place_addr(arg)? else {
+            return Ok(None);
+        };
+        if place_ty != concrete {
+            return Ok(None);
+        }
+        let (op, ty) = self.lower_expr(arg)?;
+        if let (MirOperand::Local(interface_object), MirType::InterfaceObject { .. }) = (&op, &ty) {
+            self.elem_writebacks.push(super::ElemWriteback::InterfaceCopyBack {
+                interface_object: *interface_object,
+                dst_addr,
+                size: rask_layout::size_of(&concrete, self.ctx.target()),
+            });
+        }
+        Ok(Some((op, ty)))
     }
 
     fn lower_call_arg(

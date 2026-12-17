@@ -461,6 +461,10 @@ fn rename_stmt(
         MirStmtKind::InterfaceDrop { interface_object, .. } => {
             *interface_object = current_version(*interface_object, version_stack, num_orig_locals);
         }
+        MirStmtKind::InterfaceWriteBack { interface_object, dst_addr, .. } => {
+            *interface_object = current_version(*interface_object, version_stack, num_orig_locals);
+            *dst_addr = current_version(*dst_addr, version_stack, num_orig_locals);
+        }
         MirStmtKind::RcInc { local }
         | MirStmtKind::RcDec { local }
         | MirStmtKind::Drop { local }

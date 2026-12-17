@@ -1403,6 +1403,20 @@ impl<'a> FunctionBuilder<'a> {
             // ── Interface object support ──────────────────────────────────
 
             MirStmtKind::InterfaceBox { dst, value, vtable_name, concrete_size, .. } => Self::lower_interface_box(builder, dst, value, vtable_name, concrete_size, ctx)?,
+            MirStmtKind::InterfaceWriteBack { interface_object, dst_addr, size } => {
+                let var = |id: &LocalId| ctx.var_map.get(id).copied().ok_or_else(|| {
+                    CodegenError::UnsupportedFeature("InterfaceWriteBack: local not found".to_string())
+                });
+                let fat = builder.use_var(var(interface_object)?);
+                let data = builder.ins().load(
+                    types::I64,
+                    MemFlags::new(),
+                    fat,
+                    crate::layouts::FAT_PTR_DATA_OFFSET,
+                );
+                let dst = builder.use_var(var(dst_addr)?);
+                copy_bytes(builder, data, 0, dst, 0, *size);
+            }
 
             MirStmtKind::InterfaceCall { dst, interface_object, method_name, vtable_offset, args, .. } => Self::lower_interface_call(builder, dst, interface_object, method_name, vtable_offset, args, ctx)?,
 

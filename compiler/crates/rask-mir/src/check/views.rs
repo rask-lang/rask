@@ -602,6 +602,8 @@ impl<'a> Frame<'a> {
                 out.extend(self.through_call(replaces, stmt).filter(|(_, w, _)| *w == Wrote::Bytes).map(|(r, ..)| r));
             }
             MirStmtKind::ZeroAggregate { local } => out.push(Region { root: *local, off: 0, len: u32::MAX }),
+            // The callee wrote the boxed copy; this puts it over the original.
+            MirStmtKind::InterfaceWriteBack { dst_addr, size, .. } => out.push(self.written(*dst_addr, 0, *size)),
             MirStmtKind::Assign { dst, .. } if !self.places.contains_key(dst) => {
                 out.push(Region { root: *dst, off: 0, len: u32::MAX });
             }

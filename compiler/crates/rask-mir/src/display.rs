@@ -296,6 +296,9 @@ impl fmt::Display for MirStmt {
             MirStmtKind::InterfaceDrop { interface_object, release: crate::BoxRelease::Taken } => {
                 write!(f, "interface_drop_taken(_{})", interface_object.0)
             }
+            MirStmtKind::InterfaceWriteBack { interface_object, dst_addr, size } => {
+                write!(f, "interface_write_back(_{} -> *_{}, {} bytes)", interface_object.0, dst_addr.0, size)
+            }
             MirStmtKind::Phi { dst, args } => {
                 write!(f, "_{} = phi [", dst.0)?;
                 for (i, (block, op)) in args.iter().enumerate() {
