@@ -5,6 +5,7 @@
 // check caught `c = new` on a local, but not through a `mutate` parameter, a
 // field, a link or a vector element, so the old file or socket leaked (#2222).
 
+import memory.Heap
 import memory.Rack
 
 @resource
@@ -14,6 +15,7 @@ extend Conn {
 }
 struct Holder { c: Conn }
 struct Slot { conn: Conn, n: i64 }
+struct Spot { n: i64, c: Conn? }
 
 func whole_param(mutate c: Conn) {
     // ERROR: `c` is a `mutate` parameter, the caller owns the old value [E0948]
@@ -53,6 +55,23 @@ func moved_on_one_path(mutate s: Slot, b: bool) {
     }
     // ERROR: when `b` is false the old `s.conn` is still there [E0948]
     s.conn = Conn(id: 9)
+}
+
+func optional_not_tested(mutate s: Spot) {
+    // ERROR: `s.c` may hold a connection; nothing said it was `none` [E0948]
+    s.c = Conn(id: 10)
+}
+
+func optional_tested_the_wrong_way(mutate s: Spot) {
+    if s.c != none {
+        // ERROR: this is the path where `s.c` holds one [E0948]
+        s.c = Conn(id: 11)
+    }
+}
+
+func through_heap(mutate b: Heap<Holder>) {
+    // ERROR: the field lives in the heap block, and still holds one [E0948]
+    b.c = Conn(id: 12)
 }
 
 func main() {

@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Writing over a field that holds a resource is refused unless what was
+// there was taken out first (#2222). Each write here lands on a field that
+// holds nothing at that point, so each one is accepted and every
+// connection is closed exactly once.
+
+import memory.Heap
+
+@resource
+struct Conn { id: i64 }
+extend Conn {
+    func close(take self, mutate log: Vec<i64>) { log.push(self.id) }
+}
+
+struct Spot { n: i64, c: Conn? }
+struct Holder { n: i64, c: Conn }
+struct Wrap { m: i64, h: Holder }
+enum Ev { Open(Conn), Idle }
+struct Station { n: i64, e: Ev }
+
+// The test said there was no connection.
+func open_if_empty(mutate s: Spot, id: i64) {
+    if s.c == none {
+        s.c = Conn(id: id)
+    }
+}
+
+// The `none` arm has nothing to close; the other arm puts the same one back.
+func fill(mutate s: Spot, id: i64) {
+    match s.c {
+        Conn as c => { s.c = c }
+        none => { s.c = Conn(id: id) }
+    }
+}
+
+// The plain `n` beside the connection is just bytes.
+func renew(mutate w: Wrap, mutate log: Vec<i64>) {
+    w.h.c.close(mutate log)
+    w.h = Holder(n: 5, c: Conn(id: 20))
+}
+
+// `Idle` carries nothing.
+func reset(mutate s: Station, mutate log: Vec<i64>) {
+    match s.e {
+        Ev.Open(c) => {
+            c.close(mutate log)
+            s.e = Ev.Idle
+        }
+        Ev.Idle => {}
+    }
+}
+
+// Through a `Heap`: the field lives in the block, and the refill lands
+// there. These two are checked, not run.
+func swap_boxed(mutate b: Heap<Holder>, mutate log: Vec<i64>) {
+    let old = b.c
+    old.close(mutate log)
+    b.c = Conn(id: 30)
+}
+
+struct Boxed { n: i64, b: Heap<Holder> }
+
+// The same with the `Heap` inside a struct: reading `x.b.c` and writing it
+// load the pointer separately, and both name the same block.
+func swap_inner(mutate x: Boxed, mutate log: Vec<i64>) {
+    let old = x.b.c
+    old.close(mutate log)
+    x.b.c = Conn(id: 31)
+}
+
+func shut_spot(take s: Spot, mutate log: Vec<i64>) {
+    let c = s.c
+    if c? as x { x.close(mutate log) }
+}
+
+func shut_wrap(take w: Wrap, mutate log: Vec<i64>) {
+    let h = w.h
+    h.c.close(mutate log)
+}
+
+func shut_station(take s: Station, mutate log: Vec<i64>) {
+    let e = s.e
+    match e {
+        Ev.Open(c) => c.close(mutate log),
+        Ev.Idle => {}
+    }
+}
+
+func spots(mutate log: Vec<i64>) {
+    mut s = Spot(n: 0, c: none)
+    ensure shut_spot(s, mutate log)
+    open_if_empty(mutate s, 1)
+    open_if_empty(mutate s, 2)
+    fill(mutate s, 3)
+}
+
+func filled(mutate log: Vec<i64>) {
+    mut t = Spot(n: 0, c: none)
+    ensure shut_spot(t, mutate log)
+    fill(mutate t, 4)
+}
+
+func wraps(mutate log: Vec<i64>) {
+    mut w = Wrap(m: 0, h: Holder(n: 0, c: Conn(id: 10)))
+    ensure shut_wrap(w, mutate log)
+    renew(mutate w, mutate log)
+    assert w.h.n == 5
+}
+
+func stations(mutate log: Vec<i64>) {
+    mut st = Station(n: 0, e: Ev.Open(Conn(id: 40)))
+    ensure shut_station(st, mutate log)
+    reset(mutate st, mutate log)
+    reset(mutate st, mutate log)
+}
+
+test "writes over a field that holds nothing are accepted" {
+    mut log: Vec<i64> = Vec.new()
+    spots(mutate log)
+    filled(mutate log)
+    wraps(mutate log)
+    stations(mutate log)
+    assert log == [1, 4, 10, 20, 40]
+}

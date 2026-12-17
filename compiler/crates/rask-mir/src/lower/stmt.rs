@@ -207,7 +207,55 @@ impl<'a> MirLowerer<'a> {
             _ => None,
         };
         let at = self.builder.current_span();
-        self.builder.note_linear_write(crate::LinearWrite { value, at, shown, consume, through });
+        let mut parts = Vec::new();
+        self.linear_parts(&ty, 0, &mut parts);
+        let empty_tags = self.empty_tags(&ty);
+        self.builder.note_linear_write(crate::LinearWrite { value, at, shown, consume, through, parts, empty_tags });
+    }
+
+    /// The byte ranges of a `ty` at `base` that hold something to consume.
+    /// A plain struct is followed into its fields; anything else that holds
+    /// such a value (a resource, an optional, an enum, a tuple) counts
+    /// whole, since its tag or its other parts go with it.
+    fn linear_parts(&self, ty: &rask_types::Type, base: u32, out: &mut Vec<(u32, u32)>) {
+        if !self.ctx.type_defs.release_loses(ty) {
+            return;
+        }
+        let mir = self.ctx.type_to_mir(ty);
+        let own_resource = match ty {
+            rask_types::Type::Named(id) | rask_types::Type::Generic { base: id, .. } => {
+                self.ctx.type_defs.is_resource_type_by_id(*id)
+            }
+            _ => true,
+        };
+        if let MirType::Struct(sid) = &mir {
+            if !own_resource {
+                if let Some(layout) = self.ctx.struct_layouts.get(sid.id as usize) {
+                    for f in &layout.fields {
+                        self.linear_parts(&f.ty, base + f.offset, out);
+                    }
+                    return;
+                }
+            }
+        }
+        out.push((base, base + rask_layout::size_of(&mir, self.ctx.target())));
+    }
+
+    /// The tags of `ty` that carry nothing to consume: an optional's `none`,
+    /// an enum's variants with no such payload.
+    fn empty_tags(&self, ty: &rask_types::Type) -> Vec<u64> {
+        match self.ctx.type_to_mir(ty) {
+            MirType::Option(_) => vec![crate::OPTION_NONE_TAG],
+            MirType::Enum(eid) => self.ctx.enum_layouts.get(eid.id as usize).map_or(Vec::new(), |layout| {
+                layout
+                    .variants
+                    .iter()
+                    .filter(|v| v.fields.iter().all(|f| !self.ctx.type_defs.release_loses(&f.ty)))
+                    .map(|v| v.tag)
+                    .collect()
+            }),
+            _ => Vec::new(),
+        }
     }
 
     /// Strip derefs that are borrows through a transparent `Owned`, leaving a

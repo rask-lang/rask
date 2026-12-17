@@ -7,6 +7,9 @@
 //! non-SSA form; `transform::ssa::construct` converts to pruned SSA before
 //! optimization; `transform::ssa::destruct` lowers back before codegen.
 
+/// An optional's tag when it holds nothing (`none`); `0` is `Some`.
+pub const OPTION_NONE_TAG: u64 = 1;
+
 pub mod analysis;
 pub mod assign_shapes;
 pub mod c_call;

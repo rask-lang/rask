@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use super::blocks::Blocks;
 use super::{Finding, Frame};
 use crate::analysis::{cfg, uses};
 use crate::operand::BinOp;
@@ -48,31 +49,16 @@ pub(super) fn written_over(
             def.entry(d).and_modify(|k| *k = None).or_insert(Some(&stmt.kind));
         }
     }
-    // The variable an address points into and the byte range from `offset`
-    // on: through `t = a + 8` steps and temporary copies.
+    let def_of = |l: LocalId| def.get(&l).copied().flatten();
+    let copied_from = |l: LocalId| match def_of(l) {
+        Some(MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(b)) }) if !frame.keeps(*dst) => Some(*b),
+        _ => None,
+    };
+    let blocks = Blocks::new(func, &def_of, &copied_from);
+    // The variable or heap block an address points into and the byte range
+    // from `offset` on: through `t = a + 8` steps and temporary copies.
     let lands = |addr: LocalId, offset: u32, size: u32| -> (LocalId, u32, u32) {
-        let (mut cur, mut start) = (addr, offset);
-        let mut seen = HashSet::new();
-        while seen.insert(cur) {
-            match def.get(&cur).copied().flatten() {
-                Some(MirStmtKind::Assign {
-                    rvalue:
-                        MirRValue::BinaryOp {
-                            op: BinOp::Add,
-                            left: MirOperand::Local(b),
-                            right: MirOperand::Constant(MirConst::Int(n)),
-                        },
-                    ..
-                }) => {
-                    start += *n as u32;
-                    cur = *b;
-                }
-                Some(MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(b)) }) if !frame.keeps(*dst) => {
-                    cur = *b;
-                }
-                _ => break,
-            }
-        }
+        let (cur, start) = blocks.address(addr, offset);
         (cur, start, start.saturating_add(size))
     };
     // A linear field read out and handed on (`h.c.close()` reads `h.c` into
@@ -101,9 +87,10 @@ pub(super) fn written_over(
                     if base_ty.as_link().is_some() {
                         return None;
                     }
-                    // Taking the value out of an optional or result empties
-                    // the whole of it: a write puts back its tag too.
-                    if matches!(base_ty, MirType::Option(_) | MirType::Result { .. }) {
+                    // Taking the value out of an optional, a result or an
+                    // enum empties the whole of it: a write puts back its
+                    // tag too.
+                    if matches!(base_ty, MirType::Option(_) | MirType::Result { .. } | MirType::Enum(_)) {
                         start = 0;
                         size = rask_layout::size_of(base_ty, target);
                     } else {
@@ -111,6 +98,10 @@ pub(super) fn written_over(
                         start += *o;
                     }
                     cur = *b;
+                    if let Some(block) = blocks.behind(cur) {
+                        cur = block;
+                        break;
+                    }
                 }
                 Some(MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(b)) }) if !frame.keeps(*dst) => {
                     cur = *b;
@@ -142,19 +133,70 @@ pub(super) fn written_over(
         }
         at >= hi
     };
+    // Only the parts that hold something to consume have to be empty: the
+    // plain `n` beside `c` in `w.h = Holder(n: 5, c: ..)` is just bytes.
+    let parts_covered = |empty: &Empty, w: &LinearWrite, (v, lo, hi): (LocalId, u32, u32)| {
+        if w.parts.is_empty() {
+            return covered(empty, (v, lo, hi));
+        }
+        w.parts.iter().all(|&(a, b)| covered(empty, (v, lo.saturating_add(a), lo.saturating_add(b).min(hi))))
+    };
+    // Writing bytes refills them, and a pointer word among them now points
+    // at another block, which holds whatever it was built with.
     let fill = |empty: &mut Empty, (v, lo, hi): (LocalId, u32, u32)| {
-        empty.retain(|&(r, a, b)| r != v || b <= lo || hi <= a);
+        let under = blocks.under(v, lo, hi);
+        empty.retain(|&(r, a, b)| (r != v || b <= lo || hi <= a) && !under.contains(&r));
     };
     let run = |bi: usize, empty: &mut Empty, report: &mut dyn FnMut(&LinearWrite)| {
         for stmt in &func.blocks[bi].statements {
-            if let MirStmtKind::Store { addr, offset, store_size, .. } = &stmt.kind {
+            // `mut s = Spot(n: 0, c: none)` builds the value in a temp and
+            // copies it over: what was empty in the temp is empty in `s`.
+            // Read before this statement's moves empty the temp outright.
+            let copied: Vec<(u32, u32)> = match &stmt.kind {
+                MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(src)), .. } => {
+                    empty.iter().filter(|&&(r, _, _)| r == *src).map(|&(_, a, b)| (a, b)).collect()
+                }
+                _ => Vec::new(),
+            };
+            if let MirStmtKind::Store { addr, offset, store_size, value, .. } = &stmt.kind {
                 let place = lands(*addr, *offset, *store_size);
                 if let Some(w) = write_of(stmt) {
-                    if !covered(empty, place) {
+                    if !parts_covered(empty, w, place) {
                         report(w);
                     }
                 }
+                // What the stored value holds nothing in, the place holds
+                // nothing in: `Spot(n: 0, c: none)` stores a `none` built
+                // in a temporary.
+                let carried: Vec<(u32, u32)> = match value {
+                    MirOperand::Local(src) => {
+                        empty.iter().filter(|&&(r, _, _)| r == *src).map(|&(_, a, b)| (a, b)).collect()
+                    }
+                    _ => Vec::new(),
+                };
                 fill(empty, place);
+                let (v, lo, hi) = place;
+                for (a, b) in carried {
+                    let (a, b) = (lo.saturating_add(a), lo.saturating_add(b).min(hi));
+                    if a < b {
+                        empty.insert((v, a, b));
+                    }
+                }
+                // An optional whose tag says `none` holds nothing at all.
+                if let MirOperand::Constant(MirConst::Int(k)) = value {
+                    if lo == 0
+                        && *k as u64 == crate::OPTION_NONE_TAG
+                        && matches!(func.local_ty(v), Some(MirType::Option(_)))
+                    {
+                        empty.insert((v, 0, WHOLE));
+                    }
+                }
+            }
+            // Zeroed bytes are a value under construction, not an empty one:
+            // `Conn(id: 2)` is built in them.
+            if let MirStmtKind::ZeroAggregate { local } = &stmt.kind {
+                fill(empty, (*local, 0, WHOLE));
+                continue;
             }
             if let MirStmtKind::Call { func: callee, args, .. } = &stmt.kind {
                 if callee.name == crate::runtime_ops::FIELD_TAKE {
@@ -182,7 +224,93 @@ pub(super) fn written_over(
             }
             if let Some(d) = uses::stmt_def(stmt) {
                 fill(empty, (d, 0, WHOLE));
+                empty.extend(copied.iter().map(|&(a, b)| (d, a, b)));
             }
+        }
+    };
+
+    // Where each checked write lands, and the tags under which what is
+    // there holds nothing: a path that tested `s.c == none`, or took the
+    // `none` or `Ev.Idle` arm, may write `s.c` without moving anything out.
+    let mut empty_under: HashMap<(LocalId, u32), (u32, &[u64])> = HashMap::new();
+    for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+        let (Some(w), MirStmtKind::Store { addr, offset, store_size, .. }) = (write_of(stmt), &stmt.kind) else { continue };
+        if w.empty_tags.is_empty() {
+            continue;
+        }
+        let (v, lo, hi) = lands(*addr, *offset, *store_size);
+        empty_under.insert((v, lo), (hi, &w.empty_tags));
+    }
+    // The place whose tag `t` was read from: `t = tag(x)`, `x` a field
+    // read down to a variable.
+    let tag_place = |t: LocalId| -> Option<(LocalId, u32)> {
+        let Some(MirStmtKind::Assign { rvalue: MirRValue::EnumTag { value: MirOperand::Local(x) }, .. }) = def.get(&t).copied().flatten() else {
+            return None;
+        };
+        let (mut cur, mut start) = (*x, 0u32);
+        let mut seen = HashSet::new();
+        while seen.insert(cur) {
+            match def.get(&cur).copied().flatten() {
+                Some(MirStmtKind::Assign {
+                    rvalue: MirRValue::Field { base: MirOperand::Local(b), byte_offset: Some(o), .. },
+                    ..
+                }) => {
+                    if func.local_ty(*b)?.as_link().is_some() {
+                        return None;
+                    }
+                    start += *o;
+                    cur = *b;
+                    if let Some(block) = blocks.behind(cur) {
+                        cur = block;
+                        break;
+                    }
+                }
+                Some(MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(b)) }) if !frame.keeps(*dst) => {
+                    cur = *b;
+                }
+                _ => break,
+            }
+        }
+        Some((cur, start))
+    };
+    // What holding tag `k` at a place adds to the empty ranges.
+    let empty_for = |place: (LocalId, u32), k: u64| -> Option<(LocalId, u32, u32)> {
+        let (hi, tags) = empty_under.get(&place)?;
+        tags.contains(&k).then_some((place.0, place.1, *hi))
+    };
+    // The ranges a branch's edge to `succ` knows hold nothing.
+    let edge_empty = |term: &crate::MirTerminatorKind, succ: BlockId| -> Option<(LocalId, u32, u32)> {
+        match term {
+            crate::MirTerminatorKind::Branch { cond: MirOperand::Local(c), then_block, else_block } => {
+                let Some(MirStmtKind::Assign {
+                    rvalue: MirRValue::BinaryOp { op, left: MirOperand::Local(t), right: MirOperand::Constant(MirConst::Int(k)) },
+                    ..
+                }) = def.get(c).copied().flatten()
+                else {
+                    return None;
+                };
+                let holds = match op {
+                    BinOp::Eq => succ == *then_block && succ != *else_block,
+                    BinOp::Ne => succ == *else_block && succ != *then_block,
+                    _ => false,
+                };
+                if !holds {
+                    return None;
+                }
+                empty_for(tag_place(*t)?, *k as u64)
+            }
+            crate::MirTerminatorKind::Switch { value: MirOperand::Local(t), cases, default } => {
+                if succ == *default {
+                    return None;
+                }
+                let mut ks = cases.iter().filter(|(_, b)| *b == succ).map(|(k, _)| *k);
+                let k = ks.next()?;
+                if ks.next().is_some() {
+                    return None;
+                }
+                empty_for(tag_place(*t)?, k)
+            }
+            _ => None,
         }
     };
 
@@ -197,6 +325,11 @@ pub(super) fn written_over(
             let Some(&si) = index.get(&s) else { continue };
             if never.contains(&(bi, s)) {
                 continue;
+            }
+            let mut empty = empty.clone();
+            if let Some(place) = edge_empty(&func.blocks[bi].terminator.kind, s) {
+                fill(&mut empty, place);
+                empty.insert(place);
             }
             let changed = match &mut entry[si] {
                 Some(e) => {

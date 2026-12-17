@@ -23,6 +23,7 @@ use rask_ast::Span;
 
 use crate::analysis::{cfg, uses};
 use crate::operand::BinOp;
+mod blocks;
 mod debts;
 mod overwrites;
 pub mod error;
@@ -1787,6 +1788,7 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         Some(MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(b)), .. }) if !frame.keeps(l) => Some(*b),
         _ => None,
     };
+    let blocks = blocks::Blocks::new(func, &def_of, &copied_from);
     // `Some(byte offset)` of a part below a variable, when every step down
     // to it has a known offset.
     let holder = |start: LocalId| -> Option<(String, Holder, LocalId, Option<u32>)> {
@@ -1820,6 +1822,7 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         let mut cur = part;
         let mut below = false;
         let mut at = Some(0u32);
+        let mut block: Option<(LocalId, Option<u32>)> = None;
         loop {
             match def_of(cur) {
                 Some(MirStmtKind::Assign { rvalue: MirRValue::Field { base: MirOperand::Local(b), byte_offset, .. }, .. }) => {
@@ -1832,6 +1835,11 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
                     below |= !(frame.by_pointer(*b) && *byte_offset == Some(0));
                     at = at.zip(*byte_offset).map(|(a, o)| a + o);
                     cur = *b;
+                    // `h.b.c` with `b` a `Heap`: the part sits in the block,
+                    // which is where a refill lands. `h` still lends it.
+                    if block.is_none() {
+                        block = blocks.behind(cur).map(|k| (k, at));
+                    }
                 }
                 // `v[i].c` borrowed in place: the element's address plus the
                 // field's offset.
@@ -1870,26 +1878,14 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
             return None;
         }
         let lender = frame.lender(cur, true)?;
-        Some((path, Holder::Lent { root: frame.name_of(cur), lender }, cur, at))
+        let (place, at) = block.unwrap_or((cur, at));
+        Some((path, Holder::Lent { root: frame.name_of(cur), lender }, place, at))
     };
-    // Where a store lands: the variable whose bytes it writes and the range.
+    // Where a store lands: the variable or heap block whose bytes it
+    // writes and the range.
     let lands = |addr: LocalId, offset: u32, size: u32| -> (LocalId, u32, u32) {
-        let (mut cur, mut start) = (addr, offset);
-        loop {
-            match def_of(cur) {
-                Some(MirStmtKind::Assign {
-                    rvalue: MirRValue::BinaryOp { op: BinOp::Add, left: MirOperand::Local(b), right: MirOperand::Constant(MirConst::Int(n)) },
-                    ..
-                }) => {
-                    start += *n as u32;
-                    cur = *b;
-                }
-                _ => match copied_from(cur) {
-                    Some(b) => cur = b,
-                    None => return (cur, start, start + size),
-                },
-            }
-        }
+        let (cur, start) = blocks.address(addr, offset);
+        (cur, start, start + size)
     };
     // mem.parameters/PM7 for a part: a `mutate` parameter's part handed on
     // at statement `si` of block `bi` is replaced on every path to a return.

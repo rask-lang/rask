@@ -3278,8 +3278,12 @@ impl<'a> MirLowerer<'a> {
         let ExprKind::Field { object, field } = &expr.kind else {
             unreachable!("lower_field_move_out is only called on a field read");
         };
+        // Through a `Heap` there is no place chain: a plain read, marked as
+        // a moving part like any other field read that hands its value on.
         let Some((base, offset, fty, fsize)) = self.lower_place_chain(expr) else {
-            return self.lower_field(expr, object, field);
+            let read = self.lower_field(expr, object, field)?;
+            self.note_moving_part(expr, &read.0);
+            return Ok(read);
         };
         // Which container a field is decides its free. Where the layout only
         // says `Ptr`, it comes from the checker's type.

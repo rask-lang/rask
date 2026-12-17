@@ -119,6 +119,13 @@ pub struct LinearWrite {
     /// What the place is reached through, when the old value can't be
     /// moved out of it, so the write is always refused.
     pub through: Option<Through>,
+    /// The byte ranges of the place, from its start, that hold something to
+    /// consume. `w.h = Holder(n: 5, c: ..)` needs only `w.h.c` moved out,
+    /// not the plain `n` beside it.
+    pub parts: Vec<(u32, u32)>,
+    /// The tags under which the place, an optional or an enum, holds nothing
+    /// to consume: `none`, `Ev.Idle`. A path that tested for one may write.
+    pub empty_tags: Vec<u64>,
 }
 
 /// What a place is reached through, as written.
