@@ -3840,32 +3840,16 @@ impl<'a> MirLowerer<'a> {
                     }
                 }
 
-                // Strategy 3: Search all struct layouts for the field name
+                // The checker typed every field access. Neither the object's
+                // checked type nor its local named a struct with this field,
+                // so guessing a layout by field name would read some other
+                // struct's slot (#1856).
                 if !resolved {
-                    for layout in self.ctx.struct_layouts.iter() {
-                        if let Some((idx, fl)) = layout.fields.iter().enumerate()
-                            .find(|(_, f)| f.name == *field)
-                        {
-                            fi = idx as u32;
-                            rt = self.ctx.type_to_mir(&fl.ty);
-                            bo = Some(fl.offset);
-                            fs = Some(fl.size);
-                            bits = fl.bits;
-                            resolved = true;
-                            break;
-                        }
-                    }
-                }
-
-                if !resolved {
-                    rt = self.ctx.lookup_node_type(expr.id)
-                        .unwrap_or_else(|| {
-                            eprintln!(
-                                "[mir] unresolved field `{}` — defaulting to I64 (should be caught by type checker)",
-                                field
-                            );
-                            MirType::I64
-                        });
+                    return Err(LoweringError::InvalidConstruct(format!(
+                        "internal compiler error: no struct layout for field `{}` (object type {:?})",
+                        field,
+                        self.ctx.lookup_raw_type(object.id),
+                    )));
                 }
 
                 (fi, rt, bo, fs)
@@ -6691,10 +6675,8 @@ impl<'a> MirLowerer<'a> {
                         // module const was read as a type and `CT.to_string()`
                         // compiled to a call to a function named `CT_to_string`
                         // that doesn't exist (#403).
-                        let is_known_type = !self.name_holds_a_value(name)
-                            && (self.ctx.find_struct(name).is_some()
-                                || self.ctx.find_enum(name).is_some()
-                                || is_type_constructor_name(name));
+                        let is_known_type = self.ctx.names_a_type(object.id)
+                            || (!self.name_holds_a_value(name) && is_type_constructor_name(name));
 
                         // CH3: char.from_u32(n) → char?. Reuse the Convert→Option
                         // codegen path (same as `try convert`) with a Char target.
@@ -7968,10 +7950,10 @@ impl<'a> MirLowerer<'a> {
         }
         impl reflect::ReflectDecls for MirDecls<'_, '_> {
             fn declares_struct(&self, name: &str) -> bool {
-                self.0.find_struct(name).is_some()
+                matches!(self.def(name), Some(rask_types::TypeDef::Struct { .. }))
             }
             fn declares_enum(&self, name: &str) -> bool {
-                self.0.find_enum(name).is_some()
+                matches!(self.def(name), Some(rask_types::TypeDef::Enum { .. }))
             }
             fn is_resource(&self, name: &str) -> bool {
                 matches!(self.def(name), Some(rask_types::TypeDef::Struct { is_resource: true, .. }))
@@ -8091,27 +8073,17 @@ impl<'a> MirLowerer<'a> {
     /// `io.IoError` as a method receiver, when `method` names one of its
     /// variants — the enum's own name, or `None` if this isn't that shape.
     ///
-    /// The head isn't checked against a module list: `import http as h` gives a
-    /// name no list knows. It must name no local, and no enum that already has
-    /// a variant by the middle name — `Level.Low.label()` is a method on the
-    /// *value* `Level.Low`, not a variant of a type called `Low` (#400).
+    /// The resolver bound the head to a module and the whole to the enum, so
+    /// `Level.Low.label()`, a method on the *value* `Level.Low` (#400), and a
+    /// local that happens to be called `io` never get here.
     fn module_qualified_enum_receiver(&self, object: &Expr, method: &str) -> Option<String> {
         let ExprKind::Field { object: head, field: type_name } = &object.kind else { return None };
-        let Some(head_name) = head.name() else { return None };
-        if self.name_holds_a_value(head_name) {
+        if !self.ctx.names_a_module(head.id) {
             return None;
         }
-        let head_owns_it = self
-            .ctx
-            .find_enum(head_name)
-            .is_some_and(|(_, l)| l.variants.iter().any(|v| v.name == *type_name));
-        if head_owns_it {
-            return None;
-        }
-        let (_, layout) = self.ctx.find_enum(type_name)?;
-        (layout.variants.iter().any(|v| v.name == method)
-            || rask_ast::decl::GENERATED_ENUM_STATICS.contains(&method))
-        .then(|| type_name.clone())
+        let mut variants = self.ctx.enum_variants_at(object.id)?;
+        (variants.any(|v| v == method) || rask_ast::decl::GENERATED_ENUM_STATICS.contains(&method))
+            .then(|| type_name.clone())
     }
 
     /// `module.Type.method()` → flattened `Type_method` qualified call.
@@ -8122,55 +8094,28 @@ impl<'a> MirLowerer<'a> {
         method: &String,
         args: &[CallArg],
     ) -> Result<Option<TypedOperand>, LoweringError> {
-        // Module.Type.method() pattern: time.Instant.now() → Instant_now
-        // Detect field access on a module name and flatten to a qualified call.
+        // Module.Type.method() pattern: time.Instant.now() → Instant_now.
+        // The resolver bound the qualifier to a module and the whole to a
+        // type; a local, a module const, an enum value (`Level.Low.label()`,
+        // #400) or a scalar constant (`f64.INFINITY.neg()`) is none of those.
         if let ExprKind::Field { object: inner_obj, field: type_name } = &object.kind {
-            if let Some(module_name) = inner_obj.name() {
-                // `Level.Low.label()` looks like the same shape but isn't:
-                // `Level.Low` is an enum *value*, so flattening it to
-                // `Low_label()` threw the receiver away and mangled the call
-                // under the variant name instead of the enum's (#400).
-                let is_enum_variant = self
-                    .ctx
-                    .find_enum(module_name)
-                    .is_some_and(|(_, layout)| layout.variants.iter().any(|v| v.name == *type_name));
-                // The qualifier is a module when it isn't a local and the
-                // *second* name is a type. `is_type_constructor_name` alone
-                // asks whether the qualifier is a known stdlib module, and it
-                // only knows the ones that have an `extend <module>` block in
-                // the stubs — `stdlib/path.rk` has only `extend Path`, so
-                // `path.Path.from("/a")` fell through to ordinary variable
-                // lookup and failed with "unresolved variable `path`" while
-                // the interpreter ran it fine (#851).
-                let names_a_type = self.ctx.find_struct(type_name).is_some()
-                    || self.ctx.find_enum(type_name).is_some()
-                    || rask_stdlib::mir_metadata::stdlib_type_names().contains(type_name);
-                // A scalar names a type, never a module: `f64.INFINITY.neg()`
-                // is a method on a constant, not `INFINITY_neg` in module f64.
-                // A module const holds a value too: `CFG.name.len()` on
-                // `const CFG: Config` was `name_len` in a module `CFG`.
-                if !self.name_holds_a_value(module_name)
-                    && !is_enum_variant
-                    && !rask_ast::primitives::is_scalar(module_name)
-                    && (is_type_constructor_name(module_name) || names_a_type)
-                {
-                    let func_name = format!("{}_{}", type_name, method);
-                    let mut arg_operands = Vec::new();
-                    for arg in args {
-                        let (op, _) = self.lower_expr(&arg.expr)?;
-                        arg_operands.push(op);
-                    }
-                    let ret_ty = self
-                        .sig_ret_ty(&func_name)
-                        .unwrap_or_else(|| self.call_ret_ty(&func_name, expr.id));
-                    let result_local = self.builder.alloc_temp(ret_ty.clone());
-                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-                        dst: Some(result_local),
-                        func: FunctionRef::internal(func_name),
-                        args: arg_operands,
-                    }));
-                    return Ok(Some((MirOperand::Local(result_local), ret_ty)));
+            if self.ctx.names_a_module(inner_obj.id) && self.ctx.names_a_type(object.id) {
+                let func_name = format!("{}_{}", type_name, method);
+                let mut arg_operands = Vec::new();
+                for arg in args {
+                    let (op, _) = self.lower_expr(&arg.expr)?;
+                    arg_operands.push(op);
                 }
+                let ret_ty = self
+                    .sig_ret_ty(&func_name)
+                    .unwrap_or_else(|| self.call_ret_ty(&func_name, expr.id));
+                let result_local = self.builder.alloc_temp(ret_ty.clone());
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: Some(result_local),
+                    func: FunctionRef::internal(func_name),
+                    args: arg_operands,
+                }));
+                return Ok(Some((MirOperand::Local(result_local), ret_ty)));
             }
         }
         Ok(None)

@@ -1347,16 +1347,6 @@ impl<'a> MirContext<'a> {
         MirType::Struct(StructLayoutId::new(idx, sl.size, sl.align))
     }
 
-    /// The layout for `name`. A program type sharing a stdlib type's name has
-    /// a symbol of its own by now (#1333), so a name names one layout.
-    pub fn find_struct(&self, name: &str) -> Option<(u32, &StructLayout)> {
-        self.struct_layouts
-            .iter()
-            .enumerate()
-            .find(|(_, s)| s.name == name)
-            .map(|(i, s)| (i as u32, s))
-    }
-
     /// The struct layout a checked type lowers to, or `None` when it lowers to
     /// anything else (a container, a handle, a scalar, an optional).
     pub fn struct_of(&self, ty: &Type) -> Option<(u32, &StructLayout)> {
@@ -1481,13 +1471,6 @@ impl<'a> MirContext<'a> {
         rask_layout::size_of(ty, self.target())
     }
 
-    pub fn find_enum(&self, name: &str) -> Option<(u32, &EnumLayout)> {
-        self.enum_layouts
-            .iter()
-            .enumerate()
-            .find(|(_, e)| e.name == name)
-            .map(|(i, e)| (i as u32, e))
-    }
     /// The MIR type of a written type: the checker's resolver turns it into
     /// a checked type, and that lowers like any other. A written type with no
     /// resolution (a stub's bare type parameter) is a word.
@@ -2283,6 +2266,35 @@ impl<'a> MirContext<'a> {
             rask_check::CopyVerdict::Unknown => self.stand_in,
             rask_check::CopyVerdict::Copy => false,
         })
+    }
+
+    /// What the resolver bound the name written at `node` to.
+    pub fn symbol_at(&self, node: NodeId) -> Option<&'a rask_resolve::Symbol> {
+        let typed = self.typed?;
+        typed.symbols.get(*typed.resolutions.get(&node)?)
+    }
+
+    /// The name at `node` is a module: `io` in `io.IoError`, `lib` for a package.
+    pub fn names_a_module(&self, node: NodeId) -> bool {
+        use rask_resolve::SymbolKind as K;
+        matches!(self.symbol_at(node).map(|s| &s.kind), Some(K::BuiltinModule { .. } | K::ExternalPackage { .. }))
+    }
+
+    /// The name at `node` is a type: `Point`, `Vec`, or `io.IoError` as a whole.
+    pub fn names_a_type(&self, node: NodeId) -> bool {
+        use rask_resolve::SymbolKind as K;
+        matches!(
+            self.symbol_at(node).map(|s| &s.kind),
+            Some(K::Struct { .. } | K::Enum { .. } | K::BuiltinType { .. } | K::TypeAlias { .. } | K::Interface { .. })
+        )
+    }
+
+    /// The variant names of the enum the name at `node` is bound to.
+    pub fn enum_variants_at(&self, node: NodeId) -> Option<impl Iterator<Item = &'a str>> {
+        match &self.symbol_at(node)?.kind {
+            rask_resolve::SymbolKind::Enum { variants } => Some(variants.iter().map(|(v, _)| v.as_str())),
+            _ => None,
+        }
     }
 
     pub fn lookup_raw_type(&self, node_id: NodeId) -> Option<std::borrow::Cow<'a, Type>> {
