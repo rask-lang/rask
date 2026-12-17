@@ -313,7 +313,8 @@ pub struct DeclaredEffects {
     pub places_node: bool,
     /// Hands what it is given to whatever task holds the other end
     /// (`Sender.send`). A rack in it leaves no link to its nodes behind
-    /// (mem.racks/RK24).
+    /// (mem.racks/RK24): the channel cuts it as it takes it, and the caller's
+    /// local links into it die at the call, taken or not.
     pub crosses_task: bool,
     /// Runs the closure it is handed to completion before it returns and keeps
     /// nothing of it (`sort_by`). A call without this that takes a closure and

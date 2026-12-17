@@ -78,8 +78,6 @@ impl Interpreter {
         match method {
             "send" => {
                 let val = args.into_iter().next().unwrap_or(Value::Unit);
-                // `@crosses_task`: a rack leaves no link behind (mem.racks/RK24).
-                crate::rack::sever_racks_in(&val);
                 // In a task the wait is one its cancel ends (conc.async/CN3).
                 match tx.send(val) {
                     Ok(()) => Ok(chan_ok(Value::Unit)),
@@ -91,7 +89,6 @@ impl Interpreter {
             }
             "try_send" => {
                 let val = args.into_iter().next().unwrap_or(Value::Unit);
-                crate::rack::sever_racks_in(&val);
                 match tx.try_send(val) {
                     Ok(()) => Ok(chan_ok(Value::Unit)),
                     // Both variants carry the value back — the send didn't

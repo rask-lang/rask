@@ -40,6 +40,13 @@ struct State {
     waiting_receivers: usize,
 }
 
+/// A value about to go in, once nothing can turn it away: each rack it holds is
+/// cut loose from the sending task (mem.racks/RK24). A send that fails hands
+/// back, or drops, a value nobody touched.
+fn cut(value: &Value) {
+    crate::rack::sever_racks_in(value);
+}
+
 pub enum SendError {
     Closed(Value),
     Full(Value),
@@ -103,6 +110,7 @@ impl Chan {
                     return Err(SendError::Closed(value));
                 }
                 if st.buf.len() < st.cap {
+                    cut(&value);
                     st.buf.push_back(value);
                     self.announce();
                     return Ok(());
@@ -126,6 +134,7 @@ impl Chan {
         if st.receivers == 0 {
             return Err(SendError::Closed(value));
         }
+        cut(&value);
         st.offer = Some(value);
         st.offering = true;
         st.taken = false;
@@ -161,6 +170,7 @@ impl Chan {
             if st.buf.len() >= st.cap {
                 return Err(SendError::Full(value));
             }
+            cut(&value);
             st.buf.push_back(value);
             self.announce();
             return Ok(());
@@ -170,6 +180,7 @@ impl Chan {
         if st.offering || st.waiting_receivers == 0 {
             return Err(SendError::Full(value));
         }
+        cut(&value);
         st.offer = Some(value);
         st.offering = true;
         st.taken = false;

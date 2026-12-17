@@ -56,6 +56,12 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 found.push(finding);
             }
         };
+        // A rack that leaves for another task was the caller's to give: it
+        // came by `take` or the body made it, so no parameter has to say
+        // `deleting` for it.
+        if f.nodes_gone == Some(crate::NodesGone::Left) {
+            continue;
+        }
         if f.nodes_gone.is_some() || f.shape.is_some_and(|s| s.empties()) {
             if let Some(param) = arg(0).filter(|&r| f.nodes_gone.is_some() || is_rack(r)).and_then(undeclared) {
                 report(param, UnnamedDelete::Clear);

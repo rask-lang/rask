@@ -164,7 +164,7 @@ still reach a node the other task now writes, with nothing ordering the two.
 
 | Rule | Description |
 |------|-------------|
-| **RK24: A rack that leaves cuts its outside links** | When a rack moves to another task (captured by a task that escapes its frame, or given to `Sender.send`/`try_send`), every link held outside it is nulled first, as a delete nulls the links into one node (RK3): a `Link<T>?` field reads `none`, a container entry is removed. Its nodes' own links into *other* racks are nulled too, since they'd be the same race from the other end. Links between its own nodes are kept. A rack anywhere inside the value that moves (a struct field, a `Vec` or `Map` element, an enum payload, a `Heap` block, a closure's capture) is cut the same way |
+| **RK24: A rack that leaves cuts its outside links** | When a rack moves to another task (captured by a task that escapes its frame, or sent on a channel), every link held outside it is nulled first, as a delete nulls the links into one node (RK3): a `Link<T>?` field reads `none`, a container entry is removed. Its nodes' own links into *other* racks are nulled too, since they'd be the same race from the other end. Links between its own nodes are kept. A rack anywhere inside the value that moves (a struct field, a `Vec` or `Map` element, an enum payload, a `Heap` block, a closure's capture) is cut the same way. A send cuts at the moment the channel takes the value, so a `try_send` the channel turns away hands it back with every link intact |
 
 ```rask
 let s = Stmt(conn: a, sql: "select 1")
@@ -172,10 +172,11 @@ let h = start_rack(r)            // r is captured by a task that runs on
 assert s.conn is none            // the link this side held is gone
 ```
 
-I chose nulling over refusing the move. Refusing would have to happen at run
-time, since the compiler can't see who holds a link, and a panic at a spawn is
-worse than the answer every other path already gives: a link whose node went
-away reads `none`. A local link (one the rack can't reach) dies at the move
+I chose nulling over refusing the move. To the task left behind, a rack that
+leaves is gone, the same as one it dropped, and the links into it end the same
+way. Refusing would have to happen at run time, since the compiler can't see
+who holds a link, and a panic at a spawn is worse than the answer every other
+path already gives: a link whose node went away reads `none`. A local link (one the rack can't reach) dies at the move
 instead, and reading it after is E0328 (RK5). A task that borrows its frame
 doesn't move anything and cuts nothing (RK16).
 

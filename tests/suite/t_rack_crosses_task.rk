@@ -118,3 +118,54 @@ test "a rack inside a vector is cut too" {
     }
     assert s.conn is none
 }
+
+test "a try_send the channel turns away hands the rack back uncut" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3, peer: none))
+    let s = Stmt(conn: a)
+    mut back_len = 0
+    using Multitasking {
+        let (tx, rx) = Channel<Rack<Conn>>.buffered(1)
+        tx.send(Rack.new()) catch _ => {}
+        // The buffer is full, so this one comes back, links and all.
+        if tx.try_send(r) is TrySendError.Full(back) {
+            back_len = back.len().clamp<i64>()
+        }
+        mut fd = 0
+        if s.conn? as c { fd = c.fd }
+        assert fd == 3
+        let _ = rx.receive()
+    }
+    assert back_len == 1
+}
+
+test "a try_send the channel takes cuts the links outside it" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3, peer: none))
+    let s = Stmt(conn: a)
+    using Multitasking {
+        let (tx, rx) = Channel<Rack<Conn>>.buffered(1)
+        mut refused = false
+        if tx.try_send(r) is TrySendError { refused = true }
+        assert !refused
+        let got = rx.receive() catch _ => Rack.new()
+        assert got.len() == 1
+    }
+    assert s.conn is none
+}
+
+test "a select send arm cuts the links outside it" {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3, peer: none))
+    let s = Stmt(conn: a)
+    using Multitasking {
+        let (tx, rx) = Channel<Rack<Conn>>.buffered(1)
+        let sent = select {
+            tx <- r => true,
+        }
+        assert sent catch _ => false
+        let got = rx.receive() catch _ => Rack.new()
+        assert got.len() == 1
+    }
+    assert s.conn is none
+}

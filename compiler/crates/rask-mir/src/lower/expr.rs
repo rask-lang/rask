@@ -6705,7 +6705,7 @@ impl<'a> MirLowerer<'a> {
                             let mut key_ty: Option<MirType> = None;
                             if let Some((meta, decl)) = declared {
                                 let tparams = self.decl_type_args(expr.id, meta);
-                                key_ty = tparams.first().and_then(Option::as_ref).cloned();
+                                key_ty = tparams.first().and_then(Option::as_ref).map(|t| t.mir.clone());
                                 let written = arg_operands.into_iter().zip(arg_tys.iter().cloned()).map(Some).collect();
                                 let built = self.runtime_call_args(decl, None, written, &tparams, Some(expr.id))?;
                                 arg_operands = built.args;
@@ -7469,14 +7469,19 @@ impl<'a> MirLowerer<'a> {
             });
         func.nodes_gone = frees.then_some(crate::NodesGone::Freed);
         // A rack handed to another task leaves no link to its nodes on this
-        // side (mem.racks/RK24).
+        // side (mem.racks/RK24). The channel cuts it as it takes it, so a
+        // send it turns away hands back a value nobody touched; what the call
+        // says here is that the caller's local links into it die either way.
         if func.shape.is_some_and(|s| s.crosses_task()) {
             // Argument 0 is the receiver, argument i the call's (i - 1)th.
-            for (i, arg) in final_args.iter().enumerate().filter(|&(i, _)| func.gives(i)) {
+            let leaves = (0..final_args.len()).filter(|&i| func.gives(i)).any(|i| {
                 let source = if i == 0 { Some(object) } else { args.get(i - 1).map(|a| &a.expr) };
-                if let Some(checked) = source.and_then(|e| self.ctx.lookup_raw_type(e.id)) {
-                    self.sever_racks(arg.clone(), &checked.into_owned());
-                }
+                source
+                    .and_then(|e| self.ctx.lookup_raw_type(e.id))
+                    .is_some_and(|checked| self.ctx.type_defs.holds_rack(&checked))
+            });
+            if leaves {
+                func.nodes_gone = Some(crate::NodesGone::Left);
             }
         }
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {

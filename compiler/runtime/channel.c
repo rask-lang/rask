@@ -41,6 +41,11 @@ struct RaskChannel {
     // the buffer when the channel goes is released through it (#2086).
     const int32_t *owned;
     int64_t n_owned;
+    // An element holds a rack somewhere. Each value is cut loose from this
+    // task as it goes in (mem.racks/RK24), under the mutex, once nothing can
+    // turn it away: a send that fails hands back, or drops, a value nobody
+    // touched.
+    int     cuts;
 
     // Unbuffered handoff slot. A sender owns it from offering a value until it
     // has seen that value taken, so a second sender can't install its own in
@@ -215,6 +220,12 @@ static int64_t chan_wait_done(ChanWait *cw, int64_t result) {
     return result;
 }
 
+// Cut the value about to go in. The caller holds the mutex and has seen the
+// channel take it.
+static void chan_cut(RaskChannel *ch, const void *data) {
+    if (ch->cuts) rask_owned_sever((char *)data, ch->n_owned, ch->owned);
+}
+
 // ─── Buffered operations ───────────────────────────────────
 
 static int64_t buffered_send(RaskChannel *ch, const void *data) {
@@ -239,6 +250,7 @@ static int64_t buffered_send(RaskChannel *ch, const void *data) {
         return chan_wait_done(&cw, RASK_CHAN_CLOSED);
     }
 
+    chan_cut(ch, data);
     char *slot = (char *)ch->buffer + ch->tail * ch->elem_size;
     memcpy(slot, data, (size_t)ch->elem_size);
     ch->tail = (ch->tail + 1) % ch->capacity;
@@ -290,6 +302,7 @@ static int64_t buffered_try_send(RaskChannel *ch, const void *data) {
         return RASK_CHAN_FULL;
     }
 
+    chan_cut(ch, data);
     char *slot = (char *)ch->buffer + ch->tail * ch->elem_size;
     memcpy(slot, data, (size_t)ch->elem_size);
     ch->tail = (ch->tail + 1) % ch->capacity;
@@ -353,7 +366,9 @@ static int64_t unbuffered_send(RaskChannel *ch, const void *data) {
         return chan_wait_done(&cw, RASK_CHAN_CLOSED);
     }
 
-    // Offer the value.
+    // Offer the value. Withdrawn later, it goes back cut: a blocking send
+    // that fails drops what it was given, and the drop would cut it too.
+    chan_cut(ch, data);
     ch->handoff_busy  = 1;
     ch->handoff_data  = data;
     ch->handoff_ready = 1;
@@ -650,7 +665,7 @@ int64_t rask_select_rotate(int64_t num_arms) {
 // - send_ptr: sends elem_size bytes from data_ptr
 // - recv_ptr: receives elem_size bytes into out_ptr
 
-int64_t rask_channel_new_ptr(int64_t elem_size, int64_t capacity,
+int64_t rask_channel_new_ptr(int64_t elem_size, int64_t capacity, int64_t holds_rack,
                              const int32_t *owned, int64_t n_owned, int64_t elem_align) {
     (void)elem_align;
     if (elem_size <= 0) {
@@ -662,12 +677,13 @@ int64_t rask_channel_new_ptr(int64_t elem_size, int64_t capacity,
     RaskChannel *ch = channel_alloc(elem_size, capacity);
     ch->owned = owned;
     ch->n_owned = n_owned;
+    ch->cuts = holds_rack != 0;
     return (int64_t)(intptr_t)ch;
 }
 
-int64_t rask_channel_new_unbuffered(int64_t elem_size,
+int64_t rask_channel_new_unbuffered(int64_t elem_size, int64_t holds_rack,
                                     const int32_t *owned, int64_t n_owned, int64_t elem_align) {
-    return rask_channel_new_ptr(elem_size, 0, owned, n_owned, elem_align);
+    return rask_channel_new_ptr(elem_size, 0, holds_rack, owned, n_owned, elem_align);
 }
 
 int64_t rask_channel_send_ptr(int64_t tx, int64_t data_ptr) {

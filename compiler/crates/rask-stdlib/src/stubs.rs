@@ -662,6 +662,10 @@ pub enum TypeFact {
     HashEq,
     /// `value_offset((K, V))`: where the second field of the pair starts.
     ValueOffset,
+    /// `holds_rack(T)`: 1 when a value holds a rack anywhere inside it, else
+    /// 0. A channel of such values cuts each one loose as it goes in
+    /// (mem.racks/RK24).
+    HoldsRack,
 }
 
 impl RuntimeArg {
@@ -705,6 +709,7 @@ impl RuntimeArg {
                             "atomic_kind" => TypeFact::AtomicKind,
                             "hash_eq" => TypeFact::HashEq,
                             "value_offset" => TypeFact::ValueOffset,
+                            "holds_rack" => TypeFact::HoldsRack,
                             other => bad(format!("`{other}` is not a type fact")),
                         },
                         _ => bad("a fact is `name(T)`".into()),
@@ -730,7 +735,7 @@ impl RuntimeArg {
                         (TypeFact::ValueOffset, FactOf::Param(_)) => {
                             bad("`value_offset` is about a pair, `(K, V)`".into())
                         }
-                        (TypeFact::AtomicKind | TypeFact::HashEq, FactOf::Pair(..)) => {
+                        (TypeFact::AtomicKind | TypeFact::HashEq | TypeFact::HoldsRack, FactOf::Pair(..)) => {
                             bad("this fact is about one type parameter".into())
                         }
                         _ => out.push(RuntimeArg::Of(fact, of)),
