@@ -92,6 +92,8 @@ pub struct CodeGenerator {
     /// Per-concrete-type owned-value release, generated once and shared across
     /// every vtable that boxes the same type behind a different interface.
     owned_release_fns: HashMap<String, cranelift_module::FuncId>,
+    /// Vtable entries that load a by-value `self` out of the box.
+    load_self_thunks: HashMap<String, cranelift_module::FuncId>,
     /// Collected debug info per function (debug builds only)
     debug_srclocs: Vec<crate::debug_info::FunctionDebugInfo>,
     /// Every source file of the program, by `Span::file_id`: panic
@@ -174,6 +176,7 @@ impl CodeGenerator {
             build_mode,
             vtable_data: HashMap::new(),
             owned_release_fns: HashMap::new(),
+            load_self_thunks: HashMap::new(),
             debug_srclocs: Vec::new(),
             sources: SourceMap::default(),
             inline_regions: HashMap::new(),
@@ -269,6 +272,7 @@ impl CodeGenerator {
             build_mode,
             vtable_data: HashMap::new(),
             owned_release_fns: HashMap::new(),
+            load_self_thunks: HashMap::new(),
             debug_srclocs: Vec::new(),
             sources: SourceMap::default(),
             inline_regions: HashMap::new(),
@@ -1914,6 +1918,11 @@ impl CodeGenerator {
             // Write function pointer relocations for each method
             for method in &vt.methods {
                 if let Some(&func_id) = self.func_ids.get(&method.func_name) {
+                    let func_id = if method.self_by_value {
+                        self.get_or_create_load_self_thunk(&method.func_name, func_id)?
+                    } else {
+                        func_id
+                    };
                     let func_ref = self.module.declare_func_in_data(func_id, &mut desc);
                     desc.write_function_addr(method.vtable_offset, func_ref);
                 } else {
@@ -1931,6 +1940,57 @@ impl CodeGenerator {
             self.vtable_data.insert(vt.data_name.clone(), data_id);
         }
         Ok(())
+    }
+
+    /// A vtable entry for a method whose `self` travels as a value (`i64`,
+    /// `string`). The dispatch passes the box's data address, so this loads
+    /// `self` from it and forwards everything else unchanged (#1778).
+    fn get_or_create_load_self_thunk(
+        &mut self,
+        callee_name: &str,
+        callee: cranelift_module::FuncId,
+    ) -> CodegenResult<cranelift_module::FuncId> {
+        let name = format!(".loadself.{}", callee_name);
+        if let Some(&func_id) = self.load_self_thunks.get(&name) {
+            return Ok(func_id);
+        }
+        let callee_sig = self.module.declarations().get_function_decl(callee).signature.clone();
+        let self_index = callee_sig
+            .params
+            .iter()
+            .position(|p| p.purpose == cranelift_codegen::ir::ArgumentPurpose::Normal)
+            .ok_or_else(|| CodegenError::UnsupportedFeature(format!("vtable method {} takes no self", callee_name)))?;
+        let self_ty = callee_sig.params[self_index].value_type;
+        let mut sig = callee_sig.clone();
+        sig.params[self_index] = AbiParam::new(types::I64);
+
+        let func_id = self
+            .module
+            .declare_function(&name, Linkage::Local, &sig)
+            .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
+        self.ctx.clear();
+        self.ctx.func.signature = sig;
+        let callee_ref = self.module.declare_func_in_func(callee, &mut self.ctx.func);
+
+        let mut fn_builder_ctx = cranelift::prelude::FunctionBuilderContext::new();
+        let mut fb = cranelift::prelude::FunctionBuilder::new(&mut self.ctx.func, &mut fn_builder_ctx);
+        let entry = fb.create_block();
+        fb.append_block_params_for_function_params(entry);
+        fb.switch_to_block(entry);
+        fb.seal_block(entry);
+
+        let mut args: Vec<Value> = fb.block_params(entry).to_vec();
+        args[self_index] = fb.ins().load(self_ty, MemFlags::trusted(), args[self_index], 0);
+        let call = fb.ins().call(callee_ref, &args);
+        let results = fb.inst_results(call).to_vec();
+        fb.ins().return_(&results);
+        fb.finalize();
+
+        self.module
+            .define_function(func_id, &mut self.ctx)
+            .map_err(|e| CodegenError::CraneliftError(format!("{:?}", e)))?;
+        self.load_self_thunks.insert(name, func_id);
+        Ok(func_id)
     }
 
     /// Build (or reuse) the release for a concrete type behind a box that owns
