@@ -1441,9 +1441,13 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         d = d.with_secondary(*loop_at, format!("`{}` only lends each element", collection));
                         format!("walk with `{}.consume(|take {}| …)`, which hands each element over, or take it out first with `{}.remove(i)`", collection, root, collection)
                     }
-                    P::Part { root, from, matched_at } => {
+                    P::Part { root, from, matched_at, is_mutate: false } => {
                         d = d.with_secondary(*matched_at, format!("`{}` comes out of borrowed `{}` here", root, from));
                         format!("take `{}` in the signature: `take {}: …`", from, from)
+                    }
+                    P::Part { root, from, matched_at, is_mutate: true } => {
+                        d = d.with_secondary(*matched_at, format!("`{}` comes out of `{}`, lent with `mutate`, here", root, from));
+                        format!("move the whole of `{from}` out and put a value back before returning: `let held = {from}`, then `{from} = …`")
                     }
                     P::Element { container, kind } => {
                         use crate::check::error::Holds as H;
@@ -1477,23 +1481,36 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 ))
             }
 
-            ConsumeBorrowedPart { name, from, matched_at, sink } => {
+            ConsumeBorrowedPart { name, from, matched_at, is_mutate, sink } => {
                 let label = match sink {
                     Some(s) => format!("`{}` takes ownership, and `{}` isn't yours to give", s, name),
                     None => format!("this takes ownership, and `{}` isn't yours to give", name),
                 };
-                Diagnostic::error(format!(
-                    "cannot give away `{}` — it's part of `{}`, which is borrowed",
-                    name, from
+                let lent = if *is_mutate { "lent with `mutate`" } else { "borrowed" };
+                let d = Diagnostic::error(format!(
+                    "cannot give away `{}` — it's part of `{}`, which is {}",
+                    name, from, lent
                 ))
                 .with_code("E0899")
                 .with_primary(self.span, label)
-                .with_secondary(*matched_at, format!("`{}` comes out of `{}` here", name, from))
-                .with_fix(format!("take `{}` in the signature: `take {}: …`", from, from))
-                .with_why(format!(
-                    "matching a borrowed value doesn't take it apart — the caller still holds `{}`, `{}` included, so giving `{}` away would leave them holding something that's gone. [mem.parameters/PM1, mem.linear/L1]",
-                    from, name, name
-                ))
+                .with_secondary(*matched_at, format!("`{}` comes out of `{}` here", name, from));
+                if *is_mutate {
+                    d.with_fix(format!(
+                        "move the whole of `{from}` out and put a value back before returning: \
+                         `let held = {from}`, then `{from} = …` with a fresh value, then match `held`"
+                    ))
+                    .with_why(format!(
+                        "the caller gets `{from}` back when this returns, `{name}` included. \
+                         Matching doesn't take `{name}` out, so giving it away would hand the \
+                         caller something that's gone [mem.parameters/PM1]"
+                    ))
+                } else {
+                    d.with_fix(format!("take `{}` in the signature: `take {}: …`", from, from))
+                    .with_why(format!(
+                        "matching a borrowed value doesn't take it apart — the caller still holds `{}`, `{}` included, so giving `{}` away would leave them holding something that's gone. [mem.parameters/PM1, mem.linear/L1]",
+                        from, name, name
+                    ))
+                }
             }
 
             GiveAwayHeldPart { name, from, bound_at, sink } => {

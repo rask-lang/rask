@@ -489,6 +489,8 @@ pub enum OwnershipErrorKind {
         from: String,
         /// The scrutinee of the match that bound it.
         matched_at: Span,
+        /// `from` is a `mutate` parameter rather than a borrowed one.
+        is_mutate: bool,
         sink: Option<String>,
     },
 
@@ -757,7 +759,7 @@ pub enum LentPlace {
     /// Inside loop item `root`, which `collection` still holds.
     LoopItem { root: String, collection: String, loop_at: Span },
     /// Inside `root`, a part matched out of borrowed `from`.
-    Part { root: String, from: String, matched_at: Span },
+    Part { root: String, from: String, matched_at: Span, is_mutate: bool },
     /// An element of `container`, or inside one.
     Element { container: String, kind: Holds },
     /// Inside the rack node `link` points at.

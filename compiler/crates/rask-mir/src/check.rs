@@ -62,8 +62,10 @@ pub enum Lender {
     /// `source` lends for one pass of the body.
     SequenceItem { source: String, loop_at: Span },
     /// The caller, through `from`, a parameter without `take`: the value is
-    /// a part the pattern at `matched_at` read out of it.
-    Part { from: String, matched_at: Span, declared_at: Span, of_closure: bool },
+    /// a part the pattern at `matched_at` read out of it. A `mutate`
+    /// parameter lends its parts the same way: the caller gets `from` back
+    /// when the call returns, payload included (#2241).
+    Part { from: String, matched_at: Span, declared_at: Span, is_mutate: bool, of_closure: bool },
 }
 
 /// Who owns `l` when `func` only reads it. See `Frame::lender`.
@@ -95,16 +97,36 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
         if let Some(h) = func.loop_items.iter().find(|h| h.local == p.root) {
             return Some(Lender::LoopItem { collection: h.collection.clone(), loop_at: h.at });
         }
+        // A resource bound out of a `mutate` parameter may be given away
+        // if a new one is put back on every path; `lent_parts`
+        // checks that (E0994). Anything else the caller gets back emptied.
+        let refillable = matches!(
+            func.moving_locals.get(&l),
+            Some(rask_check::MoveCause::Resource { .. } | rask_check::MoveCause::HeapBox)
+        );
         if let Some(q) = func.inlined_params.iter().find(|q| q.local == p.root) {
-            return (q.mode == ParamMode::Borrow)
-                .then(|| Lender::Part { from: p.from.clone(), matched_at: p.at, declared_at: q.at, of_closure: true });
+            let lent = q.mode == ParamMode::Borrow || (q.mode == ParamMode::Mutate && !refillable);
+            return lent.then(|| Lender::Part {
+                from: p.from.clone(),
+                matched_at: p.at,
+                declared_at: q.at,
+                is_mutate: q.mode == ParamMode::Mutate,
+                of_closure: true,
+            });
         }
         let root = func.params.iter().position(|q| q.id == p.root);
-        if root.and_then(|i| func.param_modes.get(i)) != Some(&ParamMode::Borrow) {
+        let mode = root.and_then(|i| func.param_modes.get(i)).copied();
+        if !(mode == Some(ParamMode::Borrow) || (mode == Some(ParamMode::Mutate) && !refillable)) {
             return None;
         }
         let d = func.declared_params.iter().find(|d| d.local == p.root)?;
-        return Some(Lender::Part { from: p.from.clone(), matched_at: p.at, declared_at: d.at, of_closure: d.of_closure });
+        return Some(Lender::Part {
+            from: p.from.clone(),
+            matched_at: p.at,
+            declared_at: d.at,
+            is_mutate: mode == Some(ParamMode::Mutate),
+            of_closure: d.of_closure,
+        });
     }
     // A closure lowered in place lends its parameters as one lowered on its
     // own does; only the type's Copy-ness is known here, not a declared `T`.
