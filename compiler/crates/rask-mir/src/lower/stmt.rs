@@ -3679,7 +3679,7 @@ impl<'a> MirLowerer<'a> {
 
         // Evaluate end once
         let end_local = end_op.map(|op| {
-            let local = self.builder.alloc_temp(start_ty);
+            let local = self.builder.alloc_temp(start_ty.clone());
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                 dst: local,
                 rvalue: MirRValue::Use(op),
@@ -3734,9 +3734,31 @@ impl<'a> MirLowerer<'a> {
         self.lower_body_scoped(body)?;
         self.close_loop_body(ensure_depth, inc_block);
 
-        // counter = counter + 1
+        // counter = counter + 1, at the counter's own width: an `i64` sum
+        // cut a `u128` counter above `u64::MAX` to its low half (#2273).
         self.builder.switch_to_block(inc_block);
-        let incremented = self.builder.alloc_temp(MirType::I64);
+        // `a..=end` stops at `end` before stepping, so a range that ends at
+        // its type's largest value (`250u8..=255u8`) never computes the
+        // overflowing `end + 1`.
+        if let (true, Some(end_local)) = (inclusive, end_local) {
+            let at_end = self.builder.alloc_temp(MirType::Bool);
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: at_end,
+                rvalue: MirRValue::BinaryOp {
+                    op: BinOp::Eq,
+                    left: MirOperand::Local(counter),
+                    right: MirOperand::Local(end_local),
+                },
+            }));
+            let step_block = self.builder.create_block();
+            self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+                cond: MirOperand::Local(at_end),
+                then_block: exit_block,
+                else_block: step_block,
+            }));
+            self.builder.switch_to_block(step_block);
+        }
+        let incremented = self.builder.alloc_temp(start_ty);
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: incremented,
             rvalue: MirRValue::BinaryOp {

@@ -143,9 +143,6 @@ t_rack_link_copies.rk            # interp array/copy/clone links unrecorded — 
 # the interpreter instead of under the test.
 t_stdout_handle_test_output.rk   # handle writes not captured — #1605 (interp output)
 
-# A u128 range above u64::MAX: native walks it at 64 bits.
-t_range_wide_u128.rk             # u128 range truncated — #2273 (native run)
-
 # A program's conformance to a stdlib interface: the interface's default
 # methods aren't copied into it, so `io.Reader` asks for `read_text`.
 t_stdlib_interface_default_inherited.rk # stdlib TD2 defaults not inherited — #1624 (both check)
