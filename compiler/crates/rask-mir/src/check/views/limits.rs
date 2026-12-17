@@ -233,9 +233,11 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
                     from.extend(of(limits, c.local_id));
                     // A closure on the stack points at what it captured; one
                     // on the heap carries it, except a lent parameter, which
-                    // it points at. It points at the variable it names,
-                    // whatever that variable was read from.
-                    if !*heap || c.lent {
+                    // it points at. A Copy value is the frame's own copy even
+                    // when lent, so a heap closure carries that too
+                    // (mem.parameters/PM6c). It points at the variable it
+                    // names, whatever that variable was read from.
+                    if !*heap || (c.lent && !c.copy) {
                         let at = if named(c.local_id) { Some(c.local_id) } else { root(c.local_id) };
                         if let Some(r) = at {
                             from.insert((r, false, None));
@@ -267,7 +269,10 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
                         if link && !is_rack(*a) {
                             continue;
                         }
-                        if let Some(r) = root(*a) {
+                        // A Copy argument hands the callee a copy of its own,
+                        // which nothing the call answers can point back at:
+                        // `make(k)` with `k: i64` is limited to nothing.
+                        if let Some(r) = root(*a).filter(|r| link || func.moving_locals.contains_key(r)) {
                             from.insert((r, link, None));
                         }
                     }
