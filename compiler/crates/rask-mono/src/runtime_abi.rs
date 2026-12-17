@@ -192,7 +192,8 @@ runtime_constants! {
     /// `[T; N]`: N elements of one shape, back to back in place.
     RASK_JSHAPE_ARRAY = 23;
 
-    /// A decode shape field flag: `@no_serialize`, never read from the input.
+    /// A decode shape field flag: off the wire (`private` or `@no_serialize`),
+    /// never read from the input.
     RASK_JFIELD_NOT_SERIALIZED = 1;
 
     /// How a joined task ended.

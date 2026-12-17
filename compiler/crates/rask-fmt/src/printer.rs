@@ -1890,17 +1890,7 @@ impl<'a> Printer<'a> {
             }
             ExprKind::Unary { op, operand } => {
                 self.emit(unaryop_str(op));
-                // A prefix operator binds tighter than every binary one, so a
-                // binary operand keeps its parentheses. Only `is` was handled,
-                // and `!(a < b)` came back out as `!a < b` — "expected `bool`,
-                // found `i64`" on the formatter's own output (#805).
-                let needs_parens = !Self::binds_tighter_than_prefix(&operand.kind);
-                if needs_parens { self.emit("("); }
-                // Only ask the operand for its own parentheses when this arm isn't
-                // already emitting them, or `!(a < b)` prints `!((a < b))`.
-                let inner_prec = if needs_parens { None } else { Some(POSTFIX_PREC) };
-                self.format_expr_inner(operand, inner_prec);
-                if needs_parens { self.emit(")"); }
+                self.format_prefix_operand(operand);
             }
             ExprKind::Call { func, args } => {
                 // A callee that binds looser than the call keeps its
@@ -2083,13 +2073,17 @@ impl<'a> Printer<'a> {
                     self.emit("}");
                 }
             }
+            // `try` and `take` parse their operand at prefix strength, like
+            // `!`, so a looser operand keeps its parentheses. Printed bare,
+            // `try (f(x) catch _ => none)` came back as `try f(x) catch _ =>
+            // none`, which is `(try f(x)) catch …` and propagates (#1635).
             ExprKind::Try { expr: inner } => {
                 self.emit("try ");
-                self.format_expr(inner);
+                self.format_keyword_operand(inner);
             }
             ExprKind::Take { place } => {
                 self.emit("take ");
-                self.format_expr(place);
+                self.format_keyword_operand(place);
             }
             ExprKind::Catch { value, ref clause } => {
                 // The body reads to the end of the expression, so a `catch`
@@ -2561,6 +2555,44 @@ impl<'a> Printer<'a> {
     /// Whether an expression can sit under a prefix operator unparenthesized:
     /// the postfix and primary forms, plus another prefix. `x?` is excluded even
     /// though it's postfix — `!x?` is forbidden outright (OPT17).
+    /// A prefix operator binds tighter than every binary one, so a binary
+    /// operand keeps its parentheses. Only `is` was handled, and `!(a < b)`
+    /// came back out as `!a < b`: "expected `bool`, found `i64`" on the
+    /// formatter's own output (#805).
+    fn format_prefix_operand(&mut self, operand: &Expr) {
+        let needs_parens = !Self::binds_tighter_than_prefix(&operand.kind);
+        if needs_parens { self.emit("("); }
+        // Only ask the operand for its own parentheses when this isn't already
+        // emitting them, or `!(a < b)` prints `!((a < b))`.
+        let inner_prec = if needs_parens { None } else { Some(POSTFIX_PREC) };
+        self.format_expr_inner(operand, inner_prec);
+        if needs_parens { self.emit(")"); }
+    }
+
+    /// The operand of `try` or `take`. Those parse it at prefix strength too,
+    /// but their operands are often blocks, `with` and `comptime` forms that
+    /// are primaries already, so only the forms that bind looser than a prefix
+    /// get parentheses.
+    fn format_keyword_operand(&mut self, operand: &Expr) {
+        let needs_parens = matches!(
+            operand.kind,
+            ExprKind::Binary { .. }
+                | ExprKind::IsPattern { .. }
+                | ExprKind::Catch { .. }
+                | ExprKind::NullCoalesce { .. }
+                | ExprKind::Range { .. }
+                | ExprKind::Cast { .. }
+                | ExprKind::Closure { .. }
+        );
+        if needs_parens {
+            self.emit("(");
+            self.format_expr(operand);
+            self.emit(")");
+        } else {
+            self.format_expr(operand);
+        }
+    }
+
     fn binds_tighter_than_prefix(kind: &ExprKind) -> bool {
         Self::binds_tighter_than_postfix(kind) || matches!(kind, ExprKind::Unary { .. })
     }

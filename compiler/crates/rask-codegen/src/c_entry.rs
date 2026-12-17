@@ -34,6 +34,13 @@ pub(crate) struct CEntry {
     pub ret: (MirType, CRet),
 }
 
+/// The key an `extern "C"` declaration is found under among the function
+/// ids. Apart from the program's own names: a program's `strlen` and the
+/// stdlib's extern of libc's `strlen` are two functions (#2245).
+pub(crate) fn extern_key(name: &str) -> String {
+    format!("{}#extern", name)
+}
+
 /// The key a thunk is found under among the function ids. A `FuncAddr` of an
 /// `extern "C"` function asks for this first: the address C gets has to be
 /// the entry that follows C's rules.

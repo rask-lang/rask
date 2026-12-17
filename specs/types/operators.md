@@ -235,7 +235,7 @@ i.mod(n)       //  9  — the index you wanted (AR3)
 | `NaN < 1.0` | ORD3 | `false` — the operator is IEEE |
 | `NaN > 1.0` | ORD3 | `false` — IEEE, *not* derived from `compare()` |
 | `NaN.compare(1.0)` | ORD3 | `Greater` — the total order puts a positive NaN last |
-| `[3.0, NaN, 1.0].sort()` | ORD3 | `[1.0, 3.0, NaN]` — total order, no lost elements. A *negative* NaN sorts first, ahead of `-inf`, per IEEE totalOrder |
+| `[3.0, NaN, 1.0].sort()` | ORD3 | `[1.0, 3.0, NaN]` — total order, no lost elements. A negative NaN sorts last too, equal to every other NaN |
 | `5u64 > -1i32` | ORD4 | `true` — by value, not by reinterpreting either operand |
 | `u64::MAX > 1i32` | ORD4 | `true` — the bit pattern is not read as a negative number |
 | `5u64 + 1i32` | ORD4 | Compile error (E0371) — no type holds both a `u64` and an `i32` |
@@ -261,7 +261,7 @@ i.mod(n)       //  9  — the index you wanted (AR3)
 
 **ORD3 (float ordering):** Floats were originally excluded from `Comparable` on the grounds that NaN breaks totality, with a `.total_cmp()` opt-in for sorting. That reading traded one subtle bug for a louder one: `Vec<f64>.sort()`, `min`, `max` and every `T: Comparable` helper stopped working on the most numeric type in the language, and the workaround was a method name nobody would guess.
 
-Splitting the two questions costs nothing and answers both. The **operators** are IEEE — `NaN < 1.0` and `NaN > 1.0` are both `false`, which is what `F1` promises and what anyone reading `a < b` expects of floats. **`compare()` is a total order** — IEEE totalOrder, so a positive NaN sorts last and a negative NaN first — which is what a sort needs to terminate with every element still present. This is the one place where ORD1's "operators derive from `compare()`" doesn't hold, and it's deliberate: the alternative is a `>` that answers `true` for NaN, which no float user wants.
+Splitting the two questions costs nothing and answers both. The **operators** are IEEE — `NaN < 1.0` and `NaN > 1.0` are both `false`, which is what `F1` promises and what anyone reading `a < b` expects of floats. **`compare()` is a total order**: -0 below 0, and every NaN equal and last, whatever its sign. That is what a sort needs to terminate with every element still present. This is the one place where ORD1's "operators derive from `compare()`" doesn't hold, and it's deliberate: the alternative is a `>` that answers `true` for NaN, which no float user wants.
 
 `==` stays IEEE per `EQ3`, so `NaN.compare(NaN)` is `Equal` while `NaN == NaN` is `false`. That inconsistency is inherent to IEEE, not to this rule — it's the reason `total_cmp` exists in other languages as a separate method. Rask puts it in `compare()` because `compare()` has exactly one job here: order things for a sort.
 

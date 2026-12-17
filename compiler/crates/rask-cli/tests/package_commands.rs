@@ -838,3 +838,23 @@ fn interp_panic_is_located_in_its_own_file() {
         assert!(run.stderr.contains(&here), "{args:?}: {:?}", run);
     }
 }
+
+/// A sub-package's own `Color` is its own type, not the stdlib's
+/// `terminal.Color`. Both backends once mixed the two up: `pa.pick()` came back
+/// as one enum and `pa.Color.Green` as the other, so the comparison printed
+/// `false` and the match found no arm (#1749).
+#[test]
+fn a_sub_package_enum_named_like_a_stdlib_one_is_its_own() {
+    let dir = TempDir::new("shades");
+    dir.write("rask.toml", "schema = \"rask-package@1\"\n\n[package]\nname = \"shades\"\nversion = \"0.1.0\"\n");
+    fs::create_dir_all(dir.path().join("pa")).unwrap();
+    dir.write("pa/a.rk", "public enum Color {\n    Red\n    Green\n}\n\npublic func pick() -> Color {\n    return Color.Green\n}\n");
+    dir.write(
+        "main.rk",
+        "import pa\n\nfunc main() {\n    let d = pa.pick()\n    println(\"{d == pa.Color.Green}\")\n    match pa.Color.Red {\n        pa.Color.Red => println(\"red\"),\n        pa.Color.Green => println(\"green\"),\n    }\n}\n",
+    );
+    for args in [&["run", "."][..], &["run", "--interp", "."][..]] {
+        let run = ok(dir.path(), args);
+        assert_eq!(run.stdout, "true\nred\n", "rask {}: {:?}", args.join(" "), run);
+    }
+}

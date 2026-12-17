@@ -770,21 +770,20 @@ fn value_to_json(
         }
         Value::Struct(ref s) => {
             let guard = s.lock().unwrap();
-            // The declaration carries @rename/@skip; the value only knows field
-            // names, so the key each field serializes under is looked up here.
+            // The declaration says which fields are on the wire and under what
+            // key; the value only knows field names, so both are looked up here.
             let decl = struct_decls.get(&guard.name);
             let mut entries = Vec::with_capacity(guard.fields.len());
             for (k, v) in guard.fields.iter() {
                 if k.starts_with('_') {
                     continue; // internal field
                 }
-                let attrs = decl
-                    .and_then(|d| d.fields.iter().find(|f| f.name == *k))
-                    .map(|f| f.attrs.as_slice())
-                    .unwrap_or(&[]);
-                if field_attrs::is_skipped(attrs) {
+                let field = decl.and_then(|d| d.fields.iter().find(|f| f.name == *k));
+                // `private` and `@no_serialize` stay off the wire (E13, E19).
+                if field.is_some_and(|f| !f.serialized()) {
                     continue;
                 }
+                let attrs = field.map(|f| f.attrs.as_slice()).unwrap_or(&[]);
                 entries.push((
                     field_attrs::serial_name(attrs, k),
                     value_to_json(v, struct_decls, enums)?,
@@ -1290,9 +1289,10 @@ fn json_to_typed(
     let entries = object_entries(raw).ok_or_else(|| type_err(path, "an object", json))?;
     let mut fields = IndexMap::new();
     for field in &decl.fields {
-        // `@no_serialize` fields aren't in the serialized form (E19), so
-        // they always take their default. E13a makes sure there is one.
-        if field_attrs::is_skipped(&field.attrs) {
+        // `private` and `@no_serialize` fields aren't in the wire form (E13,
+        // E19), so they always take their default, even when the input has
+        // the key (E13b). E13a makes sure there is one.
+        if !field.serialized() {
             fields.insert(field.name.clone(), cx.default_of(&name, field)?);
             continue;
         }

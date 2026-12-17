@@ -136,6 +136,18 @@ impl ResolveError {
         }
     }
 
+    pub fn no_such_package_member(
+        package: String,
+        member: String,
+        suggestion: Option<String>,
+        span: Span,
+    ) -> Self {
+        Self {
+            kind: ResolveErrorKind::NoSuchPackageMember { package, member, suggestion },
+            span,
+        }
+    }
+
     pub fn shadows_module(name: String, module: String, imported_at: Span, span: Span) -> Self {
         Self {
             kind: ResolveErrorKind::ShadowsModule { name, module, imported_at },
@@ -260,6 +272,14 @@ pub enum ResolveErrorKind {
     NoSuchStdlibExport {
         module: String,
         symbol: String,
+        suggestion: Option<String>,
+    },
+
+    /// `pkg.member` where the package exports nothing by that name.
+    #[error("package `{package}` has no public `{member}`")]
+    NoSuchPackageMember {
+        package: String,
+        member: String,
         suggestion: Option<String>,
     },
 }

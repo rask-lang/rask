@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+import pa
+
+func main() {
+    println("{pa.T} {pa.get()}")
+    let f = pa.via_a
+    println("{f(10)}")
+    return
+}

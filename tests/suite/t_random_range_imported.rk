@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// `random.range` imported by name. `random.range(-3, 4)` checks and runs; the
-// imported `pick(-3, 4)` leaves its result's type open on both backends:
-// "couldn't work out the type of `n`" (#1604). The zero-argument
-// shortcuts, imported the same way, are fine (t_random_draws.rk).
+// `random.range` imported by name. A `range` module exists too, and the
+// import used to bind the module, so `pick(-3, 4)` had no type (#1604).
 
 import random.range as pick
 

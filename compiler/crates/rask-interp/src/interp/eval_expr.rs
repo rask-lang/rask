@@ -595,7 +595,7 @@ impl Interpreter {
                 };
                 match place {
                     Some(place) => Ok(Located::Place(place)),
-                    None => Ok(Located::Value(self.read_field(base, field, expr.span)?)),
+                    None => Ok(Located::Value(self.read_field(expr.id, base, field, expr.span)?)),
                 }
             }
             ExprKind::Index { object, index } => {
@@ -684,11 +684,11 @@ impl Interpreter {
     }
 
     /// `obj.field`, once `obj` is evaluated.
-    fn read_field(&mut self, obj: Value, field: &str, span: rask_ast::Span) -> Result<Value, RuntimeDiagnostic> {
+    fn read_field(&mut self, node: rask_ast::NodeId, obj: Value, field: &str, span: rask_ast::Span) -> Result<Value, RuntimeDiagnostic> {
         // `p.x` is `(*p).x`: the field of what the pointer points at.
         if let Value::RawPtr(p) = &obj {
             let pointee = p.read().map_err(|e| RuntimeDiagnostic::new(e, span))?;
-            return self.read_field(pointee, field, span);
+            return self.read_field(node, pointee, field, span);
         }
         match obj {
             Value::Struct(ref s) => {
@@ -733,6 +733,11 @@ impl Interpreter {
                     return self.get_math_field(field)
                         .map_err(|e| RuntimeDiagnostic::new(e, span));
                 }
+                // `fs.exists` named as a value: the same function `import
+                // fs.exists` binds (#1783).
+                if rask_stdlib::StubRegistry::load().has_method(kind.name(), field) {
+                    return Ok(Value::ModuleFunction { module: kind, function: field.to_string() });
+                }
                 Err(RuntimeDiagnostic::new(
                     RuntimeError::TypeError(format!(
                         "module has no member '{}'",
@@ -750,6 +755,11 @@ impl Interpreter {
                 // (#1456). Same answer `Value::Module` gives.
                 if rask_stdlib::modules::exports_type(pkg_name, field) {
                     return Ok(Value::Type(field.to_string()));
+                }
+                // `hex.encode` named as a value (#1783).
+                // A generic one carries the types the checker gave this use.
+                if let Some(name) = self.rask_module_function(pkg_name, field) {
+                    return Ok(Value::Function { name, generics: self.call_generics(node) });
                 }
                 Err(RuntimeDiagnostic::new(
                     RuntimeError::UndefinedVariable(field.to_string()),
@@ -1389,6 +1399,44 @@ impl Interpreter {
                 // (`count<Plain>()`, #968) or inferred: the checker recorded
                 // both under this call.
                 let generics = self.call_generics(expr.id);
+                // `name_of<T>()` after `import reflect.name_of`:
+                // `reflect.name_of<T>()` (#2268).
+                if let Value::ModuleFunction { module: ModuleKind::Reflect, function } = &func_val {
+                    let mut written = func.written_type_args().iter().map(|t| self.resolve_type_param(t));
+                    let Some(first_type) = written.next() else {
+                        return Err(RuntimeDiagnostic::new(
+                            RuntimeError::TypeError(format!(
+                                "{function} needs the type it's asking about: write `{function}<T>()`"
+                            )),
+                            expr.span,
+                        ));
+                    };
+                    let rest: Vec<TypeExpr> = written.collect();
+                    return self
+                        .call_reflect_method(function, &first_type, &rest, arg_vals)
+                        .map_err(|e| RuntimeDiagnostic::new(e, expr.span));
+                }
+                // `decode<T>(text)` after `import json.decode`: `json.decode<T>`.
+                if let Value::ModuleFunction { module: ModuleKind::Json, function } = &func_val {
+                    if function == "decode" {
+                        let target = match self.json_decode_target(expr.id) {
+                            Some(t) => t,
+                            None => {
+                                let written = func.written_type_args().first().ok_or_else(|| {
+                                    RuntimeDiagnostic::new(
+                                        RuntimeError::TypeError("decode needs the target type: decode<T>(text)".to_string()),
+                                        expr.span,
+                                    )
+                                })?;
+                                let written = self.resolve_type_param(written);
+                                rask_check::resolve_type_expr(&written, &self.types).map_err(|e| {
+                                    RuntimeDiagnostic::new(RuntimeError::TypeError(e.to_string()), expr.span)
+                                })?
+                            }
+                        };
+                        return self.json_decode(&target, arg_vals).map_err(|e| RuntimeDiagnostic::new(e, expr.span));
+                    }
+                }
                 if let Value::Closure { .. } = &func_val {
                     // Each argument takes the layers its parameter's type
                     // has beyond its own: `f(a)` with `a: i64? = none` hands a
@@ -1880,6 +1928,20 @@ impl Interpreter {
                 let method = self.parse_target_method(method, type_args, expr.id);
                 let method = self.conformance_call_method(expr.id, object.id).unwrap_or(method);
 
+                // Rendering a type whose `to_string` differs per `extend`
+                // block: the value doesn't say which block it fits, its
+                // checked type does (#1777).
+                if method == "to_string" || (method == "__fmt" && arg_vals.len() == 5) {
+                    if let Some(filed) = self.rendered_by(object.id) {
+                        let result = if method == "__fmt" {
+                            self.render_with_spec_by(receiver, &arg_vals, &filed)
+                        } else {
+                            self.call_method(receiver, &filed, arg_vals, None)
+                        };
+                        return result.map_err(|e| RuntimeDiagnostic::new(e, expr.span));
+                    }
+                }
+
                 // OR1: a pair the checker resolved to a conformance goes
                 // straight to that body. Going through `call_method` would hand
                 // `2.0 * meters` to the float layer, which answers "expected
@@ -2104,49 +2166,71 @@ impl Interpreter {
                 end,
                 inclusive,
             } => {
-                let start_val = if let Some(s) = start {
-                    match self.eval_expr(s)? {
-                        Value::Int(n, _) => n,
-                        v => {
-                            return Err(RuntimeDiagnostic::new(
-                                RuntimeError::TypeError(format!(
-                                    "range start must be int, got {}",
-                                    v.type_name()
-                                )),
-                                expr.span
-                            ))
-                        }
-                    }
-                } else {
-                    0
-                };
-                let end_val = if let Some(e) = end {
-                    match self.eval_expr(e)? {
-                        Value::Int(n, _) => n,
-                        v => {
-                            return Err(RuntimeDiagnostic::new(
-                                RuntimeError::TypeError(format!(
-                                    "range end must be int, got {}",
-                                    v.type_name()
-                                )),
-                                expr.span
-                            ))
-                        }
-                    }
-                } else {
-                    i64::MAX
+                let start_val = start.as_ref().map(|s| self.eval_expr(s)).transpose()?;
+                let end_val = end.as_ref().map(|e| self.eval_expr(e)).transpose()?;
+                let bound = |v: Option<Value>, what: &str, default: i64| match v {
+                    None => Ok(default),
+                    Some(Value::Int(n, _)) => Ok(n),
+                    Some(v) => Err(RuntimeDiagnostic::new(
+                        RuntimeError::TypeError(format!(
+                            "range {} must be an integer, got {}",
+                            what,
+                            v.type_name()
+                        )),
+                        expr.span,
+                    )),
                 };
                 // `Range<T>` is one ordinary stdlib struct (ctrl.ranges/R6), so
                 // this is the struct value native builds too — the methods in
                 // `stdlib/range.rk` read these fields on either backend.
-                Ok(crate::interp::range_value(
-                    start_val,
-                    end_val,
-                    *inclusive,
-                    1,
-                    false,
-                    end.is_some(),
-                ))
+                match (&start_val, &end_val) {
+                    (Some(Value::Int128(_)), _) | (_, Some(Value::Int128(_))) => {
+                        let wide = |v: Option<Value>, default: i128| match v {
+                            None => Ok(Value::Int128(default)),
+                            Some(Value::Int128(n)) => Ok(Value::Int128(n)),
+                            Some(Value::Int(n, _)) => Ok(Value::Int128(n as i128)),
+                            Some(v) => bound(Some(v), "bound", 0).map(|n| Value::Int128(n as i128)),
+                        };
+                        Ok(crate::interp::range_struct(
+                            wide(start_val, 0)?,
+                            wide(end_val, i128::MAX)?,
+                            Value::Int128(1),
+                            *inclusive,
+                            false,
+                            end.is_some(),
+                        ))
+                    }
+                    (Some(Value::Uint128(_)), _) | (_, Some(Value::Uint128(_))) => {
+                        let wide = |v: Option<Value>, default: u128| match v {
+                            None => Ok(Value::Uint128(default)),
+                            Some(Value::Uint128(n)) => Ok(Value::Uint128(n)),
+                            Some(Value::Int(n, _)) if n >= 0 => Ok(Value::Uint128(n as u128)),
+                            Some(v) => Err(RuntimeDiagnostic::new(
+                                RuntimeError::TypeError(format!(
+                                    "u128 range bound out of range: {}",
+                                    v
+                                )),
+                                expr.span,
+                            )),
+                        };
+                        Ok(crate::interp::range_struct(
+                            wide(start_val, 0)?,
+                            wide(end_val, u128::MAX)?,
+                            Value::Uint128(1),
+                            *inclusive,
+                            false,
+                            end.is_some(),
+                        ))
+                    }
+                    _ => Ok(crate::interp::range_value(
+                        bound(start_val, "start", 0)?,
+                        bound(end_val, "end", i64::MAX)?,
+                        *inclusive,
+                        1,
+                        false,
+                        end.is_some(),
+                    )),
+                }
             }
 
             ExprKind::StructLit { name, type_args, fields, spread } => {
@@ -2322,7 +2406,7 @@ impl Interpreter {
                 }
 
                 let obj = self.eval_expr(object)?;
-                self.read_field(obj, field, expr.span)
+                self.read_field(expr.id, obj, field, expr.span)
             }
 
             // CT49: Dynamic field access — value.(expr) resolves to field access by string

@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a field read off a resource nobody named
+// Rejects: `make().id` and `v.remove(0).id` read a field and drop the resource
+//
+// A call that hands back a resource gives the caller the duty to consume it.
+// Reading one field and moving on drops it right after the read, the same as
+// a call used as a statement. `v[0].id` reads through the Vec and owes nothing.
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> void {
+        println("close {self.id}")
+    }
+}
+
+func make() -> Conn {
+    return Conn(id: 7)
+}
+
+func main() {
+    // ERROR: the Conn make() returned is dropped after the read [E0840]
+    let x = make().id
+    println("{x}")
+    mut v: Vec<Conn> = Vec.new()
+    ensure v.consume(|take c| c.close())
+    v.push(Conn(id: 1))
+    v.push(Conn(id: 2))
+    // ERROR: the removed Conn is dropped after the read [E0840]
+    let y = v.remove(0).id
+    println("{y} {v[0].id}")
+}

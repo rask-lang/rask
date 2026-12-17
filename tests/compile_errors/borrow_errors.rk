@@ -38,13 +38,18 @@ extend Named {
     }
 }
 
-// --- a borrow of a field escaping the owner's scope (S3) ---
+// --- a `mut` binding taking a field out of a borrowed value (O12, O14) ---
 struct Holder { data: Vec<i32> }
 
-func borrow_escape() {
-    let h = Holder(data: Vec.new())
-    // ERROR: `h.data` is a block-scoped borrow of a non-Copy field [E0873]
+func borrow_escape(h: Holder) {
+    // ERROR: `escaped` can't take `h.data` out of `h` [E0873]
     mut escaped = h.data
+}
+
+func mutate_escape(mutate h: Holder) {
+    // ERROR: the caller gets `h` back whole [E0873]
+    mut escaped = h.data
+    escaped.push(1)
 }
 
 // --- structural mutation inside `with` (W2) ---

@@ -137,13 +137,9 @@
 # A stdlib function imported by name instead of spelled `module.f(...)`. Found
 # writing suite coverage for the UNTESTED list (2026-10-20); each file witnesses
 # one bug, and the qualified spelling works on both backends in every case.
-t_json_imported_calls.rk         # imported encode_pretty not expanded — #1603 (both compile)
-t_random_range_imported.rk       # imported random.range result type open — #1604 (both check)
 
 # Test output written through an `io.stdout()` handle goes to the terminal on
 # the interpreter instead of under the test.
-
-# A range with 128-bit bounds: the interpreter range holds i64s.
 
 # A program's conformance to a stdlib interface: the interface's default
 # methods aren't copied into it, so `io.Reader` asks for `read_text`.

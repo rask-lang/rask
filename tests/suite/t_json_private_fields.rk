@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `private` field never goes on the wire, in either direction
+// (std.encoding/E13): encode leaves it out, and decode gives it its declared
+// default even when the input has the key (E13a, E13b). Both backends used to
+// write it and read it back (#1703).
+
+import json
+
+struct Vault {
+    public n: i64
+    private secret: i64 = 42
+}
+
+extend Vault {
+    func make() -> Vault {
+        return Vault(n: 1, secret: 9)
+    }
+
+    func peek(self) -> i64 {
+        return self.secret
+    }
+}
+
+struct Holder {
+    public label: string
+    public vault: Vault
+}
+
+test "encode leaves a private field out" {
+    assert json.encode(Vault.make()) == "\{\"n\":1\}"
+}
+
+test "decode ignores the key and takes the default" {
+    let v = try json.decode<Vault>("\{\"n\": 1, \"secret\": 7\}")
+    assert v.n == 1
+    assert v.peek() == 42
+}
+
+test "a nested private field stays off the wire too" {
+    let h = Holder(label: "a", vault: Vault.make())
+    assert json.encode(h) == "\{\"label\":\"a\",\"vault\":\{\"n\":1\}\}"
+    let back = try json.decode<Holder>("\{\"label\": \"b\", \"vault\": \{\"n\": 2, \"secret\": 5\}\}")
+    assert back.vault.n == 2
+    assert back.vault.peek() == 42
+}

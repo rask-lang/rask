@@ -45,7 +45,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     };
     let links = Links::of(frame);
     let identified = |l: LocalId| links.origin(l).is_some();
-    let is_rack = |l: LocalId| matches!(ty(l), Some(MirType::Container(ContainerKind::Rack)));
+    let is_rack = |l: LocalId| matches!(ty(l), Some(MirType::Container(ContainerKind::Rack(_))));
     let mut found = Vec::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         let MirStmtKind::Call { func: f, args, .. } = &stmt.kind else { continue };
@@ -59,7 +59,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         // A rack that leaves for another task was the caller's to give: it
         // came by `take` or the body made it, so no parameter has to say
         // `deleting` for it.
-        if f.nodes_gone == Some(crate::NodesGone::Left) {
+        if matches!(f.nodes_gone, Some(crate::NodesGone::Left(_))) {
             continue;
         }
         if f.nodes_gone.is_some() || f.shape.is_some_and(|s| s.empties()) {
@@ -212,7 +212,7 @@ pub(super) fn held_nodes(frame: &Frame, program: &Program, modes: &Modes) -> Vec
             let shape = f.shape;
             let clears = f.nodes_gone.is_some()
                 || shape.is_some_and(|s| s.empties())
-                    && arg(0).is_some_and(|r| matches!(func.local_ty(r), Some(MirType::Container(ContainerKind::Rack))));
+                    && arg(0).is_some_and(|r| matches!(func.local_ty(r), Some(MirType::Container(ContainerKind::Rack(_)))));
             let deletes = shape.is_some_and(|s| s.shrinks())
                 && (0..args.len()).any(|i| arg(i).is_some_and(|l| is_link(l) && keeps_arg(modes, f, i) && links.may_alias(l, node)));
             let forwards = program

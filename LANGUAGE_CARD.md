@@ -394,7 +394,7 @@ const PRIMES = comptime {
 
 func encode<T: Encode>(value: T, mutate w: Writer) -> void or Error {
     comptime for field in reflect.fields<T>() {   // unrolls per field at compile time
-        comptime if !field.is_skipped {
+        comptime if field.serialized {
             try w.write_key(field.serial_name)
             try encode(value.(field.name), mutate w)  // body is runtime code (residue)
         }

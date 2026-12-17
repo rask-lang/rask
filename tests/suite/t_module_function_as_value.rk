@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A stdlib module's function passed as a value, however it is named (#1783).
+//
+// A program's own function already worked as a value. A module's didn't:
+// `chk(fs.exists, p)` failed to check on both backends, and the imported bare
+// name `exists` type-checked as `i64`, so `let n: i64 = exists` compiled. Each
+// spelling here reaches a different kind of body: a native one (`fs`, `time`),
+// one written in Rask (`hex`), and a generic one written out per type (`csv`,
+// `random`).
+
+import fs
+import fs.exists
+import fs.exists as present
+import fs as files
+import time
+import time.sleep
+import time.Duration
+import hex
+import csv
+import random
+import os.SysError
+
+struct Row {
+    a: i64
+    b: string
+}
+
+func chk(f: |string| -> bool, p: string) -> bool {
+    return f(p)
+}
+
+func nap(f: |Duration| -> void or SysError) -> bool {
+    f(Duration.millis(1)) catch _ => {
+        return false
+    }
+    return true
+}
+
+func enc(f: |Vec<u8>, bool| -> string) -> string {
+    return f([255u8, 1u8].to_vec(), false)
+}
+
+func rows_out(f: |Vec<Row>, char, char, bool| -> string, rows: Vec<Row>) -> string {
+    return f(rows, ',', '"', true)
+}
+
+test "an imported name, its alias, and the qualified name" {
+    assert chk(exists, "/")
+    assert chk(present, "/")
+    assert chk(fs.exists, "/")
+    assert !chk(files.exists, "/no/such/path/here")
+}
+
+test "a native function with an error result" {
+    assert nap(sleep)
+    assert nap(time.sleep)
+}
+
+test "a function written in Rask" {
+    assert enc(hex.encode) == "ff01"
+}
+
+test "a generic function, written out for the type it is used at" {
+    mut rows: Vec<Row> = Vec.new()
+    rows.push(Row(a: 1, b: "x"))
+    assert rows_out(csv.encode, rows) == "a,b\n1,x\n"
+    let pick: |Vec<i64>| -> i64? = random.choice
+    assert pick([5].to_vec())! == 5
+}

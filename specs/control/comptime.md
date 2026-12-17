@@ -53,7 +53,7 @@ Every expression has a stage: comptime (runs during compilation) or runtime (com
 ```rask
 func encode<T: Encode>(value: T, mutate w: Writer) -> void or Error {
     comptime for field in reflect.fields<T>() {   // iterable: comptime (CT56)
-        comptime if !field.is_skipped {           // condition: comptime (CT56)
+        comptime if field.serialized {           // condition: comptime (CT56)
             try w.write_key(field.serial_name)    // runtime residue (CT57);
             try encode(value.(field.name), mutate w)  // serial_name splices as str (CT58)
         }

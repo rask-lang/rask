@@ -81,11 +81,13 @@ impl TypeChecker {
                 TypeConstraint::Coalesce { .. }
                     | TypeConstraint::Projection { .. }
                     | TypeConstraint::Unwrap { .. }
+                    | TypeConstraint::Deref { .. }
                     | TypeConstraint::Index { .. }
                     | TypeConstraint::OptionalChain { .. }
                     | TypeConstraint::TakePlace { .. }
                     | TypeConstraint::ElementOf { .. }
                     | TypeConstraint::ErrorBranch { .. }
+                    | TypeConstraint::Coerce { site: CoercionSite::Branch, .. }
             ) {
                 match self.solve_constraint(constraint) {
                     Ok(_) => {}
@@ -223,6 +225,7 @@ impl TypeChecker {
                 // read. Dropped here, `let first = r[0]` had no type (#2045).
                 c @ (TypeConstraint::Index { .. }
                 | TypeConstraint::Unwrap { .. }
+                | TypeConstraint::Deref { .. }
                 | TypeConstraint::ErrorBranch { .. }
                 | TypeConstraint::OptionalChain { .. }
                 | TypeConstraint::TakePlace { .. }
@@ -385,6 +388,7 @@ impl TypeChecker {
             TypeConstraint::ElementOf { container, .. } => Some(container),
             TypeConstraint::Index { object, .. } => Some(object),
             TypeConstraint::Unwrap { value, .. }
+            | TypeConstraint::Deref { operand: value, .. }
             | TypeConstraint::ErrorBranch { value, .. }
             | TypeConstraint::Coerce { value, .. } => Some(value),
             TypeConstraint::OptionalChain { field, .. } => Some(field),
@@ -803,12 +807,17 @@ impl TypeChecker {
             TypeConstraint::TypePatternMatches {
                 scrutinee,
                 narrow_ty,
+                bound,
                 ty_name,
                 span,
-            } => self.resolve_type_pattern(scrutinee, narrow_ty, ty_name, span),
+            } => self.resolve_type_pattern(scrutinee, narrow_ty, bound, ty_name, span),
 
             TypeConstraint::Unwrap { value, result, span } => {
                 self.resolve_unwrap(value, result, span)
+            }
+
+            TypeConstraint::Deref { operand, result, span, in_unsafe, assign_target } => {
+                self.resolve_deref(operand, result, span, in_unsafe, assign_target)
             }
 
             TypeConstraint::ErrorBranch { value, result, span } => {
@@ -1038,9 +1047,18 @@ impl TypeChecker {
         &mut self,
         scrutinee: Type,
         narrow_ty: Type,
+        bound: Option<Type>,
         ty_name: String,
         span: Span,
     ) -> Result<bool, TypeError> {
+        // The binding takes the branch the test picked; on a test that can't
+        // pick one, the named type, so the error isn't followed by more.
+        let bind = |this: &mut Self, picked: &Type| -> Result<(), TypeError> {
+            match &bound {
+                Some(b) => this.unify(b, picked, span).map(|_| ()),
+                None => Ok(()),
+            }
+        };
         let resolved = self.ctx.apply(&scrutinee);
         let narrow_applied = super::check_pattern::normalize_type(
             &self.ctx.apply(&narrow_ty),
@@ -1075,23 +1093,26 @@ impl TypeChecker {
                         .cloned()
                         .collect();
                     if heads.len() == 1 {
-                        self.unify(&narrow_ty, &heads[0], span)?;
+                        bind(self, &heads[0])?;
                         return Ok(true);
                     }
                 }
                 if !branches.contains(&narrow_applied) && unresolved.len() == 1 {
                     self.unify(&unresolved[0], &narrow_applied, span)?;
+                    bind(self, &narrow_applied)?;
                     return Ok(true);
                 }
                 if !branches.contains(&narrow_applied) && !unresolved.is_empty() {
                     self.ctx.add_constraint(TypeConstraint::TypePatternMatches {
                         scrutinee,
                         narrow_ty,
+                        bound,
                         ty_name,
                         span,
                     });
                     return Ok(false);
                 }
+                bind(self, &narrow_applied)?;
                 if !branches.contains(&narrow_applied) {
                     Err(TypeError::TypePatternNotResult { ty_name, found: resolved, span })
                 } else {
@@ -1103,6 +1124,7 @@ impl TypeChecker {
                 self.ctx.add_constraint(TypeConstraint::TypePatternMatches {
                     scrutinee,
                     narrow_ty,
+                    bound,
                     ty_name,
                     span,
                 });
@@ -1116,13 +1138,13 @@ impl TypeChecker {
                     Some(TypeDef::Enum { variants, .. }) if variants.iter().any(|(v, _)| *v == ty_name)
                 ) =>
             {
+                bind(self, &narrow_applied)?;
                 Ok(true)
             }
-            _ => Err(TypeError::TypePatternNotResult {
-                ty_name,
-                found: resolved,
-                span,
-            }),
+            _ => {
+                bind(self, &narrow_applied)?;
+                Err(TypeError::TypePatternNotResult { ty_name, found: resolved, span })
+            }
         }
     }
 
@@ -1188,6 +1210,70 @@ impl TypeChecker {
                 span,
                 convert: Default::default(),
             }),
+        }
+    }
+
+    /// Settle `*operand` once the operand's type is known (#1700).
+    fn resolve_deref(
+        &mut self,
+        operand: Type,
+        result: Type,
+        span: Span,
+        in_unsafe: bool,
+        assign_target: bool,
+    ) -> Result<bool, TypeError> {
+        let resolved = self.ctx.apply(&operand);
+        let pointee = match &resolved {
+            t if t.heap_payload().is_some() => t.heap_payload().expect("just checked").clone(),
+            Type::RawPtr(inner) => {
+                self.note_pointer_deref(span, in_unsafe, assign_target);
+                (**inner).clone()
+            }
+            Type::Var(_) if !self.final_shape_pass => {
+                self.ctx.add_constraint(TypeConstraint::Deref {
+                    operand,
+                    result,
+                    span,
+                    in_unsafe,
+                    assign_target,
+                });
+                return Ok(false);
+            }
+            // Nothing ever said what the operand is. Not knowing isn't the
+            // same as knowing it's safe, so it's a raw read.
+            Type::Var(_) => {
+                self.note_pointer_deref(span, in_unsafe, assign_target);
+                let pointee = self.ctx.fresh_var();
+                self.unify(&operand, &Type::RawPtr(Box::new(pointee.clone())), span)?;
+                pointee
+            }
+            t if matches!(t.as_option(), Some(Type::RawPtr(_))) => {
+                let inner = match t.as_option() {
+                    Some(Type::RawPtr(inner)) => (**inner).clone(),
+                    _ => unreachable!("matched above"),
+                };
+                self.errors.push(TypeError::DerefOptionalPointer { found: t.clone(), span });
+                inner
+            }
+            // `*` on an `Owned<T>` or a plain value borrows it as is.
+            _ => resolved.clone(),
+        };
+        self.unify(&result, &pointee, span)?;
+        Ok(true)
+    }
+
+    /// A read through a raw pointer: audited, and an error outside `unsafe`.
+    /// `*p = v` is reported by the assignment as a write, so not here.
+    pub(super) fn note_pointer_deref(&mut self, span: Span, in_unsafe: bool, assign_target: bool) {
+        if assign_target {
+            return;
+        }
+        self.unsafe_ops.push((span, super::UnsafeCategory::PointerDeref));
+        if !in_unsafe {
+            self.errors.push(TypeError::UnsafeRequired {
+                operation: "pointer dereference".to_string(),
+                span,
+            });
         }
     }
 
@@ -1539,9 +1625,12 @@ impl TypeChecker {
         &mut self,
         param_ty: &Type,
         arg_ty: &Type,
-        value_node: Option<rask_ast::NodeId>,
-        span: Span,
+        value: Option<(rask_ast::NodeId, Span)>,
+        call_span: Span,
     ) -> Result<bool, TypeError> {
+        // A mismatch points at the argument, not the whole call.
+        let value_node = value.map(|(node, _)| node);
+        let span = value.map_or(call_span, |(_, span)| span);
         if let Some(node) = value_node {
             let applied = self.ctx.apply(param_ty);
             let peeled = applied.as_option().cloned().unwrap_or_else(|| applied.clone());
@@ -1558,13 +1647,13 @@ impl TypeChecker {
         )
     }
 
-    /// The expression filling parameter `i` of the method call `call`. `None`
-    /// when a default fills it.
-    pub(super) fn method_arg_node(
+    /// The expression filling parameter `i` of the method call `call`, and
+    /// where it's written. `None` when a default fills it.
+    pub(super) fn method_arg(
         &self,
         call: Option<rask_ast::NodeId>,
         i: usize,
-    ) -> Option<rask_ast::NodeId> {
+    ) -> Option<(rask_ast::NodeId, Span)> {
         let call = call?;
         let written = self.written_arg_for(call, i)?;
         self.method_call_args.get(&call)?.get(written).copied()
@@ -1658,10 +1747,32 @@ impl TypeChecker {
         span: Span,
     ) -> Result<bool, TypeError> {
         let resolved_expected = self.ctx.apply(&expected);
-        // The whole expression's type. Widening recurses into inner layers
-        // with the same node, and those calls mustn't replace it.
+        // A branch value whose slot is still open (a `catch` handler after a
+        // method call) waits for the slot: settled first by the value, an
+        // erased `any I` success type would become the handler's struct and
+        // nothing would box it. The final shape pass settles what is left.
+        if site == CoercionSite::Branch
+            && matches!(resolved_expected, Type::Var(_))
+            && !self.final_shape_pass
+        {
+            self.ctx.add_constraint(TypeConstraint::Coerce {
+                value: ret_ty,
+                target: expected,
+                site,
+                value_node,
+                span,
+            });
+            return Ok(false);
+        }
+        // The whole expression's type, which MIR widens the arm into.
+        // Widening recurses into inner layers with the same node, and those
+        // calls mustn't replace it. Boxing isn't widening: MIR boxes the arm
+        // from `interface_coercions`, and a widening recorded here would
+        // take its place.
         if let (CoercionSite::Branch, Some(node)) = (site, value_node) {
-            self.arm_widenings.entry(node).or_insert_with(|| expected.clone());
+            if !matches!(self.resolve_named(&resolved_expected), Type::InterfaceObject { .. }) {
+                self.arm_widenings.entry(node).or_insert_with(|| expected.clone());
+            }
         }
 
         // CB1/CB2: a function where C wants a function pointer passes its
@@ -1889,6 +2000,10 @@ impl TypeChecker {
                             ok: ok.clone(),
                             err: Box::new(resolved_err),
                         }
+                    } else if matches!(resolved_ok, Type::InterfaceObject { .. }) {
+                        // The success side boxes the value, a coercion of
+                        // its own (TR5).
+                        return self.resolve_coercion(ret_ty, *ok.clone(), site, value_node, span);
                     } else if resolved_ok.is_option() {
                         // `return k` in a `KV? or E` function fills the
                         // present side, as many layers deep as the side has
@@ -1920,10 +2035,17 @@ impl TypeChecker {
                     });
                     Ok(false)
                 }
-                _ => {
-                    let wrapped = Type::option(ret_ty);
-                    self.unify(&expected, &wrapped, span)
-                }
+                _ => match resolved_expected.as_option().map(|inner| self.resolve_named(&self.ctx.apply(inner))) {
+                    // Boxed first, then wrapped: the box is a coercion of
+                    // its own (TR5).
+                    Some(inner @ Type::InterfaceObject { .. }) => {
+                        self.resolve_coercion(ret_ty, inner, site, value_node, span)
+                    }
+                    _ => {
+                        let wrapped = Type::option(ret_ty);
+                        self.unify(&expected, &wrapped, span)
+                    }
+                },
             }
         } else if matches!(self.resolve_named(&resolved_expected), Type::InterfaceObject { .. })
             && matches!(self.ctx.apply(&ret_ty), Type::Var(_))
@@ -1940,6 +2062,19 @@ impl TypeChecker {
                 span,
             });
             Ok(false)
+        } else if let Type::InterfaceObject { interface_name, decl } = self.resolve_named(&resolved_expected) {
+            // Boxing into `any I` (TR5) has a direction, and this is the
+            // only place that knows it: the value goes into the interface,
+            // never the reverse. Plain unification has no direction, so it
+            // treats `any I` against a concrete type as a mismatch, which is
+            // what keeps `let b: Btn = w` with `w: any Widget` out (#1723).
+            let found = self.resolve_named(&self.ctx.apply(&ret_ty));
+            if !matches!(found, Type::InterfaceObject { .. } | Type::Error)
+                && crate::interfaces::implements_interface_object(&self.types, &found, &interface_name, decl)
+            {
+                return Ok(false);
+            }
+            self.unify(&expected, &ret_ty, span)
         } else {
             self.unify(&expected, &ret_ty, span)
         }
@@ -2495,23 +2630,6 @@ impl TypeChecker {
             // narrower unsigned → wider unsigned. No cross-sign coercion.
             (a, b) if Self::is_integer_widening(a, b) || Self::is_integer_widening(b, a) => {
                 Ok(false)
-            }
-
-            // Interface object coercion: concrete → any Interface (TR5)
-            (concrete, Type::InterfaceObject { ref interface_name, decl })
-            | (Type::InterfaceObject { ref interface_name, decl }, concrete)
-                if !matches!(concrete, Type::InterfaceObject { .. }) =>
-            {
-                if crate::interfaces::implements_interface_object(&self.types, concrete, interface_name, *decl) {
-                    Ok(false)
-                } else {
-                    Err(TypeError::Mismatch {
-                        expected: t1,
-                        found: t2,
-                        span,
-                        convert: Default::default(),
-                    })
-                }
             }
 
             // A newtype met its own wrapped type: say how to wrap or unwrap.

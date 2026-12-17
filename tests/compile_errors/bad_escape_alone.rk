@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: an unknown escape in a string (E0003)
+//
+// The lexer dropped the rejected literal, so the parser also reported
+// "Expected expression, found end of line" for the same line (#1644). The
+// literal now stays as an empty string and the escape error stands alone.
+
+func main() {
+    // ERROR: unknown escape [E0003]
+    let c = "a\qb"
+    println(c)
+}

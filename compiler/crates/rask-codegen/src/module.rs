@@ -1404,8 +1404,11 @@ impl CodeGenerator {
 
         let conv: CallConv = self.c_call_conv();
         for decl in extern_decls {
-            // Skip if already declared (e.g. a runtime or stdlib function with the same name)
-            if self.func_ids.contains_key(&decl.name) {
+            // The runtime may have declared the same C symbol already: one
+            // symbol, one id.
+            let link = decl.link_name.as_deref().unwrap_or(&decl.name);
+            if let Some(cranelift_module::FuncOrDataId::Func(id)) = self.module.declarations().get_name(link) {
+                self.func_ids.insert(crate::c_entry::extern_key(&decl.name), id);
                 continue;
             }
             let mut sig = self.module.make_signature();
@@ -1463,9 +1466,9 @@ impl CodeGenerator {
                 self.c_abi_plans.insert(decl.name.clone(), CallPlan { args: plan, ret });
             }
             let func_id = self.module
-                .declare_function(decl.link_name.as_deref().unwrap_or(&decl.name), Linkage::Import, &sig)
+                .declare_function(link, Linkage::Import, &sig)
                 .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
-            self.func_ids.insert(decl.name.clone(), func_id);
+            self.func_ids.insert(crate::c_entry::extern_key(&decl.name), func_id);
         }
         Ok(())
     }

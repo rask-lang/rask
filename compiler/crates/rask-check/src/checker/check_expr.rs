@@ -8,7 +8,7 @@ use rask_ast::{NodeId, Span};
 use rask_resolve::{SymbolId, SymbolKind};
 
 use rask_types::TypeDef;
-use super::errors::{IndexErrorKind, InvalidCastClass, TypeError};
+use super::errors::{FreeConversion, IndexErrorKind, InvalidCastClass, TypeError};
 use super::inference::{LiteralKind, TypeConstraint};
 use super::parse_type::resolve_type_expr;
 use rask_ast::ty::TypeExpr;
@@ -665,7 +665,12 @@ impl TypeChecker {
 
             ExprKind::MethodCall { .. } => return self.infer_method_call_expr(expr),
 
-            ExprKind::Field { object, field } => self.check_field_access(object, field, expr.span),
+            ExprKind::Field { object, field } => {
+                let named = self
+                    .module_named_by(object)
+                    .and_then(|module| self.module_function_value(expr.id, module, field, expr.span));
+                named.unwrap_or_else(|| self.check_field_access(object, field, expr.span))
+            }
 
             ExprKind::DynamicField { .. } => return self.infer_dynamic_field_expr(expr),
 
@@ -1194,6 +1199,13 @@ impl TypeChecker {
                     });
                     return Type::Error;
                 }
+                let as_value = (self.callee_ident != Some(expr.id))
+                    .then(|| self.imported_module_function(expr))
+                    .flatten()
+                    .and_then(|(module, function)| self.module_function_value(expr.id, &module, &function, expr.span));
+                if let Some(ty) = as_value {
+                    return self.settle_expr_kind(expr, ty);
+                }
                 let ty = self.get_symbol_type(sym_id);
                 if self.callee_ident == Some(expr.id) {
                     return ty;
@@ -1242,23 +1254,12 @@ impl TypeChecker {
                     // are written — and they didn't compile, because this
                     // fired on the syntax alone (#737).
                     //
-                    // An operand whose type isn't worked out yet still
-                    // demands `unsafe`: not knowing isn't the same as
-                    // knowing it's safe.
+                    // An operand whose type isn't worked out yet waits:
+                    // `*hs.pop()?` is a `Heap` borrow, `*v.as_ptr()` a raw
+                    // read, and only the solved type says which (#1700).
                     let resolved = self.ctx.apply(&operand_ty);
-                    let needs_unsafe = matches!(resolved, Type::RawPtr(_) | Type::Var(_));
-                    // `*p = v` is one operation. The assignment reports it
-                    // as a deref *write*, which is the more precise of the
-                    // two; reporting the read here as well printed two
-                    // errors on the same span for the same `*`.
-                    if needs_unsafe && !self.in_assign_target {
-                        self.unsafe_ops.push((expr.span, super::UnsafeCategory::PointerDeref));
-                        if !self.in_unsafe {
-                            self.errors.push(TypeError::UnsafeRequired {
-                                operation: "pointer dereference".to_string(),
-                                span: expr.span,
-                            });
-                        }
+                    if matches!(resolved, Type::RawPtr(_)) {
+                        self.note_pointer_deref(expr.span, self.in_unsafe, self.in_assign_target);
                     }
                     // *ptr where ptr: *T yields T. An `Owned<T>` is already
                     // `T` to the checker, so a borrow through it yields the
@@ -1283,20 +1284,21 @@ impl TypeChecker {
                                 _ => unreachable!("matched above"),
                             }
                         }
-                        // The operand's type isn't settled yet — it came
-                        // out of another call, as in `*nums.as_ptr()`.
-                        // Returning the open var left the whole binding
-                        // untypeable ("couldn't work out the type of
-                        // `value`"). Say "you're a pointer to something"
-                        // now and let solving fill the something in (#696).
+                        // The operand's type isn't settled yet — it came out
+                        // of another call, as in `*nums.as_ptr()` or
+                        // `*hs.pop()?`. Returning the open var left the
+                        // binding untypeable (#696); guessing "raw pointer"
+                        // made a `Heap` borrow demand `unsafe` (#1700).
                         Type::Var(_) => {
-                            let pointee = self.ctx.fresh_var();
-                            self.ctx.add_constraint(TypeConstraint::Equal(
-                                operand_ty,
-                                Type::RawPtr(Box::new(pointee.clone())),
-                                expr.span,
-                            ));
-                            pointee
+                            let result = self.ctx.fresh_var();
+                            self.ctx.add_constraint(TypeConstraint::Deref {
+                                operand: operand_ty,
+                                result: result.clone(),
+                                span: expr.span,
+                                in_unsafe: self.in_unsafe,
+                                assign_target: self.in_assign_target,
+                            });
+                            result
                         }
                         _ => operand_ty,
                     }
@@ -2254,12 +2256,9 @@ impl TypeChecker {
             if ok_now.is_option() && !resolved_body.is_option() {
                 return self.catch_widens_into(&clause.body, body_ty, ok_ty, expr.span);
             }
-            self.ctx.add_constraint(TypeConstraint::Equal(
-                ok_ty.clone(),
-                body_ty,
-                expr.span,
-            ));
-            ok_ty
+            // A coercion, not an equality: into an erased success type the
+            // handler's value is boxed (TR5), which only a coercion allows.
+            self.catch_widens_into(&clause.body, body_ty, ok_ty, expr.span)
         };
         self.settle_expr_kind(expr, ty)
     }
@@ -2384,6 +2383,9 @@ impl TypeChecker {
                     });
                     payload
                 }
+                // The operand's own error was already reported. `fs.remov(p)!`
+                // also said "`!` on `<error>`, there's no payload".
+                Type::Error => Type::Error,
                 _ => {
                     self.errors.push(TypeError::ForceUnwrapOnNonOptional {
                         found: resolved,
@@ -3477,6 +3479,42 @@ impl TypeChecker {
                 return Type::Error;
             }
 
+            // `i32(x)`: a primitive's name is a type, not a function. Left
+            // alone it type-checked whenever the slot named the type, then
+            // failed on both backends (#1577).
+            let names_a_type = callee.map_or(true, |sym| {
+                matches!(
+                    self.resolved.symbols.get(sym).map(|s| &s.kind),
+                    None | Some(SymbolKind::BuiltinType { .. })
+                )
+            });
+            if names_a_type {
+                if let Some(target) = Self::primitive_type_named(name) {
+                    let from = match args {
+                        [arg] => {
+                            let ty = self.infer_expr(&arg.expr);
+                            Some(self.ctx.apply(&ty))
+                        }
+                        _ => {
+                            for arg in args { self.infer_expr(&arg.expr); }
+                            None
+                        }
+                    };
+                    let value = match args {
+                        [arg] => arg.expr.name().map(str::to_string),
+                        _ => None,
+                    };
+                    let from = from.filter(|t| !matches!(t, Type::Var(_) | Type::Error));
+                    let conversion = match from.as_ref() {
+                        Some(f) if *f == target || Self::is_integer_widening(f, &target) => FreeConversion::Implicit,
+                        Some(f) if prim_of(f).zip(prim_of(&target)).is_some_and(|(s, t)| as_cast_is_lossless(f, &target, s, t)) => FreeConversion::As,
+                        _ => FreeConversion::NeedsPolicy,
+                    };
+                    self.errors.push(TypeError::PrimitiveTypeCalled { target, from, conversion, value, span });
+                    return Type::Error;
+                }
+            }
+
             // transmute(val) — reinterpret bits, requires unsafe
             if name == "transmute" {
                 self.unsafe_ops.push((span, super::UnsafeCategory::Transmute));
@@ -3545,10 +3583,8 @@ impl TypeChecker {
                 // `{x}` becomes. Nothing to check here (#772).
                 for arg in args {
                     let ty = self.infer_expr(&arg.expr);
-                    // mem.heap: freeing the box can't consume a resource in
-                    // it; checked once the type is solved (#2208).
                     if name == "drop" {
-                        self.pending_element_uses.push((arg.expr.span, ty, "drop".to_string()));
+                        self.pending_element_uses.push((span, ty, "drop".to_string()));
                     }
                 }
                 // What the declaration in `builtins.rk` says it returns: a
@@ -3848,7 +3884,7 @@ impl TypeChecker {
                     let arg_ty = self.infer_expr_expecting(&arg.expr, param);
                     // OPT6: optional parameters widen bare arguments. Bind
                     // position keeps non-optional sums strict (ER11).
-                    self.coerce_into_node(CoercionSite::Argument, arg_ty, param.clone(), Some(arg.expr.id), span);
+                    self.coerce_into_node(CoercionSite::Argument, arg_ty, param.clone(), Some(arg.expr.id), arg.expr.span);
                 }
 
                 // AT6: `func doubled<T: Mul<f64>>(x: T) -> T.Out` answers with
@@ -4991,7 +5027,7 @@ impl TypeChecker {
         type_args: Option<&[TypeExpr]>,
         span: Span,
     ) -> Type {
-        self.method_call_args.insert(call_id, args.iter().map(|a| a.expr.id).collect());
+        self.method_call_args.insert(call_id, args.iter().map(|a| (a.expr.id, a.expr.span)).collect());
         let written = match object.name() {
             Some(o) => format!("{o}.{method}"),
             None => method.to_string(),
@@ -5551,6 +5587,42 @@ impl TypeChecker {
         }
     }
 
+    /// A stdlib module's function named as a value: `exists` after `import
+    /// fs.exists`, or `fs.exists`. Its type is the signature its `extend fs`
+    /// block declares, with a fresh variable per type parameter the way a
+    /// generic free function named as a value gets one, and the declaration
+    /// is handed to lowering (`TypedProgram::module_function_values`). The
+    /// name had no type at all before: `let n: i64 = fs.exists` checked, and
+    /// natively the name was an unresolved variable or a crash (#1783).
+    /// `None` when the module declares no such function.
+    fn module_function_value(&mut self, node: NodeId, module: &str, function: &str, span: Span) -> Option<Type> {
+        let id = self.types.get_type_id(module)?;
+        let Some(TypeDef::Struct { methods, .. }) = self.types.get(id) else { return None };
+        let sig = methods
+            .iter()
+            .find(|m| m.name == function && m.self_param == rask_types::SelfParam::None)?
+            .clone();
+        let decl = sig.decl?;
+        let ty = Type::Fn {
+            params: sig.params.iter().map(|(ty, mode)| FnParam { mode: *mode, ty: ty.clone() }).collect(),
+            ret: Box::new(sig.ret.clone()),
+        };
+        self.module_function_values.insert(
+            node,
+            super::type_defs::ModuleFunctionValue { decl, module: module.to_string(), function: function.to_string() },
+        );
+        if sig.type_params.is_empty() {
+            return Some(ty);
+        }
+        let pairs: Vec<(String, Type)> =
+            sig.type_params.iter().map(|(name, _)| (name.clone(), self.ctx.fresh_var())).collect();
+        self.note_bound_obligations(&pairs, sig.type_params.iter().map(|(n, b)| (n, b)), span);
+        self.pending_call_type_args.push((node, pairs.clone()));
+        let subst: std::collections::HashMap<&str, Type> =
+            pairs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        Some(Self::substitute_type_params(&ty, &subst))
+    }
+
     /// IM4: `sleep(d)` after `import time.sleep` is the call `time.sleep(d)`,
     /// checked the same way and recorded against the same target, so lowering
     /// reaches the same body. The name used to be bound as a variable with no
@@ -5574,7 +5646,7 @@ impl TypeChecker {
         }
         // The argument nodes, so a parameter that boxes (`any Writer`) can
         // record its coercion once the call resolves (`coerce_arg`).
-        self.method_call_args.insert(call_id, args.iter().map(|a| a.expr.id).collect());
+        self.method_call_args.insert(call_id, args.iter().map(|a| (a.expr.id, a.expr.span)).collect());
         let slots = self.stub_static_param_types(module, function);
         let arg_types: Vec<_> = args
             .iter()
@@ -5761,7 +5833,15 @@ impl TypeChecker {
         if self.try_wrap_error(node, src, target, span) {
             return;
         }
-        if self.unify(src, target, span).is_err() {
+        // ER32: leaving into `any I` boxes the error, which is a coercion
+        // with a direction; unification would refuse it.
+        let boxes = match (self.resolve_named(&self.ctx.apply(target)), self.resolve_named(&self.ctx.apply(src))) {
+            (Type::InterfaceObject { interface_name, decl }, error @ (Type::Named(_) | Type::Generic { .. })) => {
+                crate::interfaces::implements_interface_object(&self.types, &error, &interface_name, decl)
+            }
+            _ => false,
+        };
+        if !boxes && self.unify(src, target, span).is_err() {
             let inner_err = self.fmt_ty(&self.ctx.apply(src));
             let outer_err = self.fmt_ty(&self.ctx.apply(target));
             self.errors.push(TypeError::TryErrorMismatch { inner_err, outer_err, span });
@@ -6852,7 +6932,7 @@ impl TypeChecker {
     fn reject_pattern_hiding_constant(&mut self, pattern: &Pattern) {
         match &pattern.kind {
             PatternKind::Ident(n) => {
-                if rask_ast::expr::pattern_name_binds(n) && self.names_own_constant(n, pattern.span) {
+                if rask_ast::expr::pattern_name_binds(n) && self.hides_constant(pattern) {
                     self.errors.push(TypeError::PatternHidesConstant { name: n.clone(), span: pattern.span });
                 }
             }
@@ -6872,7 +6952,7 @@ impl TypeChecker {
                 }
             }
             PatternKind::TypePat { binding: Some(n), .. } => {
-                if self.names_own_constant(n, pattern.span) {
+                if self.hides_constant(pattern) {
                     self.errors.push(TypeError::PatternHidesConstant { name: n.clone(), span: pattern.span });
                 }
             }
@@ -6880,15 +6960,11 @@ impl TypeChecker {
         }
     }
 
-    /// Does `name`, written at `at`, name a module constant of the package
-    /// that wrote it?
-    ///
-    /// Workaround: a dependency's code still sees the root package's names
-    /// unrenamed, so without the package test a library's `limit => …` was
-    /// E0991 over the program's `const limit` (#2118).
-    fn names_own_constant(&self, name: &str, at: Span) -> bool {
-        matches!(self.lookup_binding_kind(name), Some(super::BindingKind::ModuleConst))
-            && self.const_spans.get(name).is_some_and(|decl| self.package_of(*decl) == self.package_of(at))
+    /// Does this pattern's name bind over a module constant its own package
+    /// declared? The resolver answers, because its scopes know which names
+    /// each package sees.
+    fn hides_constant(&self, pattern: &Pattern) -> bool {
+        self.resolved.patterns_hiding_constants.contains(&pattern.id)
     }
 
     /// E0992: `x is 3` and `x is MAX` test one value, which `==` spells.
@@ -9190,7 +9266,13 @@ impl TypeChecker {
                     continue;
                 }
                 self.pending_interface_coercions.push((node, target.clone(), ty.clone()));
-                self.ctx.add_constraint(TypeConstraint::Equal(target.clone(), ty, span));
+                // Into an `any I` arm the others are boxed, which only a
+                // coercion does; equal they'd have to be the interface.
+                if matches!(self.ctx.apply(&target), Type::InterfaceObject { .. }) {
+                    self.coerce_into_node(CoercionSite::Branch, ty, target.clone(), Some(node), span);
+                } else {
+                    self.ctx.add_constraint(TypeConstraint::Equal(target.clone(), ty, span));
+                }
             }
             return target;
         };

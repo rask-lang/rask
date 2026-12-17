@@ -518,13 +518,15 @@ fn interp_field_defaults() {
     assert_eq!(stdout, FIELD_DEFAULTS_EXPECTED);
 }
 
-// Field annotations (@rename/@skip/@default) surface through reflect (#317:
-// `comptime for` over `reflect.fields<T>()` now unrolls on native too).
+// Field annotations (@rename/@no_serialize/@default) and privacy surface
+// through reflect (#317: `comptime for` over `reflect.fields<T>()` now unrolls
+// on native too). `serialized` is false for `@no_serialize` and `private`.
 const FIELD_ANNOTATIONS_EXPECTED: &str =
-    "name user_name false false\n\
-     cache_key cache_key true false\n\
-     login_count login_count false true\n\
-     role role false true\n";
+    "name user_name true false\n\
+     cache_key cache_key false false\n\
+     login_count login_count true true\n\
+     role role true true\n\
+     token token false true\n";
 
 #[test]
 fn native_field_annotations() {
@@ -943,6 +945,37 @@ fn compile_error_output(name: &str) -> (bool, String) {
         String::from_utf8_lossy(&out.stderr),
     );
     (!out.status.success(), combined)
+}
+
+/// A rejected literal stays in the token stream as an empty one of its kind,
+/// so the escape error is the only error on the line (#1644).
+#[test]
+fn a_bad_escape_is_the_only_error() {
+    let (failed, out) = compile_error_output("bad_escape_alone.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("error[").count(), 1, "{out}");
+    assert!(out.contains("error[E0003]"), "{out}");
+}
+
+/// A keyword where a name goes says so, spelled as written (#1582).
+#[test]
+fn a_keyword_as_a_name_says_it_is_a_keyword() {
+    let (failed, out) = compile_error_output("keyword_as_name.rk");
+    assert!(failed, "{out}");
+    assert!(out.contains("expected a name, found the keyword `none`"), "{out}");
+    assert!(!out.contains("'None'"), "the lexer's token name, not the source:\n{out}");
+}
+
+/// `i32(x)` gets a fix that fits the two types: nothing when the value fits
+/// on its own, `as` when every value fits, a named policy otherwise (#1577).
+#[test]
+fn a_primitive_type_called_names_the_conversion() {
+    let (failed, out) = compile_error_output("primitive_type_called.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("error[E0347]").count(), 3, "{out}");
+    assert!(out.contains("`x.to<i32>()` fails"), "narrowing names a policy:\n{out}");
+    assert!(out.contains("`f as f64` is the whole conversion"), "lossless is `as`:\n{out}");
+    assert!(out.contains("drop the call: an `i32` becomes an `i64`"), "widening is implicit:\n{out}");
 }
 
 /// A newtype's wrap and unwrap hints name its own wrapped type, and only show
@@ -8034,7 +8067,7 @@ fn parts_move_out_of_owned_values() {
 fn error_part_moved_out() {
     let (failed, out) = compile_error_output("part_moved_out.rk");
     assert!(failed, "a read of a moved-out part must be rejected: {}", out);
-    assert_eq!(out.matches("error[E0959]").count(), 16, "sixteen sites, no more: {}", out);
+    assert_eq!(out.matches("error[E0959]").count(), 17, "seventeen sites, no more: {}", out);
     for said in [
         "`r.body` was moved out, so there's nothing to read",
         "`r` is used whole, but `r.body` was moved out of it",
@@ -11138,6 +11171,30 @@ fn sub_packages_keep_apart_and_keep_their_private_names() {
     std::fs::write(dir.join("main.rk"), "import pc\n\nfunc main() {\n    println(\"{pc.hidden()}\")\n}\n").unwrap();
     let (out, ok) = run_project("--native", &dir);
     assert!(!ok && out.contains("E0877") && out.contains("private to `pc`"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A name a package doesn't export is refused where it's written, naming
+/// the package and the nearest export. It used to fall through to method
+/// lookup and surface as "couldn't work out the type", or name the internal
+/// `__module_pa` (#1745).
+#[test]
+fn package_member_that_does_not_exist_is_named_at_the_use() {
+    let dir = temp_project(
+        "pkg_no_member",
+        &[
+            ("pa/a.rk", "public func fetch() -> i32 {\n    return 1\n}\n\npublic struct Point {\n    public x: i32\n}\n"),
+            ("main.rk", "import pa\n\nfunc main() {\n    let a = pa.fech()\n    let b = pa.Nope(v: 9)\n    let c = pa.Pointt(x: 1)\n    let d = pa.fetchh\n    println(\"{a} {b} {c.x} {d}\")\n}\n"),
+        ],
+    );
+    let (out, ok) = run_project("--native", &dir);
+    assert!(!ok, "{out}");
+    assert_eq!(out.matches("error[E0227]").count(), 4, "{out}");
+    for member in ["fech", "Nope", "Pointt", "fetchh"] {
+        assert!(out.contains(&format!("package `pa` has no public `{member}`")), "{member}:\n{out}");
+    }
+    assert!(out.contains("pa.fetch") && out.contains("pa.Point"), "{out}");
+    assert!(!out.contains("__module") && !out.contains("E0361"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
