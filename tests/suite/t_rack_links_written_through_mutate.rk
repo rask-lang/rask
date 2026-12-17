@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A link written into a vector or map entry through a `mutate` parameter, a
+// method on a `with` or `for mutate` binding, a whole value stored over such
+// a binding, or a `modify` closure. The callee only sees a slot, so the link
+// wasn't counted against the container. Once another entry naming the same
+// node left, the container's record ran out, and `delete` left the entry
+// pointing at freed storage the next insert reused: it printed the new
+// node's id instead of none (#1818).
+
+import memory.Link
+import memory.Rack
+
+struct Nd {
+    id: i64
+}
+
+struct Cur {
+    tag: i64
+    at: Link<Nd>?
+}
+
+extend Cur {
+    func point(mutate self, to: Link<Nd>) {
+        self.at = to
+    }
+}
+
+func setit(mutate c: Cur, to: Link<Nd>) {
+    c.at = to
+}
+
+func setl(mutate l: Link<Nd>, to: Link<Nd>) {
+    l = to
+}
+
+func names(c: Cur) -> bool {
+    if c.at? as l {
+        return l.id >= 0
+    }
+    return false
+}
+
+test "a mutate parameter" {
+    mut g: Rack<Nd> = Rack.new()
+    let a = g.insert(Nd(id: 1))
+    let b = g.insert(Nd(id: 2))
+    mut v: Vec<Cur> = Vec.new()
+    v.push(Cur(tag: 10, at: b))
+    v.push(Cur(tag: 11, at: a))
+    setit(mutate v[1], b)
+    v.remove(0)
+    g.delete(b)
+    let c = g.insert(Nd(id: 99))
+    assert c.id == 99
+    assert !names(v[0])
+}
+
+test "a method on an element" {
+    mut g: Rack<Nd> = Rack.new()
+    let a = g.insert(Nd(id: 1))
+    let b = g.insert(Nd(id: 2))
+    mut v: Vec<Cur> = Vec.new()
+    v.push(Cur(tag: 10, at: b))
+    v.push(Cur(tag: 11, at: a))
+    v[1].point(b)
+    v.remove(0)
+    g.delete(b)
+    let _c = g.insert(Nd(id: 99))
+    assert !names(v[0])
+}
+
+test "a vector of links through a mutate parameter" {
+    mut g: Rack<Nd> = Rack.new()
+    let a = g.insert(Nd(id: 1))
+    let b = g.insert(Nd(id: 2))
+    mut w: Vec<Link<Nd>> = Vec.new()
+    w.push(b)
+    w.push(a)
+    setl(mutate w[1], b)
+    w.remove(0)
+    g.delete(b)
+    let _c = g.insert(Nd(id: 99))
+    assert w.len() == 0
+}
+
+test "methods on with and for mutate bindings" {
+    mut g: Rack<Nd> = Rack.new()
+    let a = g.insert(Nd(id: 1))
+    let b = g.insert(Nd(id: 2))
+    mut v: Vec<Cur> = Vec.new()
+    v.push(Cur(tag: 10, at: b))
+    v.push(Cur(tag: 11, at: a))
+    v.push(Cur(tag: 12, at: a))
+    with v[1] as c {
+        c.point(b)
+    }
+    for mutate c in v {
+        if c.tag == 12 {
+            c.point(b)
+        }
+    }
+    v.remove(0)
+    g.delete(b)
+    let _c = g.insert(Nd(id: 99))
+    assert !names(v[0])
+    assert !names(v[1])
+}
+
+test "a map value through with" {
+    mut g: Rack<Nd> = Rack.new()
+    let a = g.insert(Nd(id: 1))
+    let b = g.insert(Nd(id: 2))
+    mut m: Map<i64, Cur> = Map.new()
+    m.insert(1, Cur(tag: 10, at: b))
+    m.insert(2, Cur(tag: 11, at: a))
+    with m[2] as c {
+        c.point(b)
+    }
+    m.remove(1)
+    g.delete(b)
+    let _c = g.insert(Nd(id: 99))
+    assert !names(m[2])
+}
+
+test "a whole value stored over a binding" {
+    mut g: Rack<Nd> = Rack.new()
+    let a = g.insert(Nd(id: 1))
+    let b = g.insert(Nd(id: 2))
+    mut w: Vec<Link<Nd>> = Vec.new()
+    w.push(b)
+    w.push(a)
+    for mutate x in w {
+        if x.id == 1 {
+            x = b
+        }
+    }
+    mut v: Vec<Cur> = Vec.new()
+    v.push(Cur(tag: 10, at: b))
+    v.push(Cur(tag: 11, at: a))
+    with v[1] as c {
+        c = Cur(tag: 12, at: b)
+    }
+    w.remove(0)
+    v.remove(0)
+    g.delete(b)
+    let _c = g.insert(Nd(id: 99))
+    assert w.len() == 0
+    assert v[0].tag == 12
+    assert !names(v[0])
+}
+
+test "modify closures" {
+    mut g: Rack<Nd> = Rack.new()
+    let a = g.insert(Nd(id: 1))
+    let b = g.insert(Nd(id: 2))
+    mut w: Vec<Link<Nd>> = Vec.new()
+    w.push(b)
+    w.push(a)
+    w.push(a)
+    w.modify(1, |mutate x: Link<Nd>| {
+        x = b
+    })
+    mut m: Map<i64, Link<Nd>> = Map.new()
+    m.insert(1, b)
+    m.insert(2, a)
+    m.modify(2, |mutate x: Link<Nd>| {
+        x = b
+    })
+    w.remove(0)
+    m.remove(1)
+    g.delete(b)
+    let _c = g.insert(Nd(id: 99))
+    assert w.len() == 1
+    assert w[0].id == 1
+    assert m.len() == 0
+}

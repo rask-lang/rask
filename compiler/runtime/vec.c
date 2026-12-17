@@ -51,6 +51,11 @@ static inline int vec_links_inline(RaskVec *v) {
     return v->links == 2 || rask_vec_holds_struct_links(v);
 }
 
+// Elements that are links or hold them: `Vec<Link<T>>` or `Vec<Cursor>`.
+static inline int vec_holds_links(RaskVec *v) {
+    return vec_links_inline(v) || rask_elem_strs_are_links(&v->strs);
+}
+
 // ─── Element buffer ─────────────────────────────────────────
 //
 // A vector of one-byte elements keeps a string header in front of its data
@@ -949,6 +954,7 @@ static void vec_check_no_borrows(const RaskVec *v, const char *op) {
 static void vec_drop_borrow(int64_t handle) {
     RaskVec *v = (RaskVec *)(intptr_t)handle;
     if (v && v->borrows > 0) v->borrows--;
+    if (v) rask_link_vec_loan_close(v);
 }
 
 // A fixed-size array's index check failed. The message is the one a vector
@@ -971,11 +977,24 @@ void *rask_vec_borrow_elem(RaskVec *v, int64_t index) {
     // the call. The held-access list gives it back on the way out (ctrl.panic/U3),
     // so the caller's unwinding can free the vector it was lent from.
     rask_access_push(vec_drop_borrow, (int64_t)(intptr_t)v);
-    return v->data + index * v->elem_size;
+    char *elem = v->data + index * v->elem_size;
+    // A callee can write links into the element; the rack has to see them
+    // counted against `v` once it's back (rack.c, "Loans of a container entry").
+    if (vec_holds_links(v)) rask_link_vec_loan_open(v, elem);
+    return elem;
+}
+
+// The same loan for an element the caller already holds the address of: a
+// `with v[i] as e` or `for mutate e in v` binding handed to a `mutate` call.
+void rask_vec_lend_elem(RaskVec *v, void *elem) {
+    if (!v) return;
+    v->borrows++;
+    rask_access_push(vec_drop_borrow, (int64_t)(intptr_t)v);
+    if (vec_holds_links(v)) rask_link_vec_loan_open(v, elem);
 }
 
 void rask_vec_release_elem(RaskVec *v) {
-    if (v && v->borrows > 0) v->borrows--;
+    vec_drop_borrow((int64_t)(intptr_t)v);
     rask_access_pop((int64_t)(intptr_t)v);
 }
 

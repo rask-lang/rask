@@ -2,8 +2,10 @@
 // A link leaving a vector or map takes back its share of the container's
 // record on the node. Popping used to leave the record, so deleting the node
 // rescanned the whole vector for an entry that wasn't there, and popping then
-// deleting N nodes cost N² (#1818). The record still covers every entry that
-// names the node: one popped copy of two leaves the other found by delete.
+// deleting N nodes cost N² (#1818). Only the time shows that, and it is
+// checked by `pop_then_delete_stays_linear` in compile_run.rs. These check
+// the other half: the record still covers every entry that names the node,
+// so one popped copy of two leaves the other found by delete.
 
 import memory.Link
 import memory.Rack

@@ -771,6 +771,48 @@ impl<'a> MirLowerer<'a> {
     }
 
     pub(super) fn lower_stmt(&mut self, stmt: &Stmt) -> Result<(), LoweringError> {
+        let outer = self.assign_loan.take();
+        let lowered = self.lower_stmt_here(stmt);
+        if let Some((coll, release)) = self.assign_loan.take() {
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: None,
+                func: crate::operand::Mint::borrowing(release).call(),
+                args: vec![coll],
+            }));
+        }
+        self.assign_loan = outer;
+        lowered
+    }
+
+    /// `x = value` with `x` a `with`/`for mutate` binding (or a `modify`
+    /// closure's parameter) sitting in an element that holds links. The store
+    /// writes the element's bytes whole, so nothing counted the new links
+    /// against the container or took the old ones off; once another entry
+    /// naming the old node left, the container's record ran out and `delete`
+    /// left a dangling link (#1818). Lent for the store, the runtime moves the
+    /// element's links to slot records and counts whatever the element holds
+    /// afterwards. Called once the value is lowered, so nothing between here
+    /// and the end of the statement can leave it.
+    fn open_assign_loan(&mut self, name: &str) {
+        let Some((local, _)) = self.locals.get(name).cloned() else { return };
+        let Some(Some(holder)) = self.placed_locals.get(&local).cloned() else { return };
+        if !self.builder.local_type(local).is_some_and(|ty| self.ctx.mir_holds_link(&ty, 0)) {
+            return;
+        }
+        let (lend, release) = if holder.map {
+            ("rask_map_lend_value", "rask_map_release_elem")
+        } else {
+            ("rask_vec_lend_elem", "rask_vec_release_elem")
+        };
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: None,
+            func: FunctionRef::runtime(lend.to_string()),
+            args: vec![holder.coll.clone(), MirOperand::Local(holder.slot)],
+        }));
+        self.assign_loan = Some((holder.coll, release));
+    }
+
+    fn lower_stmt_here(&mut self, stmt: &Stmt) -> Result<(), LoweringError> {
         self.builder.set_span(stmt.span);
         // The block already ended — a `{ … }`, `unsafe` or `with` body before
         // this statement finished with `return`. Unreachable code goes in a
@@ -1043,6 +1085,7 @@ impl<'a> MirLowerer<'a> {
                 }
                 match &target.kind {
                     ExprKind::Ident(name) => {
+                        self.open_assign_loan(name);
                         let (local_id, dst_ty) = self
                             .locals
                             .get(name)
@@ -1391,7 +1434,7 @@ impl<'a> MirLowerer<'a> {
                                         let (coll_op, _) = self.lower_expr(coll)?;
                                         let idx_op = self.lower_index_of(coll, idx)?;
                                         let base = self.emit_element_slot(coll_op.clone(), idx_op, map);
-                                        let holder = ElementHolder { coll: coll_op, map };
+                                        let holder = ElementHolder { coll: coll_op, map, slot: base };
                                         return self.store_into_place(
                                             base, offset, fty, fsize, slot, val_op, val_ty, target, reuses_old,
                                             Some(&holder),
@@ -4880,4 +4923,6 @@ fn same_place(a: &Expr, b: &Expr) -> bool {
 pub(crate) struct ElementHolder {
     pub(crate) coll: MirOperand,
     pub(crate) map: bool,
+    /// The element's address in the container's storage.
+    pub(crate) slot: crate::LocalId,
 }

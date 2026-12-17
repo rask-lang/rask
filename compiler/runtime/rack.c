@@ -669,19 +669,26 @@ static int holder_names(int32_t kind, void *holder, void *target) {
     return c.found;
 }
 
-static void holder_uncount(int32_t kind, void *holder, void *target) {
+// `checked`: the entry that held `target` has really left. A loan (below)
+// takes an entry's count away while the entry still names its targets, so it
+// passes 0 and skips the check.
+static void holder_uncount_as(int32_t kind, void *holder, void *target, int checked) {
     if (rask_link_is_none(target)) return;
     RaskRack *r = node_of(target)->rack;
     if (!r) return;
     HeapEdge *h = index_find(r, kind, holder, target);
     if (!h || --h->uses > 0) return;
     index_remove(r, h);
-    if (rack_check_on() && holder_names(kind, holder, target)) {
+    if (checked && rack_check_on() && holder_names(kind, holder, target)) {
         rask_panic("rack: a container's edge record ran out while an entry still names its node");
     }
     list_unlink(&node_of(h->target)->heap_in, &h->e);
     chain_unlink(h);
     edge_release(r, h);
+}
+
+static void holder_uncount(int32_t kind, void *holder, void *target) {
+    holder_uncount_as(kind, holder, target, 1);
 }
 
 typedef struct {
@@ -724,6 +731,135 @@ void rask_link_entry_gone(RaskMap *m, const void *value) {
 void rask_link_register_entry(RaskMap *m, void *target) {
     if (!m || rask_link_is_none(target)) return;
     edge_register(RACK_EDGE_MAP, m, target);
+}
+
+// ─── Loans of a container entry ────────────────────────────────────────────
+//
+// `f(mutate v[i])` hands the callee a pointer straight into `v`'s buffer. The
+// callee only knows it has a slot, so a link it writes goes through
+// `rask_link_set` and gets a slot record keyed on the entry's address. That
+// record isn't counted against `v`: once another entry naming the same node
+// left `v`, the container's count hit zero, its record went, and `delete` no
+// longer found the entry to null (#1818).
+//
+// So for the length of the loan the entry is a foreign slot, the way the
+// callee sees it. Opening the loan moves each of the entry's links from the
+// container's count to a slot record; `rask_link_set` in the callee then moves
+// those records as it writes, and a `delete` meanwhile nulls the slot through
+// them. Closing moves whatever the entry holds by then back to the container.
+// The buffer can't move in between (the borrow count makes regrowth panic),
+// so the slot addresses stay good for the whole loan.
+
+typedef struct {
+    void **slot;
+    void  *target;
+} LoanedSlot;
+
+typedef struct EntryLoan {
+    struct EntryLoan   *prev;
+    int32_t             kind;
+    void               *holder;
+    char               *entry;
+    const RaskElemStrs *strs;
+    int                 structs;
+    // -1: the entry was already on loan, and this one changes nothing.
+    int64_t             count;
+    LoanedSlot          opened[];
+} EntryLoan;
+
+static __thread EntryLoan *tl_loans;
+
+static void entry_slots(char *entry, const RaskElemStrs *strs, int structs,
+                        RaskLinkSlotFn fn, void *ctx) {
+    if (structs) {
+        rask_elem_links(entry, strs, fn, ctx);
+    } else {
+        fn((void **)entry, ctx);
+    }
+}
+
+static void count_slot_cb(void **slot, void *ctx) {
+    if (!rask_link_is_none(*slot)) (*(int64_t *)ctx)++;
+}
+
+static void loan_open_cb(void **slot, void *ctx) {
+    EntryLoan *l = (EntryLoan *)ctx;
+    void *target = *slot;
+    if (rask_link_is_none(target)) return;
+    l->opened[l->count++] = (LoanedSlot){ slot, target };
+    // Slot record first, so the node is never without a record naming this
+    // entry.
+    edge_register(RACK_EDGE_SLOT, slot, target);
+    holder_uncount_as(l->kind, l->holder, target, 0);
+}
+
+static void loan_close_cb(void **slot, void *ctx) {
+    EntryLoan *l = (EntryLoan *)ctx;
+    void *target = *slot;
+    if (rask_link_is_none(target)) return;
+    edge_register(l->kind, l->holder, target);
+    edge_unregister(RACK_EDGE_SLOT, slot, target);
+}
+
+static void loan_open(int32_t kind, void *holder, char *entry,
+                      const RaskElemStrs *strs, int structs) {
+    if (!structs && !rask_elem_strs_are_links(strs)) return;
+    int64_t links = 0;
+    // A call inside the loan lending the same entry again: its links are slot
+    // records already, and taking them from the container a second time would
+    // take another entry's count.
+    int nested = 0;
+    for (EntryLoan *o = tl_loans; o; o = o->prev) {
+        if (o->entry == entry && o->holder == holder) nested = 1;
+    }
+    if (!nested) entry_slots(entry, strs, structs, count_slot_cb, &links);
+    EntryLoan *l = (EntryLoan *)rask_alloc(sizeof(EntryLoan) + (size_t)links * sizeof(LoanedSlot));
+    if (!l) rask_panic("rack: out of memory lending a container entry");
+    *l = (EntryLoan){ .prev = tl_loans, .kind = kind, .holder = holder, .entry = entry,
+                      .strs = strs, .structs = structs, .count = nested ? -1 : 0 };
+    tl_loans = l;
+    if (!nested) entry_slots(entry, strs, structs, loan_open_cb, l);
+}
+
+// Close the newest loan on `holder`, if there is one. Loans of one container
+// end in the reverse order they began, as the borrows do.
+//
+// Whatever the entry holds now goes back on the container's count. Then every
+// slot record the loan could have left goes: those keyed on a slot that still
+// holds a link, and those opened on a slot whatever it holds now. A store that
+// skipped `rask_link_set` (a whole value written over the entry) left the
+// opened record naming the old node.
+static void loan_close(void *holder) {
+    EntryLoan **link = &tl_loans;
+    while (*link && (*link)->holder != holder) link = &(*link)->prev;
+    EntryLoan *l = *link;
+    if (!l) return;
+    *link = l->prev;
+    if (l->count >= 0) {
+        entry_slots(l->entry, l->strs, l->structs, loan_close_cb, l);
+        for (int64_t i = 0; i < l->count; i++) {
+            edge_unregister(RACK_EDGE_SLOT, l->opened[i].slot, l->opened[i].target);
+        }
+    }
+    rask_free(l);
+}
+
+void rask_link_vec_loan_open(RaskVec *v, void *elem) {
+    loan_open(RACK_EDGE_VEC, v, (char *)elem, rask_vec_elem_strs(v),
+              rask_vec_holds_struct_links(v) != 0);
+}
+
+void rask_link_vec_loan_close(RaskVec *v) {
+    loan_close(v);
+}
+
+void rask_link_map_loan_open(RaskMap *m, void *value) {
+    loan_open(RACK_EDGE_MAP, m, (char *)value, rask_map_val_strs(m),
+              rask_map_holds_struct_links(m) != 0);
+}
+
+void rask_link_map_loan_close(RaskMap *m) {
+    loan_close(m);
 }
 
 // Record the edges a struct's own fields carry, against the storage it is in.

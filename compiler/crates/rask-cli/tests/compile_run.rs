@@ -11639,3 +11639,44 @@ fn generic_instances_repeating_one_mistake_report_it_once() {
 fn generic_instance_with_two_mistakes_reports_both() {
     assert_eq!(check_error_count("instance_errors_two_mistakes_one_call.rk"), 2);
 }
+
+// #1818: popping a link out of a vector takes back its share of the
+// container's record on the node, so `delete` doesn't rescan the vector for
+// an entry that left. Only the time shows it: left in place, the record made
+// popping and deleting 100 000 nodes take about two minutes (each delete
+// scanned what was left); taken back, a fraction of a second. The bound
+// leaves room for a slow machine and still fails the quadratic version.
+#[test]
+fn pop_then_delete_stays_linear() {
+    let src = r#"
+import memory.Link
+import memory.Rack
+
+struct Nd {
+    id: i64
+}
+
+func main() {
+    mut g: Rack<Nd> = Rack.new()
+    mut hs: Vec<Link<Nd>> = Vec.new()
+    for i in 0..100000 {
+        hs.push(g.insert(Nd(id: i)))
+    }
+    mut total = 0
+    while hs.pop() is Link<Nd> as h {
+        total += h.id
+        g.delete(h)
+    }
+    println("total {total} left {g.len()}")
+}
+"#;
+    let start = std::time::Instant::now();
+    let out = run_rask_run_source(src, false);
+    let took = start.elapsed();
+    assert!(out.contains("total 4999950000 left 0"), "wrong answer: {}", out);
+    assert!(
+        took < std::time::Duration::from_secs(30),
+        "popping then deleting 100 000 nodes took {:?}: delete is rescanning the vector",
+        took,
+    );
+}

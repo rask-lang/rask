@@ -1718,7 +1718,7 @@ impl<'a> MirContext<'a> {
         }
     }
 
-    fn mir_holds_link(&self, ty: &MirType, depth: u32) -> bool {
+    pub(crate) fn mir_holds_link(&self, ty: &MirType, depth: u32) -> bool {
         if depth > 8 {
             return false;
         }
@@ -2616,6 +2616,10 @@ pub struct MirLowerer<'a> {
     /// or map, the container too: a link stored into the element is recorded
     /// against it (`emit_link_store`).
     pub(crate) placed_locals: HashMap<LocalId, Option<stmt::ElementHolder>>,
+    /// A whole value being written over a `with`/`for mutate` binding whose
+    /// element holds links: the container the element is lent from and the
+    /// release that ends the loan once the store is done (`lower_stmt`).
+    pub(crate) assign_loan: Option<(MirOperand, &'static str)>,
     /// Each variable a pattern or `? as` bound that owes a consume, with its
     /// type shown for messages.
     pub(crate) linear_bindings: HashMap<LocalId, String>,
@@ -3270,7 +3274,7 @@ impl<'a> MirLowerer<'a> {
     pub(crate) fn bind_element_in_place(&mut self, local: LocalId, collection: MirOperand, at: MirOperand, map: bool) -> LocalId {
         let slot = self.emit_element_slot(collection.clone(), at, map);
         self.bind_place(local, slot);
-        self.placed_locals.insert(local, Some(stmt::ElementHolder { coll: collection, map }));
+        self.placed_locals.insert(local, Some(stmt::ElementHolder { coll: collection, map, slot }));
         slot
     }
 
@@ -5306,6 +5310,7 @@ impl<'a> MirLowerer<'a> {
             guard_views: HashMap::new(),
             matched_var: None,
             placed_locals: HashMap::new(),
+            assign_loan: None,
             linear_bindings: HashMap::new(),
             seq_exits: None,
             parent_name: func_name,

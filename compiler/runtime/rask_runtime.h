@@ -970,6 +970,12 @@ void      rask_link_forget_map(RaskMap *m);
 void      rask_link_register_element(RaskVec *v, void *target);
 void      rask_link_element_gone(RaskVec *v, const void *elem);
 void      rask_link_entry_gone(RaskMap *m, const void *value);
+void      rask_vec_lend_elem(RaskVec *v, void *elem);
+void      rask_map_lend_value(RaskMap *m, void *value);
+void      rask_link_vec_loan_open(RaskVec *v, void *elem);
+void      rask_link_vec_loan_close(RaskVec *v);
+void      rask_link_map_loan_open(RaskMap *m, void *value);
+void      rask_link_map_loan_close(RaskMap *m);
 void      rask_link_register_entry(RaskMap *m, void *target);
 // A container that arrived whole rather than entry by entry — `filter` builds a
 // fresh vector whose entries no push ever recorded.

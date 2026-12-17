@@ -1268,6 +1268,44 @@ impl<'a> MirLowerer<'a> {
         Some((MirOperand::Local(at), place_ty))
     }
 
+    /// Lend the element a `with` or `for mutate` binding sits in, for a call
+    /// that writes through `arg` (the binding or a field path off it).
+    ///
+    /// The callee sees a plain slot, so a link it writes there gets a slot
+    /// record instead of being counted against the container. Lent like
+    /// `f(mutate v[i])` borrows, the runtime moves the element's links to slot
+    /// records for the call and back to the container after it; otherwise
+    /// the container's record could run out while the element still named
+    /// the node, and `delete` left the link dangling (#1818). Only for an
+    /// element that can hold a link: anything else has nothing to move.
+    fn lend_placed_element(&mut self, arg: &Expr) {
+        let (root, _) = Self::peel_field_path(arg);
+        let ExprKind::Ident(name) = &root.kind else { return };
+        let Some((local, _)) = self.locals.get(name).cloned() else { return };
+        let Some(Some(holder)) = self.placed_locals.get(&local).cloned() else { return };
+        let holds_link = self
+            .builder
+            .local_type(local)
+            .is_some_and(|ty| self.ctx.mir_holds_link(&ty, 0));
+        if !holds_link {
+            return;
+        }
+        let (lend, release) = if holder.map {
+            ("rask_map_lend_value", "rask_map_release_elem")
+        } else {
+            ("rask_vec_lend_elem", "rask_vec_release_elem")
+        };
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: None,
+            func: FunctionRef::runtime(lend.to_string()),
+            args: vec![holder.coll.clone(), MirOperand::Local(holder.slot)],
+        }));
+        self.elem_writebacks.push(super::ElemWriteback::ReleaseBorrow {
+            collection: holder.coll,
+            release: crate::operand::Mint::borrowing(release),
+        });
+    }
+
     /// Settle every `mutate` argument opened since `mark`. Called right after
     /// the call statement, so a borrow covers exactly the call that writes
     /// through it and a spilled scalar is read back before anything else runs.
@@ -1373,6 +1411,7 @@ impl<'a> MirLowerer<'a> {
                 // free-function form — `bump(mutate h.c)` — still writing to a
                 // copy nobody reads.
                 if aggregate_mutate {
+                    self.lend_placed_element(arg);
                     // A Vec element has no storage to point at: it was copied
                     // out of the buffer, so it gets a write-back instead.
                     if let Some(r) = self.lower_elem_for_mutate(arg) {
@@ -1445,6 +1484,7 @@ impl<'a> MirLowerer<'a> {
                 }
             }
         }
+        self.lend_placed_element(arg);
         // A Vec or Map element has no base+offset place to point at — it lives in
         // the collection's own buffer — so borrow it for the length of the call.
         if let Some(borrowed) = self.lower_elem_for_mutate_scalar(arg) {
@@ -6247,6 +6287,19 @@ impl<'a> MirLowerer<'a> {
                 self.ctx.lookup_raw_type(object.id).map(|t| self.ctx.type_to_mir(&t)),
                 Some(MirType::Container(crate::types::ContainerKind::Handle(_)))
             );
+        // `c.point(b)` with `c` a `with`/`for mutate` binding: the method
+        // writes into the element where it sits, so the element is lent for
+        // the call like `v[i].point(b)` borrows it.
+        if elem_receiver.is_none()
+            && self.call_mutates_receiver(expr, object, method)
+            && !self.call_takes_receiver(expr)
+            && matches!(
+                self.ctx.lookup_raw_type(object.id).map(|t| self.ctx.type_to_mir(&t)),
+                Some(MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Array { .. })
+            )
+        {
+            self.lend_placed_element(object);
+        }
         let (obj_op, obj_ty) = match (elem_receiver, placed_receiver) {
             (Some(r), _) | (None, Some(r)) => r,
             (None, None) if taken_handle => self.lower_field_move_out(object, false)?,
