@@ -2287,14 +2287,14 @@ impl<'a> Printer<'a> {
                     self.emit(&param.name);
                     if let Some(ref ty) = param.ty {
                         self.emit(": ");
-                        // `|r: i64 or Error| …` doesn't parse back: the
-                        // parenthesized form is the only spelling the parser
-                        // accepts for an `or` type in a closure parameter.
-                        match ty {
-                            TypeExpr::Result { .. } | TypeExpr::Union(_) => {
-                                self.emit(&format!("({})", ty.source()));
-                            }
-                            _ => self.emit(&ty.source()),
+                        // A type ending in an `or` error type can't sit
+                        // bare before the closing `|`: the parser reads
+                        // that `|` as a union bar. `|r: i64 or Error|` and
+                        // `|f: func() -> i64 or Error|` need parentheses.
+                        if ends_in_or(ty) {
+                            self.emit(&format!("({})", ty.source()));
+                        } else {
+                            self.emit(&ty.source());
                         }
                     }
                 }
@@ -2916,4 +2916,13 @@ fn escape_string_literal(s: &str) -> String {
         }
     }
     out
+}
+
+/// Whether the type's text ends with an `or` error type.
+fn ends_in_or(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Result { .. } | TypeExpr::Union(_) => true,
+        TypeExpr::Func { ret, .. } => ends_in_or(ret),
+        _ => false,
+    }
 }
