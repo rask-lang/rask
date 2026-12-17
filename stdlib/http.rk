@@ -803,7 +803,7 @@ func _send_following(method: Method, url: string, body: string, headers: Headers
         }
         hops += 1
         u = try resolve_location(u, location!)
-        if s == 303 || (s != 307 && s != 308 && m is Method.Post) {
+        if s == 303 || s != 307 && s != 308 && m is Method.Post {
             m = Method.Get
             b = ""
         }
