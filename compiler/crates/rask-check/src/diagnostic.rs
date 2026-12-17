@@ -819,7 +819,7 @@ impl ToDiagnostic for crate::TypeError {
 
             NoSuchModuleMember { module, member, available, span } => {
                 let diag = Diagnostic::error(format!("`{}` has no member `{}`", module, member))
-                    .with_code("E0411")
+                    .with_code("E0427")
                     .with_primary(*span, format!("not declared in `{}`", module))
                     .with_why(
                         "a name reached through a module is one the module declares: a type it \
