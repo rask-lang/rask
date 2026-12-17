@@ -610,8 +610,6 @@ pub struct TypeChecker {
     /// pattern with a known value counts as that literal for dead arms and
     /// bool coverage (type.enums/PM9).
     pub(super) const_values: HashMap<String, rask_ast::expr::Literal>,
-    /// Where each module constant is declared, for the package it belongs to.
-    pub(super) const_spans: HashMap<String, rask_ast::Span>,
     /// The module constants an annotation argument may name (type.annotations/AN3).
     pub(super) annotation_consts: HashMap<String, annotations::ConstArg>,
     /// D2: `discard` on a Copy type, checked after literal defaulting.
@@ -869,7 +867,6 @@ impl TypeChecker {
             pending_literals: Vec::new(),
             pattern_literals: std::collections::HashSet::new(),
             const_values: HashMap::new(),
-            const_spans: HashMap::new(),
             annotation_consts: HashMap::new(),
             pending_discards: Vec::new(),
             pending_match_wildcards: Vec::new(),

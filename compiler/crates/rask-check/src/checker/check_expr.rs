@@ -6927,7 +6927,7 @@ impl TypeChecker {
     fn reject_pattern_hiding_constant(&mut self, pattern: &Pattern) {
         match &pattern.kind {
             PatternKind::Ident(n) => {
-                if rask_ast::expr::pattern_name_binds(n) && self.names_own_constant(n, pattern.span) {
+                if rask_ast::expr::pattern_name_binds(n) && self.hides_constant(pattern) {
                     self.errors.push(TypeError::PatternHidesConstant { name: n.clone(), span: pattern.span });
                 }
             }
@@ -6947,7 +6947,7 @@ impl TypeChecker {
                 }
             }
             PatternKind::TypePat { binding: Some(n), .. } => {
-                if self.names_own_constant(n, pattern.span) {
+                if self.hides_constant(pattern) {
                     self.errors.push(TypeError::PatternHidesConstant { name: n.clone(), span: pattern.span });
                 }
             }
@@ -6955,15 +6955,11 @@ impl TypeChecker {
         }
     }
 
-    /// Does `name`, written at `at`, name a module constant of the package
-    /// that wrote it?
-    ///
-    /// Workaround: a dependency's code still sees the root package's names
-    /// unrenamed, so without the package test a library's `limit => …` was
-    /// E0991 over the program's `const limit` (#2118).
-    fn names_own_constant(&self, name: &str, at: Span) -> bool {
-        matches!(self.lookup_binding_kind(name), Some(super::BindingKind::ModuleConst))
-            && self.const_spans.get(name).is_some_and(|decl| self.package_of(*decl) == self.package_of(at))
+    /// Does this pattern's name bind over a module constant its own package
+    /// declared? The resolver answers, because its scopes know which names
+    /// each package sees.
+    fn hides_constant(&self, pattern: &Pattern) -> bool {
+        self.resolved.patterns_hiding_constants.contains(&pattern.id)
     }
 
     /// E0992: `x is 3` and `x is MAX` test one value, which `==` spells.
