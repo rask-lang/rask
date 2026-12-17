@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A payload-carrying enum variant reached through a selective import alias
+// (#2299). `import io.IoError as IErr` binds `IErr` to the type, so a fieldless
+// variant (`IErr.BrokenPipe`) already worked. The interpreter resolved
+// `IErr.NotFound("x")` as a method on the type instead of a variant constructor
+// and answered "type IoError has no method 'NotFound'". Native was always fine.
+
+import io.IoError as IErr
+
+test "a payload variant through an import alias constructs and carries its payload" {
+    let e = IErr.NotFound("x")
+    assert e.message() == "not found: x"
+}
+
+test "a fieldless variant through an import alias still constructs" {
+    let e = IErr.BrokenPipe
+    assert e.message() == "broken pipe"
+}
+
+func main() {
+    let e = IErr.NotFound("x")
+    println(e.message())
+}

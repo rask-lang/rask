@@ -1096,6 +1096,20 @@ impl Interpreter {
     /// it, which is what `Level.Low.label()` is: a method on the *value*
     /// `Level.Low`, not a variant of a type called `Low`.
     fn module_qualified_enum_receiver(&self, object: &Expr, method: &str) -> Option<String> {
+        // `import io.IoError as IErr` binds the alias to the type, so
+        // `IErr.NotFound("x")` reaches a variant the same way `IErr.BrokenPipe`
+        // does, rather than failing as a method on the type (#2299).
+        if let ExprKind::Ident(ident) = &object.kind {
+            if let Some(Value::Type(ref type_name)) = self.env.get(ident) {
+                if let Some(decl) = self.enums.get(type_name) {
+                    if decl.variants.iter().any(|v| v.name == method)
+                        || rask_ast::decl::GENERATED_ENUM_STATICS.contains(&method)
+                    {
+                        return Some(type_name.clone());
+                    }
+                }
+            }
+        }
         let ExprKind::Field { object: head, field: type_name } = &object.kind else { return None };
         let Some(head_name) = head.name() else { return None };
         if let Some(Value::Struct(ref s)) = self.env.get(head_name) {
