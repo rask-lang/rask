@@ -139,6 +139,53 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
         }
     };
 
+    // Variables captured as Copy values. A closure on the stack points at
+    // one, but a closure that leaves the frame (returned, or stored in a
+    // `mutate` parameter) captures by value instead (`closures_handed_on`),
+    // so it carries its own copy and outlives the variable.
+    let copied: BTreeSet<LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::ClosureCreate { captures, .. } => Some(captures),
+            _ => None,
+        })
+        .flatten()
+        .filter(|c| c.copy)
+        .filter_map(|c| if named(c.local_id) { Some(c.local_id) } else { root(c.local_id) })
+        .collect();
+    // Where a call may store what it keeps: the receiver of a stdlib method
+    // that doesn't take it (`v.push(g)`), or any argument a declared function
+    // takes `mutate` (`put(take g, mutate out)`).
+    let stores_into = |callee: &crate::FunctionRef, j: usize| {
+        if callee.shape.is_some() {
+            j == 0 && !keeps_arg(modes, callee, 0)
+        } else {
+            modes.get(&callee.name).is_some_and(|m| m.get(j) == Some(&ParamMode::Mutate))
+        }
+    };
+    // `(container, value)` for each kept argument a call may store in each
+    // container it was lent.
+    let call_stores = |callee: &crate::FunctionRef, args: &[MirOperand]| -> Vec<(LocalId, LocalId)> {
+        let local = |a: &MirOperand| match a {
+            MirOperand::Local(a) => Some(*a),
+            _ => None,
+        };
+        args.iter()
+            .enumerate()
+            .filter(|(t, _)| stores_into(callee, *t))
+            .filter_map(|(t, a)| local(a).map(|a| (t, a)))
+            .flat_map(|(t, recv)| {
+                let to = root(recv).unwrap_or(recv);
+                args.iter()
+                    .enumerate()
+                    .filter(move |(j, _)| *j != t && keeps_arg(modes, callee, *j))
+                    .filter_map(move |(_, a)| local(a).map(|a| (to, a)))
+            })
+            .collect()
+    };
+
     let lent_out = |l: LocalId| {
         !captured.contains(&l)
             && func.params.iter().position(|p| p.id == l).is_some_and(|i| func.param_modes.get(i) == Some(&ParamMode::Mutate))
@@ -304,15 +351,9 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
                 }
                 // `v.push(n)`: the receiver keeps what it was handed.
                 if link.is_none() {
-                    let kept: BTreeSet<_> = args
-                        .iter()
-                        .enumerate()
-                        .filter(|(j, _)| *j > 0 && keeps_arg(modes, callee, *j))
-                        .flat_map(|(_, a)| op_of(limits, a))
-                        .collect();
-                    if let (Some(MirOperand::Local(recv)), false) = (args.first(), kept.is_empty()) {
-                        if !keeps_arg(modes, callee, 0) {
-                            let to = root(*recv).unwrap_or(*recv);
+                    for (to, a) in call_stores(callee, args) {
+                        let kept = of(limits, a);
+                        if !kept.is_empty() {
                             limits.entry(to).or_default().extend(kept);
                         }
                     }
@@ -373,24 +414,8 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
                 MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(v)) } => vec![(*dst, *v)],
                 MirStmtKind::Store { addr, value: MirOperand::Local(v), .. } => vec![(frame.place(*addr).root, *v)],
                 // `v.push(g)` stores `g` in `v` as much as `v[0] = g` does.
-                MirStmtKind::Call { dst, func: callee, args }
-                    if !keeps_arg(modes, callee, 0) && dst.and_then(ty_of).and_then(can_hold).is_none() =>
-                {
-                    match args.first() {
-                        Some(MirOperand::Local(recv)) => {
-                            let to = root(*recv).unwrap_or(*recv);
-                            args.iter()
-                                .enumerate()
-                                .skip(1)
-                                .filter(|(j, _)| keeps_arg(modes, callee, *j))
-                                .filter_map(|(_, a)| match a {
-                                    MirOperand::Local(a) => Some((to, *a)),
-                                    _ => None,
-                                })
-                                .collect()
-                        }
-                        _ => Vec::new(),
-                    }
+                MirStmtKind::Call { dst, func: callee, args } if dst.and_then(ty_of).and_then(can_hold).is_none() => {
+                    call_stores(callee, args)
                 }
                 _ => Vec::new(),
             };
@@ -403,7 +428,7 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
                         // closure stored in it outlives everything this frame
                         // can name but the parameter itself.
                         let ends_first = if lent && !link {
-                            limit != target
+                            limit != target && !copied.contains(&limit)
                         } else if outer {
                             dies(limit)
                         } else {
@@ -432,7 +457,7 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
         let leaves_with = carried(&state.carries, *v);
         for (limit, link, via) in of(&state.limits, *v) {
             let value = via.filter(|_| link).or_else(|| root(*v)).filter(|r| *r != limit);
-            if !dies(limit) || leaves_with.contains(&limit) || !seen.insert((b.terminator.span.start, limit, value.filter(|_| link))) {
+            if !dies(limit) || copied.contains(&limit) || leaves_with.contains(&limit) || !seen.insert((b.terminator.span.start, limit, value.filter(|_| link))) {
                 continue;
             }
             found.push(Finding::OutlivesLimit {

@@ -19,6 +19,15 @@ func assign(f: func() -> i64, mutate g: func() -> i64) {
     g = || f() + 1
 }
 
+func put_last(take g: func() -> i64, mutate v: Vec<func() -> i64>) {
+    v.push(g)
+}
+
+func keep_second(f: func() -> i64, mutate v: Vec<func() -> i64>) {
+    // ERROR: E0862 — stored through a `mutate` argument that isn't the first
+    put_last(|| f(), mutate v)
+}
+
 // These compile: the closure carries what it captured.
 func keep_taken(take f: func() -> i64, mutate v: Vec<func() -> i64>) {
     let n = 4
@@ -29,6 +38,7 @@ func keep_taken(take f: func() -> i64, mutate v: Vec<func() -> i64>) {
 func main() {
     mut v: Vec<func() -> i64> = Vec.new()
     keep(|| 3, mutate v)
+    keep_second(|| 3, mutate v)
     keep_taken(|| 3, mutate v)
     mut g: func() -> i64 = || 0
     assign(|| 2, mutate g)

@@ -19,6 +19,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::analysis::uses;
+use crate::vtable_layout::VtableBodies;
 use crate::{LocalId, MirFunction, MirOperand, MirStmt, MirStmtKind, MirTerminatorKind};
 
 /// Decide, for every closure, whether it lives on the stack or the heap.
@@ -26,15 +27,17 @@ use crate::{LocalId, MirFunction, MirOperand, MirStmt, MirStmtKind, MirTerminato
 /// A call keeps a closure argument exactly when the callee declares that
 /// parameter `take` (`declared_keeps`); a lent one stays in this frame, so the
 /// closure can stay on its stack. A callee with no body here (a runtime call)
-/// keeps it unless it's written down as using its callback up.
-pub fn optimize_all_closures(fns: &mut [MirFunction]) {
+/// keeps it unless it's written down as using its callback up. A call through
+/// an interface keeps it when a body its slot can land in (`vtables`) declares
+/// it `take`.
+pub fn optimize_all_closures(fns: &mut [MirFunction], vtables: &VtableBodies) {
     let callee_escapes = declared_keeps(fns);
     let kept = KeptThroughCalls::build(fns);
     let heap_slots = captures_holding_heap_closures(fns);
     let lent = LentCells::build(fns, heap_slots);
 
     for func in fns.iter_mut() {
-        decide_allocation(func, &callee_escapes, &kept, &lent);
+        decide_allocation(func, &callee_escapes, vtables, &kept, &lent);
     }
 }
 
@@ -295,6 +298,7 @@ fn uses_up_callback(callee: &crate::FunctionRef) -> bool {
 fn decide_allocation(
     func: &mut MirFunction,
     callee_escapes: &HashMap<String, Vec<bool>>,
+    vtables: &VtableBodies,
     kept: &KeptThroughCalls,
     lent: &LentCells,
 ) {
@@ -302,7 +306,7 @@ fn decide_allocation(
     if created.is_empty() {
         return;
     }
-    let escaping = find_escaping_closures(func, &created, callee_escapes, kept, lent);
+    let escaping = find_escaping_closures(func, &created, callee_escapes, vtables, kept, lent);
 
     for block in &mut func.blocks {
         for stmt in &mut block.statements {
@@ -339,7 +343,7 @@ fn decide_allocation(
 /// on the create and the access on each `LoadCapture` — live in two separate
 /// `MirFunction`s that share nothing but the name. So a closure handed on in one
 /// frame captures by value in all of them.
-pub(crate) fn closures_handed_on(fns: &[MirFunction]) -> HashSet<String> {
+pub(crate) fn closures_handed_on(fns: &[MirFunction], vtables: &VtableBodies) -> HashSet<String> {
     let callee_escapes = declared_keeps(fns);
     let kept = KeptThroughCalls::build(fns);
     let routes = &kept.routes;
@@ -405,12 +409,28 @@ pub(crate) fn closures_handed_on(fns: &[MirFunction]) -> HashSet<String> {
                             // and `pred` never left it, so its write to
                             // `total` has to land (#1279). Returned or stored,
                             // the adapter takes `pred` with it.
+                            //
+                            // A lent closure can go there too: SL4 lets the
+                            // result hold what it borrowed. `s.map(|x| x + k)
+                            // .map(…)` returned hands the first adapter, and
+                            // the closure inside it, out of this frame though
+                            // `map` only borrows `f`, so `k` can't stay an
+                            // address into it.
                             let only_in_result = routes
                                 .get(&callee.name)
                                 .and_then(|r| r.get(idx))
                                 .is_some_and(|r| *r == Route::IntoResult);
                             let result_stays = dst.is_none_or(|d| !leaving.contains(&d));
-                            if keeps && !(only_in_result && result_stays) {
+                            let leaves = if only_in_result { !result_stays } else { keeps };
+                            if leaves {
+                                names.extend(name_of(id));
+                            }
+                        }
+                    }
+                    MirStmtKind::InterfaceCall { interface_object, method_name, args, .. } => {
+                        for (i, arg) in args.iter().enumerate() {
+                            let Some(id) = uses::operand_local(arg) else { continue };
+                            if interface_keeps(func, &callee_escapes, vtables, *interface_object, method_name, i) {
                                 names.extend(name_of(id));
                             }
                         }
@@ -786,6 +806,24 @@ fn declared_keeps(fns: &[MirFunction]) -> HashMap<String, Vec<bool>> {
         .collect()
 }
 
+/// Whether `object.method(args)` keeps argument `i` (not counting `self`):
+/// when a body the slot can land in declares that parameter `take`. A slot
+/// with no known bodies might. The free pass hands the argument over on the
+/// same answer (`interface_gives`), so a closure it hands over is never one
+/// built on this frame's stack.
+fn interface_keeps(
+    func: &MirFunction,
+    declared: &HashMap<String, Vec<bool>>,
+    vtables: &VtableBodies,
+    object: LocalId,
+    method: &str,
+    i: usize,
+) -> bool {
+    let Some(crate::MirType::InterfaceObject { interface_name }) = func.local_ty(object) else { return true };
+    let Some(bodies) = vtables.bodies(interface_name, method) else { return true };
+    bodies.iter().any(|b| declared.get(b).and_then(|k| k.get(i + 1)).copied().unwrap_or(true))
+}
+
 /// Scan all blocks to find closure locals that escape.
 ///
 /// A closure escapes if it appears in:
@@ -810,6 +848,7 @@ fn find_escaping_closures(
     func: &MirFunction,
     closure_locals: &HashMap<LocalId, bool>,
     callee_escapes: &HashMap<String, Vec<bool>>,
+    vtables: &VtableBodies,
     kept: &KeptThroughCalls,
     lent: &LentCells,
 ) -> HashSet<LocalId> {
@@ -875,6 +914,21 @@ fn find_escaping_closures(
                         // with a call by name above (#2017).
                         if let Some(var) = addr_of.get(&id) {
                             if kept.lends_to_mutate(&func.name, *closure, i, lent) {
+                                escaping.extend(aliases.origins(var).iter().copied());
+                            }
+                        }
+                    }
+                }
+                MirStmtKind::InterfaceCall { interface_object, method_name, args, mutated, .. } => {
+                    for (i, arg) in args.iter().enumerate() {
+                        let Some(id) = uses::operand_local(arg) else { continue };
+                        if interface_keeps(func, callee_escapes, vtables, *interface_object, method_name, i) {
+                            escaping.extend(aliases.origins(&id).iter().copied());
+                        }
+                        // The variable lent to the method's `mutate` parameter,
+                        // as with a call by name above.
+                        if let Some(var) = addr_of.get(&id) {
+                            if mutated.get(i).copied().unwrap_or(false) {
                                 escaping.extend(aliases.origins(var).iter().copied());
                             }
                         }
@@ -1087,7 +1141,7 @@ mod tests {
     use crate::MirTerminatorKind;
 
     fn run_closure_passes(fns: &mut Vec<MirFunction>) {
-        optimize_all_closures(fns);
+        optimize_all_closures(fns, &VtableBodies::default());
     }
 
     fn temp(id: u32, ty: MirType) -> MirLocal { MirLocal { id: LocalId(id), name: None, ty, is_param: false } }
