@@ -353,8 +353,12 @@ impl<'a> Frame<'a> {
                         }
                         // A field of a variable this frame owns moves out
                         // through the join; only a lent one stays a view.
+                        // An element is always its container's, whoever
+                        // owns the container (#2262).
                         if let MirRValue::Use(MirOperand::Local(s)) = rvalue {
-                            if let Some(v) = frame.view_in(*s).filter(|v| frame.owner_of(*v).is_some()) {
+                            if let Some(v) =
+                                frame.view_in(*s).filter(|v| frame.owner_of(*v).is_some() || frame.is_element(*v))
+                            {
                                 frame.copy_of.entry(*dst).or_insert(v);
                                 frame.lent_view.entry(*dst).or_insert(v);
                             }
