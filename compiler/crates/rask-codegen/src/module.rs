@@ -2014,10 +2014,9 @@ impl CodeGenerator {
         // Every offset list this function's container frees will ask for. Has
         // to happen before the borrow below, and before any body references one.
         //
-        // And one per `Heap<T>` field anywhere in the program. Not per function:
-        // which frames release which aggregate is the release walk's business,
-        // and the walk asks for the list by its contents — so the list has to
-        // already be data. Registering is idempotent and the set is tiny.
+        // And one per `Heap<T>` payload a field or a local holds: which frames
+        // release which aggregate is the release walk's business. Registering
+        // is idempotent and the set is tiny.
         let lists: Vec<Vec<i32>> = {
             let shapes = crate::elem_offsets::Shapes {
                 layouts: &self.struct_layouts,
@@ -2025,7 +2024,7 @@ impl CodeGenerator {
                 fields: &self.field_types,
             };
             let mut lists = collect_element_offsets(mir_fn, shapes);
-            lists.extend(collect_heap_descriptors(shapes));
+            lists.extend(collect_heap_descriptors(mir_fn, shapes));
             lists
         };
         for offsets in lists {
@@ -2741,33 +2740,27 @@ impl crate::Backend for CodeGenerator {
     }
 }
 
-/// One descriptor per distinct `Heap<T>` field type in the program.
-///
-/// Keyed by the list's own contents, the way every other offset list is, so the
-/// release walk finds it again by calling `heap_field_descriptor` on the field
-/// it is looking at.
-fn collect_heap_descriptors(shapes: crate::elem_offsets::Shapes<'_>) -> Vec<Vec<i32>> {
-    let (struct_layouts, enum_layouts) = (shapes.layouts, shapes.enums);
-    let mut out: Vec<Vec<i32>> = Vec::new();
-    let take = |ty: &rask_types::Type, out: &mut Vec<Vec<i32>>| {
-        if !crate::elem_offsets::is_heap_field(ty) {
-            return;
-        }
-        if let Some(d) = crate::elem_offsets::heap_field_descriptor(ty, shapes) {
-            if !out.contains(&d) {
-                out.push(d);
-            }
-        }
-    };
-    for l in struct_layouts {
-        for f in &l.fields {
-            take(&f.ty, &mut out);
-        }
+/// One descriptor per distinct `Heap<T>` payload a release can meet: every
+/// one a struct or variant field holds, at any wrapping (`Heap<Node>?`), and
+/// every one a local of `mir_fn` holds. The release walk asks for the list by
+/// its contents, so it has to already be data.
+fn collect_heap_descriptors(mir_fn: &MirFunction, shapes: crate::elem_offsets::Shapes<'_>) -> Vec<Vec<i32>> {
+    let fields = shapes.fields;
+    let mut payloads = Vec::new();
+    let all = fields
+        .structs
+        .iter()
+        .flatten()
+        .chain(fields.variants.iter().flatten().flatten())
+        .chain(mir_fn.locals.iter().chain(mir_fn.params.iter()).map(|l| &l.ty));
+    for ty in all {
+        crate::elem_offsets::heap_payloads(ty, &mut payloads);
     }
-    for l in enum_layouts {
-        for v in &l.variants {
-            for f in &v.fields {
-                take(&f.ty, &mut out);
+    let mut out: Vec<Vec<i32>> = Vec::new();
+    for payload in payloads {
+        if let Some(d) = crate::elem_offsets::heap_block_descriptor(payload, shapes) {
+            if !d.is_empty() && !out.contains(&d) {
+                out.push(d);
             }
         }
     }

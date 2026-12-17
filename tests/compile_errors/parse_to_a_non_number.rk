@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: `parse<T>` with a `T` that isn't a number
+//
+// `parse` reads a number at `T`'s own width, and the runtime has one entry
+// per numeric width. `parse<i64?>()` used to be accepted and called no entry
+// at all: native segfaulted while the interpreter printed 12 (#2240).
+
+func main() {
+    // ERROR: `i64?` does not implement `Numeric` [E0333]
+    let n = "12".parse<i64?>()
+    if n is ParseError {
+        println("not a number")
+    }
+}

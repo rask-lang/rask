@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `mutate h: Heap<T>` holds the caller's slot, so `h = Heap(…)` reaches the
+// caller and frees the old block (#2259). `mut v = mk().items` owns the
+// vector once `vv(mutate v)` writes over it (#2258).
+import memory.Heap
+
+struct Bag {
+    items: Vec<string>
+    tag: string
+}
+
+func mk(n: i64) -> Bag {
+    return Bag(items: ["x{n} long enough for the heap"].to_vec(), tag: "t{n} long enough for the heap")
+}
+
+func set_tag(mutate h: Heap<Bag>, n: i64) {
+    h.tag = "u{n} long enough for the heap"
+    h.items.push("more {n}")
+}
+
+func renew(mutate h: Heap<Bag>) {
+    h = Heap(mk(6))
+}
+
+func pass_on(mutate h: Heap<Bag>) {
+    set_tag(mutate h, 9)
+    renew(mutate h)
+    set_tag(mutate h, 10)
+}
+
+func vv(mutate v: Vec<string>) {
+    v = mk(1).items
+}
+
+test "a new Heap assigned to a mutate parameter reaches the caller" {
+    mut h = Heap(mk(4))
+    ensure drop(h)
+    renew(mutate h)
+    assert h.tag == "t6 long enough for the heap"
+    pass_on(mutate h)
+    assert h.tag == "u10 long enough for the heap"
+    assert h.items.len() == 2
+    for i in 0..3 {
+        renew(mutate h)
+        set_tag(mutate h, i)
+    }
+    assert h.tag == "u2 long enough for the heap"
+}
+
+test "a field of a temporary, written over through mutate" {
+    mut v = mk(0).items
+    vv(mutate v)
+    assert v[0] == "x1 long enough for the heap"
+    vv(mutate v)
+    assert v.len() == 1
+}

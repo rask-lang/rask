@@ -400,7 +400,7 @@ impl<'a> MirLowerer<'a> {
                 matches!(
                     t,
                     MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Array { .. }
-                        | MirType::Buffer | MirType::Container(_)
+                        | MirType::Buffer | MirType::Container(_) | MirType::Heap(_)
                         | MirType::InterfaceObject { .. }
                 ) || (closures && matches!(t, MirType::FuncPtr(_)))
             })
@@ -1755,12 +1755,15 @@ impl<'a> MirLowerer<'a> {
             StmtKind::Discard { name, .. } => {
                 if let Some(&(local, _)) = self.locals.get(name) {
                     let ty = self.meta(name).and_then(|m| m.checked_type.clone());
+                    if let Some(ty) = &ty {
+                        self.note_carrier_loss(ty, "discard", stmt.span);
+                    }
                     if let Some(ty) = ty.filter(|t| !self.ctx.is_copy(t)) {
                         let cause = self.ctx.move_cause_of(&ty);
                         self.builder.note_moving(local, cause);
                     }
                     self.builder.push_stmt(MirStmt::new(MirStmtKind::Drop { local }, stmt.span));
-                    self.builder.note_discard(stmt.span);
+                    self.builder.note_free(stmt.span, crate::FreedBy::Discard);
                 }
                 Ok(())
             }
@@ -2176,6 +2179,19 @@ impl<'a> MirLowerer<'a> {
         match &expr.kind {
             ExprKind::Ident(name) => {
                 let Some((id, ty)) = self.locals.get(name).cloned() else { return Ok(None) };
+                // A `mutate h: Heap<T>` holds the caller's slot: the block is
+                // what the slot names now.
+                let through = self.local_meta.get(name).and_then(|m| m.scalar_through_ptr.clone());
+                if let Some(heap @ MirType::Heap(_)) = through {
+                    let MirType::Heap(inner) = &heap else { unreachable!() };
+                    let inner = (**inner).clone();
+                    let block = self.builder.alloc_temp(heap);
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                        dst: block,
+                        rvalue: MirRValue::Deref(MirOperand::Local(id)),
+                    }));
+                    return Ok(Some((MirOperand::Local(block), inner)));
+                }
                 Ok(match ty {
                     MirType::Heap(inner) => Some((MirOperand::Local(id), *inner)),
                     MirType::Link(_) => Some((MirOperand::Local(id), ty)),
@@ -2406,8 +2422,15 @@ impl<'a> MirLowerer<'a> {
     /// checker's type for the statement is that type.
     /// `let tmp = src.items`: the same view under a name of its own.
     fn bind_view(&mut self, name: &str, init: &Expr, at: rask_ast::Span, mutable: bool) {
-        let Some(t) = self.viewing_local(init) else { return };
         let bound = self.locals.get(name).map(|(l, _)| *l);
+        let Some(t) = self.viewing_local(init) else {
+            // Which path a join took is known only once the view check has
+            // seen them all.
+            if let (true, Some(l)) = (mutable, bound) {
+                self.builder.note_mut_join(l, name, at);
+            }
+            return;
+        };
         // `let m = n` with `n` a box view hands the box to `m`: a second
         // owner, which the check reports, not a second name for the view.
         let view = self.builder.view(t).filter(|v| !matches!(v.kind, crate::ViewKind::Box)).cloned();
@@ -2526,7 +2549,7 @@ impl<'a> MirLowerer<'a> {
         let is_closure = matches!(&init.kind, ExprKind::Closure { .. });
         let (init_op, inferred_ty) = match takes_field {
             Some(at) => {
-                let read = self.lower_field_move_out(init)?;
+                let read = self.lower_field_move_out(init, false)?;
                 if let MirOperand::Local(t) = read.0 {
                     let (base, fields) = Self::peel_field_path(init);
                     let root = base.name().unwrap_or_default().to_string();
@@ -2972,7 +2995,7 @@ impl<'a> MirLowerer<'a> {
             },
         }));
         self.builder.note_part_addr(addr, slot, down);
-        self.builder.note_field_move(dst, crate::FieldMove { path, at, bound: None });
+        self.builder.note_field_move(dst, crate::FieldMove { path, at, refilled: false, bound: None });
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(dst),
             func: crate::runtime_ops::field_take(),
@@ -4613,7 +4636,7 @@ pub(crate) fn mutate_param_by_pointer(ty: &MirType) -> bool {
 /// own header — `data` overwritten, `len` left from the old vector, which is
 /// why `xs.len()` still answered 1 after the whole thing was replaced.
 pub(crate) fn is_runtime_handle(ty: &MirType) -> bool {
-    matches!(ty, MirType::Ptr | MirType::RawPtr | MirType::Container(_))
+    matches!(ty, MirType::Ptr | MirType::RawPtr | MirType::Container(_) | MirType::Heap(_))
 }
 
 /// Does this `mutate` parameter need a pointer of its own?

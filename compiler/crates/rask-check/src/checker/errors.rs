@@ -1334,11 +1334,13 @@ pub enum TypeError {
         span: Span,
     },
 
-    /// D3: discard on @resource type (error)
-    #[error("cannot `discard` resource `{name}` — use its consuming method instead")]
+    /// D3: discard on a value that must be consumed, or on one that holds
+    /// such a value (`carrier`).
+    #[error("cannot `discard` `{name}` — it must be consumed")]
     DiscardResourceType {
         name: String,
         ty: Type,
+        carrier: bool,
         span: Span,
     },
 

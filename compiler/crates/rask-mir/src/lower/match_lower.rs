@@ -1933,6 +1933,28 @@ impl<'a> MirLowerer<'a> {
             consume: self.ctx.type_defs.consume_calls(ty, name),
             opaque: self.ctx.type_defs.opaque_linear_shape(ty),
             discarded: None,
+            variants: self.variant_debts(ty),
+        }
+    }
+
+    /// Each variant's tag and whether its payload holds something owed;
+    /// empty for a type with no variants.
+    fn variant_debts(&self, ty: &Type) -> Vec<(u64, bool)> {
+        use rask_stdlib::wrappers::{ABSENT_TAG, PRESENT_TAG};
+        let linear = |t: &Type| self.ctx.type_defs.is_linear_value(t);
+        match ty {
+            // `T?` is a `Result` whose error is `none`, which owes nothing.
+            Type::Result { ok, err } => vec![
+                (PRESENT_TAG as u64, linear(ok)),
+                (ABSENT_TAG as u64, linear(err)),
+            ],
+            _ => self
+                .ctx
+                .enum_of(ty)
+                .map(|(_, layout)| {
+                    layout.variants.iter().map(|v| (v.tag, v.fields.iter().any(|f| linear(&f.ty)))).collect()
+                })
+                .unwrap_or_default(),
         }
     }
 

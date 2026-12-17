@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A rack inside a `Vec` goes with it. Handing the `Vec` to a `take`
+// parameter that lets it go frees the rack's nodes when the callee returns,
+// so a link into the rack is dead after the call.
+import memory.Rack
+
+struct Conn { fd: i64 }
+
+func close_all(take v: Vec<Rack<Conn>>) {
+    println("closing {v.len()}")
+}
+
+func main() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(r)
+    close_all(v)
+    // ERROR: `a` lived in a rack `close_all` took and freed [E0328]
+    println("{a.fd}")
+}

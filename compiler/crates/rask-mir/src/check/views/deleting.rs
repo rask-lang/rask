@@ -16,7 +16,7 @@
 //! }
 //! ```
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use rask_ast::ty::ParamMode;
 
@@ -56,8 +56,14 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 found.push(finding);
             }
         };
-        if f.shape.is_some_and(|s| s.empties()) {
-            if let Some(param) = arg(0).filter(|&r| is_rack(r)).and_then(undeclared) {
+        // A rack that leaves for another task was the caller's to give: it
+        // came by `take` or the body made it, so no parameter has to say
+        // `deleting` for it.
+        if matches!(f.nodes_gone, Some(crate::NodesGone::Left(_))) {
+            continue;
+        }
+        if f.nodes_gone.is_some() || f.shape.is_some_and(|s| s.empties()) {
+            if let Some(param) = arg(0).filter(|&r| f.nodes_gone.is_some() || is_rack(r)).and_then(undeclared) {
                 report(param, UnnamedDelete::Clear);
             }
             continue;
@@ -97,8 +103,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
 /// to one node it knows by name.
 pub(super) struct Links<'f> {
     frame: &'f Frame<'f>,
-    /// Links from `insert`, by the local the call writes.
-    placed: HashSet<LocalId>,
+    /// Links from `insert`, by the local the call writes, with the rack
+    /// local the call inserted into.
+    placed: HashMap<LocalId, Option<LocalId>>,
 }
 
 impl<'f> Links<'f> {
@@ -109,7 +116,9 @@ impl<'f> Links<'f> {
             .iter()
             .flat_map(|b| &b.statements)
             .filter_map(|s| match &s.kind {
-                MirStmtKind::Call { dst: Some(d), func: f, .. } if f.places_node() => Some(*d),
+                MirStmtKind::Call { dst: Some(d), func: f, args, .. } if f.places_node() => {
+                    Some((*d, args.first().and_then(uses::operand_local)))
+                }
                 _ => None,
             })
             .collect();
@@ -122,7 +131,7 @@ impl<'f> Links<'f> {
     pub(super) fn origin(&self, mut l: LocalId) -> Option<LocalId> {
         let func = self.frame.func;
         for _ in 0..16 {
-            if self.placed.contains(&l) {
+            if self.placed.contains_key(&l) {
                 return Some(l);
             }
             if let Some(i) = func.params.iter().position(|p| p.id == l) {
@@ -131,6 +140,43 @@ impl<'f> Links<'f> {
             l = *self.frame.copied_from.get(&l)?;
         }
         None
+    }
+
+    /// The rack `l` was inserted into, as the local first holding it,
+    /// when that local owns the rack: copies of a rack local lead back to
+    /// one root. `None` when `l` didn't come from an `insert` here, or the
+    /// rack was reached inside a container or a field, which other racks
+    /// can be the same storage as.
+    pub(super) fn rack_of(&self, l: LocalId) -> Option<LocalId> {
+        let rack = self.inserted_into(l)?;
+        (self.home(rack) == rack).then_some(rack)
+    }
+
+    /// The local whose value holds the rack `l` was inserted into: the rack
+    /// local itself, or the container or struct it was reached inside.
+    pub(super) fn rack_home(&self, l: LocalId) -> Option<LocalId> {
+        Some(self.home(self.inserted_into(l)?))
+    }
+
+    fn inserted_into(&self, l: LocalId) -> Option<LocalId> {
+        Some(self.root((*self.placed.get(&self.origin(l)?)?)?))
+    }
+
+    fn home(&self, rack: LocalId) -> LocalId {
+        let frame = self.frame;
+        let at = frame.containers.get(&rack).map_or_else(|| frame.place(rack).root, |r| r.root);
+        self.root(at)
+    }
+
+    /// The local `l` is a copy of, followed back as far as it goes.
+    pub(super) fn root(&self, mut l: LocalId) -> LocalId {
+        for _ in 0..16 {
+            match self.frame.copied_from.get(&l) {
+                Some(&from) => l = from,
+                None => break,
+            }
+        }
+        l
     }
 
     /// May `a` and `b` name the same node?
@@ -164,8 +210,9 @@ pub(super) fn held_nodes(frame: &Frame, program: &Program, modes: &Modes) -> Vec
             let MirStmtKind::Call { func: f, args, .. } = &stmt.kind else { continue };
             let arg = |i: usize| args.get(i).and_then(uses::operand_local);
             let shape = f.shape;
-            let clears = shape.is_some_and(|s| s.empties())
-                && arg(0).is_some_and(|r| matches!(func.local_ty(r), Some(MirType::Container(ContainerKind::Rack(_)))));
+            let clears = f.nodes_gone.is_some()
+                || shape.is_some_and(|s| s.empties())
+                    && arg(0).is_some_and(|r| matches!(func.local_ty(r), Some(MirType::Container(ContainerKind::Rack(_)))));
             let deletes = shape.is_some_and(|s| s.shrinks())
                 && (0..args.len()).any(|i| arg(i).is_some_and(|l| is_link(l) && keeps_arg(modes, f, i) && links.may_alias(l, node)));
             let forwards = program

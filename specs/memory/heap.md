@@ -195,15 +195,14 @@ func eval(take expr: Heap<Expr>) -> i32 {
 
 ## Cloneable
 
-If `T: Cloneable`, then `Heap<T>: Cloneable`. Cloning allocates a new heap value. Clone is explicit — no implicit copying.
+If `T: Cloneable`, then `Heap<T>: Cloneable`. Cloning allocates a new block and clones the payload into it, all the way down: a `Heap` inside the payload gets its own block too. The copy is a new obligation, so it needs its own `drop` (`mem.linear/L8`). A struct or enum holding a `Heap` clones the same way, and so does a `Vec` of them.
 
 <!-- test: parse -->
 ```rask
 let ptr1 = Heap(Point(x: 1, y: 2))
+ensure drop(ptr1)
 let ptr2 = ptr1.clone()            // New allocation, deep copy
-
-drop(ptr1)
-drop(ptr2)
+ensure drop(ptr2)
 ```
 
 ## Drop Behavior

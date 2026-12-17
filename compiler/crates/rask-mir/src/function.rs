@@ -10,6 +10,10 @@ pub struct FieldMove {
     /// The field as written: `p.names`.
     pub path: String,
     pub at: rask_ast::Span,
+    /// A later statement of the same list puts a new value in
+    /// (`let old = p.f; p.f = …`), so the slot is never left empty past it.
+    /// A `take self` call on a handle field leaves it empty for good.
+    pub refilled: bool,
     /// `mut body = req.body`: the field as the binding would have viewed it,
     /// named. Only a value the frame owns outright gives a part up this
     /// way; a refill pairing (`let old = p.f`, then `p.f = …`) leaves this
@@ -88,7 +92,28 @@ pub struct PlainTake {
 pub struct ElementLoss {
     pub method: String,
     pub kind: rask_ast::decl::ElementLoss,
+    /// What holds the lost value.
+    pub holder: LossHolder,
     pub at: rask_ast::Span,
+}
+
+/// What spent a value by hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FreedBy {
+    Discard,
+    Drop,
+}
+
+/// What a generic copy frees along with the value it must consume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LossHolder {
+    /// A container's elements: `v.clear()`, `discard v`.
+    Container,
+    /// A `Heap` block, freed by `drop(h)` or `discard h`. Nothing takes its
+    /// value back out, so the fix differs from a container's.
+    Heap,
+    /// The value itself, thrown away by `discard t`.
+    Itself,
 }
 
 /// One resource field a linear variable owes: `p.b` of a `Pair` holding
@@ -308,6 +333,11 @@ pub struct Owed {
     /// The type, when a bare statement produced the value and nothing ever
     /// named it: `spawn { ... }` with no `let`.
     pub discarded: Option<String>,
+    /// For an optional or an enum: each variant's tag, and whether what it
+    /// carries is owed. A test that proves the value is a variant carrying
+    /// nothing owed (`none`, a payload-free variant) settles it on that
+    /// branch; reading the tag alone settles nothing.
+    pub variants: Vec<(u64, bool)>,
 }
 
 /// MIR function
@@ -360,9 +390,10 @@ pub struct MirFunction {
     pub part_addrs: std::collections::BTreeMap<LocalId, (LocalId, Vec<u32>)>,
     /// Names a pattern bound out of another variable's storage.
     pub parts: Vec<Part>,
-    /// Where `discard x` released a value: the span of the `Drop` lowering
-    /// emitted for it. Reading the value after is reading a discarded one.
-    pub discards: Vec<rask_ast::Span>,
+    /// Where `discard x` or `drop(x)` released a value: the span of the
+    /// `Drop` lowering emitted for it. The value is spent there, so reading
+    /// it after is an error, and so is releasing one only lent.
+    pub frees: Vec<(rask_ast::Span, FreedBy)>,
     /// Where `drop(x)` freed a `Heap` by hand: the block it freed, and the
     /// argument as written when it is a field path (`h.inner`), for messages.
     pub hand_drops: Vec<HandDrop>,
@@ -405,15 +436,24 @@ pub struct MirFunction {
     /// part `let (n, list) = t` binds. Until the part is assigned again it
     /// is empty: nothing may read it (mem.ownership/O13).
     pub field_moves: std::collections::BTreeMap<LocalId, FieldMove>,
+    /// `mut x = if c { b.items } else { … }`: a `mut` name bound to a value
+    /// that may be a view, with where it was bound. The view check refuses
+    /// one that is, as it does `mut x = b.items`.
+    pub mut_joins: Vec<(LocalId, String, rask_ast::Span)>,
     /// Locals holding a module const's value. Every function reads the
     /// same const, so none owns it: giving one away is refused
     /// (mem.ownership/O11).
     pub const_locals: std::collections::BTreeSet<LocalId>,
-    /// Temporaries whose building hands nothing on: one that wraps an
-    /// argument into the `T?` a borrowed parameter declares (`greet(ada)`
-    /// for `p: Profile?`), which the callee only reads, and an enum
-    /// `.clone()`'s shallow copy, whose references are taken right after.
+    /// Temporaries whose building hands nothing on: an enum `.clone()`'s
+    /// shallow copy, whose references are taken right after.
     pub copies_in: std::collections::BTreeSet<LocalId>,
+    /// Wrappers built around a value only to be read: the `T?` a borrowed
+    /// parameter declares, around `ada` in `greet(ada)` for `p: Profile?`,
+    /// and the bare side of `a == b` with `a: Big?`. The wrapper is a view
+    /// of what it holds, never its owner: owning it, the frame freed `ada`
+    /// again after `eat(ada)` took it (#2147). Read by the free pass, so
+    /// inlining carries it over.
+    pub lent_wraps: std::collections::BTreeSet<LocalId>,
     /// Tasks that borrow this frame (conc.async/S5), each with the code
     /// that runs beside it up to its join.
     pub borrowing_tasks: Vec<BorrowingTask>,

@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A resource inside an optional or an enum is spent only on the paths that
+// prove the value carries none. Reading the tag used to count as spending
+// it, so a comparison with `none` or a match arm that never bound the
+// resource let it leak (#2244).
+
+@resource
+struct Conn { id: i64 }
+extend Conn { func close(take self) -> i64 { return self.id } }
+func mk(n: i64) -> Conn { return Conn(id: n) }
+
+enum Slot { Empty, Full(Conn) }
+
+func compared() {
+    let o: Conn? = mk(1)
+    // ERROR: resource `o` must be consumed before scope exit [E0805]
+    println(o == none)
+}
+
+func tested_empty() {
+    let s = Slot.Full(mk(2))
+    // ERROR: resource `s` must be consumed before scope exit [E0805]
+    println(s is Slot.Empty)
+}
+
+func fine() {
+    let o: Conn? = mk(3)
+    if o? as k { k.close() }
+    let r: Conn? = mk(4)
+    if r != none { r!.close() }
+    let s = Slot.Full(mk(5))
+    match s {
+        Slot.Empty => {}
+        Slot.Full(k) => { k.close() }
+    }
+}
+
+func main() {
+    compared()
+    tested_empty()
+    fine()
+}

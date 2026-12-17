@@ -377,7 +377,7 @@ try consumer.join()
 | `rx.receive()` | `T or ReceiveError` | Receive value, pauses/blocks if empty |
 | `tx.close()` | `void or CloseError` | Explicit close with error handling |
 | `rx.close()` | `void or CloseError` | Explicit close with error handling |
-| `tx.try_send(val)` | `void or TrySendError<T>` | Non-blocking send. `take`s the value; a full or closed channel hands it back inside the error |
+| `tx.try_send(val)` | `void or TrySendError<T>` | Non-blocking send. `take`s the value; a full or closed channel hands it back inside the error, untouched (a rack in it keeps its links, `mem.racks/RK24`) |
 | `rx.try_receive()` | `T or TryReceiveError` | Non-blocking receive |
 
 ### Buffered Items on Close

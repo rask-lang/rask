@@ -30,7 +30,7 @@ use rask_ast::ty::ParamMode;
 use crate::analysis::ownership::{self, Event, Facts, Release};
 use crate::analysis::uses;
 use crate::{
-    BlockId, CopyLayouts, FieldAccess, FieldTypes, FunctionRef, LocalId, MirFunction, MirOperand, MirRValue, MirStmt,
+    BlockId, CopyLayouts, FieldAccess, FieldTypes, FunctionRef, LocalId, MirBlock, MirFunction, MirOperand, MirRValue, MirStmt,
     MirStmtKind, MirTerminatorKind, MirType,
 };
 
@@ -725,7 +725,13 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                             give(&value, &mut ev, &mut before);
                             ev.push(Event::Make(cell));
                         }
-                        (_, Some(v)) => ev.push(Event::Alias { dst: cell, src: v }),
+                        (_, Some(v)) => {
+                            ev.push(Event::Alias { dst: cell, src: v });
+                            // A copy as `x = y` is: `mut v = mk().items`
+                            // then `vv(mutate v)` writes the cell, which
+                            // splits the field from the temporary (#2258).
+                            copies.push((cell, v));
+                        }
                         _ => {
                             give(&value, &mut ev, &mut before);
                             ev.push(Event::Other(cell));
@@ -748,7 +754,13 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                         old.get(si + 1).map(|s| &s.kind),
                         Some(MirStmtKind::RcIncContents { local, for_hand_off: false }) if *local == root
                     );
-                    if !slot_retained {
+                    if func.lent_wraps.contains(&root) {
+                        // A wrapper that only lends its payload: the value
+                        // stays with its owner (#2147).
+                        if let Some(v) = uses::operand_local(value) {
+                            ev.push(Event::Lends { dst: root, base: v });
+                        }
+                    } else if !slot_retained {
                         // An element read where it sits, stored into an
                         // option this frame built: the option is a view of
                         // the element, and releasing it freed what the
@@ -1069,6 +1081,21 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             }
         }
     };
+    // Where what the frame holds for its caller goes back: a `return`, or a
+    // cleanup return with nothing left to run. A cleanup return's chain (the
+    // `ensure` bodies) runs after it, and may still write a `mutate` slot, so
+    // there the slots go back where the last body ends. Handed back at the
+    // cleanup return, the slot was ours no more inside the ensure body: the
+    // caller's old value leaked and the new one was freed on its way out
+    // (#2185). Handed back at the end of each body, a later body didn't
+    // release what an earlier one wrote before writing over it.
+    let chain_exits = ownership::chain_exits(func);
+    let gives_back = |block: &MirBlock| match &block.terminator.kind {
+        MirTerminatorKind::Return { .. } => true,
+        MirTerminatorKind::CleanupReturn { cleanup_chain, .. } => cleanup_chain.is_empty(),
+        MirTerminatorKind::Unreachable => chain_exits.contains(&block.id),
+        _ => false,
+    };
     for block in &func.blocks {
         let mut reads = Vec::with_capacity(block.statements.len());
         let mut kills = Vec::with_capacity(block.statements.len());
@@ -1109,10 +1136,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             }
             term.extend(lent.get(id).into_iter().flatten().map(|v| Event::HandOver(*v)));
         }
-        if matches!(
-            block.terminator.kind,
-            MirTerminatorKind::Return { .. } | MirTerminatorKind::CleanupReturn { .. }
-        ) {
+        if gives_back(block) {
             term.extend(
                 slots.iter().chain(held_captures.iter()).chain(held_aggregates.iter()).map(|s| Event::HandOver(*s)),
             );
@@ -1180,10 +1204,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
         // untouched one at the join as two values nothing needed: each was
         // released on its way in, and the caller got its slot back freed
         // (#2181).
-        let returns = matches!(
-            block.terminator.kind,
-            MirTerminatorKind::Return { .. } | MirTerminatorKind::CleanupReturn { .. }
-        );
+        let returns = gives_back(block);
         facts.terminator_reads.push(
             names
                 .iter()

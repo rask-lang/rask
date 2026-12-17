@@ -686,11 +686,15 @@ impl TypeChecker {
                 // match every later binding spelled the same, in any function.
                 if let Some(ty) = self.lookup_local(name) {
                     let resolved = self.ctx.apply(&ty);
-                    // D3: @resource types cannot be discarded
-                    if self.is_resource_type(&resolved) {
+                    // D3: a value that must be consumed can't be discarded,
+                    // nor one that holds such a value: freeing a `Heap<Tok>`
+                    // or a `Vec<Tok>` loses the `Tok` with no consume.
+                    if self.is_resource_type(&resolved) || self.discard_loses(&resolved) {
+                        let carrier = !self.is_resource_type(&resolved);
                         self.errors.push(TypeError::DiscardResourceType {
                             name: name.clone(),
                             ty: resolved,
+                            carrier,
                             span: stmt.span,
                         });
                     }
@@ -800,6 +804,15 @@ impl TypeChecker {
     }
 
     /// Check if a type is marked @resource.
+    /// Freeing this value loses something that must be consumed. A `Heap`
+    /// block is itself consumed by freeing it, so only what it holds counts.
+    fn discard_loses(&self, ty: &Type) -> bool {
+        match ty.heap_payload() {
+            Some(payload) => self.discard_loses(payload),
+            None => self.types.holds_linear_value(ty),
+        }
+    }
+
     fn is_resource_type(&self, ty: &Type) -> bool {
         match ty {
             Type::Named(id) => self.types.is_resource_type_by_id(*id),

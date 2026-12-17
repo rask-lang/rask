@@ -227,28 +227,32 @@ typedef struct {
 
 // A `Heap<T>` at this offset: the slot holds a pointer to a block, the block
 // holds a `T`, and the aggregate owns both. The entries after this one describe
-// what is inside the block, the way a tag guard's do — so the walk releases the
-// contents first and then gives the block back.
+// what is inside the block, the way a tag guard's do — so a release walks the
+// contents first and then gives the block back, and a retain copies the block
+// and takes references for the copy's contents.
 //
-// Two words: the kind with the pointer's byte offset inside the value, then how
-// many entries after these describe the block.
+// Three words: the kind with the pointer's byte offset inside the value, how
+// many entries after these describe the block, and the block's size in bytes,
+// which is what a retain copies. A block carries no size of its own.
 //
-// Only a *field* or a frame local gets these. A `Heap` inside a container
-// element would need `retain` to deep-copy the block on a clone, and a block
-// carries no size for that — so the constructors never see this kind, and a
-// `Heap` in a container element is still nobody's, the way a boxed value's
-// contents are. `RASK_OWNED_HEAP`.
+// The body is a list of its own: a `RASK_OWNED_SELF` inside it means "a T lives
+// here" and starts the body over. The one exception is a body that is a lone
+// `SELF` at offset 0, which says the block holds the value the walk started
+// from (`Cons(i64, Heap<List>)`), so it starts that list over instead.
+// `RASK_OWNED_HEAP`.
 
 // Read the heap entry at `entries[*i]`: sets `*body` to how many entries
-// describe the block and moves `*i` onto the entry's last word. -1 when the
-// list claims more entries than it has.
+// describe the block and `*size` to the block's size, and moves `*i` onto the
+// entry's last word. -1 when the list claims more entries than it has.
 static inline int rask_owned_heap(const int32_t *entries, int64_t count,
-                                  int64_t *i, int64_t *body) {
-    if (*i + 1 >= count) return -1;
-    *i += 1;
-    int64_t n = entries[*i];
-    if (n < 0 || *i + n >= count) return -1;
+                                  int64_t *i, int64_t *body, int64_t *size) {
+    if (*i + 2 >= count) return -1;
+    int64_t n = entries[*i + 1];
+    int64_t bytes = entries[*i + 2];
+    *i += 2;
+    if (n < 0 || bytes < 0 || *i + n >= count) return -1;
     *body = n;
+    *size = bytes;
     return 0;
 }
 
@@ -305,12 +309,20 @@ void rask_handle_release(int64_t index, void *handle);
 // the same list — which is what lets a type that holds itself be described.
 void rask_heap_field_release(char *slot, const int32_t *entries, int64_t count);
 void rask_owned_retain_all(char *elem, const int32_t *entries, int64_t count);
+// Cut every rack the value reaches loose from this task, as a send does
+// (mem.racks/RK24): through its containers, closures and heap blocks.
+void rask_owned_sever_all(char *elem, const int32_t *entries, int64_t count);
+void rask_owned_sever(char *value, int64_t count, const int32_t *entries);
+void rask_closure_sever_racks(void *ptr);
 
 // A container a clone just made, whose contents still need references of their
 // own. They're taken from a work list on the heap, so cloning a value nested
 // as deep as you like uses no more C stack than a shallow one (#2084).
 typedef enum { RASK_CLONE_VEC, RASK_CLONE_MAP, RASK_CLONE_CLOSURE } RaskCloneKind;
 void rask_clone_contents(RaskCloneKind kind, void *copy);
+// `h.clone()` on a `Heap<T>`: a new block holding a copy of the value, with
+// references of its own. `entries` describe a `Heap<T>` at offset 0.
+void *rask_heap_clone(void *block, const int32_t *entries, int64_t count, int64_t align);
 
 // Two maps the runtime needs constantly: a container of bare strings (one
 // string, at offset zero) and one of (string, string) pairs — `split`,
@@ -855,8 +867,9 @@ void     rask_map_insert_pairs(RaskMap *m, const char *pairs, int64_t count,
                                int64_t voff, int64_t stride);
 RaskMap *rask_map_clone(const RaskMap *m);
 int64_t  rask_map_retain_from(RaskMap *m, int64_t slot);
-// mem.racks/RK3: drop every entry whose value is this link.
-int64_t  rask_map_drop_value_ptr(RaskMap *m, const void *target);
+// Drop every entry whose value is a link `drop` picks, key and all.
+void     rask_map_sever_racks(RaskMap *m);
+int64_t  rask_map_drop_link_values(RaskMap *m, int (*drop)(void *value, void *ctx), void *ctx);
 // Rewrite every value in place through `f` (Rack.snapshot re-points links).
 void     rask_map_map_values_ptr(RaskMap *m, void *(*f)(void *value, void *ctx), void *ctx);
 
@@ -925,6 +938,7 @@ void     *rask_rack_insert(RaskRack *r, const void *value, int64_t elem_size,
                            int64_t owned_count, const int32_t *owned,
                            int64_t elem_align);
 void      rask_rack_delete(RaskRack *r, void *link);
+void      rask_rack_sever(RaskRack *r);
 int64_t   rask_rack_take(RaskRack *r, void *link, void *out);
 void      rask_rack_clear(RaskRack *r);
 RaskVec  *rask_rack_nodes(const RaskRack *r);
@@ -1869,9 +1883,11 @@ int64_t rask_shared_try_read_ptr(int64_t shared, int64_t closure);
 int64_t rask_shared_try_write_ptr(int64_t shared, int64_t closure);
 
 // Pointer-based channel wrappers for aggregate element types.
-int64_t rask_channel_new_ptr(int64_t elem_size, int64_t capacity,
+// `holds_rack`: an element holds a rack, so each value is cut loose from the
+// sending task as the channel takes it (mem.racks/RK24).
+int64_t rask_channel_new_ptr(int64_t elem_size, int64_t capacity, int64_t holds_rack,
                              const int32_t *owned, int64_t n_owned, int64_t elem_align);
-int64_t rask_channel_new_unbuffered(int64_t elem_size,
+int64_t rask_channel_new_unbuffered(int64_t elem_size, int64_t holds_rack,
                                     const int32_t *owned, int64_t n_owned, int64_t elem_align);
 int64_t rask_channel_send_ptr(int64_t tx, int64_t data_ptr);
 int64_t rask_channel_try_send_ptr(int64_t tx, int64_t data_ptr);

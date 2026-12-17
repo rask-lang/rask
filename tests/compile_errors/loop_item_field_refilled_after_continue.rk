@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `continue` between the read and the refill leaves the slot full on that
+// path, so `list` stays a view of `item.1`, and the refill frees it.
+
+func names(n: i64) -> Vec<string> {
+    mut v = Vec<string>.new()
+    for i in 0..n { v.push("a string long enough to live on the heap {i}") }
+    return v
+}
+
+func run(mutate v: Vec<(u8, Vec<string>)>) -> usize {
+    mut total: usize = 0
+    for mutate item in v {
+        let list = item.1
+        if list.len() > 5 { continue }
+        // ERROR: `item.1` written over while `list` views it [E0958]
+        item.1 = names(1)
+        total += list.len()
+    }
+    return total
+}
+
+func main() {
+    mut v = Vec<(u8, Vec<string>)>.new()
+    v.push((1u8, names(2)))
+    println("{run(mutate v)}")
+}

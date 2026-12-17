@@ -14,6 +14,16 @@ use crate::{operand::MirConst, MirOperand, MirType};
 use rask_ast::NodeId;
 use rask_stdlib::{FactOf, RuntimeArg, TypeFact};
 
+/// One type argument of a stdlib call, as `runtime_call_args` needs it.
+#[derive(Clone)]
+pub(super) struct TypeArg {
+    pub mir: MirType,
+    /// Whether a value of it holds a rack anywhere: itself, a field, an
+    /// element. The MIR type can't say (a `Vec<Rack<T>>` is a `Vec`), so it
+    /// is read off the checker's type; `None` where there is none.
+    pub holds_rack: Option<bool>,
+}
+
 /// What `runtime_call_args` built.
 pub(super) struct RuntimeCall {
     pub args: Vec<MirOperand>,
@@ -35,7 +45,7 @@ impl MirLowerer<'_> {
         &self,
         call: NodeId,
         meta: &rask_stdlib::mir_metadata::StdlibMethodMeta,
-    ) -> Vec<Option<MirType>> {
+    ) -> Vec<Option<TypeArg>> {
         use rask_types::{GenericArg, Type};
         let n = meta.extended_type_params;
         let mut bound: Vec<Option<Type>> = vec![None; n];
@@ -68,7 +78,10 @@ impl MirLowerer<'_> {
         bound
             .into_iter()
             .map(|t| match t {
-                Some(t) if !matches!(t, Type::Var(_)) => Some(self.ctx.type_to_mir(&t)),
+                Some(t) if !matches!(t, Type::Var(_)) => Some(TypeArg {
+                    mir: self.ctx.type_to_mir(&t),
+                    holds_rack: Some(self.ctx.type_defs.holds_rack(&t)),
+                }),
                 _ => None,
             })
             .collect()
@@ -83,7 +96,7 @@ impl MirLowerer<'_> {
         decl: &[RuntimeArg],
         receiver: Option<MirOperand>,
         mut written: Vec<Option<(MirOperand, MirType)>>,
-        tparams: &[Option<MirType>],
+        tparams: &[Option<TypeArg>],
         call: Option<NodeId>,
     ) -> Result<RuntimeCall, LoweringError> {
         let mut args: Vec<MirOperand> = receiver.into_iter().collect();
@@ -95,7 +108,7 @@ impl MirLowerer<'_> {
                     let (op, src_ty) = written.get_mut(index).and_then(Option::take).ok_or_else(|| {
                         LoweringError::InvalidConstruct(format!("stdlib call: no argument {index}"))
                     })?;
-                    let slot = holds.and_then(|p| tparams.get(p)).and_then(Option::as_ref).cloned();
+                    let slot = holds.and_then(|p| tparams.get(p)).and_then(Option::as_ref).map(|t| t.mir.clone());
                     let op = match slot {
                         Some(slot) => {
                             let op = self.coerce_into_wrapper(
@@ -114,8 +127,21 @@ impl MirLowerer<'_> {
                     // The checker rejects a call whose type arguments it
                     // couldn't settle (E0361), so a missing one is a lowering
                     // bug, never an 8-byte guess.
+                    let missing = |p: usize| {
+                        LoweringError::InvalidConstruct(format!(
+                            "stdlib call at {call:?}: no type for type argument {p}"
+                        ))
+                    };
+                    if fact == TypeFact::HoldsRack {
+                        let FactOf::Param(p) = p else {
+                            unreachable!("the stub parser only lets `holds_rack` name one parameter")
+                        };
+                        let holds = tparams.get(p).and_then(Option::as_ref).and_then(|t| t.holds_rack);
+                        args.push(MirOperand::Constant(MirConst::Int(holds.ok_or_else(|| missing(p))? as i64)));
+                        continue;
+                    }
                     let arg = |p: usize| {
-                        tparams.get(p).and_then(Option::as_ref).cloned().ok_or_else(|| {
+                        tparams.get(p).and_then(Option::as_ref).map(|t| t.mir.clone()).ok_or_else(|| {
                             LoweringError::InvalidConstruct(format!(
                                 "stdlib call at {call:?}: no type for type argument {p}"
                             ))
@@ -138,6 +164,7 @@ impl MirLowerer<'_> {
                             };
                             args.push(int(rask_layout::tuple_offsets(fields, target)[1] as i64));
                         }
+                        TypeFact::HoldsRack => unreachable!("answered above"),
                         TypeFact::HashEq => {
                             let mir = at.clone();
                             if let Some((hash, eq)) = call.and_then(|c| self.map_key_fn_addrs(c, &mir)) {
@@ -168,10 +195,10 @@ impl MirLowerer<'_> {
             .ok_or_else(|| {
                 LoweringError::InvalidConstruct(format!("`{name}` declares no `@runtime_args`"))
             })?;
-        let tparams: Vec<Option<MirType>> =
-            tparams.iter().cloned().map(Some).collect();
+        let tparams: Vec<Option<TypeArg>> =
+            tparams.iter().map(|t| Some(TypeArg { mir: t.clone(), holds_rack: None })).collect();
         let built = self.runtime_call_args(&decl, None, Vec::new(), &tparams, call)?;
-        let key = tparams.first().and_then(Option::as_ref);
+        let key = tparams.first().and_then(Option::as_ref).map(|t| &t.mir);
         Ok((crate::elem_strs::map_ctor_ref(ctor_callee(name, built.keyed, key)), built.args))
     }
 }

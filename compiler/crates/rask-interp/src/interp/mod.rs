@@ -1362,6 +1362,13 @@ impl Interpreter {
         if crossing_bound_closure {
             return Err(RuntimeError::Panic(TASK_BOUND_SPAWN.to_string()));
         }
+        // A rack carried into the task leaves no link to its nodes on this
+        // side (mem.racks/RK24).
+        for (name, slot) in captured_env.iter() {
+            if let Some(v) = slot.get().filter(|_| named.contains(name)) {
+                crate::rack::sever_racks_in(&v);
+            }
+        }
         let child = self.spawn_child(std::mem::take(captured_env), generics, &named);
         Ok((child, Arc::clone(body), *ret))
     }

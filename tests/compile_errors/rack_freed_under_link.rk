@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Freeing a rack frees every node in it, so a link into it is dead after
+// `discard` of the rack, of a `Rack?` holding it, of a `Vec` holding it, or
+// of one taken out of a `Vec`. Each compiled and read freed memory. Freeing
+// a different rack leaves the link good.
+import memory.Rack
+
+struct Conn { fd: i64 }
+
+func main() {
+    mut r: Rack<Conn> = Rack.new()
+    mut s: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 1))
+    let keep = s.insert(Conn(fd: 2))
+    discard s
+    println("{a.fd}")
+    discard r
+    // ERROR: `a` points into a rack that was freed [E0328]
+    println("{a.fd}")
+
+    mut q: Rack<Conn> = Rack.new()
+    let b = q.insert(Conn(fd: 3))
+    let boxed: Rack<Conn>? = q
+    discard boxed
+    // ERROR: `b` points into a rack that was freed [E0328]
+    println("{b.fd}")
+
+    mut v: Vec<Rack<Conn>> = Vec.new()
+    v.push(Rack.new())
+    let c = v[0].insert(Conn(fd: 4))
+    discard v
+    // ERROR: `c` points into a rack that was freed [E0328]
+    println("{c.fd}")
+
+    mut w: Vec<Rack<Conn>> = Vec.new()
+    w.push(Rack.new())
+    let d = w[0].insert(Conn(fd: 5))
+    let out = w.remove(0)
+    discard out
+    // ERROR: `d` points into a rack that was freed [E0328]
+    println("{d.fd} {w.len()}")
+}

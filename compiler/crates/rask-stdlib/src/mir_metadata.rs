@@ -610,6 +610,12 @@ impl CallShape {
         self.copies_receiver
     }
 
+    /// Does the call drop elements of its receiver: remove them or empty it
+    /// (`clear`, `pop`, `truncate`)?
+    pub fn drops_elements(&self) -> bool {
+        self.effects.shrinks || self.effects.drops_elements || self.effects.empties
+    }
+
     /// Does the call leave its receiver with no elements (`clear`)?
     pub fn empties(&self) -> bool {
         self.effects.empties
@@ -625,6 +631,11 @@ impl CallShape {
     /// (`Rack.insert`)?
     pub fn places_node(&self) -> bool {
         self.effects.places_node
+    }
+
+    /// Does the call hand its arguments to another task (`Sender.send`)?
+    pub fn crosses_task(&self) -> bool {
+        self.effects.crosses_task
     }
 
     /// Is the declared answer a `Result` or an optional that mentions one of

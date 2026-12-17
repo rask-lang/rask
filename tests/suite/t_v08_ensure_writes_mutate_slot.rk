@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An `ensure` body that writes a `mutate` parameter hands the new value to the
+// caller. Run under RASK_LEAK_CHECK=1 by the leak gate.
+//
+// #2185: the slot went back to the caller at the cleanup return, before the
+// ensure body ran, so the body's new value was freed on its way out and the
+// caller's old one leaked.
+
+struct Bag { items: Vec<string>, tag: string }
+
+func mk(n: i64) -> Bag {
+    mut v: Vec<string> = Vec.new()
+    v.push("item{n}")
+    return Bag(items: v, tag: "t{n}")
+}
+
+func run(mutate w: Bag) {
+    ensure {
+        w = mk(7)
+    }
+}
+
+// Two bodies: the second one run releases what the first one wrote.
+func two(mutate w: Bag, c: bool) -> i64 {
+    ensure {
+        w = mk(1)
+    }
+    ensure {
+        if c {
+            w = mk(2)
+        }
+    }
+    if c {
+        return 5
+    }
+    w = mk(3)
+    return 6
+}
+
+func after_read(mutate w: Bag) -> string {
+    ensure {
+        w.tag = "e"
+    }
+    return w.tag
+}
+
+test "an ensure body's write reaches the caller" {
+    mut w = mk(0)
+    run(mutate w)
+    assert w.tag == "t7"
+    assert w.items[0] == "item7"
+}
+
+test "the outer ensure body writes last" {
+    mut w = mk(0)
+    assert two(mutate w, true) == 5
+    assert w.tag == "t1"
+    assert two(mutate w, false) == 6
+    assert w.tag == "t1"
+}
+
+test "a field written in an ensure body after the return value was read" {
+    mut w = mk(0)
+    assert after_read(mutate w) == "t0"
+    assert w.tag == "e"
+}

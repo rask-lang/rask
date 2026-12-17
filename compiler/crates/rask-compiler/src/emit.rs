@@ -877,7 +877,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (kind, u.used)
                 }
-                Finding::UseAfterDiscard { name, used, discarded } => (K::UseAfterDiscard { name, discarded_at: discarded }, used),
+                Finding::UseAfterFree { name, used, freed, by } => (K::UseAfterFree { name, freed_at: freed, by }, used),
                 Finding::DropOfOwnedField { path, root, ty, at } => (K::DropOfAnOwnedField { path, root, field_ty: ty }, at),
                 Finding::BoundMidChain { name, ty, at, next_test } => {
                     (K::ResourceBoundMidChain { name, type_name: ty, next_test }, at)
@@ -995,8 +995,9 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 }
                 Finding::NotConsumed { name, at, opaque: Some(where_), .. } => (K::ResourceNotConsumedOpaque { name, where_ }, at),
                 Finding::NotConsumed { name, at, consume, maybe, .. } => (K::ResourceNotConsumed { name, consume, maybe }, at),
-                Finding::ViewReplaced { view, at } => (
+                Finding::ViewReplaced { view, at, given } => (
                     K::ViewOutlivedReplace {
+                        given,
                         name: view.bound.as_ref().map(|(n, _)| n.clone()).unwrap_or_else(|| view.path.clone()),
                         viewed_at: view.bound.as_ref().map(|(_, s)| *s).unwrap_or(view.at),
                         element: matches!(view.kind, ViewKind::Element { .. }),
@@ -1176,8 +1177,14 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::PointerEscapes { pointee, into }, at)
                 }
-                Finding::LinkDeleted { name, used, deleted_at, maybe, revoked } => {
-                    let reason = if revoked { rask_mir::check::error::MoveReason::LinkRevoked } else { rask_mir::check::error::MoveReason::LinkDeleted };
+                Finding::LinkDeleted { name, used, deleted_at, maybe, how } => {
+                    use rask_mir::check::{error::MoveReason, LinkLoss};
+                    let reason = match how {
+                        LinkLoss::Deleted => MoveReason::LinkDeleted,
+                        LinkLoss::Revoked => MoveReason::LinkRevoked,
+                        LinkLoss::RackLeft => MoveReason::LinkRackLeft,
+                        LinkLoss::RackFreed => MoveReason::LinkRackFreed,
+                    };
                     let kind = if maybe {
                         K::UseAfterMaybeMove { name, moved_at: deleted_at, reason }
                     } else {
@@ -1304,6 +1311,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         type_arg: inst.linear_param.as_ref().map(|p| p.1.clone()).unwrap_or_default(),
                         method: loss.method.clone(),
                         kind: loss.kind,
+                        holder: loss.holder,
                         at: loss.at,
                     },
                     Blamed::Take(take) => K::TakeInGenericInstance {

@@ -3150,7 +3150,18 @@ impl ToDiagnostic for crate::TypeError {
                 .with_why("`discard` exists to end a value's life before its scope does, which only means something when the value owns memory. A Copy type owns none, so the statement reads as a cost it doesn't pay. It does still put the name out of use, so if that was the point, say so with a comment [mem.ownership/D1, D2]")
             }
 
-            DiscardResourceType { name, ty, span } => {
+            DiscardResourceType { name, ty, carrier: true, span } => {
+                Diagnostic::error(format!(
+                    "cannot `discard` `{}`: this `{}` holds a value that must be consumed",
+                    name, ty
+                ))
+                .with_code("E0389")
+                .with_primary(*span, "freeing it would lose what it holds")
+                .with_fix(format!("take each value out of `{}` and consume it", name))
+                .with_why("there are no destructors, so freeing a box, a struct or a vector can't consume the resource inside it [mem.ownership/D3]")
+            }
+
+            DiscardResourceType { name, ty, span, .. } => {
                 Diagnostic::error(format!(
                     "cannot `discard` resource `{}` of type `{}`",
                     name, ty
@@ -3956,6 +3967,19 @@ impl ToDiagnostic for crate::TypeError {
                         "change this rack directly: `insert` to add a node, `take(n)` to get one \
                          back and consume it"
                             .to_string(),
+                    ),
+                    L::Drops if container == "Heap" => (
+                        format!("dropping this `Heap` would lose the `{}` in it", elem),
+                        format!(
+                            "`{}` must be consumed, and there are no destructors: freeing the box \
+                             can't consume what it holds [mem.resource-types/RC5]",
+                            elem
+                        ),
+                        format!(
+                            "nothing takes a value back out of a `Heap`, so keep the `{}` where it \
+                             can be taken from: a `{}?` field, a `Vec` or a `Rack`",
+                            elem, elem
+                        ),
                     ),
                     L::Drops => {
                         let what = if method == "=" {

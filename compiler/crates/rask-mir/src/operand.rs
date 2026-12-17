@@ -247,6 +247,18 @@ pub enum UnaryOp {
     SwapBytes,
 }
 
+/// How a call takes rack nodes away from the code that made it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodesGone {
+    /// Freed with the container element holding their rack:
+    /// `spares.clear()` on a `Vec<Rack<T>>`.
+    Freed,
+    /// Their rack moves to another task, which cuts its links to and from
+    /// everything left behind. The node layouts of the racks that left;
+    /// `None` when one of them isn't a struct known here, so any may have.
+    Left(Option<Vec<crate::StructLayoutId>>),
+}
+
 /// Function reference for calls
 #[derive(Debug, Clone)]
 pub struct FunctionRef {
@@ -261,6 +273,9 @@ pub struct FunctionRef {
     /// arguments (mem.unsafe/PT1). Lowering says so from the call's checked
     /// type, so liveness keeps those arguments alive while the pointer is.
     pub points_into_args: bool,
+    /// The call takes rack nodes away from this side. MIR's own types don't
+    /// say what a container's elements are, so lowering says so.
+    pub nodes_gone: Option<NodesGone>,
     /// A call of a C function-like macro (struct.c-interop/PP4), as the
     /// checker typed it. Not a symbol: a pass after lowering folds it to a
     /// constant or calls a C function made for these argument types.
@@ -286,7 +301,7 @@ impl FunctionRef {
     pub fn internal(name: String) -> Self {
         let shape = rask_stdlib::mir_metadata::declared_shape(&name);
         let runtime = rask_stdlib::runtime_header::declares(&name);
-        Self { name, is_extern: false, elidable_clone: false, points_into_args: false, c_macro: None, runtime, shape, abi: Default::default() }
+        Self { name, is_extern: false, elidable_clone: false, points_into_args: false, nodes_gone: None, c_macro: None, runtime, shape, abi: Default::default() }
     }
 
     /// A call the checker bound to a function with a body in Rask, the
@@ -303,7 +318,7 @@ impl FunctionRef {
 
     /// Extern "C" call.
     pub fn extern_c(name: String) -> Self {
-        Self { name, is_extern: true, elidable_clone: false, points_into_args: false, c_macro: None, runtime: false, shape: None, abi: Default::default() }
+        Self { name, is_extern: true, elidable_clone: false, points_into_args: false, nodes_gone: None, c_macro: None, runtime: false, shape: None, abi: Default::default() }
     }
 
     /// A runtime function by its C symbol, which `rask_runtime.h` declares.

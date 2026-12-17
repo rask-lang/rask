@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `x` reads `b.items` where `b` keeps it. `discard b` freed that vector,
+// and `x[0]` then read freed memory.
+struct Box2 {
+    items: Vec<string>
+    n: i64
+}
+
+func names(k: i64) -> Vec<string> {
+    mut v = Vec<string>.new()
+    v.push("n{k}-long-enough-to-be-on-the-heap")
+    return v
+}
+
+func pick() -> string {
+    let b = Box2(items: names(1), n: 0)
+    let x = b.items
+    // ERROR: `b` given away while `x` views `b.items` [E0958]
+    discard b
+    return x[0]
+}
+
+func main() {
+    println(pick())
+}

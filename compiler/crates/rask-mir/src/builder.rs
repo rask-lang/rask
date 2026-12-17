@@ -52,7 +52,7 @@ impl BlockBuilder {
             loop_items: Default::default(),
             part_addrs: Default::default(),
             parts: Default::default(),
-            discards: Default::default(),
+            frees: Default::default(),
             hand_drops: Default::default(),
             dropped_parts: Default::default(),
             chain_bindings: Default::default(),
@@ -65,8 +65,10 @@ impl BlockBuilder {
             local_scopes: Default::default(),
             box_scopes: Default::default(),
             field_moves: Default::default(),
+            mut_joins: Default::default(),
             const_locals: Default::default(),
             copies_in: Default::default(),
+            lent_wraps: Default::default(),
             borrowing_tasks: Default::default(),
             local_boxes: Default::default(),
             let_locals: Default::default(),
@@ -215,6 +217,10 @@ impl BlockBuilder {
         self.function.field_moves.insert(local, m);
     }
 
+    pub fn note_mut_join(&mut self, local: LocalId, name: &str, at: rask_ast::Span) {
+        self.function.mut_joins.push((local, name.to_string(), at));
+    }
+
     /// The take landing in `local` is a `mut` binding's (`FieldMove::bound`).
     pub fn bind_field_move(&mut self, local: LocalId, view: crate::View) {
         if let Some(m) = self.function.field_moves.get_mut(&local) {
@@ -341,8 +347,8 @@ impl BlockBuilder {
         self.function.hand_drops.push(drop);
     }
 
-    pub fn note_discard(&mut self, at: rask_ast::Span) {
-        self.function.discards.push(at);
+    pub fn note_free(&mut self, at: rask_ast::Span, by: crate::FreedBy) {
+        self.function.frees.push((at, by));
     }
 
     /// The part `local` is, if a pattern bound it.
@@ -387,6 +393,11 @@ impl BlockBuilder {
     /// Building `local` copies what goes into it and hands nothing on.
     pub fn note_copy_in(&mut self, local: LocalId) {
         self.function.copies_in.insert(local);
+    }
+
+    /// `local` is a wrapper that only lends what goes into it.
+    pub fn note_lent_wrap(&mut self, local: LocalId) {
+        self.function.lent_wraps.insert(local);
     }
 
     /// `local`, captured by a closure, may not go to another task.
@@ -439,6 +450,16 @@ impl BlockBuilder {
         (self.function.param_modes.get(i) == Some(&rask_ast::ty::ParamMode::Borrow))
             .then(|| self.function.declared_params.iter().find(|d| d.local == id).cloned())
             .flatten()
+    }
+
+    /// `id` as a sequence loop's item, lent for one pass of the body: the
+    /// yield's parameter, or a capture of it in a loop nested inside. With
+    /// why its type moves, when it does.
+    pub fn lent_loop_item(&self, id: LocalId) -> Option<(crate::DeclaredParam, Option<rask_check::MoveCause>)> {
+        let d = self.borrowed_param(id).or_else(|| {
+            self.function.borrowed_captures.iter().find(|c| c.local == id).and_then(|c| c.param.clone())
+        })?;
+        d.lent_by.is_some().then(|| (d, self.function.moving_locals.get(&id).cloned()))
     }
 
     /// `id` is a `mutate` parameter, written or inlined.

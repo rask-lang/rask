@@ -200,6 +200,8 @@ pub const COMPILER_ATTRS: &[(&str, ArgForm, Writer, &[Site])] = &[
     // The last argument is a node going into a rack's storage, so the call
     // carries the node type's layout (mem.racks)
     ("places_node", ArgForm::Exprs, Writer::Stdlib, FUNCS),
+    // What it is given goes to another task (mem.racks/RK24)
+    ("crosses_task", ArgForm::Exprs, Writer::Stdlib, FUNCS),
     // The C call's arguments in order, when it takes facts about a type
     // parameter the program never wrote: `@runtime_args(size(T), n, desc(T))`
     ("runtime_args", ArgForm::Exprs, Writer::Stdlib, FUNCS),

@@ -24,6 +24,11 @@ pub enum MoveReason {
     /// nodes went can't be known from here, so every local link into the rack
     /// is dead (mem.parameters/PM9).
     LinkRevoked,
+    /// A `Link<T>` into a rack that moved to another task. The node lives
+    /// on over there, but this side can't reach it any more.
+    LinkRackLeft,
+    /// A `Link<T>` into a rack that was freed, with every node in it.
+    LinkRackFreed,
     /// A `Link<T>` moved into another name the ordinary way. Nothing was deleted —
     /// links are affine among locals so that two names for one node can't drift
     /// apart, and this is that rule firing, not a use after free.
@@ -31,6 +36,13 @@ pub enum MoveReason {
     /// The binding holds an `Owned` box — `own` allocated it and something has
     /// already consumed it, so a second use is a second free (mem.linear/L3).
     Owned,
+}
+
+impl MoveReason {
+    /// The value is a `Link<T>` that died without moving: E0328, not E0300.
+    pub fn ends_link(&self) -> bool {
+        matches!(self, Self::LinkDeleted | Self::LinkRevoked | Self::LinkRackLeft | Self::LinkRackFreed)
+    }
 }
 
 /// The kind of ownership error.
@@ -238,6 +250,9 @@ pub enum OwnershipErrorKind {
         /// The view is of an element (`rows[i]`, `rows.get(i)!`, a pick),
         /// and the write reaches some element of the same collection.
         element: bool,
+        /// The variable holding `path` given away whole (`discard b`,
+        /// `keep.push(b)`) rather than `path` written over.
+        given: Option<String>,
     },
 
     /// mem.ownership/O12, O13: a part moved out of a value read, or the
@@ -631,10 +646,11 @@ pub enum OwnershipErrorKind {
         loop_span: Span,
     },
 
-    /// D1: use after discard
-    UseAfterDiscard {
+    /// A value read after `discard x` or `drop(x)` spent it.
+    UseAfterFree {
         name: String,
-        discarded_at: Span,
+        freed_at: Span,
+        by: crate::FreedBy,
     },
 
     /// SL2 / MC3: a closure that points at what it captured outlives one of
@@ -715,6 +731,7 @@ pub enum OwnershipErrorKind {
         type_arg: String,
         method: String,
         kind: rask_ast::decl::ElementLoss,
+        holder: crate::LossHolder,
         at: Span,
     },
 

@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `let list = x.f` followed straight away by `x.f = …` moves the field out,
+// in a loop body as much as at the top of a function. Inside a loop it used
+// to stay a view: on a plain local that was a false error, and on a
+// `for mutate` item the refill freed what `list` went on reading (#2248).
+// Through an index (`rows[i].items`) the read stayed a plain copy while the
+// refill skipped its release, so the old value leaked.
+
+func names(n: i64) -> Vec<string> {
+    mut v = Vec<string>.new()
+    for i in 0..n { v.push("a string long enough to live on the heap {i}") }
+    return v
+}
+
+func swap_all(mutate v: Vec<(u8, Vec<string>)>) -> usize {
+    mut total: usize = 0
+    for mutate item in v {
+        let list = item.1
+        item.1 = names(1)
+        total += list.len()
+    }
+    return total
+}
+
+struct Bag {
+    tag: u8
+    items: Vec<string>
+}
+
+test "a for mutate tuple item" {
+    mut v = Vec<(u8, Vec<string>)>.new()
+    v.push((1u8, names(2)))
+    v.push((2u8, names(3)))
+    assert swap_all(mutate v) == 5
+    assert v[0].1.len() == 1
+    assert v[1].1.len() == 1
+}
+
+test "a for mutate struct item" {
+    mut bags = Vec<Bag>.new()
+    bags.push(Bag(tag: 1u8, items: names(4)))
+    for mutate b in bags {
+        let old = b.items
+        b.items = names(2)
+        assert old.len() == 4
+        assert b.items.len() == 2
+    }
+}
+
+test "a plain local in for, while and loop bodies" {
+    mut item = (1u8, names(2))
+    mut seen = Vec<usize>.new()
+    for i in 0..2 {
+        let list = item.1
+        item.1 = names(1)
+        seen.push(list.len())
+    }
+    mut n = 0
+    while n < 2 {
+        let list = item.1
+        item.1 = names(3)
+        seen.push(list.len())
+        n += 1
+    }
+    loop {
+        let list = item.1
+        item.1 = names(0)
+        seen.push(list.len())
+        break
+    }
+    assert seen.len() == 5
+    assert seen[0] == 2
+    assert seen[1] == 1
+    assert seen[2] == 1
+    assert seen[3] == 3
+    assert seen[4] == 3
+    assert item.1.len() == 0
+}
+
+struct Row {
+    items: Vec<string>
+}
+
+test "a field of an indexed element" {
+    mut rows = Vec<Row>.new()
+    rows.push(Row(items: names(1)))
+    rows.push(Row(items: names(2)))
+    mut seen: usize = 0
+    for i in 0..rows.len() {
+        let old = rows[i].items
+        rows[i].items = names(3)
+        seen += old.len()
+    }
+    let old = rows[0].items
+    rows[0].items = names(4)
+    assert seen == 3
+    assert old.len() == 3
+    assert rows[0].items.len() == 4
+}

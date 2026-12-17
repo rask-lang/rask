@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use rask_ast::expr::{CallArg, Expr, ExprKind};
 use rask_ast::stmt::StmtKind;
 use rask_ast::Span;
+use rask_ast::ty::TypeExpr;
 
 use rask_types::Type;
 
@@ -366,6 +367,21 @@ impl TypeChecker {
         matches!(self.receiver_self_param(ty, method_name), Some(SelfParam::Mutate | SelfParam::Take))
     }
 
+    /// `method_mutates_self_ty` asked with the type parameter bounds of the
+    /// place the call was written, for a check that runs after that
+    /// function's bounds went out of scope.
+    pub(super) fn method_mutates_self_ty_under(
+        &mut self,
+        ty: &Type,
+        method_name: &str,
+        bounds: &HashMap<String, Vec<TypeExpr>>,
+    ) -> bool {
+        let saved = std::mem::replace(&mut self.current_type_param_bounds, bounds.clone());
+        let mutates = self.method_mutates_self_ty(ty, method_name);
+        self.current_type_param_bounds = saved;
+        mutates
+    }
+
     /// How a method takes its receiver, or `None` while the receiver's type is
     /// still open.
     fn receiver_self_param(&self, ty: &Type, method_name: &str) -> Option<SelfParam> {
@@ -401,6 +417,21 @@ impl TypeChecker {
                     .find(|m| m.name == method_name)
                     .map_or(SelfParam::Value, |sig| sig.self_param),
             );
+        }
+
+        // A type parameter: its bounds declare the method, with its own self
+        // mode. Left open, a `mutate self` interface method called on a
+        // borrowed `h: T` went unchecked (#2159).
+        if let Type::UnresolvedNamed(param) = &resolved {
+            if let Some(bounds) = self.current_type_param_bounds.get(param) {
+                let checker = crate::interfaces::InterfaceChecker::new(&self.types);
+                return Some(
+                    bounds
+                        .iter()
+                        .find_map(|b| checker.interface_methods_written(b).into_iter().find(|m| m.name == method_name))
+                        .map_or(SelfParam::Value, |sig| sig.self_param),
+                );
+            }
         }
 
         let stub_mode = |stub: &rask_stdlib::MethodStub| {
