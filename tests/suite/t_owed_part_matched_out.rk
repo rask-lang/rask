@@ -14,6 +14,9 @@ extend Conn {
 struct Spot { n: i64, c: Conn? }
 enum Ev { Open(Conn), Idle }
 struct Station { n: i64, e: Ev }
+// A plain number beside the resource: binding it pays nothing.
+enum Tagged { Open(i64, Conn), Idle }
+struct Desk { n: i64, e: Tagged }
 
 func shut_match(take s: Spot, mutate log: Vec<i64>) {
     match s.c {
@@ -35,6 +38,32 @@ func shut_station(take st: Station, mutate log: Vec<i64>) {
     }
 }
 
+func eat_spot(take s: Spot, mutate log: Vec<i64>) {
+    if s.c? as c { c.close(mutate log) }
+}
+
+// Refilled on every path, then handed on whole: the taker closes it.
+func refill_and_pass(take s: Spot, mutate log: Vec<i64>) {
+    match s.c {
+        Conn as c => {
+            c.close(mutate log)
+            s.c = none
+        }
+        none => { s.c = Conn(id: 9) }
+    }
+    eat_spot(s, mutate log)
+}
+
+func shut_desk(take d: Desk, mutate log: Vec<i64>) {
+    match d.e {
+        Tagged.Open(n, c) => {
+            c.close(mutate log)
+            log.push(n)
+        }
+        Tagged.Idle => {}
+    }
+}
+
 test "a matched-out field is closed once, and none owes nothing" {
     mut log: Vec<i64> = Vec.new()
     shut_match(Spot(n: 0, c: Conn(id: 1)), mutate log)
@@ -43,5 +72,9 @@ test "a matched-out field is closed once, and none owes nothing" {
     shut_if(Spot(n: 0, c: none), mutate log)
     shut_station(Station(n: 0, e: Ev.Open(Conn(id: 3))), mutate log)
     shut_station(Station(n: 0, e: Ev.Idle), mutate log)
-    assert log == [1, 2, 3]
+    shut_desk(Desk(n: 0, e: Tagged.Open(40, Conn(id: 4))), mutate log)
+    shut_desk(Desk(n: 0, e: Tagged.Idle), mutate log)
+    refill_and_pass(Spot(n: 0, c: Conn(id: 5)), mutate log)
+    refill_and_pass(Spot(n: 0, c: none), mutate log)
+    assert log == [1, 2, 3, 4, 40, 5, 9]
 }

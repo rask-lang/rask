@@ -84,7 +84,7 @@ pub(super) fn unpaid(
     // payload pays the optional: `Conn as c` in `match p.c`.
     let covers = |debt: &crate::FieldDebt, path: &[u32]| {
         debt.path.starts_with(path)
-            || (debt.payload_whole && path.len() == debt.path.len() + 1 && path.starts_with(&debt.path))
+            || (!debt.payload.is_empty() && path.len() == debt.path.len() + 1 && path.starts_with(&debt.path))
     };
     let pay = |owed: &mut Owed, (v, path): &Place, at: Span, twice: &mut Vec<Finding>| {
         for (d, debt) in debts.iter().enumerate() {
@@ -113,6 +113,9 @@ pub(super) fn unpaid(
                         owed.owe(d);
                     }
                 }
+            }
+            for d in refilled(func, stmt) {
+                owed.owe(d);
             }
         }
         match &block.terminator.kind {
@@ -217,6 +220,22 @@ pub(super) fn unpaid(
     found
 }
 
+/// The debts a store refills: `s.c = Conn(id: 9)` after `s.c` was paid, or
+/// after the `none` arm found it empty, owes `s.c` again.
+fn refilled(func: &crate::MirFunction, stmt: &MirStmt) -> Vec<usize> {
+    let MirStmtKind::Store { value: MirOperand::Local(v), .. } = &stmt.kind else { return Vec::new() };
+    let Some(write) = func.linear_writes.iter().find(|w| w.value == Some(*v) && w.at == stmt.span) else {
+        return Vec::new();
+    };
+    let under = format!("{}.", write.shown);
+    func.field_debts
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.shown == write.shown || d.shown.starts_with(&under))
+        .map(|(d, _)| d)
+        .collect()
+}
+
 /// The variable, or the part of one, that `op` holds.
 fn place_of(frame: &Frame, op: &MirOperand) -> Option<Place> {
     let l = uses::operand_local(op)?;
@@ -248,7 +267,18 @@ fn paid(frame: &Frame, stmt: &MirStmt) -> Vec<Place> {
         MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base, field_index, .. } } if frame.keeps(*dst) => {
             if let Some((v, mut path)) = place_of(frame, base) {
                 path.push(*field_index);
-                out.push((v, path));
+                // A payload that holds nothing owed pays nothing: `n` in
+                // `Ev.Open(n, c)` is a copied number, and `c` is the payment.
+                let ty = frame.func.locals.iter().find(|l| l.id == *dst).map(|l| &l.ty);
+                let plain = frame.func.field_debts.iter().any(|d| {
+                    d.owner == v
+                        && path.len() == d.path.len() + 1
+                        && path.starts_with(&d.path)
+                        && ty.is_some_and(|t| !d.payload.contains(t))
+                });
+                if !plain {
+                    out.push((v, path));
+                }
             }
         }
         MirStmtKind::Store { value, .. } => out.extend(part(value)),

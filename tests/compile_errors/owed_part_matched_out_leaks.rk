@@ -36,5 +36,14 @@ func other_part_left(take t: Two) -> void {
     }
 }
 
+// Refilling the field owes it again: nothing closes the new connection.
+func refilled_when_empty(take s: Spot) -> void {
+    // ERROR: resource `s.c` must be consumed before scope exit [E0805]
+    match s.c {
+        Conn as c => { c.close() }
+        none => { s.c = Conn(id: 9) }
+    }
+}
+
 func main() {
 }

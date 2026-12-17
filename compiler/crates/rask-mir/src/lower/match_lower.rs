@@ -2077,21 +2077,31 @@ impl<'a> MirLowerer<'a> {
             let shown = format!("{name}.{}", names.join("."));
             let ty = self.ctx.type_defs.display_type_names(&t).to_string();
             let empty_tags = self.empty_tags(&t);
-            let payload_whole = self.payload_whole(&t);
-            self.builder.note_field_debt(crate::FieldDebt { owner, path, shown, ty, empty_tags, payload_whole });
+            let payload = self.owing_payloads(&t);
+            self.builder.note_field_debt(crate::FieldDebt { owner, path, shown, ty, empty_tags, payload });
         }
     }
 
-    /// Whether taking a payload out of a `ty` takes all it owes: an
-    /// optional's or a result's payload is all it holds, and so is an enum
-    /// variant's when no variant owes through more than one field.
-    fn payload_whole(&self, ty: &Type) -> bool {
+    /// The payloads of a `ty` that, taken, take all it owes: an optional's
+    /// or a result's payload is all it holds, and so is an enum variant's
+    /// owed field when no variant owes through more than one.
+    fn owing_payloads(&self, ty: &Type) -> Vec<MirType> {
         match self.ctx.type_to_mir(ty) {
-            MirType::Option(_) | MirType::Result { .. } => true,
-            MirType::Enum(_) => self.ctx.enum_of(ty).is_some_and(|(_, layout)| {
-                layout.variants.iter().all(|v| v.fields.iter().filter(|f| self.ctx.type_defs.is_linear_value(&f.ty)).count() <= 1)
-            }),
-            _ => false,
+            MirType::Option(inner) => vec![*inner],
+            MirType::Result { ok, err } => vec![*ok, *err],
+            MirType::Enum(_) => {
+                let Some((_, layout)) = self.ctx.enum_of(ty) else { return Vec::new() };
+                let mut out = Vec::new();
+                for v in &layout.variants {
+                    let owed: Vec<_> = v.fields.iter().filter(|f| self.ctx.type_defs.is_linear_value(&f.ty)).collect();
+                    if owed.len() > 1 {
+                        return Vec::new();
+                    }
+                    out.extend(owed.iter().map(|f| self.ctx.type_to_mir(&f.ty)));
+                }
+                out
+            }
+            _ => Vec::new(),
         }
     }
 
