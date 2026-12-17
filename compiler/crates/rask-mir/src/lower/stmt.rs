@@ -1959,15 +1959,26 @@ impl<'a> MirLowerer<'a> {
                     let still_the_const = self.locals.get(name).is_none_or(|(l, _)| self.builder.is_const(*l));
                     return still_the_const.then(|| fact.clone());
                 }
-                // `reflect.name_of<T>()` and the other answers that are one
-                // constant. The list-valued ones build a vector, which a
-                // condition can't compare.
-                ExprKind::MethodCall { object, method, type_args, args }
-                    if matches!(&object.kind, ExprKind::Ident(n) if n == "reflect")
-                        && !matches!(method.as_str(), "fields" | "methods" | "variants" | "interfaces" | "params") =>
-                {
-                    let type_args = self.checked_type_args(type_args);
-                    self.try_lower_reflect_call(object, method, &type_args, args).ok()??
+                // `reflect.name_of<T>()` (or `name_of<T>()` imported by
+                // name) and the other answers that are one constant. The
+                // list-valued ones build a vector, which a condition can't
+                // compare.
+                ExprKind::MethodCall { .. } | ExprKind::Call { .. } => {
+                    let (module, method) = self.ctx.module_function(fact.id)?;
+                    if module != "reflect"
+                        || matches!(method.as_str(), "fields" | "methods" | "variants" | "interfaces" | "params")
+                    {
+                        return None;
+                    }
+                    let (written, args) = match &fact.kind {
+                        ExprKind::MethodCall { type_args, args, .. } => (type_args.clone(), args),
+                        ExprKind::Call { func, args } => {
+                            (Some(func.written_type_args().to_vec()).filter(|t| !t.is_empty()), args)
+                        }
+                        _ => return None,
+                    };
+                    let type_args = self.checked_type_args(&written);
+                    self.try_lower_reflect_call(fact.id, &method, &type_args, args).ok()??
                 }
                 _ => return None,
             };

@@ -1389,6 +1389,23 @@ impl Interpreter {
                 // (`count<Plain>()`, #968) or inferred: the checker recorded
                 // both under this call.
                 let generics = self.call_generics(expr.id);
+                // `name_of<T>()` after `import reflect.name_of`:
+                // `reflect.name_of<T>()` (#2268).
+                if let Value::ModuleFunction { module: ModuleKind::Reflect, function } = &func_val {
+                    let mut written = func.written_type_args().iter().map(|t| self.resolve_type_param(t));
+                    let Some(first_type) = written.next() else {
+                        return Err(RuntimeDiagnostic::new(
+                            RuntimeError::TypeError(format!(
+                                "{function} needs the type it's asking about: write `{function}<T>()`"
+                            )),
+                            expr.span,
+                        ));
+                    };
+                    let rest: Vec<TypeExpr> = written.collect();
+                    return self
+                        .call_reflect_method(function, &first_type, &rest, arg_vals)
+                        .map_err(|e| RuntimeDiagnostic::new(e, expr.span));
+                }
                 // `decode<T>(text)` after `import json.decode`: `json.decode<T>`.
                 if let Value::ModuleFunction { module: ModuleKind::Json, function } = &func_val {
                     if function == "decode" {

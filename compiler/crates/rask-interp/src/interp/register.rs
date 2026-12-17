@@ -257,9 +257,11 @@ impl Interpreter {
                             }
                         }
 
-                        // `reflect` is reached as `std.reflect`, handled above.
+                        // `reflect` as a whole is reached as `std.reflect`,
+                        // handled above; `import reflect.name_of` binds the
+                        // function (#2268).
                         let module_kind = ModuleKind::from_name(module_name)
-                            .filter(|k| *k != ModuleKind::Reflect);
+                            .filter(|k| *k != ModuleKind::Reflect || import.path.len() == 2);
 
                         if let Some(kind) = module_kind {
                             if import.path.len() == 1 && import.is_glob {

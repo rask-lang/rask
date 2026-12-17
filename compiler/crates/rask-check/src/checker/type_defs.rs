@@ -154,6 +154,38 @@ impl TypedProgram {
         fns.methods.iter().find(|(m, _)| m == method).map(|(_, run)| *run)
     }
 
+    /// A call to one of `reflect`'s functions, however it was written
+    /// (`reflect.fields<T>()`, or `fields<T>()` after `import reflect.fields`):
+    /// the function's name and the type arguments written on it.
+    pub fn reflect_call<'e>(&self, e: &'e rask_ast::expr::Expr) -> Option<(String, &'e [rask_ast::ty::TypeExpr])> {
+        use rask_ast::expr::ExprKind;
+        use rask_resolve::SymbolKind;
+        let written = match &e.kind {
+            ExprKind::MethodCall { type_args: Some(args), .. } => args.as_slice(),
+            ExprKind::Call { func, .. } => func.written_type_args(),
+            _ => return None,
+        };
+        // What the checker bound the call to. The stdlib's bodies have only this.
+        if let Some(Callee::Method { recv, method, .. }) = self.call_targets.get(&e.id) {
+            let module = receiver_name(recv, &self.types)?;
+            return (module == "reflect").then(|| (method.clone(), written));
+        }
+        // A generic body checked per instance has no checked calls as
+        // written; what the resolver bound its names to answers there.
+        let bound = |id: NodeId| self.symbols.get(*self.resolutions.get(&id)?).map(|s| &s.kind);
+        match &e.kind {
+            ExprKind::MethodCall { object, method, .. } => match bound(object.id)? {
+                SymbolKind::BuiltinModule { module } if module.name() == "reflect" => Some((method.clone(), written)),
+                _ => None,
+            },
+            ExprKind::Call { func, .. } => match bound(func.id)? {
+                SymbolKind::ModuleFunction { module, function } if module == "reflect" => Some((function.clone(), written)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// What a method call's declaration says it does (`@grows`, `@shrinks`,
     /// `@io`, `@waits`). Nothing for a call that isn't a method call or whose
     /// method declares none.

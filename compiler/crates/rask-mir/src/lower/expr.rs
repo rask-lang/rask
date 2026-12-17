@@ -2824,6 +2824,13 @@ impl<'a> MirLowerer<'a> {
             // `encode(v)` after `import json.encode` is `json.encode(v)`.
             if func.name().is_some_and(|n| !self.locals.contains_key(n)) {
                 if let Some((module, function)) = self.ctx.module_function(expr.id) {
+                    if module == "reflect" {
+                        let written = Some(func.written_type_args().to_vec()).filter(|t| !t.is_empty());
+                        let type_args = self.checked_type_args(&written);
+                        if let Some(done) = self.try_lower_reflect_call(expr.id, &function, &type_args, args)? {
+                            return Ok(done);
+                        }
+                    }
                     if let Some(done) = self.lower_expanded_module_call(expr, &module, &function, args, func.written_type_args())? {
                         return Ok(done);
                     }
@@ -6028,7 +6035,7 @@ impl<'a> MirLowerer<'a> {
             return Ok(result);
         }
 
-        if let Some(r) = self.try_lower_reflect_call(object, method, type_args, args)? {
+        if let Some(r) = self.try_lower_reflect_call(expr.id, method, type_args, args)? {
             return Ok(r);
         }
 
@@ -7780,16 +7787,19 @@ impl<'a> MirLowerer<'a> {
     /// The answers come from `rask_check::reflect` so the interpreter folds the
     /// same ones. Where neither backend can answer — anything needing layout —
     /// it says so instead of picking a number.
+    /// `call` is the call node: `reflect.name_of<T>()` and a bare
+    /// `name_of<T>()` after `import reflect.name_of` are the same call on the
+    /// `reflect` namespace to the checker, and both expand here (#2268).
     pub(super) fn try_lower_reflect_call(
         &mut self,
-        object: &Expr,
+        call: rask_ast::NodeId,
         method: &str,
         type_args: &Option<Vec<TypeExpr>>,
         args: &[CallArg],
     ) -> Result<Option<TypedOperand>, LoweringError> {
         use rask_check::reflect::{self, ReflectAnswer};
 
-        if !matches!(&object.kind, ExprKind::Ident(n) if n == "reflect") {
+        if !self.ctx.module_function(call).is_some_and(|(module, _)| module == "reflect") {
             return Ok(None);
         }
         if let Some(r) = self.try_lower_reflect_table_query(method, type_args, args)? {
