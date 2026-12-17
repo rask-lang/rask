@@ -2165,32 +2165,69 @@ impl<'a> MirLowerer<'a> {
         if let Some(place) = Self::place_written(scrutinee) {
             self.bound_field_paths(pattern, ty, &place, &mut fields);
         }
-        self.note_parts_shown(scrutinee, &names, pattern.span, &fields);
+        let whole = matches!(pattern.kind, rask_ast::expr::PatternKind::Ident(_))
+            && matches!(scrutinee.kind, rask_ast::expr::ExprKind::Ident(_));
+        self.note_parts_shown(scrutinee, &names, pattern.span, &fields, whole);
     }
 
     /// Record `names`, just bound out of `scrutinee`, as parts of the
     /// variable whose storage `scrutinee` reads.
     pub(super) fn note_parts_named(&mut self, scrutinee: &Expr, names: &[String], at: rask_ast::Span) {
-        self.note_parts_shown(scrutinee, names, at, &[]);
+        self.note_parts_shown(scrutinee, names, at, &[], false);
     }
 
-    fn note_parts_shown(&mut self, scrutinee: &Expr, names: &[String], at: rask_ast::Span, fields: &[(String, String)]) {
+    fn note_parts_shown(&mut self, scrutinee: &Expr, names: &[String], at: rask_ast::Span, fields: &[(String, String)], whole: bool) {
         let Some((var, root, from)) = self.part_root(scrutinee) else { return };
         for bound_name in names {
             let Some(&(local, _)) = self.locals.get(bound_name) else { continue };
             if local != var {
                 let shown = fields.iter().find(|(n, _)| n == bound_name).map(|(_, path)| path.clone());
-                self.builder.note_part(crate::Part { local, root, from: from.clone(), at, shown });
+                self.builder.note_part(crate::Part { local, root, from: from.clone(), at, shown, whole });
             }
         }
     }
 
     /// `p`, `p.inner`: a place written as a variable and its fields.
-    fn place_written(expr: &Expr) -> Option<String> {
+    pub(super) fn place_written(expr: &Expr) -> Option<String> {
         match &expr.kind {
             ExprKind::Ident(name) => Some(name.clone()),
             ExprKind::Field { object, field } => Some(format!("{}.{field}", Self::place_written(object)?)),
             _ => None,
+        }
+    }
+
+    /// The place an assignment writes, as written: names, fields, `x!` and
+    /// `x[i]`. An index other than a name or a number is spelled `[…]`.
+    pub(super) fn linear_place_spelling(expr: &Expr) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Ident(name) => Some(name.clone()),
+            ExprKind::Field { object, field } => Some(format!("{}.{field}", Self::linear_place_spelling(object)?)),
+            ExprKind::Unwrap { expr, .. } => Some(format!("{}!", Self::linear_place_spelling(expr)?)),
+            ExprKind::Index { object, index } => {
+                let at = match &index.kind {
+                    ExprKind::Ident(name) => name.clone(),
+                    ExprKind::Int(n, _) => n.to_string(),
+                    _ => "…".to_string(),
+                };
+                Some(format!("{}[{at}]", Self::linear_place_spelling(object)?))
+            }
+            _ => None,
+        }
+    }
+
+    /// The nearest link a field write goes through: `h.l!.conn` → `h.l!`.
+    pub(super) fn link_written_through(&self, target: &Expr) -> Option<String> {
+        let mut cur = target;
+        loop {
+            cur = match &cur.kind {
+                ExprKind::Field { object, .. } => object,
+                ExprKind::Unwrap { expr, .. } => expr,
+                ExprKind::Index { object, .. } => object,
+                _ => return None,
+            };
+            if self.ctx.lookup_raw_type(cur.id).is_some_and(|t| self.ctx.is_link_type(&t)) {
+                return Self::linear_place_spelling(cur);
+            }
         }
     }
 
@@ -2236,7 +2273,7 @@ impl<'a> MirLowerer<'a> {
             self.builder.note_moving(local, cause);
         }
         let shown = format!("{}!", Self::held_name(forced));
-        self.builder.note_part(crate::Part { local, root, from, at, shown: Some(shown) });
+        self.builder.note_part(crate::Part { local, root, from, at, shown: Some(shown), whole: false });
     }
 
     /// The variable whose storage `scrutinee` reads (`s` for `s.val[0]`),

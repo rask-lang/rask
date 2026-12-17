@@ -181,6 +181,20 @@ pub struct WithValue {
     pub at: rask_ast::Span,
 }
 
+/// `c = Conn(…)`, `h.r = Vec.new()`, `a.conn = …`: an assignment over a
+/// place that holds a resource.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinearWrite {
+    /// The whole assignment statement.
+    pub at: rask_ast::Span,
+    /// The place as written.
+    pub place: String,
+    /// The calls that would consume the old value, spelled for the fix.
+    pub consume: Vec<String>,
+    /// The link the write goes through, as written (`h.l!` in `h.l!.conn = c`).
+    pub link: Option<String>,
+}
+
 /// `match s { Full(c) => … }`: `c` is read out of `s`'s storage. With `s`
 /// only lent, `c` is on the same loan, and giving it away or returning it
 /// would make a second owner (#1425).
@@ -195,6 +209,9 @@ pub struct Part {
     pub at: rask_ast::Span,
     /// How the source writes a part with no name of its own (`r!`).
     pub shown: Option<String>,
+    /// The pattern named the whole variable (`match state { s => … }`):
+    /// `local` is that variable under a second name, not a piece of it.
+    pub whole: bool,
 }
 
 /// `for x in v`, `for (k, b) in m`: a name bound to a copy of an element the
@@ -415,6 +432,10 @@ pub struct MirFunction {
     /// (`p.a`, for messages). Handing one on gives that part of the
     /// variable away; handing on a Copy field's value gives nothing.
     pub moving_parts: std::collections::BTreeMap<LocalId, String>,
+    /// Assignments whose place holds a resource. One the frame owns is
+    /// checked by name (E0948); one reached through a `mutate` parameter
+    /// or a link is checked against these (#2222).
+    pub linear_writes: Vec<LinearWrite>,
     /// Linear variables that owe field by field: each resource inside a
     /// plain struct is its own debt, paid when that field is given away.
     pub field_debts: Vec<FieldDebt>,

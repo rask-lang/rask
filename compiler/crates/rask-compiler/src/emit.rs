@@ -911,8 +911,8 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         K::ConsumeLoopItem { name, from: source, by_sequence: true, loop_at, sink: None },
                         at,
                     ),
-                    Lender::Part { from, matched_at, .. } => {
-                        (K::ConsumeBorrowedPart { name, from, matched_at, sink: None }, at)
+                    Lender::Part { from, matched_at, is_mutate, .. } => {
+                        (K::ConsumeBorrowedPart { name, from, matched_at, is_mutate, sink: None }, at)
                     }
                 },
                 Finding::GaveAwayPart { path, at, holder, to, returned } => {
@@ -927,7 +927,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                             Lender::Const => P::Const { root },
                             Lender::LoopItem { collection, loop_at } => P::LoopItem { root, collection, loop_at },
                             Lender::SequenceItem { source, loop_at } => P::LoopItem { root, collection: source, loop_at },
-                            Lender::Part { from, matched_at, .. } => P::Part { root, from, matched_at },
+                            Lender::Part { from, matched_at, is_mutate, .. } => P::Part { root, from, matched_at, is_mutate },
                         },
                         Holder::Element { container, kind } => P::Element { container, kind },
                         Holder::Node { link } => P::Node { link },
@@ -959,13 +959,13 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         K::ConsumeLoopItem { name, from: source, by_sequence: true, loop_at, sink: None },
                         at,
                     ),
-                    Lender::Part { from, declared_at, of_closure, .. } => (
+                    Lender::Part { from, declared_at, is_mutate, of_closure, .. } => (
                         K::BorrowedFieldEscapes {
                             path: name,
                             root: from,
                             field_ty: None,
                             declared_at,
-                            is_mutate: false,
+                            is_mutate,
                             of_closure,
                         },
                         at,
@@ -978,7 +978,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     (K::LinearCaptureCarried { name, ty: Some(ty).filter(|t| !t.is_empty()) }, at)
                 }
                 Finding::CarriesUncloneable { name, ty, at } => (K::CarriesUncloneable { captured: name, ty }, at),
-                Finding::Overwritten { name, at, consume } => (K::LinearOverwritten { name, consume }, at),
+                Finding::Overwritten { name, at, consume, via } => (K::LinearOverwritten { name, consume, via }, at),
                 Finding::CommitDeferred { name, at, acquired_at, ensure: true, consume } => {
                     (K::EnsureConsumesNothing { name, acquired_at, consume }, at)
                 }
@@ -1177,7 +1177,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::PointerEscapes { pointee, into }, at)
                 }
-                Finding::LinkDeleted { name, used, deleted_at, maybe, how } => {
+                Finding::LinkDeleted { name, used, deleted_at, maybe, how, captured_by } => {
                     use rask_mir::check::{error::MoveReason, LinkLoss};
                     let reason = match how {
                         LinkLoss::Deleted => MoveReason::LinkDeleted,
@@ -1185,7 +1185,9 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         LinkLoss::RackLeft => MoveReason::LinkRackLeft,
                         LinkLoss::RackFreed => MoveReason::LinkRackFreed,
                     };
-                    let kind = if maybe {
+                    let kind = if let Some(closure) = captured_by {
+                        K::CapturedLinkDead { closure, link: name, deleted_at, maybe, reason }
+                    } else if maybe {
                         K::UseAfterMaybeMove { name, moved_at: deleted_at, reason }
                     } else {
                         K::UseAfterMove { name, moved_at: deleted_at, reason }
@@ -1254,13 +1256,13 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         K::ConsumeLoopItem { name: view.root, from: source, by_sequence: true, loop_at, sink: None },
                         at,
                     ),
-                    Lender::Part { from, declared_at, of_closure, .. } => (
+                    Lender::Part { from, declared_at, is_mutate, of_closure, .. } => (
                         K::BorrowedFieldEscapes {
                             path: view.path,
                             root: from,
                             field_ty: Some(view.ty),
                             declared_at,
-                            is_mutate: false,
+                            is_mutate,
                             of_closure,
                         },
                         at,

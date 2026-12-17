@@ -24,18 +24,21 @@ use std::collections::HashMap;
 use super::deleting::Links;
 use super::graph::Edges;
 use super::rack_flow::RackFlow;
+use super::tasks::footprint_closures;
 use super::{Frame, Program};
 use crate::analysis::{cfg, uses};
 use crate::check::{keeps_arg, Finding, LinkLoss, Modes};
-use crate::{BlockId, ContainerKind, LocalId, MirStmt, MirStmtKind, MirType, NodesGone};
+use crate::{BlockId, ContainerKind, LocalId, MirOperand, MirRValue, MirStmt, MirStmtKind, MirType, NodesGone};
 use rask_ast::Span;
 
 /// How a link died: where, whether on every path reaching here, and how.
+/// A closure that captured a link dies with it; `captured` is that link.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Death {
     at: Span,
     maybe: bool,
     how: LinkLoss,
+    captured: Option<LocalId>,
 }
 
 type State = HashMap<LocalId, Death>;
@@ -145,16 +148,44 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let run = |bi: usize, state: &mut State, report: &mut dyn FnMut(LocalId, Span, Death)| {
         let block = &func.blocks[bi];
         for stmt in &block.statements {
+            // A closure holding a dead link may be released or copied;
+            // only calling it, or handing it on, follows the link.
+            let copied = match &stmt.kind {
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(s)) } => {
+                    state.get(s).filter(|d| d.captured.is_some()).map(|&d| (*dst, d))
+                }
+                _ => None,
+            };
+            let releases = matches!(
+                stmt.kind,
+                MirStmtKind::ClosureDrop { .. } | MirStmtKind::Drop { .. } | MirStmtKind::RcInc { .. } | MirStmtKind::RcDec { .. }
+            );
             for l in uses::stmt_uses(stmt) {
                 if let Some(&d) = state.get(&l) {
+                    if d.captured.is_some() && (copied.is_some() || releases) {
+                        continue;
+                    }
                     report(l, stmt.span, d);
                 }
             }
             if let Some(d) = uses::stmt_def(stmt) {
                 state.remove(&d);
             }
+            if let Some((dst, d)) = copied {
+                state.insert(dst, d);
+            }
             for (l, how) in kills(stmt) {
-                state.insert(l, Death { at: stmt.span, maybe: false, how });
+                let death = Death { at: stmt.span, maybe: false, how, captured: None };
+                state.insert(l, death);
+                // Also a closure that calls one that captured it.
+                for &c in frame.closure_fn.keys() {
+                    let reaches = footprint_closures(frame, c)
+                        .into_iter()
+                        .any(|inner| frame.closure_fn[&inner].1.iter().any(|x| x.local_id == l));
+                    if reaches {
+                        state.insert(c, Death { captured: Some(l), ..death });
+                    }
+                }
             }
         }
         for l in uses::terminator_uses(&block.terminator) {
@@ -200,7 +231,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 return;
             }
             reported.push((l, d.at));
-            found.push(Finding::LinkDeleted { name, used, deleted_at: d.at, maybe: d.maybe, how: d.how });
+            let captured_by = d.captured.map(|link| (name.clone(), frame.name_of(link).unwrap_or_else(|| "a link".to_string())));
+            let name = captured_by.as_ref().map_or(name, |(_, link)| link.clone());
+            found.push(Finding::LinkDeleted { name, used, deleted_at: d.at, maybe: d.maybe, how: d.how, captured_by: captured_by.map(|(c, _)| c) });
         });
     }
     found
@@ -359,7 +392,7 @@ fn join(into: &mut State, from: &State) -> bool {
                 // A link named on one path and revoked on another keeps the
                 // weaker claim: its node may still be alive.
                 let how = if e.how == LinkLoss::Deleted { d.how } else { e.how };
-                let merged = Death { at: e.at, maybe: true, how };
+                let merged = Death { at: e.at, maybe: true, how, captured: e.captured.or(d.captured) };
                 if *e != merged {
                     *e = merged;
                     changed = true;

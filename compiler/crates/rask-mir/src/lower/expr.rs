@@ -8698,7 +8698,10 @@ impl<'a> MirLowerer<'a> {
         // #445 were earlier shapes of the same miss). Calls that resolved to an
         // `implements` conformance already returned above.
         let declares_method = self.receiver_declares_method(call, method);
-        let skip_binop = skip_binop || declares_method;
+        // An `any I` receiver has no arithmetic: `adder.add(mutate n)` is the
+        // interface's method, and lowered as `+` it vanished (#1676).
+        let interface_receiver = matches!(obj_ty, MirType::InterfaceObject { .. });
+        let skip_binop = skip_binop || declares_method || interface_receiver;
 
         // std.bits B1 on an integer receiver. These aren't operator methods —
         // they're named calls — but they lower the same way, to a single
