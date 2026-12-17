@@ -788,11 +788,6 @@ impl<'a> Frame<'a> {
         match &stmt.kind {
             MirStmtKind::Call { func, args, .. } => {
                 for (i, a) in args.iter().enumerate() {
-                    // A field view taken whole is the receiver's own move; an
-                    // element the container still holds can't be given away.
-                    if i == 0 && program.consumes_receiver(func) && !self.view_op(a).is_some_and(|v| self.is_element(v)) {
-                        continue;
-                    }
                     if let Some(v) = self.view_op(a).filter(|_| keeps_arg(modes, func, i)) {
                         let written = rask_stdlib::mir_metadata::lookup(&func.name).map_or(&func.name, |m| &m.written);
                         out.push((v, Owner::TakeArg(written.clone())));
@@ -1702,19 +1697,21 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         // `o.bag.finish()` with `finish(take self)` and `o` only lent: the
         // call takes a field the caller still owns.
+        let mut gave_away = None;
         if let MirStmtKind::Call { func: f, args, .. } = &stmt.kind {
             let field = args.first().and_then(|a| frame.view_op(a)).filter(|&v| !frame.is_element(v));
             if let Some(v) = field.filter(|_| program.consumes_receiver(f) && keeps_arg(modes, f, 0)) {
                 let owner = frame.region(v).and_then(|r| super::lender(func, r.root, true));
                 if let Some(owner) = owner {
                     found.push(Finding::GaveAwayBorrowed { name: func.views[&v].path.clone(), at: stmt.span, owner, to: Some(f.name.clone()) });
+                    gave_away = Some(v);
                 }
             }
         }
         for (v, into) in frame.stored(stmt, modes, program) {
             // Handing on a field of a value this frame owns moves the field
             // out; `part_moves` checks what reads it after.
-            if moves_a_part(&frame, v) {
+            if moves_a_part(&frame, v) || gave_away == Some(v) {
                 continue;
             }
             if !refilled_by_its_statement(&frame, replaces, v) {
