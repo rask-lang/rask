@@ -41,3 +41,15 @@ test "a vector of mixed any Named" {
     assert describe(items[1]) == "str:abc 9"
     assert describe(items[2]) == "pt:2 6"
 }
+
+test "a string variable behind any Named" {
+    let s = "hello"
+    let a: any Named = s
+    assert a.name() == "str:hello"
+    let o = "owned-heap-string-{s}-xxxxxxxxxxxxxxxxxxxxxxxx"
+    assert describe(o) == "str:owned-heap-string-hello-xxxxxxxxxxxxxxxxxxxxxxxx 144"
+    mut items: Vec<any Named> = Vec.new()
+    let w = "{s}{s}"
+    items.push(w)
+    assert describe(items[0]) == "str:hellohello 30"
+}

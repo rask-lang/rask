@@ -760,23 +760,11 @@ fn collect_vtables(functions: &[MirFunction], mono: &MonoProgram) -> Vec<rask_co
 }
 
 /// A `self` of this type is passed as the value itself, not the address of
-/// an aggregate. An `i64` or a string is; a struct, a borrowed `self`
-/// (`Ptr`) and the tagged layouts aren't.
+/// where it lives: an `i64` or a handle is, a struct, a string or a borrowed
+/// `self` (`Ptr`) isn't. The box holds the value's bytes, so a by-address
+/// `self` is the box's data address as it stands.
 fn self_travels_by_value(ty: &rask_mir::MirType) -> bool {
-    use rask_mir::MirType as T;
-    !matches!(
-        ty,
-        T::Ptr
-            | T::Struct(_)
-            | T::Enum(_)
-            | T::Array { .. }
-            | T::Tuple(_)
-            | T::Option(_)
-            | T::Result { .. }
-            | T::Union(_)
-            | T::SimdVector { .. }
-            | T::InterfaceObject { .. }
-    )
+    !matches!(ty, rask_mir::MirType::Ptr) && !ty.passed_by_address()
 }
 
 /// What the ownership check on MIR finds (v0.8 part B, #2123). A generic
