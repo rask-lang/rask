@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A u128 range above u64::MAX. The interpreter walks it; native counts at
+// 64 bits, so the values after the first are cut short (#2273).
+
+test "an inclusive u128 range near the top" {
+    let top: u128 = 340282366920938463463374607431768211455
+    mut n = 0
+    for i in (top - 2)..=top {
+        n += 1
+    }
+    assert n == 3
+}

@@ -299,7 +299,7 @@ impl Interpreter {
                 if let Some(kind) = self.float_step_loop(iter) {
                     return self.exec_float_step(kind, iter, binding, body, loop_label);
                 }
-                let iter_val = self.eval_expr(iter)?;
+                let mut iter_val = self.eval_expr(iter)?;
 
                 // A range walks by index rather than through its own
                 // `as_sequence()`, the same way native fuses `for i in 0..n`
@@ -381,6 +381,13 @@ impl Interpreter {
                         }
                     }
                     return Ok(Value::Unit);
+                }
+                // A range the counted walk above can't hold (128-bit bounds)
+                // walks through its own `as_sequence`, the body native runs.
+                if crate::interp::is_range(&iter_val) {
+                    iter_val = self
+                        .call_method(iter_val, "as_sequence", vec![], None)
+                        .map_err(|e| RuntimeDiagnostic::new(e, iter.span))?;
                 }
 
                 match iter_val {

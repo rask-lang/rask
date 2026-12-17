@@ -2156,49 +2156,71 @@ impl Interpreter {
                 end,
                 inclusive,
             } => {
-                let start_val = if let Some(s) = start {
-                    match self.eval_expr(s)? {
-                        Value::Int(n, _) => n,
-                        v => {
-                            return Err(RuntimeDiagnostic::new(
-                                RuntimeError::TypeError(format!(
-                                    "range start must be int, got {}",
-                                    v.type_name()
-                                )),
-                                expr.span
-                            ))
-                        }
-                    }
-                } else {
-                    0
-                };
-                let end_val = if let Some(e) = end {
-                    match self.eval_expr(e)? {
-                        Value::Int(n, _) => n,
-                        v => {
-                            return Err(RuntimeDiagnostic::new(
-                                RuntimeError::TypeError(format!(
-                                    "range end must be int, got {}",
-                                    v.type_name()
-                                )),
-                                expr.span
-                            ))
-                        }
-                    }
-                } else {
-                    i64::MAX
+                let start_val = start.as_ref().map(|s| self.eval_expr(s)).transpose()?;
+                let end_val = end.as_ref().map(|e| self.eval_expr(e)).transpose()?;
+                let bound = |v: Option<Value>, what: &str, default: i64| match v {
+                    None => Ok(default),
+                    Some(Value::Int(n, _)) => Ok(n),
+                    Some(v) => Err(RuntimeDiagnostic::new(
+                        RuntimeError::TypeError(format!(
+                            "range {} must be an integer, got {}",
+                            what,
+                            v.type_name()
+                        )),
+                        expr.span,
+                    )),
                 };
                 // `Range<T>` is one ordinary stdlib struct (ctrl.ranges/R6), so
                 // this is the struct value native builds too — the methods in
                 // `stdlib/range.rk` read these fields on either backend.
-                Ok(crate::interp::range_value(
-                    start_val,
-                    end_val,
-                    *inclusive,
-                    1,
-                    false,
-                    end.is_some(),
-                ))
+                match (&start_val, &end_val) {
+                    (Some(Value::Int128(_)), _) | (_, Some(Value::Int128(_))) => {
+                        let wide = |v: Option<Value>, default: i128| match v {
+                            None => Ok(Value::Int128(default)),
+                            Some(Value::Int128(n)) => Ok(Value::Int128(n)),
+                            Some(Value::Int(n, _)) => Ok(Value::Int128(n as i128)),
+                            Some(v) => bound(Some(v), "bound", 0).map(|n| Value::Int128(n as i128)),
+                        };
+                        Ok(crate::interp::range_struct(
+                            wide(start_val, 0)?,
+                            wide(end_val, i128::MAX)?,
+                            Value::Int128(1),
+                            *inclusive,
+                            false,
+                            end.is_some(),
+                        ))
+                    }
+                    (Some(Value::Uint128(_)), _) | (_, Some(Value::Uint128(_))) => {
+                        let wide = |v: Option<Value>, default: u128| match v {
+                            None => Ok(Value::Uint128(default)),
+                            Some(Value::Uint128(n)) => Ok(Value::Uint128(n)),
+                            Some(Value::Int(n, _)) if n >= 0 => Ok(Value::Uint128(n as u128)),
+                            Some(v) => Err(RuntimeDiagnostic::new(
+                                RuntimeError::TypeError(format!(
+                                    "u128 range bound out of range: {}",
+                                    v
+                                )),
+                                expr.span,
+                            )),
+                        };
+                        Ok(crate::interp::range_struct(
+                            wide(start_val, 0)?,
+                            wide(end_val, u128::MAX)?,
+                            Value::Uint128(1),
+                            *inclusive,
+                            false,
+                            end.is_some(),
+                        ))
+                    }
+                    _ => Ok(crate::interp::range_value(
+                        bound(start_val, "start", 0)?,
+                        bound(end_val, "end", i64::MAX)?,
+                        *inclusive,
+                        1,
+                        false,
+                        end.is_some(),
+                    )),
+                }
             }
 
             ExprKind::StructLit { name, type_args, fields, spread } => {
