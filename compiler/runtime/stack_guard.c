@@ -68,6 +68,29 @@ static void set_bounds(char *lo, char *hi, int in_task) {
     rask_stack_limit = tl_bounds.normal;
 }
 
+static size_t stack_scale = 1;
+
+void rask_stack_scale_set(size_t k) {
+    stack_scale = k > 1 ? k : 1;
+}
+
+size_t rask_stack_scale(void) {
+    return stack_scale;
+}
+
+int rask_thread_create(pthread_t *thread, void *(*fn)(void *), void *arg) {
+    if (stack_scale == 1) return pthread_create(thread, NULL, fn, arg);
+    pthread_attr_t attr;
+    size_t size;
+    int err = pthread_attr_init(&attr);
+    if (err != 0) return err;
+    err = pthread_attr_getstacksize(&attr, &size);
+    if (err == 0) err = pthread_attr_setstacksize(&attr, size * stack_scale);
+    if (err == 0) err = pthread_create(thread, &attr, fn, arg);
+    pthread_attr_destroy(&attr);
+    return err;
+}
+
 static void clear_bounds(void) {
     memset(&tl_bounds, 0, sizeof tl_bounds);
     rask_stack_limit = NULL;
@@ -125,6 +148,9 @@ void rask_stack_limit_restore(void) {
 
 #include <sys/mman.h>
 #include <sys/resource.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 
 #define SIGNAL_STACK (64 * 1024)
 // How far below the stack a fault still counts as running off its end.
@@ -195,7 +221,7 @@ static int thread_stack_bounds(char **lo, char **hi) {
 
 // The handler runs on a stack of its own, since the faulting one is full.
 // Tasks run on the thread, so its signal stack serves them too.
-static void guard_init(int main_thread) {
+static void guard_init(void) {
     pthread_once(&handler_once, install_guard_handler);
     char *sig_map = mmap(NULL, SIGNAL_STACK, PROT_READ | PROT_WRITE,
                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -210,8 +236,10 @@ static void guard_init(int main_thread) {
 
     char *lo, *hi;
     if (!thread_stack_bounds(&lo, &hi)) return;
-    if (main_thread) {
 #if defined(__linux__)
+    // `rask_runtime_main` can run off the process's main thread (the
+    // interpreter starts it on one with a bigger stack), so ask which it is.
+    if (getpid() == (pid_t)syscall(SYS_gettid)) {
         // An unlimited main stack has no bottom: it grows until it meets a
         // mapping, so there is nothing to measure a limit from.
         struct rlimit rl;
@@ -219,19 +247,15 @@ static void guard_init(int main_thread) {
         // The C library rounds the main stack's bottom; a page of slack keeps
         // the limit inside what the kernel will actually grow to.
         lo += sysconf(_SC_PAGESIZE);
-#endif
     }
+#endif
     set_bounds(lo, hi, 0);
 }
 
-void rask_stack_guard_main_init(void) {
-    guard_init(1);
-}
-
-// Every other thread that runs Rask code calls this first, and the exit on
-// its way out.
+// Every thread that runs Rask code calls this first, and the exit on its way
+// out (the process's main thread never exits through it).
 void rask_stack_guard_thread_init(void) {
-    guard_init(0);
+    guard_init();
 }
 
 void rask_stack_guard_thread_exit(void) {
@@ -246,7 +270,6 @@ void rask_stack_guard_thread_exit(void) {
 
 #else
 
-void rask_stack_guard_main_init(void) {}
 void rask_stack_guard_thread_init(void) {}
 void rask_stack_guard_thread_exit(void) {
     clear_bounds();

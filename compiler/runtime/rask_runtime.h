@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdarg.h>
+#include <pthread.h>
 
 // Status codes, kind tags and encodings shared with the compiler.
 #include "rask_abi.h"
@@ -113,7 +114,14 @@ void rask_poison_stack(void);
 // `thread` one, and a fiber the `fiber_start` one with its own stack.
 #define RASK_STACK_RESERVE (256 * 1024)
 extern __thread char *rask_stack_limit;
-void rask_stack_guard_main_init(void);
+// How many times its usual size every stack Rask code runs on gets: the
+// threads the runtime starts and the tasks' fibers. 1 natively; the
+// interpreter, which spends far more stack per Rask call, sets more before
+// the program starts.
+void   rask_stack_scale_set(size_t k);
+size_t rask_stack_scale(void);
+// `pthread_create` with the stack scaled.
+int rask_thread_create(pthread_t *thread, void *(*fn)(void *), void *arg);
 void rask_stack_guard_thread_init(void);
 void rask_stack_guard_thread_exit(void);
 // Release a thread's runtime state; the last call a thread makes.

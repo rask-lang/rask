@@ -10419,6 +10419,40 @@ fn a_target_name_emits_the_object_format_it_names() {
     }
 }
 
+// A comptime struct went into a 32-bit program with its fields crossed: the
+// copy paired fields by position in each machine's layout, and layout orders
+// fields by size, so `{ b: usize, c: u64 }` has `c` first on the 64-bit host
+// and `b` first on the target. `c`'s 5000000000 landed in the 32-bit `b` and
+// was rejected as too big for it; a `string` beside a `usize` was rejected as
+// a u64 going into a buffer.
+#[test]
+fn comptime_struct_fields_keep_their_names_on_a_narrower_target() {
+    let dir = std::env::temp_dir().join(format!("rask_ct_narrow_{}_{}", std::process::id(), next_tmp_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("narrow.rk");
+    std::fs::write(
+        &src,
+        "struct Duo { b: usize, c: u64 }\n\
+         struct Named { n: usize, s: string }\n\
+         func duo() -> Duo { return Duo(b: 2, c: 5000000000) }\n\
+         func named() -> Named { return Named(n: 1, s: \"x\") }\n\
+         const DUO = comptime { duo() }\n\
+         const NAMED = comptime { named() }\n\
+         func main() { println(\"{DUO.b} {DUO.c} {NAMED.n} {NAMED.s}\") }\n",
+    )
+    .unwrap();
+    let out = Command::new(rask_binary())
+        .args(["compile", "--dump-mir", "--target", "arm-none"])
+        .arg(&src)
+        .arg("-o")
+        .arg(dir.join("narrow"))
+        .env("RASK_RUNTIME_DIR", runtime_dir())
+        .output()
+        .expect("failed to run rask");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
 // `comptime if cfg.os` answered for the host on every `--target`: the
 // single-file path ran the front end with the host's cfg and built the
 // target's afterwards, for codegen only. And a full triple split on '-' gave

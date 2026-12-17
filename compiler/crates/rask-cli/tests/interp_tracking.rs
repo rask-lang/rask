@@ -77,3 +77,23 @@ fn leak_counts_only_the_programs_blocks() {
         "{err}"
     );
 }
+
+#[test]
+fn leak_report_skips_the_process_wide_string_count() {
+    // Comptime's own strings live in the compiler process; only the program's
+    // block is the program's leak.
+    let out = run("track_leak_comptime_strings.rk", true);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(97), "{err}");
+    assert!(err.contains("1 allocation never released (40 bytes)"), "{err}");
+    assert!(!err.contains("heap string"), "{err}");
+}
+
+#[test]
+fn interpreted_recursion_goes_as_deep_as_native() {
+    // An interpreted call takes about 1 KiB of real stack, so every stack
+    // under `--interp` is scaled to match native's depth.
+    let out = run("interp_deep_recursion.rk", false);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "main 50000\ntask 1500\nthread 1500\n");
+}

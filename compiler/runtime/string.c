@@ -299,7 +299,10 @@ void rask_leak_check(void) {
             live_allocs == 1 ? "" : "s",
             (long long)live_bytes,
             exact ? "" : ", undercounted");
-    if (live_strings > 0) {
+    // The string counter is process-wide like the stats, so it is only told
+    // when the stats are the source; an exact allocator names every block's
+    // line instead.
+    if (!exact && live_strings > 0) {
         fprintf(stderr, "  %lld of them %s a heap string still holding a reference\n",
                 (long long)live_strings, live_strings == 1 ? "is" : "are");
     }

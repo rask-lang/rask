@@ -546,7 +546,7 @@ static RaskTask *task_spawn_thread(RaskTaskFn func, void *env, void *closure_bas
         return t;
     }
 #endif
-    int err = pthread_create(&t->thread, NULL, task_thread_entry, entry);
+    int err = rask_thread_create(&t->thread, task_thread_entry, entry);
     if (err != 0) {
         rask_free(entry);
         // The closure was never run, and the caller still thinks it's theirs.

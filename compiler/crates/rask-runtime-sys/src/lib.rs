@@ -116,6 +116,17 @@ pub unsafe fn run_main(argv: &[*const c_char]) -> c_int {
     rask_runtime_main(argv.len() as c_int, v.as_ptr())
 }
 
+/// Give every stack the runtime starts for Rask code — threads and task
+/// fibers — `k` times its usual size.
+///
+/// # Safety
+/// Before the runtime starts any thread or task.
+pub unsafe fn set_stack_scale(k: usize) {
+    let set = symbol("rask_stack_scale_set").expect("rask_runtime.h declares rask_stack_scale_set");
+    let set: unsafe extern "C" fn(usize) = std::mem::transmute(set);
+    set(k);
+}
+
 /// The runtime's allocator (`RaskAllocator` in `rask_runtime.h`): every
 /// `rask_alloc`, `rask_realloc` and `rask_free` goes through it.
 #[repr(C)]

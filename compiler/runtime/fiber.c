@@ -71,7 +71,9 @@ void __sanitizer_finish_switch_fiber(void *fake_stack_save, const void **bottom_
 // The whole mapping: from the bottom, the guard page, the reserve under the
 // stack limit (stack_guard.c), then FIBER_STACK_SIZE less a page for Rask
 // code.
-#define FIBER_MAP_SIZE (FIBER_STACK_SIZE + RASK_STACK_RESERVE)
+static size_t fiber_map_size(void) {
+    return FIBER_STACK_SIZE * rask_stack_scale() + RASK_STACK_RESERVE;
+}
 
 // ─── The switch ─────────────────────────────────────────────
 //
@@ -254,11 +256,11 @@ static void *stack_get(void) {
 #ifdef MAP_STACK
     flags |= MAP_STACK;
 #endif
-    base = mmap(NULL, FIBER_MAP_SIZE, PROT_READ | PROT_WRITE, flags, -1, 0);
+    base = mmap(NULL, fiber_map_size(), PROT_READ | PROT_WRITE, flags, -1, 0);
     if (base == MAP_FAILED) {
         fprintf(stderr,
-                "rask: out of address space for a task stack (%d KiB each)\n",
-                FIBER_MAP_SIZE / 1024);
+                "rask: out of address space for a task stack (%zu KiB each)\n",
+                fiber_map_size() / 1024);
         abort();
     }
     // The guard: the stack grows down into it.
@@ -276,7 +278,7 @@ static void stack_put(void *base) {
         base = NULL;
     }
     pthread_mutex_unlock(&pool_lock);
-    if (base) munmap(base, FIBER_MAP_SIZE);
+    if (base) munmap(base, fiber_map_size());
 }
 
 // ─── Fibers ─────────────────────────────────────────────────
@@ -303,14 +305,14 @@ void rask_fiber_init_thread(RaskFiber *f) {
 void rask_fiber_init(RaskFiber *f, void (*entry)(void *), void *arg) {
     memset(f, 0, sizeof(*f));
     f->stack = stack_get();
-    char *top = (char *)f->stack + FIBER_MAP_SIZE;
+    char *top = (char *)f->stack + fiber_map_size();
     f->sp = initial_frame(top, entry, arg);
 #ifdef RASK_TSAN
     f->tsan = __tsan_create_fiber(0);
 #endif
 #ifdef RASK_ASAN
     f->asan_bottom = (char *)f->stack + page_size();
-    f->asan_size = FIBER_MAP_SIZE - page_size();
+    f->asan_size = fiber_map_size() - page_size();
 #endif
 #ifdef RASK_VALGRIND
     f->valgrind_id = VALGRIND_STACK_REGISTER((char *)f->stack + page_size(), top);
@@ -362,5 +364,5 @@ void rask_fiber_started(const RaskFiber *self) {
     __sanitizer_finish_switch_fiber(NULL, NULL, NULL);
 #endif
     char *bottom = (char *)self->stack;
-    rask_stack_guard_fiber_start(bottom + page_size(), bottom + FIBER_MAP_SIZE);
+    rask_stack_guard_fiber_start(bottom + page_size(), bottom + fiber_map_size());
 }

@@ -1057,7 +1057,7 @@ void rask_runtime_init(int64_t worker_count) {
     preempt_timer_start(s);
 
     for (int i = 0; i < s->worker_count; i++) {
-        int err = pthread_create(&s->workers[i].thread, NULL, worker_entry, &s->workers[i]);
+        int err = rask_thread_create(&s->workers[i].thread, worker_entry, &s->workers[i]);
         if (err != 0) {
             fprintf(stderr, "rask: failed to create worker thread %d: %d\n",
                     i, err);

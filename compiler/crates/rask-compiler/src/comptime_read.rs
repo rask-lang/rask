@@ -117,6 +117,22 @@ fn gap(what: impl Into<String>) -> String {
     what.into()
 }
 
+/// Each field as laid out on the machine comptime ran on, beside the same
+/// field on the machine the program is for. Layout orders fields by size, so
+/// once a `usize` narrows the two orders differ and position says nothing:
+/// `{ b: usize, c: u64 }` puts `b` first on a 32-bit machine and `c` first on
+/// a 64-bit one.
+fn same_fields<'f>(ran: &'f [FieldLayout], out: &'f [FieldLayout], owner: &str) -> Result<Vec<(&'f FieldLayout, &'f FieldLayout)>, String> {
+    out.iter()
+        .map(|of| {
+            ran.iter()
+                .find(|rf| rf.name == of.name)
+                .map(|rf| (rf, of))
+                .ok_or_else(|| gap(format!("a `{owner}` whose field `{}` comptime's build doesn't have", of.name)))
+        })
+        .collect()
+}
+
 impl<'a, 'c> Reader<'a, 'c> {
     fn new(run: Side<'a, 'c>, prog: Side<'a, 'c>, len: usize) -> Self {
         Reader { run, prog, bytes: vec![0; len], relocs: Vec::new() }
@@ -168,7 +184,7 @@ impl<'a, 'c> Reader<'a, 'c> {
             }
             (MirType::Struct(r), MirType::Struct(o)) => {
                 let (from, to) = (&self.run.mono.struct_layouts[r.id as usize], &self.prog.mono.struct_layouts[o.id as usize]);
-                for (rf, of) in from.fields.iter().zip(&to.fields) {
+                for (rf, of) in same_fields(&from.fields, &to.fields, &to.name)? {
                     self.field(rf, of, src + rf.offset as usize, at + of.offset as usize, &to.name)?;
                 }
             }
@@ -180,7 +196,7 @@ impl<'a, 'c> Reader<'a, 'c> {
                     return Err(gap(format!("a `{}` with no variant tagged {tag}", to.name)));
                 };
                 self.copy(src + from.tag_offset as usize, at + to.tag_offset as usize, width);
-                for (rf, of) in rv.fields.iter().zip(&ov.fields) {
+                for (rf, of) in same_fields(&rv.fields, &ov.fields, &to.name)? {
                     let (roff, ooff) = ((rv.payload_offset + rf.offset) as usize, (ov.payload_offset + of.offset) as usize);
                     self.field(rf, of, src + roff, at + ooff, &to.name)?;
                 }

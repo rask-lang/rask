@@ -241,9 +241,42 @@ pub fn run_main(program: &'static Program, args: &[String]) -> i32 {
         .iter()
         .map(|a| CString::new(a.as_str()).unwrap_or_else(|_| CString::new("?").unwrap()))
         .collect();
-    let ptrs: Vec<*const c_char> = argv.iter().map(|a| a.as_ptr()).collect();
-    // SAFETY: once per process (the CLI runs one program), entry set above.
-    unsafe { rask_runtime_sys::run_main(&ptrs) }
+    // SAFETY: before the runtime starts anything.
+    unsafe { rask_runtime_sys::set_stack_scale(STACK_SCALE) };
+    // The program's main thread too: run it on one with a scaled stack.
+    let main = std::thread::Builder::new()
+        .name("main".to_string())
+        .stack_size(main_stack_bytes() * STACK_SCALE)
+        .spawn(move || {
+            let ptrs: Vec<*const c_char> = argv.iter().map(|a| a.as_ptr()).collect();
+            // SAFETY: once per process (the CLI runs one program), entry set above.
+            unsafe { rask_runtime_sys::run_main(&ptrs) }
+        });
+    match main.map(|t| t.join()) {
+        Ok(Ok(status)) => status,
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        Err(e) => {
+            eprintln!("rask: could not start the program's main thread: {e}");
+            101
+        }
+    }
+}
+
+/// How many times the native stack an interpreted program gets. Each Rask
+/// call costs the interpreter about 1 KiB of its own stack, where a native
+/// frame is tens of bytes; at 32× a recursion native finishes doesn't run out
+/// here. The stacks are reserved address space, touched only as used.
+const STACK_SCALE: usize = 32;
+
+/// The size a native program's main thread gets.
+fn main_stack_bytes() -> usize {
+    const DEFAULT: usize = 8 << 20;
+    let mut rl = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: fills `rl`.
+    if unsafe { libc::getrlimit(libc::RLIMIT_STACK, &mut rl) } != 0 || rl.rlim_cur == libc::RLIM_INFINITY {
+        return DEFAULT;
+    }
+    (rl.rlim_cur as usize).clamp(1 << 20, 64 << 20)
 }
 
 /// Run `program`'s `main` in a child process, as a native binary would run,
