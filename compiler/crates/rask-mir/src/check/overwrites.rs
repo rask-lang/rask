@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use super::{Finding, Frame};
 use crate::analysis::{cfg, uses};
 use crate::operand::BinOp;
-use crate::{BlockId, LinearWrite, LocalId, MirConst, MirOperand, MirRValue, MirStmt, MirStmtKind};
+use crate::{BlockId, LinearWrite, LocalId, MirConst, MirOperand, MirRValue, MirStmt, MirStmtKind, MirType};
 
 /// Byte ranges moved out of a variable along every path: `(v, lo, hi)`.
 type Empty = BTreeSet<(LocalId, u32, u32)>;
@@ -81,7 +81,7 @@ pub(super) fn written_over(
     // Loading a by-pointer `mutate` parameter at offset 0 reads its whole
     // value, which is the parameter itself.
     let field_moved = |moved: LocalId| -> Option<(LocalId, u32, u32)> {
-        let size = rask_layout::size_of(func.local_ty(moved)?, target);
+        let mut size = rask_layout::size_of(func.local_ty(moved)?, target);
         let (mut cur, mut start, mut below) = (moved, 0u32, false);
         let mut seen = HashSet::new();
         while seen.insert(cur) {
@@ -90,16 +90,26 @@ pub(super) fn written_over(
                     rvalue: MirRValue::Field { base: MirOperand::Local(b), byte_offset: Some(o), .. },
                     ..
                 }) => {
-                    // The value handed on is a linear part (`h.c`), not a
-                    // plain value read out of one (`h.c.id`).
-                    if start == 0 && !below && !func.moving_parts.contains_key(&cur) {
+                    // The value handed on is a linear part (`h.c`, or `c` in
+                    // `h.c is Conn as c`), not a plain value read out of one
+                    // (`h.c.id`).
+                    let part = func.moving_parts.contains_key(&cur) || func.parts.iter().any(|p| p.local == cur);
+                    if start == 0 && !below && !part {
                         return None;
                     }
-                    if func.local_ty(*b).is_some_and(|t| t.as_link().is_some()) {
+                    let base_ty = func.local_ty(*b)?;
+                    if base_ty.as_link().is_some() {
                         return None;
                     }
-                    below |= !(frame.by_pointer(*b) && *o == 0);
-                    start += *o;
+                    // Taking the value out of an optional or result empties
+                    // the whole of it: a write puts back its tag too.
+                    if matches!(base_ty, MirType::Option(_) | MirType::Result { .. }) {
+                        start = 0;
+                        size = rask_layout::size_of(base_ty, target);
+                    } else {
+                        below |= !(frame.by_pointer(*b) && *o == 0);
+                        start += *o;
+                    }
                     cur = *b;
                 }
                 Some(MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(b)) }) if !frame.keeps(*dst) => {
