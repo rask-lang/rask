@@ -373,9 +373,9 @@ impl<'a> MirLowerer<'a> {
                 "`try_read`/`try_write` answers an option the checker didn't record".to_string(),
             ))?;
         let MirType::Option(ret_ty) = result_ty.clone() else { unreachable!() };
-        let payload_ty = self
-            .resolve_sync_payload_mir(object)
-            .unwrap_or_else(|| crate::fallback::unknown_type("lower/concurrency:shared_try"));
+        let payload_ty = self.resolve_sync_payload_mir(object).ok_or_else(|| {
+            LoweringError::InvalidConstruct("`try_read`/`try_write` on a box whose payload the checker didn't record".to_string())
+        })?;
 
         let (box_op, _) = self.lower_expr(object)?;
         let (closure_op, closure_ty) = self.lower_expr(f)?;
