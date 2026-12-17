@@ -276,6 +276,27 @@ fn a_new_project_takes_every_everyday_command_with_no_path() {
     assert!(test.all().contains("double"), "the test should have run:\n{test:?}");
 }
 
+/// A folder with `main.rk` and a sub-package directory, and no `rask.toml`,
+/// is a package: `rask run .` built it, but `rask check .` checked each file
+/// alone (`unknown package: pa`) and `rask run . --interp` said
+/// "reading .: Is a directory".
+#[test]
+fn a_folder_without_a_manifest_is_one_package_for_every_command() {
+    let dir = TempDir::new();
+    dir.write("main.rk", "import pa\n\nfunc main() {\n    println(\"{pa.pick()}\")\n}\n");
+    fs::create_dir(dir.path().join("pa")).unwrap();
+    dir.write("pa/a.rk", "public func pick() -> i64 {\n    return 7\n}\n");
+
+    let check = rask_in(dir.path(), &["check", "."]);
+    assert_eq!(check.code, 0, "{check:?}");
+    let check = rask_in(dir.path(), &["check"]);
+    assert_eq!(check.code, 0, "{check:?}");
+    for args in [&["run", "."][..], &["run", ".", "--interp"]] {
+        let run = rask_in(dir.path(), args);
+        assert_eq!((run.code, run.stdout.as_str()), (0, "7\n"), "`rask {}`:\n{run:?}", args.join(" "));
+    }
+}
+
 /// `rask help` led with `compile`, `targets` and `bindc`, left `check` out
 /// entirely, and filed `test`, `init` and `lint` under later headings. The
 /// first section is now the everyday loop.

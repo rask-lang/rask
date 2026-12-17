@@ -252,18 +252,24 @@ pub fn detect_package(file_path: &str) -> Result<Option<PackageContext>, rask_re
     let path = Path::new(file_path);
     // A directory is the package itself, not a file inside one. Taking
     // `parent()` of `app/` looked one level too far up and found whatever
-    // `build.rk` happened to be above it — usually none, so a command handed a
-    // package directory fell through to reading it as a single file.
-    let file_dir = if path.is_dir() {
-        path.to_path_buf()
+    // `build.rk` happened to be above it.
+    if path.is_dir() {
+        // A directory inside a package (`rask check` run from `app/pa`) is
+        // that package. Outside any, the directory is a zero-dependency package
+        // of its own, which needs no `rask.toml` (struct.build/PK4), the way
+        // `rask build` takes it. Requiring a manifest checked the package
+        // `rask build` compiles as loose files, failing its imports of its own
+        // sub-packages.
+        let root = find_project_root(path)
+            .unwrap_or_else(|| path.canonicalize().unwrap_or_else(|_| path.to_path_buf()));
+        return discover_package(&root);
+    }
+    let Some(dir) = path.parent() else { return Ok(None) };
+    let file_dir = if dir.as_os_str().is_empty() {
+        let Ok(cwd) = std::env::current_dir() else { return Ok(None) };
+        cwd
     } else {
-        let Some(dir) = path.parent() else { return Ok(None) };
-        if dir.as_os_str().is_empty() {
-            let Ok(cwd) = std::env::current_dir() else { return Ok(None) };
-            cwd
-        } else {
-            dir.to_path_buf()
-        }
+        dir.to_path_buf()
     };
 
     let Some(project_root) = find_project_root(&file_dir) else { return Ok(None) };
