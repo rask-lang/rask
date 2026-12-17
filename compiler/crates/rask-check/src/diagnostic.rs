@@ -2824,7 +2824,7 @@ impl ToDiagnostic for crate::TypeError {
 
             ForMutateOverRack { found, span } => {
                 Diagnostic::error(format!("`for mutate` over a `{}`", found))
-                    .with_code("E0914")
+                    .with_code("E0998")
                     .with_primary(*span, "this loop gives links, which already write their nodes")
                     .with_fix("drop `mutate`: `for n in rack { n.field = v }` writes each node")
                     .with_why(
