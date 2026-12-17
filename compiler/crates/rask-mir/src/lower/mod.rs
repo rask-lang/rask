@@ -2227,9 +2227,15 @@ impl<'a> MirContext<'a> {
     /// lowered, its owner's included: one its instance binds, or one it
     /// declares. Read from the declarations, never the spelling, so `Output`
     /// in `map_all<Item, Output>` counts as surely as `T` (#1566).
+    ///
+    /// An instance binds every word of its `extend` header, so
+    /// `extend Sequence<StringSlice>` binds `StringSlice` too. A word that
+    /// names a declared type is that type, as `rask_check::header_type_params`
+    /// rules for the checker.
     pub(crate) fn is_own_type_param(&self, name: &str) -> bool {
-        self.instance_args.is_some_and(|(bindings, _)| bindings.iter().any(|b| b.param == name))
-            || self.type_params.iter().chain(self.owner_bounds).any(|p| p.name == name)
+        self.instance_args.is_some_and(|(bindings, _)| {
+            bindings.iter().any(|b| b.param == name) && self.type_defs.get_type_id(name).is_none()
+        }) || self.type_params.iter().chain(self.owner_bounds).any(|p| p.name == name)
     }
 
     /// Whether `ty` still mentions one of this function's own type
