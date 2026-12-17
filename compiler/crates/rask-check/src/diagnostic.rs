@@ -2046,6 +2046,22 @@ impl ToDiagnostic for crate::TypeError {
                     )
             }
 
+            ComptimeIfReadsRuntime { name, span } => {
+                Diagnostic::error(format!(
+                    "a `comptime if` can't read `{name}`: its value is only known at run time"
+                ))
+                    .with_code("E0999")
+                    .with_primary(*span, format!("`{name}` is a run-time value"))
+                    .with_fix(format!(
+                        "test `{name}` with a plain `if`, or decide on the loop item, a module \
+                         const or a `reflect` answer"
+                    ))
+                    .with_why(
+                        "inside a `comptime for` each `comptime if` is settled while the loop \
+                         unrolls, one copy per item, before the program runs [ctrl.comptime/CT56]",
+                    )
+            }
+
             DynamicFieldNameNotComptime { span } => {
                 Diagnostic::error("the field name in `value.(…)` isn\'t known at compile time")
                     .with_code("E0385")

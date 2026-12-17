@@ -2022,6 +2022,16 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// ctrl.comptime: inside a `comptime for`, a `comptime if` is decided per
+    /// item while the loop unrolls, so its condition can read the item, module
+    /// consts, literals and `reflect` answers, not a value the program only
+    /// has at run time.
+    #[error("a `comptime if` can't read `{name}`: its value is only known at run time")]
+    ComptimeIfReadsRuntime {
+        name: String,
+        span: Span,
+    },
+
     /// std.collections/V1 (#310): an index expression `c[i]` whose index type
     /// doesn't match what the container accepts.
     #[error("cannot index {container} with {found}")]
@@ -2319,6 +2329,7 @@ impl TypeError {
             | GuardElseMustDiverge { .. }
             | GuardNeverFails { .. }
             | ReflectItemNotUnrolled { .. }
+            | ComptimeIfReadsRuntime { .. }
             | DuplicateConformance { .. }
             | ForeignCoreConformance { .. }
             | AmbiguousConformance { .. }
