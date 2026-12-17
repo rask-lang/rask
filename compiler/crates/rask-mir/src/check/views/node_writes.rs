@@ -153,13 +153,9 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let views = views_of(func, &program.view_captures);
 
     let mut defs: HashMap<LocalId, Vec<Option<LocalId>>> = HashMap::new();
-    let mut addr_of: HashMap<LocalId, LocalId> = HashMap::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         let (dst, from) = match &stmt.kind {
-            MirStmtKind::Assign { dst, rvalue: MirRValue::Ref(l) } => {
-                addr_of.insert(*dst, *l);
-                continue;
-            }
+            MirStmtKind::Assign { rvalue: MirRValue::Ref(_), .. } => continue,
             MirStmtKind::Assign { dst, rvalue } => (*dst, followed(rvalue)),
             // A call that answers a link got it from what it was handed:
             // `insert` from its rack, an element read from the list
@@ -205,6 +201,36 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
     };
 
+    // The view link an argument reads its node through, and whether the
+    // argument is an address into that node rather than a value copied out
+    // of it: `_3 = p + 8` is the node's field, `q = p.pos` a copy of it.
+    let mut rvalues: HashMap<LocalId, Vec<&MirRValue>> = HashMap::new();
+    for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+        if let MirStmtKind::Assign { dst, rvalue } = &stmt.kind {
+            rvalues.entry(*dst).or_default().push(rvalue);
+        }
+    }
+    let reached_view = |start: LocalId| -> Option<(LocalId, bool)> {
+        let mut l = start;
+        let mut by_address = false;
+        for _ in 0..32 {
+            if is_link(l) && views.contains_key(&l) {
+                return Some((l, by_address));
+            }
+            let from = match rvalues.get(&l).map(Vec::as_slice) {
+                Some([MirRValue::BinaryOp { op: crate::operand::BinOp::Add, left: MirOperand::Local(x), .. }])
+                | Some([MirRValue::Ref(x)]) => {
+                    by_address = true;
+                    *x
+                }
+                Some([rv]) => followed(rv)?,
+                _ => return None,
+            };
+            l = from;
+        }
+        None
+    };
+
     let mut found = Vec::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         match &stmt.kind {
@@ -229,16 +255,27 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 found.push(Finding::NodeWriteNeedsWritableRack { link, rack, lent_as: None, of_closure: false, at: stmt.span });
             }
             // Lending a view as `mutate` or `deleting` (`heal(mutate p)`, or
-            // a `mutate self` method called on it) is the same write.
+            // a `mutate self` method called on it) is the same write. So is
+            // lending a part of the node: `p.inner.bump()` hands the
+            // method the field's address, and `p.kids.push(k)` the list's
+            // handle, whose buffer the node shares.
             MirStmtKind::Call { func: callee, args, .. } => {
                 let callee_modes = modes.get(&callee.name);
                 let deleting = program.deleting.get(&callee.name);
+                let stdlib = rask_stdlib::mir_metadata::lookup(&callee.name).filter(|m| m.takes_self);
                 for (i, a) in args.iter().enumerate() {
                     let MirOperand::Local(a) = a else { continue };
-                    let Some(&l) = addr_of.get(a) else { continue };
                     let lends = callee_modes.and_then(|m| m.get(i)) == Some(&ParamMode::Mutate)
-                        || deleting.and_then(|d| d.get(i)).copied().unwrap_or(false);
-                    if !lends || !is_link(l) || !views.contains_key(&l) {
+                        || deleting.and_then(|d| d.get(i)).copied().unwrap_or(false)
+                        || (callee_modes.is_none() && i == 0 && stdlib.is_some_and(|m| m.mutate_self));
+                    if !lends {
+                        continue;
+                    }
+                    let Some((l, by_address)) = reached_view(*a) else { continue };
+                    let shares_node = by_address
+                        || is_link(*a)
+                        || matches!(func.local_ty(*a), Some(MirType::Container(_)));
+                    if !shares_node {
                         continue;
                     }
                     let Some(link) = frame.name_of(l) else { continue };
