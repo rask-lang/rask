@@ -1021,6 +1021,14 @@ fn sever_racks_within(value: &Value, seen: &mut std::collections::HashSet<usize>
     }
 }
 
+/// Every live node, as links, in slot order (mem.racks/RK12): what
+/// `rack.nodes()` hands back and what `for n in rack` walks.
+pub fn links_of(rack: &Arc<Mutex<RackData>>) -> Vec<Value> {
+    let rack = rack.lock().unwrap();
+    let rack_id = rack.rack_id;
+    rack.live_nodes().into_iter().map(|node| Value::Link { rack_id, node }).collect()
+}
+
 /// Deep-copy a rack, rewriting every edge inside the copy to point at the copy.
 ///
 /// This is the delete-time fixup's machinery pointed at a different job. Delete

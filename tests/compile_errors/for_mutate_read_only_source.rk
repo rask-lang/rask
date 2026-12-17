@@ -9,6 +9,7 @@
 // its values are its keys, so there is nothing to change in place anyway.
 
 import sequence.Sequence
+import memory.Rack
 
 struct Bag {
     items: Vec<i64>
@@ -61,4 +62,27 @@ func replace_in_a_set() {
     s.insert("a")
     s.remove("a")
     s.insert("b")
+}
+
+struct Cell {
+    n: i64
+}
+
+// A rack's loop gives links, which already write their nodes; `mutate`
+// would only let the body point the binding at another node (#2326).
+func over_a_rack() {
+    mut r: Rack<Cell> = Rack.new()
+    r.insert(Cell(n: 1))
+    // ERROR: a rack's links already write their nodes [E0914]
+    for mutate c in r {
+        c.n = 2
+    }
+}
+
+func write_through_a_racks_links() {
+    mut r: Rack<Cell> = Rack.new()
+    r.insert(Cell(n: 1))
+    for c in r {
+        c.n = 2
+    }
 }

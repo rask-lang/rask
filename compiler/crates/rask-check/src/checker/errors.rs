@@ -876,6 +876,13 @@ pub enum TypeError {
         through_as_sequence: bool,
         span: Span,
     },
+    /// `for mutate h in rack`. The loop gives links, which write their nodes
+    /// without `mutate` (#2326).
+    #[error("`for mutate` over a `{found}`, whose links already write their nodes")]
+    ForMutateOverRack {
+        found: Type,
+        span: Span,
+    },
     /// `break 42` from a `while` or a `for` (ctrl.flow/CF20, CF21).
     ///
     /// Those forms are statements — when the condition goes false there is
@@ -2205,6 +2212,7 @@ impl TypeError {
             | ForceUnwrapOnNonOptional { found, .. }
             | NotIterable { found, .. }
             | ForMutateReadOnlySource { found, .. }
+            | ForMutateOverRack { found, .. }
             | NotOnOptional { found, .. }
             | DerefOptionalPointer { found, .. }
             | PresenceTestOnResult { found, .. }

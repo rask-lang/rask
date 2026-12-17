@@ -76,6 +76,13 @@ impl TypeChecker {
     pub(super) fn validate_for_mutate_sources(&mut self) {
         for (node, ty, span) in std::mem::take(&mut self.pending_for_mutate) {
             let resolved = self.resolve_named(&self.ctx.apply(&ty));
+            // A rack's loop hands out links, and a link already writes the
+            // node it names. `mutate` would only let the body point the
+            // binding at another node, which changes nothing in the rack.
+            if self.generic_base_name(&resolved) == Some("Rack") {
+                self.errors.push(TypeError::ForMutateOverRack { found: resolved, span });
+                continue;
+            }
             let through_as_sequence = self.sequence_coercions.contains_key(&node);
             let read_only = through_as_sequence
                 || matches!(self.sequence_element(&resolved), Some((_, ParamMode::Borrow)));

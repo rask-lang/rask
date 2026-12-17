@@ -511,6 +511,11 @@ impl Interpreter {
                         Ok(Value::Unit)
                     }
                     Value::Vec(ref v) => self.exec_vec_loop(iter, &v, binding, body, loop_label),
+                    // A rack walks its links, as `rack.nodes()` gives them (#2326).
+                    Value::Rack(ref r) => {
+                        let links = std::sync::Arc::new(std::sync::Mutex::new(crate::value::VecData::new(crate::rack::links_of(r))));
+                        self.exec_vec_loop(iter, &links, binding, body, loop_label)
+                    }
                     // type.sequence/SEQ6: a Sequence is a function taking a
                     // yield. Iterating one is calling it — the loop hands over a
                     // yield that runs the body and answers whether to continue,
