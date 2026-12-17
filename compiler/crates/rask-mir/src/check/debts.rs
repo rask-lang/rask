@@ -44,10 +44,12 @@ impl Owed {
         before
     }
 
-    /// `d` turned out to hold nothing: nothing owed, nothing paid.
+    /// `d` holds nothing: nothing owed, nothing paid. A test found it
+    /// empty, or `none` was stored in it.
     fn settle(&mut self, d: usize) {
         self.all.remove(&d);
         self.some.remove(&d);
+        self.paid.remove(&d);
     }
 
     fn join(&mut self, other: &Owed) -> bool {
@@ -114,8 +116,14 @@ pub(super) fn unpaid(
                     }
                 }
             }
-            for d in refilled(func, stmt) {
-                owed.owe(d);
+            if let Some((write, ds)) = refilled(func, stmt) {
+                for d in ds {
+                    if write.holds_nothing {
+                        owed.settle(d);
+                    } else {
+                        owed.owe(d);
+                    }
+                }
             }
         }
         match &block.terminator.kind {
@@ -220,20 +228,22 @@ pub(super) fn unpaid(
     found
 }
 
-/// The debts a store refills: `s.c = Conn(id: 9)` after `s.c` was paid, or
-/// after the `none` arm found it empty, owes `s.c` again.
-fn refilled(func: &crate::MirFunction, stmt: &MirStmt) -> Vec<usize> {
-    let MirStmtKind::Store { value: MirOperand::Local(v), .. } = &stmt.kind else { return Vec::new() };
-    let Some(write) = func.linear_writes.iter().find(|w| w.value == Some(*v) && w.at == stmt.span) else {
-        return Vec::new();
-    };
+/// The debts a store writes over. `s.c = Conn(id: 9)` after `s.c` was
+/// paid, or after the `none` arm found it empty, owes `s.c` again. Storing
+/// `none` (`s.c = none`, or what `take s.c` leaves behind) makes it hold
+/// nothing: neither owed nor paid, so handing `s` on after it is fine.
+fn refilled<'f>(func: &'f crate::MirFunction, stmt: &MirStmt) -> Option<(&'f crate::LinearWrite, Vec<usize>)> {
+    let MirStmtKind::Store { value: MirOperand::Local(v), .. } = &stmt.kind else { return None };
+    let write = func.linear_writes.iter().find(|w| w.value == Some(*v) && w.at == stmt.span)?;
     let under = format!("{}.", write.shown);
-    func.field_debts
+    let ds = func
+        .field_debts
         .iter()
         .enumerate()
         .filter(|(_, d)| d.shown == write.shown || d.shown.starts_with(&under))
         .map(|(d, _)| d)
-        .collect()
+        .collect();
+    Some((write, ds))
 }
 
 /// The variable, or the part of one, that `op` holds.

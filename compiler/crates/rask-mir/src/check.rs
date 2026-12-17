@@ -1874,6 +1874,10 @@ fn move_frame<'a>(func: &'a MirFunction, modes: &'a Modes) -> Frame<'a> {
                 continue;
             }
             let place = match rvalue {
+                // What `take s.c` took belongs to its temporary: the payload
+                // read back out of it is no longer a part of `s`, and paying
+                // `s.c` for it paid twice.
+                MirRValue::Field { base: MirOperand::Local(b), .. } if func.taking_temps.contains(b) => None,
                 MirRValue::Field { base: MirOperand::Local(b), field_index, .. } => {
                     frame.path_of.get(b).cloned().or_else(|| var(&frame, *b).map(|v| (v, Vec::new()))).map(
                         |(v, mut path)| {

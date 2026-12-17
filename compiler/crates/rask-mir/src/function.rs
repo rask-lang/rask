@@ -160,6 +160,10 @@ pub struct LinearWrite {
     /// The tags under which the place, an optional or an enum, holds nothing
     /// to consume: `none`, `Ev.Idle`. A path that tested for one may write.
     pub empty_tags: Vec<u64>,
+    /// The store writes `none`: the place holds nothing to consume after
+    /// it. `take self.link` ends this way, and the field it read out isn't
+    /// owed again.
+    pub holds_nothing: bool,
 }
 
 /// What a place is reached through, as written.

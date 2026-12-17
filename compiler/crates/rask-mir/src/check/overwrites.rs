@@ -81,7 +81,9 @@ pub(super) fn written_over(
                     // The value handed on is a linear part (`h.c`, or `c` in
                     // `h.c is Conn as c`), not a plain value read out of one
                     // (`h.c.id`).
-                    let part = func.moving_parts.contains_key(&cur) || func.parts.iter().any(|p| p.local == cur);
+                    let part = func.moving_parts.contains_key(&cur)
+                        || func.parts.iter().any(|p| p.local == cur)
+                        || func.taking_temps.contains(&cur);
                     if start == 0 && !below && !part {
                         return None;
                     }
@@ -291,6 +293,12 @@ pub(super) fn written_over(
                     fill(empty, part);
                     empty.insert(part);
                 }
+            }
+            // `take h.c` reads the field into a temporary that owns it from
+            // here on: the field's bytes are empty until the `none` lands.
+            if let Some(part) = uses::stmt_def(stmt).filter(|d| func.taking_temps.contains(d)).and_then(field_moved) {
+                fill(empty, part);
+                empty.insert(part);
             }
             if let Some(d) = uses::stmt_def(stmt) {
                 fill(empty, (d, 0, WHOLE));

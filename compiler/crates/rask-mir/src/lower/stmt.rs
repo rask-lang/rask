@@ -158,7 +158,7 @@ impl<'a> MirLowerer<'a> {
     /// check follows: a field, a `mutate` parameter, a link's or an
     /// element's field. The check refuses it unless the old value was moved
     /// out first (#2222). A whole element (`v[i] = x`) is E0823's.
-    fn note_linear_write(&mut self, target: &Expr, value: &MirOperand) {
+    fn note_linear_write(&mut self, target: &Expr, value: &MirOperand, holds_nothing: bool) {
         let tracked = match &target.kind {
             ExprKind::Field { .. } => true,
             ExprKind::Ident(name) => self.meta(name).is_some_and(|m| m.assigns_through),
@@ -206,7 +206,7 @@ impl<'a> MirLowerer<'a> {
         let at = self.builder.current_span();
         let mut parts = Vec::new();
         self.linear_parts(&ty, 0, &mut parts);
-        self.builder.note_linear_write(crate::LinearWrite { value, at, shown, consume, through, parts, empty_tags });
+        self.builder.note_linear_write(crate::LinearWrite { value, at, shown, consume, through, parts, empty_tags, holds_nothing });
     }
 
     /// The byte ranges of a `ty` at `base` that hold something to consume.
@@ -968,7 +968,7 @@ impl<'a> MirLowerer<'a> {
                     Some(pt) => self.wrap_for_option_place(val_op, val_ty, pt),
                     None => (val_op, val_ty),
                 };
-                self.note_linear_write(target, &val_op);
+                self.note_linear_write(target, &val_op, matches!(value.kind, ExprKind::None));
                 // The container this place *held* is about to be nobody's, and
                 // its records name it by address on every target it points at.
                 // Drop them before the store — a target deleted later would
