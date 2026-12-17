@@ -573,6 +573,11 @@ impl<'a> Frame<'a> {
             if self.region(l).is_some() || self.view_in(l).is_some() {
                 return None;
             }
+            // A link names a node the rack owns: handing the link on frees
+            // nothing, so `a.kids.push(a)` leaves `a.kids` where it was.
+            if self.func.local_ty(l).is_some_and(|t| t.as_link().is_some()) {
+                return None;
+            }
             let what = self.name_of(l)?;
             Some((Region { root: l, off: 0, len: u32::MAX }, what))
         };

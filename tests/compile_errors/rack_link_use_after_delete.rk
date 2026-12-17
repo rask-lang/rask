@@ -95,12 +95,12 @@ func unrelated_link_survives_a_named_delete() {
 
 // A plain link parameter is no exception: the caller lent it, and a delete
 // this body picked itself may well be its node (#2161).
-func param_link_after_loop_delete(deleting rack: Rack<Node>, a: Link<Node>) {
+func param_link_after_loop_delete(deleting rack: Rack<Node>, lent: Link<Node>) {
     for n in rack.nodes() {
         rack.delete(n)
         break
     }
-    println("{a.name}")         // ERROR: E0328 — `a`'s node may be gone
+    println("{lent.name}")         // ERROR: E0328 — `lent`'s node may be gone
 }
 
 func wipe(deleting racks: Vec<Rack<Node>>) {
@@ -108,9 +108,9 @@ func wipe(deleting racks: Vec<Rack<Node>>) {
 }
 
 // The same delete one call away: `deleting` says nodes may go.
-func param_link_after_deleting_call(deleting racks: Vec<Rack<Node>>, a: Link<Node>) {
+func param_link_after_deleting_call(deleting racks: Vec<Rack<Node>>, lent: Link<Node>) {
     wipe(deleting racks)
-    println("{a.name}")         // ERROR: E0328 — `a`'s node may be gone
+    println("{lent.name}")         // ERROR: E0328 — `lent`'s node may be gone
 }
 
 func main() {
