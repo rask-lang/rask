@@ -19,7 +19,34 @@ fn link_deleted_diagnostic(
     use_span: rask_ast::Span,
     maybe: bool,
     revoked: bool,
+    gone: Option<(&str, bool)>,
 ) -> Diagnostic {
+    // The whole rack was handed away or freed (#2211): name it.
+    if let Some((rack, freed)) = gone {
+        let went = if freed { "freed" } else { "given away" };
+        let headline = if maybe {
+            format!("`{name}` may name a node of `{rack}`, which was {went} — possible use after free")
+        } else {
+            format!("`{name}` names a node of `{rack}`, which was {went} — this is a use after free")
+        };
+        let primary = if maybe {
+            format!("`{rack}` is gone on at least one path reaching here, and its nodes with it")
+        } else {
+            format!("`{name}` may point at freed memory from here on")
+        };
+        let secondary = if freed {
+            format!("this frees `{rack}` and every node in it")
+        } else {
+            format!("this hands `{rack}` on, and its new owner can delete any node in it")
+        };
+        return Diagnostic::error(headline)
+            .with_code("E0328")
+            .with_primary(use_span, primary)
+            .with_secondary(deleted_at, secondary)
+            .with_help(format!("read what you need through `{name}` before this line"))
+            .with_fix(format!("move the reads above the line that gives `{rack}` away, or lend `{rack}` instead of handing it on"))
+            .with_why("a `Link<T>` points into its rack, and whoever owns the rack decides when its nodes are freed. Once the rack is handed on, a local link into it can't be trusted [mem.parameters/PM9]");
+    }
     let headline = if maybe || revoked {
         format!("`{}` may name a deleted node — possible use after free", name)
     } else {
@@ -43,40 +70,6 @@ fn link_deleted_diagnostic(
         .with_help("read what you need before the delete, or keep the reference in a field so the rack can null it")
         .with_fix("move the reads above the delete, or keep the link in a `Link<T>?` field")
         .with_why("a `Link<T>` is a pointer to a node, and `delete` frees the node — so every name for it dies at once. A field can survive, because the rack nulls it and the `?` makes you check; a local can't be reached by the rack, so the compiler proves here that you never follow one")
-}
-
-/// A local link used after its whole rack was handed away (#2211).
-fn link_rack_gone_diagnostic(
-    name: &str,
-    rack: &str,
-    freed: bool,
-    gone_at: rask_ast::Span,
-    use_span: rask_ast::Span,
-    maybe: bool,
-) -> Diagnostic {
-    let went = if freed { "freed" } else { "given away" };
-    let headline = if maybe {
-        format!("`{name}` may name a node of `{rack}`, which was {went} — possible use after free")
-    } else {
-        format!("`{name}` names a node of `{rack}`, which was {went} — this is a use after free")
-    };
-    let primary = if maybe {
-        format!("`{rack}` is gone on at least one path reaching here, and its nodes with it")
-    } else {
-        format!("`{name}` may point at freed memory from here on")
-    };
-    let secondary = if freed {
-        format!("this frees `{rack}` and every node in it")
-    } else {
-        format!("this hands `{rack}` on, and its new owner can delete any node in it")
-    };
-    Diagnostic::error(headline)
-        .with_code("E0328")
-        .with_primary(use_span, primary)
-        .with_secondary(gone_at, secondary)
-        .with_help(format!("read what you need through `{name}` before this line"))
-        .with_fix(format!("move the reads above the line that gives `{rack}` away, or lend `{rack}` instead of handing it on"))
-        .with_why("a `Link<T>` points into its rack, and whoever owns the rack decides when its nodes are freed. Once the rack is handed on, a local link into it can't be trusted [mem.parameters/PM9]")
 }
 
 impl ToDiagnostic for crate::check::error::OwnershipError {
@@ -142,35 +135,35 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
             }
 
             UseAfterMove { name, moved_at, reason: crate::check::error::MoveReason::LinkRackGone { rack, freed } } => {
-                link_rack_gone_diagnostic(name, rack, *freed, *moved_at, self.span, false)
+                link_deleted_diagnostic(name, *moved_at, self.span, false, false, Some((rack, *freed)))
             }
 
             UseAfterMaybeMove { name, moved_at, reason: crate::check::error::MoveReason::LinkRackGone { rack, freed } } => {
-                link_rack_gone_diagnostic(name, rack, *freed, *moved_at, self.span, true)
+                link_deleted_diagnostic(name, *moved_at, self.span, true, false, Some((rack, *freed)))
             }
 
             UseAfterMove { name, moved_at, reason }
                 if matches!(reason, crate::check::error::MoveReason::LinkDeleted) =>
             {
-                link_deleted_diagnostic(name, *moved_at, self.span, false, false)
+                link_deleted_diagnostic(name, *moved_at, self.span, false, false, None)
             }
 
             UseAfterMaybeMove { name, moved_at, reason }
                 if matches!(reason, crate::check::error::MoveReason::LinkDeleted) =>
             {
-                link_deleted_diagnostic(name, *moved_at, self.span, true, false)
+                link_deleted_diagnostic(name, *moved_at, self.span, true, false, None)
             }
 
             UseAfterMove { name, moved_at, reason }
                 if matches!(reason, crate::check::error::MoveReason::LinkRevoked) =>
             {
-                link_deleted_diagnostic(name, *moved_at, self.span, false, true)
+                link_deleted_diagnostic(name, *moved_at, self.span, false, true, None)
             }
 
             UseAfterMaybeMove { name, moved_at, reason }
                 if matches!(reason, crate::check::error::MoveReason::LinkRevoked) =>
             {
-                link_deleted_diagnostic(name, *moved_at, self.span, true, true)
+                link_deleted_diagnostic(name, *moved_at, self.span, true, true, None)
             }
 
             MutableCaptureConflict { name, holder, captured_at, second_closure } => {
