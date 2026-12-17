@@ -6149,6 +6149,10 @@ impl<'a> MirLowerer<'a> {
             return Ok(r);
         }
 
+        if matches!(method.as_str(), "try_read" | "try_write") && args.len() == 1 && self.is_shared_expr(object) {
+            return self.lower_shared_try(expr, object, method == "try_write", &args[0].expr);
+        }
+
         // A bare `box.lock()` / `.read()` / `.write()` whose value is used
         // directly, with nothing chained onto it. `sync_guard` only fires when
         // the guard is the *object* of a trailing field or method access, so
@@ -7628,16 +7632,13 @@ impl<'a> MirLowerer<'a> {
             // A `Local` box takes nothing, so both verbs are the same call: the
             // slot's address. `read` versus `write` is intent the reader can
             // see, not a different operation here.
-            (SharedStrategy::Local, "read" | "write" | "try_read" | "try_write") => {
+            (SharedStrategy::Local, "read" | "write") => {
                 ("rask_cell_get", same_as("read"), CallAbi::BOX_PAYLOAD)
             }
             // Every strategy's clone hands back another handle on the same
             // cell, so the receiver is borrowed and the result is the caller's.
             (SharedStrategy::Local, "clone") => ("rask_cell_clone", clone_shape(), CallAbi::DIRECT),
-            (SharedStrategy::Mutex, "try_read" | "try_write") => ("rask_mutex_try_lock_ptr", same_as("read"), CallAbi::DIRECT),
             (SharedStrategy::Mutex, "clone") => ("rask_mutex_clone", clone_shape(), CallAbi::DIRECT),
-            (SharedStrategy::Readers, "try_read") => ("rask_shared_try_read_ptr", same_as("read"), CallAbi::DIRECT),
-            (SharedStrategy::Readers, "try_write") => ("rask_shared_try_write_ptr", same_as("read"), CallAbi::DIRECT),
             (SharedStrategy::Readers, "clone") => ("rask_shared_clone_i64", clone_shape(), CallAbi::DIRECT),
             // `get`/`set`/`replace`/`take` exist under every strategy (CE6),
             // each the declared `Shared` verb over that strategy's runtime.

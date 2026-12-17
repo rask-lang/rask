@@ -21,9 +21,13 @@ func main() {
     // ERROR: E0900 — whatever the strategy
     let c: i64 = local.read(|v| { return v * 4 })
 
+    // ERROR: E0912 — `try_write` lends the payload for writing: `|mutate v: i64|`
+    let g = mutexed.try_write(|v| { return v }) ?? 0
+
     // The forms that exist, which must still compile:
     let d = with readers.read() as v { v * 2 }
     let e = with mutexed.write() as v { v * 3 }
     let f = readers.try_read(|v| { return v }) ?? 0
-    println("{a} {b} {c} {d} {e} {f}")
+    let h = mutexed.try_write(|mutate v: i64| { v = v + 1; return v }) ?? 0
+    println("{a} {b} {c} {d} {e} {f} {g} {h}")
 }

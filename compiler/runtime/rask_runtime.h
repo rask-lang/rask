@@ -1799,7 +1799,7 @@ int64_t rask_mutex_new_ptr(int64_t data_ptr, int64_t data_size, const int32_t *o
 int64_t rask_mutex_acquire(int64_t mutex);
 void    rask_mutex_release(int64_t mutex);
 int64_t rask_mutex_data(int64_t mutex);
-int64_t rask_mutex_try_lock_ptr(int64_t mutex, int64_t closure);
+int64_t rask_mutex_try_acquire(int64_t mutex);
 int64_t rask_shared_read_acquire(int64_t shared);
 int64_t rask_shared_write_acquire(int64_t shared);
 int64_t rask_shared_data(int64_t shared);
@@ -1876,8 +1876,8 @@ int64_t rask_mutex_get(int64_t mutex);
 void    rask_mutex_set(int64_t mutex, int64_t data_ptr);
 void    rask_mutex_replace(int64_t mutex, int64_t data_ptr, int64_t out);
 void    rask_mutex_take(int64_t mutex, int64_t out);
-int64_t rask_shared_try_read_ptr(int64_t shared, int64_t closure);
-int64_t rask_shared_try_write_ptr(int64_t shared, int64_t closure);
+int64_t rask_shared_try_read_acquire(int64_t shared);
+int64_t rask_shared_try_write_acquire(int64_t shared);
 
 // Pointer-based channel wrappers for aggregate element types.
 // `cut_on_crossing`: an element may carry a rack, in plain sight or inside an

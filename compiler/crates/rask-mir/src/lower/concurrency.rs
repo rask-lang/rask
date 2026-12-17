@@ -87,6 +87,21 @@ impl SharedStrategy {
         }
     }
 
+    /// What `try_read`/`try_write` take access through: the payload's address
+    /// with the lock held, or 0 when someone else holds it (R3). `None` for
+    /// `Local`, which takes no lock and so always gets in.
+    pub(super) fn try_acquire(self, write: bool) -> Option<Mint> {
+        match self {
+            SharedStrategy::Local => None,
+            SharedStrategy::Mutex => Some(Mint::like("rask_mutex_try_acquire", "Shared_read")),
+            SharedStrategy::Readers => Some(if write {
+                Mint::like("rask_shared_try_write_acquire", "Shared_read")
+            } else {
+                Mint::like("rask_shared_try_read_acquire", "Shared_read")
+            }),
+        }
+    }
+
     /// The staged triple (ST1–ST3). `Local` has none — ST3a rejects it at the
     /// call site, and this falls back to plain exclusive access so a program
     /// that got past the checker still does something defined.
@@ -324,6 +339,149 @@ impl<'a> MirLowerer<'a> {
         }
 
         result
+    }
+
+    /// Lower `box.try_read(f)` / `box.try_write(f)` (conc.sync/R3): take the
+    /// lock if it is free, call `f` with the payload here, release, and answer
+    /// `f`'s result as present — or absent, without calling `f`, if someone
+    /// else held the lock.
+    ///
+    /// The runtime used to call the closure itself and hand back
+    /// `(result << 1) | 1`, a word no option is laid out as, and it gave the
+    /// closure the payload's address where a word-sized payload was expected:
+    /// `Shared.mutex(10).try_write(|v| v + 1)` printed 743263169. Run here, the
+    /// closure is an ordinary closure call: any payload, any result type.
+    ///
+    /// A payload with its own storage is handed over where it sits, so
+    /// `m.try_write(|v| v.push(x))` lands in the box. A panic in `f` still
+    /// unlocks: the acquire registered the access, and the unwind drains it.
+    pub(super) fn lower_shared_try(
+        &mut self,
+        expr: &Expr,
+        object: &Expr,
+        write: bool,
+        f: &Expr,
+    ) -> Result<TypedOperand, LoweringError> {
+        let strategy = self.shared_strategy(object);
+        let syms = strategy.with_syms(write);
+        let result_ty = self
+            .ctx
+            .lookup_raw_type(expr.id)
+            .map(|t| self.ctx.type_to_mir(&t))
+            .filter(|t| matches!(t, MirType::Option(_)))
+            .ok_or_else(|| LoweringError::InvalidConstruct(
+                "`try_read`/`try_write` answers an option the checker didn't record".to_string(),
+            ))?;
+        let MirType::Option(ret_ty) = result_ty.clone() else { unreachable!() };
+        let payload_ty = self
+            .resolve_sync_payload_mir(object)
+            .unwrap_or_else(|| crate::fallback::unknown_type("lower/concurrency:shared_try"));
+
+        let (box_op, _) = self.lower_expr(object)?;
+        let (closure_op, closure_ty) = self.lower_expr(f)?;
+        let closure = match closure_op {
+            MirOperand::Local(l) => l,
+            op => {
+                let t = self.builder.alloc_temp(closure_ty);
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: t,
+                    rvalue: MirRValue::Use(op),
+                }));
+                t
+            }
+        };
+
+        let result = self.builder.alloc_temp(result_ty.clone());
+        let held_block = self.builder.create_block();
+        let merge_block = self.builder.create_block();
+        let busy_block = match strategy.try_acquire(write) {
+            Some(acquire) => {
+                let addr = self.builder.alloc_temp(MirType::Ptr);
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                    dst: Some(addr),
+                    func: acquire.call(),
+                    args: vec![box_op.clone()],
+                }));
+                let held = self.builder.alloc_temp(MirType::Bool);
+                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                    dst: held,
+                    rvalue: MirRValue::BinaryOp {
+                        op: crate::operand::BinOp::Ne,
+                        left: MirOperand::Local(addr),
+                        right: MirOperand::Constant(MirConst::Int(0)),
+                    },
+                }));
+                let busy = self.builder.create_block();
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Branch {
+                    cond: MirOperand::Local(held),
+                    then_block: held_block,
+                    else_block: busy,
+                }));
+                Some(busy)
+            }
+            None => {
+                self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: held_block }));
+                None
+            }
+        };
+
+        // Holding it: hand `f` the payload the way a call hands an argument.
+        // `try_write`'s closure takes it `mutate`, so a word-sized payload goes
+        // as its slot's address, as any `mutate` scalar does; one with its own
+        // storage is already an address into the box.
+        self.builder.switch_to_block(held_block);
+        let mode = if write { rask_ast::ty::ParamMode::Mutate } else { rask_ast::ty::ParamMode::Borrow };
+        let payload = self.builder.alloc_temp(payload_ty.clone());
+        let arg = if payload_ty.passed_by_address() {
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(payload),
+                func: syms.data.box_payload().call(),
+                args: vec![box_op.clone()],
+            }));
+            payload
+        } else {
+            let slot = self.builder.alloc_temp(MirType::Ptr);
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(slot),
+                func: syms.data.call(),
+                args: vec![box_op.clone()],
+            }));
+            if super::mutate_param_passing(mode, "_", &payload_ty).0.is_some() {
+                slot
+            } else {
+                self.bind_place(payload, slot);
+                payload
+            }
+        };
+        let answer = (!matches!(*ret_ty, MirType::Void)).then(|| self.builder.alloc_temp((*ret_ty).clone()));
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ClosureCall {
+            dst: answer,
+            closure,
+            args: vec![MirOperand::Local(arg)],
+            modes: vec![mode],
+        }));
+        if let Some(release) = syms.release {
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: None,
+                func: release.call(),
+                args: vec![box_op],
+            }));
+        }
+        let value = match answer {
+            Some(a) => MirOperand::Local(a),
+            None => MirOperand::Constant(MirConst::Int(0)),
+        };
+        self.fill_present(result, value);
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
+
+        if let Some(busy) = busy_block {
+            self.builder.switch_to_block(busy);
+            self.fill_absent(result);
+            self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: merge_block }));
+        }
+
+        self.builder.switch_to_block(merge_block);
+        Ok((MirOperand::Local(result), result_ty))
     }
 
     /// Schedule the unlock as a scope cleanup, the same shape `ensure` uses:

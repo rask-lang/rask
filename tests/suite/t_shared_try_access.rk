@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `try_read(f)` answers `f`'s result, or `none` when someone else holds the
+// lock; `try_write(f)` lends `f` the payload where it sits. Natively the
+// runtime called the closure itself, handed it the payload's address where a
+// word was expected, and packed the answer as `(r << 1) | 1`, which no option
+// is laid out as: `Shared.mutex(10).try_write(|v| v + 1)` printed 743263169
+// (#1578).
+
+import sync.{Shared, Mutex}
+
+struct Counter {
+    n: i64
+    name: string
+}
+
+extend Counter {
+    func bump(mutate self) {
+        self.n = self.n + 1
+    }
+}
+
+func write_then_read(s: Shared<i64, Mutex>) -> (i64, i64, i64) {
+    let r = s.try_write(|mutate v: i64| { v = v + 1; return v * 10 })
+    let q = s.try_read(|v| v * 2)
+    return (r ?? -1, q ?? -1, s.get())
+}
+
+test "every strategy answers the closure's result and keeps the write" {
+    assert write_then_read(Shared.mutex(10)) == (110, 22, 11)
+    let rw = Shared.new(10)
+    assert (rw.try_write(|mutate v: i64| { v = 7; return v }) ?? -1) == 7
+    assert (rw.try_read(|v| v) ?? -1) == 7
+    let lo = Shared.local(10)
+    assert (lo.try_write(|mutate v: i64| { v = 3; return v }) ?? -1) == 3
+    assert (lo.try_read(|v| v + 1) ?? -1) == 4
+}
+
+test "a struct payload is written where it sits and read without copying out" {
+    let c = Shared.mutex(Counter(n: 1, name: "c"))
+    let w = c.try_write(|mutate x: Counter| { x.bump(); return x.name.len() })
+    assert (w ?? 0) == 1
+    assert (c.try_read(|x| x.n) ?? -1) == 2
+    let label = Shared.new(Counter(n: 5, name: "rw")).try_read(|x| "{x.name}:{x.n}")
+    assert (label ?? "busy") == "rw:5"
+}
+
+test "a vector payload grows in place, and a void closure still answers present" {
+    let v = Shared.mutex(Vec<i64>.new())
+    let pushed = v.try_write(|mutate xs: Vec<i64>| xs.push(3))
+    assert pushed != none
+    assert (v.try_read(|xs| xs.len()) ?? 0) == 1
+}
+
+test "a closure value works as well as a literal" {
+    let f = |x: i64| x + 100
+    assert (Shared.new(1).try_read(f) ?? 0) == 101
+}
+
+test "a held lock answers none and runs nothing" {
+    let m = Shared.mutex(5)
+    mut ran = false
+    with m.write() as v {
+        assert m.try_read(|x| { ran = true; return x }) == none
+    }
+    assert !ran
+    let rw = Shared.new(5)
+    with rw.read() as v {
+        assert (rw.try_read(|x| x + v) ?? -1) == 10
+        assert rw.try_write(|mutate x: i64| x) == none
+    }
+    assert (m.try_read(|x| x) ?? -1) == 5
+}

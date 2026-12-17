@@ -496,11 +496,13 @@ impl Interpreter {
                 "try_read" | "try_write" if args.len() == 1 => {
                     let closure = args.into_iter().next().unwrap();
                     let snapshot = { c.lock().unwrap().clone() };
-                    let result = self.call_closure_with_arg(&closure, snapshot)?;
-                    if method == "try_write" {
-                        *c.lock().unwrap() = result.clone();
+                    let (result, written) = self.call_closure_keeping_arg(closure, vec![snapshot]);
+                    // `try_write` lends the payload `mutate`: what the closure
+                    // left in its parameter is the new payload.
+                    if let Some(new) = written.filter(|_| method == "try_write") {
+                        *c.lock().unwrap() = new;
                     }
-                    Ok(Value::some(result))
+                    Ok(Value::some(result?))
                 }
                 "read" | "write" => {
                     let guard = c.lock().unwrap();

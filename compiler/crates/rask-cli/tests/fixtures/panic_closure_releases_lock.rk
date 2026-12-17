@@ -34,7 +34,7 @@ func main() {
         }
 
         let b = Thread.spawn {
-            NONBLOCKING.try_write(|w| {
+            NONBLOCKING.try_write(|mutate w: Widget9| {
                 panic("died in a try_write closure")
             })
             return 0
