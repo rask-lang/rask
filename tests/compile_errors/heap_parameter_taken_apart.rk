@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: taking a struct apart out of a `Heap` parameter (E0909)
+//
+// `match h { Bag(items, n) => q.push(items) }` with `h: Heap<Bag>` matched
+// the box as the `Bag` it holds, but the names weren't seen as parts of `h`,
+// so it compiled: `h.items` and `q[0]` shared one vector, and native freed it
+// twice. `let Bag(items, n) = h` crashed the compiler instead (#2263).
+// `q.push(h.items)` was already E0909. Reading the parts stays fine.
+
+import memory.Heap
+
+struct Bag { items: Vec<i64>, n: usize }
+
+func matched(h: Heap<Bag>, mutate q: Vec<Vec<i64>>) {
+    match h {
+        // ERROR: `items` is a part of `h`, which the caller still owns [E0909]
+        Bag(items, n) => q.push(items)
+    }
+}
+
+func matched_mutate(mutate h: Heap<Bag>, mutate q: Vec<Vec<i64>>) {
+    match h {
+        // ERROR: `items` is a part of `h`, which the caller gets back [E0909]
+        Bag(items, n) => q.push(items)
+    }
+}
+
+func bound(h: Heap<Bag>, mutate q: Vec<Vec<i64>>) {
+    let Bag(items, n) = h
+    // ERROR: a name bound out of `h` is still part of `h` [E0909]
+    q.push(items)
+}
+
+func reads(h: Heap<Bag>) -> usize {
+    let Bag(items, n) = h
+    match h {
+        Bag(items, n) => return items.len() + n
+    }
+}
+
+func main() {}

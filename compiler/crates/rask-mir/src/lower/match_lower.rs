@@ -1909,7 +1909,7 @@ impl<'a> MirLowerer<'a> {
         if matches!(pattern.kind, rask_ast::expr::PatternKind::Ident(_)) {
             return;
         }
-        let Some(ty) = checked else { return };
+        let Some(ty) = checked.map(Type::peel_heap) else { return };
         let carried = self
             .viewing_local(scrutinee)
             .and_then(|t| self.builder.view(t))
@@ -2282,6 +2282,9 @@ impl<'a> MirLowerer<'a> {
     /// tuple patterns only: `Pq(a, b)` against `p` gives `a` → `p.a`.
     fn bound_field_paths(&self, pattern: &rask_ast::expr::Pattern, ty: &rask_types::Type, place: &str, out: &mut Vec<(String, String)>) {
         use rask_ast::expr::PatternKind;
+        // A `Heap<T>` is matched as the `T` it holds (HP5): its parts are
+        // the block's fields, still the box's (#2263).
+        let ty = ty.peel_heap();
         match &pattern.kind {
             PatternKind::Ident(name) if !self.pattern_names_variant(pattern) => out.push((name.clone(), place.to_string())),
             PatternKind::Constructor { name, fields, .. } if self.enum_variant_payload(ty, name).is_none() => {

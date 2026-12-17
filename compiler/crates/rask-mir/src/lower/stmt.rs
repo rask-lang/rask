@@ -3021,14 +3021,19 @@ impl<'a> MirLowerer<'a> {
         };
         let slot = self.destructured_slot(init);
         let taken = slot.as_ref().map(|(id, _)| *id);
+        // A `Heap<Bag>` destructures as the `Bag` it holds (HP5); its names
+        // view the block's fields, which the views pass refuses to hand on.
         let (src_op, src_ty) = match slot {
             Some((id, ty)) => (MirOperand::Local(id), ty),
-            None => self.lower_expr(init)?,
+            None => {
+                let (op, ty) = self.lower_expr(init)?;
+                self.peel_heap_value(op, ty)
+            }
         };
         // The checker's field types, for a copy out of borrowed storage. The
         // layout's are as written, so a struct-typed field there is a name
         // rather than a type the Copy rule can answer for.
-        let checked_fields = self.ctx.lookup_raw_type(init.id).and_then(|t| self.struct_fields_of(&t));
+        let checked_fields = self.ctx.lookup_raw_type(init.id).and_then(|t| self.struct_fields_of(t.peel_heap()));
         let copied_fields = if self.reads_borrowed_storage(init) { checked_fields.clone() } else { None };
         for (field_name, field_pat) in fields {
             let PatternKind::Ident(binding) = &field_pat.kind else {
