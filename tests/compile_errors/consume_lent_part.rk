@@ -138,6 +138,18 @@ extend Dialed {
     }
 }
 
+struct Log { items: Vec<string> }
+
+// A writable copy of a borrowed result's payload would share its heap
+// fields: replacing one through `w` would show through the caller's value
+// (#2150).
+func rewrite_lent_payload(r: Log or Refused) -> usize {
+    // ERROR: `r!` is part of `r`, which is borrowed [E0899]
+    mut w = r!
+    w.items = ["x"]
+    return w.items.len()
+}
+
 func unwrap_result_and_close(d: Dialed) {
     // ERROR: unwrapping a result doesn't take it out either [E0994]
     let c = d.c!
