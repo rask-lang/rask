@@ -1328,15 +1328,24 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
             }
 
             ResourceDiscardedAsStatement { type_name } => {
+                // `make().id` and a bare `make()` statement land here alike:
+                // the resource never gets a name, so nothing can consume it.
+                let short = type_name.split(['<', '.']).next().unwrap_or(type_name);
+                let name = short.chars().next().map(|c| c.to_lowercase().to_string()).unwrap_or_else(|| "r".into());
                 Diagnostic::error(format!(
-                    "value of resource type `{}` is dropped without being consumed",
+                    "this `{}` is dropped as soon as it's made, and nothing consumes it",
                     type_name
                 ))
                 .with_code("E0840")
-                .with_primary(self.span, "produced here and immediately dropped")
-                .with_help("bind it to a name and call a consuming method on it, e.g. `let h = ...; h.join()`")
-                .with_fix("bind the value to a name so it can be consumed")
-                .with_why("resource types must be explicitly consumed — this prevents resource leaks")
+                .with_primary(self.span, format!("a `{}` is made here and dropped at the end of this expression", type_name))
+                .with_help(format!(
+                    "a resource has to reach a call that takes it; reading a field off it, or ignoring it, lets it fall on the floor"
+                ))
+                .with_fix(format!(
+                    "bind it first — `let {n} = …` — read what you need from `{n}`, then consume `{n}` (or `ensure` the call right after binding it)",
+                    n = name
+                ))
+                .with_why("a resource is consumed exactly once, by a call you write; the compiler never drops one for you, because that would skip its cleanup [mem.linear/L1]")
             }
 
             OwnedNotConsumed { name } => {
