@@ -1469,6 +1469,17 @@ impl ComptimeInterpreter {
         }
     }
 
+    /// The stdlib's builtins that have a body in Rask (`max`, `clamp`), so a
+    /// comptime call reaches them as runtime code does. A program function of
+    /// the same name, registered first, keeps the name.
+    pub fn register_builtin_bodies(&mut self, fns: impl IntoIterator<Item = FnDecl>) {
+        for f in fns {
+            if !f.body.is_empty() && self.env.get_function(&f.name).is_none() {
+                self.env.register_function(f.name.clone(), f);
+            }
+        }
+    }
+
     /// Call `Type.name(args)`, a function `register_functions` registered.
     pub fn call_type_function(
         &mut self,
@@ -3247,6 +3258,10 @@ impl ComptimeInterpreter {
                     }),
                 },
             },
+            // Two enum values, `ord == Ordering.Less`: same variant, same data.
+            "eq" if matches!((obj, args.first()), (ComptimeValue::Enum { .. }, Some(ComptimeValue::Enum { .. }))) => {
+                Ok(ComptimeValue::Bool(obj == &args[0]))
+            }
             "eq" => self.comparison_op(obj, args, |a, b| a == b, |a, b| a == b),
             "lt" => self.comparison_op(obj, args, |a, b| a < b, |a, b| a < b),
             "gt" => self.comparison_op(obj, args, |a, b| a > b, |a, b| a > b),
@@ -3276,6 +3291,33 @@ impl ComptimeInterpreter {
                 }),
             },
             // String methods
+            // The total order `min`/`max` read (type.operators/ORD3): floats
+            // by `total_cmp`, so a fold and a run agree on NaN and `-0.0`.
+            "compare" if args.len() == 1 => {
+                let ord = match (obj, &args[0]) {
+                    (ComptimeValue::Char(a), ComptimeValue::Char(b)) => a.cmp(b),
+                    (ComptimeValue::Bool(a), ComptimeValue::Bool(b)) => a.cmp(b),
+                    (ComptimeValue::String(a), ComptimeValue::String(b)) => a.cmp(b),
+                    (a, b) => match (a.as_int(), b.as_int()) {
+                        (Some((x, _)), Some((y, _))) => x.cmp(y),
+                        _ => match (a.as_f64(), b.as_f64()) {
+                            (Some(x), Some(y)) => x.total_cmp(&y),
+                            _ => {
+                                return Err(ComptimeError::TypeMismatch {
+                                    expected: "two values of one comparable type".to_string(),
+                                    found: format!("{} and {}", a.type_name(), b.type_name()),
+                                })
+                            }
+                        },
+                    },
+                };
+                let variant = match ord {
+                    std::cmp::Ordering::Less => "Less",
+                    std::cmp::Ordering::Equal => "Equal",
+                    std::cmp::Ordering::Greater => "Greater",
+                };
+                Ok(ComptimeValue::Enum { name: "Ordering".to_string(), variant: variant.to_string(), data: None })
+            }
             // A string's own `to_string` is the identity. Without it a
             // `const GREETING = comptime { … "{name}".to_string() }` fell out
             // of folding and ran at runtime (#1072).

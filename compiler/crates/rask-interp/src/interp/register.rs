@@ -52,6 +52,25 @@ impl Interpreter {
         }
     }
 
+    /// `import hex.encode`: a function in the `extend hex { }` block of a
+    /// module written in Rask, which has no `ModuleKind`. `hex.encode(b)`
+    /// already reaches it as a method of the `hex` type; the bare name gets the
+    /// same declaration, as the resolver binds it (#1785).
+    fn register_rask_module_function(&mut self, module: &str, member: &str, alias: Option<&str>) {
+        let Some(f) = self.methods.get(module).and_then(|m| m.get(member)) else {
+            return;
+        };
+        if f.params.first().is_some_and(|p| p.name == "self") {
+            return;
+        }
+        let key = format!("{module}.{member}");
+        self.functions.insert(key.clone(), Arc::clone(f));
+        self.env.define(
+            alias.unwrap_or(member).to_string(),
+            Value::Function { name: key, generics: None },
+        );
+    }
+
     /// Register companion types for glob imports (`import module.*`).
     fn register_glob_companions(env: &mut crate::env::Environment, module: ModuleKind) {
         for name in module.exported_types() {
@@ -283,6 +302,8 @@ impl Interpreter {
                                 // For now, we'll push a placeholder and handle it after registration
                                 self.register_selective_import(kind, member_name, &alias);
                             }
+                        } else if import.path.len() == 2 && !import.is_glob {
+                            self.register_rask_module_function(module_name, &import.path[1], import.alias.as_deref());
                         }
                     }
                 }

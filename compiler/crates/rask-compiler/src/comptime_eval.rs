@@ -36,10 +36,34 @@ pub fn interpreter(decls: &[Decl], typed: &TypedProgram, cfg: Option<&CfgConfig>
         interp.inject_cfg(c);
     }
     interp.register_functions(decls);
+    interp.register_builtin_bodies(builtin_bodies(typed));
     interp.know_enums(enum_refs(typed));
     interp.know_literals(literal_calls(typed));
     interp.know_c_macros(typed.c_macro_calls.clone());
     interp
+}
+
+/// The stdlib functions the program can call bare that are written in Rask:
+/// the ones the resolver bound as builtins with a declaration (#1785).
+fn builtin_bodies(typed: &TypedProgram) -> Vec<rask_ast::decl::FnDecl> {
+    let wanted: std::collections::HashSet<rask_ast::NodeId> = typed
+        .symbols
+        .iter()
+        .filter_map(|sym| match &sym.kind {
+            rask_resolve::SymbolKind::BuiltinFunction { decl: Some(decl), .. } => Some(*decl),
+            _ => None,
+        })
+        .collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    rask_stdlib::StubRegistry::compilable_decls()
+        .into_iter()
+        .filter_map(|d| match d.kind {
+            DeclKind::Fn(f) if wanted.contains(&f.id) => Some(f),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Each literal its type builds (type.primitives/L9), as the call that builds it.
