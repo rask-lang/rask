@@ -250,21 +250,21 @@ struct BrokenReader {
 }
 
 BrokenReader implements Reader {
-    public func read(self, mutate buf: Vec<u8>) -> usize or io.IoError {
+    public func read(mutate self, mutate buf: Vec<u8>) -> usize or io.IoError {
         return io.IoError.Other(self.why)
     }
 
-    public func read_bytes(self) -> Vec<u8> or io.IoError {
+    public func read_bytes(mutate self) -> Vec<u8> or io.IoError {
         return io.IoError.Other(self.why)
     }
 
     // `Reader` has defaults for these two, but a program's conformance to a
     // stdlib interface doesn't inherit them yet (#1624).
-    public func read_text(self) -> string or io.IoError {
+    public func read_text(mutate self) -> string or io.IoError {
         return io.IoError.Other(self.why)
     }
 
-    public func read_exact(self, mutate buf: Vec<u8>) -> void or io.IoError {
+    public func read_exact(mutate self, mutate buf: Vec<u8>) -> void or io.IoError {
         return io.IoError.Other(self.why)
     }
 }

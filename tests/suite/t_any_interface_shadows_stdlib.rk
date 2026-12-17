@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // `any Writer` means the Writer of the code that wrote it (#1426).
 //
-// With a program `interface Writer`, `io.copy(src, dst)` with two `Buffer`s
+// With a program `interface Writer`, `io.copy(mutate src, mutate dst)` with two `Buffer`s
 // failed: "expected `any Writer`, found `Buffer`". The interface object type
 // carried only the name, so the stdlib's `any Writer` parameter was checked
 // against the program's Writer. MIR keyed method lists and vtables by name
@@ -34,7 +34,7 @@ test "the stdlib's any Writer takes a stdlib Buffer" {
     let xyz: Vec<u8> = [120, 121, 122]
     mut src = Buffer.from(xyz)
     mut dst = Buffer.new()
-    let n = io.copy(src, dst) catch _ => 0
+    let n = io.copy(mutate src, mutate dst) catch _ => 0
     assert n == 3
     assert dst.to_bytes().len() == 3
 }
@@ -50,13 +50,13 @@ test "the program's any Writer takes the program's type" {
 // `any io.Writer` names the stdlib module's Writer outright, so it takes a
 // Buffer here even though the program's Writer has the bare name. A call
 // through it lowers against the stdlib's vtable (#1309).
-func into(w: any io.Writer, data: string) -> bool {
+func into(mutate w: any io.Writer, data: string) -> bool {
     w.write_text(data) catch _ => { return false }
     return true
 }
 
 test "the qualified any io.Writer is the stdlib's" {
     mut dst = Buffer.new()
-    assert into(dst, "hey")
+    assert into(mutate dst, "hey")
     assert dst.to_bytes().len() == 3
 }

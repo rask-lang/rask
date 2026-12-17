@@ -35,7 +35,7 @@ test "a stdlib type made in place goes in boxed" {
     ws.push(io.Buffer.new())
     ws.push(io.Buffer.new())
     mut wrote = 0
-    for w in ws {
+    for mutate w in ws {
         w.write_text("x") catch _ => { return }
         wrote = wrote + 1
     }

@@ -8,7 +8,7 @@
 // was refused because of it, everywhere. So the container on the wrapper's
 // *ok* side, which the error path never produced, went with it:
 //
-//     public func read_text(self) -> string or IoError {
+//     public func read_text(mutate self) -> string or IoError {
 //         let bytes = try self.read_bytes()      // Vec<u8> or IoError
 //         …
 //     }

@@ -72,17 +72,17 @@ loop {
 struct TcpConnection { }
 
 TcpConnection implements Reader {
-    func read(self, mutate buf: Vec<u8>) -> usize or IoError
-    func read_bytes(self) -> Vec<u8> or IoError
-    func read_text(self) -> string or IoError
-    func read_exact(self, mutate buf: Vec<u8>) -> void or IoError
+    func read(mutate self, mutate buf: Vec<u8>) -> usize or IoError
+    func read_bytes(mutate self) -> Vec<u8> or IoError
+    func read_text(mutate self) -> string or IoError
+    func read_exact(mutate self, mutate buf: Vec<u8>) -> void or IoError
 }
 
 TcpConnection implements Writer {
-    func write(self, data: Vec<u8>) -> usize or IoError
-    func write_bytes(self, data: Vec<u8>) -> void or IoError
-    func write_text(self, data: string) -> void or IoError
-    func flush(self) -> void or IoError
+    func write(mutate self, data: Vec<u8>) -> usize or IoError
+    func write_bytes(mutate self, data: Vec<u8>) -> void or IoError
+    func write_text(mutate self, data: string) -> void or IoError
+    func flush(mutate self) -> void or IoError
 }
 
 extend TcpConnection {
@@ -95,7 +95,7 @@ extend TcpConnection {
 ```rask
 import net
 
-let conn = try net.tcp_connect("example.com:80")
+mut conn = try net.tcp_connect("example.com:80")
 ensure conn.close()
 try conn.write_text("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
 let response = try conn.read_text()

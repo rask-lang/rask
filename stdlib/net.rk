@@ -151,7 +151,7 @@ public struct TcpConnection { }
 TcpConnection implements Reader {
     /// Whatever has arrived, up to `buf.len()` bytes. 0 once the peer has
     /// closed its side.
-    public func read(self, mutate buf: Vec<u8>) -> usize or IoError {
+    public func read(mutate self, mutate buf: Vec<u8>) -> usize or IoError {
         let want = buf.len()
         if want == 0 {
             return 0
@@ -167,7 +167,7 @@ TcpConnection implements Reader {
     }
 
     /// Read until the peer closes the connection.
-    public func read_bytes(self) -> Vec<u8> or IoError {
+    public func read_bytes(mutate self) -> Vec<u8> or IoError {
         if self.read_bytes_raw() is Vec<u8> as buf {
             return buf
         }
@@ -177,13 +177,13 @@ TcpConnection implements Reader {
 
 TcpConnection implements Writer {
     /// Write every byte of `data`, and say so (W1).
-    public func write(self, data: Vec<u8>) -> usize or IoError {
+    public func write(mutate self, data: Vec<u8>) -> usize or IoError {
         try self.write_bytes(data)
         return data.len()
     }
 
     /// Write every byte of `data`.
-    public func write_bytes(self, data: Vec<u8>) -> void or IoError {
+    public func write_bytes(mutate self, data: Vec<u8>) -> void or IoError {
         if self.write_bytes_raw(data) < 0 {
             return IoError.last_os_error()
         }
@@ -191,7 +191,7 @@ TcpConnection implements Writer {
     }
 
     /// Write text to the connection — its UTF-8 bytes, nothing added.
-    public func write_text(self, data: string) -> void or IoError {
+    public func write_text(mutate self, data: string) -> void or IoError {
         mut buf: Vec<u8> = Vec.with_capacity(data.len())
         for b in data.bytes() {
             buf.push(b)
@@ -201,7 +201,7 @@ TcpConnection implements Writer {
     }
 
     /// Nothing to push: every write goes straight to the socket.
-    public func flush(self) -> void or IoError {
+    public func flush(mutate self) -> void or IoError {
         return
     }
 }

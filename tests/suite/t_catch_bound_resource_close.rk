@@ -9,7 +9,7 @@
 import fs
 
 func write_through_catch(path: string) -> string {
-    let f = fs.create_file(path) catch e => {
+    mut f = fs.create_file(path) catch e => {
         return "{e}"
     }
     ensure f.close()

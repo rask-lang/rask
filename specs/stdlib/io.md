@@ -43,10 +43,10 @@ enum IoError {
 <!-- surface -->
 ```rask
 interface Reader {
-    func read(self, mutate buf: Vec<u8>) -> usize or IoError
-    func read_bytes(self) -> Vec<u8> or IoError
-    func read_text(self) -> string or IoError
-    func read_exact(self, mutate buf: Vec<u8>) -> void or IoError
+    func read(mutate self, mutate buf: Vec<u8>) -> usize or IoError
+    func read_bytes(mutate self) -> Vec<u8> or IoError
+    func read_text(mutate self) -> string or IoError
+    func read_exact(mutate self, mutate buf: Vec<u8>) -> void or IoError
 }
 ```
 
@@ -77,10 +77,10 @@ Owned byte results are `Vec<u8>`; byte inputs are `Vec<u8>` views — everywhere
 <!-- surface -->
 ```rask
 interface Writer {
-    func write(self, data: Vec<u8>) -> usize or IoError
-    func write_bytes(self, data: Vec<u8>) -> void or IoError
-    func write_text(self, data: string) -> void or IoError
-    func flush(self) -> void or IoError
+    func write(mutate self, data: Vec<u8>) -> usize or IoError
+    func write_bytes(mutate self, data: Vec<u8>) -> void or IoError
+    func write_text(mutate self, data: string) -> void or IoError
+    func flush(mutate self) -> void or IoError
 }
 ```
 
@@ -101,7 +101,7 @@ enum SeekFrom {
 }
 
 interface Seeker {
-    func seek(self, pos: SeekFrom) -> i64 or IoError
+    func seek(mutate self, pos: SeekFrom) -> i64 or IoError
     func position(self) -> i64 or IoError
 }
 ```
@@ -111,7 +111,7 @@ interface Seeker {
 <!-- surface -->
 ```rask
 File implements Seeker {
-    func seek(self, pos: SeekFrom) -> i64 or IoError
+    func seek(mutate self, pos: SeekFrom) -> i64 or IoError
     func position(self) -> i64 or IoError
 }
 ```
@@ -134,16 +134,16 @@ struct BufferedReader<R> { }
 extend BufferedReader<R> {
     func new(take inner: R) -> BufferedReader<R>
     func with_capacity(capacity: usize, take inner: R) -> BufferedReader<R>
-    func read_line(self) -> string or IoError         // strips trailing newline
-    func lines(self) -> Sequence<string or IoError>   // lazy line sequence
+    func read_line(mutate self) -> string or IoError         // strips trailing newline
+    func lines(mutate self) -> Sequence<string or IoError>   // lazy line sequence
     func take(take self) -> R
 }
 
 BufferedReader<R> implements Reader {
-    func read(self, mutate buf: Vec<u8>) -> usize or IoError
-    func read_bytes(self) -> Vec<u8> or IoError
-    func read_text(self) -> string or IoError
-    func read_exact(self, mutate buf: Vec<u8>) -> void or IoError
+    func read(mutate self, mutate buf: Vec<u8>) -> usize or IoError
+    func read_bytes(mutate self) -> Vec<u8> or IoError
+    func read_text(mutate self) -> string or IoError
+    func read_exact(mutate self, mutate buf: Vec<u8>) -> void or IoError
 }
 
 struct BufferedWriter<W> { }
@@ -155,10 +155,10 @@ extend BufferedWriter<W> {
 }
 
 BufferedWriter<W> implements Writer {
-    func write(self, data: Vec<u8>) -> usize or IoError
-    func write_bytes(self, data: Vec<u8>) -> void or IoError
-    func write_text(self, data: string) -> void or IoError
-    func flush(self) -> void or IoError
+    func write(mutate self, data: Vec<u8>) -> usize or IoError
+    func write_bytes(mutate self, data: Vec<u8>) -> void or IoError
+    func write_text(mutate self, data: string) -> void or IoError
+    func flush(mutate self) -> void or IoError
 }
 ```
 
@@ -174,7 +174,7 @@ failed read is yielded once and ends it.
 
 <!-- test: skip -->
 ```rask
-let reader = BufferedReader.new(try fs.open("data.txt"))
+mut reader = BufferedReader.new(try fs.open("data.txt"))
 for line in reader.lines() {
     let text = try line
     println(text)
@@ -210,30 +210,30 @@ struct Stdout { }
 struct Stderr { }
 
 Stdin implements Reader {
-    func read(self, mutate buf: Vec<u8>) -> usize or IoError
-    func read_bytes(self) -> Vec<u8> or IoError
-    func read_text(self) -> string or IoError
-    func read_exact(self, mutate buf: Vec<u8>) -> void or IoError
+    func read(mutate self, mutate buf: Vec<u8>) -> usize or IoError
+    func read_bytes(mutate self) -> Vec<u8> or IoError
+    func read_text(mutate self) -> string or IoError
+    func read_exact(mutate self, mutate buf: Vec<u8>) -> void or IoError
 }
 extend Stdin {
     func close(take self)
 }
 
 Stdout implements Writer {
-    func write(self, data: Vec<u8>) -> usize or IoError
-    func write_bytes(self, data: Vec<u8>) -> void or IoError
-    func write_text(self, data: string) -> void or IoError
-    func flush(self) -> void or IoError
+    func write(mutate self, data: Vec<u8>) -> usize or IoError
+    func write_bytes(mutate self, data: Vec<u8>) -> void or IoError
+    func write_text(mutate self, data: string) -> void or IoError
+    func flush(mutate self) -> void or IoError
 }
 extend Stdout {
     func close(take self)
 }
 
 Stderr implements Writer {
-    func write(self, data: Vec<u8>) -> usize or IoError
-    func write_bytes(self, data: Vec<u8>) -> void or IoError
-    func write_text(self, data: string) -> void or IoError
-    func flush(self) -> void or IoError
+    func write(mutate self, data: Vec<u8>) -> usize or IoError
+    func write_bytes(mutate self, data: Vec<u8>) -> void or IoError
+    func write_text(mutate self, data: string) -> void or IoError
+    func flush(mutate self) -> void or IoError
 }
 extend Stderr {
     func close(take self)
@@ -250,7 +250,7 @@ extend io {
 ```rask
 import io
 
-let stdout = io.stdout()
+mut stdout = io.stdout()
 ensure stdout.close()
 try stdout.write_text("Hello, world!\n")
 try stdout.flush()
@@ -261,11 +261,11 @@ try stdout.flush()
 | Rule | Description |
 |------|-------------|
 | **B4: In-memory** | `Buffer` implements both `Reader` and `Writer`. Not linear (no OS resource) |
-| **B5: Read position** | Reading advances a cursor and writing appends bytes. `Reader` and `Writer` take `self`, not `mutate self`, so the cursor and the bytes each live in a `Shared<…, Mutex>` — a `self` method can still move one and grow the other. `Mutex`, not `Local`, because a buffer becomes a plain `any Reader` or `any Writer`, and those can cross tasks (`type.interfaces/TR17`) |
+| **B5: Read position** | Reading advances a cursor and writing appends bytes, so every `Reader` and `Writer` method takes `mutate self`, and `Buffer` holds its bytes and cursor as plain fields. I want the signature to say a read changes the reader, not hide the cursor behind a lock |
 
 <!-- test: skip -->
 ```rask
-let buf = Buffer.new()
+mut buf = Buffer.new()
 try buf.write_text("hello ")
 try buf.write_text("world")
 let result = string.from_utf8(buf.to_bytes())  // "hello world"
@@ -290,19 +290,19 @@ extend Buffer {
 }
 
 Buffer implements Reader {
-    func read(self, mutate buf: Vec<u8>) -> usize or IoError
-    func read_bytes(self) -> Vec<u8> or IoError
-    func read_text(self) -> string or IoError
-    func read_exact(self, mutate buf: Vec<u8>) -> void or IoError
+    func read(mutate self, mutate buf: Vec<u8>) -> usize or IoError
+    func read_bytes(mutate self) -> Vec<u8> or IoError
+    func read_text(mutate self) -> string or IoError
+    func read_exact(mutate self, mutate buf: Vec<u8>) -> void or IoError
 }
 Buffer implements Writer {
-    func write(self, data: Vec<u8>) -> usize or IoError
-    func write_bytes(self, data: Vec<u8>) -> void or IoError
-    func write_text(self, data: string) -> void or IoError
-    func flush(self) -> void or IoError
+    func write(mutate self, data: Vec<u8>) -> usize or IoError
+    func write_bytes(mutate self, data: Vec<u8>) -> void or IoError
+    func write_text(mutate self, data: string) -> void or IoError
+    func flush(mutate self) -> void or IoError
 }
 Buffer implements Seeker {
-    func seek(self, pos: SeekFrom) -> i64 or IoError
+    func seek(mutate self, pos: SeekFrom) -> i64 or IoError
     func position(self) -> i64 or IoError
 }
 ```
@@ -318,13 +318,13 @@ No `reset` — `buf.seek(SeekFrom.Start(0))` is the one way to rewind.
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `io.read_line()` | `-> string or IoError` | Read one line from stdin (strips newline) |
-| `io.copy(reader, writer)` | `-> u64 or IoError` | Copy all bytes, a chunk at a time, returns total copied. `u64`, not `usize`: it counts bytes that went past, not bytes held, and a stream can outgrow the address space |
+| `io.copy(mutate reader, mutate writer)` | `-> u64 or IoError` | Copy all bytes, a chunk at a time, returns total copied. `u64`, not `usize`: it counts bytes that went past, not bytes held, and a stream can outgrow the address space |
 
 <!-- surface -->
 ```rask
 extend io {
     func read_line() -> string or IoError
-    func copy(reader: any Reader, writer: any Writer) -> u64 or IoError
+    func copy(mutate reader: any Reader, mutate writer: any Writer) -> u64 or IoError
 }
 ```
 

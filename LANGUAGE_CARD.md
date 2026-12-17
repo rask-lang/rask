@@ -338,7 +338,7 @@ duck interface Sketchy { func poke(self) }       // opt-in shape-matching — pr
 <!-- test: parse -->
 ```rask
 func process(path: string) -> Data or Error {
-    let file = try fs.open(path)
+    mut file = try fs.open(path)
     ensure file.close()                 // runs on every exit: return, try, panic. LIFO order.
     let text = try file.read_text()
     return parse(text)

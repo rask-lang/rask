@@ -28,7 +28,7 @@ The runtime lives in a process-global slot (`conc.runtime`), so vtable ABI never
 <!-- test: skip -->
 ```rask
 interface Reader {
-    func read(self, buf: Vec<u8>) -> usize or IoError
+    func read(mutate self, mutate buf: Vec<u8>) -> usize or IoError
 }
 
 // Vtable entry at ABI level:

@@ -197,7 +197,7 @@ extend File {
     }
 }
 
-let file = try File.open("data.txt")
+mut file = try File.open("data.txt")
 try file.read(buf)    // mutably borrows file
 try file.read(buf)    // OK: can borrow again
 try file.close()      // takes file

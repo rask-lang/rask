@@ -169,7 +169,7 @@ test "std.io — copy moves every byte from reader to writer" {
     mut src = Buffer.from(xyz)
     mut dst = Buffer.new()
 
-    let n = io.copy(src, dst)
+    let n = io.copy(mutate src, mutate dst)
     if n is u64 as k {
         assert k == 3
     } else as e {
@@ -188,7 +188,7 @@ test "std.io — copy moves every byte from reader to writer" {
 test "std.io — copying an empty reader copies nothing" {
     mut src = Buffer.new()
     mut dst = Buffer.new()
-    let n = io.copy(src, dst)
+    let n = io.copy(mutate src, mutate dst)
     if n is u64 as k {
         assert k == 0
     } else as e {

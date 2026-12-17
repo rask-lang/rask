@@ -36,7 +36,7 @@ func zeros(n: usize) -> Vec<u8> {
 
 /// Write through every Writer method; the size after `flush`.
 func write_all_ways(p: string) -> u64 or IoError {
-    let f = try create_file(p)
+    mut f = try create_file(p)
     ensure f.close()
     let n: usize = try f.write(bytes_of("ab"))
     if n != 2 {
@@ -58,7 +58,7 @@ test "File writes through the Writer methods and flushes" {
 
 /// Read `p` through every Reader method, failing on the first surprise.
 func read_all_ways(p: string) -> void or IoError {
-    let f = try open(p)
+    mut f = try open(p)
     ensure f.close()
     mut four = zeros(4)
     let n: usize = try f.read(mutate four)
@@ -118,7 +118,7 @@ test "File.metadata answers for the open handle" {
 
 /// Open `p` with `opts` and write `text` there.
 func write_with(p: string, opts: OpenOptions, text: string) -> void or IoError {
-    let f = try open_with(p, opts)
+    mut f = try open_with(p, opts)
     ensure f.close()
     try f.write_text(text)
     return
@@ -126,7 +126,7 @@ func write_with(p: string, opts: OpenOptions, text: string) -> void or IoError {
 
 /// Open `p` read-only through `open_with` and read it all.
 func read_with(p: string) -> string or IoError {
-    let f = try open_with(p, OpenOptions.new().read(true))
+    mut f = try open_with(p, OpenOptions.new().read(true))
     ensure f.close()
     return f.read_text()
 }

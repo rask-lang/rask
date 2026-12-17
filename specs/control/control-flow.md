@@ -743,7 +743,7 @@ if state is Connected(sock) && sock.is_ready() {
 **Guard pattern for early exit:**
 ```rask
 func process_file(path: string) -> void or Error {
-    let file = try open(path)
+    mut file = try open(path)
     ensure file.close()
 
     if file.read_line()? as line {
