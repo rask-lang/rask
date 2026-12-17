@@ -245,6 +245,17 @@ fn a_misspelled_stdlib_import_suggests_the_module() {
     assert!(run.all().contains("did you mean `string`?"), "{run:?}");
 }
 
+/// A misspelled module function under `!` is one error. The `!` also said
+/// "`!` on `<error>`, there's no payload to force out".
+#[test]
+fn a_misspelled_module_function_under_force_is_one_error() {
+    let run = check_program("import fs\n\nfunc main() {\n    fs.remov(\"x\")!\n}\n");
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(run.all().contains("`fs` has no function `remov`"), "{run:?}");
+    assert!(run.all().contains("1 error"), "{run:?}");
+    assert!(!run.all().contains("<error>"), "{run:?}");
+}
+
 // ─── A project, start to finish ─────────────────────────────────────────────
 
 /// `rask init`, then every everyday command with no path, the way the init

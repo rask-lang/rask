@@ -2383,6 +2383,9 @@ impl TypeChecker {
                     });
                     payload
                 }
+                // The operand's own error was already reported. `fs.remov(p)!`
+                // also said "`!` on `<error>`, there's no payload".
+                Type::Error => Type::Error,
                 _ => {
                     self.errors.push(TypeError::ForceUnwrapOnNonOptional {
                         found: resolved,
