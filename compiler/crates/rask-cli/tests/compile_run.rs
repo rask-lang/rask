@@ -3067,7 +3067,7 @@ fn error_a_local_value_cannot_be_sent() {
     let (failed, out) = compile_error_output("local_value_sent.rk");
     assert!(failed, "sending a `@local` value must be rejected: {}", out);
     assert_eq!(out.matches("error[E0993]").count(), 11, "one per carrying task: {}", out);
-    assert_eq!(out.matches("error[E0961]").count(), 2, "the two split families: {}", out);
+    assert_eq!(out.matches("error[E0961]").count(), 3, "the two split families, and a closure carrying one: {}", out);
     assert!(
         out.contains("a `Rack<Cursor>` holds a `Cursor`, which is declared `@local`"),
         "the message has to name the marked type and what holds it: {}",
@@ -8275,7 +8275,7 @@ fn error_consume_lent_part() {
     let mut sites = error_sites(&out);
     sites.retain(|(_, c)| c.is_some());
     let e = |line| (line, Some("E0994".to_string()));
-    assert_eq!(sites, vec![e(34), e(39), e(44), e(49), e(54), e(56), e(59), e(65), e(68), e(84), e(89), e(97), e(103), e(120), e(126), e(143), e(160), e(167), e(174), (182, Some("E0899".to_string())), e(206), e(214)], "{out}");
+    assert_eq!(sites, vec![e(34), e(39), e(44), e(49), e(54), e(56), e(59), e(65), e(68), e(84), e(89), e(97), e(103), e(120), e(126), e(143), e(160), e(167), e(174), (182, Some("E0899".to_string())), e(206), e(214), e(238), e(244)], "{out}");
     assert!(out.contains("put a new value back before returning: `s.c = …`"), "a `mutate` part's fix is refilling it: {out}");
     assert!(out.contains("`take s: …` in the signature"), "a borrowed parameter's fix is `take`: {out}");
     assert!(out.contains("`let e = v.remove(i)`"), "an element's fix is taking it out: {out}");

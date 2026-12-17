@@ -8,6 +8,7 @@
 // was taken out, or found `none`, on every path; the legal forms come first.
 import memory.Rack
 import memory.Link
+import memory.Heap
 
 @resource
 struct Conn { id: i64 }
@@ -22,6 +23,12 @@ struct Holder { r: Vec<Conn>, n: i64 }
 struct Slot { conn: Conn, n: i64 }
 struct Lazy { conn: Conn?, n: i64 }
 struct LinkHolder { l: Link<Slot>? }
+
+enum Chain {
+    End
+    Next(Conn, Heap<Chain>)
+}
+struct Stack { top: Chain }
 
 func close_all(take v: Vec<Conn>) {
     v.consume(|take x: Conn| x.close())
@@ -69,6 +76,11 @@ func whole_payload_refilled(mutate o: Conn?) {
         c.close()
         o = Conn(id: 7)
     }
+}
+
+// The old value moves into the new one, like `Handles.add` in the stdlib.
+func pushed_in_front(mutate s: Stack, take c: Conn) {
+    s.top = Chain.Next(c, Heap(s.top))
 }
 
 func plain_field(mutate h: Holder) {

@@ -2136,9 +2136,10 @@ fn emptied_before(
         let span = func.blocks[bi].statements[si].span;
         write.file_id == span.file_id && write.start <= span.start && span.end <= write.end
     };
+    let taken = |bi: usize, si: usize| takes.iter().any(|&(b, s, r, o)| (b, s, r) == (bi, si, root) && lo <= o && o < hi);
     // `Some(true)` the statement empties the place, `Some(false)` it fills it.
     let event = |bi: usize, si: usize| -> Option<bool> {
-        if takes.iter().any(|&(b, s, r, o)| (b, s, r) == (bi, si, root) && lo <= o && o < hi) {
+        if taken(bi, si) {
             return Some(true);
         }
         match &func.blocks[bi].statements[si].kind {
@@ -2165,7 +2166,9 @@ fn emptied_before(
         while si > 0 {
             si -= 1;
             in_own &= own(bi, si);
-            if in_own && matches!(func.blocks[bi].statements[si].kind, MirStmtKind::Store { .. }) {
+            // A store inside the write that hands the old value on
+            // (`g.list = More(t, Heap(g.list))`) still empties the place.
+            if in_own && !taken(bi, si) && matches!(func.blocks[bi].statements[si].kind, MirStmtKind::Store { .. }) {
                 continue;
             }
             if let Some(e) = event(bi, si) {
