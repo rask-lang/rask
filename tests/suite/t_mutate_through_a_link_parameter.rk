@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A part of a node reached through a `mutate` link parameter, handed on as
+// `mutate` or used as a method's `mutate self`. Natively the part was
+// copied out of the node and the callee wrote the copy, so the node kept
+// its old value; a plain assignment through the same link worked (#2329).
+
+import memory.{Rack, Link}
+
+struct Inner {
+    c: i64
+}
+
+extend Inner {
+    func bump(mutate self) {
+        self.c += 1
+    }
+}
+
+func bump_inner(mutate i: Inner) {
+    i.c += 1
+}
+
+func bump_int(mutate n: i64) {
+    n += 10
+}
+
+struct Wrap {
+    inner: Inner
+}
+
+struct Node {
+    inner: Inner
+    w: Wrap
+    v: i64
+}
+
+func via_method(mutate p: Link<Node>) {
+    p.inner.bump()
+}
+
+func via_func(mutate p: Link<Node>) {
+    bump_inner(mutate p.inner)
+}
+
+func via_assign(mutate p: Link<Node>) {
+    p.inner.c += 1
+}
+
+func via_scalar(mutate p: Link<Node>) {
+    bump_int(mutate p.v)
+}
+
+func via_nested(mutate p: Link<Node>) {
+    p.w.inner.bump()
+    bump_int(mutate p.w.inner.c)
+}
+
+test "a method on a node's field through a mutate link parameter" {
+    mut r = Rack<Node>.new()
+    mut a = r.insert(Node(inner: Inner(c: 0), w: Wrap(inner: Inner(c: 0)), v: 0))
+    via_method(mutate a)
+    assert a.inner.c == 1
+    via_func(mutate a)
+    assert a.inner.c == 2
+    via_assign(mutate a)
+    assert a.inner.c == 3
+}
+
+test "a scalar and a nested field through a mutate link parameter" {
+    mut r = Rack<Node>.new()
+    mut a = r.insert(Node(inner: Inner(c: 0), w: Wrap(inner: Inner(c: 0)), v: 0))
+    via_scalar(mutate a)
+    assert a.v == 10
+    via_nested(mutate a)
+    assert a.w.inner.c == 11
+}

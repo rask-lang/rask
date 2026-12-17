@@ -2272,18 +2272,23 @@ impl<'a> MirLowerer<'a> {
         match &expr.kind {
             ExprKind::Ident(name) => {
                 let Some((id, ty)) = self.locals.get(name).cloned() else { return Ok(None) };
-                // A `mutate h: Heap<T>` holds the caller's slot: the block is
-                // what the slot names now.
+                // A `mutate h: Heap<T>` or `mutate p: Link<T>` holds the
+                // caller's slot: the block or node is what the slot names
+                // now. Left as the slot, `mutate p.inner` on a link
+                // parameter copied the field out and the callee wrote the
+                // copy (#2329).
                 let through = self.local_meta.get(name).and_then(|m| m.scalar_through_ptr.clone());
-                if let Some(heap @ MirType::Heap(_)) = through {
-                    let MirType::Heap(inner) = &heap else { unreachable!() };
-                    let inner = (**inner).clone();
-                    let block = self.builder.alloc_temp(heap);
+                if let Some(word_ty @ (MirType::Heap(_) | MirType::Link(_))) = through {
+                    let place_ty = match &word_ty {
+                        MirType::Heap(inner) => (**inner).clone(),
+                        _ => word_ty.clone(),
+                    };
+                    let word = self.builder.alloc_temp(word_ty);
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                        dst: block,
+                        dst: word,
                         rvalue: MirRValue::Deref(MirOperand::Local(id)),
                     }));
-                    return Ok(Some((MirOperand::Local(block), inner)));
+                    return Ok(Some((MirOperand::Local(word), place_ty)));
                 }
                 Ok(match ty {
                     MirType::Heap(inner) => Some((MirOperand::Local(id), *inner)),
