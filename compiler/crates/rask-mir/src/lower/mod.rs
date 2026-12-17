@@ -2208,7 +2208,7 @@ impl<'a> MirContext<'a> {
         // A guess at a parameter's layout would be wrong code, except in a
         // stand-in: nothing compiles it, and its own parameters are the types
         // its locals have.
-        if crate::fallback::type_is_open(&ty) || (type_names_a_parameter(&ty).is_some() && !self.stand_in) {
+        if crate::fallback::type_is_open(&ty) || (self.mentions_own_type_param(&ty) && !self.stand_in) {
             return None;
         }
         Some(self.type_to_mir(&ty))
@@ -2221,6 +2221,32 @@ impl<'a> MirContext<'a> {
     pub fn declared_verdict(&self, ty: &Type) -> rask_check::CopyVerdict {
         let bindings = self.instance_args.map(|(b, _)| b).unwrap_or(&[]);
         self.type_defs.copy_verdict_with(ty, &|n| bindings.iter().any(|b| b.param == n), &|n| self.copy_params.contains(n))
+    }
+
+    /// Whether `name` is one of the type parameters of the function being
+    /// lowered, its owner's included: one its instance binds, or one it
+    /// declares. Read from the declarations, never the spelling, so `Output`
+    /// in `map_all<Item, Output>` counts as surely as `T` (#1566).
+    ///
+    /// An instance binds every word of its `extend` header, so
+    /// `extend Sequence<StringSlice>` binds `StringSlice` too. A word that
+    /// names a declared type is that type, as `rask_check::header_type_params`
+    /// rules for the checker.
+    pub(crate) fn is_own_type_param(&self, name: &str) -> bool {
+        self.instance_args.is_some_and(|(bindings, _)| {
+            bindings.iter().any(|b| b.param == name) && self.type_defs.get_type_id(name).is_none()
+        }) || self.type_params.iter().chain(self.owner_bounds).any(|p| p.name == name)
+    }
+
+    /// Whether `ty` still mentions one of this function's own type
+    /// parameters. A concrete instance must not: mono substitutes every record
+    /// it copies, so one that survives means a substitution went missing, and
+    /// a guessed layout for it reads back as a plausible 8-byte scalar. That is
+    /// how a `string` element ended up in an 8-byte slot with no refcount on it
+    /// (#1020).
+    fn mentions_own_type_param(&self, ty: &Type) -> bool {
+        ty.contains(&|t| matches!(t,
+            Type::UnresolvedNamed(name) | Type::UnresolvedGeneric { name, .. } if self.is_own_type_param(name)))
     }
 
     /// A `take` parameter of a copyable aggregate arrives as the address of
@@ -2239,8 +2265,7 @@ impl<'a> MirContext<'a> {
     /// parameter moves unless bounded by `Copy` (type.generics/G1a).
     pub fn is_copy(&self, ty: &Type) -> bool {
         if self.stand_in {
-            let is_param: &dyn Fn(&str) -> bool = &rask_ast::type_params::is_type_param_name;
-            self.type_defs.is_copy_with(ty, is_param, &|n| self.copy_params.contains(n))
+            self.type_defs.is_copy_with(ty, &|n| self.is_own_type_param(n), &|n| self.copy_params.contains(n))
         } else {
             self.type_defs.is_copy(ty)
         }
@@ -2251,7 +2276,7 @@ impl<'a> MirContext<'a> {
     /// Copy (all Copy types are Cloneable, mem.value).
     pub fn cloneable(&self, ty: &Type) -> bool {
         match ty {
-            Type::UnresolvedNamed(n) if self.stand_in && rask_ast::type_params::is_type_param_name(n) => {
+            Type::UnresolvedNamed(n) if self.stand_in && self.is_own_type_param(n) => {
                 self.copy_params.contains(n) || self.param_bounded_by(n, "Cloneable")
             }
             _ => rask_check::implements_interface(self.type_defs, ty, "Cloneable"),
@@ -2261,8 +2286,7 @@ impl<'a> MirContext<'a> {
     /// Which part of the Copy rule makes `ty` move, as `is_copy` sees it.
     pub fn move_cause_of(&self, ty: &Type) -> rask_check::MoveCause {
         if self.stand_in {
-            let is_param: &dyn Fn(&str) -> bool = &rask_ast::type_params::is_type_param_name;
-            self.type_defs.move_cause(ty, is_param, &|n| self.copy_params.contains(n))
+            self.type_defs.move_cause(ty, &|n| self.is_own_type_param(n), &|n| self.copy_params.contains(n))
         } else {
             self.type_defs.move_cause(ty, &rask_layout::no_params, &|_| false)
         }
@@ -7262,53 +7286,6 @@ fn is_type_constructor_name(name: &str) -> bool {
         || rask_stdlib::mir_metadata::stdlib_module_names().contains(name)
 }
 
-/// The type parameter this type still names, if any.
-///
-/// A monomorphized body must not contain one. Mono substitutes every record it
-/// copies into an instance and drops the record when it can't, so a parameter
-/// that survives to here means a substitution went missing — and it has to stay
-/// tellable apart from a real type, because `T` maps to `Ptr` or to `i64`
-/// depending on how it is spelled and both read back as a plausible 8-byte
-/// scalar. That is how a `string` element ended up in an 8-byte slot with no
-/// refcount on it (#1020).
-///
-/// Same rule mono binds parameters by — one uppercase letter — so the two
-/// agree on what counts as one.
-pub(crate) fn type_names_a_parameter(ty: &Type) -> Option<String> {
-    fn is_param(name: &str) -> bool {
-        let mut chars = name.chars();
-        matches!((chars.next(), chars.next()), (Some(c), None) if c.is_ascii_uppercase())
-    }
-    fn arg_ty(arg: &rask_types::GenericArg) -> Option<&Type> {
-        match arg {
-            rask_types::GenericArg::Type(t) => Some(t),
-        }
-    }
-    match ty {
-        Type::UnresolvedNamed(name) if is_param(name) => Some(name.clone()),
-        Type::UnresolvedGeneric { name, args } => {
-            if is_param(name) {
-                return Some(name.clone());
-            }
-            args.iter().filter_map(arg_ty).find_map(type_names_a_parameter)
-        }
-        Type::Generic { args, .. } => {
-            args.iter().filter_map(arg_ty).find_map(type_names_a_parameter)
-        }
-        Type::Tuple(elems) | Type::Union(elems) => elems.iter().find_map(type_names_a_parameter),
-        Type::Array { elem, .. } => type_names_a_parameter(elem),
-        Type::RawPtr(inner) => type_names_a_parameter(inner),
-        Type::Result { ok, err } => {
-            type_names_a_parameter(ok).or_else(|| type_names_a_parameter(err))
-        }
-        Type::Fn { params, ret } => params
-            .iter()
-            .find_map(|p| type_names_a_parameter(&p.ty))
-            .or_else(|| type_names_a_parameter(ret)),
-        _ => None,
-    }
-}
-
 /// Return type for a known stdlib function, resolving a named error type
 /// against the program's layouts.
 ///
@@ -8024,50 +8001,55 @@ mod tests {
     // Type parameters that shouldn't have got this far
     // ═══════════════════════════════════════════════════════════
 
+    fn declared(names: &[&str]) -> Vec<rask_ast::decl::TypeParam> {
+        names
+            .iter()
+            .map(|n| rask_ast::decl::TypeParam {
+                name: n.to_string(),
+                is_comptime: false,
+                comptime_type: None,
+                bounds: vec![],
+                default: None,
+            })
+            .collect()
+    }
+
     #[test]
     fn spots_a_type_parameter_the_substitution_missed() {
         use rask_types::{GenericArg, Type};
-        let t = || Type::UnresolvedNamed("T".to_string());
+        let node_types = HashMap::new();
+        let params = declared(&["T", "Output"]);
+        let mut ctx = MirContext::empty_with_map(&node_types);
+        ctx.type_params = &params;
+        let named = |n: &str| Type::UnresolvedNamed(n.to_string());
 
-        assert_eq!(type_names_a_parameter(&t()), Some("T".to_string()));
-        assert_eq!(
-            type_names_a_parameter(&Type::Result {
-                ok: Box::new(t()),
-                err: Box::new(Type::None),
-            }),
-            Some("T".to_string())
-        );
-        assert_eq!(
-            type_names_a_parameter(&Type::UnresolvedGeneric {
-                name: "Vec".to_string(),
-                args: vec![GenericArg::Type(Box::new(t()))],
-            }),
-            Some("T".to_string())
-        );
-        assert_eq!(
-            type_names_a_parameter(&Type::Tuple(vec![Type::I64, t()])),
-            Some("T".to_string())
-        );
+        assert!(ctx.mentions_own_type_param(&named("T")));
+        // A long name is as much a parameter as a short one (#1566).
+        assert!(ctx.mentions_own_type_param(&named("Output")));
+        assert!(ctx.mentions_own_type_param(&Type::Result { ok: Box::new(named("T")), err: Box::new(Type::None) }));
+        assert!(ctx.mentions_own_type_param(&Type::UnresolvedGeneric {
+            name: "Vec".to_string(),
+            args: vec![GenericArg::Type(Box::new(named("Output")))],
+        }));
+        assert!(ctx.mentions_own_type_param(&Type::Tuple(vec![Type::I64, named("T")])));
     }
 
     #[test]
     fn a_real_type_is_not_a_parameter() {
         use rask_types::{GenericArg, Type};
+        let node_types = HashMap::new();
+        let params = declared(&["T"]);
+        let mut ctx = MirContext::empty_with_map(&node_types);
+        ctx.type_params = &params;
 
-        assert_eq!(type_names_a_parameter(&Type::String), None);
-        assert_eq!(type_names_a_parameter(&Type::I64), None);
-        // Two letters, so it names something — `Ok` is a type, `T` is a hole.
-        assert_eq!(
-            type_names_a_parameter(&Type::UnresolvedNamed("Ok".to_string())),
-            None
-        );
-        assert_eq!(
-            type_names_a_parameter(&Type::UnresolvedGeneric {
-                name: "Vec".to_string(),
-                args: vec![GenericArg::Type(Box::new(Type::String))],
-            }),
-            None
-        );
+        assert!(!ctx.mentions_own_type_param(&Type::String));
+        assert!(!ctx.mentions_own_type_param(&Type::I64));
+        // Not declared here, so a type, however it is spelled.
+        assert!(!ctx.mentions_own_type_param(&Type::UnresolvedNamed("U".to_string())));
+        assert!(!ctx.mentions_own_type_param(&Type::UnresolvedGeneric {
+            name: "Vec".to_string(),
+            args: vec![GenericArg::Type(Box::new(Type::String))],
+        }));
     }
 
     // ═══════════════════════════════════════════════════════════

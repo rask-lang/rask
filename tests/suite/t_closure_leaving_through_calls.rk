@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Closures that leave their frame inside something else, where the call
+// that carries them only borrows them or is reached through an interface.
+//
+// - `s.map(|x| x + k).map(…)` returned: `map` borrows `f`, but its adapter
+//   holds `f` and the second `map` takes the adapter out of the frame. The
+//   closure kept the address of `k`, and the returned sequence read a dead
+//   stack slot (6156 instead of 812).
+// - A closure over a closure over an `i64` parameter, stored in a `mutate`
+//   parameter: both carry their copy of `k`, so it was wrongly rejected
+//   with E0862.
+// - A closure handed to an interface method declared `take`: it was built
+//   on the stack, and the method pushed a pointer into a popped frame.
+
+import sequence.Sequence
+
+func one_map(k: i64) -> Sequence<i64> {
+    let s: Sequence<i64> = (0..4).as_sequence()
+    return s.map(|x| x + k)
+}
+
+func two_maps(k: i64) -> Sequence<i64> {
+    let s: Sequence<i64> = (0..4).as_sequence()
+    return s.map(|x| x + k).map(|y| y * 2)
+}
+
+func two_filters(k: i64) -> Sequence<i64> {
+    let s: Sequence<i64> = (0..4).as_sequence()
+    return s.filter(|x| x > k).filter(|x| x > 0)
+}
+
+func sum(s: Sequence<i64>) -> i64 {
+    mut t = 0
+    for x in s {
+        t = t + x
+    }
+    return t
+}
+
+func store_nested(k: i64, mutate g: func() -> i64) {
+    let h = || k * 2
+    g = || h() + 1
+}
+
+func store_chain(k: i64, mutate seqs: Vec<Sequence<i64>>) {
+    let s: Sequence<i64> = (0..4).as_sequence()
+    seqs.push(s.filter(|x| x > k).map(|x| x * 10))
+}
+
+interface Sink {
+    func put(mutate self, take f: func() -> i64)
+    func run(self) -> i64
+}
+
+struct Keeper {
+    fs: Vec<func() -> i64>
+}
+
+Keeper implements Sink {
+    func put(mutate self, take f: func() -> i64) {
+        self.fs.push(f)
+    }
+
+    func run(self) -> i64 {
+        mut t = 0
+        for i in 0..self.fs.len() {
+            let f = self.fs[i]
+            t = t + f()
+        }
+        return t
+    }
+}
+
+// Recursive so it isn't inlined into its caller's frame.
+func fill(mutate s: any Sink, n: i64) {
+    if n > 0 {
+        fill(mutate s, n - 1)
+    }
+    let name = "abc{n}"
+    let k = n * 100
+    s.put(|| k + name.len().wrap<i64>())
+}
+
+// Writes over the stack the frames above left behind.
+func scribble(n: i64) -> i64 {
+    if n > 0 {
+        return scribble(n - 1) + 1
+    }
+    let a = Vec.from([n, n, n, n])
+    return a[0]
+}
+
+test "an adapter chain over a parameter can be returned" {
+    assert sum(one_map(100)) == 406
+    assert sum(two_maps(100)) == 812
+    assert sum(two_filters(1)) == 5
+}
+
+test "a closure over a copied parameter can be stored through another closure" {
+    mut g: func() -> i64 = || 0
+    store_nested(20, mutate g)
+    assert g() == 41
+}
+
+test "an adapter chain over a copied parameter can be stored in a mutate parameter" {
+    mut seqs: Vec<Sequence<i64>> = Vec.new()
+    store_chain(1, mutate seqs)
+    store_chain(2, mutate seqs)
+    assert sum(seqs[0]) == 50
+    assert sum(seqs[1]) == 30
+}
+
+test "a closure handed to an interface method that takes it outlives the frame" {
+    mut s: any Sink = Keeper(fs: Vec.new())
+    fill(mutate s, 3)
+    assert scribble(20) == 20
+    assert s.run() == 616
+}

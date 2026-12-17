@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure pointing at a borrowed parameter, stored in a `mutate` parameter
+// (E0862, SL4, SL5).
+//
+// `v` is the caller's and outlives the call; `f` is lent only for the call.
+// The closure can't carry `f`, so it points at it, and the caller would call
+// it after `f` is gone. It ran only because the closure's environment was put
+// on the heap after reading `keep`'s body; once that is decided from declared
+// parameter modes, it would dangle.
+
+func keep(f: func() -> i64, mutate v: Vec<func() -> i64>) {
+    let g = || f()
+    // ERROR: E0862 — `g` points at the lent `f`
+    v.push(g)
+}
+
+func assign(f: func() -> i64, mutate g: func() -> i64) {
+    // ERROR: E0862 — the same, assigned rather than pushed
+    g = || f() + 1
+}
+
+func put_last(take g: func() -> i64, mutate v: Vec<func() -> i64>) {
+    v.push(g)
+}
+
+func keep_second(f: func() -> i64, mutate v: Vec<func() -> i64>) {
+    // ERROR: E0862 — stored through a `mutate` argument that isn't the first
+    put_last(|| f(), mutate v)
+}
+
+// These compile: the closure carries what it captured.
+func keep_taken(take f: func() -> i64, mutate v: Vec<func() -> i64>) {
+    let n = 4
+    v.push(|| n)
+    v.push(|| f())
+}
+
+func main() {
+    mut v: Vec<func() -> i64> = Vec.new()
+    keep(|| 3, mutate v)
+    keep_second(|| 3, mutate v)
+    keep_taken(|| 3, mutate v)
+    mut g: func() -> i64 = || 0
+    assign(|| 2, mutate g)
+    println("{v[0]()} {g()}")
+}

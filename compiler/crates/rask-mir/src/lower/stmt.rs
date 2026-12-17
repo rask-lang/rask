@@ -16,15 +16,6 @@ use rask_ast::{
     stmt::{ForBinding, Stmt, StmtKind, TuplePat},
 };
 
-/// A bare single-letter name (`T`, `E`, ...) — Rask's convention for an
-/// uninstantiated generic type parameter, same heuristic reachability uses
-/// to tell "still a placeholder" from "a real single-letter type name" (there
-/// are none of the latter in practice).
-fn is_bare_type_param(name: &str) -> bool {
-    let mut chars = name.chars();
-    matches!((chars.next(), chars.next()), (Some(c), None) if c.is_ascii_uppercase())
-}
-
 /// A range with its ctrl.ranges adapters already peeled off.
 struct AdaptedRange<'e> {
     start: Option<&'e Expr>,
@@ -1895,13 +1886,13 @@ impl<'a> MirLowerer<'a> {
 
         let Some((_, layout)) = found else {
             // The uninstantiated generic template gets lowered too (alongside
-            // every real instantiation), with its type params still literal
-            // ("T"). It's never actually run — type.generics/G2 treats an
+            // every real instantiation), with its type params still literal.
+            // It's never actually run — type.generics/G2 treats an
             // uninstantiated generic body as a template, not code that has to
-            // fully resolve — so a bare single-letter placeholder unrolls to
-            // nothing instead of hard-erroring the whole compile. A real typo
-            // or a non-struct type still errors.
-            if ty.bare_name().is_some_and(is_bare_type_param) {
+            // fully resolve — so one of its own parameters unrolls to nothing
+            // instead of hard-erroring the whole compile. A real typo or a
+            // non-struct type still errors.
+            if ty.bare_name().is_some_and(|n| self.ctx.is_own_type_param(n)) {
                 return Ok(Vec::new());
             }
             return Err(LoweringError::InvalidConstruct(format!(
