@@ -2384,6 +2384,7 @@ impl<'a> FunctionBuilder<'a> {
                 // one, since the body expects Rask's (struct.c-interop/SR2).
                 let func_ref = ctx.func_refs.get(&crate::c_entry::c_entry_key(name))
                     .or_else(|| ctx.func_refs.get(name.as_str()))
+                    .or_else(|| ctx.func_refs.get(&crate::c_entry::extern_key(name)))
                     .ok_or_else(|| CodegenError::FunctionNotFound(name.clone()))?;
                 Ok(builder.ins().func_addr(types::I64, *func_ref))
             }
@@ -5021,7 +5022,9 @@ impl<'a> FunctionBuilder<'a> {
         // Extern "C" call — use declared signature directly, no stdlib adaptation
         // EXCEPT for string-out-param functions where the C ABI uses an out-param
         // that the Rask source doesn't expose.
-        let func_ref = ctx.func_refs.get(&func.name)
+        // A declared extern, else a runtime symbol MIR calls the C way.
+        let func_ref = ctx.func_refs.get(&crate::c_entry::extern_key(&func.name))
+            .or_else(|| ctx.func_refs.get(&func.name))
             .ok_or_else(|| CodegenError::FunctionNotFound(func.name.clone()))?;
 
         // Read declared signature to get expected param types

@@ -144,6 +144,11 @@ pub enum WrapperMethod {
 }
 
 impl TypedProgram {
+    /// Whether `sym` is an `extern "C"` declaration.
+    pub fn is_extern_fn(&self, sym: SymbolId) -> bool {
+        self.symbols.get(sym).is_some_and(|s| matches!(s.kind, rask_resolve::SymbolKind::ExternFunction { .. }))
+    }
+
     /// What `method` on a value of wrapper type `recv` runs. Asked at an
     /// instance of a generic body, where a call through a bound
     /// (`K: Hashable`) lands on whatever `K` is; outside one the checker

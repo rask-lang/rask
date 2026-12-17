@@ -583,7 +583,6 @@ impl<'a> MirContext<'a> {
             signatures: std::cell::OnceCell::new(),
             // Defaults; the `with_*` below set the ones a caller has.
             folded: empty::folded(),
-            extern_funcs: empty::strings(),
             package_modules: empty::strings(),
             sources: None,
             interface_methods: HashMap::new(),
@@ -603,11 +602,6 @@ impl<'a> MirContext<'a> {
 
     pub fn with_folded(mut self, folded: &'a Folded) -> Self {
         self.folded = folded;
-        self
-    }
-
-    pub fn with_extern_funcs(mut self, funcs: &'a std::collections::HashSet<String>) -> Self {
-        self.extern_funcs = funcs;
         self
     }
 
@@ -807,8 +801,6 @@ pub struct MirContext<'a> {
     /// Every value computed at compile time. Lowering reads these instead
     /// of lowering the code that would compute them.
     pub folded: &'a Folded,
-    /// Names of extern "C" functions — calls emit FunctionRef::extern_c().
-    pub extern_funcs: &'a std::collections::HashSet<String>,
     /// Names of imported external packages — used to recognize cross-package
     /// qualified calls like `pkg.func()` and `pkg.Type` field access.
     pub package_modules: &'a std::collections::HashSet<String>,
@@ -1124,6 +1116,14 @@ impl<'a> MirContext<'a> {
             || self.symbols.method_call(&callee, Vec::new(), self.type_defs).is_some()
     }
 
+    /// Whether the checker resolved this call to an `extern "C"` declaration.
+    /// The name alone can't say: a program's own `strlen` and the stdlib's
+    /// private extern of libc's share it, and the program's call ran libc's.
+    pub fn calls_extern(&self, call: NodeId) -> bool {
+        let Some(typed) = self.typed else { return false };
+        matches!(self.call_targets.get(&call).as_deref(), Some(rask_check::Callee::Free(sym)) if typed.is_extern_fn(*sym))
+    }
+
     /// The function a name used as a value refers to, at this instance: the
     /// copy for the type arguments recorded at the name.
     pub fn function_value(&self, name_node: NodeId) -> Option<String> {
@@ -1218,8 +1218,6 @@ impl<'a> MirContext<'a> {
     pub fn empty_with_map(map: &'a HashMap<NodeId, Type>) -> MirContext<'a> {
         static EMPTY_FOLDED: std::sync::LazyLock<Folded> =
             std::sync::LazyLock::new(Folded::default);
-        static EMPTY_EXTERNS: std::sync::LazyLock<std::collections::HashSet<String>> =
-            std::sync::LazyLock::new(std::collections::HashSet::new);
         static EMPTY_PACKAGES: std::sync::LazyLock<std::collections::HashSet<String>> =
             std::sync::LazyLock::new(std::collections::HashSet::new);
         static EMPTY_TYPE_NAMES: std::sync::LazyLock<HashMap<rask_types::TypeId, String>> =
@@ -1259,7 +1257,6 @@ impl<'a> MirContext<'a> {
             type_names: &EMPTY_TYPE_NAMES,
             type_defs: &EMPTY_TYPE_DEFS,
             folded: &EMPTY_FOLDED,
-            extern_funcs: &EMPTY_EXTERNS,
             package_modules: &EMPTY_PACKAGES,
             sources: None,
             interface_methods: HashMap::new(),
@@ -8564,7 +8561,6 @@ mod tests {
         let call = method_call_expr(ident_expr("Shape"), "Circle", vec![float_expr(5.0)]);
         let node_types = HashMap::from([(call.id, rask_types::Type::Named(rask_types::TypeId(0)))]);
         let folded = Folded::default();
-        let extern_funcs = std::collections::HashSet::new();
         let type_names = HashMap::new();
         let empty_coercions = HashMap::new();
         let empty_error_wraps = HashMap::new();
@@ -8589,7 +8585,6 @@ mod tests {
             type_names: &type_names,
             type_defs: &empty_type_defs,
             folded: &folded,
-            extern_funcs: &extern_funcs,
             package_modules: &std::collections::HashSet::new(),
             sources: None,
             interface_methods: HashMap::new(),
@@ -8676,7 +8671,6 @@ mod tests {
         let call = method_call_expr(ident_expr("Color"), "Red", vec![]);
         let node_types = HashMap::from([(call.id, rask_types::Type::Named(rask_types::TypeId(0)))]);
         let folded = Folded::default();
-        let extern_funcs = std::collections::HashSet::new();
         let type_names = HashMap::new();
         let empty_coercions = HashMap::new();
         let empty_error_wraps = HashMap::new();
@@ -8701,7 +8695,6 @@ mod tests {
             type_names: &type_names,
             type_defs: &empty_type_defs,
             folded: &folded,
-            extern_funcs: &extern_funcs,
             package_modules: &std::collections::HashSet::new(),
             sources: None,
             interface_methods: HashMap::new(),
@@ -8795,7 +8788,6 @@ mod tests {
         let call = method_call_expr(ident_expr("Msg"), "Pair", vec![int_expr(1), int_expr(2)]);
         let node_types = HashMap::from([(call.id, rask_types::Type::Named(rask_types::TypeId(0)))]);
         let folded = Folded::default();
-        let extern_funcs = std::collections::HashSet::new();
         let type_names = HashMap::new();
         let empty_coercions = HashMap::new();
         let empty_error_wraps = HashMap::new();
@@ -8820,7 +8812,6 @@ mod tests {
             type_names: &type_names,
             type_defs: &empty_type_defs,
             folded: &folded,
-            extern_funcs: &extern_funcs,
             package_modules: &std::collections::HashSet::new(),
             sources: None,
             interface_methods: HashMap::new(),

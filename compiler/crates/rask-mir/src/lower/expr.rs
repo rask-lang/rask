@@ -3169,7 +3169,7 @@ impl<'a> MirLowerer<'a> {
                 Some(cc) => self.thread_context(&func_name, cc, arg_operands),
                 None => arg_operands,
             };
-            let mut func_ref = if self.ctx.extern_funcs.contains(&func_name) {
+            let mut func_ref = if self.ctx.calls_extern(expr.id) {
                 FunctionRef::extern_c(func_name)
             } else if self.ctx.calls_rask_body(expr.id) {
                 FunctionRef::rask_body(func_name)
