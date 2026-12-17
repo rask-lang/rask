@@ -179,15 +179,7 @@ fn run_passes(
     // A captured scalar has to live in memory before SSA runs, or SSA builds
     // phis over a variable whose real home is a stack slot (#1038).
     let target = ctx.target();
-    // Which body each vtable slot can land in: who keeps an argument handed
-    // through one is that body's answer.
-    let mut vtable_bodies = rask_mir::vtable_layout::VtableBodies::default();
-    for ((_, interface), vtable) in &input.mono.vtables {
-        for slot in &vtable.slots {
-            vtable_bodies.insert(interface, &slot.method, slot.symbol.clone());
-        }
-    }
-    rask_mir::transform::addr_taken::run_all(&mut functions, target, &vtable_bodies);
+    rask_mir::transform::addr_taken::run_all(&mut functions, target);
     for func in &mut functions {
         rask_mir::transform::ssa::construct(func);
     }
@@ -212,6 +204,14 @@ fn run_passes(
     // shared the `as_sequence` yield with a live `map` body and made it take
     // rows it was only lent.
     let made_for_calls = input.mono.functions.iter().map(|f| f.name.clone()).collect();
+    // Which body each vtable slot can land in, for the passes that follow a
+    // call through one to the body it reaches.
+    let mut vtable_bodies = rask_mir::vtable_layout::VtableBodies::default();
+    for ((_, interface), vtable) in &input.mono.vtables {
+        for slot in &vtable.slots {
+            vtable_bodies.insert(interface, &slot.method, slot.symbol.clone());
+        }
+    }
     let pipeline = rask_mir::PassManager::default_pipeline().run_with(
         &mut functions,
         rask_mir::transform::pass::PassContext {
