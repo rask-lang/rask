@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `mut w = r!` on a borrowed `Log or Bad` moved the `Log` out of the
+// caller's value. The caller then read `r!.items` after `w` freed them
+// (#2150).
+struct Bad {
+    why: string
+}
+
+extend Bad {
+    func message(self) -> string {
+        return self.why
+    }
+}
+
+struct Log {
+    n: i64
+    items: Vec<string>
+}
+
+func make(n: i64) -> Log or Bad {
+    if n < 0 {
+        return Bad(why: "neg")
+    }
+    return Log(n: n, items: ["a{n}", "b"])
+}
+
+func borrowed(r: Log or Bad) -> i64 {
+    // ERROR: `r!` is part of the borrowed `r` [E0899]
+    mut w = r!
+    w.items = ["x"]
+    return w.items.len().to<i64>()!
+}
+
+func main() {
+    let r = make(1)
+    println("b {borrowed(r)} {r!.items.len()}")
+}
