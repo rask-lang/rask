@@ -864,15 +864,18 @@ impl Frame<'_> {
 
     /// The operands one statement hands to a new owner: arguments a call
     /// keeps, the value assigned to a variable, a store's value.
+    ///
+    /// An address (`&s`) handed on is the pointer, and moves nothing out of
+    /// `s`: `let sp = &s`, `ptrs.push(&s)` (#2225). Only a field take reads
+    /// the value through it, which is how a closure gives away a capture.
     fn handed_on<'k>(&self, kind: &'k MirStmtKind) -> Vec<&'k MirOperand> {
         let ops = self.handed_on_any(kind);
-        match kind {
-            MirStmtKind::Assign { .. } | MirStmtKind::Store { .. } => ops
-                .into_iter()
-                .filter(|op| !uses::operand_local(op).is_some_and(|l| self.addresses.contains(&l)))
-                .collect(),
-            _ => ops,
+        if matches!(kind, MirStmtKind::Call { func, .. } if func.name == crate::runtime_ops::FIELD_TAKE) {
+            return ops;
         }
+        ops.into_iter()
+            .filter(|op| !uses::operand_local(op).is_some_and(|l| self.addresses.contains(&l)))
+            .collect()
     }
 
     fn handed_on_any<'k>(&self, kind: &'k MirStmtKind) -> Vec<&'k MirOperand> {
@@ -2684,7 +2687,11 @@ fn run_block_upto(frame: &Frame, bi: usize, upto: Option<usize>, state: &mut Sta
                 if let Some(l) = uses::operand_local(a) {
                     read(l, stmt.span, state, report);
                 }
-                if let Some(v) = frame.op_owed(a).filter(|_| frame.gives(func, i)) {
+                // `&s` passed on is the pointer; only a field take reads the
+                // value through it (#2225).
+                let address = uses::operand_local(a).is_some_and(|l| frame.addresses.contains(&l))
+                    && func.name != crate::runtime_ops::FIELD_TAKE;
+                if let Some(v) = frame.op_owed(a).filter(|_| !address && frame.gives(func, i)) {
                     frame.give(v, stmt.span, Some(&func.name), state, report);
                 }
             }

@@ -6265,7 +6265,7 @@ impl<'a> MirLowerer<'a> {
             return Ok(r);
         }
 
-        if let Some(r) = self.try_lower_to_string(object, method, args, &obj_op, &obj_ty)? {
+        if let Some(r) = self.try_lower_to_string(expr, object, method, args, &obj_op, &obj_ty)? {
             return Ok(r);
         }
 
@@ -11008,7 +11008,7 @@ impl<'a> MirLowerer<'a> {
                     Some(renderer) => call(self, FunctionRef::borrowing(&renderer), vec![obj_op.clone()]),
                     None => {
                         let (op, _) = self
-                            .try_lower_to_string(object, &"to_string".to_string(), &[], obj_op, obj_ty)?
+                            .try_lower_to_string(expr, object, &"to_string".to_string(), &[], obj_op, obj_ty)?
                             .unwrap_or_else(|| (obj_op.clone(), MirType::Buffer));
                         op
                     }
@@ -11036,8 +11036,14 @@ impl<'a> MirLowerer<'a> {
 
     /// `.to_string()` on a primitive → type-specific runtime call. Types with
     /// their own to_string fall through to normal dispatch.
+    ///
+    /// An error union or an `any I` has no layout name, so it renders here
+    /// too: a union through each member's body, an interface object through
+    /// its vtable's `to_string`, or `message` for an error (std.fmt/D5).
+    /// Both used to reach `rask_i64_to_string` and print the address (#1776).
     fn try_lower_to_string(
         &mut self,
+        expr: &Expr,
         object: &Expr,
         method: &String,
         args: &[CallArg],
@@ -11048,6 +11054,18 @@ impl<'a> MirLowerer<'a> {
         // Types with their own to_string in stdlib dispatch (Path, etc.)
         // fall through to normal method dispatch.
         if method == "to_string" && args.is_empty() {
+            if let MirType::Union(_) = obj_ty {
+                return self.lower_union_method(expr, obj_op, obj_ty, "to_string", &[obj_op.clone()]);
+            }
+            if let MirType::InterfaceObject { interface_name } = obj_ty {
+                let has = |m: &str| {
+                    self.ctx.interface_methods.get(interface_name).is_some_and(|ms| ms.iter().any(|x| x == m))
+                };
+                let render = if has("to_string") { "to_string" } else if has("message") { "message" } else {
+                    return Ok(None);
+                };
+                return self.try_lower_interface_object(expr, &render.to_string(), &[], obj_op, obj_ty);
+            }
             // Check if the type checker knows this is a type with its own to_string
             let has_own_to_string = self.ctx.lookup_raw_type(object.id)
                 .and_then(|ty| super::MirContext::type_prefix(&ty, self.ctx.type_names))
@@ -11910,11 +11928,13 @@ impl<'a> MirLowerer<'a> {
         on_false: crate::BlockId,
     ) -> Result<(), LoweringError> {
         let (val, val_ty) = self.lower_expr(scrutinee)?;
-        if matches!(val_ty, MirType::Struct(_)) && matches!(&pattern.kind, rask_ast::expr::PatternKind::Struct { .. }) {
-            return self.lower_struct_is_to(scrutinee, val, val_ty, pattern, on_true, on_false);
-        }
+        // An or-pattern first: one nested in a struct pattern's field splits
+        // the whole pattern into alternatives (#2116).
         if super::match_lower::contains_or(pattern) {
             return self.lower_is_or_pattern_to(scrutinee, val, val_ty, pattern, on_true, on_false);
+        }
+        if matches!(val_ty, MirType::Struct(_)) && matches!(&pattern.kind, rask_ast::expr::PatternKind::Struct { .. }) {
+            return self.lower_struct_is_to(scrutinee, val, val_ty, pattern, on_true, on_false);
         }
         let niche = self.option_niche(scrutinee, &val_ty);
         let is_niche = niche.is_some();

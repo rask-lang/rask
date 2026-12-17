@@ -709,6 +709,7 @@ pub(crate) fn checked_extern_type(ty: &rask_ast::ty::TypeExpr, types: &rask_chec
 fn collect_vtables(functions: &[MirFunction], mono: &MonoProgram) -> Vec<rask_codegen::vtable::VTableInfo> {
     let by_name: HashMap<&str, &rask_mono::VTable> =
         mono.vtables.values().map(|vt| (vt.name.as_str(), vt)).collect();
+    let by_name_fn: HashMap<&str, &MirFunction> = functions.iter().map(|f| (f.name.as_str(), f)).collect();
     let mut seen = HashSet::new();
     let mut vtables = Vec::new();
     for mir_fn in functions {
@@ -728,6 +729,10 @@ fn collect_vtables(functions: &[MirFunction], mono: &MonoProgram) -> Vec<rask_co
                         name: slot.method.clone(),
                         func_name: slot.symbol.clone(),
                         vtable_offset: rask_codegen::vtable::method_offset(i),
+                        self_by_value: by_name_fn
+                            .get(slot.symbol.as_str())
+                            .and_then(|f| f.params.first())
+                            .is_some_and(|p| self_travels_by_value(&p.ty)),
                     })
                     .collect();
                 let concrete_mir = match value {
@@ -752,6 +757,14 @@ fn collect_vtables(functions: &[MirFunction], mono: &MonoProgram) -> Vec<rask_co
         }
     }
     vtables
+}
+
+/// A `self` of this type is passed as the value itself, not the address of
+/// where it lives: an `i64` or a handle is, a struct, a string or a borrowed
+/// `self` (`Ptr`) isn't. The box holds the value's bytes, so a by-address
+/// `self` is the box's data address as it stands.
+fn self_travels_by_value(ty: &rask_mir::MirType) -> bool {
+    !matches!(ty, rask_mir::MirType::Ptr) && !ty.passed_by_address()
 }
 
 /// What the ownership check on MIR finds (v0.8 part B, #2123). A generic
