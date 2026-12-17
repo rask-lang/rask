@@ -960,6 +960,22 @@ impl<'a> MirLowerer<'a> {
         )
     }
 
+    /// Why a value of this type may not go to another task, for the message.
+    pub(super) fn task_bound_var(&self, checked: &rask_types::Type, ty: &MirType) -> Option<crate::TaskBoundVar> {
+        let reason = self.ctx.type_defs.task_bound(checked)?;
+        let bare_link = ty.as_link().is_some() || matches!(ty, MirType::Option(inner) if inner.as_link().is_some());
+        let marked = match reason {
+            // An interface's mark keeps its `any` here (type.interfaces/TR17).
+            rask_check::TaskBound::Marked(id) => Some(match self.ctx.type_defs.get(id) {
+                Some(rask_types::TypeDef::Interface { name, .. }) => format!("any {name}"),
+                _ => self.ctx.type_defs.type_name(id),
+            }),
+            _ => None,
+        };
+        let ty = self.ctx.type_defs.display_type_names(checked).to_string();
+        Some(crate::TaskBoundVar { reason, ty, bare_link, marked })
+    }
+
     /// Emit a InterfaceBox instruction: heap-allocate `value` and produce an interface object.
     /// Used for both explicit `as any Interface` casts and implicit TR5 coercions.
     /// The vtable is the one monomorphization made for this type and interface.
@@ -984,6 +1000,17 @@ impl<'a> MirLowerer<'a> {
         let concrete_type = self.mir_type_name(concrete_mir_ty)
             .or_else(|| concrete.and_then(|t| super::MirContext::conformance_prefix(t, self.ctx.type_names)))
             .unwrap_or_else(|| "unknown".to_string());
+        // A plain `any I` may cross tasks, so what can't cross may not go
+        // into one; a `@local` interface's `any` stays and may hold it
+        // (type.interfaces/TR17). Judged here, where every conversion
+        // passes with its concrete type, once per generic instance.
+        let refused = concrete
+            .filter(|_| !self.ctx.type_defs.interface_is_local(interface_name))
+            .and_then(|t| self.task_bound_var(t, concrete_mir_ty));
+        if let Some(var) = refused {
+            let interface = interface_name.split('#').next().unwrap_or(interface_name).to_string();
+            self.builder.note_task_bound_box(interface, var);
+        }
         let concrete_size = (rask_layout::size_of(concrete_mir_ty, self.ctx.target()) as i64) as u32;
         let concrete_align = rask_layout::align_of(concrete_mir_ty, self.ctx.target());
         let interface_obj_ty = MirType::InterfaceObject { interface_name: interface_name.to_string() };
@@ -1328,6 +1355,13 @@ impl<'a> MirLowerer<'a> {
                         rvalue: MirRValue::Deref(MirOperand::Local(addr)),
                     }));
                 }
+                super::ElemWriteback::InterfaceCopyBack { interface_object, dst_addr, size } => {
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::InterfaceWriteBack {
+                        interface_object,
+                        dst_addr,
+                        size,
+                    }));
+                }
             }
         }
     }
@@ -1346,7 +1380,15 @@ impl<'a> MirLowerer<'a> {
         let agg_mut = sig
             .and_then(|s| s.aggregate_mutate_params.get(param).copied())
             .unwrap_or(false);
-        let (op, mir_ty) = self.lower_call_arg(arg, smut.as_ref(), agg_mut)?;
+        let into_any = (agg_mut || smut.is_some()) && self.ctx.interface_coercions.contains_key(&arg.id);
+        let lowered = match into_any {
+            true => self.lower_mutate_into_any(arg)?,
+            false => None,
+        };
+        let (op, mir_ty) = match lowered {
+            Some(r) => r,
+            None => self.lower_call_arg(arg, smut.as_ref(), agg_mut)?,
+        };
         let declared = sig
             .and_then(|s| s.param_tys.get(param))
             .and_then(|o| o.as_ref())
@@ -1356,6 +1398,46 @@ impl<'a> MirLowerer<'a> {
             Some(dst_ty) => self.coerce_arg(op, mir_ty, &dst_ty, borrowed),
             None => (op, mir_ty),
         })
+    }
+
+    /// `read_two(mutate src)` where the parameter is `any Reader` and `src`
+    /// is a concrete value: the box gets a copy of `src`, so reading moved
+    /// the copy's cursor and `src` never saw it. Box it as usual, and copy
+    /// the box's value back into `src` once the call returns.
+    ///
+    /// Only a variable or a field chain off one: a place that can be named
+    /// again after the call without evaluating anything twice. `None` leaves
+    /// the argument to the ordinary path.
+    fn lower_mutate_into_any(&mut self, arg: &Expr) -> Result<Option<TypedOperand>, LoweringError> {
+        let names_a_place = match &arg.kind {
+            ExprKind::Ident(_) => true,
+            ExprKind::Field { .. } => self.lower_place_chain(arg).is_some(),
+            _ => false,
+        };
+        if !names_a_place {
+            return Ok(None);
+        }
+        let Some(concrete) = self.ctx.lookup_raw_type(arg.id).map(|t| self.ctx.type_to_mir(&t)) else {
+            return Ok(None);
+        };
+        if !concrete.passed_by_address() {
+            return Ok(None);
+        }
+        let Some((MirOperand::Local(dst_addr), place_ty)) = self.place_addr(arg)? else {
+            return Ok(None);
+        };
+        if place_ty != concrete {
+            return Ok(None);
+        }
+        let (op, ty) = self.lower_expr(arg)?;
+        if let (MirOperand::Local(interface_object), MirType::InterfaceObject { .. }) = (&op, &ty) {
+            self.elem_writebacks.push(super::ElemWriteback::InterfaceCopyBack {
+                interface_object: *interface_object,
+                dst_addr,
+                size: rask_layout::size_of(&concrete, self.ctx.target()),
+            });
+        }
+        Ok(Some((op, ty)))
     }
 
     fn lower_call_arg(

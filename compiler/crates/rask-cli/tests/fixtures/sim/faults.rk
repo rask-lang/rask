@@ -39,7 +39,7 @@ test "code that ignores the error is caught" {
 }
 
 func greet_once(listener: TcpListener) -> void or IoError {
-    let conn = try listener.accept()
+    mut conn = try listener.accept()
     ensure conn.close()
     try conn.write_text("a greeting of some length")
     return
@@ -60,7 +60,7 @@ test "a cut connection is an error, never a short message" {
                 let _ = listener.close()
             }
             ensure server.detach()
-            let conn = net.tcp_connect(addr) catch e => {
+            mut conn = net.tcp_connect(addr) catch e => {
                 server.join()!
                 continue
             }

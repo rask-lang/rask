@@ -602,6 +602,8 @@ impl<'a> Frame<'a> {
                 out.extend(self.through_call(replaces, stmt).filter(|(_, w, _)| *w == Wrote::Bytes).map(|(r, ..)| r));
             }
             MirStmtKind::ZeroAggregate { local } => out.push(Region { root: *local, off: 0, len: u32::MAX }),
+            // The callee wrote the boxed copy; this puts it over the original.
+            MirStmtKind::InterfaceWriteBack { dst_addr, size, .. } => out.push(self.written(*dst_addr, 0, *size)),
             MirStmtKind::Assign { dst, .. } if !self.places.contains_key(dst) => {
                 out.push(Region { root: *dst, off: 0, len: u32::MAX });
             }
@@ -1761,6 +1763,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     found.extend(tasks::lost_writes(&frame, program));
     found.extend(tasks::carried_loans(&frame, program));
     found.extend(tasks::task_bound(&frame, program));
+    found.extend(tasks::task_bound_boxes(&frame));
     found.extend(exclusive::check(&frame, program));
     found.extend(at_once::check(&frame, program));
     found.extend(graph::check(&frame, program));

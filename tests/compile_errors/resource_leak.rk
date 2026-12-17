@@ -14,14 +14,14 @@ import fs
 // ERROR: `file` would leak if this fails [E0881]
 // ERROR: fix: add `ensure file.close()` on the line after it's acquired
 func forgets_to_close(path: string) -> string or Error {
-    let file = try fs.open(path)
+    mut file = try fs.open(path)
     let text = try file.read_text()
     return text
 }
 
 // ERROR: `file` has no cleanup committed yet [E0882]
 func closes_too_late(path: string) -> string or Error {
-    let file = try fs.open(path)
+    mut file = try fs.open(path)
     println("opened {path}")
     let text = file.read_text() catch _ => ""
     try file.close()
@@ -47,7 +47,7 @@ func closes_twice(path: string) -> void or Error {
 
 // The fix: commit the close on the line after the open, then use the file freely.
 func reads_and_closes(path: string) -> string or Error {
-    let file = try fs.open(path)
+    mut file = try fs.open(path)
     ensure file.close()
     return try file.read_text()
 }

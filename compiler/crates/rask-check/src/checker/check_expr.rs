@@ -446,7 +446,7 @@ impl TypeChecker {
         // own `any Interface` parameter (a method only knows its parameters
         // once the receiver resolves, inside the solver, so `coerce_arg`
         // queues it), a `catch` handler's value and a `??` default. Without
-        // it `io.copy(src, dst)` and `c.scaled(Sq(…))` passed the bare struct
+        // it `io.copy(mutate src, mutate dst)` and `c.scaled(Sq(…))` passed the bare struct
         // where the fat pointer goes, and the first call through it read a
         // vtable out of the struct.
         for (node, slot, value) in std::mem::take(&mut self.pending_interface_coercions) {

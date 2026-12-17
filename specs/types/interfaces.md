@@ -94,6 +94,48 @@ The `as any Interface` cast marks the allocation site (TR5).
 | **TR15: discard** | `discard` on `any Interface` triggers the same cleanup as scope exit |
 | **TR16: Collection cleanup** | Dropping a collection of `any Interface` values drops each element individually through its vtable before freeing the collection |
 
+## Crossing Tasks
+
+| Rule | Description |
+|------|-------------|
+| **TR17: `any` crosses tasks; `@local` interfaces don't** | A plain `any I` may go to another task like any other value. So `x as any I` is a compile error when `x` couldn't go itself: its type is or holds a `Shared<_, Local>`, a `@local` value (an `any J` of a `@local` interface counts) or a `Link` (`conc.sync/SH7`, `mem.resources/RL1`, `mem.ownership/T2`). Links between the nodes of a `Rack` it holds don't count: they travel with the rack (`mem.racks/RK24`). The check is at the conversion, where the concrete type is known: an `as`, or the box a `try` makes into `any Error` (`type.errors/ER32`). In a generic body it runs per instantiation and names the concrete type. An interface declared `@local` lifts that: `any I` of it may hold anything, and is itself refused wherever a `@local` struct is (`mem.resources/RL1`): sent, captured by a task, a field, element or payload of something sent. The mark changes only `any I`; a generic `T: I` is judged by its own type. It isn't inherited: an interface that extends a `@local` one is plain unless marked itself. An `any` of a `@local` interface converted to a plain one it extends is refused like any other task-bound value |
+
+<!-- test: compile-fail: ownership -->
+```rask
+import sync.Shared
+import sync.Local
+
+interface Bump {
+    func bump(self) -> i64
+}
+
+struct Counter { c: Shared<i64, Local> }
+
+Counter implements Bump {
+    func bump(self) -> i64 {
+        with self.c.read() as v { return v }
+    }
+}
+
+func main() {
+    let k = Counter(c: Shared.local(0))
+    let b = k as any Bump      // error: a `Counter` holds a `Local` box
+}
+```
+
+<!-- test: skip -->
+```rask
+@local
+interface Widget {
+    func draw(self)
+}
+
+struct Button { parent: Link<Node> }   // a link into the UI tree
+Button implements Widget { func draw(self) { } }
+
+let w = button as any Widget           // fine: `any Widget` stays on this task
+```
+
 ## Cost
 
 | Aspect | Specialized code | `any Interface` |
@@ -114,7 +156,7 @@ Overhead is one pointer indirection per call plus a heap allocation per value. N
 | Generic method | TR3 | Can't call through `any`; other methods still work |
 | Clone of `any` value | TR11 | Not automatic; requires explicit Cloneable interface method |
 | Assignment | TR11 | Moves (never copies) |
-| Concurrency | — | `any` values sendable if underlying type is sendable |
+| Concurrency | TR17 | A plain `any I` crosses tasks; a task-bound value can't be converted to one. `any I` of a `@local` interface stays on its task |
 | Pool element | — | Not supported; use `Vec<any Interface>` for heterogeneous collections |
 
 ## Error Messages
@@ -209,6 +251,8 @@ extend Container {
 **TR5 (explicit conversion):** This flipped. The original design converted implicitly whenever the target type was `any Interface`, arguing the `any` in the type was signal enough. But the type can sit far from the conversion — a struct field in another file, a parameter in a signature you're not looking at — so the allocation happened at lines that showed nothing. That's a straight violation of transparency-of-cost: allocations are supposed to be visible in code where they occur. The cast is ceremony, and it's ceremony at exactly the sites where N allocations are happening — the place paying attention is the point. If the full requirement proves too heavy in real code, the candidate relaxation is narrow: implicit conversion only when the annotation is on the same line (`let w: any Widget = button`), explicit everywhere else. Decide from usage, not in the abstract.
 
 **TR9 (heap allocation):** I chose owned heap allocation over alternatives. The `any` keyword is the cost signal — you see it in the type, you know there's indirection and allocation. This is a deliberate tradeoff: ergonomic for the use cases where you need it (handlers, plugins, UI), explicit enough that you won't accidentally use it in hot paths.
+
+**TR17 (crossing tasks):** An `any I` hides its value's type, and every check that keeps a value on its task reads that type. I could look inside at run time, through the vtable, and panic at the spawn; I'd rather refuse at the conversion, where the type is still in plain sight. That makes a plain `any I` something any task may hold, which is what a handler or a plugin wants. The price is UI-shaped code: a widget that holds a link into its tree can't become a plain `any Widget`. Marking the interface `@local` says the whole family stays home, the same answer `@local` gives a struct. I kept the mark on the interface, not on the `any`, so there is no second kind of `any` to spell in types.
 
 **TR12 (vtable dispatch):** The cost is explicit. You write `any Interface`, you get indirection. No hidden polymorphism, no surprise performance cliffs. Specialized code generation remains the default for zero-overhead generics.
 

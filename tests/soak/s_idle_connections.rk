@@ -28,7 +28,7 @@ func main() {
             ensure handlers.detach()
             mut i = 0
             while i < n {
-                let conn = listener.accept() catch e => { return -1 }
+                mut conn = listener.accept() catch e => { return -1 }
                 handlers.add(spawn {
                     let text = conn.read_text() catch e => { return -1 }
                     return text.len().wrap<i64>()
@@ -50,7 +50,7 @@ func main() {
         mut k = 0
         while k < n {
             clients.add(spawn {
-                let conn = net.tcp_connect(addr) catch e => { return -1 }
+                mut conn = net.tcp_connect(addr) catch e => { return -1 }
                 let _ = time.sleep(Duration.millis(50))
                 conn.write_text("hello") catch e => { return -1 }
                 let _ = conn.close()

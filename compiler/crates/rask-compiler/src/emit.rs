@@ -1219,6 +1219,16 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     }
                     _ => (K::LinkSent { name, ty: var.ty, bare_link: var.bare_link }, at),
                 },
+                Finding::TaskBoundBoxed { interface, var, at } => {
+                    let why = match var.reason {
+                        rask_check::TaskBound::LocalBox => rask_mir::check::error::BoxedBound::LocalBox,
+                        rask_check::TaskBound::Marked(_) => {
+                            rask_mir::check::error::BoxedBound::Marked(var.marked.unwrap_or_else(|| var.ty.clone()))
+                        }
+                        _ => rask_mir::check::error::BoxedBound::Link,
+                    };
+                    (K::TaskBoundBoxed { interface, ty: var.ty, why }, at)
+                }
                 Finding::NodeWriteNeedsWritableRack { link, rack, lent_as, of_closure, at } => (K::NodeWriteNeedsWritableRack { link, rack, of_closure, lent_as }, at),
                 Finding::HeldNodeDeleted { collection, link, holder_span, in_loop, at } => {
                     (K::HeldNodeDeleted { collection, link, holder_span, in_loop }, at)

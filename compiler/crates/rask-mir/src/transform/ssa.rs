@@ -461,6 +461,10 @@ fn rename_stmt(
         MirStmtKind::InterfaceDrop { interface_object, .. } => {
             *interface_object = current_version(*interface_object, version_stack, num_orig_locals);
         }
+        MirStmtKind::InterfaceWriteBack { interface_object, dst_addr, .. } => {
+            *interface_object = current_version(*interface_object, version_stack, num_orig_locals);
+            *dst_addr = current_version(*dst_addr, version_stack, num_orig_locals);
+        }
         MirStmtKind::RcInc { local }
         | MirStmtKind::RcDec { local }
         | MirStmtKind::Drop { local }
@@ -841,6 +845,7 @@ mod tests {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
+            task_bound_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
@@ -1066,6 +1071,7 @@ mod tests {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
+            task_bound_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),

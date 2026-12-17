@@ -22,17 +22,17 @@ struct File {
 }
 
 File implements Reader {
-    func read(self, mutate buf: Vec<u8>) -> usize or IoError
-    func read_bytes(self) -> Vec<u8> or IoError
-    func read_text(self) -> string or IoError
-    func read_exact(self, mutate buf: Vec<u8>) -> void or IoError
+    func read(mutate self, mutate buf: Vec<u8>) -> usize or IoError
+    func read_bytes(mutate self) -> Vec<u8> or IoError
+    func read_text(mutate self) -> string or IoError
+    func read_exact(mutate self, mutate buf: Vec<u8>) -> void or IoError
 }
 
 File implements Writer {
-    func write(self, data: Vec<u8>) -> usize or IoError
-    func write_bytes(self, data: Vec<u8>) -> void or IoError
-    func write_text(self, data: string) -> void or IoError
-    func flush(self) -> void or IoError
+    func write(mutate self, data: Vec<u8>) -> usize or IoError
+    func write_bytes(mutate self, data: Vec<u8>) -> void or IoError
+    func write_text(mutate self, data: string) -> void or IoError
+    func flush(mutate self) -> void or IoError
 }
 
 extend File {
@@ -108,7 +108,7 @@ extend fs {
 
 <!-- test: skip -->
 ```rask
-let file = try fs.open("data.txt")
+mut file = try fs.open("data.txt")
 ensure file.close()
 let data = try file.read_text()
 process(data)
@@ -282,7 +282,7 @@ WHY: The path does not exist on the filesystem.
 
 <!-- test: skip -->
 ```rask
-let file = try fs.create_file("data.tmp")
+mut file = try fs.create_file("data.tmp")
 ensure file.close()
 try file.write_bytes(serialize(data))
 file.close()!

@@ -251,6 +251,9 @@ pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<String, std
                     MirStmtKind::Store { addr, .. } => Some(addr),
                     MirStmtKind::ArrayStore { base, .. } => Some(base),
                     MirStmtKind::ZeroAggregate { local } => Some(local),
+                    // A `mutate` argument boxed into `any I` is copied back
+                    // through its address once the call returns.
+                    MirStmtKind::InterfaceWriteBack { dst_addr, .. } => Some(dst_addr),
                     _ => None,
                 };
                 if let Some(&i) = written.and_then(|w| alias.get(w)) {
@@ -459,8 +462,31 @@ fn try_inline_call(
     // Map callee LocalIds → new caller LocalIds
     let mut local_map: HashMap<LocalId, LocalId> = HashMap::new();
 
-    // Map callee params to argument operands (we'll assign args to new locals)
+    // A `mutate` aggregate is the caller's own storage: the callee's
+    // parameter is the caller's variable, not a copy of it. Bound to a copy,
+    // the drop pass followed the value into the copy (a call given its
+    // address writes there) and never freed the caller's variable: two
+    // `w.flush()` calls inlined into one frame leaked `w`.
+    let caller_ty: HashMap<LocalId, MirType> =
+        caller.locals.iter().chain(caller.params.iter()).map(|l| (l.id, l.ty.clone())).collect();
+    let mut same_storage: std::collections::HashSet<LocalId> = std::collections::HashSet::new();
+    for (i, param) in callee.params.iter().enumerate() {
+        let Some(MirOperand::Local(a)) = args.get(i) else { continue };
+        if callee.param_modes.get(i) == Some(&rask_ast::ty::ParamMode::Mutate)
+            && !matches!(param.ty, MirType::Ptr)
+            && pointer_shaped(&param.ty)
+            && caller_ty.get(a) == Some(&param.ty)
+            && same_storage.insert(*a)
+        {
+            local_map.insert(param.id, *a);
+        }
+    }
+
+    // Map the other callee params to fresh locals the arguments are copied into
     for param in callee.params.iter() {
+        if local_map.contains_key(&param.id) {
+            continue;
+        }
         let new_id = LocalId(next_local);
         next_local += 1;
         local_map.insert(param.id, new_id);
@@ -532,6 +558,9 @@ fn try_inline_call(
     for (i, param) in callee.params.iter().enumerate() {
         if i < args.len() {
             let new_param_local = local_map[&param.id];
+            if matches!(args[i], MirOperand::Local(a) if a == new_param_local) {
+                continue;
+            }
             entry_prefix.push(MirStmt::new(
                 MirStmtKind::Assign {
                     dst: new_param_local,
@@ -899,6 +928,11 @@ fn remap_stmt(
             interface_object: local_map.get(interface_object).copied().unwrap_or(*interface_object),
             release: *release,
         },
+        MirStmtKind::InterfaceWriteBack { interface_object, dst_addr, size } => MirStmtKind::InterfaceWriteBack {
+            interface_object: local_map.get(interface_object).copied().unwrap_or(*interface_object),
+            dst_addr: local_map.get(dst_addr).copied().unwrap_or(*dst_addr),
+            size: *size,
+        },
         MirStmtKind::Phi { dst, args } => MirStmtKind::Phi {
             dst: local_map.get(dst).copied().unwrap_or(*dst),
             args: args
@@ -1255,6 +1289,7 @@ mod tests {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
+            task_bound_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
@@ -1329,6 +1364,7 @@ mod tests {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
+            task_bound_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
@@ -1446,6 +1482,7 @@ mod tests {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
+            task_bound_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
@@ -1503,6 +1540,7 @@ mod tests {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
+            task_bound_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
@@ -1609,6 +1647,7 @@ mod tests {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
+            task_bound_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
@@ -1688,6 +1727,7 @@ mod tests {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
+            task_bound_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
@@ -1783,6 +1823,7 @@ mod tests {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
+            task_bound_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),

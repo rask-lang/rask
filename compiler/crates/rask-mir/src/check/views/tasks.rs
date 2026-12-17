@@ -338,6 +338,17 @@ pub(super) fn task_bound(frame: &Frame, program: &Program) -> Vec<Finding> {
     found
 }
 
+/// A plain `any I` may cross tasks, so a value that can't may not become
+/// one (type.interfaces/TR17).
+pub(super) fn task_bound_boxes(frame: &Frame) -> Vec<Finding> {
+    frame
+        .func
+        .task_bound_boxes
+        .iter()
+        .map(|b| Finding::TaskBoundBoxed { interface: b.interface.clone(), var: b.var.clone(), at: b.at })
+        .collect()
+}
+
 /// Where a closure body first uses each capture, by environment offset.
 pub(super) fn capture_uses(func: &MirFunction) -> std::collections::HashMap<u32, rask_ast::Span> {
     let stmts = || func.blocks.iter().flat_map(|b| &b.statements);

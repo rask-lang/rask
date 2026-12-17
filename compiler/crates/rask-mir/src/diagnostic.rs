@@ -951,11 +951,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     )
             }
             LocalValueSent { name, ty, marked } => {
-                let label = if ty == marked {
-                    format!("`{marked}` is declared `@local`")
-                } else {
-                    format!("a `{ty}` holds a `{marked}`, which is declared `@local`")
-                };
+                let label = local_label(ty, marked);
                 Diagnostic::error(format!("`{name}` stays on the task that made it"))
                     .with_code("E0993")
                     .with_primary(self.span, label)
@@ -968,6 +964,25 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                          inside a C library, that other values reach too. Moved to \
                          another task, it and the ones left behind could be used at the \
                          same time [mem.resources/RL1]",
+                    )
+            }
+            TaskBoundBoxed { interface, ty, why } => {
+                let label = match why {
+                    crate::check::error::BoxedBound::LocalBox => format!("a `{ty}` holds a `Local` `Shared`, which takes no lock"),
+                    crate::check::error::BoxedBound::Marked(m) => local_label(ty, m),
+                    crate::check::error::BoxedBound::Link => format!("a `{ty}` holds a link into a rack"),
+                };
+                Diagnostic::error(format!("a `{ty}` can't become an `any {interface}`"))
+                    .with_code("E0996")
+                    .with_primary(self.span, label)
+                    .with_fix(format!(
+                        "declare the interface `@local` (`@local interface {interface}`): its `any` \
+                         then stays on this task and may hold this"
+                    ))
+                    .with_why(
+                        "a plain `any` may be sent to another task, and once the value is \
+                         boxed nothing at the send can see what it holds. So the check \
+                         happens here, where the type is still known [type.interfaces/TR17]",
                     )
             }
             ParallelArgsConflict { what, other_span } => {
@@ -2096,5 +2111,16 @@ fn side_label(name: &str, unnamed: &str, before: &str, after: &str) -> String {
     match name {
         "" => unnamed.to_string(),
         _ => format!("{before}`{name}`{after}"),
+    }
+}
+
+/// Why a value of type `ty` stays on its task, given the `@local` type in it:
+/// a struct or enum declared `@local`, or `any I` of an interface declared so.
+fn local_label(ty: &str, marked: &str) -> String {
+    match (ty == marked, marked.strip_prefix("any ")) {
+        (true, Some(iface)) => format!("`{marked}` stays on its task: `{iface}` is declared `@local`"),
+        (false, Some(iface)) => format!("a `{ty}` holds an `{marked}`, and `{iface}` is declared `@local`"),
+        (true, None) => format!("`{marked}` is declared `@local`"),
+        (false, None) => format!("a `{ty}` holds a `{marked}`, which is declared `@local`"),
     }
 }

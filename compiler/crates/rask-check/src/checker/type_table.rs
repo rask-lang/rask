@@ -18,7 +18,8 @@ pub enum TaskBound {
     Link,
     /// Only ever answered by `side_bound` and `holds_rack`.
     Rack,
-    /// A struct or enum declared `@local` (mem.resources/RL1).
+    /// A struct, enum or interface declared `@local` (mem.resources/RL1,
+    /// type.interfaces/TR17).
     Marked(TypeId),
 }
 
@@ -1283,6 +1284,17 @@ impl TypeTable {
             Some(id) if self.shadows_stdlib_interface(name, id) => format!("{name}#{}", id.0),
             _ => name.to_string(),
         }
+    }
+
+    /// The interface an `interface_symbol` names.
+    pub fn interface_of_symbol(&self, symbol: &str) -> Option<TypeId> {
+        self.interfaces().find(|(id, name)| self.interface_symbol(name, Some(*id)) == symbol).map(|(id, _)| id)
+    }
+
+    /// Is the interface this symbol names declared `@local` (type.interfaces/TR17)?
+    pub fn interface_is_local(&self, symbol: &str) -> bool {
+        self.interface_of_symbol(symbol)
+            .is_some_and(|id| matches!(self.get(id), Some(TypeDef::Interface { local: true, .. })))
     }
 
     /// Is `id` a declaration of `name` other than the stdlib's interface of
@@ -2708,6 +2720,14 @@ impl TypeTable {
                 .task_bound_inner(ok, seen, mode)
                 .or_else(|| self.task_bound_inner(err, seen, mode)),
             Type::InterfaceObject { .. } if mode == BoundMode::Cut => Some(TaskBound::Rack),
+            // A plain `any I` only ever holds what may cross (TR17); one of a
+            // `@local` interface may hold anything, so it stays.
+            Type::InterfaceObject { decl: Some(id), .. }
+                if matches!(mode, BoundMode::Task | BoundMode::Side | BoundMode::LocalBoxes)
+                    && matches!(self.types.get(id.0 as usize), Some(TypeDef::Interface { local: true, .. })) =>
+            {
+                Some(TaskBound::Marked(*id))
+            }
             _ => None,
         }
     }

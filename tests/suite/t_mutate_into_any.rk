@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A concrete value handed `mutate` to an `any I` parameter: the box holds a
+// copy, and what the callee did to it is copied back after the call.
+interface Src {
+    func pull(mutate self) -> i64
+}
+struct Grow { items: Vec<i64>, n: i64 }
+Grow implements Src {
+    func pull(mutate self) -> i64 {
+        for i in 0..100 { self.items.push(i) }
+        self.n += 1
+        return self.n
+    }
+}
+struct Holder { g: Grow, tag: i64 }
+struct Runner { k: i64 }
+extend Runner {
+    func run(self, mutate s: any Src) -> i64 { return s.pull() }
+    func srun(mutate s: any Src) -> i64 { return s.pull() }
+}
+func viaany(mutate s: any Src) -> i64 { return s.pull() }
+func forward(mutate g: Grow) -> i64 { return viaany(mutate g) }
+
+test "field" {
+    mut h = Holder(g: Grow(items: Vec.new(), n: 0), tag: 7)
+    viaany(mutate h.g)
+    viaany(mutate h.g)
+    assert h.g.n == 2
+    assert h.g.items.len() == 200
+    assert h.tag == 7
+}
+test "grow" {
+    mut g = Grow(items: Vec.new(), n: 0)
+    for _ in 0..5 { viaany(mutate g) }
+    assert g.items.len() == 500
+    assert g.items[499] == 99
+}
+test "method and static" {
+    mut g = Grow(items: Vec.new(), n: 0)
+    let r = Runner(k: 1)
+    r.run(mutate g)
+    Runner.srun(mutate g)
+    assert g.n == 2
+}
+test "forwarded" {
+    mut g = Grow(items: Vec.new(), n: 0)
+    forward(mutate g)
+    forward(mutate g)
+    assert g.n == 2
+    assert g.items.len() == 200
+}
