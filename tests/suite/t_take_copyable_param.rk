@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `take` of a copyable value gets its own copy: the caller still has the
+// original, so a write in the callee must not show there (#1757).
+
+@copies
+struct Pt {
+    x: i64
+    y: i64
+}
+
+func set_x(take p: Pt) -> i64 {
+    p.x = 50
+    return p.x
+}
+
+extend Pt {
+    func moved(take self, dx: i64) -> Pt {
+        self.x = self.x + dx
+        return self
+    }
+}
+
+func main() {}
+
+test "a take param's write stays in the callee" {
+    let b = Pt(x: 1, y: 2)
+    assert set_x(b) == 50
+    assert b.x == 1
+}
+
+test "take self on a copyable struct leaves the original" {
+    let a = Pt(x: 1, y: 2)
+    let c = a.moved(5)
+    assert c.x == 6
+    assert a.x == 1
+}

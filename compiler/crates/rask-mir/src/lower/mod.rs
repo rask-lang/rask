@@ -5304,6 +5304,7 @@ impl<'a> MirLowerer<'a> {
             .flatten();
 
         // Add parameters
+        let mut own_copies: Vec<(String, LocalId, MirType)> = Vec::new();
         for param in &fn_decl.params {
             let written = match &param.ty {
                 Some(t) if t.is_name("Self") => self_type.as_ref().or(param.ty.as_ref()),
@@ -5366,6 +5367,20 @@ impl<'a> MirLowerer<'a> {
             if checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_local_box(t)) {
                 lowerer.builder.note_local_box(local_id);
             }
+            // A `take` of a copyable aggregate arrives as the address of the
+            // caller's value, which the caller still owns: it gave a copy.
+            // Writes go to a frame-own copy, or `p.x = 50` lands in the
+            // caller's `b` (#1757).
+            let own_copy = param.is_take
+                && matches!(
+                    param_ty,
+                    MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Array { .. }
+                        | MirType::Option(_) | MirType::Result { .. } | MirType::Union(_)
+                )
+                && checked_param.as_ref().is_some_and(|t| ctx.is_copy(t));
+            if own_copy {
+                own_copies.push((param.name.clone(), local_id, param_ty.clone()));
+            }
             lowerer.locals.insert(param.name.clone(), (local_id, local_ty));
             {
                 let meta = lowerer.local_meta.entry(param.name.clone()).or_default();
@@ -5380,6 +5395,16 @@ impl<'a> MirLowerer<'a> {
                 // in `to_map`'s copy for one (#1046).
                 meta.checked_type = checked_param.clone();
             }
+        }
+        // After every parameter: passes expect the parameters to be the
+        // first locals.
+        for (name, param_local, ty) in own_copies {
+            let copy = lowerer.builder.alloc_local(name.clone(), ty.clone());
+            lowerer.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: copy,
+                rvalue: MirRValue::Use(MirOperand::Local(param_local)),
+            }));
+            lowerer.locals.insert(name, (copy, ty));
         }
 
         let module_consts = all_decls.iter().filter_map(|d| match &d.kind {
