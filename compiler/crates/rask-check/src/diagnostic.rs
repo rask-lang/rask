@@ -3974,6 +3974,14 @@ impl ToDiagnostic for crate::TypeError {
                                 "take the old one out first and consume it: `let old = v.remove(i)`, \
                                  then `v.insert(i, new)`"
                                     .to_string()
+                            } else if container == "Heap" {
+                                // Nothing moves a value back out of a box yet
+                                // (mem.heap, Drop Behavior).
+                                format!(
+                                    "a box can't hand its `{}` back, so keep it where it can come \
+                                     out: a `{}?`, a `Vec` or a `Rack`",
+                                    elem, elem
+                                )
                             } else if rack {
                                 "take the node out and consume it: `rack.take(n)` hands it back, \
                                  and `rack.consume(|take x| …)` hands back all of them"
