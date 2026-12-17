@@ -88,11 +88,21 @@ _Static_assert(sizeof(struct RackEdge) % 16 == 0, "inline edges must keep the pa
 // (`hprev`/`hnext`), so a dying container can drop every record naming it —
 // including one for a target whose entries were removed long ago, which the
 // container's current elements can no longer lead to (#1796).
+//
+// A container's record also counts its uses: one per entry recorded against
+// it. An entry leaving the container (`pop`, `remove`, `clear`) takes one
+// back, and the record goes at zero. Without that a popped link's record
+// stayed, and deleting the node rescanned the whole vector for an entry that
+// wasn't there, so popping and deleting N nodes cost N² (#1818). The count may run
+// high (an overwritten element isn't taken back), which leaves a stale record
+// as before; it never runs low, because every entry that names the target was
+// counted when it was recorded.
 typedef struct HeapEdge {
     RackEdge         e;        // first, so a RackEdge* on the list casts back
     void            *target;
     struct HeapEdge *hprev;
     struct HeapEdge *hnext;
+    int64_t          uses;     // container records: entries recorded on it
 } HeapEdge;
 
 // Node header. Lives immediately before the payload; `sizeof` is a multiple of
@@ -376,7 +386,10 @@ static void edge_register(int32_t kind, void *holder, void *target) {
     RaskRack *r = n->rack;
     HeapEdge *found = index_find(r, kind, holder, target);
     if (found) {
-        if (found->target == target) return;
+        if (found->target == target) {
+            found->uses++;
+            return;
+        }
         // A slot record found by the slot alone but naming another node: the
         // storage was reused without its old edge being forgotten. The slot
         // holds `target` now, so the record moves.
@@ -389,7 +402,7 @@ static void edge_register(int32_t kind, void *holder, void *target) {
     if (!h) rask_panic("rack: out of memory recording an edge");
     // Whole-struct: `edge_alloc` hands back either a fresh block or one off the
     // free pool with stale fields still in it.
-    *h = (HeapEdge){ .e = { .kind = kind, .holder = holder }, .target = target };
+    *h = (HeapEdge){ .e = { .kind = kind, .holder = holder }, .target = target, .uses = 1 };
     list_push(&n->heap_in, &h->e);
     index_insert(r, h);
     chain_push(h);
@@ -601,6 +614,110 @@ void rask_link_guarded(void *base, int64_t reg, int64_t count, const int32_t *ow
 void rask_link_register_element(RaskVec *v, void *target) {
     if (!v || rask_link_is_none(target)) return;
     edge_register(RACK_EDGE_VEC, v, target);
+}
+
+// `RASK_RACK_CHECK=1`: a container record dropped at zero uses is checked
+// against the container, and an entry still naming its target is a missed
+// registration somewhere, reported instead of left to dangle.
+static int rack_check_on(void) {
+    static int checked = 0, on = 0;
+    if (!checked) {
+        checked = 1;
+        on = getenv("RASK_RACK_CHECK") != NULL;
+    }
+    return on;
+}
+
+typedef struct {
+    void *target;
+    int   found;
+    int   structs;
+    const RaskElemStrs *strs;
+} FindCtx;
+
+static void find_slot_cb(void **slot, void *ctx) {
+    FindCtx *c = (FindCtx *)ctx;
+    if (*slot == c->target) c->found = 1;
+}
+
+static void find_in_elem(char *elem, FindCtx *c) {
+    if (c->structs) {
+        rask_elem_links(elem, c->strs, find_slot_cb, c);
+    } else {
+        void *link;
+        memcpy(&link, elem, sizeof(link));
+        if (link == c->target) c->found = 1;
+    }
+}
+
+static void find_value_cb(char *value, void *ctx) {
+    find_in_elem(value, (FindCtx *)ctx);
+}
+
+static int holder_names(int32_t kind, void *holder, void *target) {
+    if (kind == RACK_EDGE_VEC) {
+        RaskVec *v = (RaskVec *)holder;
+        FindCtx c = { target, 0, rask_vec_holds_struct_links(v) != 0, rask_vec_elem_strs(v) };
+        for (int64_t i = 0; i < rask_vec_len(v) && !c.found; i++) {
+            find_in_elem(rask_vec_get_unchecked(v, i), &c);
+        }
+        return c.found;
+    }
+    RaskMap *m = (RaskMap *)holder;
+    FindCtx c = { target, 0, rask_map_holds_struct_links(m) != 0, rask_map_val_strs(m) };
+    rask_map_each_value(m, find_value_cb, &c);
+    return c.found;
+}
+
+static void holder_uncount(int32_t kind, void *holder, void *target) {
+    if (rask_link_is_none(target)) return;
+    RaskRack *r = node_of(target)->rack;
+    if (!r) return;
+    HeapEdge *h = index_find(r, kind, holder, target);
+    if (!h || --h->uses > 0) return;
+    index_remove(r, h);
+    if (rack_check_on() && holder_names(kind, holder, target)) {
+        rask_panic("rack: a container's edge record ran out while an entry still names its node");
+    }
+    list_unlink(&node_of(h->target)->heap_in, &h->e);
+    chain_unlink(h);
+    edge_release(r, h);
+}
+
+typedef struct {
+    int32_t kind;
+    void   *holder;
+} UncountCtx;
+
+static void uncount_slot_cb(void **slot, void *ctx) {
+    UncountCtx *c = (UncountCtx *)ctx;
+    holder_uncount(c->kind, c->holder, *slot);
+}
+
+// An entry is leaving a container, its bytes still at `elem` but no longer
+// counted as one of the container's entries. Called only for a container
+// with records (`link_edges` set).
+static void entry_gone(int32_t kind, void *holder, const RaskElemStrs *strs,
+                       int structs, const void *elem) {
+    if (structs) {
+        UncountCtx c = { kind, holder };
+        rask_elem_links((char *)elem, strs, uncount_slot_cb, &c);
+        return;
+    }
+    if (strs->count > 0 && !rask_elem_strs_are_links(strs)) return;
+    void *target;
+    memcpy(&target, elem, sizeof(target));
+    holder_uncount(kind, holder, target);
+}
+
+void rask_link_element_gone(RaskVec *v, const void *elem) {
+    entry_gone(RACK_EDGE_VEC, v, rask_vec_elem_strs(v),
+               rask_vec_holds_struct_links(v) != 0, elem);
+}
+
+void rask_link_entry_gone(RaskMap *m, const void *value) {
+    entry_gone(RACK_EDGE_MAP, m, rask_map_val_strs(m),
+               rask_map_holds_struct_links(m) != 0, value);
 }
 
 // Same for a `Map<K, Link<T>>` value.
@@ -1010,6 +1127,12 @@ static void null_heap_in(RaskRack *r, char *payload) {
         RackEdge *next = e->next;
         if (stats_enabled()) g_holders_visited++;
         int64_t fixed = 0;
+        // Out of the index and its holder's chain first: the scan below
+        // removes entries, and a removal counts its record down
+        // (`rask_link_element_gone`). This record is going whole.
+        HeapEdge *h = (HeapEdge *)e;
+        index_remove(r, h);
+        chain_unlink(h);
         switch (e->kind) {
         case RACK_EDGE_SLOT: {
             // The record names the slot *and* what it should contain. A slot
@@ -1056,9 +1179,6 @@ static void null_heap_in(RaskRack *r, char *payload) {
         }
         }
         if (stats_enabled()) g_edges_fixed += fixed;
-        HeapEdge *h = (HeapEdge *)e;
-        index_remove(r, h);
-        chain_unlink(h);
         edge_release(r, h);
         e = next;
     }

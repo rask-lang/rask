@@ -962,6 +962,8 @@ void      rask_link_forget_map(RaskMap *m);
 // A link stored in a container. The record names the container, not a position:
 // pushes, removals and rehashing all move entries around.
 void      rask_link_register_element(RaskVec *v, void *target);
+void      rask_link_element_gone(RaskVec *v, const void *elem);
+void      rask_link_entry_gone(RaskMap *m, const void *value);
 void      rask_link_register_entry(RaskMap *m, void *target);
 // A container that arrived whole rather than entry by entry — `filter` builds a
 // fresh vector whose entries no push ever recorded.

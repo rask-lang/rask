@@ -1046,6 +1046,33 @@ int64_t rask_vec_replace(RaskVec *v, int64_t index, const void *elem, void *out)
     return 0;
 }
 
+// Entry `index` is leaving `v`: take it out, then tell the rack, so a check
+// of what the vector still holds doesn't find the entry on its way out. The
+// bytes go past the new end, where `pop` leaves them too.
+static void vec_take_out(RaskVec *v, int64_t index) {
+    int64_t remaining = v->len - index - 1;
+    if (!v->link_edges || remaining == 0) {
+        if (remaining > 0) {
+            memmove(v->data + index * v->elem_size,
+                    v->data + (index + 1) * v->elem_size,
+                    (size_t)(remaining * v->elem_size));
+        }
+        v->len--;
+        if (v->link_edges) rask_link_element_gone(v, v->data + v->len * v->elem_size);
+        return;
+    }
+    char small[64];
+    char *gone = v->elem_size <= (int64_t)sizeof(small) ? small : (char *)rask_alloc(v->elem_size);
+    memcpy(gone, v->data + index * v->elem_size, (size_t)v->elem_size);
+    memmove(v->data + index * v->elem_size,
+            v->data + (index + 1) * v->elem_size,
+            (size_t)(remaining * v->elem_size));
+    v->len--;
+    memcpy(v->data + v->len * v->elem_size, gone, (size_t)v->elem_size);
+    if (gone != small) rask_free(gone);
+    rask_link_element_gone(v, v->data + v->len * v->elem_size);
+}
+
 // Pop returns NULL when empty (Option encoding via DerefOption codegen
 // adapter — same convention as rask_map_get). On success, returns a
 // pointer into the buffer for the just-vacated slot; the codegen reads
@@ -1057,7 +1084,9 @@ void *rask_vec_pop(RaskVec *v) {
         return NULL;
     }
     v->len--;
-    return v->data + v->len * v->elem_size;
+    char *slot = v->data + v->len * v->elem_size;
+    if (v->link_edges) rask_link_element_gone(v, slot);
+    return slot;
 }
 
 int64_t rask_vec_remove(RaskVec *v, int64_t index) {
@@ -1066,14 +1095,7 @@ int64_t rask_vec_remove(RaskVec *v, int64_t index) {
         rask_panic_fmt("index out of bounds: index is %lld but length is %lld",
                        (long long)index, (long long)(v ? v->len : 0));
     }
-    // Shift elements left
-    int64_t remaining = v->len - index - 1;
-    if (remaining > 0) {
-        memmove(v->data + index * v->elem_size,
-                v->data + (index + 1) * v->elem_size,
-                (size_t)(remaining * v->elem_size));
-    }
-    v->len--;
+    vec_take_out(v, index);
     return 0;
 }
 
@@ -1083,6 +1105,13 @@ int64_t rask_vec_remove(RaskVec *v, int64_t index) {
 void rask_vec_clear(RaskVec *v) {
     vec_check_no_borrows(v, "clear");
     if (!v) return;
+    if (v->link_edges) {
+        // Emptied first, for the same reason as `vec_take_out`.
+        int64_t n = v->len;
+        v->len = 0;
+        for (int64_t i = 0; i < n; i++) rask_link_element_gone(v, v->data + i * v->elem_size);
+        v->len = n;
+    }
     if (v->strs.offsets && v->strs.count > 0 && v->data) {
         for (int64_t i = 0; i < v->len; i++) {
             rask_owned_release_all(v->data + i * v->elem_size, v->strs.offsets, v->strs.count);
@@ -1167,14 +1196,7 @@ int64_t rask_vec_remove_at(RaskVec *v, int64_t index, void *out) {
     if (out) {
         memcpy(out, v->data + index * v->elem_size, (size_t)v->elem_size);
     }
-    // Shift elements left
-    int64_t remaining = v->len - index - 1;
-    if (remaining > 0) {
-        memmove(v->data + index * v->elem_size,
-                v->data + (index + 1) * v->elem_size,
-                (size_t)(remaining * v->elem_size));
-    }
-    v->len--;
+    vec_take_out(v, index);
     return 0;
 }
 

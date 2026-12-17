@@ -605,6 +605,9 @@ void *rask_map_take(RaskMap *m, const void *key) {
             // buffer that stays theirs (#1873).
             rask_owned_release_all(m->keys + slot * m->key_size,
                                    m->key_strs.offsets, m->key_strs.count);
+            // The value leaves with its links; the map's records on their
+            // nodes count one entry fewer (#1818).
+            if (m->link_edges) rask_link_entry_gone(m, m->vals + slot * m->val_size);
             return m->vals + slot * m->val_size;
         }
     }
@@ -630,9 +633,16 @@ void rask_map_clear(RaskMap *m) {
     // to find them (#1828).
     int has_key = m->key_strs.offsets && m->key_strs.count > 0;
     int has_val = m->val_strs.offsets && m->val_strs.count > 0;
-    if (has_key || has_val) {
+    int has_links = m->link_edges != NULL;
+    if (has_key || has_val || has_links) {
         for (int64_t i = 0; i < m->cap; i++) {
             if (m->states[i] != MAP_OCCUPIED) continue;
+            // Out of the map before its links are counted back, so a check
+            // of what the map still names doesn't find the leaving entry.
+            if (has_links) {
+                m->states[i] = MAP_EMPTY;
+                rask_link_entry_gone(m, m->vals + i * m->val_size);
+            }
             if (has_key) {
                 rask_owned_release_all(m->keys + i * m->key_size,
                                        m->key_strs.offsets, m->key_strs.count);
