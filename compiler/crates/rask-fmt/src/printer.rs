@@ -2293,7 +2293,15 @@ impl<'a> Printer<'a> {
                     self.emit(&param.name);
                     if let Some(ref ty) = param.ty {
                         self.emit(": ");
-                        self.emit(&ty.source());
+                        // `|r: i64 or Error| …` doesn't parse back: the
+                        // parenthesized form is the only spelling the parser
+                        // accepts for an `or` type in a closure parameter.
+                        match ty {
+                            TypeExpr::Result { .. } | TypeExpr::Union(_) => {
+                                self.emit(&format!("({})", ty.source()));
+                            }
+                            _ => self.emit(&ty.source()),
+                        }
                     }
                 }
                 self.emit("|");
