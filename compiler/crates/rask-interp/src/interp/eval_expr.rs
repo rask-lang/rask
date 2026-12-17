@@ -595,7 +595,7 @@ impl Interpreter {
                 };
                 match place {
                     Some(place) => Ok(Located::Place(place)),
-                    None => Ok(Located::Value(self.read_field(base, field, expr.span)?)),
+                    None => Ok(Located::Value(self.read_field(expr.id, base, field, expr.span)?)),
                 }
             }
             ExprKind::Index { object, index } => {
@@ -684,11 +684,11 @@ impl Interpreter {
     }
 
     /// `obj.field`, once `obj` is evaluated.
-    fn read_field(&mut self, obj: Value, field: &str, span: rask_ast::Span) -> Result<Value, RuntimeDiagnostic> {
+    fn read_field(&mut self, node: rask_ast::NodeId, obj: Value, field: &str, span: rask_ast::Span) -> Result<Value, RuntimeDiagnostic> {
         // `p.x` is `(*p).x`: the field of what the pointer points at.
         if let Value::RawPtr(p) = &obj {
             let pointee = p.read().map_err(|e| RuntimeDiagnostic::new(e, span))?;
-            return self.read_field(pointee, field, span);
+            return self.read_field(node, pointee, field, span);
         }
         match obj {
             Value::Struct(ref s) => {
@@ -733,6 +733,11 @@ impl Interpreter {
                     return self.get_math_field(field)
                         .map_err(|e| RuntimeDiagnostic::new(e, span));
                 }
+                // `fs.exists` named as a value: the same function `import
+                // fs.exists` binds (#1783).
+                if rask_stdlib::StubRegistry::load().has_method(kind.name(), field) {
+                    return Ok(Value::ModuleFunction { module: kind, function: field.to_string() });
+                }
                 Err(RuntimeDiagnostic::new(
                     RuntimeError::TypeError(format!(
                         "module has no member '{}'",
@@ -750,6 +755,11 @@ impl Interpreter {
                 // (#1456). Same answer `Value::Module` gives.
                 if rask_stdlib::modules::exports_type(pkg_name, field) {
                     return Ok(Value::Type(field.to_string()));
+                }
+                // `hex.encode` named as a value (#1783).
+                // A generic one carries the types the checker gave this use.
+                if let Some(name) = self.rask_module_function(pkg_name, field) {
+                    return Ok(Value::Function { name, generics: self.call_generics(node) });
                 }
                 Err(RuntimeDiagnostic::new(
                     RuntimeError::UndefinedVariable(field.to_string()),
@@ -2396,7 +2406,7 @@ impl Interpreter {
                 }
 
                 let obj = self.eval_expr(object)?;
-                self.read_field(obj, field, expr.span)
+                self.read_field(expr.id, obj, field, expr.span)
             }
 
             // CT49: Dynamic field access — value.(expr) resolves to field access by string

@@ -665,7 +665,12 @@ impl TypeChecker {
 
             ExprKind::MethodCall { .. } => return self.infer_method_call_expr(expr),
 
-            ExprKind::Field { object, field } => self.check_field_access(object, field, expr.span),
+            ExprKind::Field { object, field } => {
+                let named = self
+                    .module_named_by(object)
+                    .and_then(|module| self.module_function_value(expr.id, module, field, expr.span));
+                named.unwrap_or_else(|| self.check_field_access(object, field, expr.span))
+            }
 
             ExprKind::DynamicField { .. } => return self.infer_dynamic_field_expr(expr),
 
@@ -1193,6 +1198,13 @@ impl TypeChecker {
                         span: expr.span,
                     });
                     return Type::Error;
+                }
+                let as_value = (self.callee_ident != Some(expr.id))
+                    .then(|| self.imported_module_function(expr))
+                    .flatten()
+                    .and_then(|(module, function)| self.module_function_value(expr.id, &module, &function, expr.span));
+                if let Some(ty) = as_value {
+                    return self.settle_expr_kind(expr, ty);
                 }
                 let ty = self.get_symbol_type(sym_id);
                 if self.callee_ident == Some(expr.id) {
@@ -5565,6 +5577,42 @@ impl TypeChecker {
             }
             _ => None,
         }
+    }
+
+    /// A stdlib module's function named as a value: `exists` after `import
+    /// fs.exists`, or `fs.exists`. Its type is the signature its `extend fs`
+    /// block declares, with a fresh variable per type parameter the way a
+    /// generic free function named as a value gets one, and the declaration
+    /// is handed to lowering (`TypedProgram::module_function_values`). The
+    /// name had no type at all before: `let n: i64 = fs.exists` checked, and
+    /// natively the name was an unresolved variable or a crash (#1783).
+    /// `None` when the module declares no such function.
+    fn module_function_value(&mut self, node: NodeId, module: &str, function: &str, span: Span) -> Option<Type> {
+        let id = self.types.get_type_id(module)?;
+        let Some(TypeDef::Struct { methods, .. }) = self.types.get(id) else { return None };
+        let sig = methods
+            .iter()
+            .find(|m| m.name == function && m.self_param == rask_types::SelfParam::None)?
+            .clone();
+        let decl = sig.decl?;
+        let ty = Type::Fn {
+            params: sig.params.iter().map(|(ty, mode)| FnParam { mode: *mode, ty: ty.clone() }).collect(),
+            ret: Box::new(sig.ret.clone()),
+        };
+        self.module_function_values.insert(
+            node,
+            super::type_defs::ModuleFunctionValue { decl, module: module.to_string(), function: function.to_string() },
+        );
+        if sig.type_params.is_empty() {
+            return Some(ty);
+        }
+        let pairs: Vec<(String, Type)> =
+            sig.type_params.iter().map(|(name, _)| (name.clone(), self.ctx.fresh_var())).collect();
+        self.note_bound_obligations(&pairs, sig.type_params.iter().map(|(n, b)| (n, b)), span);
+        self.pending_call_type_args.push((node, pairs.clone()));
+        let subst: std::collections::HashMap<&str, Type> =
+            pairs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        Some(Self::substitute_type_params(&ty, &subst))
     }
 
     /// IM4: `sleep(d)` after `import time.sleep` is the call `time.sleep(d)`,

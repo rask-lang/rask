@@ -1764,7 +1764,15 @@ impl<'a> Monomorphizer<'a> {
                 self.visit_expr(value);
                 self.visit_expr(default);
             }
-            ExprKind::Field { object, .. } | ExprKind::OptionalField { object, .. } => {
+            ExprKind::Field { object, .. } => {
+                // `fs.exists` named as a value reaches the module's function.
+                let type_args = self.type_args_at(expr.id);
+                if let Some(f) = self.typed.and_then(|t| self.symbols.function_value(expr.id, type_args, t)) {
+                    self.enqueue(f.qualified, f.type_args);
+                }
+                self.visit_expr(object);
+            }
+            ExprKind::OptionalField { object, .. } => {
                 self.visit_expr(object);
             }
             ExprKind::DynamicField { object, field_expr } => {

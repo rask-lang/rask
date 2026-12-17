@@ -57,18 +57,22 @@ impl Interpreter {
     /// already reaches it as a method of the `hex` type; the bare name gets the
     /// same declaration, as the resolver binds it (#1785).
     fn register_rask_module_function(&mut self, module: &str, member: &str, alias: Option<&str>) {
-        let Some(f) = self.methods.get(module).and_then(|m| m.get(member)) else {
-            return;
-        };
+        if let Some(name) = self.rask_module_function(module, member) {
+            self.env.define(alias.unwrap_or(member).to_string(), Value::Function { name, generics: None });
+        }
+    }
+
+    /// The key a function of a module written in Rask is called by when it is
+    /// a value: `hex.encode`, or what `import hex.encode` binds. `None` when
+    /// the module's `extend` block has no such function.
+    pub(crate) fn rask_module_function(&mut self, module: &str, member: &str) -> Option<String> {
+        let f = self.methods.get(module).and_then(|m| m.get(member))?;
         if f.params.first().is_some_and(|p| p.name == "self") {
-            return;
+            return None;
         }
         let key = format!("{module}.{member}");
         self.functions.insert(key.clone(), Arc::clone(f));
-        self.env.define(
-            alias.unwrap_or(member).to_string(),
-            Value::Function { name: key, generics: None },
-        );
+        Some(key)
     }
 
     /// Register companion types for glob imports (`import module.*`).

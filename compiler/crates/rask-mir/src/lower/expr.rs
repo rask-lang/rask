@@ -2549,10 +2549,7 @@ impl<'a> MirLowerer<'a> {
             {
                 // A module const the fold computed.
                 self.load_folded(&folded, expr.id)
-            } else if let Some(fnval) = self.ctx.function_value(expr.id).and_then(|copy| {
-                let modes = self.param_modes_of(expr);
-                self.lower_fn_as_value(&copy, modes)
-            }) {
+            } else if let Some(fnval) = self.lower_named_fn_value(expr) {
                 // Not a variable: a function's name used as a value. A generic
                 // one names the copy monomorphization made for this use.
                 Ok(fnval)
@@ -3554,6 +3551,11 @@ impl<'a> MirLowerer<'a> {
     }
 
     fn lower_field(&mut self, expr: &Expr, object: &Expr, field: &str) -> Result<TypedOperand, LoweringError> {
+            // `fs.exists` named as a value is the module's function, not a
+            // field of `fs` (#1783).
+            if let Some(fnval) = self.lower_named_fn_value(expr) {
+                return Ok(fnval);
+            }
             // Primitive type constants: i64.MAX, i32.MIN, etc.
             if let Some(name) = object.name() {
                 if let Some(val) = primitive_type_constant(name, field, self.ctx.target()) {

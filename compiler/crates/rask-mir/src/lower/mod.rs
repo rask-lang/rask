@@ -1135,6 +1135,18 @@ impl<'a> MirContext<'a> {
         self.symbols.function_value(name_node, type_args, typed).map(|f| f.symbol)
     }
 
+    /// A native module function named as a value (`time.sleep`): the runtime
+    /// entry it's called by, `{module}_{function}`. `None` when the name isn't
+    /// a module function or the function has a body in Rask
+    /// (`function_value` names that one).
+    pub fn native_function_value(&self, name_node: NodeId) -> Option<String> {
+        let f = self.typed?.module_function_values.get(&name_node)?;
+        if self.symbols.of_decl(f.decl).is_some() {
+            return None;
+        }
+        Some(format!("{}_{}", f.module, f.function))
+    }
+
     /// What a method call on a union runs at this instance: one symbol per
     /// member, in member order (`Symbols::union_method_calls`).
     pub fn union_method_calls(&self, call: NodeId) -> Option<Vec<String>> {

@@ -28,12 +28,39 @@ impl<'a> MirLowerer<'a> {
     ///
     /// Returns `None` if the name isn't a known function, so the caller can
     /// report its own unresolved-variable error.
+    /// A function's name used as a value (`handle`, `make<i32>`,
+    /// `fs.exists`): a closure over a wrapper that calls it. A native module
+    /// function (`time.sleep`) has no declaration of its own here, so the
+    /// wrapper takes its parameters from the type the checker gave the name.
+    pub(super) fn lower_named_fn_value(&mut self, expr: &Expr) -> Option<TypedOperand> {
+        let modes = self.param_modes_of(expr);
+        if let Some(copy) = self.ctx.function_value(expr.id) {
+            return self.lower_fn_as_value(&copy, modes);
+        }
+        let native = self.ctx.native_function_value(expr.id)?;
+        let fn_ty = self.ctx.lookup_raw_type(expr.id)?.into_owned();
+        let rask_types::Type::Fn { params, ret } = fn_ty else { return None };
+        let mut sig = super::FuncSig::returning(self.ctx.type_to_mir(&ret));
+        sig.param_tys = params.into_iter().map(|p| Some(p.ty)).collect();
+        self.wrap_fn_value(&native, sig, modes)
+    }
+
     pub(super) fn lower_fn_as_value(
         &mut self,
         name: &str,
         modes: Vec<rask_ast::ty::ParamMode>,
     ) -> Option<TypedOperand> {
         let sig = self.signature(name)?.clone();
+        self.wrap_fn_value(name, sig, modes)
+    }
+
+    /// The closure `lower_fn_as_value` hands back, calling `name` with `sig`.
+    fn wrap_fn_value(
+        &mut self,
+        name: &str,
+        sig: super::FuncSig,
+        modes: Vec<rask_ast::ty::ParamMode>,
+    ) -> Option<TypedOperand> {
         let ret_ty = sig.ret_ty.clone();
         let param_tys = sig.param_tys.clone();
 

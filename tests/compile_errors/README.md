@@ -188,6 +188,7 @@ go down.
 | [resource_discarded.rk](resource_discarded.rk) | `discard` on a `@resource` (D3, E0389) |
 | [resource_branch_value_read.rk](resource_branch_value_read.rk) | A resource made by an `if` or a block and only read (`.id`, lent to a borrowing call) is still owed (E0840) |
 | [resource_call_field_read.rk](resource_call_field_read.rk) | A resource a call hands back and nobody names, read for one field (`make().id`, `v.remove(0).id`), is dropped after the read (E0840) |
+| [module_function_value_type.rk](module_function_value_type.rk) | A stdlib module's function used as a value (`fs.exists`, or `exists` after `import fs.exists`) has a function's type, so storing it as an `i64` is E0308. The imported bare name had no type of its own and this compiled (#1783) |
 | [heap_drop_resource.rk](heap_drop_resource.rk) | `drop` on a `Heap` holding a resource frees the resource without consuming it (E0823) |
 | [noreturn.rk](noreturn.rk) | A `@noreturn` body that can finish (E0809) or has a `return` (E0850), and `Never`, which isn't a type you can write any more (E0356) |
 | [linear_containers.rk](linear_containers.rk) | Nothing may drop or copy an element of a Vec, Map or Rack of linear values (`clear`, `v[i] = …`, `remove_where`, `get`, `first`, a rack's `delete`, `snapshot` and `staged`: RC5, E0823; a `for` over `take_all()`: E0844). That such a container is owed itself (E0805) and the same through a generic body (E0849) are in linear_containers_owed.rk |

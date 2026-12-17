@@ -324,6 +324,8 @@ pub struct TypeChecker {
     /// A generic function named as a value (`v.map(keep)`, `let f = keep`) is
     /// an instantiation too, recorded under the name's own NodeId.
     pub(super) pending_call_type_args: Vec<(NodeId, Vec<(String, Type)>)>,
+    /// `TypedProgram::module_function_values`.
+    pub(super) module_function_values: HashMap<NodeId, type_defs::ModuleFunctionValue>,
     /// The callee name of the call being checked. A generic function in call
     /// position is instantiated by the call; anywhere else, by its own node.
     pub(super) callee_ident: Option<NodeId>,
@@ -797,6 +799,7 @@ impl TypeChecker {
             borrow_stack: Vec::new(),
 
             pending_call_type_args: Vec::new(),
+            module_function_values: HashMap::new(),
             callee_ident: None,
             written_method_type_args: HashMap::new(),
             pending_interface_elem_coercions: Vec::new(),
@@ -1407,6 +1410,7 @@ impl TypeChecker {
             node_types,
             call_type_args,
             call_targets,
+            module_function_values: std::mem::take(&mut self.module_function_values),
             operator_targets: std::mem::take(&mut self.operator_targets),
             literal_conversions: std::mem::take(&mut self.literal_conversions),
             conformance_calls: std::mem::take(&mut self.conformance_calls),
