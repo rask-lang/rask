@@ -3,6 +3,8 @@
 // that holds a resource: the `Tok` inside was lost and `done` never ran
 // (#2208). A `Heap` of plain data is still fine to discard.
 
+import memory.Heap
+
 @resource
 struct Tok { id: i64 }
 
