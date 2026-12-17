@@ -1776,7 +1776,12 @@ impl ComptimeInterpreter {
 
             // Match expression
             ExprKind::Match { scrutinee, arms } => {
-                let value = self.eval_expr(scrutinee)?;
+                // A `T or E` is matched by what it holds: `v: T` or an error
+                // variant, never by an `Ok`/`Err` wrapper the source can't name.
+                let value = match self.eval_expr(scrutinee)? {
+                    ComptimeValue::Enum { name, data: Some(d), .. } if name == "Result" => *d,
+                    v => v,
+                };
                 for arm in arms {
                     if self.pattern_matches(&arm.pattern, &value)? {
                         self.env.push_scope();
@@ -2002,29 +2007,48 @@ impl ComptimeInterpreter {
                 }
             }
 
-            // `x.round<f64>()`: the one conversion that can't fail (CV14), and
-            // what an integer takes to become a float. Nearest, ties to even,
-            // which is what Rust's own int-to-float conversion does.
-            ExprKind::Convert { expr, target, kind: rask_ast::expr::ConvertKind::Round }
-                if matches!(target.bare_name(), Some("f32" | "f64")) =>
-            {
+            // `x.to<T>()`, `wrap`, `clamp`, `round`, `floor`, `ceil`
+            // (CV11–CV16): pure functions of a known value, with the same
+            // answers the interpreter gives at run time.
+            ExprKind::Convert { expr, target, kind } => {
                 let val = self.eval_expr(expr)?;
-                let wide = match (val.as_int(), val.as_f64()) {
-                    (Some((CtNum::Signed(n), _)), _) => n as f64,
-                    (Some((CtNum::Big(n), _)), _) => n as f64,
-                    (None, Some(f)) => f,
-                    (None, None) => {
-                        return Err(ComptimeError::NotSupported(format!(
-                            "rounding a `{}` to `{}`",
-                            val.type_name(),
-                            target.source()
-                        )))
+                self.convert(val, target, *kind)?
+            }
+
+            // `r!` — the payload, or a compile-time panic naming what was there.
+            ExprKind::Unwrap { expr, message, .. } => {
+                let v = self.eval_expr(expr)?;
+                match &v {
+                    ComptimeValue::Enum { variant, data, .. } if variant == "Some" || variant == "Ok" => {
+                        data.as_ref().map(|d| (**d).clone()).unwrap_or(ComptimeValue::Unit)
                     }
-                };
-                if target.bare_name() == Some("f32") {
-                    ComptimeValue::F32(wide as f32)
-                } else {
-                    ComptimeValue::F64(wide)
+                    ComptimeValue::Enum { variant, data, .. } if variant == "None" || variant == "Err" => {
+                        let what = match (variant.as_str(), data) {
+                            ("Err", Some(e)) => format!("unwrapped an error: {}", show(e)),
+                            _ => "unwrapped none".to_string(),
+                        };
+                        let text = match message {
+                            Some(m) => format!("{m}: {what}"),
+                            None => what,
+                        };
+                        return Err(ComptimeError::Panic(text));
+                    }
+                    other => other.clone(),
+                }
+            }
+
+            // `try r` — the payload, or the error or `none` leaves the
+            // function it's in, wrapped as it came.
+            ExprKind::Try { expr } => {
+                let v = self.eval_expr(expr)?;
+                match &v {
+                    ComptimeValue::Enum { variant, .. } if variant == "None" || variant == "Err" => {
+                        return Ok(ControlFlow::Return(v));
+                    }
+                    ComptimeValue::Enum { variant, data, .. } if variant == "Some" || variant == "Ok" => {
+                        data.as_ref().map(|d| (**d).clone()).unwrap_or(ComptimeValue::Unit)
+                    }
+                    other => other.clone(),
                 }
             }
 
@@ -2692,6 +2716,141 @@ impl ComptimeInterpreter {
             Some(kind) => Self::coerce_int_width(value, kind),
             None => Ok(value),
         }
+    }
+
+    fn ct_ok(value: ComptimeValue) -> ComptimeValue {
+        ComptimeValue::Enum {
+            name: "Result".to_string(),
+            variant: "Ok".to_string(),
+            data: Some(Box::new(value)),
+        }
+    }
+
+    /// A failed conversion: `ConvertError.<variant>` on the error side.
+    fn ct_convert_err(variant: &str) -> ComptimeValue {
+        ComptimeValue::Enum {
+            name: "Result".to_string(),
+            variant: "Err".to_string(),
+            data: Some(Box::new(ComptimeValue::Enum {
+                name: "ConvertError".to_string(),
+                variant: variant.to_string(),
+                data: None,
+            })),
+        }
+    }
+
+    /// One conversion form applied to a known value (type.primitives/CV11–CV16).
+    /// Total forms answer the value; fallible ones answer `T or ConvertError`,
+    /// and the internal checked form answers `T?`.
+    fn convert(
+        &self,
+        val: ComptimeValue,
+        target: &rask_ast::ty::TypeExpr,
+        kind: rask_ast::expr::ConvertKind,
+    ) -> ComptimeResult<ComptimeValue> {
+        use rask_ast::expr::ConvertKind as K;
+        let name = target.bare_name().unwrap_or("");
+        let unsupported = |val: &ComptimeValue| {
+            ComptimeError::NotSupported(format!(
+                "converting a `{}` to `{}`",
+                val.type_name(),
+                target.source()
+            ))
+        };
+
+        if matches!(name, "f32" | "f64") {
+            let narrow = |f: f64| if name == "f32" { ComptimeValue::F32(f as f32) } else { ComptimeValue::F64(f) };
+            let (wide, exact) = match (val.as_int(), val.as_f64()) {
+                (Some((CtNum::Signed(n), _)), _) => (n as f64, (n as f64) as i128 == n),
+                (Some((CtNum::Big(n), _)), _) => (n as f64, (n as f64) as u128 == n),
+                (None, Some(f)) => (f, true),
+                (None, None) => return Err(unsupported(&val)),
+            };
+            return match kind {
+                // Rounds to the nearest representable value; ±infinity past
+                // the f32 range is IEEE's answer, not an error.
+                K::Round => Ok(narrow(wide)),
+                K::To => {
+                    let narrowed = if name == "f32" { wide as f32 as f64 } else { wide };
+                    if !exact || (!wide.is_nan() && narrowed != wide) {
+                        Ok(Self::ct_convert_err("NotExact"))
+                    } else {
+                        Ok(Self::ct_ok(narrow(wide)))
+                    }
+                }
+                _ => Err(unsupported(&val)),
+            };
+        }
+
+        let Some(t) = CtInt::from_name(name, self.target) else {
+            return Err(unsupported(&val));
+        };
+        // The source as a signed or unsigned 128-bit number.
+        let fits = |n: CtNum| match n {
+            CtNum::Signed(v) => {
+                if t == CtInt::U128 { v >= 0 } else { v >= t.min() && v <= t.max() }
+            }
+            CtNum::Big(v) => v <= t.max_u128(),
+        };
+        let store = |n: CtNum| match n {
+            CtNum::Signed(v) => t.make(v),
+            CtNum::Big(v) => t.make_u128(v),
+        };
+
+        if let Some((n, _)) = val.as_int() {
+            return match kind {
+                // The low bits, read at the target's width and signedness.
+                K::Wrap => Ok(match (t, n) {
+                    (CtInt::U128, CtNum::Signed(v)) => ComptimeValue::U128(v as u128),
+                    (CtInt::U128, CtNum::Big(v)) => ComptimeValue::U128(v),
+                    (_, CtNum::Signed(v)) => t.make(t.wrap(v)),
+                    (_, CtNum::Big(v)) => t.make(t.wrap(v as i128)),
+                }),
+                K::Clamp => Ok(if fits(n) {
+                    store(n)
+                } else {
+                    match n {
+                        CtNum::Signed(v) if v < 0 => t.make(t.min()),
+                        _ => t.make_u128(t.max_u128()),
+                    }
+                }),
+                K::To => Ok(if fits(n) { Self::ct_ok(store(n)) } else { Self::ct_convert_err("OutOfRange") }),
+                K::CheckedOption => Ok(if fits(n) { Self::ct_some(store(n)) } else { Self::ct_none() }),
+                // round, floor and ceil to an integer take a float.
+                K::Round | K::Floor | K::Ceil => Err(unsupported(&val)),
+            };
+        }
+
+        let Some(f) = val.as_f64() else {
+            return Err(unsupported(&val));
+        };
+        let rounded = match kind {
+            K::To => f,
+            K::Round => f.round_ties_even(),
+            K::Floor => f.floor(),
+            K::Ceil => f.ceil(),
+            K::Wrap | K::Clamp | K::CheckedOption => return Err(unsupported(&val)),
+        };
+        if f.is_nan() || f.is_infinite() {
+            return Ok(Self::ct_convert_err("NotFinite"));
+        }
+        if kind == K::To && f.fract() != 0.0 {
+            return Ok(Self::ct_convert_err("NotExact"));
+        }
+        // u128's ceiling doesn't fit an i128, so it's checked as a float.
+        let above = if t == CtInt::U128 {
+            rounded >= 340282366920938463463374607431768211456.0
+        } else {
+            rounded > t.max() as f64
+        };
+        if rounded < t.min() as f64 || above {
+            return Ok(Self::ct_convert_err("OutOfRange"));
+        }
+        Ok(Self::ct_ok(if rounded < 0.0 {
+            t.make(rounded as i128)
+        } else {
+            t.make_u128(rounded as u128)
+        }))
     }
 
     /// The absent optional.
@@ -3483,8 +3642,16 @@ impl ComptimeInterpreter {
                 })
             }
             PatternKind::TypePat { ty, .. } => {
-                // Match when the value's enum tag matches the named type.
-                Ok(matches!(value, ComptimeValue::Enum { variant, .. } if ty.name().as_deref() == Some(variant.as_str())))
+                // Match when the value is of the named type, or (for a union of
+                // enum variants) carries that tag.
+                let want = ty.name();
+                Ok(match value {
+                    ComptimeValue::Enum { name, variant, .. } => {
+                        want.as_deref() == Some(name.as_str()) || want.as_deref() == Some(variant.as_str())
+                    }
+                    ComptimeValue::Struct { name, .. } => want.as_deref() == Some(name.as_str()),
+                    other => want.as_deref() == Some(other.type_name()),
+                })
             }
         }
     }
