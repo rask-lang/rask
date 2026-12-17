@@ -2493,6 +2493,23 @@ impl TypeChecker {
             // sees the same thing (conc.sync/SH2).
             ("Shared", _) if args.len() == 1 && Self::shared_type(Type::Unit, method).is_some() => {
                 let shared_ty = Self::shared_type(args[0].clone(), method).unwrap();
+                // The constructor keeps its argument (`take value`): a later
+                // pass reads that here, so `ensure c.close()` stands down
+                // once `c` went into the box (#2186).
+                if let (Some(call), Some(stub)) = (call_node, rask_stdlib::lookup_method("Shared", method)) {
+                    self.call_modes.entry(call).or_insert_with(|| super::CallModes {
+                        takes_self: false,
+                        params: stub
+                            .param_modes
+                            .iter()
+                            .map(|m| match (m.is_take, m.is_mutate) {
+                                (true, _) => rask_ast::ty::ParamMode::Take,
+                                (_, true) => rask_ast::ty::ParamMode::Mutate,
+                                _ => rask_ast::ty::ParamMode::Borrow,
+                            })
+                            .collect(),
+                    });
+                }
                 self.unify(ret, &shared_ty, span)
             }
             // A strategy holds nothing; `Shared` holds the value and the
