@@ -4,7 +4,8 @@
 // it got there: an array element written by index, or a copy of a struct.
 // Native recorded neither (#1795).
 //
-// The interpreter still misses them (#1803), so this file runs natively only.
+// The interpreter recorded them, but deleting the target took the element out
+// of the fixed array instead of setting it to `none`, so `h.to` shrank (#1803).
 import memory.Link
 import memory.Rack
 
@@ -50,6 +51,7 @@ test "an array element written by a computed index moves its edge" {
         h.to[i] = a
     }
     leaves.delete(a)
+    assert h.to.len() == 2
     assert h.to[0] is none
     assert h.to[1] is none
 }

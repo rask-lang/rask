@@ -685,6 +685,15 @@ fn fix_elements(vec: &Arc<Mutex<crate::value::VecData>>, rack_id: u32, dead: &Ar
         .collect();
     if !doomed.is_empty() {
         EDGES_FIXED.fetch_add(doomed.len(), Ordering::Relaxed);
+        // A fixed array `[Link<T>?; N]` keeps its length: each slot is a
+        // place like a field, and goes to `none`. Removing it shortened the
+        // array, and reading its last slot ran off the end (#1803).
+        if guard.array {
+            for &i in &doomed {
+                guard.items[i] = Value::none();
+            }
+            return;
+        }
         // Back to front, so each index is still where the loops last saw it.
         for &i in doomed.iter().rev() {
             guard.removed_at(i);
