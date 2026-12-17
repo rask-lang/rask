@@ -209,6 +209,9 @@ pub struct Part {
     pub at: rask_ast::Span,
     /// How the source writes a part with no name of its own (`r!`).
     pub shown: Option<String>,
+    /// The pattern named the whole variable (`match state { s => … }`):
+    /// `local` is that variable under a second name, not a piece of it.
+    pub whole: bool,
 }
 
 /// `for x in v`, `for (k, b) in m`: a name bound to a copy of an element the

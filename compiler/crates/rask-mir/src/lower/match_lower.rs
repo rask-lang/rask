@@ -2165,22 +2165,24 @@ impl<'a> MirLowerer<'a> {
         if let Some(place) = Self::place_written(scrutinee) {
             self.bound_field_paths(pattern, ty, &place, &mut fields);
         }
-        self.note_parts_shown(scrutinee, &names, pattern.span, &fields);
+        let whole = matches!(pattern.kind, rask_ast::expr::PatternKind::Ident(_))
+            && matches!(scrutinee.kind, rask_ast::expr::ExprKind::Ident(_));
+        self.note_parts_shown(scrutinee, &names, pattern.span, &fields, whole);
     }
 
     /// Record `names`, just bound out of `scrutinee`, as parts of the
     /// variable whose storage `scrutinee` reads.
     pub(super) fn note_parts_named(&mut self, scrutinee: &Expr, names: &[String], at: rask_ast::Span) {
-        self.note_parts_shown(scrutinee, names, at, &[]);
+        self.note_parts_shown(scrutinee, names, at, &[], false);
     }
 
-    fn note_parts_shown(&mut self, scrutinee: &Expr, names: &[String], at: rask_ast::Span, fields: &[(String, String)]) {
+    fn note_parts_shown(&mut self, scrutinee: &Expr, names: &[String], at: rask_ast::Span, fields: &[(String, String)], whole: bool) {
         let Some((var, root, from)) = self.part_root(scrutinee) else { return };
         for bound_name in names {
             let Some(&(local, _)) = self.locals.get(bound_name) else { continue };
             if local != var {
                 let shown = fields.iter().find(|(n, _)| n == bound_name).map(|(_, path)| path.clone());
-                self.builder.note_part(crate::Part { local, root, from: from.clone(), at, shown });
+                self.builder.note_part(crate::Part { local, root, from: from.clone(), at, shown, whole });
             }
         }
     }
@@ -2271,7 +2273,7 @@ impl<'a> MirLowerer<'a> {
             self.builder.note_moving(local, cause);
         }
         let shown = format!("{}!", Self::held_name(forced));
-        self.builder.note_part(crate::Part { local, root, from, at, shown: Some(shown) });
+        self.builder.note_part(crate::Part { local, root, from, at, shown: Some(shown), whole: false });
     }
 
     /// The variable whose storage `scrutinee` reads (`s` for `s.val[0]`),

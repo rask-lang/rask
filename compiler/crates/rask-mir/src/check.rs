@@ -99,11 +99,14 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
         }
         // A resource bound out of a `mutate` parameter may be given away
         // if a new one is put back on every path; `lent_parts`
-        // checks that (E0994). Anything else the caller gets back emptied.
-        let refillable = matches!(
-            func.moving_locals.get(&l),
-            Some(rask_check::MoveCause::Resource { .. } | rask_check::MoveCause::HeapBox)
-        );
+        // checks that (E0994). So may the whole value under a second name
+        // (`s => state = advance(s)`), which moves out of `state` like
+        // `state` itself would. Anything else the caller gets back emptied.
+        let refillable = p.whole
+            || matches!(
+                func.moving_locals.get(&l),
+                Some(rask_check::MoveCause::Resource { .. } | rask_check::MoveCause::HeapBox)
+            );
         if let Some(q) = func.inlined_params.iter().find(|q| q.local == p.root) {
             let lent = q.mode == ParamMode::Borrow || (q.mode == ParamMode::Mutate && !refillable);
             return lent.then(|| Lender::Part {
