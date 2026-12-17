@@ -11891,11 +11891,13 @@ impl<'a> MirLowerer<'a> {
         on_false: crate::BlockId,
     ) -> Result<(), LoweringError> {
         let (val, val_ty) = self.lower_expr(scrutinee)?;
-        if matches!(val_ty, MirType::Struct(_)) && matches!(&pattern.kind, rask_ast::expr::PatternKind::Struct { .. }) {
-            return self.lower_struct_is_to(scrutinee, val, val_ty, pattern, on_true, on_false);
-        }
+        // An or-pattern first: one nested in a struct pattern's field splits
+        // the whole pattern into alternatives (#2116).
         if super::match_lower::contains_or(pattern) {
             return self.lower_is_or_pattern_to(scrutinee, val, val_ty, pattern, on_true, on_false);
+        }
+        if matches!(val_ty, MirType::Struct(_)) && matches!(&pattern.kind, rask_ast::expr::PatternKind::Struct { .. }) {
+            return self.lower_struct_is_to(scrutinee, val, val_ty, pattern, on_true, on_false);
         }
         let niche = self.option_niche(scrutinee, &val_ty);
         let is_niche = niche.is_some();
