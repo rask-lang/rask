@@ -373,6 +373,9 @@ pub enum Finding {
     /// a `Local` box, with it; `at` is where its block, or a closure it
     /// calls, first uses it.
     TaskBoundSent { name: String, var: crate::TaskBoundVar, at: Span },
+    /// A value that holds a link, a `Local` box or a `@local` value is
+    /// converted to `any interface`, which may cross tasks.
+    TaskBoundBoxed { interface: String, var: crate::TaskBoundVar, at: Span },
 }
 
 /// How a body deletes rack nodes its caller never named.
@@ -2446,6 +2449,7 @@ fn check_moves(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
         | Finding::LinkDeleted { used: at, .. }
         | Finding::NodeWriteNeedsWritableRack { at, .. }
         | Finding::TaskBoundSent { at, .. }
+        | Finding::TaskBoundBoxed { at, .. }
         | Finding::OutlivesLimit { at, .. } => (at.start, 0),
         Finding::ViewMutable { view, .. } => (view.bound.as_ref().map_or(view.at, |b| b.1).start, 0),
     });

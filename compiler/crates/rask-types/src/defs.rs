@@ -174,6 +174,9 @@ pub enum TypeDef {
         /// `@by_shape`: a stdlib interface a type has by having its methods,
         /// with no `implements` block (`Error`, `Displayable`).
         by_shape: bool,
+        /// Declared `@local` (type.interfaces/TR17): `any I` of it may hold a
+        /// task-bound value, and stays on its task itself.
+        local: bool,
     },
     Union {
         name: String,

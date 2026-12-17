@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.interfaces/TR17: a plain `any I` may go to another task, so a value
+// that can't go may not become one (E0996). Once boxed, nothing at the send
+// can see what it holds, so the check is at the conversion.
+//
+// An interface declared `@local` lifts that: its `any` may hold anything and
+// stays on its task, refused at a spawn exactly like a `@local` struct
+// (mem.resources/RL1, E0993). The functions at the end must compile.
+
+import async.Handle
+import memory.{Rack, Link}
+import sync.Shared
+import sync.Local
+
+interface Show {
+    func show(self) -> i64
+}
+
+@local
+interface Widget {
+    func draw(self) -> i64
+}
+
+struct Counter {
+    c: Shared<i64, Local>
+}
+
+extend Counter {
+    func value(self) -> i64 {
+        with self.c.read() as v {
+            return v
+        }
+    }
+}
+
+Counter implements Show {
+    func show(self) -> i64 {
+        return self.value()
+    }
+}
+
+Counter implements Widget {
+    func draw(self) -> i64 {
+        return self.value()
+    }
+}
+
+@local
+struct Cursor {
+    row: i64
+}
+
+Cursor implements Show {
+    func show(self) -> i64 {
+        return self.row
+    }
+}
+
+struct Node {
+    id: i64,
+    next: Link<Node>?,
+}
+
+struct Button {
+    parent: Link<Node>?,
+}
+
+Button implements Show {
+    func show(self) -> i64 {
+        return 0
+    }
+}
+
+Button implements Widget {
+    func draw(self) -> i64 {
+        return 1
+    }
+}
+
+// Holds an `any` of a `@local` interface, so it stays too.
+struct Panel {
+    child: any Widget,
+}
+
+Panel implements Show {
+    func show(self) -> i64 {
+        return self.child.draw()
+    }
+}
+
+// Links between its own nodes travel with the rack (mem.racks/RK24).
+struct Scene {
+    world: Rack<Node>,
+}
+
+Scene implements Show {
+    func show(self) -> i64 {
+        return 1
+    }
+}
+
+struct Lost {
+    at: Link<Node>?,
+}
+
+Lost implements Error {
+    func message(self) -> string {
+        return "lost"
+    }
+}
+
+func local_box() -> any Show {
+    let k = Counter(c: Shared.local(0))
+    return k as any Show          // ERROR: a `Counter` holds a `Local` `Shared` [E0996]
+}
+
+func local_value() -> any Show {
+    return Cursor(row: 1) as any Show   // ERROR: `Cursor` is declared `@local` [E0996]
+}
+
+func a_link(take b: Button) -> any Show {
+    return b as any Show          // ERROR: a `Button` holds a link [E0996]
+}
+
+func a_local_any(take p: Panel) -> any Show {
+    return p as any Show          // ERROR: a `Panel` holds an `any Widget` [E0996]
+}
+
+func find(n: Link<Node>) -> i64 or Lost {
+    return Lost(at: n)
+}
+
+// `try` boxes into `any Error` (type.errors/ER32), and that box may cross.
+func boxed_by_try(n: Link<Node>) -> i64 or any Error {
+    let x = try find(n)           // ERROR: a `Lost` holds a link [E0996]
+    return x
+}
+
+// The `any` of a `@local` interface stays on its task.
+func sent_away(take w: any Widget) -> Handle<i64> {
+    using Multitasking {
+        return spawn {
+            w.draw()              // ERROR: `any Widget` stays on its task [E0993]
+        }
+    }
+}
+
+func in_a_vector(take ws: Vec<any Widget>) -> Handle<usize> {
+    using Multitasking {
+        return spawn {
+            ws.len()              // ERROR: a `Vec<any Widget>` holds an `any Widget` [E0993]
+        }
+    }
+}
+
+// --- these compile ---
+
+func into_local_any(take b: Button) -> any Widget {
+    let k = Counter(c: Shared.local(0)) as any Widget
+    discard k
+    return b as any Widget
+}
+
+struct Tally {
+    c: Shared<i64>,
+}
+
+Tally implements Show {
+    func show(self) -> i64 {
+        with self.c.read() as v {
+            return v
+        }
+    }
+}
+
+func locking_box() -> any Show {
+    return Tally(c: Shared.new(0)) as any Show
+}
+
+func a_scene() -> any Show {
+    mut world: Rack<Node> = Rack.new()
+    let a = world.insert(Node(id: 1, next: none))
+    let _ = world.insert(Node(id: 2, next: a))
+    return Scene(world: world) as any Show
+}
+
+// A task the frame waits for borrows it, so a `@local` `any` may go there.
+func joined(w: any Widget) -> i64 {
+    using Multitasking {
+        let h = spawn { w.draw() }
+        return h.join()!
+    }
+}
+
+func main() {}

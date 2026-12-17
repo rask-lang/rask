@@ -960,6 +960,22 @@ impl<'a> MirLowerer<'a> {
         )
     }
 
+    /// Why a value of this type may not go to another task, for the message.
+    pub(super) fn task_bound_var(&self, checked: &rask_types::Type, ty: &MirType) -> Option<crate::TaskBoundVar> {
+        let reason = self.ctx.type_defs.task_bound(checked)?;
+        let bare_link = ty.as_link().is_some() || matches!(ty, MirType::Option(inner) if inner.as_link().is_some());
+        let marked = match reason {
+            // An interface's mark keeps its `any` here (type.interfaces/TR17).
+            rask_check::TaskBound::Marked(id) => Some(match self.ctx.type_defs.get(id) {
+                Some(rask_types::TypeDef::Interface { name, .. }) => format!("any {name}"),
+                _ => self.ctx.type_defs.type_name(id),
+            }),
+            _ => None,
+        };
+        let ty = self.ctx.type_defs.display_type_names(checked).to_string();
+        Some(crate::TaskBoundVar { reason, ty, bare_link, marked })
+    }
+
     /// Emit a InterfaceBox instruction: heap-allocate `value` and produce an interface object.
     /// Used for both explicit `as any Interface` casts and implicit TR5 coercions.
     /// The vtable is the one monomorphization made for this type and interface.
@@ -984,6 +1000,17 @@ impl<'a> MirLowerer<'a> {
         let concrete_type = self.mir_type_name(concrete_mir_ty)
             .or_else(|| concrete.and_then(|t| super::MirContext::conformance_prefix(t, self.ctx.type_names)))
             .unwrap_or_else(|| "unknown".to_string());
+        // A plain `any I` may cross tasks, so what can't cross may not go
+        // into one; a `@local` interface's `any` stays and may hold it
+        // (type.interfaces/TR17). Judged here, where every conversion
+        // passes with its concrete type, once per generic instance.
+        let refused = concrete
+            .filter(|_| !self.ctx.type_defs.interface_is_local(interface_name))
+            .and_then(|t| self.task_bound_var(t, concrete_mir_ty));
+        if let Some(var) = refused {
+            let interface = interface_name.split('#').next().unwrap_or(interface_name).to_string();
+            self.builder.note_task_bound_box(interface, var);
+        }
         let concrete_size = (rask_layout::size_of(concrete_mir_ty, self.ctx.target()) as i64) as u32;
         let concrete_align = rask_layout::align_of(concrete_mir_ty, self.ctx.target());
         let interface_obj_ty = MirType::InterfaceObject { interface_name: interface_name.to_string() };

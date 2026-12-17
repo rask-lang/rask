@@ -292,6 +292,16 @@ pub struct TaskBoundVar {
     pub marked: Option<String>,
 }
 
+/// A task-bound value converted to a plain `any I`, which may cross tasks
+/// (type.interfaces/TR17).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TaskBoundBox {
+    pub at: rask_ast::Span,
+    /// The interface, as the program names it.
+    pub interface: String,
+    pub var: TaskBoundVar,
+}
+
 /// A task spawned with copies of its captures: its block outlives the
 /// frame, so nothing it writes to a capture reaches the frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -490,6 +500,8 @@ pub struct MirFunction {
     /// conc.sync/SH7). MIR types erase what a `Vec` holds, so lowering
     /// asks the checker's type.
     pub task_bound: std::collections::BTreeMap<LocalId, TaskBoundVar>,
+    /// Task-bound values converted to an `any I` that may cross tasks.
+    pub task_bound_boxes: Vec<TaskBoundBox>,
     /// The name the program declared: `close` for `Conn_close`. None for
     /// a function lowering made itself. Messages name a callee by it.
     pub source_name: Option<String>,

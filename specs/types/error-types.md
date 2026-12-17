@@ -408,7 +408,7 @@ There is no fold *method* either. A fold ends the error's journey, and journey-e
 |------|-------------|
 | **ER31: Auto-widen** | `try` succeeds when the expression's error type is a subset of the current function's error union |
 | **ER31a: Auto-wrap into a boundary enum** | `try` succeeds when the current function's error type is an enum with **exactly one** variant whose only payload is the propagated error type. `try f()` then means `f() catch e => return Outer.Variant(e)`. Two candidate variants is a compile error naming both — the wrap has to be unambiguous |
-| **ER32: Auto-box to `any Error`** | `try` auto-boxes when the current function's error type is `any Error` — any `E` satisfying `Error` widens by boxing |
+| **ER32: Auto-box to `any Error`** | `try` auto-boxes when the current function's error type is `any Error` — any `E` satisfying `Error` widens by boxing. An `E` that can't cross tasks (one holding a link, a `Local` box or a `@local` value) can't be boxed, since `any Error` can (`type.interfaces/TR17`) |
 
 <!-- test: skip -->
 ```rask

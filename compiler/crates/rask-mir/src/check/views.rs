@@ -1761,6 +1761,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     found.extend(tasks::lost_writes(&frame, program));
     found.extend(tasks::carried_loans(&frame, program));
     found.extend(tasks::task_bound(&frame, program));
+    found.extend(tasks::task_bound_boxes(&frame));
     found.extend(exclusive::check(&frame, program));
     found.extend(at_once::check(&frame, program));
     found.extend(graph::check(&frame, program));
