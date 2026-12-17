@@ -438,13 +438,17 @@ pub fn register_var(cell: &Arc<Mutex<Value>>, old: Option<&Value>, value: &Value
 }
 
 /// A closure carried a copy of a link out of its frame. Its environment is
-/// storage like a field, so delete nulls the copy (#1821). A bare link in a
-/// local is a root the checker guards; one in a closure it can't follow.
+/// storage like a field, so delete sets a captured `Link?` to none (#1821).
+/// A bare `Link` has no none to be set to, so it isn't recorded; native
+/// doesn't record one either.
 pub fn register_captured_link(cell: &Arc<Mutex<Value>>) {
     if !links_possible() {
         return;
     }
     let value = cell.lock().unwrap().clone();
+    if matches!(value, Value::Link { .. }) {
+        return;
+    }
     if let Some((rack_id, target)) = any_link(&value) {
         if let Some(rack) = crate::value::rack_by_id(rack_id) {
             rack.lock().unwrap().register_backlink(&target, Backlink::Var(Arc::downgrade(cell)));

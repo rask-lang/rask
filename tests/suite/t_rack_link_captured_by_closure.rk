@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// A closure that carries a link out of its frame, bare or inside a struct,
-// keeps a copy of it in its own environment. Nothing recorded that copy, so
+// A closure that carries an optional link out of its frame, alone or inside a
+// struct, keeps a copy of it in its own environment. Nothing recorded that copy, so
 // `delete` left it naming the freed node, and once an insert reused the slot
 // the closure read the new node's id (#1821). The environment is storage like
 // a field: delete nulls its copy too, a clone's copy as well, and a freed
 // closure takes its record with it.
+//
+// Only a `Link<T>?` is nulled; a captured raw `*T?` is not a link and must be
+// left alone (nulling it read a pointer as a node and crashed).
 
 import memory.Link
 import memory.Rack
@@ -84,4 +87,24 @@ test "closures in a vector" {
     rack.delete(a)
     let _b = rack.insert(Leaf(id: 6))
     assert fs[0]() == -1
+}
+
+func reader(q: *f64?) -> func() -> f64 {
+    return || {
+        if q? as p {
+            return unsafe *p
+        }
+        return 0.0
+    }
+}
+
+test "a captured optional raw pointer is not a link" {
+    mut w: Vec<f64> = Vec.new()
+    w.push(2.5)
+    let q: *f64? = unsafe w.as_ptr()
+    let f = reader(q)
+    let n: *f64? = none
+    let h = reader(n)
+    assert f() == 2.5
+    assert h() == 0.0
 }
