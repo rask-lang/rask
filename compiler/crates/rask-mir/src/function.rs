@@ -186,6 +186,8 @@ pub struct LinearWrite {
     pub place: String,
     /// The calls that would consume the old value, spelled for the fix.
     pub consume: Vec<String>,
+    /// The link the write goes through, as written (`h.l!` in `h.l!.conn = c`).
+    pub link: Option<String>,
 }
 
 /// `match s { Full(c) => … }`: `c` is read out of `s`'s storage. With `s`

@@ -857,9 +857,10 @@ impl<'a> MirLowerer<'a> {
                 // The ownership check judges whether the old value could
                 // still be there; a place this frame owns it reads by name.
                 if let Some(ty) = self.ctx.lookup_raw_type(target.id).filter(|t| self.ctx.type_defs.is_linear_value(t)) {
-                    if let Some(place) = Self::place_written(target) {
+                    if let Some(place) = Self::linear_place_spelling(target) {
                         let consume = self.ctx.type_defs.consume_calls(&ty, &place);
-                        self.builder.note_linear_write(crate::LinearWrite { at: stmt.span, place, consume });
+                        let link = self.link_written_through(target);
+                        self.builder.note_linear_write(crate::LinearWrite { at: stmt.span, place, consume, link });
                     }
                 }
                 let (val_op, val_ty) = self.lower_moved_value(value)?;

@@ -2194,6 +2194,41 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
+    /// The place an assignment writes, as written: names, fields, `x!` and
+    /// `x[i]`. An index other than a name or a number is spelled `[…]`.
+    pub(super) fn linear_place_spelling(expr: &Expr) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Ident(name) => Some(name.clone()),
+            ExprKind::Field { object, field } => Some(format!("{}.{field}", Self::linear_place_spelling(object)?)),
+            ExprKind::Unwrap { expr, .. } => Some(format!("{}!", Self::linear_place_spelling(expr)?)),
+            ExprKind::Index { object, index } => {
+                let at = match &index.kind {
+                    ExprKind::Ident(name) => name.clone(),
+                    ExprKind::Int(n, _) => n.to_string(),
+                    _ => "…".to_string(),
+                };
+                Some(format!("{}[{at}]", Self::linear_place_spelling(object)?))
+            }
+            _ => None,
+        }
+    }
+
+    /// The nearest link a field write goes through: `h.l!.conn` → `h.l!`.
+    pub(super) fn link_written_through(&self, target: &Expr) -> Option<String> {
+        let mut cur = target;
+        loop {
+            cur = match &cur.kind {
+                ExprKind::Field { object, .. } => object,
+                ExprKind::Unwrap { expr, .. } => expr,
+                ExprKind::Index { object, .. } => object,
+                _ => return None,
+            };
+            if self.ctx.lookup_raw_type(cur.id).is_some_and(|t| self.ctx.is_link_type(&t)) {
+                return Self::linear_place_spelling(cur);
+            }
+        }
+    }
+
     /// The field path each name `pattern` binds reads, through struct and
     /// tuple patterns only: `Pq(a, b)` against `p` gives `a` → `p.a`.
     fn bound_field_paths(&self, pattern: &rask_ast::expr::Pattern, ty: &rask_types::Type, place: &str, out: &mut Vec<(String, String)>) {

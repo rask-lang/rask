@@ -4,8 +4,8 @@
 // The old value is still the caller's, or still in the rack node, and has to
 // be consumed. Assigning over it dropped it unclosed: `g` below printed
 // `close 9` and never `close 1` (#2222). A local was already refused (E0948).
-// A field of a `mutate` parameter may be refilled once its old value was
-// taken out on every path; the legal forms come first.
+// A `mutate` parameter or a field of one may be refilled once its old value
+// was taken out, or found `none`, on every path; the legal forms come first.
 import memory.Rack
 import memory.Link
 
@@ -20,6 +20,8 @@ extend Conn {
 struct Box2 { c: Conn, n: i64 }
 struct Holder { r: Vec<Conn>, n: i64 }
 struct Slot { conn: Conn, n: i64 }
+struct Lazy { conn: Conn?, n: i64 }
+struct LinkHolder { l: Link<Slot>? }
 
 func close_all(take v: Vec<Conn>) {
     v.consume(|take x: Conn| x.close())
@@ -49,6 +51,26 @@ func swapped_out(mutate h: Holder) {
     h.r = Vec.new()
 }
 
+func filled_when_empty(mutate z: Lazy) {
+    if z.conn == none {
+        z.conn = Conn(id: 5)
+    }
+}
+
+func whole_filled_when_empty(mutate o: Conn?) {
+    if o != none {
+        return
+    }
+    o = Conn(id: 6)
+}
+
+func whole_payload_refilled(mutate o: Conn?) {
+    if o? as c {
+        c.close()
+        o = Conn(id: 7)
+    }
+}
+
 func plain_field(mutate h: Holder) {
     h.n = 3
 }
@@ -76,6 +98,24 @@ func closed_on_one_branch(mutate b: Box2, flag: bool) {
     b.c = Conn(id: 6)
 }
 
+func refilled_round_a_loop(mutate b: Box2) {
+    b.c.close()
+    mut i = 0
+    loop {
+        // ERROR: `b.c` still holds a value that has to be consumed [E0948]
+        b.c = Conn(id: 10 + i)
+        i += 1
+        if i >= 3 {
+            break
+        }
+    }
+}
+
+func through_unwrapped_link(mutate h: LinkHolder) {
+    // ERROR: `h.l!.conn` still holds a value that has to be consumed [E0948]
+    h.l!.conn = Conn(id: 9)
+}
+
 func through_link_param(mutate a: Link<Slot>) {
     // ERROR: `a.conn` still holds a value that has to be consumed [E0948]
     a.conn = Conn(id: 3)
@@ -87,4 +127,8 @@ func main() {
     let a = r.insert(Slot(conn: Conn(id: 1), n: 0))
     // ERROR: `a.conn` still holds a value that has to be consumed [E0948]
     a.conn = Conn(id: 2)
+    mut links: Vec<Link<Slot>> = Vec.new()
+    links.push(a)
+    // ERROR: `links[0].conn` still holds a value that has to be consumed [E0948]
+    links[0].conn = Conn(id: 8)
 }

@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use super::deleting::Links;
 use super::graph::Edges;
 use super::rack_flow::RackFlow;
+use super::tasks::footprint_closures;
 use super::{Frame, Program};
 use crate::analysis::{cfg, uses};
 use crate::check::{keeps_arg, Finding, LinkLoss, Modes};
@@ -159,8 +160,12 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             for (l, how) in kills(stmt) {
                 let death = Death { at: stmt.span, maybe: false, how, captured: None };
                 state.insert(l, death);
-                for (&c, (_, captures)) in &frame.closure_fn {
-                    if captures.iter().any(|x| x.local_id == l) {
+                // Also a closure that calls one that captured it.
+                for &c in frame.closure_fn.keys() {
+                    let reaches = footprint_closures(frame, c)
+                        .into_iter()
+                        .any(|inner| frame.closure_fn[&inner].1.iter().any(|x| x.local_id == l));
+                    if reaches {
                         state.insert(c, Death { captured: Some(l), ..death });
                     }
                 }

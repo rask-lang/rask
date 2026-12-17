@@ -37,6 +37,16 @@ func after_delete() {
     println("{f()}")
 }
 
+func called_by_another_closure() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    let f = || a.fd
+    let g = || f() + 1
+    r.delete(a)
+    // ERROR: `a` names a deleted node [E0328]
+    println("{g()}")
+}
+
 func handed_on_after_clear() {
     mut r: Rack<Conn> = Rack.new()
     let a = r.insert(Conn(fd: 3))
