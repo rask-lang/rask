@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: `drop` on a box whose inner box holds a resource
+// Rejects: releasing the outer box releases the inner one, and the `Tok` in it
+// is freed without being consumed
+//
+// Nested boxes are fine on their own (`Heap(Heap(42))` drops cleanly); it's
+// the resource at the bottom that owes a consume.
+
+import memory.Heap
+
+@resource
+struct Tok {
+    id: i64
+}
+
+extend Tok {
+    public func done(take self) -> void {
+        println("done {self.id}")
+    }
+}
+
+func main() -> void {
+    let h = Heap(Heap(Tok(id: 1)))
+    // ERROR: the Tok two boxes down is freed, never consumed [E0823]
+    drop(h)
+}

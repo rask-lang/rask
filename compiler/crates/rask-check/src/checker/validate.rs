@@ -320,12 +320,13 @@ impl TypeChecker {
         let mut reported: Vec<Span> = Vec::new();
         for (span, recv, method) in pending {
             let recv = self.ctx.apply(&recv);
-            // `drop(h)` frees the box and whatever it owns, and there are no
-            // destructors to consume a resource inside it (mem.heap).
+            // `drop(h)` frees the box and whatever it owns, nested boxes
+            // included, and there are no destructors to consume a resource
+            // inside it (mem.heap).
             if method == "drop" {
                 if let Some(payload) = recv.heap_payload() {
                     let payload = self.ctx.apply(payload);
-                    if self.types.holds_linear_value(&payload) && !reported.contains(&span) {
+                    if self.types.release_loses(&payload) && !reported.contains(&span) {
                         reported.push(span);
                         self.errors.push(TypeError::LinearElementLost {
                             container: "Heap".to_string(),

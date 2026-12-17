@@ -2410,6 +2410,25 @@ impl TypeTable {
     /// recurses into *every* generic argument and so treats `Handle<File>` as
     /// linear. For the container-element rule that is a false positive — the
     /// spec's own `Vec<Handle<Connection>>` example is legal.
+    /// What `drop` on a box would lose from `ty`, its payload. Releasing the
+    /// box releases what it holds, nested boxes included (mem.heap, Drop
+    /// Behavior), so only something that owes a consume of its own is lost: a
+    /// `@resource`, or a container of them.
+    pub fn release_loses(&self, ty: &Type) -> bool {
+        if let Some(payload) = ty.heap_payload() {
+            return self.release_loses(payload);
+        }
+        match ty {
+            Type::Tuple(elems) | Type::Union(elems) => elems.iter().any(|t| self.release_loses(t)),
+            Type::Array { elem, .. } => self.release_loses(elem),
+            Type::Result { ok, err } => self.release_loses(ok) || self.release_loses(err),
+            Type::Generic { base, args } if self.type_name(*base) == "Option" => args
+                .iter()
+                .any(|a| matches!(a, GenericArg::Type(t) if self.release_loses(t))),
+            _ => self.holds_linear_value(ty),
+        }
+    }
+
     pub fn holds_linear_value(&self, ty: &Type) -> bool {
         if self.is_linear_value(ty) {
             return true;
