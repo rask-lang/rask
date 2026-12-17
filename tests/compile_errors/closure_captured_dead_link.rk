@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a closure that captured a link, used after the link died
+// (E0328)
+//
+// The link check killed the local `a` at a delete, a `clear` or when the
+// rack went, but not the copy of `a` inside a closure, so calling the closure
+// read a freed node (#2269).
+
+import memory.Rack
+
+struct Conn {
+    fd: i64
+}
+
+func after_discard() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    let f = || a.fd
+    println("{f()}")
+    discard r
+    // ERROR: `f` reads `a`, whose rack was freed [E0328]
+    println("{f()}")
+}
+
+func after_delete() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    let f = || a.fd
+    r.delete(a)
+    // ERROR: `f` reads `a`, whose node was deleted [E0328]
+    println("{f()}")
+}
+
+func after_clear() {
+    mut r: Rack<Conn> = Rack.new()
+    let a = r.insert(Conn(fd: 3))
+    let f = || a.fd
+    r.clear()
+    // ERROR: `f` reads `a`, which the clear revoked [E0328]
+    println("{f()}")
+}
+
+func main() {
+}

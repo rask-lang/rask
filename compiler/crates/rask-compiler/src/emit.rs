@@ -1197,14 +1197,16 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::PointerEscapes { pointee, into }, at)
                 }
-                Finding::LinkDeleted { name, used, deleted_at, maybe, revoked, gone } => {
+                Finding::LinkDeleted { name, used, deleted_at, maybe, revoked, gone, via } => {
                     use rask_mir::check::error::MoveReason;
                     let reason = match gone {
                         Some((rack, freed)) => MoveReason::LinkRackGone { rack, freed },
                         None if revoked => MoveReason::LinkRevoked,
                         None => MoveReason::LinkDeleted,
                     };
-                    let kind = if maybe {
+                    let kind = if let Some(closure) = via {
+                        K::CapturedLinkDead { name, closure, moved_at: deleted_at, maybe, reason }
+                    } else if maybe {
                         K::UseAfterMaybeMove { name, moved_at: deleted_at, reason }
                     } else {
                         K::UseAfterMove { name, moved_at: deleted_at, reason }

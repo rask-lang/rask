@@ -257,12 +257,30 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
     };
 
-    let run = |bi: usize, state: &mut State, report: &mut dyn FnMut(LocalId, Span, Death)| {
+    // A closure that captured a link reads its node when called, or
+    // wherever it's handed on to be called (#2269).
+    let captured_links = |c: LocalId| -> Vec<LocalId> {
+        frame
+            .closure_fn
+            .get(&c)
+            .map(|(_, caps)| caps.iter().map(|k| k.local_id).filter(|&l| is_link(l)).collect())
+            .unwrap_or_default()
+    };
+
+    let run = |bi: usize, state: &mut State, report: &mut dyn FnMut(LocalId, Span, Death, Option<LocalId>)| {
         let block = &func.blocks[bi];
         for stmt in &block.statements {
             for l in uses::stmt_uses(stmt) {
                 if let Some(&d) = state.get(&l) {
-                    report(l, stmt.span, d);
+                    report(l, stmt.span, d, None);
+                }
+                if matches!(stmt.kind, MirStmtKind::ClosureCreate { .. }) {
+                    continue;
+                }
+                for link in captured_links(l) {
+                    if let Some(&d) = state.get(&link) {
+                        report(link, stmt.span, d, Some(l));
+                    }
                 }
             }
             if let Some(d) = uses::stmt_def(stmt) {
@@ -279,7 +297,12 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
         for l in uses::terminator_uses(&block.terminator) {
             if let Some(&d) = state.get(&l) {
-                report(l, block.terminator.span, d);
+                report(l, block.terminator.span, d, None);
+            }
+            for link in captured_links(l) {
+                if let Some(&d) = state.get(&link) {
+                    report(link, block.terminator.span, d, Some(l));
+                }
             }
         }
     };
@@ -291,7 +314,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     while let Some(b) = work.pop() {
         let bi = index[&b];
         let mut state = entry[bi].clone().unwrap_or_default();
-        run(bi, &mut state, &mut |_, _, _| {});
+        run(bi, &mut state, &mut |_, _, _, _| {});
         for s in cfg::successors(&func.blocks[bi].terminator) {
             let Some(&si) = index.get(&s) else { continue };
             let changed = match &mut entry[si] {
@@ -308,23 +331,31 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     }
 
     let mut found = Vec::new();
-    let mut reported: Vec<(LocalId, Span)> = Vec::new();
+    let mut reported: Vec<(LocalId, Span, Option<String>)> = Vec::new();
     for (bi, e) in entry.iter().enumerate() {
         let Some(e) = e else { continue };
         let mut state = e.clone();
-        run(bi, &mut state, &mut |l, used, d| {
+        run(bi, &mut state, &mut |l, used, d, via| {
             // Only a variable the program named; a temporary copied out of
-            // one is read through that name first.
+            // one is read through that name first. A closure is reported
+            // under its own name, once per closure.
             let Some(name) = frame.name_of(l) else { return };
-            if reported.contains(&(l, d.at)) {
+            let via = match via {
+                Some(c) => match frame.name_of(c) {
+                    Some(n) => Some(n),
+                    None => return,
+                },
+                None => None,
+            };
+            if reported.iter().any(|(r, at, v)| *r == l && *at == d.at && *v == via) {
                 return;
             }
-            reported.push((l, d.at));
+            reported.push((l, d.at, via.clone()));
             let gone = d.gone.map(|(held, freed)| {
                 let rack = frame.name_of(held).unwrap_or_else(|| "the rack".to_string());
                 (rack, freed)
             });
-            found.push(Finding::LinkDeleted { name, used, deleted_at: d.at, maybe: d.maybe, revoked: d.revoked, gone });
+            found.push(Finding::LinkDeleted { name, used, deleted_at: d.at, maybe: d.maybe, revoked: d.revoked, gone, via });
         });
     }
     found

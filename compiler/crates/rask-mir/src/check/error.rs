@@ -47,6 +47,16 @@ pub enum OwnershipErrorKind {
         reason: MoveReason,
     },
 
+    /// A closure that captured the link `name` used after the link died:
+    /// calling it reads the node. `reason` is one of the link reasons.
+    CapturedLinkDead {
+        name: String,
+        closure: String,
+        moved_at: Span,
+        maybe: bool,
+        reason: MoveReason,
+    },
+
     /// Value was moved on some paths but not all (e.g. one `if` branch),
     /// then used after the paths merged. Maybe-moved is treated as moved (O3).
     UseAfterMaybeMove {

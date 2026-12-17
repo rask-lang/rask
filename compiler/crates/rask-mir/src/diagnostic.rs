@@ -134,6 +134,18 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why("a task whose handle leaves the block that spawned it carries what it names. A Copy value is copied in; anything else would be freed twice, and a generic body is asked for each type it's called with [conc.async/S5, type.generics/G6]")
             }
 
+            CapturedLinkDead { name, closure, moved_at, maybe, reason } => {
+                use crate::check::error::MoveReason;
+                let (revoked, gone) = match reason {
+                    MoveReason::LinkRackGone { rack, freed } => (false, Some((rack.as_str(), *freed))),
+                    MoveReason::LinkRevoked => (true, None),
+                    _ => (false, None),
+                };
+                link_deleted_diagnostic(name, *moved_at, self.span, *maybe, revoked, gone).with_note(format!(
+                    "`{closure}` captured `{name}` when it was made, so using `{closure}` reads that node"
+                ))
+            }
+
             UseAfterMove { name, moved_at, reason: crate::check::error::MoveReason::LinkRackGone { rack, freed } } => {
                 link_deleted_diagnostic(name, *moved_at, self.span, false, false, Some((rack, *freed)))
             }

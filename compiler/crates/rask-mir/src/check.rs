@@ -319,7 +319,8 @@ pub enum Finding {
     /// for the node deleted, or every node went.
     /// `gone`: the rack given away whole that took the node with it, and
     /// whether `discard` freed it.
-    LinkDeleted { name: String, used: Span, deleted_at: Span, maybe: bool, revoked: bool, gone: Option<(String, bool)> },
+    /// `via`: the closure the link was read through, which captured it.
+    LinkDeleted { name: String, used: Span, deleted_at: Span, maybe: bool, revoked: bool, gone: Option<(String, bool)>, via: Option<String> },
     /// A node written through `link` with no write granted: the rack it
     /// lives in is only readable here (`rack`), or the link arrived as a
     /// view with no writable rack beside it.
