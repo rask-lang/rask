@@ -206,7 +206,7 @@ impl<'a, 'c> Reader<'a, 'c> {
                 }
             }
             (MirType::Array { elem: re, len }, MirType::Array { elem: oe, len: olen }) if len == olen => {
-                let (rs, os) = (rask_layout::size_of(re, self.run.ctx.target()) as usize, rask_layout::size_of(oe, self.prog.ctx.target()) as usize);
+                let (rs, os) = (rask_layout::size_of(&**re, self.run.ctx.target()) as usize, rask_layout::size_of(&**oe, self.prog.ctx.target()) as usize);
                 for i in 0..*len as usize {
                     self.read(src + i * rs, Typed { ran: re, out: oe }, at + i * os)?;
                 }
