@@ -714,7 +714,11 @@ impl<'a> MirLowerer<'a> {
                 // A `mut` can be reassigned, so whatever this name meant to
                 // `value.(name)` before, it doesn't now.
                 self.comptime_strings.remove(name);
-                let r = self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init);
+                let r = if self.mut_takes_field(init) {
+                    self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init, Some(stmt.span))
+                } else {
+                    self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init, None)
+                };
                 self.mark_consumed_by(init);
                 self.bind_view(name, init, stmt.span, true);
                 r
@@ -733,7 +737,7 @@ impl<'a> MirLowerer<'a> {
                     Ok(Some(s)) => { self.comptime_strings.insert(name.clone(), s); }
                     _ => { self.comptime_strings.remove(name); }
                 }
-                let r = self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init);
+                let r = self.lower_binding(name, ty.as_ref().map(|_| stmt.id), init, None);
                 if let Some(&(l, _)) = self.locals.get(name) {
                     self.builder.note_let(l);
                 }
@@ -2508,9 +2512,40 @@ impl<'a> MirLowerer<'a> {
         );
     }
 
-    fn lower_binding(&mut self, name: &str, annotated: Option<rask_ast::NodeId>, init: &Expr) -> Result<(), LoweringError> {
+    /// `takes_field` is the statement's span when it is a `mut` binding that
+    /// takes a field out of its value (`mut_takes_field`): the binding owns
+    /// what it read, and the take carries the name, so the ownership check
+    /// can refuse it where the value isn't the frame's to take apart.
+    fn lower_binding(
+        &mut self,
+        name: &str,
+        annotated: Option<rask_ast::NodeId>,
+        init: &Expr,
+        takes_field: Option<rask_ast::Span>,
+    ) -> Result<(), LoweringError> {
         let is_closure = matches!(&init.kind, ExprKind::Closure { .. });
-        let (init_op, inferred_ty) = self.lower_moved_value(init)?;
+        let (init_op, inferred_ty) = match takes_field {
+            Some(at) => {
+                let read = self.lower_field_move_out(init)?;
+                if let MirOperand::Local(t) = read.0 {
+                    let (base, fields) = Self::peel_field_path(init);
+                    let root = base.name().unwrap_or_default().to_string();
+                    let ty = self.ctx.lookup_raw_type(init.id).map(|t| self.ctx.type_defs.display_type_names(&t).to_string()).unwrap_or_default();
+                    let view = crate::View {
+                        path: std::iter::once(root.as_str()).chain(fields).collect::<Vec<_>>().join("."),
+                        root,
+                        ty,
+                        at: init.span,
+                        bound: Some((name.to_string(), at)),
+                        mutable: true,
+                        kind: crate::ViewKind::Field,
+                    };
+                    self.builder.bind_field_move(t, view);
+                }
+                read
+            }
+            None => self.lower_moved_value(init)?,
+        };
         // A container of links that arrives whole — `let w = h.v.clone()`, a
         // `filter` result — carries edges nothing recorded, the same gap an
         // assignment closes: every stored link is an edge, a local container's
@@ -2937,7 +2972,7 @@ impl<'a> MirLowerer<'a> {
             },
         }));
         self.builder.note_part_addr(addr, slot, down);
-        self.builder.note_field_move(dst, crate::FieldMove { path, at });
+        self.builder.note_field_move(dst, crate::FieldMove { path, at, bound: None });
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
             dst: Some(dst),
             func: crate::runtime_ops::field_take(),

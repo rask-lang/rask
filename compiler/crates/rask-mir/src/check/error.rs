@@ -67,11 +67,15 @@ pub enum OwnershipErrorKind {
     },
 
     /// mem.borrowing/S5: `mut x = value.field` on a non-Copy field — a second,
-    /// writable name for storage the source still holds.
+    /// writable name for storage the source still holds. With `kept`, the
+    /// binding took the field out (mem.ownership/O12) of `root`, which can't
+    /// give it up.
     MutableFieldView {
         binding: String,
         path: String,
         field_ty: String,
+        root: String,
+        kept: Option<KeptWhole>,
     },
 
     /// mem.borrowing/S1, S3: a non-Copy field read handed to something that

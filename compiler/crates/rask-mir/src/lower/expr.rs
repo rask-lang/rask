@@ -3242,6 +3242,33 @@ impl<'a> MirLowerer<'a> {
         args
     }
 
+    /// `mut body = req.body` takes the field out of a value the frame holds
+    /// in a variable of its own (mem.ownership/O12), where a `let` would view
+    /// it: a second writable name for storage `req` still holds would make
+    /// every write through one a write through both. Whether the frame owns
+    /// `req` outright is the ownership check's to say; it refuses the take
+    /// where `req` was lent.
+    pub(super) fn mut_takes_field(&self, init: &Expr) -> bool {
+        if !matches!(init.kind, ExprKind::Field { .. }) || self.ctx.field_reuses.contains(&init.id) {
+            return false;
+        }
+        let Some(ty) = self.ctx.lookup_raw_type(init.id) else { return false };
+        let views = self.ctx.declared_moves(init.id)
+            && !self.ctx.is_copy(&ty)
+            && !self.ctx.type_defs.is_linear_value(&ty)
+            && !self.ctx.is_link_type(&ty)
+            && !self.ctx.copied_reads.contains(&init.id);
+        if !views || self.through_pointer(init) {
+            return false;
+        }
+        // A name that is itself a view (`let r = v[0]`) holds no part of its
+        // own to give up.
+        let (base, _) = Self::peel_field_path(init);
+        let ExprKind::Ident(root) = &base.kind else { return false };
+        let owned_shape = matches!(self.locals.get(root), Some((_, MirType::Struct(_) | MirType::Tuple(_))));
+        owned_shape && self.viewing_local(base).is_none() && self.lower_place_chain(init).is_some()
+    }
+
     /// A field read that moves the value out: `let old = self.memtable`
     /// before `self.memtable = Memtable.new()` (mem.parameters/PM7).
     ///
@@ -3250,7 +3277,7 @@ impl<'a> MirLowerer<'a> {
     /// `rask_field_take`, which copies the bytes like any read but hands them over:
     /// the frame owns what came back and frees it, where a plain read would
     /// be a view of a slot that is about to hold something else.
-    fn lower_field_move_out(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
+    pub(super) fn lower_field_move_out(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
         let ExprKind::Field { object, field } = &expr.kind else {
             unreachable!("lower_field_move_out is only called on a field read");
         };
@@ -3285,7 +3312,7 @@ impl<'a> MirLowerer<'a> {
         let (root, fields) = Self::peel_field_path(expr);
         if let Some(root) = root.name() {
             let path = std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".");
-            self.builder.note_field_move(dst, crate::FieldMove { path, at: expr.span });
+            self.builder.note_field_move(dst, crate::FieldMove { path, at: expr.span, bound: None });
         }
         Ok((MirOperand::Local(dst), fty))
     }

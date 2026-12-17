@@ -215,6 +215,13 @@ impl BlockBuilder {
         self.function.field_moves.insert(local, m);
     }
 
+    /// The take landing in `local` is a `mut` binding's (`FieldMove::bound`).
+    pub fn bind_field_move(&mut self, local: LocalId, view: crate::View) {
+        if let Some(m) = self.function.field_moves.get_mut(&local) {
+            m.bound = Some(view);
+        }
+    }
+
     pub fn is_box_view(&self, local: LocalId) -> bool {
         self.function.box_scopes.contains_key(&local)
     }

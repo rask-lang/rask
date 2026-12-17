@@ -10,6 +10,11 @@ pub struct FieldMove {
     /// The field as written: `p.names`.
     pub path: String,
     pub at: rask_ast::Span,
+    /// `mut body = req.body`: the field as the binding would have viewed it,
+    /// named. Only a value the frame owns outright gives a part up this
+    /// way; a refill pairing (`let old = p.f`, then `p.f = …`) leaves this
+    /// `None`.
+    pub bound: Option<crate::View>,
 }
 
 /// A linear part a pattern matched without naming it.
