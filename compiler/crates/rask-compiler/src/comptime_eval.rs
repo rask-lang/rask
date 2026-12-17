@@ -49,7 +49,8 @@ fn fn_refs(typed: &TypedProgram) -> HashMap<rask_ast::NodeId, rask_ast::NodeId> 
         .resolutions
         .iter()
         .filter_map(|(&node, &sym)| match typed.symbols.get(sym)?.kind {
-            rask_resolve::SymbolKind::Function { decl, .. } => Some((node, decl)),
+            rask_resolve::SymbolKind::Function { decl, .. }
+            | rask_resolve::SymbolKind::BuiltinFunction { decl: Some(decl), .. } => Some((node, decl)),
             _ => None,
         })
         .collect()

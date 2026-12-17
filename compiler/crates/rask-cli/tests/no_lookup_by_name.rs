@@ -17,22 +17,10 @@
 //!   (`TypeTable::is_handle`, `TypeDef::runtime_handle`); only a type with no
 //!   id goes through `rask_stdlib::spelled_handle`.
 //!
-//! `ALLOWED` lists the layout searches that remain, each with the issue that
-//! removes it. Delete an entry when its search goes.
+//! No layout search by name remains; the last ones went with #1856.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-
-/// (file under `compiler/crates/`, enclosing function) of each search left,
-/// all tracked by rask-lang/rask#1856. `find_struct` / `find_enum` answer
-/// "does this written name name a type" for MIR lowering, which should come
-/// from the checker's resolution. `lower_field`'s last resort takes the first
-/// layout anywhere with a field of the wanted name.
-const ALLOWED: &[(&str, &str)] = &[
-    ("rask-mir/src/lower/mod.rs", "find_struct"),
-    ("rask-mir/src/lower/mod.rs", "find_enum"),
-    ("rask-mir/src/lower/expr.rs", "lower_field"),
-];
 
 const LAYOUT_CRATES: &[&str] = &["rask-mir", "rask-codegen", "rask-mono", "rask-layout"];
 
@@ -85,10 +73,7 @@ fn no_layout_list_is_searched_by_name() {
                 if !searches_layouts {
                     continue;
                 }
-                let func = enclosing_fn(&code, at);
-                if !ALLOWED.contains(&(rel.as_str(), func)) {
-                    found.push(format!("{rel}: fn {func}"));
-                }
+                found.push(format!("{rel}: fn {}", enclosing_fn(&code, at)));
             }
         }
     }

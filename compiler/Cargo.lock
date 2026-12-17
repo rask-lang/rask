@@ -1653,6 +1653,7 @@ dependencies = [
  "rask-layout",
  "rask-mono",
  "rask-parser",
+ "rask-resolve",
  "rask-stdlib",
  "rask-types",
 ]

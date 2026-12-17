@@ -418,6 +418,19 @@ impl Resolver {
         }
     }
 
+    /// A type stdlib module `module` exports under `name`, as it's bound at
+    /// the top level.
+    fn module_type(&self, module: &str, name: &str) -> Option<SymbolId> {
+        if !rask_stdlib::modules::exports(module).exports_type(name) {
+            return None;
+        }
+        let sym = *self.scopes.get(ScopeId(0))?.bindings.get(name)?;
+        match self.symbols.get(sym)?.kind {
+            SymbolKind::Struct { .. } | SymbolKind::Enum { .. } | SymbolKind::BuiltinType { .. } => Some(sym),
+            _ => None,
+        }
+    }
+
     /// Everything a stdlib module offers under a selective import — its types,
     /// its enums, and any function that comes into scope with it. Module
     /// functions (`fs.read_text`) are added separately from the stdlib registry.
@@ -2796,6 +2809,17 @@ impl Resolver {
                                     // No error for missing field — type checker handles it
                                 }
                                 return;
+                            }
+                            // `io.IoError`, `time.Instant`: a type the module
+                            // exports, named through it. The node points at the
+                            // type, so lowering reads which type it is instead
+                            // of matching the spelling against every layout.
+                            if let SymbolKind::BuiltinModule { module } = sym.kind {
+                                if let Some(ty) = self.module_type(module.name(), field) {
+                                    self.resolutions.insert(object.id, sym_id);
+                                    self.resolutions.insert(expr.id, ty);
+                                    return;
+                                }
                             }
                         }
                     }
