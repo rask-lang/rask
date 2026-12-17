@@ -1280,9 +1280,10 @@ impl<'a> MirLowerer<'a> {
     /// Cut every rack `value` reaches loose from this task as it leaves for
     /// another (mem.racks/RK24): itself, a field, an element of a `Vec` or
     /// `Map`, an enum payload, a `Heap` block. The runtime walks the value
-    /// with the owned-entry map codegen reads off its type.
+    /// with the owned-entry map codegen reads off its type, and an `any I`
+    /// box with the one its vtable carries (#2291).
     pub(super) fn sever_racks(&mut self, value: MirOperand, checked: &rask_types::Type) {
-        if !self.ctx.type_defs.holds_rack(checked) {
+        if !self.ctx.type_defs.cut_on_crossing(checked) {
             return;
         }
         // To this side the nodes are gone, as if freed: a local link into

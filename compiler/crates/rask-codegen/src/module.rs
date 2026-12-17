@@ -89,9 +89,6 @@ pub struct CodeGenerator {
     build_mode: BuildMode,
     /// VTable data sections for interface objects (vtable_name → DataId)
     vtable_data: HashMap<String, cranelift_module::DataId>,
-    /// Per-concrete-type owned-value release, generated once and shared across
-    /// every vtable that boxes the same type behind a different interface.
-    owned_release_fns: HashMap<String, cranelift_module::FuncId>,
     /// Collected debug info per function (debug builds only)
     debug_srclocs: Vec<crate::debug_info::FunctionDebugInfo>,
     /// Every source file of the program, by `Span::file_id`: panic
@@ -173,7 +170,6 @@ impl CodeGenerator {
             fn_ret_types: HashMap::new(),
             build_mode,
             vtable_data: HashMap::new(),
-            owned_release_fns: HashMap::new(),
             debug_srclocs: Vec::new(),
             sources: SourceMap::default(),
             inline_regions: HashMap::new(),
@@ -268,7 +264,6 @@ impl CodeGenerator {
             fn_ret_types: HashMap::new(),
             build_mode,
             vtable_data: HashMap::new(),
-            owned_release_fns: HashMap::new(),
             debug_srclocs: Vec::new(),
             sources: SourceMap::default(),
             inline_regions: HashMap::new(),
@@ -1082,7 +1077,7 @@ impl CodeGenerator {
         // element map, applied to a slot. The release walk uses it for an interface
         // object in a field, where the box was moved in and the value's
         // contents go with it: that logic already lives in the runtime and
-        // needs the vtable's release hook, which codegen would have to fetch by
+        // needs the vtable's owned-entry list, which codegen would have to fetch by
         // hand otherwise.
         {
             let mut sig = self.module.make_signature();
@@ -1876,7 +1871,8 @@ impl CodeGenerator {
 
     /// Register vtable data sections for interface objects.
     ///
-    /// Each vtable is a static data section: [size, align, drop_fn, method_0, method_1, ...]
+    /// Each vtable is a static data section:
+    /// `[size, align, owned_entries, owned_count, method_0, method_1, ...]`.
     /// Function pointers are emitted as relocations resolved by the linker.
     pub fn register_vtables(
         &mut self,
@@ -1894,13 +1890,11 @@ impl CodeGenerator {
             bytes[0..8].copy_from_slice(&(vt.concrete_size as i64).to_le_bytes());
             // Write align at offset 8
             bytes[8..16].copy_from_slice(&(vt.concrete_align as i64).to_le_bytes());
-            let mut desc = DataDescription::new();
-            desc.define(bytes.into_boxed_slice());
-
-            // The release for a value this box owns, when it owns anything.
-            // Only a moved-in box reads it — a container element, a struct
-            // field, a return. `InterfaceDrop` is the borrowed case and frees the
-            // block alone.
+            // What the boxed value owns, as an owned-entry list: a box that
+            // owns its value (a moved-in one: a container element, a struct
+            // field, a return) releases through it, and a channel send or a
+            // spawn cuts the racks it names (#2291). `InterfaceDrop` is the
+            // borrowed case and frees the block alone.
             let owned = vt.concrete_mir.as_ref().and_then(|ty| {
                 crate::elem_offsets::box_owned_offsets(ty, crate::elem_offsets::Shapes {
                     layouts: &self.struct_layouts,
@@ -1908,10 +1902,15 @@ impl CodeGenerator {
                     fields: &self.field_types,
                 })
             });
+            let count_at = crate::vtable::VTABLE_OWNED_COUNT_OFFSET as usize;
+            let count = owned.as_ref().map_or(0, |o| o.len() as i64);
+            bytes[count_at..count_at + 8].copy_from_slice(&count.to_le_bytes());
+            let mut desc = DataDescription::new();
+            desc.define(bytes.into_boxed_slice());
             if let Some(owned) = owned {
-                let func_id = self.get_or_create_owned_release(&vt.concrete_type, &owned)?;
-                let func_ref = self.module.declare_func_in_data(func_id, &mut desc);
-                desc.write_function_addr(crate::vtable::VTABLE_OWNED_RELEASE_OFFSET, func_ref);
+                self.register_element_offsets(&owned)?;
+                let entries = self.module.declare_data_in_data(self.element_offset_data[&owned], &mut desc);
+                desc.write_data_addr(crate::vtable::VTABLE_OWNED_ENTRIES_OFFSET, entries, 0);
             }
 
             // Write function pointer relocations for each method
@@ -1934,73 +1933,6 @@ impl CodeGenerator {
             self.vtable_data.insert(vt.data_name.clone(), data_id);
         }
         Ok(())
-    }
-
-    /// Build (or reuse) the release for a concrete type behind a box that owns
-    /// it: `fn(data_ptr: i64)` that walks what the value owns, described the
-    /// way a container element of that type is, `Heap` fields included
-    /// (`box_owned_offsets`).
-    ///
-    /// One walk for both: a box inside the value, an optional or an enum field
-    /// and a `Heap` block are released the same way an element's are. A flat
-    /// list of strings and containers of its own left those out, so a box
-    /// holding another box leaked the inner one.
-    ///
-    /// One per concrete type, shared across every vtable that boxes it behind
-    /// a different interface, because the answer depends on the value and not
-    /// on the interface.
-    fn get_or_create_owned_release(
-        &mut self,
-        concrete_type: &str,
-        owned: &[i32],
-    ) -> CodegenResult<cranelift_module::FuncId> {
-        if let Some(&func_id) = self.owned_release_fns.get(concrete_type) {
-            return Ok(func_id);
-        }
-        self.register_element_offsets(owned)?;
-        let entries_id = self.element_offset_data[owned];
-
-        let mut sig = self.module.make_signature();
-        sig.params.push(AbiParam::new(types::I64));
-
-        let name = format!(".ownedrelease.{}", concrete_type);
-        let func_id = self
-            .module
-            .declare_function(&name, Linkage::Local, &sig)
-            .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
-
-        self.ctx.clear();
-        self.ctx.func.signature = sig;
-
-        let release_id = *self
-            .func_ids
-            .get("rask_owned_release_all")
-            .ok_or_else(|| CodegenError::FunctionNotFound("rask_owned_release_all".to_string()))?;
-        let release = self.module.declare_func_in_func(release_id, &mut self.ctx.func);
-        let entries_gv = self.module.declare_data_in_func(entries_id, &mut self.ctx.func);
-
-        let mut fn_builder_ctx = cranelift::prelude::FunctionBuilderContext::new();
-        let mut fb =
-            cranelift::prelude::FunctionBuilder::new(&mut self.ctx.func, &mut fn_builder_ctx);
-
-        let entry = fb.create_block();
-        fb.append_block_params_for_function_params(entry);
-        fb.switch_to_block(entry);
-        fb.seal_block(entry);
-
-        let data_ptr = fb.block_params(entry)[0];
-        let entries = fb.ins().global_value(types::I64, entries_gv);
-        let count = fb.ins().iconst(types::I64, owned.len() as i64);
-        fb.ins().call(release, &[data_ptr, entries, count]);
-        fb.ins().return_(&[]);
-        fb.finalize();
-
-        self.module
-            .define_function(func_id, &mut self.ctx)
-            .map_err(|e| CodegenError::CraneliftError(format!("{:?}", e)))?;
-
-        self.owned_release_fns.insert(concrete_type.to_string(), func_id);
-        Ok(func_id)
     }
 
     /// Generate code for a single MIR function.

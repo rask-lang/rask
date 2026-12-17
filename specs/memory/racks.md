@@ -164,7 +164,7 @@ still reach a node the other task now writes, with nothing ordering the two.
 
 | Rule | Description |
 |------|-------------|
-| **RK24: A rack that leaves cuts its outside links** | When a rack moves to another task (captured by a task that escapes its frame, or sent on a channel), every link held outside it is nulled first, as a delete nulls the links into one node (RK3): a `Link<T>?` field reads `none`, a container entry is removed. Its nodes' own links into *other* racks are nulled too, since they'd be the same race from the other end. Links between its own nodes are kept. A rack anywhere inside the value that moves (a struct field, a `Vec` or `Map` element, an enum payload, a `Heap` block, a closure's capture) is cut the same way. A send cuts at the moment the channel takes the value, so a `try_send` the channel turns away hands it back with every link intact |
+| **RK24: A rack that leaves cuts its outside links** | When a rack moves to another task (captured by a task that escapes its frame, or sent on a channel), every link held outside it is nulled first, as a delete nulls the links into one node (RK3): a `Link<T>?` field reads `none`, a container entry is removed. Its nodes' own links into *other* racks are nulled too, since they'd be the same race from the other end. Links between its own nodes are kept. A rack anywhere inside the value that moves (a struct field, a `Vec` or `Map` element, an enum payload, a `Heap` block, a closure's capture, the value inside an `any I` box) is cut the same way. A send cuts at the moment the channel takes the value, so a `try_send` the channel turns away hands it back with every link intact |
 
 ```rask
 let s = Stmt(conn: a, sql: "select 1")
