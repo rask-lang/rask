@@ -1272,7 +1272,6 @@ impl<'a> MirLowerer<'a> {
         setup: &IterLoopSetup,
     ) -> Result<TypedOperand, LoweringError> {
         let inc_block = setup.inc_block;
-        let idx = setup.idx;
         let mut current_op = elem_op;
         let mut current_ty = elem_ty;
 
