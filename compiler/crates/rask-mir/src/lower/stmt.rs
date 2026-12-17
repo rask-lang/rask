@@ -849,6 +849,17 @@ impl<'a> MirLowerer<'a> {
                 if same_place(target, value) {
                     return Ok(());
                 }
+                // The ownership check judges whether the old value could
+                // still be there; a place this frame owns it reads by name.
+                // Only a value whose release would lose something counts: a
+                // `Heap<Bag>` overwritten just frees its old block (#2259).
+                if let Some(ty) = self.ctx.lookup_raw_type(target.id).filter(|t| self.ctx.type_defs.release_loses(t)) {
+                    if let Some(place) = Self::linear_place_spelling(target) {
+                        let consume = self.ctx.type_defs.consume_calls(&ty, &place);
+                        let link = self.link_written_through(target);
+                        self.builder.note_linear_write(crate::LinearWrite { at: stmt.span, place, consume, link });
+                    }
+                }
                 let (val_op, val_ty) = self.lower_moved_value(value)?;
                 // Before any widening into `T?`: a link stored into a slot is
                 // registered as the link, not as the optional around it.

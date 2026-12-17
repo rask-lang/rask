@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Handing `&s` to a call passes the pointer and moves nothing out of `s`,
+// so `s` is still usable afterwards (#2225).
+
+func main() {}
+
+struct Big {
+    a: string
+    b: string
+    n: i64
+}
+
+test "pushing an address leaves the value usable" {
+    mut s = Big(a: "a", b: "b", n: 1)
+    mut ptrs: Vec<*Big> = Vec.new()
+    ptrs.push(&s)
+    s.n = 5
+    assert s.n == 5
+    assert s.a == "a"
+    assert ptrs.len() == 1
+}

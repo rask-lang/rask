@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// An interface method named like an operator (`add`, `sub`, `neg`) called
+// through `any I`. `a + b` is `a.add(b)` after desugaring, and the lowering
+// took `adder.add(mutate n)` for the machine `+`: the call vanished and the
+// write never happened natively (#1676).
+
+import sync.Shared
+
+struct Cell {
+    value: i64
+}
+
+interface Adder {
+    func add(self, mutate n: i64)
+    func neg(self) -> i64
+}
+
+struct ByTen {}
+
+ByTen implements Adder {
+    func add(self, mutate n: i64) {
+        n += 10
+    }
+    func neg(self) -> i64 {
+        return -10
+    }
+}
+
+func add_field(adder: any Adder, mutate c: Cell) {
+    adder.add(mutate c.value)
+}
+
+interface Greeter {
+    func greet(self) -> void
+}
+
+struct Hi {
+    count: Shared<i64>
+}
+
+Hi implements Greeter {
+    func greet(self) {
+        with self.count.write() as c { c += 1 }
+    }
+}
+
+test "a void method named add runs through any" {
+    mut c = Cell(value: 1)
+    add_field(ByTen(), mutate c)
+    assert c.value == 11
+    mut n = 1
+    let a: any Adder = ByTen()
+    a.add(mutate n)
+    assert n == 11
+    assert a.neg() == -10
+}
+
+test "a void method through any runs" {
+    let count = Shared.new(0)
+    let g: any Greeter = Hi(count: count.clone())
+    g.greet()
+    g.greet()
+    assert count.read() == 2
+}

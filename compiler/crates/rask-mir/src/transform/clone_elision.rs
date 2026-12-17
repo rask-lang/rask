@@ -207,6 +207,7 @@ mod tests {
             taking_temps: Default::default(),
             branch_results: Default::default(),
             moving_parts: Default::default(),
+            linear_writes: Default::default(),
             field_debts: Default::default(),
             instance: None,
             scopes: Default::default(),

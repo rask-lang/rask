@@ -92,6 +92,18 @@ mod tests {
     }
 
     #[test]
+    fn keeps_the_parentheses_around_an_or_type_in_a_closure_parameter() {
+        let input = "func f() {\n    let h = |take r: (i64 or string)| { return r }\n}\n";
+        assert_eq!(format_source(input), input);
+    }
+
+    #[test]
+    fn keeps_the_parentheses_around_a_func_type_returning_or_in_a_closure_parameter() {
+        let input = "func f() {\n    let h = |g: (func(i64) -> i64 or string)| -> i64 { return 1 }\n}\n";
+        assert_eq!(format_source(input), input);
+    }
+
+    #[test]
     fn formats_messy_spacing() {
         let input = "func    main(   ) {\nlet x=42\n}";
         let output = format_source(input);

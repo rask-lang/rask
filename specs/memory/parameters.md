@@ -188,7 +188,7 @@ extend File {
         self.metadata.size
     }
 
-    func read(mutate self, buf: [u8]) -> usize or Error {
+    func read(mutate self, mutate buf: [u8]) -> usize or Error {
         // reads from self (mutates internal position)
     }
 

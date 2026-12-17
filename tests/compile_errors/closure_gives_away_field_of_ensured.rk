@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure that gives away a field of a value an `ensure` will close later
+// closed `p.a` twice (#2200): once in `eat`, once in `Pair.close`.
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) {
+        println("close {self.id}")
+    }
+}
+
+struct Pair {
+    a: Conn
+    b: Conn
+}
+
+extend Pair {
+    func close(take self) {
+        self.a.close()
+        self.b.close()
+    }
+}
+
+func eat(take c: Conn) {
+    c.close()
+}
+
+func main() {
+    let p = Pair(a: Conn(id: 1), b: Conn(id: 2))
+    ensure p.close()
+    // ERROR: the closure borrows `p`, so it can't give away `p.a` [E0994]
+    let f = || { eat(p.a) }
+    f()
+}

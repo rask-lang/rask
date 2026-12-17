@@ -64,6 +64,15 @@ pub enum OwnershipErrorKind {
         reason: MoveReason,
     },
 
+    /// A closure called after a link it captured died (#2269).
+    CapturedLinkDead {
+        closure: String,
+        link: String,
+        deleted_at: Span,
+        maybe: bool,
+        reason: MoveReason,
+    },
+
     /// conc.async/S5: a task that leaves its block names something it only
     /// borrows.
     TaskCapturesBorrow {
@@ -394,6 +403,8 @@ pub enum OwnershipErrorKind {
         name: String,
         /// As in `ResourceNotConsumed`.
         consume: Vec<String>,
+        /// The place isn't this frame's own (#2222).
+        via: Option<OverwriteVia>,
     },
 
     /// Resource type not consumed before scope exit.
@@ -493,6 +504,8 @@ pub enum OwnershipErrorKind {
         from: String,
         /// The scrutinee of the match that bound it.
         matched_at: Span,
+        /// `from` is a `mutate` parameter rather than a borrowed one.
+        is_mutate: bool,
         sink: Option<String>,
     },
 
@@ -748,6 +761,16 @@ pub enum OwnershipErrorKind {
     },
 }
 
+/// How a frame reaches a place it writes a resource over without owning it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum OverwriteVia {
+    /// A `mutate` parameter: the caller gets it back. `whole` when the
+    /// place is the parameter itself, which can't be given away first.
+    Mutate { root: String, declared_at: Span, whole: bool },
+    /// A link: the place is in a rack node, and nothing takes it out.
+    Link { link: String },
+}
+
 /// Where a resource handed on by `ConsumeLentPart` still lives.
 #[derive(Debug, Clone)]
 pub enum LentPlace {
@@ -760,7 +783,7 @@ pub enum LentPlace {
     /// Inside loop item `root`, which `collection` still holds.
     LoopItem { root: String, collection: String, loop_at: Span },
     /// Inside `root`, a part matched out of borrowed `from`.
-    Part { root: String, from: String, matched_at: Span },
+    Part { root: String, from: String, matched_at: Span, is_mutate: bool },
     /// An element of `container`, or inside one.
     Element { container: String, kind: Holds },
     /// Inside the rack node `link` points at.

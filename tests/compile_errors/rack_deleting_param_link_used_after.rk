@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `deleting` rack parameter may free any node, so a link handed in beside
+// it can name a freed node once the function deletes one (#2161).
+import memory.Link
+import memory.Rack
+
+struct Node {
+    id: i32
+    name: string
+}
+
+func via_rack(deleting r: Rack<Node>, a: Link<Node>) {
+    for n in r.nodes() {
+        r.delete(n)
+        break
+    }
+    // ERROR: `a` may name the node just deleted [E0328]
+    println(a.name)
+}
+
+func main() {
+    mut r: Rack<Node> = Rack.new()
+    let b = r.insert(Node(id: 2, name: "b name long enough to be on the heap"))
+    via_rack(deleting r, b)
+}
