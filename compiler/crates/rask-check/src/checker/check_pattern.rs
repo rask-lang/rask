@@ -132,8 +132,9 @@ impl TypeChecker {
     // Pattern Checking
     // ------------------------------------------------------------------------
 
-    /// When `ty_name` is `Enum.Variant` and `Enum` is the scrutinee's error side,
-    /// the enum, the variant, and the type that variant's payload binds to.
+    /// When `ty_name` is `Enum.Variant` and `Enum` is one of the scrutinee's
+    /// branches (its error side, a member of a union error side, or its success
+    /// side), the enum, the variant, and the type that variant's payload binds to.
     ///
     /// One field binds that field's type; several bind a tuple; none binds unit,
     /// which is what a binder on a fieldless variant deserves — there's nothing
@@ -142,31 +143,54 @@ impl TypeChecker {
     /// A union error side is handled too: `is ParseError.Syntax` on a
     /// `T or (ParseError | DivError)` finds the variant in whichever member
     /// declares it.
-    pub(super) fn err_variant_payload(
+    pub(super) fn branch_variant_payload(
         &self,
         resolved: &Type,
         ty: &TypeExpr,
     ) -> Option<(rask_types::TypeId, String, Type)> {
-        let Type::Result { err, .. } = resolved else { return None };
+        let Type::Result { ok, err } = resolved else { return None };
         let TypeExpr::Named { path, args } = ty else { return None };
         let ([enum_name, variant_name], true) = (path.as_slice(), args.is_empty()) else {
             return None;
         };
         let err_applied = self.ctx.apply(err);
-        let candidates: Vec<Type> = match err_applied {
+        let mut candidates: Vec<Type> = match err_applied {
             Type::Union(members) => members,
             other => vec![other],
         };
+        // The success side's enum answers the same way: `Shape.Label as l` on
+        // a `Shape or Bad` (#1850).
+        candidates.push(self.ctx.apply(ok));
         for candidate in candidates {
-            let Type::Named(id) = self.ctx.apply(&candidate) else { continue };
-            if self.types.type_name(id) != *enum_name {
+            // A generic error enum (`GrowError<i64>`) is matched by its base;
+            // its arguments say what the variant's payload holds (#1850).
+            let (id, args) = match self.ctx.apply(&candidate) {
+                Type::Named(id) => (id, Vec::new()),
+                Type::Generic { base, args } => (
+                    base,
+                    args.iter()
+                        .map(|a| match a {
+                            GenericArg::Type(t) => (**t).clone(),
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                _ => continue,
+            };
+            if self.types.written_name(&self.types.type_name(id)) != enum_name.as_str() {
                 continue;
             }
-            let Some(TypeDef::Enum { variants, .. }) = self.types.get(id) else { continue };
+            let Some(TypeDef::Enum { variants, type_params, .. }) = self.types.get(id) else { continue };
             let fields = variants
                 .iter()
                 .find(|(v, _)| v == variant_name)
                 .map(|(_, f)| f.clone())?;
+            let fields: Vec<Type> = if type_params.is_empty() || type_params.len() != args.len() {
+                fields
+            } else {
+                let subst: HashMap<&str, Type> =
+                    type_params.iter().map(String::as_str).zip(args.iter().cloned()).collect();
+                fields.iter().map(|t| Self::substitute_type_params(t, &subst)).collect()
+            };
             let payload = match fields.len() {
                 0 => Type::Unit,
                 1 => fields[0].clone(),
@@ -946,7 +970,24 @@ impl TypeChecker {
                 // never be true". The bare `is MyErr.Worse` next to it proved that
                 // wrong: it parses as a constructor pattern and never reached this
                 // check at all (#766).
-                if let Some((enum_id, variant, payload)) = self.err_variant_payload(&resolved, ty) {
+                //
+                // The scrutinee may still be open because a call's result
+                // hasn't settled: `Bad.Code as c` on `obj.get()` then found no
+                // error side and was rejected as never true (#1850). Settle
+                // pending constraints and look again, for the variant reading
+                // only: a type read keeps deferring on the open type, which is
+                // what tells a flat `T? or E`'s branches apart.
+                let variant_hit = match self.branch_variant_payload(&resolved, ty) {
+                    None if matches!(resolved, Type::Var(_))
+                        && matches!(ty, TypeExpr::Named { path, args } if path.len() == 2 && args.is_empty()) =>
+                    {
+                        self.solve_constraints();
+                        let settled = self.settle_number(scrutinee_ty);
+                        self.branch_variant_payload(&settled, ty)
+                    }
+                    hit => hit,
+                };
+                if let Some((enum_id, variant, payload)) = variant_hit {
                     // A variant of the error side's enum, or of one member of
                     // a union error side: lowering finds which from the enum.
                     self.pattern_targets
