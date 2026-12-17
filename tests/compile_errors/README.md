@@ -142,6 +142,7 @@ go down.
 | [error_mismatch.rk](error_mismatch.rk) | Incompatible error types with `try` |
 | [try_shape_rule.rk](try_shape_rule.rk) | Bare `try` whose other branch doesn't fit the return (ER47, E0399/E0400) — an absence in a `T or E` function, an error in a `T?` function (#598) |
 | [error_interface_variants.rk](error_interface_variants.rk) | Picking a variant off `Error` (E0863, #1095) — it's the interface every error implements, not an enum, so `Error.NotFound` names nothing. Both a plausible spelling and an invented one, since neither used to be caught |
+| [error_side_needs_message.rk](error_side_needs_message.rk) | An error side with no `message()`: `T or string` on a generic function as well as `i64 or string` (ER4, E0344, #1767) |
 | [ambiguous_error_wrap.rk](ambiguous_error_wrap.rk) | Two variants of the error enum wrap the same error (ER31a, E0359) — `try` asks which instead of picking |
 | [optional_operators_need_optionals.rk](optional_operators_need_optionals.rk) | `??`, `!` and `take` on something that can never be absent (OPT3/OPT11/OPT13/OPT32, E0831/E0832/E0365) — including `m[k] ?? d`, which points at `.get(k)`, and an operand whose type settles only at the end of checking (#1290) |
 | [interface_bound_messages.rk](interface_bound_messages.rk) | What a failed interface requirement says, per source: a numeric bound (E0333, members not methods), an ordinary generic bound, a conformance header, an `as any Interface` cast, and a bound naming an interface nobody declared (E0833, did-you-mean), reported at the bound rather than the call |
