@@ -462,8 +462,31 @@ fn try_inline_call(
     // Map callee LocalIds → new caller LocalIds
     let mut local_map: HashMap<LocalId, LocalId> = HashMap::new();
 
-    // Map callee params to argument operands (we'll assign args to new locals)
+    // A `mutate` aggregate is the caller's own storage: the callee's
+    // parameter is the caller's variable, not a copy of it. Bound to a copy,
+    // the drop pass followed the value into the copy (a call given its
+    // address writes there) and never freed the caller's variable: two
+    // `w.flush()` calls inlined into one frame leaked `w`.
+    let caller_ty: HashMap<LocalId, MirType> =
+        caller.locals.iter().chain(caller.params.iter()).map(|l| (l.id, l.ty.clone())).collect();
+    let mut same_storage: std::collections::HashSet<LocalId> = std::collections::HashSet::new();
+    for (i, param) in callee.params.iter().enumerate() {
+        let Some(MirOperand::Local(a)) = args.get(i) else { continue };
+        if callee.param_modes.get(i) == Some(&rask_ast::ty::ParamMode::Mutate)
+            && !matches!(param.ty, MirType::Ptr)
+            && pointer_shaped(&param.ty)
+            && caller_ty.get(a) == Some(&param.ty)
+            && same_storage.insert(*a)
+        {
+            local_map.insert(param.id, *a);
+        }
+    }
+
+    // Map the other callee params to fresh locals the arguments are copied into
     for param in callee.params.iter() {
+        if local_map.contains_key(&param.id) {
+            continue;
+        }
         let new_id = LocalId(next_local);
         next_local += 1;
         local_map.insert(param.id, new_id);
@@ -535,6 +558,9 @@ fn try_inline_call(
     for (i, param) in callee.params.iter().enumerate() {
         if i < args.len() {
             let new_param_local = local_map[&param.id];
+            if matches!(args[i], MirOperand::Local(a) if a == new_param_local) {
+                continue;
+            }
             entry_prefix.push(MirStmt::new(
                 MirStmtKind::Assign {
                     dst: new_param_local,
