@@ -817,6 +817,23 @@ impl ToDiagnostic for crate::TypeError {
                 }
             }
 
+            NoSuchModuleMember { module, member, available, span } => {
+                let diag = Diagnostic::error(format!("`{}` has no member `{}`", module, member))
+                    .with_code("E0411")
+                    .with_primary(*span, format!("not declared in `{}`", module))
+                    .with_why(
+                        "a name reached through a module is one the module declares: a type it \
+                         exports or one of its functions [structure.modules/IM1]",
+                    );
+                let names: Vec<&str> = available.iter().map(String::as_str).collect();
+                match nearest_names(&names, member).first() {
+                    Some(n) => diag
+                        .with_help(format!("did you mean `{}.{}`?", module, n))
+                        .with_fix(format!("{}.{}", module, n)),
+                    None => diag.with_fix(format!("pick one `{}` has: {}", module, available.join(", "))),
+                }
+            }
+
             UnimplementedStdlibMethod { ty, method, span } => {
                 Diagnostic::error(format!(
                     "`{}.{}` is declared but not implemented yet",

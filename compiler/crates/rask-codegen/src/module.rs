@@ -1963,8 +1963,7 @@ impl CodeGenerator {
         fb.ins().return_(&results);
         fb.finalize();
 
-        self.module
-            .define_function(func_id, &mut self.ctx)
+        self.define_function_body(func_id)
             .map_err(|e| CodegenError::CraneliftError(format!("{:?}", e)))?;
         self.load_self_thunks.insert(name, func_id);
         Ok(func_id)
