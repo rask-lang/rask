@@ -1201,19 +1201,61 @@ impl Interpreter {
         )
     }
 
-    /// `ty` with the parameters `frame` binds written in.
+    /// `frame` with what each projection `T.Out` the function's type
+    /// parameters allow reads on this call, keyed `"T.Out"`. The projection
+    /// goes through the one bound whose interface declares `Out`, as the
+    /// monomorphizer does. Without it, `reflect.name_of<H.Out>()` inside
+    /// `probe<H: Unwrap>` printed `H.Out` and `reflect.fields<H.Out>()` called
+    /// it not a struct (#1768).
+    pub(crate) fn with_projections(&self, func: &rask_ast::decl::FnDecl, frame: GenericFrame) -> GenericFrame {
+        let Some(bound_frame) = frame.as_deref() else { return frame };
+        let mut extra: Vec<(String, rask_types::Type)> = Vec::new();
+        for tp in &func.type_params {
+            let Some(binding) = bound_frame.get(&tp.name) else { continue };
+            let bounds = tp.bound_types();
+            for bound in &bounds {
+                let Some(rask_types::TypeDef::Interface { assoc_types, .. }) =
+                    self.types.interface_decl(bound).and_then(|id| self.types.get(id))
+                else {
+                    continue;
+                };
+                let applied = self.fill_type_params(bound, Some(bound_frame));
+                for a in assoc_types {
+                    if self.types.projection_bound(&bounds, &a.name) != Some(bound) {
+                        continue;
+                    }
+                    if let Some(ty) = self.types.project(binding, &applied, &a.name) {
+                        extra.push((format!("{}.{}", tp.name, a.name), ty));
+                    }
+                }
+            }
+        }
+        if extra.is_empty() {
+            return frame;
+        }
+        let mut merged = bound_frame.clone();
+        merged.extend(extra);
+        Some(Arc::new(merged))
+    }
+
+    /// `ty` with the parameters `frame` binds written in, projections
+    /// (`T.Out`) included.
     pub(crate) fn fill_type_params(&self, ty: &TypeExpr, frame: Option<&HashMap<String, rask_types::Type>>) -> TypeExpr {
-        ty.substitute(&|name| {
-            let bound = frame?.get(name)?;
-            // A type `nameable_type` doesn't cover (an array, anywhere
-            // inside) still has to come out with its declared types named:
-            // the bare ids print as `<type#N>`, which nothing resolves.
-            Some(
-                rask_mono::Monomorphizer::nameable_type(bound, &self.types)
-                    .unwrap_or_else(|| self.types.resolve_type_names(bound))
-                    .to_type_expr(),
-            )
-        })
+        let spell = |bound: &rask_types::Type| {
+            rask_mono::Monomorphizer::nameable_type(bound, &self.types)
+                .unwrap_or_else(|| self.types.resolve_type_names(bound))
+                .to_type_expr()
+        };
+        let ty = match frame {
+            Some(f) if f.keys().any(|k| k.contains('.')) => {
+                ty.substitute_projections(&|head, tail| f.get(&format!("{head}.{tail}")).map(spell))
+            }
+            _ => ty.clone(),
+        };
+        // A type `nameable_type` doesn't cover (an array, anywhere inside)
+        // still has to come out with its declared types named: the bare ids
+        // print as `<type#N>`, which nothing resolves.
+        ty.substitute(&|name| frame?.get(name).map(spell))
     }
 
     /// How many optional layers a container's Nth type argument declares —

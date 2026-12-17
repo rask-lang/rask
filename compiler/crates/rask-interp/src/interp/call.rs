@@ -185,6 +185,7 @@ impl Interpreter {
 
         self.env.push_scope();
 
+        let generics = self.with_projections(func, generics);
         self.generic_frames.push(generics);
 
         for (i, (param, arg)) in func.params.iter().zip(args.into_iter()).enumerate() {
