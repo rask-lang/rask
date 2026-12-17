@@ -2240,6 +2240,18 @@ impl<'a> MirContext<'a> {
         self.type_defs.copy_verdict_with(ty, &|n| bindings.iter().any(|b| b.param == n), &|n| self.copy_params.contains(n))
     }
 
+    /// A `take` parameter of a copyable aggregate arrives as the address of
+    /// the caller's value, which the caller still owns: it gave a copy. The
+    /// callee writes to a frame-own copy, or `p.x = 50` lands in the
+    /// caller's `b` (#1757). Functions and closures both ask this.
+    pub fn take_gets_own_copy(&self, mir: &MirType, checked: Option<&Type>) -> bool {
+        matches!(
+            mir,
+            MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Array { .. }
+                | MirType::Option(_) | MirType::Result { .. } | MirType::Union(_)
+        ) && checked.is_some_and(|t| self.is_copy(t))
+    }
+
     /// Copied rather than moved (mem.value/VS1). In a stand-in a type
     /// parameter moves unless bounded by `Copy` (type.generics/G1a).
     pub fn is_copy(&self, ty: &Type) -> bool {
@@ -5400,17 +5412,7 @@ impl<'a> MirLowerer<'a> {
             if checked_param.as_ref().is_some_and(|t| ctx.type_defs.holds_local_box(t)) {
                 lowerer.builder.note_local_box(local_id);
             }
-            // A `take` of a copyable aggregate arrives as the address of the
-            // caller's value, which the caller still owns: it gave a copy.
-            // Writes go to a frame-own copy, or `p.x = 50` lands in the
-            // caller's `b` (#1757).
-            let own_copy = param.is_take
-                && matches!(
-                    param_ty,
-                    MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Array { .. }
-                        | MirType::Option(_) | MirType::Result { .. } | MirType::Union(_)
-                )
-                && checked_param.as_ref().is_some_and(|t| ctx.is_copy(t));
+            let own_copy = param.is_take && ctx.take_gets_own_copy(&param_ty, checked_param.as_ref());
             if own_copy {
                 own_copies.push((param.name.clone(), local_id, param_ty.clone()));
             }
