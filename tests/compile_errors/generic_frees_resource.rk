@@ -19,9 +19,9 @@ func main() -> void {
     toss(Vec.from([1, 2]))
     toss_all(Vec.from([3]))
 
-    // ERROR: `kill` frees a `Heap` holding a `Tok` [E0823]
+    // ERROR: `kill` frees a `Heap` holding a `Tok` [E0849]
     kill(Heap(Tok(id: 1)))
-    // ERROR: `toss` throws a `Tok` away [E0389]
+    // ERROR: `toss` throws a `Tok` away [E0849]
     toss(Tok(id: 2))
     // ERROR: `toss_all` drops `Tok`s [E0849]
     toss_all(Vec.from([Tok(id: 3)]))

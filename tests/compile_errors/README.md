@@ -111,7 +111,7 @@ go down.
 | [resource_optional_only_tested.rk](resource_optional_only_tested.rk) | A resource in an optional or enum that is only compared with `none` or tested with `is` leaks (E0805). Unwrapping it on the paths that carry one is fine, including `if r != none { r!.close() }` |
 | [heap_of_resource_dropped.rk](heap_of_resource_dropped.rk) | `drop(h)` on a `Heap<Tok>` where `Tok` is a `@resource` (E0823). Freeing the box can't consume what it holds |
 | [discard_carrier_of_resource.rk](discard_carrier_of_resource.rk) | `discard` on a `Heap<Tok>` or `Vec<Tok>` (E0389). Freeing a value can't consume the resource inside it; a `Heap` of plain data still discards |
-| [generic_frees_resource.rk](generic_frees_resource.rk) | A generic body that frees its `T` with `drop(h)`, `discard t` or `discard v`, called with a resource (E0823, E0389, E0849). Reported at the call |
+| [generic_frees_resource.rk](generic_frees_resource.rk) | A generic body that frees its `T` with `drop(h)`, `discard t` or `discard v`, called with a resource (E0849). Reported at the call |
 | [closure_take_resource_unconsumed.rk](closure_take_resource_unconsumed.rk) | `v.consume(\|take c\| println("{c.id}"))` on a `Vec` of resources (E0805). The closure owns `c`, as a `take` parameter does, and only read it |
 | [resource_field_of_unnamed.rk](resource_field_of_unnamed.rk) | `make().id` reads one field off a resource nobody named and drops the rest unclosed (E0840, #2219). Binding it and closing it compiles |
 | [joined_field_view_mutable.rk](joined_field_view_mutable.rk) | `mut x = if c { b.items } else { … }` (E0873). Plain `mut x = b.items` was refused; through an `if` it compiled and `x.push` changed a `let` |

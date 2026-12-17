@@ -529,7 +529,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     "`{}` frees a `Heap`, and this call puts `{}` = `{}` in it",
                     func, param, type_arg
                 ))
-                .with_code("E0823")
+                .with_code("E0849")
                 .with_primary(self.span, format!("`{}` = `{}` here", param, type_arg))
                 .with_secondary(*at, format!("`{}` frees the block and what it holds, in `{}`", method, func))
                 .with_fix(format!(
@@ -548,7 +548,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     "`{}` throws a `{}` away with `{}`, and this call makes it `{}`",
                     func, param, method, type_arg
                 ))
-                .with_code("E0389")
+                .with_code("E0849")
                 .with_primary(self.span, format!("`{}` = `{}` here", param, type_arg))
                 .with_secondary(*at, format!("`{}` frees it without consuming it, in `{}`", method, func))
                 .with_fix(format!("consume it in `{}` instead, or call it with a value that needn't be consumed", func))
