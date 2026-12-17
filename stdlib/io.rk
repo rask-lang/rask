@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 
 import sync.Shared
+import sync.Mutex
 
 /// I/O error type — all I/O operations return T or IoError.
 public enum IoError {
@@ -413,7 +414,7 @@ extend Stderr {
 /// In-memory buffer implementing both Reader and Writer (B4). Not linear —
 /// there's no OS resource behind it.
 ///
-/// The read position lives in a `Shared<i64, Local>` because `Reader` takes
+/// The read position lives in a `Shared<i64, Mutex>` because `Reader` takes
 /// `self`, not `mutate self`. Reading has to advance the cursor, and scoped
 /// access is how a `self` method changes something.
 ///
@@ -424,11 +425,11 @@ extend Stderr {
 public struct Buffer {
     /// The bytes and the read position both change under a plain `self`:
     /// `Reader` and `Writer` take one (B5), so they live in a `Shared`.
-    /// `Local`, spelled out: a buffer is reached by one task, and the
-    /// strategy is part of the type — a bare `Shared<…>` would mean
-    /// `Readers`, which is a lock this doesn't need and doesn't have.
-    data: Shared<Vec<u8>, Local>
-    pos: Shared<i64, Local>
+    /// `Mutex`, not `Local`: a `Buffer` is an `any Reader`/`any Writer`, and
+    /// a plain `any` may cross tasks, so it can't hold a `Local` box
+    /// (type.interfaces/TR17). Every access writes, so `Readers` buys nothing.
+    data: Shared<Vec<u8>, Mutex>
+    pos: Shared<i64, Mutex>
 }
 
 Buffer implements Reader {
@@ -510,12 +511,12 @@ Buffer implements Writer {
 extend Buffer {
     /// Create an empty buffer.
     public func new() -> Buffer {
-        return Buffer(data: Shared.local(Vec.new()), pos: Shared.local(0))
+        return Buffer(data: Shared.mutex(Vec.new()), pos: Shared.mutex(0))
     }
 
     /// Create a buffer initialized with data, position at 0.
     public func from(take data: Vec<u8>) -> Buffer {
-        return Buffer(data: Shared.local(data), pos: Shared.local(0))
+        return Buffer(data: Shared.mutex(data), pos: Shared.mutex(0))
     }
 
     /// Every byte written, from the start — not just what's left to read.
@@ -756,15 +757,15 @@ func zeroed(n: usize) -> Vec<u8> {
 /// A `Reader` that reads its inner reader a chunk at a time (B1), so small
 /// reads and lines don't each cost a call into the stream.
 ///
-/// What's held is `held[at..]`. Both live in a `Shared<_, Local>` for the
+/// What's held is `held[at..]`. Both live in a `Shared<_, Mutex>` for the
 /// reason `Buffer`'s cursor does: `Reader` takes `self`, and reading has to
 /// change them. Two boxes rather than one holding a struct, because a box
 /// holding a struct with a `Vec` in it never frees the `Vec` natively (#1571).
 public struct BufferedReader<R: Reader> {
     inner: R
     capacity: usize
-    held: Shared<Vec<u8>, Local>
-    at: Shared<usize, Local>
+    held: Shared<Vec<u8>, Mutex>
+    at: Shared<usize, Mutex>
 }
 
 extend BufferedReader<R> {
@@ -776,7 +777,7 @@ extend BufferedReader<R> {
     /// Wrap `inner`, reading `capacity` bytes at a time. 0 reads one.
     public func with_capacity(capacity: usize, take inner: R) -> BufferedReader<R> {
         let cap = if capacity == 0 { 1 } else { capacity }
-        return BufferedReader(inner, capacity: cap, held: Shared.local(Vec.new()), at: Shared.local(0))
+        return BufferedReader(inner, capacity: cap, held: Shared.mutex(Vec.new()), at: Shared.mutex(0))
     }
 
     /// The next line, without its `\n` or `\r\n`. A last line with no newline
@@ -858,7 +859,7 @@ extend BufferedReader<R> {
 /// Free functions over the two boxes, not methods: a private method that calls
 /// another on `self` is taken to mutate it (GC9), and `read`, which takes
 /// `self`, couldn't call one.
-func held_count(held: Shared<Vec<u8>, Local>, at: Shared<usize, Local>) -> usize {
+func held_count(held: Shared<Vec<u8>, Mutex>, at: Shared<usize, Mutex>) -> usize {
     mut total: usize = 0
     with held.read() as h {
         total = h.len()
@@ -871,7 +872,7 @@ func held_count(held: Shared<Vec<u8>, Local>, at: Shared<usize, Local>) -> usize
 }
 
 /// Hand out the next held byte, if there is one.
-func next_held(held: Shared<Vec<u8>, Local>, at: Shared<usize, Local>) -> u8? {
+func next_held(held: Shared<Vec<u8>, Mutex>, at: Shared<usize, Mutex>) -> u8? {
     mut from: usize = 0
     with at.read() as a {
         from = a
@@ -943,7 +944,7 @@ BufferedReader<R> implements Reader {
 public struct BufferedWriter<W: Writer> {
     inner: W
     capacity: usize
-    held: Shared<Vec<u8>, Local>
+    held: Shared<Vec<u8>, Mutex>
 }
 
 extend BufferedWriter<W> {
@@ -954,7 +955,7 @@ extend BufferedWriter<W> {
 
     /// Wrap `inner`, holding up to `capacity` bytes before writing them.
     public func with_capacity(capacity: usize, take inner: W) -> BufferedWriter<W> {
-        return BufferedWriter(inner, capacity, held: Shared.local(Vec.new()))
+        return BufferedWriter(inner, capacity, held: Shared.mutex(Vec.new()))
     }
 
     /// Unwrap the writer, flushing what's held first. Best effort, as B2

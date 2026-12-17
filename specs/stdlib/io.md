@@ -261,7 +261,7 @@ try stdout.flush()
 | Rule | Description |
 |------|-------------|
 | **B4: In-memory** | `Buffer` implements both `Reader` and `Writer`. Not linear (no OS resource) |
-| **B5: Read position** | Reading advances a cursor and writing appends bytes. `Reader` and `Writer` take `self`, not `mutate self`, so the cursor and the bytes each live in a `Shared<…, Local>` — a `self` method can still move one and grow the other |
+| **B5: Read position** | Reading advances a cursor and writing appends bytes. `Reader` and `Writer` take `self`, not `mutate self`, so the cursor and the bytes each live in a `Shared<…, Mutex>` — a `self` method can still move one and grow the other. `Mutex`, not `Local`, because a buffer becomes a plain `any Reader` or `any Writer`, and those can cross tasks (`type.interfaces/TR17`) |
 
 <!-- test: skip -->
 ```rask
