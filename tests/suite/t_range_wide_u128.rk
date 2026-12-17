@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A range whose values don't fit 64 bits, and a range ending at its type's
+// largest value (#2273).
+//
+// Native stepped the loop counter as an `i64`, so a u128 range above
+// u64::MAX ran at its low half (…620, then 5, 6, 7, … without end). An
+// inclusive range computed `end + 1` after its last pass, so ending at the
+// type's maximum overflowed.
+
+test "an inclusive u128 range near the top" {
+    let top: u128 = 340282366920938463463374607431768211455
+    mut n = 0
+    for i in (top - 2)..=top {
+        n += 1
+    }
+    assert n == 3
+}
+
+test "a u128 range above u64::MAX" {
+    let a: u128 = 18446744073709551620
+    let b: u128 = 18446744073709551623
+    mut seen: Vec<u128> = Vec.new()
+    for i in a..b {
+        seen.push(i)
+    }
+    assert seen.len() == 3
+    assert seen[2] == 18446744073709551622
+}
+
+test "an inclusive range ending at u8's maximum" {
+    mut n = 0
+    for b in 250u8..=255u8 {
+        n += 1
+    }
+    assert n == 6
+}
+
+test "continue in an inclusive range still stops at the end" {
+    mut n = 0
+    for i in 0..=4 {
+        if i % 2 == 0 {
+            continue
+        }
+        n += 1
+    }
+    assert n == 2
+}

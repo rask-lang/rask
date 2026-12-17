@@ -568,6 +568,15 @@ pub struct Field {
     pub doc: Option<String>,
 }
 
+impl Field {
+    /// Whether the field is part of the wire form: not `private` (E13) and
+    /// not `@no_serialize` (E19). Every encoder, decoder and
+    /// `reflect.fields<T>()` reads this one answer.
+    pub fn serialized(&self) -> bool {
+        self.visibility != FieldVisibility::Private && !field_attrs::is_skipped(&self.attrs)
+    }
+}
+
 /// Serialization annotations on a struct field (std.encoding/E18–E20).
 ///
 /// Every format (JSON today, TOML and MessagePack later) asks the same

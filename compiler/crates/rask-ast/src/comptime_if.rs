@@ -23,7 +23,7 @@ pub fn parts(stmts: &[Stmt]) -> Option<(&Expr, &Expr, Option<&Expr>)> {
 }
 
 /// Does the body ask what a type's own codec is: `reflect.has_decode<T>()`,
-/// `reflect.has_encode<T>()`, `reflect.DecodeWire<T>` or `reflect.EncodeWire<T>`
+/// `reflect.has_encode<T>()` (or either imported and called bare), `reflect.DecodeWire<T>` or `reflect.EncodeWire<T>`
 /// (std.reflect)? Those answers differ per instance, and the branch a
 /// `comptime if` on them leaves holds code only that instance can check
 /// (`T.decode(wire)`), so a generic body that asks is written out for each
@@ -34,12 +34,21 @@ pub fn asks_about_codecs(body: &[Stmt]) -> bool {
     struct Find(bool);
     impl Rewrite for Find {
         fn expr(&mut self, e: &mut Expr) {
-            if let ExprKind::MethodCall { object, method, type_args: Some(_), .. } = &e.kind {
-                if matches!(&object.kind, ExprKind::Ident(n) if n == "reflect")
-                    && matches!(method.as_str(), "has_decode" | "has_encode")
-                {
-                    self.0 = true;
+            // Read before checking, so by spelling: `fields` imported from
+            // `reflect` is called bare. A function of the program's own by
+            // that name only costs it a check per instance.
+            let asks = match &e.kind {
+                ExprKind::MethodCall { object, method, type_args: Some(_), .. } => {
+                    matches!(&object.kind, ExprKind::Ident(n) if n == "reflect").then_some(method.as_str())
                 }
+                ExprKind::Call { func, .. } => match &func.kind {
+                    ExprKind::GenericName { name, .. } => Some(name.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if matches!(asks, Some("has_decode" | "has_encode")) {
+                self.0 = true;
             }
         }
         fn ty(&mut self, t: &mut TypeExpr) {
@@ -142,7 +151,7 @@ pub fn int_range(name: &str) -> Option<(i128, i128)> {
 /// A condition built from facts only the loop iteration can answer,
 /// combined with `!`, `&&`, `||` and comparisons. `fact` answers one fact
 /// about the item — a method call (`item.has<A>()`) or a property
-/// (`item.is_skipped`, `item.type_name`) — or gives `None`.
+/// (`item.serialized`, `item.type_name`) — or gives `None`.
 ///
 /// A comparison reaches here desugared to a method call (`a.eq(b)`,
 /// `a.lt(b)`, and `!a.eq(b)` for `!=`). It folds when both sides are facts
@@ -273,7 +282,7 @@ fn value(expr: &Expr, fact: &mut impl FnMut(&Expr) -> Option<Fact>) -> Option<Fa
                 _ => ord.is_ge(),
             }))
         }
-        ExprKind::MethodCall { .. } | ExprKind::Field { .. } | ExprKind::Ident(_) => fact(expr),
+        ExprKind::MethodCall { .. } | ExprKind::Call { .. } | ExprKind::Field { .. } | ExprKind::Ident(_) => fact(expr),
         ExprKind::Unary { op: UnaryOp::Not, operand } => Some(Fact::Bool(!decide(operand, fact)?)),
         // Short-circuit, as at run time: the right side of `f.has<A>() &&
         // f.get<A>().x > 5` is only a question when the left side holds.

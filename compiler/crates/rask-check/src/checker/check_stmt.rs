@@ -346,7 +346,7 @@ impl TypeChecker {
                     }
                 }
                 let ret_ty = if let Some(expr) = value {
-                    if let Some(expected) = &self.current_return_type.clone() {
+                    let ty = if let Some(expected) = &self.current_return_type.clone() {
                         // Expecting `T or E`, the value is asked for as the `T`, so
                         // `return 42` infers the ok side's type. An optional is a
                         // `Result` whose error is `none` and isn't peeled: `none`
@@ -361,7 +361,11 @@ impl TypeChecker {
                         self.infer_expr_expecting(expr, &effective)
                     } else {
                         self.infer_expr(expr)
-                    }
+                    };
+                    // `return s.read()` hands back what the lock guarded after
+                    // the lock is gone, the same as `let r = s.read()` (R5).
+                    self.check_unchained_sync(expr, false);
+                    ty
                 } else {
                     Type::Unit
                 };
@@ -528,6 +532,7 @@ impl TypeChecker {
                         }
                     }
                     let ty = self.infer_expr(v);
+                    self.check_unchained_sync(v, false);
                     if let Some(loop_ty) = target.as_ref().and_then(|f| f.value.clone()) {
                         if let Err(e) = self.unify(&ty, &loop_ty, v.span) {
                             self.errors.push(e);

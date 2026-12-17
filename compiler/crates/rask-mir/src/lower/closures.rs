@@ -28,12 +28,39 @@ impl<'a> MirLowerer<'a> {
     ///
     /// Returns `None` if the name isn't a known function, so the caller can
     /// report its own unresolved-variable error.
+    /// A function's name used as a value (`handle`, `make<i32>`,
+    /// `fs.exists`): a closure over a wrapper that calls it. A native module
+    /// function (`time.sleep`) has no declaration of its own here, so the
+    /// wrapper takes its parameters from the type the checker gave the name.
+    pub(super) fn lower_named_fn_value(&mut self, expr: &Expr) -> Option<TypedOperand> {
+        let modes = self.param_modes_of(expr);
+        if let Some(copy) = self.ctx.function_value(expr.id) {
+            return self.lower_fn_as_value(&copy, modes);
+        }
+        let native = self.ctx.native_function_value(expr.id)?;
+        let fn_ty = self.ctx.lookup_raw_type(expr.id)?.into_owned();
+        let rask_types::Type::Fn { params, ret } = fn_ty else { return None };
+        let mut sig = super::FuncSig::returning(self.ctx.type_to_mir(&ret));
+        sig.param_tys = params.into_iter().map(|p| Some(p.ty)).collect();
+        self.wrap_fn_value(&native, sig, modes)
+    }
+
     pub(super) fn lower_fn_as_value(
         &mut self,
         name: &str,
         modes: Vec<rask_ast::ty::ParamMode>,
     ) -> Option<TypedOperand> {
         let sig = self.signature(name)?.clone();
+        self.wrap_fn_value(name, sig, modes)
+    }
+
+    /// The closure `lower_fn_as_value` hands back, calling `name` with `sig`.
+    fn wrap_fn_value(
+        &mut self,
+        name: &str,
+        sig: super::FuncSig,
+        modes: Vec<rask_ast::ty::ParamMode>,
+    ) -> Option<TypedOperand> {
         let ret_ty = sig.ret_ty.clone();
         let param_tys = sig.param_tys.clone();
 
@@ -43,8 +70,14 @@ impl<'a> MirLowerer<'a> {
         // the wrapper twice and Cranelift rejected the duplicate definition.
         let wrapper_name = format!("{}__fnval_{}", self.parent_name, self.closure_counter);
         self.closure_counter += 1;
+        // A closure returning `Ordering` answers with its tag, which is what a
+        // closure written in place does (#729); calls through a closure value
+        // turn it back. A function value has to agree, or `sort_by(cmp)` reads
+        // the address of an `Ordering` as the answer (#1782).
+        let returns_ordering = self.is_ordering_ty(&ret_ty);
         {
-            let mut wb = BlockBuilder::new(wrapper_name.clone(), ret_ty.clone());
+            let wrapper_ret = if returns_ordering { MirType::I64 } else { ret_ty.clone() };
+            let mut wb = BlockBuilder::new(wrapper_name.clone(), wrapper_ret);
             wb.add_param("__env".to_string(), MirType::Ptr, rask_ast::ty::ParamMode::Borrow);
 
             let mut args = Vec::new();
@@ -73,9 +106,16 @@ impl<'a> MirLowerer<'a> {
                 func: FunctionRef::internal(name.to_string()),
                 args,
             }));
-            wb.terminate(MirTerminator::dummy(MirTerminatorKind::Return {
-                value: call_dst.map(MirOperand::Local),
-            }));
+            let value = match call_dst {
+                Some(answer) if returns_ordering => {
+                    let saved = std::mem::replace(&mut self.builder, wb);
+                    let tag = self.emit_ordering_tag_i64(MirOperand::Local(answer));
+                    wb = std::mem::replace(&mut self.builder, saved);
+                    Some(MirOperand::Local(tag))
+                }
+                other => other.map(MirOperand::Local),
+            };
+            wb.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value }));
 
             self.synthesized_functions.push(wb.finish());
         }

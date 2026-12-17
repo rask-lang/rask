@@ -2549,10 +2549,7 @@ impl<'a> MirLowerer<'a> {
             {
                 // A module const the fold computed.
                 self.load_folded(&folded, expr.id)
-            } else if let Some(fnval) = self.ctx.function_value(expr.id).and_then(|copy| {
-                let modes = self.param_modes_of(expr);
-                self.lower_fn_as_value(&copy, modes)
-            }) {
+            } else if let Some(fnval) = self.lower_named_fn_value(expr) {
                 // Not a variable: a function's name used as a value. A generic
                 // one names the copy monomorphization made for this use.
                 Ok(fnval)
@@ -2818,6 +2815,21 @@ impl<'a> MirLowerer<'a> {
                         self.lower_newtype_wrap(expr, Some(&args[0].expr))?
                     {
                         return Ok((op, ty));
+                    }
+                }
+            }
+            // `encode(v)` after `import json.encode` is `json.encode(v)`.
+            if func.name().is_some_and(|n| !self.locals.contains_key(n)) {
+                if let Some((module, function)) = self.ctx.module_function(expr.id) {
+                    if module == "reflect" {
+                        let written = Some(func.written_type_args().to_vec()).filter(|t| !t.is_empty());
+                        let type_args = self.checked_type_args(&written);
+                        if let Some(done) = self.try_lower_reflect_call(expr.id, &function, &type_args, args)? {
+                            return Ok(done);
+                        }
+                    }
+                    if let Some(done) = self.lower_expanded_module_call(expr, &module, &function, args, func.written_type_args())? {
+                        return Ok(done);
                     }
                 }
             }
@@ -3154,7 +3166,7 @@ impl<'a> MirLowerer<'a> {
                 Some(cc) => self.thread_context(&func_name, cc, arg_operands),
                 None => arg_operands,
             };
-            let mut func_ref = if self.ctx.extern_funcs.contains(&func_name) {
+            let mut func_ref = if self.ctx.calls_extern(expr.id) {
                 FunctionRef::extern_c(func_name)
             } else if self.ctx.calls_rask_body(expr.id) {
                 FunctionRef::rask_body(func_name)
@@ -3227,6 +3239,33 @@ impl<'a> MirLowerer<'a> {
         args
     }
 
+    /// `mut body = req.body` takes the field out of a value the frame holds
+    /// in a variable of its own (mem.ownership/O12), where a `let` would view
+    /// it: a second writable name for storage `req` still holds would make
+    /// every write through one a write through both. Whether the frame owns
+    /// `req` outright is the ownership check's to say; it refuses the take
+    /// where `req` was lent.
+    pub(super) fn mut_takes_field(&self, init: &Expr) -> bool {
+        if !matches!(init.kind, ExprKind::Field { .. }) || self.ctx.field_reuses.contains(&init.id) {
+            return false;
+        }
+        let Some(ty) = self.ctx.lookup_raw_type(init.id) else { return false };
+        let views = self.ctx.declared_moves(init.id)
+            && !self.ctx.is_copy(&ty)
+            && !self.ctx.type_defs.is_linear_value(&ty)
+            && !self.ctx.is_link_type(&ty)
+            && !self.ctx.copied_reads.contains(&init.id);
+        if !views || self.through_pointer(init) {
+            return false;
+        }
+        // A name that is itself a view (`let r = v[0]`) holds no part of its
+        // own to give up.
+        let (base, _) = Self::peel_field_path(init);
+        let ExprKind::Ident(root) = &base.kind else { return false };
+        let owned_shape = matches!(self.locals.get(root), Some((_, MirType::Struct(_) | MirType::Tuple(_))));
+        owned_shape && self.viewing_local(base).is_none() && self.lower_place_chain(init).is_some()
+    }
+
     /// A field read that moves the value out: `let old = self.memtable`
     /// before `self.memtable = Memtable.new()` (mem.parameters/PM7).
     ///
@@ -3235,7 +3274,7 @@ impl<'a> MirLowerer<'a> {
     /// `rask_field_take`, which copies the bytes like any read but hands them over:
     /// the frame owns what came back and frees it, where a plain read would
     /// be a view of a slot that is about to hold something else.
-    fn lower_field_move_out(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
+    pub(super) fn lower_field_move_out(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
         let ExprKind::Field { object, field } = &expr.kind else {
             unreachable!("lower_field_move_out is only called on a field read");
         };
@@ -3270,7 +3309,7 @@ impl<'a> MirLowerer<'a> {
         let (root, fields) = Self::peel_field_path(expr);
         if let Some(root) = root.name() {
             let path = std::iter::once(root).chain(fields).collect::<Vec<_>>().join(".");
-            self.builder.note_field_move(dst, crate::FieldMove { path, at: expr.span });
+            self.builder.note_field_move(dst, crate::FieldMove { path, at: expr.span, bound: None });
         }
         Ok((MirOperand::Local(dst), fty))
     }
@@ -3512,6 +3551,11 @@ impl<'a> MirLowerer<'a> {
     }
 
     fn lower_field(&mut self, expr: &Expr, object: &Expr, field: &str) -> Result<TypedOperand, LoweringError> {
+            // `fs.exists` named as a value is the module's function, not a
+            // field of `fs` (#1783).
+            if let Some(fnval) = self.lower_named_fn_value(expr) {
+                return Ok(fnval);
+            }
             // Primitive type constants: i64.MAX, i32.MIN, etc.
             if let Some(name) = object.name() {
                 if let Some(val) = primitive_type_constant(name, field, self.ctx.target()) {
@@ -3620,6 +3664,12 @@ impl<'a> MirLowerer<'a> {
             }
 
             let (obj_op, obj_ty) = self.lower_expr(object)?;
+            // `make().id`: a resource a call handed back and nobody named is
+            // dropped right after the read, so it owes a consume like a
+            // discarded statement's value does.
+            if matches!(object.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
+                self.note_unnamed_linear(object, &obj_op);
+            }
 
             // `let ch = Channel<T>.buffered(n)` then `ch.0`/`ch.1`. The
             // checker types that as `(Sender<T>, Receiver<T>)` but MIR
@@ -5229,31 +5279,31 @@ impl<'a> MirLowerer<'a> {
                 .collect();
             let result_local = self.builder.alloc_temp(layout_ty.clone());
 
-            let (start_op, start_ty) = match start {
-                Some(s) => self.lower_expr(s)?,
-                None => (MirOperand::Constant(MirConst::Int(0)), MirType::I64),
+            let start = start.map(|s| self.lower_expr(s)).transpose()?;
+            let end = end.map(|e| self.lower_expr(e)).transpose()?;
+            // The element type, for the constants this writes into its
+            // fields: an `i128` field takes a 16-byte constant, and a plain
+            // `1` stored there was read back as an address (#2272).
+            let elem_ty = start.as_ref().or(end.as_ref()).map(|(_, t)| t.clone()).unwrap_or(MirType::I64);
+            let int = |v: i64| match elem_ty {
+                MirType::I128 | MirType::U128 => MirOperand::Constant(MirConst::Int128(v as i128)),
+                MirType::F32 | MirType::F64 => MirOperand::Constant(MirConst::Float(v as f64)),
+                _ => MirOperand::Constant(MirConst::Int(v)),
             };
+            let bounded = end.is_some();
+            let start_op = start.map(|(op, _)| op).unwrap_or_else(|| int(0));
             // An unbounded `0..` has no end to store; `bounded` is what the
             // sequence reads, and the slot keeps `start` so it is never a
             // stale word (R3).
-            let end_op = match end {
-                Some(e) => {
-                    let (op, _) = self.lower_expr(e)?;
-                    op
-                }
-                None => start_op.clone(),
-            };
-            let one = match start_ty {
-                MirType::F32 | MirType::F64 => MirOperand::Constant(MirConst::Float(1.0)),
-                _ => MirOperand::Constant(MirConst::Int(1)),
-            };
+            let end_op = end.map(|(op, _)| op).unwrap_or_else(|| start_op.clone());
+            let one = int(1);
             let values: [(&str, MirOperand); 6] = [
                 ("start", start_op),
                 ("end", end_op),
                 ("stride", one),
                 ("inclusive", MirOperand::Constant(MirConst::Bool(inclusive))),
                 ("descending", MirOperand::Constant(MirConst::Bool(false))),
-                ("bounded", MirOperand::Constant(MirConst::Bool(end.is_some()))),
+                ("bounded", MirOperand::Constant(MirConst::Bool(bounded))),
             ];
             for (name, value) in values {
                 let Some((_, offset, size)) = offsets.iter().find(|(n, _, _)| n == name) else {
@@ -6020,7 +6070,7 @@ impl<'a> MirLowerer<'a> {
             return Ok(result);
         }
 
-        if let Some(r) = self.try_lower_reflect_call(object, method, type_args, args)? {
+        if let Some(r) = self.try_lower_reflect_call(expr.id, method, type_args, args)? {
             return Ok(r);
         }
 
@@ -6280,6 +6330,98 @@ impl<'a> MirLowerer<'a> {
     /// `Vec.new()`, `pkg.func()`, `Shape.Circle(r)`, `json.encode(x)`, enum
     /// variants, etc. Returns None when the receiver is a local variable or
     /// the form isn't a recognized type-name call.
+    /// The module functions lowering writes out in place, because what they
+    /// do depends on the argument's type: `json.encode(v)`, `json.decode<T>`,
+    /// `claims.input<T>`. Reached from `json.encode(v)` and from a bare
+    /// `encode(v)` after `import json.encode` alike, both by the module the
+    /// checker bound the call to.
+    fn lower_expanded_module_call(
+        &mut self,
+        expr: &Expr,
+        module: &str,
+        method: &str,
+        args: &[CallArg],
+        type_args: &[TypeExpr],
+    ) -> Result<Option<TypedOperand>, LoweringError> {
+        // json.encode — expand struct/vec/primitive serialization at MIR level
+        // `encode_pretty` differs only in which Rask body
+        // reachability names for a JsonValue; the struct and Vec
+        // paths below are shared.
+        if module == "json"
+            && matches!(method, "encode" | "encode_pretty")
+            && args.len() == 1
+        {
+            // The struct and Vec encoders below write compact
+            // text, not a value tree, so the pretty variant came
+            // back identical to `encode` while the interpreter —
+            // which routes a JsonValue through the Rask pretty
+            // printer — indented. Indent the text afterwards
+            // (#847). The JsonValue path is already right: it
+            // picks the pretty body by name.
+            let pretty = method == "encode_pretty";
+            let (arg_op, arg_ty) = self.lower_expr(&args[0].expr)?;
+            let written = self
+                .ctx
+                .lookup_raw_type(args[0].expr.id)
+                .filter(|t| !matches!(&**t, rask_types::Type::Var(_)));
+            // A JsonValue's pretty form is its own Rask
+            // printer's, not the compact text re-indented.
+            if written.as_deref().is_some_and(|t| self.ctx.type_defs.is_lang(t, rask_types::LangItem::JsonValue)) {
+                let dst = self.json_value_text(arg_op, pretty)?;
+                return Ok(Some((MirOperand::Local(dst), MirType::Buffer)));
+            }
+            // A call returning `Vec<T>` doesn't always carry a
+            // type on the argument node; the callee's declared
+            // return type says what the elements are.
+            if written.is_none() {
+                if let Some(elem_mir) = self.vec_elem_of_expr(&args[0].expr) {
+                    let encoded = self.lower_json_encode_vec(arg_op, None, Some(elem_mir))?;
+                    return Ok(Some(self.maybe_json_pretty(encoded, pretty)));
+                }
+            }
+            // Everything else is written by the encoder every
+            // nested value goes through. This used to be a
+            // list of its own, and what it missed fell to the
+            // integer encoder: `json.encode(n)` on a `Node?`
+            // wrote the address of its storage.
+            let value = match arg_op {
+                MirOperand::Local(l) => l,
+                other => {
+                    let tmp = self.builder.alloc_temp(arg_ty.clone());
+                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                        dst: tmp,
+                        rvalue: MirRValue::Use(other),
+                    }));
+                    tmp
+                }
+            };
+            let dst = self.builder.alloc_temp(MirType::Buffer);
+            self.emit_json_value(&super::collections::JsonSink::Text { dst }, value, written.as_deref())?;
+            let encoded = (MirOperand::Local(dst), MirType::Buffer);
+            return Ok(Some(self.maybe_json_pretty(encoded, pretty)));
+        }
+
+        // claims.input<T>(name), claims.input_optional<T>(name) —
+        // build a claim's input (type.claims) of the call's own type
+        if module == "claims" && (method == "input" || method == "input_optional") && args.len() == 1 {
+            let Some(target) = self.ctx.lookup_raw_type(expr.id).filter(|t| !matches!(&**t, rask_types::Type::Var(_))) else {
+                return Err(LoweringError::InvalidConstruct(
+                    "claims.input needs to know what to build".to_string(),
+                ));
+            };
+            return self.lower_claim_input(&args[0].expr, &target).map(Some);
+        }
+
+        // json.decode<T> — describe T to the runtime, decode into it
+        if module == "json" && method == "decode" && args.len() == 1 {
+            let (str_op, _) = self.lower_expr(&args[0].expr)?;
+            let target = self.json_decode_target(expr, type_args)?;
+            let call_ty = self.ctx.lookup_raw_type(expr.id);
+            return self.lower_json_decode(str_op, &target, call_ty.as_deref()).map(Some);
+        }
+        Ok(None)
+    }
+
     fn try_lower_type_name_call(
         &mut self,
         expr: &Expr,
@@ -6451,81 +6593,8 @@ impl<'a> MirLowerer<'a> {
                             }
                         }
 
-                        // json.encode — expand struct/vec/primitive serialization at MIR level
-                        // `encode_pretty` differs only in which Rask body
-                        // reachability names for a JsonValue; the struct and Vec
-                        // paths below are shared.
-                        if name == "json"
-                            && matches!(method.as_str(), "encode" | "encode_pretty")
-                            && args.len() == 1
-                        {
-                            // The struct and Vec encoders below write compact
-                            // text, not a value tree, so the pretty variant came
-                            // back identical to `encode` while the interpreter —
-                            // which routes a JsonValue through the Rask pretty
-                            // printer — indented. Indent the text afterwards
-                            // (#847). The JsonValue path is already right: it
-                            // picks the pretty body by name.
-                            let pretty = method == "encode_pretty";
-                            let (arg_op, arg_ty) = self.lower_expr(&args[0].expr)?;
-                            let written = self
-                                .ctx
-                                .lookup_raw_type(args[0].expr.id)
-                                .filter(|t| !matches!(&**t, rask_types::Type::Var(_)));
-                            // A JsonValue's pretty form is its own Rask
-                            // printer's, not the compact text re-indented.
-                            if written.as_deref().is_some_and(|t| self.ctx.type_defs.is_lang(t, rask_types::LangItem::JsonValue)) {
-                                let dst = self.json_value_text(arg_op, pretty)?;
-                                return Ok(Some((MirOperand::Local(dst), MirType::Buffer)));
-                            }
-                            // A call returning `Vec<T>` doesn't always carry a
-                            // type on the argument node; the callee's declared
-                            // return type says what the elements are.
-                            if written.is_none() {
-                                if let Some(elem_mir) = self.vec_elem_of_expr(&args[0].expr) {
-                                    let encoded = self.lower_json_encode_vec(arg_op, None, Some(elem_mir))?;
-                                    return Ok(Some(self.maybe_json_pretty(encoded, pretty)));
-                                }
-                            }
-                            // Everything else is written by the encoder every
-                            // nested value goes through. This used to be a
-                            // list of its own, and what it missed fell to the
-                            // integer encoder: `json.encode(n)` on a `Node?`
-                            // wrote the address of its storage.
-                            let value = match arg_op {
-                                MirOperand::Local(l) => l,
-                                other => {
-                                    let tmp = self.builder.alloc_temp(arg_ty.clone());
-                                    self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                                        dst: tmp,
-                                        rvalue: MirRValue::Use(other),
-                                    }));
-                                    tmp
-                                }
-                            };
-                            let dst = self.builder.alloc_temp(MirType::Buffer);
-                            self.emit_json_value(&super::collections::JsonSink::Text { dst }, value, written.as_deref())?;
-                            let encoded = (MirOperand::Local(dst), MirType::Buffer);
-                            return Ok(Some(self.maybe_json_pretty(encoded, pretty)));
-                        }
-
-                        // claims.input<T>(name), claims.input_optional<T>(name) —
-                        // build a claim's input (type.claims) of the call's own type
-                        if name == "claims" && (method == "input" || method == "input_optional") && args.len() == 1 {
-                            let Some(target) = self.ctx.lookup_raw_type(expr.id).filter(|t| !matches!(&**t, rask_types::Type::Var(_))) else {
-                                return Err(LoweringError::InvalidConstruct(
-                                    "claims.input needs to know what to build".to_string(),
-                                ));
-                            };
-                            return self.lower_claim_input(&args[0].expr, &target).map(Some);
-                        }
-
-                        // json.decode<T> — describe T to the runtime, decode into it
-                        if name == "json" && method == "decode" && args.len() == 1 {
-                            let (str_op, _) = self.lower_expr(&args[0].expr)?;
-                            let target = self.json_decode_target(expr, type_args)?;
-                            let call_ty = self.ctx.lookup_raw_type(expr.id);
-                            return self.lower_json_decode(str_op, &target, call_ty.as_deref()).map(Some);
+                        if let Some(done) = self.lower_expanded_module_call(expr, name, method, args, type_args.as_deref().unwrap_or_default())? {
+                            return Ok(Some(done));
                         }
 
                         // Vec.from([...]) → stack array + rask_vec_from_static(ptr, count)
@@ -7253,8 +7322,7 @@ impl<'a> MirLowerer<'a> {
         // Built before the chain below: emitting the wrapper mutates the
         // builder, and the arms are an expression.
         let sort_scalar = if qualified_name == "Vec_sort" {
-            self.collection_elem_of_expr(object)
-                .and_then(|elem| Some((Self::debug_elem_kind(&elem)?, rask_layout::size_of(&elem, self.ctx.target()) as i64)))
+            self.collection_elem_of_expr(object).and_then(|elem| self.sort_scalar_key(&elem))
         } else {
             None
         };
@@ -7754,16 +7822,19 @@ impl<'a> MirLowerer<'a> {
     /// The answers come from `rask_check::reflect` so the interpreter folds the
     /// same ones. Where neither backend can answer — anything needing layout —
     /// it says so instead of picking a number.
+    /// `call` is the call node: `reflect.name_of<T>()` and a bare
+    /// `name_of<T>()` after `import reflect.name_of` are the same call on the
+    /// `reflect` namespace to the checker, and both expand here (#2268).
     pub(super) fn try_lower_reflect_call(
         &mut self,
-        object: &Expr,
+        call: rask_ast::NodeId,
         method: &str,
         type_args: &Option<Vec<TypeExpr>>,
         args: &[CallArg],
     ) -> Result<Option<TypedOperand>, LoweringError> {
         use rask_check::reflect::{self, ReflectAnswer};
 
-        if !matches!(&object.kind, ExprKind::Ident(n) if n == "reflect") {
+        if !self.ctx.module_function(call).is_some_and(|(module, _)| module == "reflect") {
             return Ok(None);
         }
         if let Some(r) = self.try_lower_reflect_table_query(method, type_args, args)? {
@@ -9458,7 +9529,7 @@ impl<'a> MirLowerer<'a> {
     /// `compare` emits.
     ///
     /// Neither has a `compare` anywhere: primitives have no runtime one, and the
-    /// derive pass only writes bodies for structs. The fallback for an
+    /// derive pass writes bodies only for structs and enums with payloads. The fallback for an
     /// unqualified `compare` is `string_compare`, so comparing two integers read
     /// their values as string pointers and dereferenced them. For an enum,
     /// declaration order is the ordering (`type.enums`/CO1), so comparing tags is
@@ -10708,6 +10779,29 @@ impl<'a> MirLowerer<'a> {
     /// How the runtime should read a slot of this type: the `RASK_DEBUG_ELEM_*`
     /// codes, shared by `Vec_debug` and by the map renderer's key sort. `None`
     /// for anything the runtime can't read a slot at a time.
+    /// How `rask_vec_sort_scalar` reads this element type as one number, and
+    /// the slot width: `(RASK_ELEM_KIND_*, size)`.
+    ///
+    /// A fieldless enum is its tag and nothing else, so it sorts as that
+    /// integer, in declaration (or discriminant) order — the order its
+    /// `compare` gives, which is a tag compare too and has no body of its own
+    /// to call. `Ordering` is one of these (#1574).
+    fn sort_scalar_key(&self, elem: &MirType) -> Option<(i64, i64)> {
+        let size = rask_layout::size_of(elem, self.ctx.target()) as i64;
+        if let Some(kind) = Self::debug_elem_kind(elem) {
+            return Some((kind, size));
+        }
+        let MirType::Enum(EnumLayoutId { id, .. }) = elem else { return None };
+        let layout = self.ctx.enum_layouts.get(*id as usize)?;
+        let tag_only = layout.variants.iter().all(|v| v.fields.is_empty())
+            && layout.tag_offset == 0
+            && layout.size == layout.tag_bytes();
+        if !tag_only {
+            return None;
+        }
+        Some((Self::debug_elem_kind(&self.ctx.type_to_mir(&layout.tag_ty))?, size))
+    }
+
     fn debug_elem_kind(ty: &MirType) -> Option<i64> {
         use rask_mono::runtime_abi::*;
         Some(match ty {
@@ -10990,7 +11084,7 @@ impl<'a> MirLowerer<'a> {
                     ("size", MirConst::Int(fc.size as i64)),
                     ("is_public", MirConst::Bool(fc.is_public)),
                     ("serial_name", MirConst::String(fc.serial_name.clone())),
-                    ("is_skipped", MirConst::Bool(fc.is_skipped)),
+                    ("serialized", MirConst::Bool(fc.serialized)),
                     ("has_default", MirConst::Bool(fc.has_default)),
                 ]
                 .into_iter()
@@ -11289,7 +11383,7 @@ impl<'a> MirLowerer<'a> {
                         // its own.
                         ("is_public", MirConst::Bool(true)),
                         ("serial_name", MirConst::String(p.name.clone())),
-                        ("is_skipped", MirConst::Bool(false)),
+                        ("serialized", MirConst::Bool(true)),
                         ("has_default", MirConst::Bool(p.has_default)),
                     ]
                     .into_iter()

@@ -1546,13 +1546,58 @@ impl TypeTable {
                     return Some(*decl);
                 }
             }
-            methods.iter().filter(|m| m.name == name).find_map(|m| m.decl)
+            self.fitting_method(id, methods, recv, name).and_then(|m| m.decl)
         };
         let own = match method {
             "to_string" | "__fmt" => body_of("to_string").or_else(|| body_of("message")),
             _ => body_of(method),
         };
         own.or_else(|| self.inherited_body(id, method))
+    }
+
+    /// The method named `name` on `recv` whose block's header the receiver
+    /// fits. Two blocks with different headers can each declare `name`; the
+    /// later one is filed under a name of its own, and a call picks by header
+    /// (`resolve_method`). Rendering reaches a method by its plain name and
+    /// used to run the first block's body for every receiver (#1777).
+    ///
+    /// A receiver still carrying a type parameter (`Pair<T>` in a generic
+    /// body) fits no concrete header. With one block that's the block; with
+    /// several there's no answer yet, and `None` leaves the pick to each
+    /// instantiation.
+    fn fitting_method<'m>(&self, id: TypeId, methods: &'m [MethodSig], recv: &Type, name: &str) -> Option<&'m MethodSig> {
+        let filed = self.filed_methods.get(&(id, name.to_string()));
+        let candidates: Vec<&MethodSig> = methods
+            .iter()
+            .filter(|m| m.name == name || filed.is_some_and(|f| f.contains(&m.name)))
+            .filter(|m| m.decl.is_some())
+            .collect();
+        if candidates.len() < 2 {
+            return candidates.first().copied();
+        }
+        let args = match recv {
+            Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args.as_slice(),
+            _ => &[],
+        };
+        candidates.into_iter().find(|m| self.header_fits(m, id, args))
+    }
+
+    /// The name of the `to_string` that renders `recv`, when it's one filed
+    /// under a name of its own (`Pair<string>`'s, beside `Pair<i64>`'s). The
+    /// interpreter renders from values, which don't carry their type
+    /// arguments, so it asks here with the checked type.
+    pub fn rendered_by(&self, recv: &Type) -> Option<String> {
+        let id = self.conformance_target(recv)?;
+        self.filed_methods.get(&(id, "to_string".to_string()))?;
+        let methods: &[MethodSig] = match self.get(id)? {
+            TypeDef::Struct { methods, .. }
+            | TypeDef::Enum { methods, .. }
+            | TypeDef::NominalAlias { methods, .. } => methods,
+            _ => return None,
+        };
+        self.fitting_method(id, methods, recv, "to_string")
+            .filter(|m| m.name != "to_string")
+            .map(|m| m.name.clone())
     }
 
     /// The type a method call on `ty` dispatches on. A newtype that doesn't
@@ -2365,6 +2410,25 @@ impl TypeTable {
     /// recurses into *every* generic argument and so treats `Handle<File>` as
     /// linear. For the container-element rule that is a false positive — the
     /// spec's own `Vec<Handle<Connection>>` example is legal.
+    /// What `drop` on a box would lose from `ty`, its payload. Releasing the
+    /// box releases what it holds, nested boxes included (mem.heap, Drop
+    /// Behavior), so only something that owes a consume of its own is lost: a
+    /// `@resource`, or a container of them.
+    pub fn release_loses(&self, ty: &Type) -> bool {
+        if let Some(payload) = ty.heap_payload() {
+            return self.release_loses(payload);
+        }
+        match ty {
+            Type::Tuple(elems) | Type::Union(elems) => elems.iter().any(|t| self.release_loses(t)),
+            Type::Array { elem, .. } => self.release_loses(elem),
+            Type::Result { ok, err } => self.release_loses(ok) || self.release_loses(err),
+            Type::Generic { base, args } if self.type_name(*base) == "Option" => args
+                .iter()
+                .any(|a| matches!(a, GenericArg::Type(t) if self.release_loses(t))),
+            _ => self.holds_linear_value(ty),
+        }
+    }
+
     pub fn holds_linear_value(&self, ty: &Type) -> bool {
         if self.is_linear_value(ty) {
             return true;

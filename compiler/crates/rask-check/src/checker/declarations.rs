@@ -72,6 +72,53 @@ impl TypeChecker {
         }
     }
 
+    /// AT4 for the conformances a primitive has without an `extend` block
+    /// (`primitive_conformances`): `f64` is `Mul` by the compiler's say-so,
+    /// so its `Out` is `Mul`'s default, `Self`, which is `f64`. Nothing
+    /// filed one, so `T.Out` at `T = f64` had no answer: the checker called
+    /// it `f64.Out` and lowering made it a pointer, and `square(2.5)` came
+    /// back 6 (#1762). A binding a written `extend` filed stays.
+    pub(super) fn file_primitive_assoc_defaults(&mut self) {
+        let mut filed = Vec::new();
+        for name in super::type_table::PRIMITIVE_CONFORMANCE_TARGETS {
+            let (Some(id), Ok(prim)) =
+                (self.types.primitive_id(name), resolve_type_expr(&TypeExpr::named(*name), &self.types))
+            else {
+                continue;
+            };
+            for iface in crate::interfaces::primitive_conformances(&prim) {
+                let interface = TypeExpr::named(*iface);
+                let Some(TypeDef::Interface { assoc_types, .. }) =
+                    self.types.interface_decl(&interface).and_then(|i| self.types.get(i))
+                else {
+                    continue;
+                };
+                for a in assoc_types {
+                    let Some(default) = &a.default else { continue };
+                    let ty = if default.is_name("Self") {
+                        prim.clone()
+                    } else {
+                        match resolve_type_expr(default, &self.types) {
+                            Ok(ty) => ty,
+                            Err(_) => continue,
+                        }
+                    };
+                    filed.push((id, interface.clone(), a.name.clone(), ty));
+                }
+            }
+        }
+        // Filed under the exact conformance (`Mul<i64>` for `i64`): `i64`'s
+        // written `Mul<Duration>` answers a bare `Mul` lookup too, when it's
+        // the only one filed, and is no reason to leave this one out.
+        for (id, interface, assoc, ty) in filed {
+            let key = self.types.applied_conformance_key(&interface, &self.types.type_name(id));
+            let written = self.types.assoc_bindings.get(&(id, key)).is_some_and(|m| m.contains_key(&assoc));
+            if !written {
+                self.types.record_assoc_binding(id, &interface, &assoc, ty);
+            }
+        }
+    }
+
     /// type.generics/GT7: a type with more than one conformance of a generic
     /// interface keeps one method per conformance, filed under a name of its
     /// own (`render$0`, `render$1`, in declaration order). The declarations
@@ -1950,15 +1997,6 @@ impl TypeChecker {
 
         self.check_field_annotations(s);
 
-        // E19: a `@no_serialize` field never reaches the wire, so it can't
-        // disqualify the type from Encode/Decode.
-        let skipped_fields: Vec<String> = s
-            .fields
-            .iter()
-            .filter(|f| rask_ast::decl::field_attrs::is_skipped(&f.attrs))
-            .map(|f| f.name.clone())
-            .collect();
-
         // E13a: a field the wire form leaves out still needs a value on decode.
         // Its declared default (`type.structs/FD1`, FD6) or an `@default(expr)`
         // override supplies one; with neither there's nothing to build the
@@ -1966,10 +2004,7 @@ impl TypeChecker {
         let undecodable_fields: Vec<String> = s
             .fields
             .iter()
-            .filter(|f| {
-                f.visibility == rask_ast::decl::FieldVisibility::Private
-                    || rask_ast::decl::field_attrs::is_skipped(&f.attrs)
-            })
+            .filter(|f| !f.serialized())
             .filter(|f| {
                 f.default.is_none()
                     && rask_ast::decl::field_attrs::default_value(&f.attrs).is_none()
@@ -2016,7 +2051,6 @@ impl TypeChecker {
             copies,
             is_binary,
             private_fields,
-            skipped_fields,
             undecodable_fields,
             // ER42/L1: refined by `propagate_resource_linearity` after all
             // declarations are collected. @resource is the seed; transitive
@@ -3613,7 +3647,6 @@ impl TypeChecker {
                 if let Some(value) = self.constant_initializer_value(&c.init) {
                     self.const_values.insert(c.name.clone(), value);
                 }
-                self.const_spans.insert(c.name.clone(), decl.span);
 
             }
             DeclKind::Test(t) => {

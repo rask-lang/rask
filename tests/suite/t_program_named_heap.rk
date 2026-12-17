@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A program's own `Heap` is an ordinary name (#2274).
+//
+// The parser turned every `Heap(x)` into a heap allocation by its spelling,
+// before anything knew what `Heap` named. A program's `func Heap(n: i64)`
+// printed a pointer instead of `n + 1`, and a `struct Heap` built with
+// `Heap(n: 5)` was reported as an allocation never dropped. Nothing is
+// pre-imported, so the name is the program's unless it imports
+// `memory.Heap`.
+
+struct Heap {
+    n: i64
+}
+
+func bump(n: i64) -> i64 {
+    return n + 1
+}
+
+test "a struct named Heap is built like any struct" {
+    let h = Heap(n: 5)
+    assert h.n == 5
+}
+
+test "a struct named Heap passes by value" {
+    let h = Heap(n: bump(5))
+    assert h.n == 6
+}

@@ -214,12 +214,8 @@ impl Interpreter {
                     "serial_name".to_string(),
                     Value::String(Arc::new(Mutex::new(serial_name))),
                 );
-                // E19: @no_serialize excludes a field from serialization, in
-                // both directions.
-                fields.insert(
-                    "is_skipped".to_string(),
-                    Value::Bool(has_attr(&f.attrs, "no_serialize")),
-                );
+                // E13, E19: on the wire unless `private` or `@no_serialize`.
+                fields.insert("serialized".to_string(), Value::Bool(f.serialized()));
                 // E20/FD6: a declared default (`x: T = v`) or a decode-only
                 // @default(expr) makes the field optional during decode.
                 fields.insert(
@@ -336,7 +332,7 @@ fn variant_info(v: rask_mono::reflect::VariantFact) -> Value {
             // A payload has no visibility or wire annotations of its own.
             f.insert("is_public".to_string(), Value::Bool(true));
             f.insert("serial_name".to_string(), string_value(p.name));
-            f.insert("is_skipped".to_string(), Value::Bool(false));
+            f.insert("serialized".to_string(), Value::Bool(true));
             f.insert("has_default".to_string(), Value::Bool(p.has_default));
             info_struct("FieldInfo", f)
         })

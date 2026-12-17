@@ -2384,6 +2384,7 @@ impl<'a> FunctionBuilder<'a> {
                 // one, since the body expects Rask's (struct.c-interop/SR2).
                 let func_ref = ctx.func_refs.get(&crate::c_entry::c_entry_key(name))
                     .or_else(|| ctx.func_refs.get(name.as_str()))
+                    .or_else(|| ctx.func_refs.get(&crate::c_entry::extern_key(name)))
                     .ok_or_else(|| CodegenError::FunctionNotFound(name.clone()))?;
                 Ok(builder.ins().func_addr(types::I64, *func_ref))
             }
@@ -4102,9 +4103,13 @@ impl<'a> FunctionBuilder<'a> {
             let layout = ctx.struct_layouts.get(idx).ok_or_else(|| {
                 CodegenError::UnsupportedFeature("struct layout missing for ordering".into())
             })?;
-            layout.fields.iter()
-                .zip(ctx.field_types.struct_fields(idx as u32))
-                .map(|(f, ty)| (f.offset as i64, ty.clone()))
+            // `layout.fields` is in memory order, which the layout sorts by
+            // alignment; `struct_fields` follows it. The comparison has to go
+            // in declaration order, or `{temp: f32, count: u64}` compared
+            // `count` first and `<` disagreed with `compare` and `sort()`.
+            let tys = ctx.field_types.struct_fields(idx as u32);
+            layout.fields_in_declaration_order().into_iter()
+                .filter_map(|(slot, f)| tys.get(slot).map(|ty| (f.offset as i64, ty.clone())))
                 .collect()
         };
         Self::emit_lexicographic_cmp(builder, ctx, lhs, rhs, &parts)
@@ -4213,6 +4218,21 @@ impl<'a> FunctionBuilder<'a> {
         Ok(builder.block_params(merge)[0])
     }
 
+    /// The float total order as an unsigned i64 key, the same key as the
+    /// runtime's `rask_f64_order_key`: -0 below +0, every NaN equal and above
+    /// +inf. An f32 widens first; widening keeps the order.
+    fn emit_float_order_key(builder: &mut ClifFunctionBuilder, v: Value, lty: types::Type) -> Value {
+        let v = if lty == types::F32 { builder.ins().fpromote(types::F64, v) } else { v };
+        let bits = builder.ins().bitcast(types::I64, MemFlags::new(), v);
+        let negative = builder.ins().icmp_imm(IntCC::SignedLessThan, bits, 0);
+        let flipped = builder.ins().bnot(bits);
+        let raised = builder.ins().bor_imm(bits, i64::MIN);
+        let key = builder.ins().select(negative, flipped, raised);
+        let is_nan = builder.ins().fcmp(FloatCC::Unordered, v, v);
+        let nan_key = builder.ins().iconst(types::I64, 0xfff8_0000_0000_0000u64 as i64);
+        builder.ins().select(is_nan, nan_key, key)
+    }
+
     /// `(a > b) - (a < b)` as an i64.
     fn emit_signed_three_way(builder: &mut ClifFunctionBuilder, a: Value, b: Value) -> Value {
         let gt = builder.ins().icmp(IntCC::SignedGreaterThan, a, b);
@@ -4231,12 +4251,19 @@ impl<'a> FunctionBuilder<'a> {
         ty: &MirType,
     ) -> CodegenResult<Value> {
         match ty {
+            // `<` on a struct is its `compare` (ORD1), and `compare` on a float
+            // field is the total order (ORD3), not IEEE `<`. IEEE answered
+            // "neither" for a NaN field and called the structs equal, so
+            // `Circle(NaN) > Circle(1.0)` was false here and true everywhere
+            // else.
             MirType::F32 | MirType::F64 => {
                 let lty = mir_to_cranelift_type(ty)?;
                 let a = builder.ins().load(lty, MemFlags::new(), lhs, 0);
                 let b = builder.ins().load(lty, MemFlags::new(), rhs, 0);
-                let gt = builder.ins().fcmp(FloatCC::GreaterThan, a, b);
-                let lt = builder.ins().fcmp(FloatCC::LessThan, a, b);
+                let ka = Self::emit_float_order_key(builder, a, lty);
+                let kb = Self::emit_float_order_key(builder, b, lty);
+                let gt = builder.ins().icmp(IntCC::UnsignedGreaterThan, ka, kb);
+                let lt = builder.ins().icmp(IntCC::UnsignedLessThan, ka, kb);
                 let gt = builder.ins().uextend(types::I64, gt);
                 let lt = builder.ins().uextend(types::I64, lt);
                 Ok(builder.ins().isub(gt, lt))
@@ -4249,8 +4276,13 @@ impl<'a> FunctionBuilder<'a> {
                 let lty = mir_to_cranelift_type(ty)?;
                 let a = builder.ins().load(lty, MemFlags::new(), lhs, 0);
                 let b = builder.ins().load(lty, MemFlags::new(), rhs, 0);
-                let a = builder.ins().uextend(types::I64, a);
-                let b = builder.ins().uextend(types::I64, b);
+                // `uextend` from i64 to i64 isn't an instruction: the verifier
+                // rejected every function ordering a struct with a u64 field.
+                let (a, b) = if lty == types::I64 {
+                    (a, b)
+                } else {
+                    (builder.ins().uextend(types::I64, a), builder.ins().uextend(types::I64, b))
+                };
                 let gt = builder.ins().icmp(IntCC::UnsignedGreaterThan, a, b);
                 let lt = builder.ins().icmp(IntCC::UnsignedLessThan, a, b);
                 let gt = builder.ins().uextend(types::I64, gt);
@@ -4990,7 +5022,9 @@ impl<'a> FunctionBuilder<'a> {
         // Extern "C" call — use declared signature directly, no stdlib adaptation
         // EXCEPT for string-out-param functions where the C ABI uses an out-param
         // that the Rask source doesn't expose.
-        let func_ref = ctx.func_refs.get(&func.name)
+        // A declared extern, else a runtime symbol MIR calls the C way.
+        let func_ref = ctx.func_refs.get(&crate::c_entry::extern_key(&func.name))
+            .or_else(|| ctx.func_refs.get(&func.name))
             .ok_or_else(|| CodegenError::FunctionNotFound(func.name.clone()))?;
 
         // Read declared signature to get expected param types
@@ -5883,10 +5917,19 @@ impl<'a> FunctionBuilder<'a> {
 
             MirTerminatorKind::Switch { value, cases, default } => {
                 let raw_scrutinee = Self::lower_operand(builder, value, ctx)?;
-                // Extend to i64 if the scrutinee is a narrower type (e.g. u8 enum tag)
+                // Cases are i64, so a narrower scrutinee widens the way its
+                // type reads. A signed one sign-extends: an `i8` tag of -5 is
+                // 0xFB in its byte, and zero-extended it matched no case, so
+                // `enum Code: i8 { Neg = -5 }` fell through every match.
                 let scrutinee_val = {
                     let val_ty = builder.func.dfg.value_type(raw_scrutinee);
-                    if val_ty != types::I64 && val_ty.is_int() {
+                    let signed = matches!(
+                        Self::operand_mir_type(value, ctx.locals),
+                        Some(MirType::I8 | MirType::I16 | MirType::I32)
+                    );
+                    if val_ty != types::I64 && val_ty.is_int() && signed {
+                        builder.ins().sextend(types::I64, raw_scrutinee)
+                    } else if val_ty != types::I64 && val_ty.is_int() {
                         builder.ins().uextend(types::I64, raw_scrutinee)
                     } else {
                         raw_scrutinee
@@ -7024,7 +7067,7 @@ impl<'a> FunctionBuilder<'a> {
         match kind {
             ContainerKind::Vec => "rask_vec_free",
             ContainerKind::Map => "rask_map_free",
-            ContainerKind::Rack => "rask_rack_free",
+            ContainerKind::Rack(_) => "rask_rack_free",
             ContainerKind::Handle(release) => release,
         }
     }
@@ -7654,7 +7697,7 @@ impl<'a> FunctionBuilder<'a> {
         let ss = LocalSlot::plain(builder.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot, want.bytes(), 4,
         )));
-        ss.store(builder, val, 0);
+        ss.store(builder, stored, 0);
         ss.addr(builder, 0)
     }
 

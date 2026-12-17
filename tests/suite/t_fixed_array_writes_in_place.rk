@@ -8,6 +8,8 @@
 // element (an index on the left of `=`, a `mutate self` receiver, `for
 // mutate`, `with`, a path through a Heap) read the element into a temporary
 // and wrote to that. They all take the element's address now.
+import memory.Heap
+
 
 struct Pt {
     public x: i64

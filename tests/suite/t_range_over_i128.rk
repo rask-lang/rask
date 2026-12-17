@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// A range whose bounds are 128-bit integers.
-//
-// The interpreter's range holds its bounds as i64 and refuses anything else
-// ("range start must be int, got i128"), so a loop over an i128 or u128 range
-// stops there while native runs it.
+// A range whose bounds are 128-bit integers. The interpreter used to refuse
+// one ("range start must be int, got i128") while native ran it (#1619).
 
 test "a loop over an i128 range" {
     let lo: i128 = 3
@@ -22,4 +19,27 @@ test "a loop over a u128 range" {
         n = n + i
     }
     assert n == 6
+}
+
+test "a stepped, reversed and unbounded i128 range" {
+    let hi: i128 = 10
+    mut stepped: i128 = 0
+    for i in (0..hi).step(3) {
+        stepped = stepped + i
+    }
+    assert stepped == 18
+    mut first: i128 = -1
+    for i in (0..hi).rev() {
+        first = i
+        break
+    }
+    assert first == 9
+    mut last: i128 = 0
+    for i in (hi..) {
+        last = i
+        if i == 12 {
+            break
+        }
+    }
+    assert last == 12
 }

@@ -999,6 +999,27 @@ fn kept_whole(frame: &Frame, root: LocalId) -> Option<KeptWhole> {
     captured.then_some(KeptWhole::Capture)
 }
 
+/// `mut body = req.body` took the field out of `req`: refused where `req`
+/// isn't the frame's to take apart (`kept_whole`), since the caller or the
+/// container would see the hole. `part_moves` checks the owned case.
+fn bound_takes(frame: &Frame) -> Vec<Finding> {
+    let func = frame.func;
+    let mut out = Vec::new();
+    for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
+        let MirStmtKind::Call { dst: Some(d), func: callee, args } = &stmt.kind else { continue };
+        if callee.name != crate::runtime_ops::FIELD_TAKE {
+            continue;
+        }
+        let Some(view) = func.field_moves.get(d).and_then(|m| m.bound.as_ref()) else { continue };
+        let (Some(MirOperand::Local(a)), Some(MirOperand::Constant(MirConst::Int(n)))) = (args.first(), args.get(1)) else { continue };
+        let kept = if frame.place(*a).through { Some(KeptWhole::Other) } else { kept_whole(frame, frame.written(*a, 0, *n as u32).root) };
+        if let Some(kept) = kept {
+            out.push(Finding::ViewMutable { view: view.clone(), kept: Some(kept) });
+        }
+    }
+    out
+}
+
 /// A field view whose hand-off moves the field out of a value this frame
 /// owns, leaving the rest of the value where it is (mem.ownership/O12).
 fn moves_a_part(frame: &Frame, v: LocalId) -> bool {
@@ -1659,6 +1680,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     found.extend(deleting::held_nodes(&frame, program, modes));
     found.extend(dead_links::check(&frame, program, modes));
     found.extend(node_writes::check(&frame, program, modes));
+    found.extend(bound_takes(&frame));
     if func.views.is_empty() {
         return found;
     }
@@ -1666,7 +1688,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
 
     for view in func.views.values() {
         if view.mutable && matches!(view.kind, ViewKind::Element { .. } | ViewKind::Field) {
-            found.push(Finding::ViewMutable { view: view.clone() });
+            found.push(Finding::ViewMutable { view: view.clone(), kept: None });
         }
     }
     // `with rows[0] as r { r.tags.get(0) }`: the block's value would go on

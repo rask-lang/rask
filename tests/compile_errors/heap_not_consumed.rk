@@ -8,6 +8,8 @@
 //
 // `Heap<T>` erases to `T` in the checker so HP5's transparency works, so there's
 // no type here to look at — the `own` in the source is the signal.
+import memory.Heap
+
 
 struct Node {
     public v: i64

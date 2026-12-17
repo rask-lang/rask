@@ -44,7 +44,7 @@ pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConvers
 pub use type_table::{primitive_spelling, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook};
 pub use operators::{operator_interface, OperatorTarget};
 pub use inference::{TypeConstraint, InferenceContext};
-pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, MapKeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch};
+pub use errors::{ArgProblem, HoldsItself, WireHookProblem, TypeError, TypeArgSite, MapKeyFix, InvalidCastClass, IndexErrorKind, InterfaceBoundContext, KeptBy, TwoBranch, FreeConversion};
 pub use parse_type::resolve_type_expr;
 
 pub use generics::{bind_header_pattern, bind_header_patterns, header_pattern_names};
@@ -298,7 +298,7 @@ pub struct TypeChecker {
     /// Each method call's argument nodes, in order. Method arguments are
     /// checked as types inside the solver; this is how a coercion decided
     /// there finds the expression it applies to.
-    pub(super) method_call_args: HashMap<NodeId, Vec<NodeId>>,
+    pub(super) method_call_args: HashMap<NodeId, Vec<(NodeId, rask_ast::Span)>>,
     /// A collection filling a `Sequence<E>` slot (SEQ48): value node → the
     /// node of the `as_sequence()` call that wraps it.
     pub(super) sequence_coercions: HashMap<NodeId, NodeId>,
@@ -324,6 +324,8 @@ pub struct TypeChecker {
     /// A generic function named as a value (`v.map(keep)`, `let f = keep`) is
     /// an instantiation too, recorded under the name's own NodeId.
     pub(super) pending_call_type_args: Vec<(NodeId, Vec<(String, Type)>)>,
+    /// `TypedProgram::module_function_values`.
+    pub(super) module_function_values: HashMap<NodeId, type_defs::ModuleFunctionValue>,
     /// The callee name of the call being checked. A generic function in call
     /// position is instantiated by the call; anywhere else, by its own node.
     pub(super) callee_ident: Option<NodeId>,
@@ -608,8 +610,6 @@ pub struct TypeChecker {
     /// pattern with a known value counts as that literal for dead arms and
     /// bool coverage (type.enums/PM9).
     pub(super) const_values: HashMap<String, rask_ast::expr::Literal>,
-    /// Where each module constant is declared, for the package it belongs to.
-    pub(super) const_spans: HashMap<String, rask_ast::Span>,
     /// The module constants an annotation argument may name (type.annotations/AN3).
     pub(super) annotation_consts: HashMap<String, annotations::ConstArg>,
     /// D2: `discard` on a Copy type, checked after literal defaulting.
@@ -797,6 +797,7 @@ impl TypeChecker {
             borrow_stack: Vec::new(),
 
             pending_call_type_args: Vec::new(),
+            module_function_values: HashMap::new(),
             callee_ident: None,
             written_method_type_args: HashMap::new(),
             pending_interface_elem_coercions: Vec::new(),
@@ -866,7 +867,6 @@ impl TypeChecker {
             pending_literals: Vec::new(),
             pattern_literals: std::collections::HashSet::new(),
             const_values: HashMap::new(),
-            const_spans: HashMap::new(),
             annotation_consts: HashMap::new(),
             pending_discards: Vec::new(),
             pending_match_wildcards: Vec::new(),
@@ -963,6 +963,7 @@ impl TypeChecker {
             })
             .collect();
         self.collect_type_declarations(decls);
+        self.file_primitive_assoc_defaults();
         self.file_conformance_methods();
         self.extern_c_fns = decls
             .iter()
@@ -1406,6 +1407,7 @@ impl TypeChecker {
             node_types,
             call_type_args,
             call_targets,
+            module_function_values: std::mem::take(&mut self.module_function_values),
             operator_targets: std::mem::take(&mut self.operator_targets),
             literal_conversions: std::mem::take(&mut self.literal_conversions),
             conformance_calls: std::mem::take(&mut self.conformance_calls),
@@ -1573,9 +1575,36 @@ impl TypeChecker {
 /// they mean before anything reads the program. Both backends run these
 /// declarations, so this is one rewrite instead of one per backend.
 fn drop_module_qualifiers(resolved: ResolvedProgram, decls: &mut [Decl]) -> ResolvedProgram {
+    heap_calls_allocate(&resolved, decls);
     let resolved = call_module_functions_bare(resolved, decls);
     strip_module_from_patterns(&resolved, decls);
     resolved
+}
+
+/// `Heap(x)` allocates when its `Heap` is `memory.Heap`, and is an ordinary
+/// call when the program declared a `Heap` of its own (#2274). The parser
+/// can't tell them apart, so the resolver's answer decides here, before any
+/// pass reads the call.
+fn heap_calls_allocate(resolved: &ResolvedProgram, decls: &mut [Decl]) {
+    use rask_ast::expr::{Expr, ExprKind};
+    use rask_resolve::{BuiltinTypeKind, SymbolKind};
+
+    struct Allocations<'a>(&'a ResolvedProgram);
+    impl rask_ast::rewrite::Rewrite for Allocations<'_> {
+        fn expr(&mut self, e: &mut Expr) {
+            let ExprKind::Call { func, .. } = &e.kind else { return };
+            let is_builtin = self
+                .0
+                .resolutions
+                .get(&func.id)
+                .and_then(|sym| self.0.symbols.get(*sym))
+                .is_some_and(|s| matches!(s.kind, SymbolKind::BuiltinType { builtin: BuiltinTypeKind::Heap }));
+            if is_builtin {
+                e.make_heap_allocation();
+            }
+        }
+    }
+    rask_ast::rewrite::rewrite_decls(decls, &mut Allocations(resolved));
 }
 
 /// `async.cancelled()` becomes `cancelled()`: a free function a module
@@ -1723,6 +1752,7 @@ pub fn typecheck(
     checker.types.stdlib_mode = true;
     checker.collect_type_declarations(stdlib_decls);
     checker.types.stdlib_mode = false;
+    checker.file_primitive_assoc_defaults();
     // The stdlib's bodies are compiled into every program, so they're checked
     // with it. Without that, everything downstream sees them as untyped and
     // lowering has to guess what a call inside them refers to (#425).

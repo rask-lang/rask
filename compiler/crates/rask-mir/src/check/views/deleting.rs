@@ -45,7 +45,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     };
     let links = Links::of(frame);
     let identified = |l: LocalId| links.origin(l).is_some();
-    let is_rack = |l: LocalId| matches!(ty(l), Some(MirType::Container(ContainerKind::Rack)));
+    let is_rack = |l: LocalId| matches!(ty(l), Some(MirType::Container(ContainerKind::Rack(_))));
     let mut found = Vec::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         let MirStmtKind::Call { func: f, args, .. } = &stmt.kind else { continue };
@@ -165,7 +165,7 @@ pub(super) fn held_nodes(frame: &Frame, program: &Program, modes: &Modes) -> Vec
             let arg = |i: usize| args.get(i).and_then(uses::operand_local);
             let shape = f.shape;
             let clears = shape.is_some_and(|s| s.empties())
-                && arg(0).is_some_and(|r| matches!(func.local_ty(r), Some(MirType::Container(ContainerKind::Rack))));
+                && arg(0).is_some_and(|r| matches!(func.local_ty(r), Some(MirType::Container(ContainerKind::Rack(_)))));
             let deletes = shape.is_some_and(|s| s.shrinks())
                 && (0..args.len()).any(|i| arg(i).is_some_and(|l| is_link(l) && keeps_arg(modes, f, i) && links.may_alias(l, node)));
             let forwards = program
