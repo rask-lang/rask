@@ -34,10 +34,10 @@ so column order in the file doesn't matter. Rename with the field annotation
 
 <!-- test: skip -->
 ```rask
-let file = try fs.open("sales.csv")
+mut file = try fs.open("sales.csv")
 ensure file.close()
 
-for row in csv.stream<Sale>(file) {
+for row in csv.stream<Sale>(mutate file) {
     let sale = try row
     process(sale)
 }
@@ -76,7 +76,7 @@ is already in memory, so a `Vec` costs nothing `decode` doesn't. Streaming is
 extend csv {
     func decode<T: Decode>(text: string, delimiter: char = ',', quote: char = '"', headers: bool = true) -> Vec<T> or CsvError
     func encode<T: Encode>(records: Vec<T>, delimiter: char = ',', quote: char = '"', headers: bool = true) -> string
-    func stream<T: Decode, R: Reader>(source: R, delimiter: char = ',', quote: char = '"', headers: bool = true) -> Sequence<T or CsvError>
+    func stream<T: Decode, R: Reader>(mutate source: R, delimiter: char = ',', quote: char = '"', headers: bool = true) -> Sequence<T or CsvError>
     func rows(text: string, delimiter: char = ',', quote: char = '"') -> Vec<Vec<string>> or CsvError
     func write_rows(rows: Vec<Vec<string>>, delimiter: char = ',', quote: char = '"') -> string
 }
@@ -201,4 +201,4 @@ file is genuinely ragged, `rows` hands you exactly what's there.
 
 - `std.encoding` — the `Encode`/`Decode` derivation this is built on
 - `std.json` — same typed shape for a different format
-- `std.io` — `stream` takes anything implementing `Reader`
+- `std.io` — `stream` reads from anything implementing `Reader`, through `mutate` since reading moves its cursor; the sequence borrows the source, so iterate it before the source goes
