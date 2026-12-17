@@ -300,6 +300,7 @@ static inline int rask_owned_guard(const char *elem, const int32_t *entries, int
 // entry decides whether the entries after it apply, so the walk has to be able
 // to skip and cannot be a loop over the single-entry calls above.
 void rask_owned_release_all(char *elem, const int32_t *entries, int64_t count);
+void rask_owned_release(char *elem, int32_t entry);
 // Free a handle through its stdlib type's declared release, by its index in
 // `RASK_HANDLE_RELEASES`. Null handles and unknown indexes do nothing.
 void rask_handle_release(int64_t index, void *handle);
@@ -640,6 +641,23 @@ void        rask_print_i128(RaskI128 val);
 void        rask_print_u128(RaskU128 val);
 void        rask_eprint_i128(RaskI128 val);
 void        rask_eprint_u128(RaskU128 val);
+// The print family codegen calls for `print`/`println` (runtime.c).
+void        rask_print_i64(int64_t val);
+void        rask_print_bool(int8_t val);
+void        rask_print_f64(double val);
+void        rask_print_f32(float val);
+void        rask_print_char(int32_t codepoint);
+void        rask_print_u64(uint64_t val);
+void        rask_print_string(const RaskStr *s);
+void        rask_print_newline(void);
+void        rask_eprint_i64(int64_t val);
+void        rask_eprint_bool(int8_t val);
+void        rask_eprint_f64(double val);
+void        rask_eprint_f32(float val);
+void        rask_eprint_char(int32_t codepoint);
+void        rask_eprint_u64(uint64_t val);
+void        rask_eprint_string(const RaskStr *s);
+void        rask_eprint_newline(void);
 void        rask_assert_fail_cmp_i128(RaskI128 left, RaskI128 right,
                                       const char *op, const char *file,
                                       int32_t line, int32_t col);
@@ -1111,6 +1129,11 @@ int32_t     rask_libc_mkdir_or_dir(const char *path, uint32_t mode);
 RaskVec    *rask_file_lines(int64_t file);
 
 // ─── IO module ──────────────────────────────────────────────
+// Raw file-descriptor I/O (runtime.c).
+int64_t     rask_io_open(const char *path, int64_t flags, int64_t mode);
+int64_t     rask_io_close(int64_t fd);
+int64_t     rask_io_read(int64_t fd, void *buf, int64_t len);
+int64_t     rask_io_write(int64_t fd, const void *buf, int64_t len);
 int64_t     rask_io_read_line(RaskStr *out, RaskStr *err_out);
 int64_t     rask_io_write_string(int64_t fd, int64_t str_ptr);
 int64_t     rask_io_std_write_text(int64_t which, int64_t str_ptr);
@@ -1162,11 +1185,6 @@ void    rask_net_remote_addr(RaskStr *out, int64_t fd);
 void    rask_net_local_addr(RaskStr *out, int64_t fd);
 int8_t  rask_net_is_invalid(int64_t handle);
 int8_t  rask_net_is_unresolved(int64_t handle);
-
-// ─── Filesystem metadata ────────────────────────────────────
-int64_t rask_metadata_size(int64_t meta_ptr);
-int64_t rask_metadata_accessed(int64_t meta_ptr);
-int64_t rask_metadata_modified(int64_t meta_ptr);
 
 // ─── Process ────────────────────────────────────────────────
 void    rask_exit(int64_t code);
@@ -1380,6 +1398,13 @@ void rask_check_fail(const char *msg);
 #define RASK_TEST_SKIPPED 2
 int rask_test_call(void (*fn)(void), char **error_msg, int *expects_fail);
 const char *rask_test_record_mark(void);
+// The test and benchmark runners codegen emits (test.c, bench.c).
+void rask_test_start(void);
+int  rask_test_run(void (*fn)(void), const char *name);
+void rask_test_skip(const char *reason);
+void rask_test_skip_flag(void);
+void rask_test_expect_fail(void);
+void rask_bench_run(void (*fn)(void), const char *name);
 void rask_test_json_escaped(const char *s);
 
 // Claims (type.claims). `claims.input<T>` lowers to a shape of T and a call

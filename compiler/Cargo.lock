@@ -1550,7 +1550,6 @@ dependencies = [
 name = "rask-interp"
 version = "0.7.0"
 dependencies = [
- "cc",
  "indexmap",
  "libc",
  "rask-ast",
@@ -1564,6 +1563,7 @@ dependencies = [
  "rask-mono",
  "rask-parser",
  "rask-resolve",
+ "rask-runtime-sys",
  "rask-stdlib",
  "rask-types",
  "thiserror 1.0.69",
@@ -1711,6 +1711,13 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "tokio",
+]
+
+[[package]]
+name = "rask-runtime-sys"
+version = "0.7.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

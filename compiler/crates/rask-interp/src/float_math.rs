@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //! Float functions that aren't exact: the runtime's `math.c`, linked in by
-//! `build.rs`, so the interpreter computes the bits native code does
+//! `rask-runtime-sys`, so the interpreter computes the bits native code does
 //! (`determinism/D12`). Rust's `f64::sin` is the platform's libm, which differs
 //! between machines in the last bit.
 //!
@@ -9,6 +9,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
+    use rask_runtime_sys as _;
+
     unsafe extern "C" {
         fn math_sin(x: f64) -> f64;
         fn math_cos(x: f64) -> f64;
