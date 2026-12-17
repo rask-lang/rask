@@ -627,6 +627,9 @@ impl<'a> Frame<'a> {
             {
                 vec![op]
             }
+            // Moved into a struct, tuple or optional being built, or into a
+            // field: the new value owns it, and frees it when it goes.
+            MirStmtKind::Store { value, .. } => vec![value],
             _ => Vec::new(),
         };
         ops.into_iter().filter_map(uses::operand_local).filter_map(|l| self.whole(l)).collect()
@@ -1908,13 +1911,17 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
         }
     }
     // Where a variable is given away whole, so the finding can say so.
-    let given_at: HashMap<Span, Vec<LocalId>> = func
-        .blocks
-        .iter()
-        .flat_map(|b| &b.statements)
-        .map(|s| (s.span, frame.gives_whole(s, modes)))
-        .filter(|(_, g)| !g.is_empty())
-        .collect();
+    // One line can lower to several statements (`let o: Vec? = rows` builds
+    // the optional, then names it), so every statement at a span counts.
+    let mut given_at: HashMap<Span, (Vec<LocalId>, bool)> = HashMap::new();
+    for s in func.blocks.iter().flat_map(|b| &b.statements) {
+        let g = frame.gives_whole(s, modes);
+        if !g.is_empty() {
+            let e = given_at.entry(s.span).or_default();
+            e.0.extend(g);
+            e.1 |= matches!(s.kind, MirStmtKind::Drop { .. });
+        }
+    }
     let mut seen = BTreeSet::new();
     for (bi, e) in entry.iter().enumerate() {
         let Some(e) = e else { continue };
@@ -1930,10 +1937,10 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
                 if view.bound.is_none() {
                     view.bound = frame.name_of(reader).map(|n| (n, view.at));
                 }
-                let given = given_at
-                    .get(&write)
-                    .and_then(|g| g.iter().find(|g| frame.roots(v).contains(g)))
-                    .and_then(|g| frame.name_of(*g));
+                let given = given_at.get(&write).and_then(|(g, freed)| {
+                    let g = g.iter().find(|g| frame.roots(v).contains(g))?;
+                    Some(Gone { what: frame.name_of(*g)?, freed: *freed })
+                });
                 found.push(Finding::ViewReplaced { view, at: write, given });
             }
         });

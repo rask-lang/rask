@@ -789,16 +789,27 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("a binding of an element that isn't Copy is a view: it reads the element where the collection keeps it. The checker doesn't tell one index from another, so a write to any element of the collection while the view lives could be a write under it [mem.borrowing/E4, S5]".to_string())
             }
 
-            ViewOutlivedReplace { name, path, viewed_at, given: Some(owner), .. } => {
-                Diagnostic::error(format!("`{}` given away while `{}` views `{}`", owner, name, path))
+            ViewOutlivedReplace { name, path, viewed_at, element, given: Some(gone) } => {
+                let owner = &gone.what;
+                let (verb, does) = if gone.freed { ("freed", "frees") } else { ("given away", "gives away") };
+                let (viewed, what_goes, reads) = if *element {
+                    (format!("an element of `{}`", path), "its elements".to_string(), "one of them")
+                } else {
+                    (format!("`{}`", path), format!("`{}`", path), "it")
+                };
+                Diagnostic::error(format!("`{}` {} while `{}` views {}", owner, verb, name, viewed))
                     .with_code("E0958")
-                    .with_primary(self.span, format!("this gives `{}` away, and `{}` with it, while `{}` still reads it", owner, path, name))
-                    .with_secondary(*viewed_at, format!("`{}` views `{}` until its block ends", name, path))
+                    .with_primary(self.span, format!("this {} `{}`, and {} with it, while `{}` still reads {}", does, owner, what_goes, name, reads))
+                    .with_secondary(*viewed_at, format!("`{}` views {} until its block ends", name, viewed))
                     .with_fix(format!(
-                        "finish with `{n}` before giving `{o}` away, or keep a separate value with `let {n} = {p}.clone()`",
-                        n = name, o = owner, p = path
+                        "finish with `{n}` before this line, or make `{n}` its own value with `.clone()` where it's bound",
+                        n = name
                     ))
-                    .with_why("a field read is a view of storage the struct still holds, valid until its block ends. Giving the struct away hands that storage to its new owner, which can free it while the view still reads it [mem.borrowing/S1]".to_string())
+                    .with_why(if *element {
+                        "binding an element that isn't Copy makes a view: it reads the element where the collection keeps it, until its block ends. Freeing the collection, or handing it to a new owner that can free it, takes that storage away while the view still reads it [mem.borrowing/S1]".to_string()
+                    } else {
+                        "a field read is a view of storage the struct still holds, valid until its block ends. Freeing the struct, or handing it to a new owner that can free it, takes that storage away while the view still reads it [mem.borrowing/S1]".to_string()
+                    })
             }
 
             ViewOutlivedReplace { name, path, viewed_at, element: false, given: None } => {

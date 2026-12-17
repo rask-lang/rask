@@ -261,9 +261,9 @@ pub enum OwnershipErrorKind {
         /// The view is of an element (`rows[i]`, `rows.get(i)!`, a pick),
         /// and the write reaches some element of the same collection.
         element: bool,
-        /// The variable holding `path` given away whole (`discard b`,
-        /// `keep.push(b)`) rather than `path` written over.
-        given: Option<String>,
+        /// The variable holding `path` freed or given away whole
+        /// (`discard b`, `keep.push(b)`) rather than `path` written over.
+        given: Option<crate::check::views::Gone>,
     },
 
     /// mem.ownership/O12, O13: a part moved out of a value read, or the
