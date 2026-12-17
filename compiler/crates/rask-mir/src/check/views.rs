@@ -1671,6 +1671,28 @@ fn box_holder_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<
         // A box view, this one or one it was read from: its own storage,
         // not what holds it.
         let is_part = |l: LocalId| frame.view_in(l).is_some_and(|w| func.box_scopes.contains_key(&w));
+        // `cur = *n`: the box's contents move into the new value. Only into
+        // a place known exactly: `xs[0] = *n` with `n` read out of `xs[1]`
+        // puts the box somewhere else and frees the old one.
+        let walks = |stmt: &crate::MirStmt| match &stmt.kind {
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(x)) } => {
+                taken_from.get(x) == Some(v) && !frame.place(*dst).dynamic && !frame.containers.contains_key(dst)
+            }
+            MirStmtKind::Store { addr, value: MirOperand::Local(x), .. } => {
+                taken_from.get(x) == Some(v) && !frame.place(*addr).dynamic && !frame.containers.contains_key(addr)
+            }
+            _ => false,
+        };
+        // A walk into a field (`self.items = *next`) frees the old value
+        // first, on the same line. The contents were already taken out of
+        // the box, so that free gives back only the empty box: part of the
+        // walk, not a change under `n`.
+        let walk_lines: Vec<Span> = body
+            .iter()
+            .filter_map(|&(b, i)| index.get(&b).and_then(|&bi| func.blocks[bi].statements.get(i)))
+            .filter(|s| walks(s))
+            .map(|s| s.span)
+            .collect();
         let mut walked: Option<Span> = None;
         for &(b, i) in body {
             let Some(stmt) = index.get(&b).and_then(|&bi| func.blocks[bi].statements.get(i)) else { continue };
@@ -1688,18 +1710,7 @@ fn box_holder_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<
                 }
                 continue;
             }
-            // Only into a place known exactly: `xs[0] = *n` with `n` read out
-            // of `xs[1]` puts the box somewhere else and frees the old one.
-            let walks = match &stmt.kind {
-                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(x)) } => {
-                    taken_from.get(x) == Some(v) && !frame.place(*dst).dynamic && !frame.containers.contains_key(dst)
-                }
-                MirStmtKind::Store { addr, value: MirOperand::Local(x), .. } => {
-                    taken_from.get(x) == Some(v) && !frame.place(*addr).dynamic && !frame.containers.contains_key(addr)
-                }
-                _ => false,
-            };
-            if walks {
+            if walks(stmt) {
                 walked = Some(stmt.span);
                 continue;
             }
@@ -1724,6 +1735,9 @@ fn box_holder_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<
                 _ => None,
             };
             let change = change.or_else(|| {
+                if matches!(stmt.kind, MirStmtKind::ReleaseSlot { .. }) && walk_lines.contains(&stmt.span) {
+                    return None;
+                }
                 let at = match &stmt.kind {
                     MirStmtKind::ReleaseSlot { addr, .. } => Some(*addr),
                     MirStmtKind::Call { func: callee, args, .. } if callee.name == crate::runtime_ops::FIELD_TAKE => {

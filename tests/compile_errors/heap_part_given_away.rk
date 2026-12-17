@@ -211,6 +211,22 @@ func bad_link_copy_replaces() {
     }
 }
 
+// --- a walk into a field still can't drop a sibling box ---
+struct Perch {
+    public t: Twig
+}
+
+func bad_field_walk_drops_sibling() {
+    mut h = Perch(t: Twig(label: "p", a: Heap(Twig(label: "a", a: none, b: none)), b: Heap(Twig(label: "b", a: none, b: none))))
+    if h.t.b? as y {
+        if h.t.a? as x {
+            // ERROR: cannot replace `h.t` while `y` reads a box inside it [E0957]
+            h.t = *x
+            println(y.label)
+        }
+    }
+}
+
 // --- what is fine: reading it where it is ---
 func good_read() {
     let second = Heap(Step(label: "b", next: none))
@@ -274,6 +290,41 @@ func good_two_step_walk() {
         }
     }
     eat(cur)
+}
+
+// --- a walk into a field: the old value goes, its box's contents stay ---
+func good_field_walk() {
+    mut h = Perch(t: Twig(label: "a", a: Heap(Twig(label: "b", a: none, b: none)), b: none))
+    loop {
+        println(h.t.label)
+        if h.t.a? as n {
+            h.t = *n
+        } else {
+            break
+        }
+    }
+}
+
+enum Pile {
+    Empty
+    Top(i64, Heap<Pile>)
+}
+
+struct Stack {
+    public items: Pile
+}
+
+extend Stack {
+    // popping through `self` is the same walk
+    func pop(mutate self) -> i64? {
+        match self.items {
+            Pile.Top(v, rest) => {
+                self.items = *rest
+                return v
+            }
+            Pile.Empty => return none
+        }
+    }
 }
 
 func main() {}
