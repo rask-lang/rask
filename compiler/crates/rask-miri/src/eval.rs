@@ -158,6 +158,9 @@ impl MiriEngine {
     /// Execute a single MIR statement.
     fn eval_stmt(&mut self, stmt: &MirStmt) -> Result<(), MiriError> {
         match &stmt.kind {
+            // The free pass removes these once it has placed their releases.
+            MirStmtKind::ScopeEnd { .. } => {}
+
             MirStmtKind::Assign { dst, rvalue } => {
                 let dst_ty = self.stack.current()?.local_type(*dst).cloned();
                 let value = self.eval_rvalue(rvalue, dst_ty.as_ref())?;

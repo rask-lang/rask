@@ -123,6 +123,8 @@ fn visit_stmt_named<'a>(stmt: &'a MirStmt, f: &mut impl FnMut(Named<'a>)) {
         | MirStmtKind::Drop { local }
         | MirStmtKind::RcIncContents { local, .. } => f(Named::Local(*local)),
         MirStmtKind::ReleaseSlot { addr, .. } => f(Named::Local(*addr)),
+        // Where names end, not a read of them.
+        MirStmtKind::ScopeEnd { .. } => {}
         // Bookkeeping: an arm copies the value into the frame's unwind record
         // and nothing reads it there but a panic. Counted as a read, every
         // analysis that treats an unknown reader as a keeper would stop
@@ -184,6 +186,8 @@ fn visit_stmt_mentions(stmt: &MirStmt, f: &mut impl FnMut(LocalId)) {
         MirStmtKind::UnwindArm { value, .. } => f(*value),
         MirStmtKind::ZeroAggregate { local } => f(*local),
         MirStmtKind::Guarded { body, .. } => body.iter().for_each(|s| visit_stmt_mentions(s, f)),
+        // A marker the free pass removes: it needs no storage for what it names.
+        MirStmtKind::ScopeEnd { .. } => {}
         MirStmtKind::Store { .. }
         | MirStmtKind::ResourceConsume { .. }
         | MirStmtKind::EnsurePush { .. }
@@ -331,6 +335,8 @@ pub fn visit_stmt_use_locals_mut(
         // released through the value instead — through a vector's handle,
         // for a loop body that wrote a new vector over a captured one.
         MirStmtKind::ReleaseSlot { addr, .. } => f(addr, UseKind::AddressOf),
+        // Not a read: a load inserted for it would read a value already gone.
+        MirStmtKind::ScopeEnd { .. } => {}
         // Not a read (see `visit_stmt_uses`), but it names the storage, so a
         // pass that moves the aggregate to another local moves this too.
         MirStmtKind::ZeroAggregate { local } => f(local, UseKind::Value),

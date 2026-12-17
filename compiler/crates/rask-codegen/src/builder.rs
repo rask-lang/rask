@@ -1463,6 +1463,9 @@ impl<'a> FunctionBuilder<'a> {
                 builder.ins().call(*free_ref, &[val]);
             }
 
+            // The free pass removes these once it has placed their releases.
+            MirStmtKind::ScopeEnd { .. } => {}
+
             MirStmtKind::Drop { local } => {
                 // The type says what the value owns and where. The walk reads
                 // a value out of a slot, so a word-sized one (a container

@@ -239,6 +239,13 @@ pub enum MirStmtKind {
     Drop {
         local: LocalId,
     },
+    /// The variables of a block scope end here: the closing brace of a
+    /// block, or where an inlined callee returned. Not a read of them. The
+    /// free pass releases what only these held, then removes the marker, so
+    /// nothing after it sees one.
+    ScopeEnd {
+        locals: Vec<LocalId>,
+    },
     /// Take a reference to everything an aggregate holds, for a copy of it
     /// that is about to be handed to a keeper.
     ///

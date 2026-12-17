@@ -472,6 +472,11 @@ fn rename_stmt(
         | MirStmtKind::MovedOut { local: addr } => {
             *addr = current_version(*addr, version_stack, num_orig_locals);
         }
+        MirStmtKind::ScopeEnd { locals } => {
+            for l in locals.iter_mut() {
+                *l = current_version(*l, version_stack, num_orig_locals);
+            }
+        }
         MirStmtKind::Guarded { .. } => unreachable!("a release pass expands its guarded releases before it returns"),
         MirStmtKind::EnsureHookRegister { captures, .. } => {
             for cap in captures.iter_mut() {

@@ -84,6 +84,12 @@ pub fn insert_frees(
         insert_for_function(func, &program);
     }
     leave_task_captures_to_the_body(fns);
+    // Scope ends have placed their releases; nothing after this reads them.
+    for func in fns.iter_mut() {
+        for block in &mut func.blocks {
+            block.statements.retain(|s| !matches!(s.kind, MirStmtKind::ScopeEnd { .. }));
+        }
+    }
 }
 
 /// A task block owns what it captured (conc.async/S6): the body frees each

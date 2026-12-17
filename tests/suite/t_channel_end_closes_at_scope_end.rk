@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A channel end given away closes where its new owner's scope ends, not
+// when the caller returns. Native used to keep it open until the end of
+// `main`, so a drain loop waiting for the sender to close hung (#2178), and
+// a send to a dropped receiver succeeded (#2095).
+
+import async.{Receiver, Sender}
+
+func drain(rx: Receiver<i64>) -> i64 {
+    mut total = 0
+    while rx.receive() is i64 as m {
+        total += m
+    }
+    return total
+}
+
+struct Holder { tx: Sender<i64> }
+
+func send_one(take h: Holder) {
+    h.tx.send(1) catch _ => panic("send")
+}
+
+func swallow<T>(take x: T) {
+}
+
+func drop_rx(take r: Receiver<i64>) {
+}
+
+test "a sender taken inside a struct closes when the taker returns" {
+    let (tx, rx) = Channel<i64>.buffered(16)
+    send_one(Holder(tx: tx))
+    assert drain(rx) == 1
+}
+
+test "a sender moved into a block closes at the block's end" {
+    let (tx, rx) = Channel<i64>.buffered(16)
+    {
+        let s = tx
+        s.send(8) catch _ => panic("send")
+    }
+    assert drain(rx) == 8
+}
+
+test "a sender taken by a generic function closes when it returns" {
+    let (tx, rx) = Channel<i64>.buffered(16)
+    swallow(tx)
+    assert drain(rx) == 0
+}
+
+test "sending to a receiver that was taken and dropped fails" {
+    let (tx, rx) = Channel<i64>.buffered(4)
+    drop_rx(rx)
+    mut failed = false
+    tx.send(1) catch _ => { failed = true }
+    assert failed
+}

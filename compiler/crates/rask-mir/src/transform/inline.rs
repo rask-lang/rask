@@ -20,6 +20,8 @@
 
 use std::collections::HashMap;
 
+use rask_ast::ty::ParamMode;
+
 use crate::analysis::call_graph::CallGraph;
 use crate::operand::{BinOp, MirConst};
 use crate::{
@@ -588,6 +590,21 @@ fn try_inline_call(
 
     // --- Copy callee blocks with renumbering ---
 
+    // The callee's frame ends at each of its returns: what its own
+    // variables and `take` parameters still own goes there, as it would out
+    // of line, not at the caller's end (#1527). A borrowed or `mutate`
+    // parameter's value is the caller's, and stays. Ahead of the copy of the
+    // returned value into the caller's destination, which reads it.
+    let ended: Vec<LocalId> = callee
+        .locals
+        .iter()
+        .filter(|l| match callee.params.iter().position(|p| p.id == l.id) {
+            Some(i) => callee.param_modes.get(i) == Some(&ParamMode::Take),
+            None => true,
+        })
+        .filter_map(|l| local_map.get(&l.id).copied())
+        .collect();
+
     // First, assign args to param locals
     let mut entry_prefix: Vec<MirStmt> = Vec::new();
     for (i, param) in callee.params.iter().enumerate() {
@@ -616,6 +633,13 @@ fn try_inline_call(
 
         for stmt in &callee_block.statements {
             new_stmts.push(remap_stmt(stmt, &local_map, &block_map));
+        }
+        let returns = matches!(
+            callee_block.terminator.kind,
+            MirTerminatorKind::Return { .. } | MirTerminatorKind::CleanupReturn { .. }
+        );
+        if returns && !ended.is_empty() {
+            new_stmts.push(MirStmt::new(MirStmtKind::ScopeEnd { locals: ended.clone() }, callee_block.terminator.span));
         }
 
         // CleanupReturn: jump through the remapped chain blocks.
@@ -980,6 +1004,9 @@ fn remap_stmt(
         },
         MirStmtKind::Drop { local } => MirStmtKind::Drop {
             local: local_map.get(local).copied().unwrap_or(*local),
+        },
+        MirStmtKind::ScopeEnd { locals } => MirStmtKind::ScopeEnd {
+            locals: locals.iter().map(|l| local_map.get(l).copied().unwrap_or(*l)).collect(),
         },
         MirStmtKind::RcIncContents { local, for_hand_off } => MirStmtKind::RcIncContents {
             local: local_map.get(local).copied().unwrap_or(*local),
