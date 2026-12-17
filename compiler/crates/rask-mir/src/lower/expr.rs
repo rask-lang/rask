@@ -8429,6 +8429,10 @@ impl<'a> MirLowerer<'a> {
     /// to come out of the block, at its own width. `*b` is the same operation
     /// written down; this is the one the transparency rule performs for you —
     /// `match rest` on a `Cons(i64, Heap<List>)` tail, say.
+    ///
+    /// Every layer comes off, as the checker sees through every layer: a
+    /// `Heap<Heap<Bag>>` matched with `Bag(items, n)` reads the inner box's
+    /// pointer out of the outer block, then the `Bag` behind it.
     pub(crate) fn peel_heap_value(&mut self, op: MirOperand, ty: MirType) -> (MirOperand, MirType) {
         let MirType::Heap(payload) = ty else { return (op, ty) };
         let payload = *payload;
@@ -8440,7 +8444,7 @@ impl<'a> MirLowerer<'a> {
             dst: local,
             rvalue: MirRValue::Deref(op),
         }));
-        (MirOperand::Local(local), payload)
+        self.peel_heap_value(MirOperand::Local(local), payload)
     }
 
     fn heap_payload_ty(&self, operand: &Expr, operand_ty: &MirType) -> MirType {

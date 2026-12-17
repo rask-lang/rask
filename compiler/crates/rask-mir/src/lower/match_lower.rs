@@ -2352,6 +2352,18 @@ impl<'a> MirLowerer<'a> {
         out: &mut Vec<(String, rask_types::Type)>,
     ) {
         use rask_ast::expr::PatternKind;
+        // A `Heap<T>` is matched as the `T` it holds (HP5), so what a
+        // variant pattern binds out of a borrowed box is as lent as what it
+        // binds out of a borrowed `T`. A name bound to the whole value is
+        // still the box.
+        let peeled = ty.peel_heap();
+        let peeled_mir;
+        let (mir_ty, ty) = if !matches!(pattern.kind, PatternKind::Ident(_)) && !std::ptr::eq(peeled, ty) {
+            peeled_mir = self.ctx.type_to_mir(peeled);
+            (&peeled_mir, peeled)
+        } else {
+            (mir_ty, ty)
+        };
         match &pattern.kind {
             PatternKind::Ident(name) => {
                 if !self.pattern_names_variant(pattern) {

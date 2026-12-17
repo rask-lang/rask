@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A `Heap<Heap<Bag>>` matched with `Bag(items, n)`. The checker sees through
+// every layer of `Heap` (HP5), but lowering took only the outer one off and
+// then tried to match a box as a `Bag`: the compiler crashed. Now each layer
+// comes off: the outer block holds the inner box's pointer, and the `Bag`
+// sits behind that.
+import memory.Heap
+
+struct Bag {
+    items: Vec<i64>
+    n: i64
+}
+
+func nested(h: Heap<Heap<Bag>>) -> i64 {
+    match h {
+        Bag(items, n) => return items.len().to<i64>()! + n
+    }
+}
+
+test "a box in a box matched as the struct inside" {
+    let hh = Heap(Heap(Bag(items: [5, 6].to_vec(), n: 2)))
+    ensure drop(hh)
+    assert nested(hh) == 4
+}
+
+func main() {}

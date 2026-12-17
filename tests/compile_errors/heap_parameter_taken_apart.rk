@@ -6,10 +6,17 @@
 // so it compiled: `h.items` and `q[0]` shared one vector, and native freed it
 // twice. `let Bag(items, n) = h` crashed the compiler instead (#2263).
 // `q.push(h.items)` was already E0909. Reading the parts stays fine.
+// A variant's payload matched out of a `Heap<Tree>` had the same hole: the
+// plain `Tree` parameter was E0899, the boxed one compiled and freed twice.
 
 import memory.Heap
 
 struct Bag { items: Vec<i64>, n: usize }
+
+enum Tree {
+    Leaf(Vec<i64>)
+    Node(string, Vec<i64>)
+}
 
 func matched(h: Heap<Bag>, mutate q: Vec<Vec<i64>>) {
     match h {
@@ -29,6 +36,14 @@ func bound(h: Heap<Bag>, mutate q: Vec<Vec<i64>>) {
     let Bag(items, n) = h
     // ERROR: a name bound out of `h` is still part of `h` [E0909]
     q.push(items)
+}
+
+func variant(h: Heap<Tree>, mutate q: Vec<Vec<i64>>) {
+    match h {
+        // ERROR: `xs` is part of `h`, which is borrowed [E0899]
+        Tree.Leaf(xs) => q.push(xs)
+        Tree.Node(_, xs) => {}
+    }
 }
 
 func reads(h: Heap<Bag>) -> usize {
