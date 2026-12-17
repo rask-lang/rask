@@ -99,6 +99,9 @@ pub struct MonoProgram {
     /// The functions run from outside the program's own calls
     /// (`Monomorphizer::roots`).
     pub roots: Vec<String>,
+    /// Stdlib consts nothing reachable reads, whose initializers don't run
+    /// before `main` (`Monomorphizer::unreached_consts`, #1622).
+    pub unreached_consts: std::collections::HashSet<String>,
 }
 
 /// Everything recorded per node, for the whole program: the checker's records
@@ -983,6 +986,7 @@ pub fn monomorphize(
         return Err(err);
     }
 
+    let unreached_consts = mono.unreached_consts();
     Ok(MonoProgram {
         functions: mono.results,
         struct_layouts,
@@ -997,6 +1001,7 @@ pub fn monomorphize(
         vtables: mono.vtables,
         symbols: mono.symbols,
         roots: mono.roots,
+        unreached_consts,
     })
 }
 

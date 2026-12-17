@@ -594,6 +594,7 @@ impl<'a> MirContext<'a> {
             custom_encodes: empty::custom_encodes(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
+            unreached_consts: empty::strings(),
             resource_types: empty::strings(),
             nominal_underlying: empty::nominal_map(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
@@ -741,6 +742,7 @@ impl<'a> MirContext<'a> {
         self.custom_encodes = &mono.custom_encodes;
         self.vtables = &mono.vtables;
         self.symbols = &mono.symbols;
+        self.unreached_consts = &mono.unreached_consts;
         self
     }
 
@@ -870,6 +872,9 @@ pub struct MirContext<'a> {
     /// Every function's symbol, and what a method call runs, from
     /// monomorphization.
     pub symbols: &'a rask_mono::Symbols,
+    /// Stdlib consts nothing reachable reads: `main` doesn't run their
+    /// initializers (`MonoProgram::unreached_consts`).
+    pub unreached_consts: &'a std::collections::HashSet<String>,
     /// Monomorphization's vtables, by (concrete type, interface).
     pub vtables: &'a HashMap<(rask_types::Type, String), rask_mono::VTable>,
     /// See `TypedProgram::erased_try_errors`.
@@ -1300,6 +1305,7 @@ impl<'a> MirContext<'a> {
             custom_encodes: empty::custom_encodes(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
+            unreached_consts: empty::strings(),
             call_targets: NodeMap::of(&EMPTY_TARGETS),
             instance_args: None,
             stand_in: false,
@@ -5540,12 +5546,16 @@ impl<'a> MirLowerer<'a> {
         }
 
         // Run every const's init thunk before main's first line, in declaration
-        // order — the same order the interpreter evaluates them in.
+        // order — the same order the interpreter evaluates them in. A stdlib
+        // const nothing reachable reads isn't run (#1622).
         if is_entry_point {
             let mut seen = std::collections::HashSet::new();
             for d in all_decls {
                 let DeclKind::Const(c) = &d.kind else { continue };
-                if !lowerer.const_slots.contains_key(&c.name) || !seen.insert(c.name.clone()) {
+                if !lowerer.const_slots.contains_key(&c.name)
+                    || ctx.unreached_consts.contains(&c.name)
+                    || !seen.insert(c.name.clone())
+                {
                     continue;
                 }
                 lowerer.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
@@ -8685,6 +8695,7 @@ mod tests {
             custom_encodes: empty::custom_encodes(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
+            unreached_consts: empty::strings(),
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
             stand_in: false,
@@ -8795,6 +8806,7 @@ mod tests {
             custom_encodes: empty::custom_encodes(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
+            unreached_consts: empty::strings(),
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
             stand_in: false,
@@ -8912,6 +8924,7 @@ mod tests {
             custom_encodes: empty::custom_encodes(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
+            unreached_consts: empty::strings(),
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
             stand_in: false,
