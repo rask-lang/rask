@@ -11,6 +11,7 @@
 // One marker per rejection, on the line the compiler points at.
 
 import memory.Heap
+import memory.Rack
 
 struct Step {
     public label: string
@@ -196,6 +197,18 @@ func bad_holder_captured() -> func() -> string {
         return || s.label
     }
     return || "none"
+}
+
+// --- a copy of a link names the same node, so it holds the box too ---
+func bad_link_copy_replaces() {
+    mut world: Rack<Step> = Rack.new()
+    let a = world.insert(Step(label: "a", next: Heap(Step(label: "b", next: none))))
+    let b = a
+    if a.next? as n {
+        // ERROR: cannot replace `b.next` while `n` reads a box inside it [E0957]
+        b.next = none
+        println(n.label)
+    }
 }
 
 // --- what is fine: reading it where it is ---

@@ -527,6 +527,13 @@ impl<'a> Frame<'a> {
             }
             // A named variable given a copy holds a value of its own.
             MirRValue::Use(MirOperand::Local(s)) | MirRValue::Ref(s) if !fresh => Some(self.place(*s)),
+            // A link copied from a named link names the same node:
+            // `let b = a`, then `b.next = none` writes what `a.next` reads.
+            MirRValue::Use(MirOperand::Local(s))
+                if matches!(self.ty_of(*s), Some(MirType::Link(_))) && self.name_of(*s).is_some() =>
+            {
+                Some(self.place(*s))
+            }
             _ => None,
         }
     }
@@ -1746,7 +1753,17 @@ fn box_holder_changes(frame: &Frame, replaces: &Replaces, modes: &Modes) -> Vec<
                     MirStmtKind::Store { field: Some(f), .. } => Some((f.layout, f.field)),
                     _ => None,
                 };
-                found.push(Finding::BoxHolderChanged { view: view.clone(), holder, field, operation, at: stmt.span });
+                // `a.next = none` frees the old box and then stores: one
+                // line, one report, the one that names the field.
+                let finding = Finding::BoxHolderChanged { view: view.clone(), holder, field, operation, at: stmt.span };
+                let earlier = found.iter().position(|f| {
+                    matches!(f, Finding::BoxHolderChanged { view: w, at, .. } if w.at == view.at && *at == stmt.span)
+                });
+                match earlier {
+                    Some(i) if field.is_some() => found[i] = finding,
+                    Some(_) => {}
+                    None => found.push(finding),
+                }
             }
         }
     }
