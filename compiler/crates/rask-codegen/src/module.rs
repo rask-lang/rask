@@ -2656,7 +2656,7 @@ impl CodeGenerator {
                 body: capture.data.remove(&id),
             })
             .collect();
-        Ok(crate::ClifProgram { functions, data })
+        Ok(crate::ClifProgram { functions, data, sources: std::mem::take(&mut self.sources) })
     }
 
     /// Emit the final object file. Consumes self because finish() takes ownership.

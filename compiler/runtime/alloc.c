@@ -60,6 +60,8 @@ static RaskAllocator active_allocator = {
     .realloc = default_realloc,
     .free    = default_free,
     .alloc_aligned = default_alloc_aligned,
+    .live_blocks = NULL,
+    .report_leaks = NULL,
     .ctx     = NULL,
 };
 
@@ -98,6 +100,12 @@ static void stats_track_free(int64_t size) {
 
 void rask_allocator_set(const RaskAllocator *a) {
     active_allocator = *a;
+}
+
+int rask_allocator_live(int64_t *count, int64_t *bytes) {
+    if (!active_allocator.live_blocks) return 0;
+    *count = active_allocator.live_blocks(bytes, active_allocator.ctx);
+    return 1;
 }
 
 void rask_alloc_stats(RaskAllocStats *out) {
@@ -195,6 +203,12 @@ static void leak_trace_forget(void *ptr) {
 
 // Group the survivors by allocation site, most allocations first.
 void rask_leak_trace_report(void) {
+    // An allocator that knows its own callers says where, better than a
+    // return address can: under the interpreter that is libffi's.
+    if (active_allocator.report_leaks) {
+        active_allocator.report_leaks(active_allocator.ctx);
+        return;
+    }
     if (!rask_leak_trace_enabled) return;
     typedef struct { void *site; int64_t count; int64_t bytes; } LeakGroup;
     LeakGroup groups[256];

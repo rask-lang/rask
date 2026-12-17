@@ -115,3 +115,28 @@ pub unsafe fn run_main(argv: &[*const c_char]) -> c_int {
     v.push(std::ptr::null());
     rask_runtime_main(argv.len() as c_int, v.as_ptr())
 }
+
+/// The runtime's allocator (`RaskAllocator` in `rask_runtime.h`): every
+/// `rask_alloc`, `rask_realloc` and `rask_free` goes through it.
+#[repr(C)]
+pub struct Allocator {
+    pub alloc: extern "C" fn(size: i64, ctx: *mut c_void) -> *mut c_void,
+    pub realloc: extern "C" fn(ptr: *mut c_void, old_size: i64, new_size: i64, ctx: *mut c_void) -> *mut c_void,
+    pub free: extern "C" fn(ptr: *mut c_void, ctx: *mut c_void),
+    pub alloc_aligned: extern "C" fn(size: i64, align: i64, ctx: *mut c_void) -> *mut c_void,
+    pub live_blocks: extern "C" fn(bytes: *mut i64, ctx: *mut c_void) -> i64,
+    pub report_leaks: extern "C" fn(ctx: *mut c_void),
+    pub ctx: *mut c_void,
+}
+
+/// Route the runtime's allocations through `a` from here on.
+///
+/// # Safety
+/// Before any other thread runs runtime code. A block allocated before this
+/// reaches `a.free` and `a.realloc` too, which must hand it to libc.
+pub unsafe fn set_allocator(a: &Allocator) {
+    // `symbols.rs` declares every runtime function without its parameters.
+    let set = symbol("rask_allocator_set").expect("rask_runtime.h declares rask_allocator_set");
+    let set: unsafe extern "C" fn(*const Allocator) = std::mem::transmute(set);
+    set(a);
+}

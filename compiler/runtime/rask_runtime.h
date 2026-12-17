@@ -29,6 +29,11 @@ typedef struct {
     // A block aligned to `align`, a power of two past 16, that `free` takes
     // back. NULL refuses over-aligned types: asking for one panics.
     void *(*alloc_aligned)(int64_t size, int64_t align, void *ctx);
+    // For `RASK_LEAK_CHECK`, an allocator that keeps its own books: how many
+    // of its blocks are live and their bytes, and where they came from, in
+    // place of the stats and `RASK_LEAK_TRACE`'s table. Both NULL or both set.
+    int64_t (*live_blocks)(int64_t *bytes, void *ctx);
+    void  (*report_leaks)(void *ctx);
     void  *ctx;
 } RaskAllocator;
 
@@ -42,6 +47,9 @@ typedef struct {
 
 void  rask_allocator_set(const RaskAllocator *a);
 void  rask_alloc_stats(RaskAllocStats *out);
+// The live blocks by the allocator's own count, when it keeps one: 1 and the
+// count, else 0.
+int   rask_allocator_live(int64_t *count, int64_t *bytes);
 
 // These use the active allocator (default: malloc/free).
 void *rask_alloc(int64_t size);

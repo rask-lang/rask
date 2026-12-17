@@ -64,6 +64,8 @@ pub struct ExternFuncSig {
 pub struct ClifProgram {
     pub functions: Vec<ClifFunction>,
     pub data: Vec<ClifData>,
+    /// The user's source files, so a place can be named by file and line.
+    pub sources: rask_ast::SourceMap,
 }
 
 pub struct ClifFunction {

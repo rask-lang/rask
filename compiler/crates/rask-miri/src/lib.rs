@@ -19,6 +19,7 @@ mod ct;
 mod exec;
 mod ffi;
 mod load;
+mod track;
 pub mod memory;
 
 use std::collections::HashMap;
@@ -45,6 +46,8 @@ pub struct Program {
     /// `dlopen` handles of the libraries loaded with the program, searched
     /// before the process for a C function.
     libraries: Vec<usize>,
+    /// The user's source files.
+    sources: rask_ast::SourceMap,
 }
 
 struct Func {
@@ -55,6 +58,9 @@ struct Func {
     places: Vec<rask_ast::Span>,
     /// The calls inlined into the body.
     inlined: Vec<rask_mir::InlineRegion>,
+    /// For each `SourceLoc`, the innermost place in the user's files it
+    /// stands for (`track::site_of`).
+    sites: OnceLock<Vec<Option<rask_ast::Span>>>,
     decoded: OnceLock<Result<exec::Decoded, String>>,
     native: OnceLock<Result<ffi::NativeFn, String>>,
     trampoline: OnceLock<Result<usize, String>>,
@@ -221,6 +227,7 @@ fn entry(ctx: *mut c_void, name: &str) {
 /// argv (`args[0]` is the program's name). Returns the exit status; a panic
 /// or `exit` ends the process.
 pub fn run_main(program: &'static Program, args: &[String]) -> i32 {
+    track::install(program);
     if let Some((table, count)) = program.origin_files {
         // SAFETY: the table lives as long as the leaked program.
         unsafe { rask_runtime_sys::set_origin_files(table as *const *const c_char, count) };

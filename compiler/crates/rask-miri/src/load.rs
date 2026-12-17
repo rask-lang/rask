@@ -23,7 +23,7 @@ impl fmt::Display for LoadError {
 }
 
 pub(crate) fn load(program: ClifProgram, libraries: &[&std::path::Path]) -> Result<&'static Program, LoadError> {
-    let ClifProgram { functions, data } = program;
+    let ClifProgram { functions, data, sources } = program;
 
     let mut handles = Vec::with_capacity(libraries.len());
     for lib in libraries {
@@ -94,6 +94,7 @@ pub(crate) fn load(program: ClifProgram, libraries: &[&std::path::Path]) -> Resu
                 body: f.body,
                 places: f.places,
                 inlined: f.inlined,
+                sites: OnceLock::new(),
                 decoded: OnceLock::new(),
                 native: OnceLock::new(),
                 trampoline: OnceLock::new(),
@@ -119,6 +120,7 @@ pub(crate) fn load(program: ClifProgram, libraries: &[&std::path::Path]) -> Resu
         trampolines: RwLock::new(HashMap::new()),
         origin_files,
         libraries: handles,
+        sources,
     }));
 
     // Relocations need every function's address, and a function's address

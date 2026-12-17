@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{self, types, ExternalName, GlobalValueData, InstructionData, Opcode, Type};
 
-use crate::{ct, ffi, DataAddr, Program, Trap};
+use crate::{ct, ffi, track, DataAddr, Program, Trap};
 
 pub(crate) struct Decoded {
     /// By `Block` number; blocks not in the layout stay empty.
@@ -418,10 +418,19 @@ fn run(p: &'static Program, idx: usize, d: &Decoded, args: &[u128], frame: usize
                 Opcode::Load => {
                     let addr = (a(0) as u64).wrapping_add(inst.imm as u64) as usize;
                     // SAFETY: the program's own load; native would do the same.
-                    unsafe { read(addr, inst.res_ty) }
+                    let v = unsafe { read(addr, inst.res_ty) };
+                    if track::on() && track::poisoned(v, inst.res_ty.bytes()) {
+                        track::touched(addr, inst.res_ty.bytes(), false, idx, inst.loc);
+                    }
+                    v
                 }
                 Opcode::Store => {
                     let addr = (a(1) as u64).wrapping_add(inst.imm as u64) as usize;
+                    // A store over poison may be into a freed block.
+                    // SAFETY: the bytes the store is about to write.
+                    if track::on() && track::poisoned(unsafe { read(addr, inst.arg_ty) }, inst.arg_ty.bytes()) {
+                        track::touched(addr, inst.arg_ty.bytes(), true, idx, inst.loc);
+                    }
                     // SAFETY: the program's own store.
                     unsafe { write(addr, inst.arg_ty, a(0)) };
                     continue;
@@ -448,7 +457,8 @@ fn run(p: &'static Program, idx: usize, d: &Decoded, args: &[u128], frame: usize
                 Opcode::Call => {
                     tmp.clear();
                     tmp.extend(inst.args.iter().map(|&r| regs[r as usize]));
-                    let rets = call(p, inst.imm as usize, &tmp).inspect_err(|e| unwinding(e, idx, inst.loc))?;
+                    let rets = track::calling(idx, inst.loc, || call(p, inst.imm as usize, &tmp))
+                        .inspect_err(|e| unwinding(e, idx, inst.loc))?;
                     for (&r, v) in inst.results.iter().zip(rets) {
                         regs[r as usize] = v;
                     }
@@ -459,8 +469,8 @@ fn run(p: &'static Program, idx: usize, d: &Decoded, args: &[u128], frame: usize
                     tmp.clear();
                     tmp.extend(inst.args[1..].iter().map(|&r| regs[r as usize]));
                     let interpreted = p.trampolines.read().unwrap().get(&callee).copied();
-                    let rets = match interpreted {
-                        Some(target) => call(p, target, &tmp).inspect_err(|e| unwinding(e, idx, inst.loc))?,
+                    let rets = track::calling(idx, inst.loc, || match interpreted {
+                        Some(target) => call(p, target, &tmp),
                         None => {
                             let (sig, native) = &d.sigs[inst.imm as usize];
                             let native = native
@@ -470,9 +480,10 @@ fn run(p: &'static Program, idx: usize, d: &Decoded, args: &[u128], frame: usize
                             if callee == 0 {
                                 return Err(signal(libc::SIGSEGV, "call through a null function pointer"));
                             }
-                            native.call(callee, &tmp).inspect_err(|e| unwinding(e, idx, inst.loc))?
+                            native.call(callee, &tmp)
                         }
-                    };
+                    })
+                    .inspect_err(|e| unwinding(e, idx, inst.loc))?;
                     for (&r, v) in inst.results.iter().zip(rets) {
                         regs[r as usize] = v;
                     }
