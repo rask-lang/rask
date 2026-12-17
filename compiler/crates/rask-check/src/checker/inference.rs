@@ -75,6 +75,10 @@ pub enum TypeConstraint {
     TypePatternMatches {
         scrutinee: Type,
         narrow_ty: Type,
+        /// The `as` binding's type, settled to the branch the test picks. A
+        /// generic written bare (`r is TrySendError as e`) binds the branch
+        /// with its arguments, `TrySendError<i64>`, not the bare name.
+        bound: Option<Type>,
         ty_name: String,
         span: Span,
     },

@@ -807,9 +807,10 @@ impl TypeChecker {
             TypeConstraint::TypePatternMatches {
                 scrutinee,
                 narrow_ty,
+                bound,
                 ty_name,
                 span,
-            } => self.resolve_type_pattern(scrutinee, narrow_ty, ty_name, span),
+            } => self.resolve_type_pattern(scrutinee, narrow_ty, bound, ty_name, span),
 
             TypeConstraint::Unwrap { value, result, span } => {
                 self.resolve_unwrap(value, result, span)
@@ -1046,9 +1047,18 @@ impl TypeChecker {
         &mut self,
         scrutinee: Type,
         narrow_ty: Type,
+        bound: Option<Type>,
         ty_name: String,
         span: Span,
     ) -> Result<bool, TypeError> {
+        // The binding takes the branch the test picked; on a test that can't
+        // pick one, the named type, so the error isn't followed by more.
+        let bind = |this: &mut Self, picked: &Type| -> Result<(), TypeError> {
+            match &bound {
+                Some(b) => this.unify(b, picked, span).map(|_| ()),
+                None => Ok(()),
+            }
+        };
         let resolved = self.ctx.apply(&scrutinee);
         let narrow_applied = super::check_pattern::normalize_type(
             &self.ctx.apply(&narrow_ty),
@@ -1083,23 +1093,26 @@ impl TypeChecker {
                         .cloned()
                         .collect();
                     if heads.len() == 1 {
-                        self.unify(&narrow_ty, &heads[0], span)?;
+                        bind(self, &heads[0])?;
                         return Ok(true);
                     }
                 }
                 if !branches.contains(&narrow_applied) && unresolved.len() == 1 {
                     self.unify(&unresolved[0], &narrow_applied, span)?;
+                    bind(self, &narrow_applied)?;
                     return Ok(true);
                 }
                 if !branches.contains(&narrow_applied) && !unresolved.is_empty() {
                     self.ctx.add_constraint(TypeConstraint::TypePatternMatches {
                         scrutinee,
                         narrow_ty,
+                        bound,
                         ty_name,
                         span,
                     });
                     return Ok(false);
                 }
+                bind(self, &narrow_applied)?;
                 if !branches.contains(&narrow_applied) {
                     Err(TypeError::TypePatternNotResult { ty_name, found: resolved, span })
                 } else {
@@ -1111,6 +1124,7 @@ impl TypeChecker {
                 self.ctx.add_constraint(TypeConstraint::TypePatternMatches {
                     scrutinee,
                     narrow_ty,
+                    bound,
                     ty_name,
                     span,
                 });
@@ -1124,13 +1138,13 @@ impl TypeChecker {
                     Some(TypeDef::Enum { variants, .. }) if variants.iter().any(|(v, _)| *v == ty_name)
                 ) =>
             {
+                bind(self, &narrow_applied)?;
                 Ok(true)
             }
-            _ => Err(TypeError::TypePatternNotResult {
-                ty_name,
-                found: resolved,
-                span,
-            }),
+            _ => {
+                bind(self, &narrow_applied)?;
+                Err(TypeError::TypePatternNotResult { ty_name, found: resolved, span })
+            }
         }
     }
 
