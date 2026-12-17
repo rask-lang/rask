@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: `return s.read()`, an inline read with nothing chained
+// ERROR: standalone `.read()` on `Shared` has nothing chained onto it [E0339]
+//
+// The value goes back to the caller after the lock is released, the same as
+// `let r = s.read()`, which was already rejected. A `return` was never asked:
+// native handed back the box's string after the box was freed and printed
+// garbage, and for an f64 it once printed the guard's address as a number
+// (#1765). `s.get()` copies the value out.
+
+import sync.Shared
+
+func latest(a: string, b: string) -> string {
+    let s = Shared.new(a)
+    with s.write() as v { v = b }
+    return s.read()
+}
+
+func main() {
+    println(latest("x", "y"))
+}

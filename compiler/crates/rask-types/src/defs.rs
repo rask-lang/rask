@@ -28,11 +28,20 @@ pub struct InterfaceAssocType {
 
 /// What a declaration says about one field beyond its type: a struct or union
 /// field, or a variant's payload field. Layout and serialization read these.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct MemberDecl {
     pub attrs: Vec<Attr>,
     pub has_default: bool,
     pub is_public: bool,
+    /// Part of the wire form (std.encoding/E13, E19).
+    pub serialized: bool,
+}
+
+/// A member the compiler made: no annotations, on the wire.
+impl Default for MemberDecl {
+    fn default() -> Self {
+        MemberDecl { attrs: Vec::new(), has_default: false, is_public: false, serialized: true }
+    }
 }
 
 impl MemberDecl {
@@ -41,6 +50,7 @@ impl MemberDecl {
             attrs: field.attrs.clone(),
             has_default: field.default.is_some(),
             is_public: field.visibility.is_pub(),
+            serialized: field.serialized(),
         }
     }
 }
@@ -93,9 +103,6 @@ pub enum TypeDef {
         is_binary: bool,
         /// V5: fields marked `private` — accessible only inside extend blocks
         private_fields: Vec<String>,
-        /// E19: fields marked `@skip` — left out of every serialized form, so
-        /// they don't get a say in whether the type is Encode/Decode either.
-        skipped_fields: Vec<String>,
         /// E13a: fields the wire form leaves out — `private` or
         /// `@no_serialize` — that have no default to fill them from on decode.
         /// A type with any of these isn't auto-`Decode`; it can still be

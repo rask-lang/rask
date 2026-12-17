@@ -570,7 +570,7 @@ impl TypeChecker {
             // question — which side is the slot — so one call answers both:
             // `coerce_arg` runs `check_fits` before deciding whether layers
             // are needed.
-            let node = self.method_arg_node(call_node, i);
+            let node = self.method_arg(call_node, i);
             if self.coerce_arg(&substituted, arg, node, span)? {
                 progress = true;
             }
@@ -1191,6 +1191,20 @@ impl TypeChecker {
                     if let [arg] = args.as_slice() {
                         let arg_ty = self.ctx.apply(arg);
                         if Self::is_numeric_primitive(&arg_ty) {
+                            // `1.5 + n` on an `i64` is the int/float mix: say
+                            // that, not that the float should be an `i64`
+                            // (#1573).
+                            if Self::is_homogeneous_arithmetic(&method)
+                                && matches!(self.ctx.literal_vars.get(id), Some(super::inference::LiteralKind::Float))
+                                && Self::integer_is_signed(&arg_ty).is_some()
+                            {
+                                return Err(TypeError::IntFloatArithmetic {
+                                    op: Self::operator_spelling(&method),
+                                    left: Type::F64,
+                                    right: arg_ty,
+                                    span,
+                                });
+                            }
                             self.unify(&ty, &arg_ty, span)?;
                             // Settling the receiver isn't enough on its own —
                             // resolve the call now that it has a concrete type,
@@ -1775,7 +1789,7 @@ impl TypeChecker {
 
                     let mut progress = false;
                     for (i, ((param_ty, _mode), arg)) in method_sig.params.iter().zip(args.iter()).enumerate() {
-                        let node = self.method_arg_node(call_node, i);
+                        let node = self.method_arg(call_node, i);
                         if self.coerce_arg(param_ty, arg, node, span)? {
                             progress = true;
                         }
@@ -2090,7 +2104,7 @@ impl TypeChecker {
         for (i, ((param_ty, _mode), arg)) in sig.params.iter().zip(args.iter()).enumerate() {
             let substituted = Self::substitute_self_placeholder(param_ty, &receiver);
             // Same direction as above, same one call (#649, #701).
-            let node = self.method_arg_node(call_node, i);
+            let node = self.method_arg(call_node, i);
             if self.coerce_arg(&substituted, arg, node, span)? {
                 progress = true;
             }

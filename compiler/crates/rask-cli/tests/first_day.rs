@@ -245,6 +245,17 @@ fn a_misspelled_stdlib_import_suggests_the_module() {
     assert!(run.all().contains("did you mean `string`?"), "{run:?}");
 }
 
+/// A misspelled module function under `!` is one error. The `!` also said
+/// "`!` on `<error>`, there's no payload to force out".
+#[test]
+fn a_misspelled_module_function_under_force_is_one_error() {
+    let run = check_program("import fs\n\nfunc main() {\n    fs.remov(\"x\")!\n}\n");
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(run.all().contains("`fs` has no function `remov`"), "{run:?}");
+    assert!(run.all().contains("1 error"), "{run:?}");
+    assert!(!run.all().contains("<error>"), "{run:?}");
+}
+
 // ─── A project, start to finish ─────────────────────────────────────────────
 
 /// `rask init`, then every everyday command with no path, the way the init
@@ -274,6 +285,27 @@ fn a_new_project_takes_every_everyday_command_with_no_path() {
     }
     let test = rask_in(&project, &["test"]);
     assert!(test.all().contains("double"), "the test should have run:\n{test:?}");
+}
+
+/// A folder with `main.rk` and a sub-package directory, and no `rask.toml`,
+/// is a package: `rask run .` built it, but `rask check .` checked each file
+/// alone (`unknown package: pa`) and `rask run . --interp` said
+/// "reading .: Is a directory".
+#[test]
+fn a_folder_without_a_manifest_is_one_package_for_every_command() {
+    let dir = TempDir::new();
+    dir.write("main.rk", "import pa\n\nfunc main() {\n    println(\"{pa.pick()}\")\n}\n");
+    fs::create_dir(dir.path().join("pa")).unwrap();
+    dir.write("pa/a.rk", "public func pick() -> i64 {\n    return 7\n}\n");
+
+    let check = rask_in(dir.path(), &["check", "."]);
+    assert_eq!(check.code, 0, "{check:?}");
+    let check = rask_in(dir.path(), &["check"]);
+    assert_eq!(check.code, 0, "{check:?}");
+    for args in [&["run", "."][..], &["run", ".", "--interp"]] {
+        let run = rask_in(dir.path(), args);
+        assert_eq!((run.code, run.stdout.as_str()), (0, "7\n"), "`rask {}`:\n{run:?}", args.join(" "));
+    }
 }
 
 /// `rask help` led with `compile`, `targets` and `bindc`, left `check` out
@@ -381,6 +413,23 @@ fn an_unused_variable_is_a_warning() {
     assert!(!run.all().contains("_quiet"), "{run:?}");
     let allowed = check_program("@allow(unused_variable)\nfunc main() {\n    let total = 5\n}\n");
     assert!(!allowed.all().contains("W0901"), "{allowed:?}");
+}
+
+/// #2270: `Heap(5)` needs `import memory.Heap` like `Heap<T>` does, and is a
+/// use of it; `discard plain` gives the value up, which is reading it. Before,
+/// the program below compiled without the import and, with it, warned that
+/// both the import and `plain` were unused.
+#[test]
+fn heap_needs_its_import_and_discard_is_a_use() {
+    let body = "func main() {\n    let plain = Heap(5)\n    discard plain\n}\n";
+    let run = check_program(&format!("import memory.Heap\n\n{body}"));
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(!run.all().contains("W0201"), "the import is used:\n{run:?}");
+    assert!(!run.all().contains("W0901"), "discard reads `plain`:\n{run:?}");
+    let bare = check_program(body);
+    assert_ne!(bare.code, 0, "{bare:?}");
+    assert!(bare.all().contains("`Heap` is not in scope"), "{bare:?}");
+    assert!(bare.all().contains("import memory.Heap"), "{bare:?}");
 }
 
 /// In a package build a dependency's names reach the resolver renamed

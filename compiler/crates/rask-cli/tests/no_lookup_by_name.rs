@@ -48,19 +48,21 @@ fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The source with comments and all whitespace gone, so a chain split over
+/// The source with comments and whitespace gone (but the space after `fn`), so a chain split over
 /// lines reads as one run.
 fn squashed(src: &str) -> String {
     src.lines()
         .map(|l| l.split("//").next().unwrap_or(l))
-        .flat_map(|l| l.chars().filter(|c| !c.is_whitespace()))
+        // `fn` keeps one space after it so `enclosing_fn` can tell the
+        // keyword from a name like `fnval`.
+        .flat_map(|l| l.split_whitespace().map(|t| if t == "fn" { "fn " } else { t }))
         .collect()
 }
 
 /// The last `fn name` before `at`.
 fn enclosing_fn(code: &str, at: usize) -> &str {
-    let Some(start) = code[..at].rfind("fn") else { return "" };
-    let rest = &code[start + 2..];
+    let Some(start) = code[..at].rfind("fn ") else { return "" };
+    let rest = &code[start + 3..];
     let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
     &rest[..end]
 }

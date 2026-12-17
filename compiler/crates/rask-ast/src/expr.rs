@@ -858,6 +858,21 @@ pub enum Literal {
 }
 
 impl Expr {
+    /// `Heap(x)` as written, a call of one argument to a callee spelled
+    /// `Heap`, made the allocation `memory.Heap` stands for (mem.heap/HP3).
+    /// Whether the `Heap` is that one is the caller's to know: a program can
+    /// name its own function or struct `Heap` (#2274). False, and unchanged,
+    /// for anything else.
+    pub fn make_heap_allocation(&mut self) -> bool {
+        let ExprKind::Call { func, args } = &mut self.kind else { return false };
+        if !matches!(&func.kind, ExprKind::Ident(n) if n == "Heap") || args.len() != 1 {
+            return false;
+        }
+        let operand = args.pop().expect("one argument").expr;
+        self.kind = ExprKind::Unary { op: UnaryOp::Heap, operand: Box::new(operand) };
+        true
+    }
+
     /// This expression as a literal, with a leading `-` folded into a number.
     pub fn as_literal(&self) -> Option<Literal> {
         Some(match &self.kind {

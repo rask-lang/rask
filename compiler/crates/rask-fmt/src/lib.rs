@@ -69,6 +69,22 @@ pub fn try_format_source_with_config(
 mod tests {
     use super::*;
 
+    /// `try` parses its operand at prefix strength, so `try (r catch _ => none)`
+    /// printed without the parentheses is `(try r) catch _ => none`, which
+    /// propagates the error instead of dropping it (#1635).
+    #[test]
+    fn keeps_parens_on_a_try_operand_that_binds_looser() {
+        let input = "func g() -> i64? {\n    let n = try (f() catch _ => none)\n    let m = try (a ?? b)\n    return n\n}\n";
+        assert_eq!(format_source(input), input);
+    }
+
+    /// The common operands of `try` are primaries already and stay bare.
+    #[test]
+    fn leaves_a_primary_try_operand_bare() {
+        let input = "func g() -> i64 or E {\n    let a = try f()\n    let b = try x.to<u8>()\n    let c = take slot\n    return a\n}\n";
+        assert_eq!(format_source(input), input);
+    }
+
     #[test]
     fn keeps_a_newtype_parameters_bounds() {
         let input = "public type Wrapping<T: Integer> = T\n";

@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `mut body = req.body` takes the field out of a value the function owns
+// (mem.ownership/O12), the way handing it on does. It used to be E0873, "both
+// writable", so the only spellings were `.clone()` or `let` plus a hand-off
+// (#2252):
+//
+//     let req = Request(id: 1, body: ["a"].to_vec())
+//     mut body = req.body       // was E0873
+//     body.push("b")
+//     println("{body.len()} {req.id}")    // 2 1
+
+struct Request {
+    id: i64
+    body: Vec<string>
+}
+
+struct Inner {
+    list: Vec<i64>
+    label: string
+}
+
+struct Outer {
+    name: string
+    inner: Inner
+}
+
+func mk() -> Request {
+    return Request(id: 7, body: ["a long enough string to live on the heap"].to_vec())
+}
+
+func body_of(take req: Request) -> Vec<string> {
+    mut body = req.body
+    body.push("from a take parameter")
+    return body
+}
+
+test "the field moves into the binding, the rest stays" {
+    let req = mk()
+    mut body = req.body
+    body.push("b")
+    assert body.len() == 2
+    assert req.id == 7
+}
+
+test "a nested field moves on its own" {
+    mut o = Outer(name: "outer", inner: Inner(list: [1].to_vec(), label: "inner label"))
+    mut l = o.inner.list
+    l.push(2)
+    assert l.len() == 2
+    assert o.inner.label == "inner label"
+    assert o.name == "outer"
+}
+
+test "assigned back, the value is whole again" {
+    mut req = mk()
+    mut body = req.body
+    body.push("b")
+    req.body = body
+    assert req.body.len() == 2
+    let keep = [req].to_vec()
+    assert keep[0].body.len() == 2
+}
+
+test "a string field moves the same way" {
+    let o = Outer(name: "a name long enough to live on the heap", inner: Inner(list: Vec.new(), label: ""))
+    mut name = o.name
+    name = "{name}!"
+    assert name.len() == 39
+    assert o.inner.list.len() == 0
+}
+
+test "a struct field moves whole" {
+    let o = Outer(name: "o", inner: Inner(list: [3, 4].to_vec(), label: "l"))
+    mut inner = o.inner
+    inner.list.push(5)
+    assert inner.list.len() == 3
+    assert o.name == "o"
+}
+
+test "a take parameter gives its field up" {
+    let got = body_of(mk())
+    assert got.len() == 2
+}
+
+test "refilled each pass, a loop can take it again" {
+    mut req = mk()
+    for i in 0..3 {
+        mut body = req.body
+        body.push("pass {i}")
+        req.body = body
+    }
+    assert req.body.len() == 4
+}

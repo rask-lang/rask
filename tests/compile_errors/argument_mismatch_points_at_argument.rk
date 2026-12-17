@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: an argument of the wrong type (E0308)
+//
+// The error underlined the whole call, so with several arguments it didn't
+// say which one was wrong (#1576). It points at the argument now, for
+// functions and methods alike; the markers sit on the argument's line.
+
+struct Acc { n: i64 }
+
+extend Acc {
+    func add(mutate self, x: i64) {
+        self.n = self.n + x
+    }
+}
+
+func sum2(a: i64, b: i64) -> i64 {
+    return a + b
+}
+
+func main() {
+    let s = "hi"
+    let r = sum2(
+        1,
+        // ERROR: wrong type [E0308]
+        s,
+    )
+    mut acc = Acc(n: 0)
+    acc.add(
+        // ERROR: wrong type [E0308]
+        s,
+    )
+    println("{r} {acc.n}")
+}

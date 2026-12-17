@@ -18,7 +18,10 @@ pub use rask_types::abi::{
 pub enum ContainerKind {
     Vec,
     Map,
-    Rack,
+    /// A `Rack<T>`, with `T`'s layout when `T` is a struct whose layout is
+    /// known here. `clear` deletes only `T` nodes, so a link into some
+    /// other rack survives it (#2223).
+    Rack(Option<StructLayoutId>),
     Handle(&'static str),
 }
 
@@ -69,7 +72,7 @@ impl ContainerKind {
         match name {
             "Vec" => Some(ContainerKind::Vec),
             "Map" => Some(ContainerKind::Map),
-            "Rack" => Some(ContainerKind::Rack),
+            "Rack" => Some(ContainerKind::Rack(None)),
             _ => None,
         }
     }
@@ -513,7 +516,7 @@ pub struct LinkSlot {
 pub fn rack_holding_structs(fields: &FieldTypes) -> std::collections::HashSet<u32> {
     fn holds(ty: &MirType, holders: &std::collections::HashSet<u32>) -> bool {
         match ty {
-            MirType::Container(ContainerKind::Rack) => true,
+            MirType::Container(ContainerKind::Rack(_)) => true,
             MirType::Struct(id) => holders.contains(&id.id),
             MirType::Tuple(parts) => parts.iter().any(|p| holds(p, holders)),
             MirType::Array { elem, .. } | MirType::Option(elem) => holds(elem, holders),

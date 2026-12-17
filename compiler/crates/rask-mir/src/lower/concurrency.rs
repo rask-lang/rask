@@ -511,7 +511,7 @@ impl<'a> MirLowerer<'a> {
         // loop — polling must not re-run them each round.
         enum Probe {
             Recv { rx: MirOperand, buf: crate::LocalId, elem: MirType, binding: String, arm: usize },
-            Send { tx: MirOperand, buf: crate::LocalId, arm: usize, leaves: bool },
+            Send { tx: MirOperand, buf: crate::LocalId, arm: usize, leaves: Option<crate::NodesGone> },
         }
         let mut probes = Vec::new();
         let mut default_arm: Option<usize> = None;
@@ -538,7 +538,8 @@ impl<'a> MirLowerer<'a> {
                     let leaves = self
                         .ctx
                         .lookup_raw_type(value.id)
-                        .is_some_and(|t| self.ctx.type_defs.holds_rack(&t));
+                        .filter(|t| self.ctx.type_defs.holds_rack(t))
+                        .map(|t| self.left_nodes(&[&t]));
                     let (value, value_ty) = self.lower_expr(value)?;
                     // The runtime copies the element out of a buffer, at the
                     // channel's element size — the same one-element slot the
@@ -671,8 +672,8 @@ impl<'a> MirLowerer<'a> {
                     }));
                     let status = self.builder.alloc_temp(MirType::I64);
                     let mut func = FunctionRef::reading("rask_channel_try_send_ptr");
-                    if *leaves {
-                        func.nodes_gone = Some(crate::NodesGone::Left);
+                    if leaves.is_some() {
+                        func.nodes_gone = leaves.clone();
                     }
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                         dst: Some(status),

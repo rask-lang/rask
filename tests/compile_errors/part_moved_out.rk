@@ -175,3 +175,11 @@ func matched_nested() -> usize {
 }
 
 func main() {}
+
+func mut_bound() -> usize {
+    let r = mk()
+    mut body = r.body
+    body.push("b")
+    // ERROR: the `mut` binding took `r.body` [E0959]
+    return r.body.len() + body.len()
+}

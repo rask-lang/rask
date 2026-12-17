@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `for mutate` item is the element itself, not a copy written back after
+// the body. The interpreter copied it out and stored it back at the end of
+// each pass, so a write the body made to the same element by index was
+// undone: `v[2] = 100` during the pass over `v[2]` came out 101 (#2250).
+
+struct Pt {
+    a: i64
+}
+
+test "an index write to the current element stands" {
+    mut v = [1, 2, 3].to_vec()
+    for mutate x in v {
+        x += 1
+        v[2] = 100
+    }
+    assert v[0] == 2 && v[1] == 3 && v[2] == 100
+}
+
+test "an index write is seen through the item" {
+    mut v = [1, 2, 3].to_vec()
+    mut seen = 0
+    for mutate x in v {
+        v[2] = 40
+        seen = x
+    }
+    assert seen == 40
+}
+
+test "a field written by index stands" {
+    mut ps = [Pt(a: 1), Pt(a: 2)].to_vec()
+    for mutate p in ps {
+        p.a += 1
+        ps[1].a = 50
+    }
+    assert ps[0].a == 2 && ps[1].a == 50
+}
+
+test "a string element replaced by index stands" {
+    mut ss = ["a", "b", "c"].to_vec()
+    for mutate s in ss {
+        s = "{s}!"
+        ss[2] = "z"
+    }
+    assert ss[0] == "a!" && ss[1] == "b!" && ss[2] == "z"
+}
+
+test "a map value written through the loop lands" {
+    mut m = Map.new()
+    m.insert("a", 1)
+    m.insert("b", 2)
+    for mutate (k, v) in m {
+        v += 10
+    }
+    assert m["a"] == 11 && m["b"] == 12
+}

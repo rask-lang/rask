@@ -48,7 +48,11 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         return Vec::new();
     }
     let known = Links::of(frame);
-    let is_rack = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Container(ContainerKind::Rack)));
+    let rack = |l: LocalId| match func.local_ty(l) {
+        Some(MirType::Container(ContainerKind::Rack(node))) => Some(*node),
+        _ => None,
+    };
+    let is_rack = |l: LocalId| rack(l).is_some();
     let holds_rack = |l: LocalId| func.local_ty(l).is_some_and(|t| program.edges.holds_rack(t));
 
     // A delete naming `victim` kills the links with its origin and revokes
@@ -65,6 +69,19 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             .collect()
     };
     let every = |how: LinkLoss| links.iter().map(|&l| (l, how)).collect::<Vec<_>>();
+    // `clear` on a rack of `T` deletes `T` nodes and no others: a link into
+    // another rack's nodes survives it. A rack whose node layout isn't
+    // known here may hold anything.
+    // A send kills links into the racks it hands over in the same way, by
+    // their node layouts.
+    let of_nodes = |nodes: Option<&[crate::StructLayoutId]>, how: LinkLoss| match nodes {
+        Some(ns) => links
+            .iter()
+            .filter(|&&l| func.local_ty(l).and_then(|t| t.as_link()).is_some_and(|sid| ns.contains(&sid)))
+            .map(|&l| (l, how))
+            .collect::<Vec<_>>(),
+        None => every(how),
+    };
     // A `take` link parameter was handed over: the callee can't pick it.
     let handed = |o: LocalId| func.params.iter().any(|p| p.id == o);
     let unnamed = || {
@@ -116,10 +133,10 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 .collect();
         }
         let racks = Racks { params: &program.rack_params, flow: &program.rack_flow };
-        match deletes(stmt, &program.deleting, &racks, modes, &is_link, &is_rack, &holds_rack) {
+        match deletes(stmt, &program.deleting, &racks, modes, &is_link, &rack, &holds_rack) {
             Some(Deletes::Named(victim)) => named_delete(victim),
-            Some(Deletes::Every) => every(LinkLoss::Revoked),
-            Some(Deletes::Left) => every(LinkLoss::RackLeft),
+            Some(Deletes::Every(node)) => of_nodes(node.as_ref().map(std::slice::from_ref), LinkLoss::Revoked),
+            Some(Deletes::Left(nodes)) => of_nodes(nodes.as_deref(), LinkLoss::RackLeft),
             Some(Deletes::Unnamed) => unnamed(),
             None => Vec::new(),
         }
@@ -193,10 +210,11 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
 enum Deletes {
     /// The node a link names.
     Named(LocalId),
-    /// Every node of a rack: `clear`.
-    Every,
-    /// Every node, because the rack moved to another task.
-    Left,
+    /// Every node of a rack: `clear`. The rack's node layout, when known.
+    Every(Option<crate::StructLayoutId>),
+    /// Every node of the racks that moved to another task, by their node
+    /// layouts when known.
+    Left(Option<Vec<crate::StructLayoutId>>),
     /// Nodes a call picks, through a `deleting` parameter: every link dies
     /// but a `take` link this body was handed.
     Unnamed,
@@ -215,16 +233,21 @@ fn deletes(
     racks: &Racks,
     modes: &Modes,
     is_link: &dyn Fn(LocalId) -> bool,
-    is_rack: &dyn Fn(LocalId) -> bool,
+    rack: &dyn Fn(LocalId) -> Option<Option<crate::StructLayoutId>>,
     holds_rack: &dyn Fn(LocalId) -> bool,
 ) -> Option<Deletes> {
     let MirStmtKind::Call { func: f, args, .. } = &stmt.kind else { return None };
     let arg = |i: usize| args.get(i).and_then(uses::operand_local);
-    if f.nodes_gone == Some(NodesGone::Left) {
-        return Some(Deletes::Left);
+    if let Some(NodesGone::Left(nodes)) = &f.nodes_gone {
+        return Some(Deletes::Left(nodes.clone()));
     }
-    if f.nodes_gone.is_some() || f.shape.is_some_and(|s| s.empties()) && arg(0).is_some_and(is_rack) {
-        return Some(Deletes::Every);
+    if f.nodes_gone.is_some() {
+        return Some(Deletes::Every(None));
+    }
+    if f.shape.is_some_and(|s| s.empties()) {
+        if let Some(node) = arg(0).and_then(rack) {
+            return Some(Deletes::Every(node));
+        }
     }
     // A rack given to a function that frees it, or may, frees its nodes
     // before the caller's links die. One the callee stores or hands back
@@ -240,7 +263,7 @@ fn deletes(
             }
     };
     if (0..args.len()).any(gives_rack) {
-        return Some(Deletes::Every);
+        return Some(Deletes::Every(None));
     }
     if deleting.get(&f.name).is_some_and(|d| d.iter().enumerate().any(|(i, &del)| del && arg(i).is_some())) {
         return Some(Deletes::Unnamed);
@@ -286,7 +309,10 @@ pub(super) fn closure_kills(
         return None;
     }
     let is_link = |l: LocalId| func.local_ty(l).is_some_and(|t| t.as_link().is_some());
-    let is_rack = |l: LocalId| matches!(func.local_ty(l), Some(MirType::Container(ContainerKind::Rack)));
+    let rack = |l: LocalId| match func.local_ty(l) {
+        Some(MirType::Container(ContainerKind::Rack(node))) => Some(*node),
+        _ => None,
+    };
     let holds_rack = |l: LocalId| func.local_ty(l).is_some_and(|t| edges.holds_rack(t));
     let known = Links::of(frame);
     let capture_of = |mut l: LocalId| {
@@ -301,8 +327,8 @@ pub(super) fn closure_kills(
     let mut offsets = Vec::new();
     let mut unnamed = false;
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
-        match deletes(stmt, deleting, racks, modes, &is_link, &is_rack, &holds_rack) {
-            Some(Deletes::Every | Deletes::Left) => return Some(Kill::Every),
+        match deletes(stmt, deleting, racks, modes, &is_link, &rack, &holds_rack) {
+            Some(Deletes::Every(_) | Deletes::Left(_)) => return Some(Kill::Every),
             Some(Deletes::Unnamed) => unnamed = true,
             Some(Deletes::Named(victim)) => match capture_of(victim) {
                 Some(o) => offsets.push(o),

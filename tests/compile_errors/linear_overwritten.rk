@@ -5,6 +5,8 @@
 // (mem.linear/L1). Assigning a new one to the binding dropped the old one
 // unconsumed: `c = Conn(id: 2)` leaked the first connection, and the first
 // task's handle was neither joined nor detached.
+import memory.Heap
+
 
 @resource
 struct Conn { id: i32 }

@@ -1180,6 +1180,7 @@ mod tests {
             node_types: std::collections::HashMap::new(),
             call_type_args: std::collections::HashMap::new(),
             call_targets: std::collections::HashMap::new(),
+            module_function_values: std::collections::HashMap::new(),
             operator_targets: std::collections::HashMap::new(),
             literal_conversions: std::collections::HashMap::new(),
             conformance_calls: std::collections::HashMap::new(),

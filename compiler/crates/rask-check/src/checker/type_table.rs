@@ -1546,13 +1546,58 @@ impl TypeTable {
                     return Some(*decl);
                 }
             }
-            methods.iter().filter(|m| m.name == name).find_map(|m| m.decl)
+            self.fitting_method(id, methods, recv, name).and_then(|m| m.decl)
         };
         let own = match method {
             "to_string" | "__fmt" => body_of("to_string").or_else(|| body_of("message")),
             _ => body_of(method),
         };
         own.or_else(|| self.inherited_body(id, method))
+    }
+
+    /// The method named `name` on `recv` whose block's header the receiver
+    /// fits. Two blocks with different headers can each declare `name`; the
+    /// later one is filed under a name of its own, and a call picks by header
+    /// (`resolve_method`). Rendering reaches a method by its plain name and
+    /// used to run the first block's body for every receiver (#1777).
+    ///
+    /// A receiver still carrying a type parameter (`Pair<T>` in a generic
+    /// body) fits no concrete header. With one block that's the block; with
+    /// several there's no answer yet, and `None` leaves the pick to each
+    /// instantiation.
+    fn fitting_method<'m>(&self, id: TypeId, methods: &'m [MethodSig], recv: &Type, name: &str) -> Option<&'m MethodSig> {
+        let filed = self.filed_methods.get(&(id, name.to_string()));
+        let candidates: Vec<&MethodSig> = methods
+            .iter()
+            .filter(|m| m.name == name || filed.is_some_and(|f| f.contains(&m.name)))
+            .filter(|m| m.decl.is_some())
+            .collect();
+        if candidates.len() < 2 {
+            return candidates.first().copied();
+        }
+        let args = match recv {
+            Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args.as_slice(),
+            _ => &[],
+        };
+        candidates.into_iter().find(|m| self.header_fits(m, id, args))
+    }
+
+    /// The name of the `to_string` that renders `recv`, when it's one filed
+    /// under a name of its own (`Pair<string>`'s, beside `Pair<i64>`'s). The
+    /// interpreter renders from values, which don't carry their type
+    /// arguments, so it asks here with the checked type.
+    pub fn rendered_by(&self, recv: &Type) -> Option<String> {
+        let id = self.conformance_target(recv)?;
+        self.filed_methods.get(&(id, "to_string".to_string()))?;
+        let methods: &[MethodSig] = match self.get(id)? {
+            TypeDef::Struct { methods, .. }
+            | TypeDef::Enum { methods, .. }
+            | TypeDef::NominalAlias { methods, .. } => methods,
+            _ => return None,
+        };
+        self.fitting_method(id, methods, recv, "to_string")
+            .filter(|m| m.name != "to_string")
+            .map(|m| m.name.clone())
     }
 
     /// The type a method call on `ty` dispatches on. A newtype that doesn't
@@ -2373,6 +2418,25 @@ impl TypeTable {
     /// recurses into *every* generic argument and so treats `Handle<File>` as
     /// linear. For the container-element rule that is a false positive — the
     /// spec's own `Vec<Handle<Connection>>` example is legal.
+    /// What `drop` on a box would lose from `ty`, its payload. Releasing the
+    /// box releases what it holds, nested boxes included (mem.heap, Drop
+    /// Behavior), so only something that owes a consume of its own is lost: a
+    /// `@resource`, or a container of them.
+    pub fn release_loses(&self, ty: &Type) -> bool {
+        if let Some(payload) = ty.heap_payload() {
+            return self.release_loses(payload);
+        }
+        match ty {
+            Type::Tuple(elems) | Type::Union(elems) => elems.iter().any(|t| self.release_loses(t)),
+            Type::Array { elem, .. } => self.release_loses(elem),
+            Type::Result { ok, err } => self.release_loses(ok) || self.release_loses(err),
+            Type::Generic { base, args } if self.type_name(*base) == "Option" => args
+                .iter()
+                .any(|a| matches!(a, GenericArg::Type(t) if self.release_loses(t))),
+            _ => self.holds_linear_value(ty),
+        }
+    }
+
     pub fn holds_linear_value(&self, ty: &Type) -> bool {
         if self.is_linear_value(ty) {
             return true;
@@ -2437,6 +2501,80 @@ impl TypeTable {
     /// nodes through a `mutate` use of it.
     pub fn holds_rack(&self, ty: &Type) -> bool {
         self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Racks).is_some()
+    }
+
+    /// The node types of every rack a value of this type holds by value,
+    /// however deep: `World { conns: Rack<Conn> }` gives `[Conn]`. A link
+    /// owns nothing, so a rack it points into isn't held.
+    pub fn rack_nodes(&self, ty: &Type) -> Vec<Type> {
+        let mut out = Vec::new();
+        self.rack_nodes_in(ty, &mut Vec::new(), &mut out);
+        out
+    }
+
+    fn rack_nodes_in(&self, ty: &Type, seen: &mut Vec<TypeId>, out: &mut Vec<Type>) {
+        let generic = |base: &str, args: &[GenericArg], seen: &mut Vec<TypeId>, out: &mut Vec<Type>| {
+            if base == "Link" {
+                return;
+            }
+            for GenericArg::Type(t) in args {
+                if base == "Rack" {
+                    out.push((**t).clone());
+                }
+                self.rack_nodes_in(t, seen, out);
+            }
+        };
+        match ty {
+            Type::Named(id) => self.def_rack_nodes(*id, seen, out),
+            Type::UnresolvedNamed(name) => {
+                if let Some(&id) = self.type_names.get(name) {
+                    self.def_rack_nodes(id, seen, out);
+                }
+            }
+            Type::Generic { base, args } => {
+                generic(self.type_name(*base).as_str(), args, seen, out);
+                self.def_rack_nodes(*base, seen, out);
+            }
+            Type::UnresolvedGeneric { name, args } => {
+                generic(name, args, seen, out);
+                if let Some(&id) = self.type_names.get(name) {
+                    self.def_rack_nodes(id, seen, out);
+                }
+            }
+            Type::Tuple(elems) | Type::Union(elems) => {
+                for t in elems {
+                    self.rack_nodes_in(t, seen, out);
+                }
+            }
+            Type::Array { elem, .. } => self.rack_nodes_in(elem, seen, out),
+            Type::Result { ok, err } => {
+                self.rack_nodes_in(ok, seen, out);
+                self.rack_nodes_in(err, seen, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn def_rack_nodes(&self, id: TypeId, seen: &mut Vec<TypeId>, out: &mut Vec<Type>) {
+        if seen.contains(&id) {
+            return;
+        }
+        seen.push(id);
+        match self.types.get(id.0 as usize) {
+            Some(TypeDef::Struct { fields, .. }) => {
+                for (_, t) in fields {
+                    self.rack_nodes_in(t, seen, out);
+                }
+            }
+            Some(TypeDef::Enum { variants, .. }) => {
+                for (_, payload) in variants {
+                    for t in payload {
+                        self.rack_nodes_in(t, seen, out);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Is this a `Rack` itself, rather than something holding one?

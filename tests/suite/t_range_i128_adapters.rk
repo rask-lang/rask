@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Sequence adapters over a range of 128-bit integers (#2272).
+//
+// Natively, `(lo..3).map(...)` with `lo: i128` crashed with SIGSEGV before
+// printing anything; so did `filter`, `sum` and `to_vec`. Building the range
+// wrote its step, a plain `1`, into a 16-byte field, and codegen read that
+// `1` as the address of a 16-byte value to copy. A range with no start did
+// the same with its `0`.
+
+test "map over an i128 range" {
+    let lo: i128 = 0
+    let got = (lo..3).map(|x| x + 1).to_vec()
+    assert got.len() == 3
+    assert got[0] == 1
+    assert got[2] == 3
+}
+
+test "filter, sum and to_vec over an i128 range" {
+    let lo: i128 = 0
+    assert (lo..3).filter(|x| x != 1).to_vec().len() == 2
+    assert (lo..=3).sum() == 6
+}
+
+test "a range with no start" {
+    let hi: i128 = 4
+    assert (..hi).map(|x| x * 2).sum() == 12
+}
+
+test "a u128 range" {
+    let lo: u128 = 1
+    assert (lo..4).sum() == 6
+}

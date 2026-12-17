@@ -224,6 +224,15 @@ fn parse_stub(stub_index: usize, next_id: &mut u32) -> Option<Vec<Decl>> {
         .allow_keyword_fn_names();
     let mut decls = parser.parse().decls;
     *next_id = parser.next_node_id();
+    // The stdlib declares no `Heap` of its own, so each `Heap(x)` in it is
+    // the allocation.
+    struct HeapAllocations;
+    impl rask_ast::rewrite::Rewrite for HeapAllocations {
+        fn expr(&mut self, e: &mut rask_ast::expr::Expr) {
+            e.make_heap_allocation();
+        }
+    }
+    rask_ast::rewrite::rewrite_decls(&mut decls, &mut HeapAllocations);
     qualify_private_helpers(&mut decls, filename.trim_end_matches(".rk"));
     expand_width_families(&mut decls, next_id);
     Some(decls)

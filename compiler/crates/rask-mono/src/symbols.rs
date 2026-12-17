@@ -116,6 +116,17 @@ impl Symbols {
             rask_resolve::SymbolKind::BuiltinFunction { decl: Some(decl), .. } => decl,
             _ => return None,
         };
+        self.decl_call(*decl, type_args, typed)
+    }
+
+    /// The body `decl` declares, at `type_args` when it's copied per instance.
+    fn decl_call(
+        &self,
+        decl: NodeId,
+        type_args: Vec<TypeBinding>,
+        typed: &rask_check::TypedProgram,
+    ) -> Option<ResolvedCall> {
+        let decl = &decl;
         let qualified = self.by_decl.get(decl)?.clone();
         let type_args = if self.instantiable.contains(decl) { type_args } else { Vec::new() };
         let symbol = if type_args.is_empty() {
@@ -127,7 +138,7 @@ impl Symbols {
     }
 
     /// A function named as a value (`http.serve(addr, handle)`, `let f =
-    /// make<i32>`): the symbol of the function the name resolved to, of the
+    /// make<i32>`, `fs.exists`): the symbol of the function the name resolved to, of the
     /// copy for the type arguments the checker recorded at the name. `None`
     /// when the name is a variable, or the function has no body in Rask.
     pub fn function_value(
@@ -136,6 +147,9 @@ impl Symbols {
         type_args: Vec<TypeBinding>,
         typed: &rask_check::TypedProgram,
     ) -> Option<ResolvedCall> {
+        if let Some(f) = typed.module_function_values.get(&name_node) {
+            return self.decl_call(f.decl, type_args, typed);
+        }
         let sym = *typed.resolutions.get(&name_node)?;
         self.free_call(&rask_check::Callee::Free(sym), type_args, typed)
     }

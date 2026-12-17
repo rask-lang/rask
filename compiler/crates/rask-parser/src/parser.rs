@@ -4827,21 +4827,9 @@ impl Parser {
                 let args = self.parse_args_with(template)?;
                 self.expect(&TokenKind::RParen)?;
                 let end = self.tokens[self.pos - 1].span.end;
-                // `Heap(expr)` allocates (mem.heap). It reads as an ordinary
-                // call and parses as one, which is the point — it replaced a
-                // keyword, and the keyword is what made `f(own x)` and
-                // `Node(own x)` look alike while meaning different things.
-                if matches!(&lhs.kind, ExprKind::Ident(n) if n == "Heap") && args.len() == 1 {
-                    let arg = args.into_iter().next().unwrap();
-                    return Ok(Expr {
-                        id: self.next_id(),
-                        kind: ExprKind::Unary {
-                            op: UnaryOp::Heap,
-                            operand: Box::new(arg.expr),
-                        },
-                        span: self.span(start, end),
-                    });
-                }
+                // `Heap(expr)` parses as the call it reads as. Whether it
+                // allocates depends on what `Heap` names, which the checker
+                // knows and the parser doesn't (#2274).
                 Ok(Expr { id: self.next_id(), kind: ExprKind::Call { func: Box::new(lhs), args }, span: self.span(start, end) })
             }
 
@@ -6395,6 +6383,18 @@ impl std::error::Error for ParseError {}
 
 impl ParseError {
     fn expected(expected: &str, found: &TokenKind, span: Span) -> Self {
+        if matches!(expected, "a name" | "identifier") {
+            if let Some(word) = found.keyword() {
+                return Self {
+                    span,
+                    // Either the name is missing (`for in v`) or the keyword
+                    // was meant as one (`let none = 1`); the message fits both.
+                    message: format!("expected a name, found the keyword `{word}`"),
+                    hint: Some(format!("a keyword can't be a name: to call it `{word}`, pick another, like `{word}_value`")),
+                    why: Some(format!("the parser reads `{word}` as the keyword wherever it appears")),
+                };
+            }
+        }
         let message = format_expected_message(expected, found);
         let hint = crate::hints::for_expected(expected, found).map(String::from);
         Self { span, message, hint, why: None }
@@ -6459,8 +6459,6 @@ fn format_expected_message(expected: &str, found: &TokenKind) -> String {
     }
 }
 
-/// How a keyword token is spelled in source. `None` for anything that isn't a
-/// keyword. Used where keywords are allowed as names (field and method
 /// Keywords the expression parser accepts in prefix position. A function named
 /// with one of these is shadowed at every call site; a function named with any
 /// other keyword doesn't parse at all. The two need different explanations.

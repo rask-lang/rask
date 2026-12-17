@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// #1750 — native read a sub-package's comptime const as 0 through `pa.T`
+// (the interpreter said 8), and `let f = pa.via_a` failed codegen with
+// "Function not found: f".
+
+public const T: i32 = comptime 2 + 6
+
+public func get() -> i32 {
+    return T
+}
+
+public func via_a(x: i64) -> i64 {
+    return x + 1
+}

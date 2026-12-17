@@ -811,10 +811,10 @@ impl<'a> InterfaceChecker<'a> {
             Walk::Found(r) => Some(r),
             Walk::Skip => None,
             Walk::Descend => match self.types.get(id) {
-                Some(TypeDef::Struct { fields, type_params, private_fields, skipped_fields, .. }) => {
+                Some(TypeDef::Struct { fields, type_params, field_decls, .. }) => {
                     let subst = Self::build_subst(type_params, targs);
-                    fields.iter().find_map(|(fname, fty)| {
-                        if private_fields.contains(fname) || skipped_fields.contains(fname) {
+                    fields.iter().enumerate().find_map(|(i, (_, fty))| {
+                        if !Self::on_the_wire(field_decls, i) {
                             return None;
                         }
                         self.find_wire_type(&Self::apply_subst(fty, &subst), visited, pick)
@@ -879,10 +879,10 @@ impl<'a> InterfaceChecker<'a> {
         }
         visited.push(id);
         let found = match self.types.get(id) {
-            Some(TypeDef::Struct { fields, type_params, private_fields, skipped_fields, .. }) => {
+            Some(TypeDef::Struct { fields, type_params, field_decls, .. }) => {
                 let subst = Self::build_subst(type_params, targs);
-                fields.iter().find_map(|(fname, declared)| {
-                    if private_fields.contains(fname) || skipped_fields.contains(fname) {
+                fields.iter().enumerate().find_map(|(i, (fname, declared))| {
+                    if !Self::on_the_wire(field_decls, i) {
                         return None;
                     }
                     let fty = &Self::apply_subst(declared, &subst);
@@ -969,14 +969,13 @@ impl<'a> InterfaceChecker<'a> {
         }
         visited.push(id);
         let result = match self.types.get(id) {
-            Some(TypeDef::Struct { fields, type_params, private_fields, skipped_fields, .. }) => {
+            Some(TypeDef::Struct { fields, type_params, field_decls, .. }) => {
                 let subst = Self::build_subst(type_params, targs);
-                // E12: only public fields participate, and E19 takes `@skip`
-                // fields out of the wire form entirely — a skipped field holds
-                // whatever it likes without blocking the type.
-                fields.iter().all(|(fname, fty)| {
-                    private_fields.contains(fname)
-                        || skipped_fields.contains(fname)
+                // E12: only fields on the wire participate. A `private` or
+                // `@no_serialize` one holds whatever it likes without blocking
+                // the type (E13, E19).
+                fields.iter().enumerate().all(|(i, (_, fty))| {
+                    !Self::on_the_wire(field_decls, i)
                         || self.type_is_encodable(&Self::apply_subst(fty, &subst), visited)
                 })
             }
@@ -995,6 +994,12 @@ impl<'a> InterfaceChecker<'a> {
         };
         visited.pop();
         result
+    }
+
+    /// Whether field `i` is part of the wire form. A struct the compiler
+    /// made keeps no per-field declarations, and every field of it is.
+    fn on_the_wire(field_decls: &[rask_types::MemberDecl], i: usize) -> bool {
+        field_decls.get(i).is_none_or(|d| d.serialized)
     }
 
     fn build_subst(type_params: &[String], targs: &[Type]) -> HashMap<String, Type> {
@@ -1896,7 +1901,6 @@ mod tests {
             copies: false,
             is_binary: false,
             private_fields: vec![],
-            skipped_fields: vec![],
             undecodable_fields: vec![],
             is_transitive_resource: false,
             no_encode: false,
@@ -1916,7 +1920,6 @@ mod tests {
             copies: false,
             is_binary: false,
             private_fields: vec![],
-            skipped_fields: vec![],
             undecodable_fields: vec![],
             is_transitive_resource: false,
             no_encode: false,
@@ -1936,7 +1939,6 @@ mod tests {
             copies: false,
             is_binary: false,
             private_fields: vec![],
-            skipped_fields: vec![],
             undecodable_fields: vec![],
             is_transitive_resource: false,
             no_encode: false,

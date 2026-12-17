@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// std.json through names imported from the module: `encode` and
-// `encode_pretty` should reach the same expansion `json.encode(...)` does.
-//
-// They do on the interpreter. Natively `encode_pretty` fails codegen with
-// "Function not found: json_encode_pretty", and `encode` compiles but answers
-// `{}`, every field dropped (#1603). `decode<T>` imported by name fails both:
-// natively the same way, on the interpreter with "json.decode needs the target
-// type". It isn't here because a file can witness only one failure phase per
-// backend.
+// std.json through names imported from the module: `encode`,
+// `encode_pretty` and `decode<T>` reach the same expansion `json.encode(...)`
+// does. Natively the bare names used to skip it: `encode_pretty` failed with
+// "Function not found", `encode` answered `{}`, and the interpreter's
+// `decode<T>` asked for a target type it had been given (#1603).
 
-import json.{encode, encode_pretty}
+import json.{decode, encode, encode_pretty}
 
 struct Point {
     x: i64
@@ -22,4 +18,19 @@ test "encode is compact" {
 
 test "encode_pretty indents" {
     assert encode_pretty(Point(x: 3, y: -4)) == "\{\n  \"x\": 3,\n  \"y\": -4\n\}"
+}
+
+test "encode a Vec" {
+    assert encode([1, 2, 3]) == "[1,2,3]"
+}
+
+test "decode with the type written" {
+    let p = try decode<Point>("\{\"x\": 5, \"y\": 6\}")
+    assert p.x == 5
+    assert p.y == 6
+}
+
+test "decode with the type from the binding" {
+    let p: Point = try decode("\{\"x\": 7, \"y\": 8\}")
+    assert p.x + p.y == 15
 }

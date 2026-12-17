@@ -13,7 +13,7 @@ impl fmt::Display for MirType {
             MirType::Void => write!(f, "void"),
             MirType::Container(crate::ContainerKind::Vec) => write!(f, "vec"),
             MirType::Container(crate::ContainerKind::Map) => write!(f, "map"),
-            MirType::Container(crate::ContainerKind::Rack) => write!(f, "rack"),
+            MirType::Container(crate::ContainerKind::Rack(_)) => write!(f, "rack"),
             MirType::Container(crate::ContainerKind::Handle(release)) => write!(f, "handle<{release}>"),
             MirType::Bool => write!(f, "bool"),
             MirType::I8 => write!(f, "i8"),

@@ -649,6 +649,7 @@ impl TypeChecker {
                             self.ctx.add_constraint(TypeConstraint::TypePatternMatches {
                                 scrutinee: scrutinee_ty.clone(),
                                 narrow_ty: candidate,
+                                bound: None,
                                 ty_name: name.clone(),
                                 span,
                             });
@@ -679,6 +680,7 @@ impl TypeChecker {
                             self.ctx.add_constraint(TypeConstraint::TypePatternMatches {
                                 scrutinee: scrutinee_ty.clone(),
                                 narrow_ty: normalize_type(&candidate, &self.types),
+                                bound: None,
                                 ty_name: name.clone(),
                                 span,
                             });
@@ -998,6 +1000,20 @@ impl TypeChecker {
                     };
                 }
                 self.pending_pattern_sides.push((pattern.id, scrutinee_ty.clone(), narrow_ty.clone()));
+                // A generic type named bare (`Slot as s`) means the branch
+                // with that head, arguments and all, so when the check is
+                // deferred the binding is a variable it settles to that
+                // branch. Any other name is the binding's type as written.
+                let bare_generic = match &narrow_ty {
+                    Type::Named(id) => self.types.get(*id).is_some_and(|d| !d.type_params().is_empty()),
+                    Type::UnresolvedNamed(n) => self
+                        .types
+                        .get_type_id(n)
+                        .and_then(|id| self.types.get(id))
+                        .is_some_and(|d| !d.type_params().is_empty()),
+                    _ => false,
+                };
+                let mut bound: Option<Type> = None;
                 match &resolved {
                     Type::Result { .. } => {
                         // Every branch the scrutinee could hold — a flat
@@ -1026,9 +1042,11 @@ impl TypeChecker {
                         if !branches.contains(&narrow_ty)
                             && branches.iter().any(|b| matches!(b, Type::Var(_)))
                         {
+                            bound = binding.as_ref().filter(|_| bare_generic).map(|_| self.ctx.fresh_var());
                             self.ctx.add_constraint(TypeConstraint::TypePatternMatches {
                                 scrutinee: scrutinee_ty.clone(),
                                 narrow_ty: narrow_ty.clone(),
+                                bound: bound.clone(),
                                 ty_name: ty.to_string(),
                                 span,
                             });
@@ -1046,9 +1064,11 @@ impl TypeChecker {
                         // unifying). Pinning narrow_ty to err here would
                         // wrongly unify ok == narrow_ty when narrow_ty is
                         // actually the ok-branch type.
+                        bound = binding.as_ref().filter(|_| bare_generic).map(|_| self.ctx.fresh_var());
                         self.ctx.add_constraint(TypeConstraint::TypePatternMatches {
                             scrutinee: scrutinee_ty.clone(),
                             narrow_ty: narrow_ty.clone(),
+                            bound: bound.clone(),
                             ty_name: ty.to_string(),
                             span,
                         });
@@ -1062,7 +1082,7 @@ impl TypeChecker {
                     }
                 }
                 if let Some(name) = binding {
-                    vec![(name.clone(), narrow_ty)]
+                    vec![(name.clone(), bound.unwrap_or(narrow_ty))]
                 } else {
                     vec![]
                 }

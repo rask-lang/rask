@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A generic error named without its arguments binds the branch with them
+// (#2278).
+//
+//     let r = tx.try_send(42)
+//     if r is TrySendError as e { … }
+//
+// failed with "expected `TrySendError`, found `TrySendError<i64>`" when `r`'s
+// type came from a method call and wasn't settled at the pattern: `e` had
+// already been given the bare name. It's `TrySendError<i64>` now, as it was
+// when the type was known up front.
+
+import async.Channel
+import async.TrySendError
+
+struct Slot<T> {
+    value: T
+}
+
+extend Slot<T> {
+    func message(self) -> string {
+        return "a slot"
+    }
+}
+
+struct Picker {
+    want: i64
+}
+
+extend Picker {
+    func pick<T>(self, take value: T) -> i64 or Slot<T> {
+        if self.want == 0 {
+            return 0
+        }
+        return Slot(value: value)
+    }
+}
+
+test "a refused try_send binds the generic error" {
+    using Multitasking {
+        let (tx, rx) = Channel<i64>.buffered(1)
+        tx.send(1)!
+        let r = tx.try_send(42)
+        mut got = 0
+        if r is TrySendError as e {
+            match e {
+                TrySendError.Full(v) => { got = v }
+                TrySendError.Closed(v) => { got = -v }
+            }
+        }
+        assert got == 42
+        assert rx.receive()! == 1
+    }
+}
+
+test "a program's generic error from a generic method" {
+    let p = Picker(want: 1)
+    let r = p.pick("kept")
+    mut seen = ""
+    if r is Slot as s {
+        seen = s.value
+    }
+    assert seen == "kept"
+    let q = Picker(want: 0).pick(5)
+    assert !(q is Slot)
+}

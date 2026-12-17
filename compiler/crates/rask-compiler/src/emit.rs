@@ -98,7 +98,6 @@ fn lower_then<R>(
     let type_names = input.typed.types.type_name_map();
     let interface_methods = rask_check::interface_vtable_methods(&input.typed.types);
     let interface_take_self = rask_check::interface_take_self_methods(&input.typed.types);
-    let extern_funcs = extern_func_names(input.decls);
     let nominal_underlying = nominal_underlying(input.typed);
     // A generic instance's body shares the original's nodes; what differs is
     // in its own records, which lowering enters per function.
@@ -111,7 +110,6 @@ fn lower_then<R>(
         &type_names,
     )
     .with_folded(input.folded)
-    .with_extern_funcs(&extern_funcs)
     .with_package_modules(input.package_modules)
     .with_interface_methods(interface_methods)
     .with_interface_take_self(interface_take_self)
@@ -683,15 +681,6 @@ pub(crate) fn nominal_underlying(typed: &TypedProgram) -> HashMap<String, rask_t
         .collect()
 }
 
-/// Every `extern "C"` function, including the ones a C header import
-/// translated: those are declarations like any other by now.
-fn extern_func_names(decls: &[Decl]) -> HashSet<String> {
-    decls.iter().filter_map(|d| match &d.kind {
-        DeclKind::Extern(e) => Some(e.name.clone()),
-        _ => None,
-    }).collect()
-}
-
 /// The checker's type for a type written in an extern's signature: what the
 /// C ABI classifier finds a struct argument's layout by, and what codegen
 /// declares a scalar with. The checker resolved the same spelling when it
@@ -1044,10 +1033,10 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     },
                     at,
                 ),
-                Finding::ViewMutable { view } => {
+                Finding::ViewMutable { view, kept } => {
                     let (binding, at) = view.bound.clone().unwrap_or((view.path.clone(), view.at));
                     match view.kind {
-                        ViewKind::Field => (K::MutableFieldView { binding, path: view.path, field_ty: view.ty }, at),
+                        ViewKind::Field => (K::MutableFieldView { binding, path: view.path, field_ty: view.ty, root: view.root, kept }, at),
                         _ => (K::MutableElementView { binding, elem_ty: view.ty, call: view.path }, at),
                     }
                 }

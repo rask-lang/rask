@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Two `extend` blocks for different type arguments each define `to_string`.
+// Rendering has to pick the block the value's type fits, the way an ordinary
+// method call does. It used to run the first block's body for every
+// receiver (#1777).
+struct Pair<T> { a: T, b: T }
+
+extend Pair<i64> {
+    func to_string(self) -> string { return "I" }
+}
+
+extend Pair<string> {
+    func to_string(self) -> string { return "S" }
+}
+
+func show<T>(p: Pair<T>) -> string {
+    return "{p}"
+}
+
+test "explicit to_string picks by header" {
+    assert Pair(a: "x", b: "y").to_string() == "S"
+    assert Pair(a: 1, b: 2).to_string() == "I"
+}
+
+test "interpolation picks by header" {
+    let q = Pair(a: "x", b: "y")
+    let p = Pair(a: 1, b: 2)
+    assert "{q} {p}" == "S I"
+    assert "{q:>3}" == "  S"
+}
+
+test "generic body picks per instantiation" {
+    assert show(Pair(a: "x", b: "y")) == "S"
+    assert show(Pair(a: 1, b: 2)) == "I"
+}

@@ -425,6 +425,7 @@ mod tests {
                     attrs: vec![],
                     has_declared_default: false,
                     is_public: true,
+                    serialized: true,
                     decl_index: i as u32,
                     is_type_param: false,
                     is_float: floats(ty),

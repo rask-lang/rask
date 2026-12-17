@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a `for` with no loop variable (E0100)
+//
+// `in` is where the name was expected, so the error names it as the keyword
+// it is without claiming the user tried to call something `in`.
+
+func main() {
+    let v: Vec<i64> = [1, 2]
+    // ERROR: name missing [E0100]
+    for in v {
+        println("x")
+    }
+}
