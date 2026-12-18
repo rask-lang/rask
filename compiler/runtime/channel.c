@@ -220,6 +220,12 @@ static int64_t chan_wait_done(ChanWait *cw, int64_t result) {
     return result;
 }
 
+// A closure in the value that captured what may not cross panics here, before
+// the mutex is taken (conc.sync/SH7).
+static void chan_refuse(RaskChannel *ch, const void *data) {
+    if (ch->cuts) rask_owned_refuse_crossing((char *)data, ch->owned, ch->n_owned);
+}
+
 // Cut the value about to go in. The caller holds the mutex and has seen the
 // channel take it.
 static void chan_cut(RaskChannel *ch, const void *data) {
@@ -492,6 +498,7 @@ int64_t rask_channel_send(RaskSender *tx, const void *data) {
     RASK_SIM_POINT();
     RASK_CHECK_NONNULL(tx, "Sender.send: tx handle is null (bad channel destructure?)");
     RaskChannel *ch = tx->chan;
+    chan_refuse(ch, data);
     int64_t r = ch->capacity > 0 ? buffered_send(ch, data) : unbuffered_send(ch, data);
     RASK_SIM_TRACE(r == RASK_CHAN_OK ? "send" : "send failed", "channel", ch);
     return r;
@@ -510,6 +517,7 @@ int64_t rask_channel_try_send(RaskSender *tx, const void *data) {
     RASK_SIM_POINT();
     RASK_CHECK_NONNULL(tx, "Sender.try_send: tx handle is null");
     RaskChannel *ch = tx->chan;
+    chan_refuse(ch, data);
     if (ch->capacity > 0) {
         return buffered_try_send(ch, data);
     }
