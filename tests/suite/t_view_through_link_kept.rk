@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A view through one node's link stays good when a different node is
+// deleted, and a copy or a Copy field read through a link outlives its own
+// node (#2297).
+
+import memory.Rack
+
+struct Node {
+    x: i64
+    kids: Vec<i64>
+}
+
+func kids(n: i64) -> Vec<i64> {
+    mut v: Vec<i64> = Vec.new()
+    v.push(n)
+    return v
+}
+
+test "reads through links survive deleting another node" {
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(x: 1, kids: kids(10)))
+    let b = r.insert(Node(x: 2, kids: kids(20)))
+    let x = a.x
+    let k = a.kids.clone()
+    let kb = b.kids
+    r.delete(a)
+    assert x == 1
+    assert k[0] == 10
+    assert kb[0] == 20
+}

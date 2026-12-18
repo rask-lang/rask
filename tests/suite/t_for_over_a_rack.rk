@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `for n in rack` walks the rack's links in slot order, as
+// `for n in rack.nodes()` does. Natively it crashed the compiler, which
+// walked the rack as if it were a Vec; the interpreter said it couldn't
+// iterate a Rack (#2326).
+
+import memory.{Rack, Link}
+
+struct Cell {
+    n: i64
+    name: string
+    next: Link<Cell>?
+}
+
+test "a rack loop reads every node in slot order" {
+    mut r: Rack<Cell> = Rack.new()
+    r.insert(Cell(n: 1, name: "a", next: none))
+    r.insert(Cell(n: 2, name: "b", next: none))
+    r.insert(Cell(n: 3, name: "c", next: none))
+    mut names = Vec<string>.new()
+    mut sum = 0
+    for c in r {
+        names.push(c.name)
+        sum += c.n
+    }
+    assert sum == 6
+    assert names.len() == 3
+    assert names[0] == "a"
+    assert names[2] == "c"
+}
+
+test "a rack loop writes each node through its link" {
+    mut r: Rack<Cell> = Rack.new()
+    let a = r.insert(Cell(n: 1, name: "a", next: none))
+    let b = r.insert(Cell(n: 2, name: "b", next: a))
+    for c in r {
+        c.n *= 10
+        c.name = "x"
+    }
+    assert a.n == 10
+    assert b.n == 20
+    assert b.name == "x"
+    assert (b.next?.n ?? 0) == 10
+}
+
+test "break leaves a rack loop" {
+    mut r: Rack<Cell> = Rack.new()
+    r.insert(Cell(n: 1, name: "a", next: none))
+    r.insert(Cell(n: 2, name: "b", next: none))
+    mut seen = 0
+    for c in r {
+        seen += 1
+        if c.n == 1 {
+            break
+        }
+    }
+    assert seen == 1
+}

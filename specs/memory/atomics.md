@@ -30,7 +30,7 @@ There is one atomic type and one way to spell it: `Atomic<T>`. It takes any payl
 | **GA2: Eligibility** | `T` must be Copy, contain no padding bytes, and be 1, 2, 4, or 8 bytes — or 16 with `target.has_atomic128` (AT7). Float payloads additionally require `target.has_atomic_float`. Violation is a compile error at the type, with the reason named |
 
 Rask gives every struct field its own word, so a struct payload is word-sized when it has *one* field: `{ index: i32, gen: i32 }` is 16 bytes however small the fields are written, and E0384 says so. That's a consequence of the layout model rather than of this rule, and it moves if the layout does.
-| **GA3: Ops follow the payload** | Every eligible payload gets `new`, `load`, `store`, `swap`, `compare_exchange`, `compare_exchange_weak`, `take`, `get_mut`. Integer payloads add the full fetch family; `bool` adds the logical fetches; floats add `fetch_add`/`fetch_sub`/`fetch_max`/`fetch_min`. Struct payloads get none — `fetch_add` on a struct is meaningless |
+| **GA3: Ops follow the payload** | Every eligible payload gets `new`, `load`, `store`, `swap`, `compare_exchange`, `compare_exchange_weak`, `take`. Integer payloads add the full fetch family; `bool` adds the logical fetches; floats add `fetch_add`/`fetch_sub`/`fetch_max`/`fetch_min`. Struct payloads get none — `fetch_add` on a struct is meaningless |
 | **GA4: CAS is bitwise** | `compare_exchange` compares raw bytes. This is why GA2 excludes padding: two logically equal values with different padding bytes would spuriously fail CAS. Same rule float CAS already follows (`NaN == NaN` when bit patterns match, `+0.0 != -0.0`) |
 | **GA5: No optional payloads** | `Atomic<T?>` is rejected. An optional payload needs a bit pattern no valid `T` occupies, and nothing here can promise one. Add your own sentinel field, visible in the struct |
 
@@ -201,10 +201,9 @@ unsafe {
 
 | Operation | Signature | Description |
 |-----------|-----------|-------------|
-| `get_mut()` | `self -> *T` | Get raw pointer to inner value (unsafe to dereference) |
 | `take()` | `take self -> T` | Consume atomic, return inner value |
 
-`take` is safe because `take self` guarantees exclusive ownership.
+`take` is safe because `take self` guarantees exclusive ownership. That is the only non-atomic access: there is no pointer to the inner value, because anything holding one could race the atomic operations on it.
 
 <!-- test: skip -->
 ```rask

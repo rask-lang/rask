@@ -396,6 +396,7 @@ impl TypeChecker {
                 args: pairs.to_vec(),
                 on_type,
                 span,
+                scope: self.types.type_param_scope.clone(),
             });
         }
     }

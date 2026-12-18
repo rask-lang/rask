@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A closure handed out as a block's, an `if`'s or a `match`'s value leaves
+// the function the same as one returned by name: it takes what it captures,
+// and an `ensure` on the capture stands down (#2187).
+
+func filled(n: i64) -> Vec<string> {
+    mut v: Vec<string> = Vec.new()
+    for i in 0..n {
+        v.push("s{i}")
+    }
+    return v
+}
+
+func sinkv(take v: Vec<string>) {
+    println("sinkv {v.len()}")
+}
+
+func in_block() -> func() -> string {
+    let v = filled(4)
+    ensure sinkv(v)
+    let f = {
+        let g = || v[0]
+        g
+    }
+    return f
+}
+
+func in_if(first: bool) -> func() -> string {
+    let v = filled(3)
+    ensure sinkv(v)
+    let f = if first {
+        let g = || v[0]
+        g
+    } else {
+        let g = || v[2]
+        g
+    }
+    return f
+}
+
+func in_match(n: i64) -> func() -> string {
+    let v = filled(3)
+    ensure sinkv(v)
+    let f = match n {
+        0 => || v[0],
+        _ => || v[1],
+    }
+    return f
+}
+
+test "a closure carried out by a block value keeps its capture" {
+    let a = in_block()
+    assert a() == "s0"
+    let b = in_if(false)
+    assert b() == "s2"
+    let c = in_match(1)
+    assert c() == "s1"
+}

@@ -53,6 +53,13 @@ func copy_of(b: Bag) -> Bag {
     return b.clone()
 }
 
+// A type parameter could be anything, so it's treated as not Copy: handing
+// the borrowed value back gives the caller a second owner (#2154).
+func same_generic<T>(x: T) -> T {
+    // ERROR: `x` is the caller's [E0872]
+    return x
+}
+
 // Fine: a Copy value is copied on the way out.
 func same(n: i64) -> i64 {
     return n

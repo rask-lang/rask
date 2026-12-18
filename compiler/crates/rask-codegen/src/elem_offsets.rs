@@ -153,13 +153,28 @@ pub fn box_owned_offsets(ty: &MirType, shapes: Shapes<'_>) -> Option<Vec<i32>> {
 /// What a closure environment owns, and where: each capture the environment
 /// owns (`ClosureCapture::owns`) described at its slot. Offsets are from the
 /// environment's start, which is what `rask_closure_free` walks from.
+///
+/// A captured `Link?` is the environment's own slot, so it is listed even at
+/// the top level, where a container element's isn't: the closure records it
+/// when made and forgets it when freed, and delete sets it to none (#1821).
+/// A bare `Link` has no none to be set to, so it isn't listed; nor is a `*T?`,
+/// which shares the niche but names no node.
 pub fn env_owned_offsets(captures: &[rask_mir::ClosureCapture], shapes: Shapes<'_>) -> Option<Vec<i32>> {
     let mut out = Vec::new();
     for c in captures {
         let Some(ty) = &c.owns else { continue };
-        describe(ty, fit_offset(c.offset as i32)?, shapes, 0, None, &mut out)?;
+        let at = fit_offset(c.offset as i32)?;
+        match ty {
+            MirType::Option(inner) if matches!(**inner, MirType::Link(_)) => out.push(entry(at, KIND_LINK)),
+            _ => describe(ty, at, shapes, 0, None, &mut out)?,
+        }
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// Whether an owned-entry list names a link slot anywhere, guarded or not.
+pub fn names_links(entries: &[i32]) -> bool {
+    entries.iter().any(|e| ((*e as u32) >> KIND_SHIFT) as i32 == KIND_LINK)
 }
 
 /// What a value of type `ty` at offset `base` owns, appended to `out`.
@@ -183,7 +198,7 @@ fn describe(
         // place (#1804). An element that *is* a link is the container's to
         // say (`container_elem_offsets`): the rack removes those entries.
         MirType::Link(_) if depth > 0 => out.push(entry(base, KIND_LINK)),
-        MirType::Option(inner) if inner.is_niche_payload() && depth > 0 => {
+        MirType::Option(inner) if matches!(**inner, MirType::Link(_)) && depth > 0 => {
             out.push(entry(base, KIND_LINK))
         }
         // The element is the container. Its own list travels with it, so this

@@ -23,7 +23,7 @@ use rask_mono::MonoProgram;
 use rask_check::TypedProgram;
 
 use crate::comptime_aggregate::{encode, encode_list, encode_map, natural_type, NoBytes};
-use crate::{is_comptime_init, CfgConfig};
+use crate::{comptime_fn_decls, is_comptime_init, CfgConfig};
 
 /// CT35: backwards branches allowed per fold unless `@comptime_quota` says more.
 const DEFAULT_BRANCH_QUOTA: usize = 1_000;
@@ -135,6 +135,7 @@ pub fn fold_comptime(
         .with_nominal_underlying(&nominals);
 
     let mut fold = Fold { interp, typed, mono, ctx: &ctx, folded: Folded::default(), diags: Vec::new() };
+    let comptime_fns = comptime_fn_decls(decls);
 
     // Module consts first, in declaration order, so compile-time code can read
     // them: `func f(n: i32 = MAX_RETRIES)` folds `MAX_RETRIES` at every call.
@@ -143,7 +144,7 @@ pub fn fold_comptime(
     // value otherwise (`const S = Shared.new(…)`).
     for decl in decls {
         let DeclKind::Const(c) = &decl.kind else { continue };
-        if is_comptime_init(&c.init, decls) {
+        if is_comptime_init(&c.init, &comptime_fns, typed) {
             let quota = fold.quota_of(c, decl.span);
             let declared = c.ty.as_ref().map(|t| fold.ctx.resolve_type_expr(t));
             if let Some(v) = fold.fold(&c.init, quota, declared) {
@@ -159,7 +160,7 @@ pub fn fold_comptime(
         }
     }
 
-    for target in targets(decls) {
+    for target in targets(decls, &comptime_fns, typed) {
         match target {
             Target::Value(e) => {
                 fold.fold(e, DEFAULT_BRANCH_QUOTA, None);
@@ -184,9 +185,10 @@ pub fn fold_comptime(
 
 /// Does the program have anything to fold?
 pub(crate) fn has_comptime(decls: &[Decl], typed: &TypedProgram) -> bool {
+    let comptime_fns = comptime_fn_decls(decls);
     !typed.literal_conversions.is_empty()
-        || decls.iter().any(|d| matches!(&d.kind, DeclKind::Const(c) if is_comptime_init(&c.init, decls)))
-        || !targets(decls).is_empty()
+        || decls.iter().any(|d| matches!(&d.kind, DeclKind::Const(c) if is_comptime_init(&c.init, &comptime_fns, typed)))
+        || !targets(decls, &comptime_fns, typed).is_empty()
 }
 
 /// Where a recorded value came from: its node, and the span its errors go to.
@@ -210,14 +212,19 @@ enum Target<'a> {
 /// Nor inside a `comptime for`: its body is unrolled per field during
 /// lowering, and what it decides can depend on which field it's on. Lowering
 /// settles those, and one it can't settle is an error there.
-fn targets(decls: &[Decl]) -> Vec<Target<'_>> {
+fn targets<'a>(
+    decls: &'a [Decl],
+    comptime_fns: &std::collections::HashSet<rask_ast::NodeId>,
+    typed: &TypedProgram,
+) -> Vec<Target<'a>> {
     struct Collect<'a, 'd> {
-        decls: &'d [Decl],
+        comptime_fns: &'d std::collections::HashSet<rask_ast::NodeId>,
+        typed: &'d TypedProgram,
         found: Vec<Target<'a>>,
     }
     impl<'a> rask_ast::visit::Visit<'a> for Collect<'a, '_> {
         fn expr(&mut self, e: &'a Expr) -> bool {
-            if matches!(e.kind, ExprKind::Comptime { .. }) || is_comptime_init(e, self.decls) {
+            if matches!(e.kind, ExprKind::Comptime { .. }) || is_comptime_init(e, self.comptime_fns, self.typed) {
                 self.found.push(Target::Value(e));
                 return false;
             }
@@ -234,7 +241,7 @@ fn targets(decls: &[Decl]) -> Vec<Target<'_>> {
             }
         }
     }
-    let mut c = Collect { decls, found: Vec::new() };
+    let mut c = Collect { comptime_fns, typed, found: Vec::new() };
     for decl in decls {
         let bodies: Vec<&[rask_ast::stmt::Stmt]> = match &decl.kind {
             // A generic body that asks about codecs is answered per instance,

@@ -512,6 +512,35 @@ fn a_comptime_function_returns_at_its_declared_width() {
     let _ = std::fs::remove_file(&path);
 }
 
+// CT2: every call to a `comptime func` runs while compiling, one declared on
+// a type too. `Kay.make(0)` ran at run time, so its overflow passed `check`
+// and only `run` hit it (#1743).
+#[test]
+fn a_comptime_function_on_a_type_runs_while_compiling() {
+    let path = tmp_rk(r#"
+        struct Kay {
+            v: i32
+        }
+        extend Kay {
+            comptime func make(n: i32) -> Kay {
+                return Kay(v: n + 1)
+            }
+        }
+        func main() {
+            let k = Kay.make(2147483647)
+            println("{k.v}")
+        }
+    "#);
+    let output = check_file(path.to_str().unwrap(), &default_config());
+    assert!(!output.succeeded(), "the call must be folded, and its overflow reported");
+    let msgs: Vec<&String> = output.diagnostics.iter().map(|d| &d.message).collect();
+    assert!(
+        msgs.iter().any(|m| m.contains("integer overflow")),
+        "the diagnostic should name the overflow: {:?}", msgs,
+    );
+    let _ = std::fs::remove_file(&path);
+}
+
 #[test]
 fn check_still_folds_a_valid_comptime_const() {
     let path = tmp_rk(r#"

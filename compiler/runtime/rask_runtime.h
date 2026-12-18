@@ -66,6 +66,12 @@ RASK_PANICS void rask_closure_refuse_crossing(void *closure_base);
 void  rask_closure_free(void *ptr);
 void *rask_closure_clone(const void *ptr);
 void  rask_closure_retain_env(void *copy);
+// A closure environment carries copies of the links it captured, in slots of
+// its own, so the rack has to know them: delete nulls them like any other
+// (#1821). Recorded once the captures are stored, forgotten when it is freed.
+void  rask_closure_register_links(void *ptr);
+void  rask_link_register_owned(char *base, const int32_t *entries, int64_t count);
+void  rask_link_forget_owned(char *base, const int32_t *entries, int64_t count);
 
 // A trait object's block: `[refs | value...]`, with the fat pointer's data half
 // pointing at the value. See `rask_box_alloc` in alloc.c for why it counts.
@@ -962,6 +968,14 @@ void      rask_link_forget_map(RaskMap *m);
 // A link stored in a container. The record names the container, not a position:
 // pushes, removals and rehashing all move entries around.
 void      rask_link_register_element(RaskVec *v, void *target);
+void      rask_link_element_gone(RaskVec *v, const void *elem);
+void      rask_link_entry_gone(RaskMap *m, const void *value);
+void      rask_vec_lend_elem(RaskVec *v, void *elem);
+void      rask_map_lend_value(RaskMap *m, void *value);
+void      rask_link_vec_loan_open(RaskVec *v, void *elem);
+void      rask_link_vec_loan_close(RaskVec *v);
+void      rask_link_map_loan_open(RaskMap *m, void *value);
+void      rask_link_map_loan_close(RaskMap *m);
 void      rask_link_register_entry(RaskMap *m, void *target);
 // A container that arrived whole rather than entry by entry — `filter` builds a
 // fresh vector whose entries no push ever recorded.
@@ -979,6 +993,9 @@ void    **rask_vec_link_edges(RaskVec *v);
 // Links inside container elements of struct type (`Vec<Cursor>`): the element
 // map's `RASK_OWNED_LINK` entries say where they sit, tag guards included.
 void      rask_elem_links(char *elem, const RaskElemStrs *strs, RaskLinkSlotFn fn, void *ctx);
+// The same walk over a bare owned-entry list, such as a closure environment's.
+void      rask_owned_links(char *base, const int32_t *entries, int64_t count,
+                           RaskLinkSlotFn fn, void *ctx);
 // Each vector or map an element owns, with its kind (`RASK_OWNED_VEC` or
 // `RASK_OWNED_MAP`), under the same tag guards as its links.
 typedef void (*RaskContainerSlotFn)(void **slot, uint32_t kind, void *ctx);
@@ -1799,7 +1816,7 @@ int64_t rask_mutex_new_ptr(int64_t data_ptr, int64_t data_size, const int32_t *o
 int64_t rask_mutex_acquire(int64_t mutex);
 void    rask_mutex_release(int64_t mutex);
 int64_t rask_mutex_data(int64_t mutex);
-int64_t rask_mutex_try_lock_ptr(int64_t mutex, int64_t closure);
+int64_t rask_mutex_try_acquire(int64_t mutex);
 int64_t rask_shared_read_acquire(int64_t shared);
 int64_t rask_shared_write_acquire(int64_t shared);
 int64_t rask_shared_data(int64_t shared);
@@ -1876,8 +1893,8 @@ int64_t rask_mutex_get(int64_t mutex);
 void    rask_mutex_set(int64_t mutex, int64_t data_ptr);
 void    rask_mutex_replace(int64_t mutex, int64_t data_ptr, int64_t out);
 void    rask_mutex_take(int64_t mutex, int64_t out);
-int64_t rask_shared_try_read_ptr(int64_t shared, int64_t closure);
-int64_t rask_shared_try_write_ptr(int64_t shared, int64_t closure);
+int64_t rask_shared_try_read_acquire(int64_t shared);
+int64_t rask_shared_try_write_acquire(int64_t shared);
 
 // Pointer-based channel wrappers for aggregate element types.
 // `cut_on_crossing`: an element may carry a rack, in plain sight or inside an

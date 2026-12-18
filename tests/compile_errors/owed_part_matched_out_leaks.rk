@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a field owed on its own, matched out and still leaked (E0805)
+//
+// Matching `s.c` out of a `take s: Spot` takes the field: the payload's
+// name owes it from there, and the `none` arm owes nothing. Each function
+// below still loses a connection on some path.
+
+@resource
+struct Conn { id: i64 }
+extend Conn {
+    public func close(take self) -> void { println("close {self.id}") }
+}
+
+struct Spot { n: i64, c: Conn? }
+struct Two { a: Conn?, b: Conn }
+
+func bound_and_dropped(take s: Spot) -> void {
+    // ERROR: resource `c` must be consumed before scope exit [E0805]
+    if s.c? as c {
+        println("{c.id}")
+    }
+}
+
+func returns_while_some(take s: Spot) -> void {
+    // ERROR: resource `s.c` must be consumed before scope exit [E0805]
+    if s.c == none {
+        return
+    }
+}
+
+func other_part_left(take t: Two) -> void {
+    // ERROR: resource `t.b` must be consumed before scope exit [E0805]
+    match t.a {
+        Conn as c => { c.close() }
+        none => {}
+    }
+}
+
+// Refilling the field owes it again: nothing closes the new connection.
+func refilled_when_empty(take s: Spot) -> void {
+    // ERROR: resource `s.c` must be consumed before scope exit [E0805]
+    match s.c {
+        Conn as c => { c.close() }
+        none => { s.c = Conn(id: 9) }
+    }
+}
+
+func main() {
+}

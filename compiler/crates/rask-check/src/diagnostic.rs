@@ -2055,6 +2055,22 @@ impl ToDiagnostic for crate::TypeError {
                     )
             }
 
+            ComptimeIfReadsRuntime { name, span } => {
+                Diagnostic::error(format!(
+                    "a `comptime if` can't read `{name}`: its value is only known at run time"
+                ))
+                    .with_code("E0999")
+                    .with_primary(*span, format!("`{name}` is a run-time value"))
+                    .with_fix(format!(
+                        "test `{name}` with a plain `if`, or decide on the loop item, a module \
+                         const or a `reflect` answer"
+                    ))
+                    .with_why(
+                        "inside a `comptime for` each `comptime if` is settled while the loop \
+                         unrolls, one copy per item, before the program runs [ctrl.comptime/CT56]",
+                    )
+            }
+
             DynamicFieldNameNotComptime { span } => {
                 Diagnostic::error("the field name in `value.(…)` isn\'t known at compile time")
                     .with_code("E0385")
@@ -2829,6 +2845,18 @@ impl ToDiagnostic for crate::TypeError {
                          a source that lends items for writing [type.sequence/SEQ34, SEQ45]",
                     )
                 }
+            }
+
+            ForMutateOverRack { found, span } => {
+                Diagnostic::error(format!("`for mutate` over a `{}`", found))
+                    .with_code("E0998")
+                    .with_primary(*span, "this loop gives links, which already write their nodes")
+                    .with_fix("drop `mutate`: `for n in rack { n.field = v }` writes each node")
+                    .with_why(
+                        "a link is the node's address, so a write through it lands in the rack. \
+                         `mutate` on the binding would only let the body point it at another \
+                         node, which changes nothing in the rack [mem.racks/RK2, ctrl.loops/LP11]",
+                    )
             }
 
             BreakValueFromStatementLoop { form, header, span } => {

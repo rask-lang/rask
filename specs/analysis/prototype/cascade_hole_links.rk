@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // The hole that `deleting` closes, in twelve lines. This program is REJECTED — it
 // is kept as the demonstration, not as something that runs.
+// Gate: rejected with E0328
 //
 // It was a live use after free before the mode existed: `cascade` took the rack
 // mutably, chose its own nodes to delete, and nothing at the call site said the

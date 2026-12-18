@@ -1812,7 +1812,7 @@ pub fn typecheck(
     let (moving_reads, consumed) = crate::moving_reads::find(&typed, &all);
     typed.moving_reads = moving_reads;
     let ensures = crate::ensure_cancels::find(&typed, &consumed, &all);
-    let closures = crate::closures::find(&typed, &typed.moving_reads, &ensures.subject_symbols, &all);
+    let closures = crate::closures::find(&typed, &typed.moving_reads, &consumed, &ensures.subject_symbols, &all);
     typed.ensure_cancels = ensures.cancels;
     typed.ensure_subjects = ensures.subjects;
     typed.escaping_closures = closures.escaping;

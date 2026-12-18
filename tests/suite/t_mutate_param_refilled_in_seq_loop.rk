@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A `for` over a sequence runs its body as a closure that reaches the
+// function's variables by reference. A `mutate` parameter given away and
+// refilled there is written for the caller: the caller has to free the new
+// value, not the one the loop handed on (#2182).
+
+struct Bag {
+    items: Vec<string>
+}
+
+func move_out(mutate w: Bag, mutate keep: Vec<Bag>, m: Map<string, i64>) {
+    for k in m.keys() {
+        keep.push(w)
+        w = Bag(items: Vec.new())
+    }
+}
+
+func refill(mutate w: Bag, m: Map<string, i64>) {
+    for k in m.keys() {
+        w = Bag(items: Vec.new())
+        w.items.push(k)
+    }
+}
+
+test "a mutate parameter handed on and refilled in a sequence loop" {
+    mut m: Map<string, i64> = Map.new()
+    m.insert("a", 1)
+    mut keep: Vec<Bag> = Vec.new()
+    mut w = Bag(items: Vec.new())
+    w.items.push("x")
+    move_out(mutate w, mutate keep, m)
+    assert keep.len() == 1
+    assert keep[0].items.len() == 1
+    assert w.items.len() == 0
+    refill(mutate w, m)
+    assert w.items.len() == 1
+    assert w.items[0] == "a"
+}

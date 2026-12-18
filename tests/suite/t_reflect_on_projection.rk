@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Reflect on a projection inside a generic body: `reflect.name_of<H.Out>()`
+// in `probe<H: Unwrap>` names the type `H`'s conformance gives `Out`. The
+// interpreter used to leave `H.Out` as written, so it printed `H.Out` and
+// `reflect.fields<H.Out>()` called it not a struct (#1768).
+
+import reflect
+
+interface Unwrap {
+    type Out
+    func get(self) -> Self.Out
+}
+
+struct Cell1<T> {
+    v: T
+}
+
+Cell1<T> implements Unwrap {
+    type Out = T
+    func get(self) -> T where T: Cloneable {
+        return self.v.clone()
+    }
+}
+
+struct Pt {
+    x: i64
+    y: i64
+}
+
+func out_name<H: Unwrap>(h: H) -> string {
+    return reflect.name_of<H.Out>()
+}
+
+func out_field_count<H: Unwrap>(h: H) -> usize {
+    return reflect.fields<H.Out>().len()
+}
+
+test "name_of a projection names the conformance's type" {
+    assert out_name(Cell1(v: 3)) == "i64"
+    assert out_name(Cell1(v: "s")) == "string"
+    assert out_name<Cell1<f64>>(Cell1(v: 2.5)) == "f64"
+}
+
+test "fields of a projection reads the struct it stands for" {
+    assert out_field_count(Cell1(v: Pt(x: 1, y: 2))) == 2
+}

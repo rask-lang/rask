@@ -233,6 +233,7 @@ impl Interpreter {
                     name: "FieldInfo".to_string(),
                     fields,
                     resource_id: None,
+                    type_args: None,
                 })))
             })
             .collect();
@@ -281,6 +282,7 @@ fn info_struct(name: &str, fields: IndexMap<String, Value>) -> Value {
         name: name.to_string(),
         fields,
         resource_id: None,
+        type_args: None,
     })))
 }
 

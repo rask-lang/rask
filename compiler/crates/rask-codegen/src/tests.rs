@@ -4304,6 +4304,7 @@ mod tests {
         vtables: Default::default(),
         symbols: Default::default(),
         roots: Vec::new(),
+        unreached_consts: Default::default(),
             functions: vec![],
             struct_layouts: vec![],
             enum_layouts: vec![],
@@ -4323,6 +4324,7 @@ mod tests {
         vtables: Default::default(),
         symbols: Default::default(),
         roots: Vec::new(),
+        unreached_consts: Default::default(),
             functions: vec![],
             struct_layouts: vec![
                 rask_layout::StructLayout {
@@ -4384,6 +4386,7 @@ mod tests {
         vtables: Default::default(),
         symbols: Default::default(),
         roots: Vec::new(),
+        unreached_consts: Default::default(),
             functions: vec![],
             struct_layouts: vec![],
             enum_layouts: vec![

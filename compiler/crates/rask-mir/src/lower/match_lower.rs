@@ -1873,6 +1873,18 @@ impl<'a> MirLowerer<'a> {
                 }
             }
         }
+        // `match s.next { Heap<Step> as n => … }` reads the box where `s`
+        // keeps it, the same as `s.next? as n` (#1791).
+        if let (rask_ast::expr::PatternKind::TypePat { binding: Some(name), .. }, Some(ty)) = (&pattern.kind, checked.as_ref()) {
+            if let Some((local, MirType::Heap(_))) = self.locals.get(name).cloned() {
+                if self.holds_in_place(scrutinee) {
+                    let mut bound = Vec::new();
+                    self.pattern_binding_types(pattern, scrutinee_ty, ty, &mut bound);
+                    let payload = bound.into_iter().next().map(|(_, t)| t).or_else(|| ty.as_option().cloned());
+                    self.note_box_binding(local, name, scrutinee, payload.as_ref());
+                }
+            }
+        }
         if !self.reads_borrowed_storage(scrutinee) {
             return;
         }
@@ -1897,7 +1909,7 @@ impl<'a> MirLowerer<'a> {
         if matches!(pattern.kind, rask_ast::expr::PatternKind::Ident(_)) {
             return;
         }
-        let Some(ty) = checked else { return };
+        let Some(ty) = checked.map(Type::peel_heap) else { return };
         let carried = self
             .viewing_local(scrutinee)
             .and_then(|t| self.builder.view(t))
@@ -1952,7 +1964,21 @@ impl<'a> MirLowerer<'a> {
     pub(super) fn owns_scrutinee(&self, scrutinee: &Expr) -> bool {
         match &scrutinee.kind {
             ExprKind::Ident(name) => self.locals.get(name).is_some_and(|&(l, _)| self.builder.is_linear(l)),
-            ExprKind::Field { .. } | ExprKind::Index { .. } => false,
+            // A part the variable owes on its own, `s.c` of a `take s:
+            // Spot`: the pattern takes it out.
+            ExprKind::Field { .. } => {
+                let mut names = Vec::new();
+                let mut cur = scrutinee;
+                while let ExprKind::Field { object, field } = &cur.kind {
+                    names.push(field.as_str());
+                    cur = object;
+                }
+                let ExprKind::Ident(root) = &cur.kind else { return false };
+                names.reverse();
+                let shown = format!("{root}.{}", names.join("."));
+                self.locals.get(root).is_some_and(|&(l, _)| self.builder.owes_part(l, &shown))
+            }
+            ExprKind::Index { .. } => false,
             _ => !self.expr_views.contains_key(&scrutinee.id),
         }
     }
@@ -2010,7 +2036,7 @@ impl<'a> MirLowerer<'a> {
     /// leaves `p.b` owed; a tuple's elements likewise. A `@resource` is the
     /// obligation itself, and an optional or enum keeps the whole-value
     /// obligation.
-    pub(super) fn field_debts(&self, ty: &Type, depth: u32) -> Vec<(Vec<u32>, Vec<String>, String)> {
+    pub(super) fn field_debts(&self, ty: &Type, depth: u32) -> Vec<(Vec<u32>, Vec<String>, Type)> {
         if let Type::Tuple(elems) = ty {
             if depth > 8 {
                 return Vec::new();
@@ -2019,7 +2045,7 @@ impl<'a> MirLowerer<'a> {
             for (index, ety) in elems.iter().enumerate().filter(|(_, t)| self.ctx.type_defs.is_linear_value(t)) {
                 let inner = self.field_debts(ety, depth + 1);
                 if inner.is_empty() {
-                    out.push((vec![index as u32], vec![index.to_string()], self.ctx.type_defs.display_type_names(ety).to_string()));
+                    out.push((vec![index as u32], vec![index.to_string()], ety.clone()));
                 }
                 for (mut at, mut names, t) in inner {
                     at.insert(0, index as u32);
@@ -2047,7 +2073,7 @@ impl<'a> MirLowerer<'a> {
             let Some(index) = layout.fields.iter().position(|f| f.name == *name) else { return Vec::new() };
             let inner = self.field_debts(fty, depth + 1);
             if inner.is_empty() {
-                out.push((vec![index as u32], vec![name.clone()], self.ctx.type_defs.display_type_names(fty).to_string()));
+                out.push((vec![index as u32], vec![name.clone()], fty.clone()));
             }
             for (mut at, mut names, t) in inner {
                 at.insert(0, index as u32);
@@ -2058,10 +2084,36 @@ impl<'a> MirLowerer<'a> {
         out
     }
 
-    pub(super) fn note_field_debts(&mut self, owner: crate::LocalId, name: &str, debts: Vec<(Vec<u32>, Vec<String>, String)>) {
-        for (path, names, ty) in debts {
+    pub(super) fn note_field_debts(&mut self, owner: crate::LocalId, name: &str, debts: Vec<(Vec<u32>, Vec<String>, Type)>) {
+        for (path, names, t) in debts {
             let shown = format!("{name}.{}", names.join("."));
-            self.builder.note_field_debt(crate::FieldDebt { owner, path, shown, ty });
+            let ty = self.ctx.type_defs.display_type_names(&t).to_string();
+            let empty_tags = self.empty_tags(&t);
+            let payload = self.owing_payloads(&t);
+            self.builder.note_field_debt(crate::FieldDebt { owner, path, shown, ty, empty_tags, payload });
+        }
+    }
+
+    /// The payloads of a `ty` that, taken, take all it owes: an optional's
+    /// or a result's payload is all it holds, and so is an enum variant's
+    /// owed field when no variant owes through more than one.
+    fn owing_payloads(&self, ty: &Type) -> Vec<MirType> {
+        match self.ctx.type_to_mir(ty) {
+            MirType::Option(inner) => vec![*inner],
+            MirType::Result { ok, err } => vec![*ok, *err],
+            MirType::Enum(_) => {
+                let Some((_, layout)) = self.ctx.enum_of(ty) else { return Vec::new() };
+                let mut out = Vec::new();
+                for v in &layout.variants {
+                    let owed: Vec<_> = v.fields.iter().filter(|f| self.ctx.type_defs.is_linear_value(&f.ty)).collect();
+                    if owed.len() > 1 {
+                        return Vec::new();
+                    }
+                    out.extend(owed.iter().map(|f| self.ctx.type_to_mir(&f.ty)));
+                }
+                out
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -2226,45 +2278,13 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
-    /// The place an assignment writes, as written: names, fields, `x!` and
-    /// `x[i]`. An index other than a name or a number is spelled `[…]`.
-    pub(super) fn linear_place_spelling(expr: &Expr) -> Option<String> {
-        match &expr.kind {
-            ExprKind::Ident(name) => Some(name.clone()),
-            ExprKind::Field { object, field } => Some(format!("{}.{field}", Self::linear_place_spelling(object)?)),
-            ExprKind::Unwrap { expr, .. } => Some(format!("{}!", Self::linear_place_spelling(expr)?)),
-            ExprKind::Index { object, index } => {
-                let at = match &index.kind {
-                    ExprKind::Ident(name) => name.clone(),
-                    ExprKind::Int(n, _) => n.to_string(),
-                    _ => "…".to_string(),
-                };
-                Some(format!("{}[{at}]", Self::linear_place_spelling(object)?))
-            }
-            _ => None,
-        }
-    }
-
-    /// The nearest link a field write goes through: `h.l!.conn` → `h.l!`.
-    pub(super) fn link_written_through(&self, target: &Expr) -> Option<String> {
-        let mut cur = target;
-        loop {
-            cur = match &cur.kind {
-                ExprKind::Field { object, .. } => object,
-                ExprKind::Unwrap { expr, .. } => expr,
-                ExprKind::Index { object, .. } => object,
-                _ => return None,
-            };
-            if self.ctx.lookup_raw_type(cur.id).is_some_and(|t| self.ctx.is_link_type(&t)) {
-                return Self::linear_place_spelling(cur);
-            }
-        }
-    }
-
     /// The field path each name `pattern` binds reads, through struct and
     /// tuple patterns only: `Pq(a, b)` against `p` gives `a` → `p.a`.
     fn bound_field_paths(&self, pattern: &rask_ast::expr::Pattern, ty: &rask_types::Type, place: &str, out: &mut Vec<(String, String)>) {
         use rask_ast::expr::PatternKind;
+        // A `Heap<T>` is matched as the `T` it holds (HP5): its parts are
+        // the block's fields, still the box's (#2263).
+        let ty = ty.peel_heap();
         match &pattern.kind {
             PatternKind::Ident(name) if !self.pattern_names_variant(pattern) => out.push((name.clone(), place.to_string())),
             PatternKind::Constructor { name, fields, .. } if self.enum_variant_payload(ty, name).is_none() => {
@@ -2310,8 +2330,18 @@ impl<'a> MirLowerer<'a> {
     /// the variable it is a part of in turn, and that one as written.
     fn part_root(&self, scrutinee: &Expr) -> Option<(crate::LocalId, crate::LocalId, String)> {
         let mut base = scrutinee;
-        while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &base.kind {
-            base = object;
+        loop {
+            match &base.kind {
+                ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => base = object,
+                // `*h` on a `Heap` borrows the block (HP3): what a pattern
+                // binds out of it is still `h`'s, as with `match h`.
+                ExprKind::Unary { op: rask_ast::expr::UnaryOp::Deref, operand }
+                    if self.ctx.lookup_raw_type(operand.id).is_some_and(|t| t.heap_payload().is_some()) =>
+                {
+                    base = operand
+                }
+                _ => break,
+            }
         }
         let ExprKind::Ident(name) = &base.kind else { return None };
         let &(var, _) = self.locals.get(name)?;
@@ -2332,6 +2362,18 @@ impl<'a> MirLowerer<'a> {
         out: &mut Vec<(String, rask_types::Type)>,
     ) {
         use rask_ast::expr::PatternKind;
+        // A `Heap<T>` is matched as the `T` it holds (HP5), so what a
+        // variant pattern binds out of a borrowed box is as lent as what it
+        // binds out of a borrowed `T`. A name bound to the whole value is
+        // still the box.
+        let peeled = ty.peel_heap();
+        let peeled_mir;
+        let (mir_ty, ty) = if !matches!(pattern.kind, PatternKind::Ident(_)) && !std::ptr::eq(peeled, ty) {
+            peeled_mir = self.ctx.type_to_mir(peeled);
+            (&peeled_mir, peeled)
+        } else {
+            (mir_ty, ty)
+        };
         match &pattern.kind {
             PatternKind::Ident(name) => {
                 if !self.pattern_names_variant(pattern) {

@@ -48,8 +48,6 @@
 #     identity all answer what native answers. The file grew from 6 tests to 16
 #     while it was open; all 16 pass on both backends.
 
-t_rack_link_copies.rk            # interp array/copy/clone links unrecorded — #1803 (interp run)
-t_vtable_generic_method_type_param.rk # interp values forget their type arguments behind `any` — #1764 (interp run)
 
 # --- shared / both-backend bugs ---
 # (t_parse_float was the previous one, fixed in #610: a float payload sits in a
@@ -142,7 +140,6 @@ t_vtable_generic_method_type_param.rk # interp values forget their type argument
 
 # Test output written through an `io.stdout()` handle goes to the terminal on
 # the interpreter instead of under the test.
-t_stdout_handle_test_output.rk   # handle writes not captured — #1605 (interp output)
 
 # A program's conformance to a stdlib interface: the interface's default
 # methods aren't copied into it, so `io.Reader` asks for `read_text`.

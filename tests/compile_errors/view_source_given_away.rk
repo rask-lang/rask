@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A view of a part reads it where its value keeps it, so the value can't be
+// freed or handed on while the view is still read (#2257). Native read freed
+// memory in each of these.
+
+struct Box2 { items: Vec<string>, n: i64 }
+
+func names(k: i64) -> Vec<string> {
+    mut v: Vec<string> = Vec.new()
+    v.push("n{k}")
+    return v
+}
+
+func freed() -> string {
+    let b = Box2(items: names(1), n: 0)
+    let x = b.items
+    // ERROR: `b` freed while `x` views `b.items` [E0958]
+    discard b
+    return x[0]
+}
+
+func pushed(mutate keep: Vec<Box2>) -> string {
+    let b = Box2(items: names(1), n: 0)
+    let x = b.items
+    // ERROR: `b` given away while `x` views `b.items` [E0958]
+    keep.push(b)
+    return x[0]
+}
+
+func renamed() -> string {
+    let b = Box2(items: names(1), n: 0)
+    let x = b.items
+    // ERROR: `b` given away while `x` views `b.items` [E0958]
+    let c = b
+    println("{c.n}")
+    return x[0]
+}
+
+func element() -> string {
+    let rows = [Box2(items: names(1), n: 0)].to_vec()
+    let e = rows[0]
+    // ERROR: `rows` freed while `e` views an element of `rows` [E0958]
+    discard rows
+    return e.items[0]
+}
+
+// Moved into a value being built: the new value owns it and frees it when it
+// goes. Native read freed memory in each of these.
+struct Holder { rows: Vec<Box2> }
+struct Wrap { b: Box2 }
+
+func into_struct() -> string {
+    let rows = [Box2(items: names(1), n: 0)].to_vec()
+    let e = rows[0]
+    // ERROR: `rows` given away while `e` views an element of `rows` [E0958]
+    let h = Holder(rows: rows)
+    discard h
+    return e.items[0]
+}
+
+func into_tuple() -> string {
+    let rows = [Box2(items: names(1), n: 0)].to_vec()
+    let e = rows[0]
+    // ERROR: `rows` given away while `e` views an element of `rows` [E0958]
+    let t = (rows, 1)
+    discard t
+    return e.items[0]
+}
+
+func into_optional() -> string {
+    let rows = [Box2(items: names(1), n: 0)].to_vec()
+    let e = rows[0]
+    // ERROR: `rows` given away while `e` views an element of `rows` [E0958]
+    let o: Vec<Box2>? = rows
+    discard o
+    return e.items[0]
+}
+
+func field_into_struct() -> string {
+    let b = Box2(items: names(1), n: 0)
+    let x = b.items
+    // ERROR: `b` given away while `x` views `b.items` [E0958]
+    let w = Wrap(b: b)
+    discard w
+    return x[0]
+}
+
+// Done with the view first: nothing reads it after the value goes.
+func done_first(mutate keep: Vec<Box2>) -> usize {
+    let b = Box2(items: names(1), n: 0)
+    let x = b.items
+    let k = x.len()
+    keep.push(b)
+    return k
+}
+
+func main() {
+    mut keep: Vec<Box2> = Vec.new()
+    println(freed())
+    println(pushed(mutate keep))
+    println(renamed())
+    println(element())
+    println(into_struct())
+    println(into_tuple())
+    println(into_optional())
+    println(field_into_struct())
+    println("{done_first(mutate keep)}")
+}

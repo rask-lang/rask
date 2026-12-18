@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A link leaving a vector or map takes back its share of the container's
+// record on the node. Popping used to leave the record, so deleting the node
+// rescanned the whole vector for an entry that wasn't there, and popping then
+// deleting N nodes cost N² (#1818). Only the time shows that, and it is
+// checked by `pop_then_delete_stays_linear` in compile_run.rs. These check
+// the other half: the record still covers every entry that names the node,
+// so one popped copy of two leaves the other found by delete.
+
+import memory.Link
+import memory.Rack
+
+struct Nd {
+    id: i64
+}
+
+test "pop then delete, many times" {
+    mut g: Rack<Nd> = Rack.new()
+    mut hs: Vec<Link<Nd>> = Vec.new()
+    for i in 0..3000 {
+        hs.push(g.insert(Nd(id: i)))
+    }
+    mut total = 0
+    while hs.pop() is Link<Nd> as h {
+        total += h.id
+        g.delete(h)
+    }
+    assert total == 4498500
+    assert g.len() == 0
+}
+
+test "a second entry naming the node is still dropped by delete" {
+    mut g: Rack<Nd> = Rack.new()
+    mut hs: Vec<Link<Nd>> = Vec.new()
+    let a = g.insert(Nd(id: 1))
+    let b = g.insert(Nd(id: 2))
+    hs.push(a)
+    hs.push(b)
+    hs.push(a)
+    let last = hs.pop()!
+    assert last.id == 1
+    g.delete(a)
+    assert hs.len() == 1
+    assert hs[0].id == 2
+}
+
+test "remove and clear take back their entries" {
+    mut g: Rack<Nd> = Rack.new()
+    mut hs: Vec<Link<Nd>> = Vec.new()
+    let a = g.insert(Nd(id: 1))
+    let b = g.insert(Nd(id: 2))
+    hs.push(a)
+    hs.push(b)
+    hs.push(b)
+    hs.remove(1)
+    g.delete(b)
+    assert hs.len() == 1
+    hs.clear()
+    hs.push(a)
+    g.delete(a)
+    assert hs.len() == 0
+}
+
+test "a map entry removed then its node deleted, many times" {
+    mut g: Rack<Nd> = Rack.new()
+    mut m: Map<i64, Link<Nd>> = Map.new()
+    for i in 0..3000 {
+        m.insert(i, g.insert(Nd(id: i)))
+    }
+    mut total = 0
+    for i in 0..3000 {
+        let h = m.remove(i)!
+        total += h.id
+        g.delete(h)
+    }
+    assert total == 4498500
+    assert m.len() == 0
+}
+
+test "a map keeps the entries that still name the node" {
+    mut g: Rack<Nd> = Rack.new()
+    mut m: Map<i64, Link<Nd>> = Map.new()
+    let a = g.insert(Nd(id: 1))
+    m.insert(1, a)
+    m.insert(2, a)
+    m.remove(1)
+    g.delete(a)
+    assert m.len() == 0
+    let b = g.insert(Nd(id: 2))
+    m.insert(3, b)
+    m.clear()
+    m.insert(4, b)
+    g.delete(b)
+    assert m.len() == 0
+}

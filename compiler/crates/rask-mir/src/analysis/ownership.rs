@@ -1336,6 +1336,7 @@ pub fn plan(func: &MirFunction, facts: &Facts) -> Plan {
         let (entries, exits, _) = solve(func, facts, &sh, &live, &kills, &mut HashSet::new());
         {
             let mut found = before_overwrite(func, facts, &live, &entries, &kills);
+            found.extend(at_scope_ends(func, facts, &live, &entries, &kills));
             // One release per value per solve, the earliest in program order.
             // Each block was read against entries that don't know about the
             // others' releases yet, so a value whose last use is in one block
@@ -1510,6 +1511,100 @@ fn before_overwrite(
                     continue;
                 }
                 out.push((bi, si, si, *slot, v, st.guard.remove(&v)));
+                st.own.insert(v, false);
+            }
+        }
+    }
+    out
+}
+
+/// Releases where a scope ends (`ScopeEnd`): a value one of the scope's own
+/// variables holds whole, that nothing read later might hold. Released at
+/// the function's end instead, a channel end let go of in a block stayed
+/// open after its brace, and a callee inlined into its caller closed its
+/// receiver only when the caller returned (#1527).
+///
+/// A name outside the scope that holds the value as well keeps it when the
+/// value went out to that name from inside the scope (`guard = g` in an
+/// `if`), even if nothing reads it again: that name's scope is the one that
+/// ends it. One the scope's variable took it from (`let s = tx`) gave it
+/// away and doesn't.
+fn at_scope_ends(
+    func: &MirFunction,
+    facts: &Facts,
+    live: &Live,
+    entries: &[Option<State>],
+    kills: &Kills,
+) -> Vec<(usize, usize, usize, LocalId, Value, Option<GuardKey>)> {
+    let ends: Vec<(usize, usize)> = func
+        .blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(bi, b)| {
+            b.statements
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| matches!(s.kind, MirStmtKind::ScopeEnd { .. }))
+                .map(move |(si, _)| (bi, si))
+        })
+        .collect();
+    if ends.is_empty() {
+        return Vec::new();
+    }
+    let dom = DominatorTree::build(func);
+    let mut defs: std::collections::HashMap<LocalId, Vec<(usize, usize)>> = std::collections::HashMap::new();
+    for (bi, b) in func.blocks.iter().enumerate() {
+        for (si, s) in b.statements.iter().enumerate() {
+            if let Some(d) = crate::analysis::uses::stmt_def(s) {
+                defs.entry(d).or_default().push((bi, si));
+            }
+        }
+    }
+    // A definition of `a` runs before every one of `b`'s, on every path.
+    let before = |a: (usize, usize), b: (usize, usize)| {
+        if a.0 == b.0 {
+            a.1 < b.1
+        } else {
+            dom.dominates(func.blocks[a.0].id, func.blocks[b.0].id)
+        }
+    };
+    let flowed_out = |inner: &[LocalId], outer: LocalId| {
+        let Some(outer_defs) = defs.get(&outer) else { return false };
+        inner.iter().filter_map(|n| defs.get(n)).flatten().any(|&i| outer_defs.iter().any(|&o| before(i, o)))
+    };
+
+    let mut out = Vec::new();
+    for bi in 0..func.blocks.len() {
+        if !ends.iter().any(|(b, _)| *b == bi) {
+            continue;
+        }
+        let Some(entry) = &entries[bi] else { continue };
+        let mut st = entry.clone();
+        for si in 0..func.blocks[bi].statements.len() {
+            if is_phi(func, bi, si) {
+                continue;
+            }
+            apply(&mut st, &facts.moved_parts, &facts.events[bi][si], bi, si, &live.at[bi][si + 1], &mut HashSet::new());
+            killed_at(&mut st, kills, bi, si);
+            let MirStmtKind::ScopeEnd { locals } = &func.blocks[bi].statements[si].kind else { continue };
+            let owned: Vec<Value> = st.own.iter().filter(|(_, o)| **o).map(|(v, _)| *v).collect();
+            for v in owned {
+                let holders = st.holders(v);
+                let Some(name) = holders.iter().copied().filter(|n| locals.contains(n)).min() else { continue };
+                if st.needed(v, &live.at[bi][si + 1]) {
+                    continue;
+                }
+                let inner: Vec<LocalId> = locals.iter().copied().filter(|n| st.mentions(*n, v)).collect();
+                let kept = st
+                    .bind
+                    .keys()
+                    .copied()
+                    .filter(|n| !locals.contains(n) && st.mentions(*n, v))
+                    .any(|n| flowed_out(&inner, n));
+                if kept {
+                    continue;
+                }
+                out.push((bi, si, si, name, v, st.guard.remove(&v)));
                 st.own.insert(v, false);
             }
         }

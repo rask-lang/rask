@@ -46,6 +46,40 @@ impl Edges {
         }
     }
 
+    /// The node layouts of the racks a value of this type holds, `None`
+    /// for a rack whose node layout isn't known here. Empty when it holds
+    /// none: handing such a value away frees no rack's nodes.
+    pub(super) fn rack_nodes(&self, ty: &MirType) -> Vec<Option<crate::StructLayoutId>> {
+        fn walk(fields: &FieldTypes, ty: &MirType, seen: &mut HashSet<u32>, out: &mut Vec<Option<crate::StructLayoutId>>) {
+            match ty {
+                MirType::Container(ContainerKind::Rack(node)) => {
+                    if !out.contains(node) {
+                        out.push(*node);
+                    }
+                }
+                MirType::Struct(id) => {
+                    if seen.insert(id.id) {
+                        for t in fields.structs.get(id.id as usize).into_iter().flatten() {
+                            walk(fields, t, seen, out);
+                        }
+                    }
+                }
+                MirType::Tuple(parts) => parts.iter().for_each(|p| walk(fields, p, seen, out)),
+                MirType::Array { elem, .. } | MirType::Option(elem) => walk(fields, elem, seen, out),
+                MirType::Result { ok, err } => {
+                    walk(fields, ok, seen, out);
+                    walk(fields, err, seen, out);
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        if self.holds_rack(ty) || matches!(ty, MirType::Tuple(_) | MirType::Array { .. } | MirType::Result { .. }) {
+            walk(&self.fields, ty, &mut HashSet::new(), &mut out);
+        }
+        out
+    }
+
     /// Does a value of this type reach a rack's nodes?
     pub(super) fn reaches(&self, ty: &MirType) -> bool {
         self.holds_link(ty) || self.holds_rack(ty)

@@ -43,10 +43,10 @@ impl Interpreter {
                     got: 0,
                 })?;
                 match shared.try_read() {
+                    // The lock is held for the closure, as native holds it.
                     Ok(guard) => {
-                        let snapshot = guard.clone();
+                        let result = self.call_closure_with_arg(&closure, guard.clone())?;
                         drop(guard);
-                        let result = self.call_closure_with_arg(&closure, snapshot)?;
                         Ok(Value::some(result))
                     }
                     Err(_) => Ok(Value::none()),
@@ -59,13 +59,16 @@ impl Interpreter {
                     got: 0,
                 })?;
                 match shared.try_write() {
+                    // `f`'s answer is the call's, not the box's new value.
+                    // What `f` left in its `mutate` parameter is the new
+                    // payload, also when it then failed.
                     Ok(mut guard) => {
-                        let result = self.call_closure_with_arg(&closure, guard.clone())?;
-                        // Write back the result (same as regular write closure)
-                        if !matches!(&result, Value::Unit) {
-                            *guard = result.clone();
+                        let (result, written) = self.call_closure_keeping_arg(closure, vec![guard.clone()]);
+                        if let Some(new) = written {
+                            *guard = new;
                         }
-                        Ok(Value::some(result))
+                        drop(guard);
+                        Ok(Value::some(result?))
                     }
                     Err(_) => Ok(Value::none()),
                 }
@@ -228,11 +231,16 @@ impl Interpreter {
                     got: 0,
                 })?;
                 match mutex.try_lock() {
-                    Ok(guard) => {
-                        let snapshot = guard.clone();
+                    // The lock is held for the closure, as native holds it.
+                    // `try_write` lends the payload `mutate`: what the closure
+                    // left in its parameter is the new payload.
+                    Ok(mut guard) => {
+                        let (result, written) = self.call_closure_keeping_arg(closure, vec![guard.clone()]);
+                        if let Some(new) = written.filter(|_| method == "try_write") {
+                            *guard = new;
+                        }
                         drop(guard);
-                        let result = self.call_closure_with_arg(&closure, snapshot)?;
-                        Ok(Value::some(result))
+                        Ok(Value::some(result?))
                     }
                     Err(_) => Ok(Value::none()),
                 }

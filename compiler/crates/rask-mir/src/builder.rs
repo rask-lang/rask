@@ -202,6 +202,15 @@ impl BlockBuilder {
             let at = self.current_block;
             let n = self.function.blocks[at.0 as usize].statements.len();
             self.function.scopes[s as usize].end = Some((at, n));
+            // What its variables still own goes here, not at the function's
+            // end: a channel end let go of in a block closes at its brace.
+            let locals: Vec<LocalId> =
+                self.function.local_scopes.iter().filter(|(_, sc)| **sc == s).map(|(l, _)| *l).collect();
+            if !locals.is_empty() {
+                self.function.blocks[at.0 as usize]
+                    .statements
+                    .push(MirStmt::dummy(MirStmtKind::ScopeEnd { locals }));
+            }
             self.open_box_views.retain(|(_, of)| *of != s);
         }
     }
@@ -298,6 +307,11 @@ impl BlockBuilder {
     /// `local` holds a value that has to be consumed exactly once.
     pub fn note_linear(&mut self, local: LocalId, owed: crate::Owed) {
         self.function.linear_locals.insert(local, owed);
+    }
+
+    /// Whether `local` owes the part it spells `shown` (`s.c`) on its own.
+    pub fn owes_part(&self, local: LocalId, shown: &str) -> bool {
+        self.function.field_debts.iter().any(|d| d.owner == local && d.shown == shown)
     }
 
     pub fn is_linear(&self, local: LocalId) -> bool {

@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a resource written over through a borrow or a part (E0948)
+//
+// Writing a new value over a resource throws the old one away unclosed. The
+// check caught `c = new` on a local, but not through a `mutate` parameter, a
+// field, a link or a vector element, so the old file or socket leaked (#2222).
+
+import memory.Heap
+import memory.Rack
+
+@resource
+struct Conn { id: i64 }
+extend Conn {
+    func close(take self) -> void { println("close {self.id}") }
+}
+struct Holder { c: Conn }
+struct Slot { conn: Conn, n: i64 }
+struct Spot { n: i64, c: Conn? }
+
+func whole_param(mutate c: Conn) {
+    // ERROR: `c` is a `mutate` parameter, the caller owns the old value [E0948]
+    c = Conn(id: 2)
+}
+
+func param_field(mutate h: Holder) {
+    // ERROR: `h.c` still holds a connection nobody closed [E0948]
+    h.c = Conn(id: 3)
+}
+
+func local_field() {
+    mut h = Holder(c: Conn(id: 4))
+    ensure h.c.close()
+    // ERROR: the old `h.c` is thrown away unclosed [E0948]
+    h.c = Conn(id: 5)
+}
+
+func through_link() {
+    mut r: Rack<Slot> = Rack.new()
+    ensure r.consume(|take s| s.conn.close())
+    let a = r.insert(Slot(conn: Conn(id: 6), n: 0))
+    a.n = 1
+    // ERROR: a node can't hand out one field to close [E0948]
+    a.conn = Conn(id: 7)
+}
+
+func through_element(mutate v: Vec<Slot>) {
+    // ERROR: an element can't hand out one field to close [E0948]
+    v[0].conn = Conn(id: 8)
+}
+
+func moved_on_one_path(mutate s: Slot, b: bool) {
+    if b {
+        let old = s.conn
+        old.close()
+    }
+    // ERROR: when `b` is false the old `s.conn` is still there [E0948]
+    s.conn = Conn(id: 9)
+}
+
+func optional_not_tested(mutate s: Spot) {
+    // ERROR: `s.c` may hold a connection; nothing said it was `none` [E0948]
+    s.c = Conn(id: 10)
+}
+
+func optional_tested_the_wrong_way(mutate s: Spot) {
+    if s.c != none {
+        // ERROR: this is the path where `s.c` holds one [E0948]
+        s.c = Conn(id: 11)
+    }
+}
+
+func through_heap(mutate b: Heap<Holder>) {
+    // ERROR: the field lives in the heap block, and still holds one [E0948]
+    b.c = Conn(id: 12)
+}
+
+func put(mutate s: Spot) {
+    let old = s.c
+    if old? as o { o.close() }
+    s.c = Conn(id: 5)
+}
+
+func refilled_by_a_call(mutate s: Spot) {
+    if s.c == none {
+        put(mutate s)
+        // ERROR: `put` was lent `s` and filled `s.c` again [E0948]
+        s.c = Conn(id: 13)
+    }
+}
+
+func refilled_by_a_closure(mutate s: Spot) {
+    if s.c == none {
+        let f = || put(mutate s)
+        f()
+        // ERROR: the closure reaches `s` and filled `s.c` again [E0948]
+        s.c = Conn(id: 14)
+    }
+}
+
+func main() {
+}

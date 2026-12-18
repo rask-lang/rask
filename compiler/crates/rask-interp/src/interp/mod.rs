@@ -82,6 +82,7 @@ pub(crate) fn range_struct(
         name: "Range".to_string(),
         fields,
         resource_id: None,
+        type_args: None,
     })))
 }
 
@@ -222,7 +223,7 @@ pub struct Interpreter {
     /// Linear resource tracker.
     pub(crate) resource_tracker: ResourceTracker,
     /// Optional output buffer for capturing stdout (used in tests).
-    output_buffer: Option<Arc<Mutex<String>>>,
+    pub(crate) output_buffer: Option<Arc<Mutex<String>>>,
     /// The `using ThreadPool` block this code runs under. Not a variable:
     /// a job's closure carries off only what it names, and lost it.
     pub(crate) thread_pool: Option<Arc<crate::value::ThreadPoolInner>>,
@@ -538,13 +539,52 @@ impl Interpreter {
     /// The generic frame for `object.method(…)` written at `call`, whose
     /// receiver's type also binds the type parameters of the block the method
     /// is declared in.
+    ///
+    /// A receiver typed `any I` says nothing about them: the value `receiver`
+    /// evaluated to does. A `Sq<i64>` remembers `T = i64` from the literal
+    /// that built it, so `name_of<T>()` in its `Shape` methods reads `i64`
+    /// however the call reached it (#1764).
     pub(crate) fn method_call_generics(
         &self,
         call: rask_ast::NodeId,
         object: rask_ast::NodeId,
         method: &str,
+        receiver: &Value,
     ) -> GenericFrame {
-        self.generic_frame_for_call(call, Some((object, method)))
+        let frame = self.generic_frame_for_call(call, Some((object, method)));
+        if !matches!(self.node_types.get(&object), Some(rask_types::Type::InterfaceObject { .. })) {
+            return frame;
+        }
+        let Some(dynamic) = self.value_receiver_type(receiver) else { return frame };
+        let mut merged: HashMap<String, rask_types::Type> =
+            self.receiver_type_params(&dynamic, method).into_iter().collect();
+        if let Some(own) = frame {
+            merged.extend(own.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        (!merged.is_empty()).then(|| Arc::new(merged))
+    }
+
+    /// A generic struct or enum value's own type, `Sq<i64>`, from what it
+    /// remembers its parameters stand for.
+    fn value_receiver_type(&self, receiver: &Value) -> Option<rask_types::Type> {
+        let (name, bound) = match receiver {
+            Value::Struct(s) => {
+                let data = s.lock().unwrap();
+                (data.name.clone(), data.type_args.clone()?)
+            }
+            Value::Enum { name, type_args, .. } => (name.clone(), type_args.clone()?),
+            _ => return None,
+        };
+        let params = match (self.struct_decls.get(&name), self.enums.get(&name)) {
+            (Some(s), _) => &s.type_params,
+            (None, Some(e)) => &e.type_params,
+            (None, None) => return None,
+        };
+        let args = params
+            .iter()
+            .map(|p| bound.get(&p.name).map(|t| rask_types::GenericArg::Type(Box::new(t.clone()))))
+            .collect::<Option<Vec<_>>>()?;
+        Some(rask_types::Type::UnresolvedGeneric { name, args })
     }
 
     /// Does the closure literal `id`, built here, have to stay on this task?
@@ -1016,14 +1056,19 @@ impl Interpreter {
         self.option_layers(ty)
     }
 
+    /// A checker type as the running generic instance binds it: `T` in
+    /// `func f<T>` is `i64` in `f<i64>`. Outside a generic body, unchanged.
+    pub(crate) fn in_instance(&self, ty: &rask_types::Type) -> rask_types::Type {
+        match self.generic_frames.last().and_then(|f| f.as_deref()) {
+            Some(frame) => rask_check::substitute_type(ty, frame),
+            None => ty.clone(),
+        }
+    }
+
     /// How many optional layers `ty` has, with this frame's type parameters
     /// filled in; `None` while the innermost type is open.
     pub(crate) fn option_layers(&self, ty: &rask_types::Type) -> Option<usize> {
-        let frame = self.generic_frames.last().and_then(|f| f.as_deref());
-        let ty = match frame {
-            Some(frame) => rask_check::substitute_type(ty, frame),
-            None => ty.clone(),
-        };
+        let ty = self.in_instance(ty);
         let mut depth = 0;
         let mut cur = &ty;
         while let Some(inner) = cur.as_option() {
@@ -1103,6 +1148,33 @@ impl Interpreter {
             .collect()
     }
 
+    /// A variant of the declared enum `enum_name`, built at `at`. A generic
+    /// enum's value keeps what the checker's type there binds its parameters
+    /// to, for methods called through `any I` (#1764).
+    pub(crate) fn declared_variant(
+        &self,
+        enum_name: &str,
+        variant: &str,
+        fields: Vec<Value>,
+        variant_index: u32,
+        at: rask_ast::NodeId,
+    ) -> Value {
+        let type_args = self
+            .enums
+            .get(enum_name)
+            .and_then(|d| self.literal_type_args(at, &d.type_params))
+            .filter(|a| !a.is_empty())
+            .map(Arc::new);
+        Value::Enum {
+            name: enum_name.to_string(),
+            variant: variant.to_string(),
+            fields: fields.into(),
+            variant_index,
+            origin: None,
+            type_args,
+        }
+    }
+
     /// What a generic struct literal's type binds each of the struct's
     /// parameters to, read from the checker's type for the literal.
     pub(crate) fn literal_type_args(
@@ -1134,19 +1206,61 @@ impl Interpreter {
         )
     }
 
-    /// `ty` with the parameters `frame` binds written in.
+    /// `frame` with what each projection `T.Out` the function's type
+    /// parameters allow reads on this call, keyed `"T.Out"`. The projection
+    /// goes through the one bound whose interface declares `Out`, as the
+    /// monomorphizer does. Without it, `reflect.name_of<H.Out>()` inside
+    /// `probe<H: Unwrap>` printed `H.Out` and `reflect.fields<H.Out>()` called
+    /// it not a struct (#1768).
+    pub(crate) fn with_projections(&self, func: &rask_ast::decl::FnDecl, frame: GenericFrame) -> GenericFrame {
+        let Some(bound_frame) = frame.as_deref() else { return frame };
+        let mut extra: Vec<(String, rask_types::Type)> = Vec::new();
+        for tp in &func.type_params {
+            let Some(binding) = bound_frame.get(&tp.name) else { continue };
+            let bounds = tp.bound_types();
+            for bound in &bounds {
+                let Some(rask_types::TypeDef::Interface { assoc_types, .. }) =
+                    self.types.interface_decl(bound).and_then(|id| self.types.get(id))
+                else {
+                    continue;
+                };
+                let applied = self.fill_type_params(bound, Some(bound_frame));
+                for a in assoc_types {
+                    if self.types.projection_bound(&bounds, &a.name) != Some(bound) {
+                        continue;
+                    }
+                    if let Some(ty) = self.types.project(binding, &applied, &a.name) {
+                        extra.push((format!("{}.{}", tp.name, a.name), ty));
+                    }
+                }
+            }
+        }
+        if extra.is_empty() {
+            return frame;
+        }
+        let mut merged = bound_frame.clone();
+        merged.extend(extra);
+        Some(Arc::new(merged))
+    }
+
+    /// `ty` with the parameters `frame` binds written in, projections
+    /// (`T.Out`) included.
     pub(crate) fn fill_type_params(&self, ty: &TypeExpr, frame: Option<&HashMap<String, rask_types::Type>>) -> TypeExpr {
-        ty.substitute(&|name| {
-            let bound = frame?.get(name)?;
-            // A type `nameable_type` doesn't cover (an array, anywhere
-            // inside) still has to come out with its declared types named:
-            // the bare ids print as `<type#N>`, which nothing resolves.
-            Some(
-                rask_mono::Monomorphizer::nameable_type(bound, &self.types)
-                    .unwrap_or_else(|| self.types.resolve_type_names(bound))
-                    .to_type_expr(),
-            )
-        })
+        let spell = |bound: &rask_types::Type| {
+            rask_mono::Monomorphizer::nameable_type(bound, &self.types)
+                .unwrap_or_else(|| self.types.resolve_type_names(bound))
+                .to_type_expr()
+        };
+        let ty = match frame {
+            Some(f) if f.keys().any(|k| k.contains('.')) => {
+                ty.substitute_projections(&|head, tail| f.get(&format!("{head}.{tail}")).map(spell))
+            }
+            _ => ty.clone(),
+        };
+        // A type `nameable_type` doesn't cover (an array, anywhere inside)
+        // still has to come out with its declared types named: the bare ids
+        // print as `<type#N>`, which nothing resolves.
+        ty.substitute(&|name| frame?.get(name).map(spell))
     }
 
     /// How many optional layers a container's Nth type argument declares —

@@ -30,7 +30,7 @@
 # its bug is worse than no registry.
 #
 # Usage:  tests/prototypes_gate.sh
-# Exit:   0 = every prototype agrees (or is tracked), 1 = an untracked divergence.
+# Exit:   0 = every prototype checks and agrees (or is tracked), 1 = otherwise.
 
 set -u
 
@@ -118,6 +118,29 @@ export RASK WORK ROOT RUN_TIMEOUT
 mapfile -t proto_files < <(find "$PROTO_DIR" -maxdepth 1 -name '*.rk')
 fan_out run_one "${proto_files[@]}"
 
+# Each prototype has to type-check. One that doesn't fails the same way on
+# both backends, so the comparison above calls it agreement: that is how
+# parallel_snapshot_links.rk sat broken on a type that no longer existed,
+# while the spec cited it as the working example (#1718). A prototype kept to
+# show a program the compiler turns away says so in a header line,
+# `// Gate: rejected with E0328`, and has to be turned away with that code.
+rejected_wrong=()
+for src in "$PROTO_DIR"/*.rk; do
+    [ -e "$src" ] || continue
+    base="$(basename "$src")"
+    want="$(sed -nE 's|^// Gate: rejected with (E[0-9]+).*|\1|p' "$src" | head -1)"
+    out="$(cd "$ROOT" && timeout "$RUN_TIMEOUT" "$RASK" check "$src" 2>&1 < /dev/null)"
+    checked=$?
+    if [ -z "$want" ] && [ "$checked" -ne 0 ]; then
+        echo "FAILURE:    $base — doesn't type-check"
+        printf '%s\n' "$out" | grep -E '^error' | head -5 | sed 's/^/    /'
+        rejected_wrong+=("$base")
+    elif [ -n "$want" ] && ! printf '%s\n' "$out" | grep -q "^error\[$want\]"; then
+        echo "FAILURE:    $base — meant to be rejected with $want, and isn't"
+        rejected_wrong+=("$base")
+    fi
+done
+
 ok=0
 known=0
 divergent=0
@@ -163,7 +186,10 @@ fi
 if [ "$unexpected_pass" -gt 0 ]; then
     echo "NOW AGREEING — prune from the registry: ${upass_files[*]}"
 fi
-if [ "$divergent" -gt 0 ] || [ "$unexpected_pass" -gt 0 ]; then
+if [ "${#rejected_wrong[@]}" -gt 0 ]; then
+    echo "CHECK RESULT WRONG: ${rejected_wrong[*]}"
+fi
+if [ "$divergent" -gt 0 ] || [ "$unexpected_pass" -gt 0 ] || [ "${#rejected_wrong[@]}" -gt 0 ]; then
     exit 1
 fi
 exit 0

@@ -14,13 +14,17 @@ use rask_compiler::{compile_file, CfgConfig, CompilerConfig};
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn reached(src: &str) -> Vec<String> {
+    mono_of(src).functions.iter().map(|f| f.name.clone()).collect()
+}
+
+fn mono_of(src: &str) -> rask_mono::MonoProgram {
     let n = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
     let path: PathBuf = std::env::temp_dir().join(format!("rask_reach_{}_{}.rk", std::process::id(), n));
     std::fs::File::create(&path).and_then(|mut f| f.write_all(src.as_bytes())).expect("write tmp file");
     let output = compile_file(path.to_str().unwrap(), &CompilerConfig::new(CfgConfig::from_host("debug", vec![])));
     let _ = std::fs::remove_file(&path);
     let result = output.result.unwrap_or_else(|| panic!("expected the program to compile: {:?}", output.diagnostics));
-    result.mono.functions.iter().map(|f| f.name.clone()).collect()
+    result.mono
 }
 
 fn has(names: &[String], name: &str) -> bool {
@@ -94,4 +98,19 @@ fn a_function_value_is_reached() {
          func main() { println(\"{apply(twice, 3)}\") }",
     );
     assert!(has(&names, "twice"), "{names:?}");
+}
+
+// A private stdlib const runs before `main` only when reachable code reads
+// it. `terminal`'s `COLOR_MODE` allocated an `Atomic` at the start of every
+// program, `terminal` imported or not (#1622).
+#[test]
+fn a_stdlib_const_runs_only_when_something_reads_it() {
+    let plain = mono_of("func main() { println(\"hi\") }");
+    assert!(plain.unreached_consts.contains("COLOR_MODE__terminal"), "{:?}", plain.unreached_consts);
+
+    let styled = mono_of(
+        "import terminal
+         func main() { terminal.set_color(terminal.ColorMode.Never) }",
+    );
+    assert!(!styled.unreached_consts.contains("COLOR_MODE__terminal"), "{:?}", styled.unreached_consts);
 }

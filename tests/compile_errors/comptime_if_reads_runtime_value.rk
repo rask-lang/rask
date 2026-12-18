@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a `comptime if` inside a `comptime for` reading a run-time value
+//
+// Spec: ctrl.comptime (CT56)
+//
+// Each `comptime if` in the loop is settled while the loop unrolls, so its
+// condition can read the item, module consts, literals and `reflect`
+// answers. A parameter or a local only has a value once the program runs.
+// The interpreter used to read it anyway, and native failed in lowering
+// with a message about the loop (#1881).
+
+import std.reflect
+
+struct Rec {
+    public a: i64
+    public c: string
+}
+
+const BIG: i64 = 8
+
+func go(w: i64) {
+    let k = 3
+    comptime for f in reflect.fields<Rec>() {
+        // ERROR: `w` is a parameter, known only at run time [E0999]
+        comptime if f.size == w { println("hit {f.name}") }
+        // A module const is fine.
+        comptime if f.size == BIG { println("big {f.name}") }
+        // ERROR: an `else if` link is decided the same way [E0999]
+        comptime if f.size == 1 { println("one") } else if k == 2 { println("k") }
+        // A plain `if` tests a run-time value.
+        if f.size == w { println("runtime {f.name}") }
+    }
+}
+
+func main() {
+    go(8)
+}

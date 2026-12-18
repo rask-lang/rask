@@ -650,16 +650,7 @@ impl Interpreter {
                 Ok(Value::Bool(found))
             }
             // Every live node, as links. This is what `for n in rack` walks.
-            "nodes" | "links" => {
-                let rack = s.lock().unwrap();
-                let rack_id = rack.rack_id;
-                let links: Vec<Value> = rack
-                    .live_nodes()
-                    .into_iter()
-                    .map(|node| Value::Link { rack_id, node })
-                    .collect();
-                Ok(Value::vec(links))
-            }
+            "nodes" | "links" => Ok(Value::vec(crate::rack::links_of(s))),
             // A reader gets its own graph rather than a pointer into someone
             // else's. No link crosses the boundary, so T2 is not in question.
             "snapshot" => Ok(crate::rack::snapshot_rack(s)),
@@ -1087,11 +1078,11 @@ impl Interpreter {
                     .ok_or_else(|| RuntimeError::TypeError("Vec.from requires 1 argument".to_string()))?;
 
                 match arr {
-                    Value::Vec(ref v) => {
-                        let vec = v.lock().unwrap();
-                        let cloned = vec.clone();
-                        Ok(Value::Vec(Arc::new(Mutex::new(cloned))))
-                    }
+                    // Only the elements: the source's other facts (that it is
+                    // a fixed array, the loops walking it) aren't the new
+                    // vector's. Kept, a link's deleted target left `none` in
+                    // the vector instead of removing the entry.
+                    Value::Vec(ref v) => Ok(Value::vec(v.lock().unwrap().items.clone())),
                     _ => Err(RuntimeError::TypeError(
                         "Vec.from expects an array/vec".to_string(),
                     )),

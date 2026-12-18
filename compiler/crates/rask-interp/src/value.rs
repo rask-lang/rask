@@ -1016,6 +1016,10 @@ pub struct StructData {
     pub fields: IndexMap<String, Value>,
     /// Resource tracking ID (Some for @resource types).
     pub resource_id: Option<u64>,
+    /// What a generic struct's parameters stand for in this value: `T = i64`
+    /// for a `Sq<i64>`. A method called through `any Shape` reads them here,
+    /// since the receiver's static type no longer says (#1764).
+    pub type_args: GenericFrame,
 }
 
 /// A Map key: the value, and what its type's own `hash` said about it.
@@ -1221,6 +1225,94 @@ pub struct ClosureRet {
     pub layers: Option<usize>,
 }
 
+/// An enum value's payload, shared between copies of the value and copied
+/// only when one of them writes to it.
+///
+/// It used to be a plain `Vec<Value>`, so every read of a variable holding
+/// an enum copied the whole payload, and a recursive enum is one payload
+/// inside the next: reading a 4,000-cell `Heap` list copied 4,000 cells, and
+/// building one took quadratic time (#2085). Now a copy is a reference count.
+///
+/// `cells` says whether anything in the payload is storage a binding must
+/// copy for itself (a struct, a fixed array, see `Value::copy_on_bind`).
+/// Most payloads hold none, and binding one then copies nothing; a payload
+/// that holds another enum reads that enum's answer instead of walking it.
+#[derive(Debug, Clone)]
+pub struct Payload(Arc<PayloadData>);
+
+#[derive(Debug)]
+struct PayloadData {
+    items: Vec<Value>,
+    cells: bool,
+}
+
+impl Payload {
+    pub fn new(items: Vec<Value>) -> Self {
+        let cells = items.iter().any(Value::needs_own_copy);
+        Payload(Arc::new(PayloadData { items, cells }))
+    }
+
+    /// The payload's values to change. Copies them first when another value
+    /// shares them, so the change is this value's alone.
+    pub fn make_mut(&mut self) -> &mut Vec<Value> {
+        if Arc::get_mut(&mut self.0).is_none() {
+            let items = self.0.items.clone();
+            self.0 = Arc::new(PayloadData { items, cells: self.0.cells });
+        }
+        let data = Arc::get_mut(&mut self.0).expect("unshared after the copy");
+        // A write can put a struct in; assume it did.
+        data.cells = true;
+        &mut data.items
+    }
+
+    /// The values, owned: taken when nothing else shares them.
+    pub fn into_vec(self) -> Vec<Value> {
+        match Arc::try_unwrap(self.0) {
+            Ok(data) => data.items,
+            Err(shared) => shared.items.clone(),
+        }
+    }
+
+    fn cells(&self) -> bool {
+        self.0.cells
+    }
+}
+
+impl std::ops::Deref for Payload {
+    type Target = Vec<Value>;
+    fn deref(&self) -> &Vec<Value> {
+        &self.0.items
+    }
+}
+
+impl From<Vec<Value>> for Payload {
+    fn from(items: Vec<Value>) -> Self {
+        Payload::new(items)
+    }
+}
+
+impl FromIterator<Value> for Payload {
+    fn from_iter<I: IntoIterator<Item = Value>>(iter: I) -> Self {
+        Payload::new(iter.into_iter().collect())
+    }
+}
+
+impl<'a> IntoIterator for &'a Payload {
+    type Item = &'a Value;
+    type IntoIter = std::slice::Iter<'a, Value>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.items.iter()
+    }
+}
+
+impl IntoIterator for Payload {
+    type Item = Value;
+    type IntoIter = std::vec::IntoIter<Value>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.into_vec().into_iter()
+    }
+}
+
 /// A runtime value in the interpreter.
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -1250,11 +1342,14 @@ pub enum Value {
     Enum {
         name: String,
         variant: String,
-        fields: Vec<Value>,
+        fields: Payload,
         /// Variant index in declaration order (for Comparable ordering).
         variant_index: u32,
         /// Error origin: `"file.rk:42"` — set by `try` at first propagation (ER15).
         origin: Option<Arc<str>>,
+        /// What a generic enum's parameters stand for in this value, as
+        /// `StructData::type_args` (#1764). `None` for the stdlib's enums.
+        type_args: GenericFrame,
     },
     /// Function reference
     Function {
@@ -1545,9 +1640,10 @@ impl Value {
         Value::Enum {
             name: enum_name.to_string(),
             variant: variant.to_string(),
-            fields,
+            fields: fields.into(),
             variant_index: tag,
             origin: None,
+            type_args: None,
         }
     }
 
@@ -1596,12 +1692,22 @@ impl Value {
 
     /// Create a new struct value wrapped in Arc<Mutex<>>.
     pub fn new_struct(name: String, fields: IndexMap<String, Value>, resource_id: Option<u64>) -> Self {
-        Value::Struct(Arc::new(Mutex::new(StructData { name, fields, resource_id })))
+        Value::Struct(Arc::new(Mutex::new(StructData { name, fields, resource_id, type_args: None })))
+    }
+
+    /// A struct value of a generic type, with what its parameters stand for.
+    pub fn new_generic_struct(
+        name: String,
+        fields: IndexMap<String, Value>,
+        resource_id: Option<u64>,
+        type_args: GenericFrame,
+    ) -> Self {
+        Value::Struct(Arc::new(Mutex::new(StructData { name, fields, resource_id, type_args })))
     }
 
     /// Create an enum value with an explicit variant index for ordering.
     pub fn enum_with_index(name: String, variant: String, fields: Vec<Value>, variant_index: u32) -> Self {
-        Value::Enum { name, variant, fields, variant_index, origin: None }
+        Value::Enum { name, variant, fields: fields.into(), variant_index, origin: None, type_args: None }
     }
 
     /// Get the type name for error messages.
@@ -1677,14 +1783,17 @@ impl Value {
                 let fields: IndexMap<String, Value> = guard.fields.iter()
                     .map(|(k, v)| (k.clone(), v.copy_on_bind()))
                     .collect();
-                Value::new_struct(guard.name.clone(), fields, guard.resource_id)
+                Value::new_generic_struct(guard.name.clone(), fields, guard.resource_id, guard.type_args.clone())
             }
-            Value::Enum { name, variant, fields, variant_index, origin } => Value::Enum {
+            // Nothing in the payload to copy: share it (#2085).
+            Value::Enum { fields, .. } if !fields.cells() => self.clone(),
+            Value::Enum { name, variant, fields, variant_index, origin, type_args } => Value::Enum {
                 name: name.clone(),
                 variant: variant.clone(),
                 fields: fields.iter().map(|f| f.copy_on_bind()).collect(),
                 variant_index: *variant_index,
                 origin: origin.clone(),
+                type_args: type_args.clone(),
             },
             Value::Nominal { type_name, inner } => Value::Nominal {
                 type_name: type_name.clone(),
@@ -1706,6 +1815,19 @@ impl Value {
             }
             // Reference/box types share; scalars are cheap clones.
             other => other.clone(),
+        }
+    }
+
+    /// Does `copy_on_bind` give this value storage of its own, rather than
+    /// share it? Asked of a payload's values once, when the payload is made.
+    fn needs_own_copy(&self) -> bool {
+        match self {
+            Value::Struct(s) => s.lock().unwrap().resource_id.is_none(),
+            Value::Enum { fields, .. } => fields.cells(),
+            Value::Nominal { inner, .. } => inner.needs_own_copy(),
+            Value::Tuple(items) => items.iter().any(Value::needs_own_copy),
+            Value::Vec(v) => v.lock().unwrap().array,
+            _ => false,
         }
     }
 
@@ -1741,15 +1863,16 @@ impl Value {
                 let deep_fields: IndexMap<String, Value> = guard.fields.iter()
                     .map(|(k, v)| (k.clone(), v.deep_clone()))
                     .collect();
-                Value::new_struct(guard.name.clone(), deep_fields, guard.resource_id)
+                Value::new_generic_struct(guard.name.clone(), deep_fields, guard.resource_id, guard.type_args.clone())
             }
-            Value::Enum { name, variant, fields, variant_index, origin } => {
+            Value::Enum { name, variant, fields, variant_index, origin, type_args } => {
                 Value::Enum {
                     name: name.clone(),
                     variant: variant.clone(),
                     fields: fields.iter().map(Value::deep_clone).collect(),
                     variant_index: *variant_index,
                     origin: origin.clone(),
+                    type_args: type_args.clone(),
                 }
             }
             Value::Cell(c) => {
@@ -1765,7 +1888,7 @@ impl Value {
                 let env: HashMap<String, crate::env::Slot> = captured_env.iter()
                     .map(|(k, v)| {
                         let slot = if carried.contains(k) && !lent.contains(k) {
-                            crate::env::slot(v.get().unwrap_or(Value::Unit).deep_clone())
+                            crate::env::captured_slot(v.get().unwrap_or(Value::Unit).deep_clone())
                         } else {
                             v.clone()
                         };

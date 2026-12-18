@@ -1308,6 +1308,44 @@ impl<'a> MirLowerer<'a> {
         Some((MirOperand::Local(at), place_ty))
     }
 
+    /// Lend the element a `with` or `for mutate` binding sits in, for a call
+    /// that writes through `arg` (the binding or a field path off it).
+    ///
+    /// The callee sees a plain slot, so a link it writes there gets a slot
+    /// record instead of being counted against the container. Lent like
+    /// `f(mutate v[i])` borrows, the runtime moves the element's links to slot
+    /// records for the call and back to the container after it; otherwise
+    /// the container's record could run out while the element still named
+    /// the node, and `delete` left the link dangling (#1818). Only for an
+    /// element that can hold a link: anything else has nothing to move.
+    fn lend_placed_element(&mut self, arg: &Expr) {
+        let (root, _) = Self::peel_field_path(arg);
+        let ExprKind::Ident(name) = &root.kind else { return };
+        let Some((local, _)) = self.locals.get(name).cloned() else { return };
+        let Some(Some(holder)) = self.placed_locals.get(&local).cloned() else { return };
+        let holds_link = self
+            .builder
+            .local_type(local)
+            .is_some_and(|ty| self.ctx.mir_holds_link(&ty, 0));
+        if !holds_link {
+            return;
+        }
+        let (lend, release) = if holder.map {
+            ("rask_map_lend_value", "rask_map_release_elem")
+        } else {
+            ("rask_vec_lend_elem", "rask_vec_release_elem")
+        };
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: None,
+            func: FunctionRef::runtime(lend.to_string()),
+            args: vec![holder.coll.clone(), MirOperand::Local(holder.slot)],
+        }));
+        self.elem_writebacks.push(super::ElemWriteback::ReleaseBorrow {
+            collection: holder.coll,
+            release: crate::operand::Mint::borrowing(release),
+        });
+    }
+
     /// Settle every `mutate` argument opened since `mark`. Called right after
     /// the call statement, so a borrow covers exactly the call that writes
     /// through it and a spilled scalar is read back before anything else runs.
@@ -1476,6 +1514,7 @@ impl<'a> MirLowerer<'a> {
                 // free-function form — `bump(mutate h.c)` — still writing to a
                 // copy nobody reads.
                 if aggregate_mutate {
+                    self.lend_placed_element(arg);
                     // A Vec element has no storage to point at: it was copied
                     // out of the buffer, so it gets a write-back instead.
                     if let Some(r) = self.lower_elem_for_mutate(arg) {
@@ -1548,6 +1587,7 @@ impl<'a> MirLowerer<'a> {
                 }
             }
         }
+        self.lend_placed_element(arg);
         // A Vec or Map element has no base+offset place to point at — it lives in
         // the collection's own buffer — so borrow it for the length of the call.
         if let Some(borrowed) = self.lower_elem_for_mutate_scalar(arg) {
@@ -3489,7 +3529,7 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// A field or element path as written, for messages: `p.a`, `v[i].c`.
-    fn place_text(expr: &Expr) -> String {
+    pub(super) fn place_text(expr: &Expr) -> String {
         match &expr.kind {
             ExprKind::Ident(n) => n.to_string(),
             ExprKind::Field { object, field } => format!("{}.{field}", Self::place_text(object)),
@@ -5452,6 +5492,11 @@ impl<'a> MirLowerer<'a> {
             if let MirType::Heap(inner) = payload_ty {
                 payload_ty = *inner;
             }
+            // `Link<T>?`: the payload is the node's address, and the field
+            // lives in the node it names, as for `l.field`.
+            if let MirType::Link(node) = payload_ty {
+                payload_ty = MirType::Struct(node);
+            }
             let struct_field = match &payload_ty {
                 MirType::Struct(StructLayoutId { id, .. }) => self.ctx.struct_layouts
                     .get(*id as usize)
@@ -5496,11 +5541,17 @@ impl<'a> MirLowerer<'a> {
             // Some branch: read field, then either copy through (flattened)
             // or wrap as Some.
             self.builder.switch_to_block(some_block);
-            let value = if is_niche {
-                obj.clone()
-            } else {
-                let payload_local = self.emit_option_payload(obj.clone(), block_ty.clone(), false);
-                let (base, _) = self.peel_heap_value(MirOperand::Local(payload_local), block_ty.clone());
+            let value = {
+                // A niche option is the payload itself: the address with
+                // null for `none`. The field is read through it all the
+                // same; handing back the address was the link, not its
+                // field (#1732).
+                let base = if is_niche {
+                    obj.clone()
+                } else {
+                    let payload_local = self.emit_option_payload(obj.clone(), block_ty.clone(), false);
+                    self.peel_heap_value(MirOperand::Local(payload_local), block_ty.clone()).0
+                };
                 let field_local = self.builder.alloc_temp(field_ty.clone());
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                     dst: field_local,
@@ -6241,6 +6292,10 @@ impl<'a> MirLowerer<'a> {
             return Ok(r);
         }
 
+        if matches!(method.as_str(), "try_read" | "try_write") && args.len() == 1 && self.is_shared_expr(object) {
+            return self.lower_shared_try(expr, object, method == "try_write", &args[0].expr);
+        }
+
         // A bare `box.lock()` / `.read()` / `.write()` whose value is used
         // directly, with nothing chained onto it. `sync_guard` only fires when
         // the guard is the *object* of a trailing field or method access, so
@@ -6335,6 +6390,19 @@ impl<'a> MirLowerer<'a> {
                 self.ctx.lookup_raw_type(object.id).map(|t| self.ctx.type_to_mir(&t)),
                 Some(MirType::Container(crate::types::ContainerKind::Handle(_)))
             );
+        // `c.point(b)` with `c` a `with`/`for mutate` binding: the method
+        // writes into the element where it sits, so the element is lent for
+        // the call like `v[i].point(b)` borrows it.
+        if elem_receiver.is_none()
+            && self.call_mutates_receiver(expr, object, method)
+            && !self.call_takes_receiver(expr)
+            && matches!(
+                self.ctx.lookup_raw_type(object.id).map(|t| self.ctx.type_to_mir(&t)),
+                Some(MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Array { .. })
+            )
+        {
+            self.lend_placed_element(object);
+        }
         let (obj_op, obj_ty) = match (elem_receiver, placed_receiver) {
             (Some(r), _) | (None, Some(r)) => r,
             (None, None) if taken_handle => self.lower_field_move_out(object, false)?,
@@ -7720,16 +7788,13 @@ impl<'a> MirLowerer<'a> {
             // A `Local` box takes nothing, so both verbs are the same call: the
             // slot's address. `read` versus `write` is intent the reader can
             // see, not a different operation here.
-            (SharedStrategy::Local, "read" | "write" | "try_read" | "try_write") => {
+            (SharedStrategy::Local, "read" | "write") => {
                 ("rask_cell_get", same_as("read"), CallAbi::BOX_PAYLOAD)
             }
             // Every strategy's clone hands back another handle on the same
             // cell, so the receiver is borrowed and the result is the caller's.
             (SharedStrategy::Local, "clone") => ("rask_cell_clone", clone_shape(), CallAbi::DIRECT),
-            (SharedStrategy::Mutex, "try_read" | "try_write") => ("rask_mutex_try_lock_ptr", same_as("read"), CallAbi::DIRECT),
             (SharedStrategy::Mutex, "clone") => ("rask_mutex_clone", clone_shape(), CallAbi::DIRECT),
-            (SharedStrategy::Readers, "try_read") => ("rask_shared_try_read_ptr", same_as("read"), CallAbi::DIRECT),
-            (SharedStrategy::Readers, "try_write") => ("rask_shared_try_write_ptr", same_as("read"), CallAbi::DIRECT),
             (SharedStrategy::Readers, "clone") => ("rask_shared_clone_i64", clone_shape(), CallAbi::DIRECT),
             // `get`/`set`/`replace`/`take` exist under every strategy (CE6),
             // each the declared `Shared` verb over that strategy's runtime.
@@ -8467,6 +8532,10 @@ impl<'a> MirLowerer<'a> {
     /// to come out of the block, at its own width. `*b` is the same operation
     /// written down; this is the one the transparency rule performs for you —
     /// `match rest` on a `Cons(i64, Heap<List>)` tail, say.
+    ///
+    /// Every layer comes off, as the checker sees through every layer: a
+    /// `Heap<Heap<Bag>>` matched with `Bag(items, n)` reads the inner box's
+    /// pointer out of the outer block, then the `Bag` behind it.
     pub(crate) fn peel_heap_value(&mut self, op: MirOperand, ty: MirType) -> (MirOperand, MirType) {
         let MirType::Heap(payload) = ty else { return (op, ty) };
         let payload = *payload;
@@ -8478,7 +8547,7 @@ impl<'a> MirLowerer<'a> {
             dst: local,
             rvalue: MirRValue::Deref(op),
         }));
-        (MirOperand::Local(local), payload)
+        self.peel_heap_value(MirOperand::Local(local), payload)
     }
 
     fn heap_payload_ty(&self, operand: &Expr, operand_ty: &MirType) -> MirType {
@@ -11999,15 +12068,9 @@ impl<'a> MirLowerer<'a> {
         }
         if let Some((bound, _)) = self.locals.get(name).cloned() {
             self.carry_view(bound, name, &val, inner.span);
-            // `s.next? as n` reads the box where `s` keeps it. A bare
-            // `o? as v` moves `o`'s box to `v` instead: a wrapper is not an
-            // aggregate, and only a box view's own optional is still held.
-            let held = match &inner.kind {
-                ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Unary { op: UnaryOp::Deref, .. } => true,
-                ExprKind::Ident(n) => self.locals.get(n).is_some_and(|(l, _)| self.builder.is_box_view(*l)),
-                _ => false,
-            };
-            if held && matches!(payload_ty, MirType::Heap(_)) {
+            // `s.next? as n` reads the box where `s` keeps it; a bare
+            // `o? as v` moves `o`'s box to `v` instead.
+            if self.holds_in_place(inner) && matches!(payload_ty, MirType::Heap(_)) {
                 let ty = self.ctx.lookup_raw_type(inner.id).map(std::borrow::Cow::into_owned);
                 let payload = ty.as_ref().and_then(|t| t.as_option()).cloned();
                 self.note_box_binding(bound, name, inner, payload.as_ref());

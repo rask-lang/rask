@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A walk into a field: `self.items = *rest` moves the box's contents into
+// the field, and the old value goes with only an empty box left in it.
+// The checker used to refuse it (E0957), and native once freed the box
+// before reading it (#1792).
+
+import memory.Heap
+
+enum Pile {
+    Empty
+    Top(i64, Heap<Pile>)
+}
+
+struct Stack {
+    public items: Pile
+}
+
+extend Stack {
+    func pop(mutate self) -> i64? {
+        match self.items {
+            Pile.Top(v, rest) => {
+                self.items = *rest
+                return v
+            }
+            Pile.Empty => return none
+        }
+    }
+}
+
+struct Step {
+    public label: string
+    public next: Heap<Step>?
+}
+
+struct Walker {
+    public at: Step
+}
+
+test "popping through self walks the pile" {
+    mut s = Stack(items: Pile.Top(1, Heap(Pile.Top(2, Heap(Pile.Empty)))))
+    assert (s.pop() ?? 0) == 1
+    assert (s.pop() ?? 0) == 2
+    assert (s.pop() ?? 0) == 0
+}
+
+test "a walk into a struct field visits each step" {
+    mut w = Walker(at: Step(label: "a", next: Heap(Step(label: "b", next: Heap(Step(label: "c", next: none))))))
+    mut seen: Vec<string> = Vec.new()
+    loop {
+        seen.push(w.at.label)
+        if w.at.next? as n {
+            w.at = *n
+        } else {
+            break
+        }
+    }
+    assert seen.len() == 3
+    assert seen[2] == "c"
+}

@@ -74,13 +74,16 @@ extend Shared<T, S> {
     @builtin
     public func staged(self) -> T {}
 
-    /// Non-blocking read. `none` if contended; always succeeds under `Local`.
+    /// Non-blocking read: `f`'s answer, or `none` if contended. Always
+    /// succeeds under `Local`.
     @builtin
-    public func try_read(self, f: func(T)) -> Option<T> {}
+    public func try_read<R>(self, f: func(T) -> R) -> Option<R> {}
 
-    /// Non-blocking write. `none` if contended; always succeeds under `Local`.
+    /// Non-blocking write: `f`'s answer, or `none` if contended. `f` is lent
+    /// the payload where it sits, so what it does to it lands in the box.
+    /// Always succeeds under `Local`.
     @builtin
-    public func try_write(self, f: func(T)) -> Option<T> {}
+    public func try_write<R>(self, f: func(mutate T) -> R) -> Option<R> {}
 
     /// Copy the inner value out. Copy types only — the single-expression
     /// shorthand `Cell` had.

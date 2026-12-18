@@ -33,6 +33,9 @@ pub(super) struct BoundObligation {
     /// The bound is a type's, met by building a value of it, not a callee's.
     pub on_type: bool,
     pub span: Span,
+    /// The type parameters in scope where the obligation arose. It's checked
+    /// after every declaration, when that scope has closed.
+    pub scope: Vec<super::type_table::ScopedTypeParam>,
 }
 
 /// Gather every `T or E` node in a type as an `(ok, err)` pair.
@@ -94,108 +97,118 @@ impl TypeChecker {
         let pending = std::mem::take(&mut self.pending_bound_checks);
         // Dedup identical (type, interface, span) reports.
         let mut reported: Vec<(String, String, Span)> = Vec::new();
-        for BoundObligation { ty: var, bounds, args, on_type, span } in pending {
-            // Resolve `UnresolvedNamed("Foo")` to `Named(id)` so `check_satisfies`
-            // can find the type's methods (an unresolved name reports none).
-            let ty = self.resolve_named(&self.ctx.apply(&var));
-            // Only check concrete, registered types — skip vars, errors, and
-            // bare type parameters (unresolved names with no registered type).
-            // A `Vec`, `Map` or `Set` still in its written spelling is checked
-            // for the four contract interfaces, which `check_satisfies` answers
-            // from the type arguments alone. Skipped, `T: Comparable` took a
-            // `Vec` or a `Map` and `vv.sort()` ran on a `Vec<Vec<T>>`, which
-            // has no order (#1491, #1495).
-            let written_collection = match &ty {
-                Type::UnresolvedGeneric { .. } => crate::interfaces::Collection::of(&self.types, &ty),
-                _ => None,
-            };
-            // A compiler-provided generic (`Shared<T, S>`, `Sender<T>`) also
-            // stays in its written spelling, which has no methods to read but
-            // does answer `Copy`: the copy rule knows each of them. Skipped,
-            // `fill<T: Copy>(sh)` copied one counted box into two slots.
-            let copy_only = matches!(ty, Type::UnresolvedGeneric { .. })
-                && written_collection.is_none()
-                && self.types.copy_verdict_with(&ty, &rask_layout::no_params, &|_| false) == crate::CopyVerdict::Move;
-            match &ty {
-                Type::Var(_) | Type::Error => continue,
-                Type::UnresolvedGeneric { .. } if written_collection.is_some() || copy_only => {}
-                Type::UnresolvedNamed(_) | Type::UnresolvedGeneric { .. } => continue,
-                _ => {}
-            }
-            // The bound as this instantiation reads it: every type parameter it
-            // names replaced by that parameter's argument. One still unsolved
-            // drops the bound rather than checking the literal spelling.
-            let args: Vec<(String, Type)> = args
-                .iter()
-                .map(|(p, t)| (p.clone(), self.resolve_named(&self.ctx.apply(t))))
-                .collect();
-            let interfaces: Vec<rask_ast::ty::TypeExpr> = bounds
-                .iter()
-                .filter(|b| !args.iter().any(|(p, t)| t.has_unsolved_var() && b.mentions(&|n| n == p)))
-                .map(|b| {
-                    b.substitute(&|n| {
-                        args.iter()
-                            .find(|(p, _)| p == n)
-                            .map(|(_, t)| self.types.resolve_type_names(t).to_type_expr())
-                    })
+        for mut ob in pending {
+            // The obligation's own scope back: `Inl<Output>`'s `Output` is the
+            // parameter there, not the stdlib's `os.Output` (#1813).
+            let outer = self.types.isolate_type_params();
+            self.types.restore_type_params(std::mem::take(&mut ob.scope));
+            self.check_bound_obligation(ob, &mut reported);
+            self.types.restore_type_params(outer);
+        }
+    }
+
+    fn check_bound_obligation(&mut self, ob: BoundObligation, reported: &mut Vec<(String, String, Span)>) {
+        let BoundObligation { ty: var, bounds, args, on_type, span, scope: _ } = ob;
+        // Resolve `UnresolvedNamed("Foo")` to `Named(id)` so `check_satisfies`
+        // can find the type's methods (an unresolved name reports none).
+        let ty = self.resolve_named(&self.ctx.apply(&var));
+        // Only check concrete, registered types — skip vars, errors, and
+        // bare type parameters (unresolved names with no registered type).
+        // A `Vec`, `Map` or `Set` still in its written spelling is checked
+        // for the four contract interfaces, which `check_satisfies` answers
+        // from the type arguments alone. Skipped, `T: Comparable` took a
+        // `Vec` or a `Map` and `vv.sort()` ran on a `Vec<Vec<T>>`, which
+        // has no order (#1491, #1495).
+        let written_collection = match &ty {
+            Type::UnresolvedGeneric { .. } => crate::interfaces::Collection::of(&self.types, &ty),
+            _ => None,
+        };
+        // A compiler-provided generic (`Shared<T, S>`, `Sender<T>`) also
+        // stays in its written spelling, which has no methods to read but
+        // does answer `Copy`: the copy rule knows each of them. Skipped,
+        // `fill<T: Copy>(sh)` copied one counted box into two slots.
+        let copy_only = matches!(ty, Type::UnresolvedGeneric { .. })
+            && written_collection.is_none()
+            && self.types.copy_verdict_with(&ty, &rask_layout::no_params, &|_| false) == crate::CopyVerdict::Move;
+        match &ty {
+            Type::Var(_) | Type::Error => return,
+            Type::UnresolvedGeneric { .. } if written_collection.is_some() || copy_only => {}
+            Type::UnresolvedNamed(_) | Type::UnresolvedGeneric { .. } => return,
+            _ => {}
+        }
+        // The bound as this instantiation reads it: every type parameter it
+        // names replaced by that parameter's argument. One still unsolved
+        // drops the bound rather than checking the literal spelling.
+        let args: Vec<(String, Type)> = args
+            .iter()
+            .map(|(p, t)| (p.clone(), self.resolve_named(&self.ctx.apply(t))))
+            .collect();
+        let interfaces: Vec<rask_ast::ty::TypeExpr> = bounds
+            .iter()
+            .filter(|b| !args.iter().any(|(p, t)| t.has_unsolved_var() && b.mentions(&|n| n == p)))
+            .map(|b| {
+                b.substitute(&|n| {
+                    args.iter()
+                        .find(|(p, _)| p == n)
+                        .map(|(_, t)| self.types.resolve_type_names(t).to_type_expr())
                 })
-                .collect();
-            // XC3: a bound is a place that needs the conformance, so it's a
-            // place two of them collide. Checked before satisfaction — with two
-            // declarations in scope the type does satisfy the bound, it just
-            // isn't said which way.
-            for t in &interfaces {
-                self.check_bound_conformance_ambiguity(&ty, t, span);
-            }
-            // A bound naming no interface was reported at its declaration
-            // (`check_bound_names`), once; nothing can satisfy it here.
-            let interfaces: Vec<_> = {
-                let checker = crate::interfaces::InterfaceChecker::new(&self.types);
-                interfaces
-                    .into_iter()
-                    .filter(|t| checker.names_an_interface(t))
-                    .filter(|t| !copy_only || self.types.interface_name(t) == "Copy")
-                    .filter(|t| match &written_collection {
-                        Some(c) => c.contract(&self.types.interface_name(t)).is_some(),
-                        None => true,
-                    })
-                    .collect()
-            };
-            let bound = crate::interfaces::InterfaceBound::new("_", interfaces);
-            if let Err(errs) = crate::interfaces::verify_instantiation(&self.types, &ty, std::slice::from_ref(&bound), span) {
-                for e in errs {
-                    let (ty_name, interface_name) = interface_error_parts(&e);
-                    let key = (ty_name.clone(), interface_name.clone(), span);
-                    if reported.contains(&key) {
-                        continue;
-                    }
-                    reported.push(key);
-                    // An unknown interface has no type to blame, so reporting it as
-                    // "`_` does not implement X" pointed at the wrong thing
-                    // entirely — the name is the problem (#713).
-                    if matches!(e, crate::interfaces::InterfaceError::UnknownInterface(_)) {
-                        self.errors.push(TypeError::NoSuchInterface {
-                            interface_name,
-                            known: self.declared_interface_names(),
-                            span,
-                        });
-                        continue;
-                    }
-                    let mut err = self.bound_error(&ty, ty_name, interface_name, span);
-                    if on_type {
-                        if let TypeError::InterfaceNotSatisfied { context, .. } = &mut err {
-                            let declarable = match context {
-                                super::InterfaceBoundContext::GenericBound => Some(true),
-                                super::InterfaceBoundContext::BuiltinTypeBound => Some(false),
-                                _ => None,
-                            };
-                            if let Some(declarable) = declarable {
-                                *context = super::InterfaceBoundContext::TypeParamBound { declarable };
-                            }
+            })
+            .collect();
+        // XC3: a bound is a place that needs the conformance, so it's a
+        // place two of them collide. Checked before satisfaction — with two
+        // declarations in scope the type does satisfy the bound, it just
+        // isn't said which way.
+        for t in &interfaces {
+            self.check_bound_conformance_ambiguity(&ty, t, span);
+        }
+        // A bound naming no interface was reported at its declaration
+        // (`check_bound_names`), once; nothing can satisfy it here.
+        let interfaces: Vec<_> = {
+            let checker = crate::interfaces::InterfaceChecker::new(&self.types);
+            interfaces
+                .into_iter()
+                .filter(|t| checker.names_an_interface(t))
+                .filter(|t| !copy_only || self.types.interface_name(t) == "Copy")
+                .filter(|t| match &written_collection {
+                    Some(c) => c.contract(&self.types.interface_name(t)).is_some(),
+                    None => true,
+                })
+                .collect()
+        };
+        let bound = crate::interfaces::InterfaceBound::new("_", interfaces);
+        if let Err(errs) = crate::interfaces::verify_instantiation(&self.types, &ty, std::slice::from_ref(&bound), span) {
+            for e in errs {
+                let (ty_name, interface_name) = interface_error_parts(&e);
+                let key = (ty_name.clone(), interface_name.clone(), span);
+                if reported.contains(&key) {
+                    continue;
+                }
+                reported.push(key);
+                // An unknown interface has no type to blame, so reporting it as
+                // "`_` does not implement X" pointed at the wrong thing
+                // entirely — the name is the problem (#713).
+                if matches!(e, crate::interfaces::InterfaceError::UnknownInterface(_)) {
+                    self.errors.push(TypeError::NoSuchInterface {
+                        interface_name,
+                        known: self.declared_interface_names(),
+                        span,
+                    });
+                    continue;
+                }
+                let mut err = self.bound_error(&ty, ty_name, interface_name, span);
+                if on_type {
+                    if let TypeError::InterfaceNotSatisfied { context, .. } = &mut err {
+                        let declarable = match context {
+                            super::InterfaceBoundContext::GenericBound => Some(true),
+                            super::InterfaceBoundContext::BuiltinTypeBound => Some(false),
+                            _ => None,
+                        };
+                        if let Some(declarable) = declarable {
+                            *context = super::InterfaceBoundContext::TypeParamBound { declarable };
                         }
                     }
-                    self.errors.push(err);
                 }
+                self.errors.push(err);
             }
         }
     }

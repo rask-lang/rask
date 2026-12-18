@@ -546,7 +546,19 @@ impl TypeChecker {
                     let target = self.ctx.apply(&target);
                     if let Some(inner) = target.as_option().cloned() {
                         let _ = self.unify(&value, &inner, span);
-                    } else if matches!(self.resolve_named(&target), Type::InterfaceObject { .. }) {
+                    } else if let Type::InterfaceObject { interface_name, decl } = self.resolve_named(&target) {
+                        // A bare literal is a number all the same: it takes
+                        // its default type and is boxed as that, as `5 as
+                        // i64` would be (#2284).
+                        if let Type::Var(id) = self.ctx.apply(&value) {
+                            if let Some(&kind) = self.ctx.literal_vars.get(&id) {
+                                let ty = self.ctx.literal_default(id, kind);
+                                if crate::interfaces::implements_interface_object(&self.types, &ty, &interface_name, decl) {
+                                    self.ctx.bind_var(id, ty);
+                                    continue;
+                                }
+                            }
+                        }
                         if let Err(e) = self.unify(&target, &value, span) {
                             self.errors.push(e);
                         }

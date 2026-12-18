@@ -138,6 +138,55 @@ pub struct FieldDebt {
     pub shown: String,
     /// The type owed at the end of the path, for messages.
     pub ty: String,
+    /// The tags under which the part, an optional or an enum, holds
+    /// nothing: the `none` arm of `match p.c` owes nothing.
+    pub empty_tags: Vec<u64>,
+    /// The types of the payloads that hold all the part owes: `Conn` for
+    /// `p.c: Conn?`, so `Conn as c` in `match p.c` pays it. A binding of
+    /// any other payload (`n` in `Ev.Open(n, c)`) pays nothing. Empty when
+    /// taking one payload can't take everything (two resources in one
+    /// variant).
+    pub payload: Vec<crate::MirType>,
+}
+
+/// `place = value` where `place` may still hold a value that must be
+/// consumed (mem.linear/L1). The check finds the store by `value` and the
+/// span, and refuses it unless the old value was moved out first.
+#[derive(Debug, Clone)]
+pub struct LinearWrite {
+    /// What the store writes; `None` for a constant (`h.c = none`).
+    pub value: Option<LocalId>,
+    pub at: rask_ast::Span,
+    /// The place as written: `h.c`.
+    pub shown: String,
+    /// The calls that consume the old value, as the fix should spell them.
+    pub consume: Vec<String>,
+    /// What the place is reached through, when the old value can't be
+    /// moved out of it, so the write is always refused.
+    pub through: Option<Through>,
+    /// The byte ranges of the place, from its start, that hold something to
+    /// consume. `w.h = Holder(n: 5, c: ..)` needs only `w.h.c` moved out,
+    /// not the plain `n` beside it.
+    pub parts: Vec<(u32, u32)>,
+    /// The tags under which the place, an optional or an enum, holds nothing
+    /// to consume: `none`, `Ev.Idle`. A path that tested for one may write.
+    pub empty_tags: Vec<u64>,
+    /// The store writes `none`: the place holds nothing to consume after
+    /// it. `take self.link` ends this way, and the field it read out isn't
+    /// owed again.
+    pub holds_nothing: bool,
+}
+
+/// What a place is reached through, as written.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Through {
+    /// The place is a whole `mutate` parameter: the caller owns the value,
+    /// and this function can't hand it on to consume it.
+    Caller,
+    /// `a` in `a.conn`: a link, and the place is in its node.
+    Link(String),
+    /// `v[i]` in `v[i].conn`.
+    Element(String),
 }
 
 /// A `Heap` freed by `drop`.
@@ -190,20 +239,6 @@ pub struct WithValue {
     pub value: LocalId,
     pub bindings: Vec<String>,
     pub at: rask_ast::Span,
-}
-
-/// `c = Conn(…)`, `h.r = Vec.new()`, `a.conn = …`: an assignment over a
-/// place that holds a resource.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinearWrite {
-    /// The whole assignment statement.
-    pub at: rask_ast::Span,
-    /// The place as written.
-    pub place: String,
-    /// The calls that would consume the old value, spelled for the fix.
-    pub consume: Vec<String>,
-    /// The link the write goes through, as written (`h.l!` in `h.l!.conn = c`).
-    pub link: Option<String>,
 }
 
 /// `match s { Full(c) => … }`: `c` is read out of `s`'s storage. With `s`
@@ -453,13 +488,13 @@ pub struct MirFunction {
     /// (`p.a`, for messages). Handing one on gives that part of the
     /// variable away; handing on a Copy field's value gives nothing.
     pub moving_parts: std::collections::BTreeMap<LocalId, String>,
-    /// Assignments whose place holds a resource. One the frame owns is
-    /// checked by name (E0948); one reached through a `mutate` parameter
-    /// or a link is checked against these (#2222).
-    pub linear_writes: Vec<LinearWrite>,
     /// Linear variables that owe field by field: each resource inside a
     /// plain struct is its own debt, paid when that field is given away.
     pub field_debts: Vec<FieldDebt>,
+    /// Writes over a place that may still hold a value to consume and that
+    /// isn't a plain variable: `h.c = v`, `c = v` on a `mutate` parameter,
+    /// `link.c = v`.
+    pub linear_writes: Vec<LinearWrite>,
     /// The generic declaration and type arguments this function is a copy
     /// of. A mistake found in a copy whose type arguments must be consumed
     /// is reported at the call that chose them.
