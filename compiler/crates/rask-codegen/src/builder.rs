@@ -8101,10 +8101,10 @@ impl<'a> FunctionBuilder<'a> {
 
         // Apply arg adaptation
         let call_adapt = match arg_adapt {
-            ArgAdapt::None => {
-                if !func.runtime {
-                    Self::fieldless_enums_as_tags(builder, args, mir_args, ctx);
-                }
+            ArgAdapt::None => CallAdapt::None,
+
+            ArgAdapt::EnumTags(mask) => {
+                Self::enum_tags(builder, mask, args, mir_args, ctx);
                 CallAdapt::None
             }
 
@@ -8254,31 +8254,29 @@ impl<'a> FunctionBuilder<'a> {
         }
     }
 
-    /// An atomic call's payload arguments as their bits, and a trailing
-    /// `MemoryOrder` as its tag. Passed as the enum, the order was the address
-    /// of a slot, which the runtime read as no order it knew and ran SeqCst:
-    /// every `Relaxed` was ignored.
-    /// A `@native` function's enum argument with no payloads (`fence(order:
-    /// MemoryOrder)`) crosses as its tag, the `int64_t` the C side switches
-    /// on. Its MIR value is the enum's address.
-    fn fieldless_enums_as_tags(
+    /// The arguments `EnumTags` marks, as their tags. Which ones is the
+    /// declaration's say: an argument whose value happens to be an enum can
+    /// be something else to the callee (`claims.fill` takes the input's
+    /// address as an `i64`).
+    fn enum_tags(
         builder: &mut ClifFunctionBuilder,
+        mask: u8,
         args: &mut [Value],
         mir_args: &[MirOperand],
         ctx: &CodegenCtx,
     ) {
-        for (i, op) in mir_args.iter().enumerate().take(args.len()) {
-            let Some(MirType::Enum(id)) = Self::operand_mir_type(op, ctx.locals) else { continue };
-            let fieldless = ctx
-                .enum_layouts
-                .get(id.id as usize)
-                .is_some_and(|l| l.variants.iter().all(|v| v.fields.is_empty()));
-            if fieldless {
+        for i in (0..args.len()).filter(|&i| i < 8 && mask & (1 << i) != 0) {
+            let ty = mir_args.get(i).and_then(|op| Self::operand_mir_type(op, ctx.locals));
+            if let Some(MirType::Enum(id)) = ty {
                 args[i] = Self::load_enum_tag(builder, ctx, args[i], id.id as usize);
             }
         }
     }
 
+    /// An atomic call's payload arguments as their bits, and a trailing
+    /// `MemoryOrder` as its tag. Passed as the enum, the order was the address
+    /// of a slot, which the runtime read as no order it knew and ran SeqCst:
+    /// every `Relaxed` was ignored.
     fn atomic_args(
         builder: &mut ClifFunctionBuilder,
         payload: u8,

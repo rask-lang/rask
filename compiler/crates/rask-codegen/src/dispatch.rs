@@ -252,6 +252,26 @@ fn declared_entry(m: NativeSig<'_>, native: &rask_stdlib::NativeDecl) -> Result<
         .filter(|(_, (_, ty))| is_type_param(ty))
         .map(|(i, _)| position(i))
         .collect::<Result<_, _>>()?;
+    // Parameters declared as a stdlib enum with no payloads cross as the tag.
+    let fieldless_enums: Vec<String> = rask_stdlib::StubRegistry::all_type_decls()
+        .into_iter()
+        .filter_map(|d| match d.kind {
+            rask_ast::decl::DeclKind::Enum(e) if e.variants.iter().all(|v| v.fields.is_empty()) => {
+                Some(e.name)
+            }
+            _ => None,
+        })
+        .collect();
+    let mut tags = 0u8;
+    for (i, (_, ty)) in m.params.iter().enumerate() {
+        if ty.bare_name().is_some_and(|n| fieldless_enums.iter().any(|e| e == n)) {
+            let at_arg = position(i)?;
+            if at_arg >= 8 {
+                return Err(format!("{}: enum argument {at_arg} is past the eighth", at()));
+            }
+            tags |= 1 << at_arg;
+        }
+    }
     let wrap = match by_address.as_slice() {
         [] => ArgAdapt::None,
         [1] => ArgAdapt::WrapArg1,
@@ -301,6 +321,14 @@ fn declared_entry(m: NativeSig<'_>, native: &rask_stdlib::NativeDecl) -> Result<
         },
     };
     let arg_adapt = match (wrap, out_param) {
+        (ArgAdapt::None, None) if tags != 0 => ArgAdapt::EnumTags(tags),
+        _ if tags != 0 => {
+            return Err(format!(
+                "{}: takes an enum as its tag and also needs another adapter, \
+                 which no one adapter does",
+                at()
+            ))
+        }
         (wrap, None) => wrap,
         (ArgAdapt::None, Some(out)) => out,
         (ArgAdapt::WrapArg2, Some(ArgAdapt::AppendOutParam)) => ArgAdapt::WrapArg2AppendOutParam,
