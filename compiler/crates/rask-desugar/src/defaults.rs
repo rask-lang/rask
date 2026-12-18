@@ -43,6 +43,7 @@ pub fn is_valid_default_expr(expr: &Expr) -> bool {
         | ExprKind::Float(_, _)
         | ExprKind::String(_)
         | ExprKind::Bytes(_)
+        | ExprKind::EmbedFile { .. }
         | ExprKind::StringInterp(_)
         | ExprKind::Char(_)
         | ExprKind::Bool(_)
@@ -129,6 +130,7 @@ fn clone_expr_kind(
         ExprKind::Float(v, suffix) => ExprKind::Float(*v, suffix.clone()),
         ExprKind::String(s) => ExprKind::String(s.clone()),
         ExprKind::Bytes(b) => ExprKind::Bytes(b.clone()),
+        ExprKind::EmbedFile { path, contents } => ExprKind::EmbedFile { path: path.clone(), contents: contents.clone() },
         ExprKind::Char(c) => ExprKind::Char(*c),
         ExprKind::Bool(b) => ExprKind::Bool(*b),
         ExprKind::None => ExprKind::None,
@@ -375,7 +377,7 @@ impl DefaultDesugarer {
             }
             // Terminals
             ExprKind::Int(_, _) | ExprKind::Float(_, _) | ExprKind::String(_)
-            | ExprKind::StringInterp(_) | ExprKind::Bytes(_) | ExprKind::Char(_) | ExprKind::Bool(_)
+            | ExprKind::StringInterp(_) | ExprKind::Bytes(_) | ExprKind::EmbedFile { .. } | ExprKind::Char(_) | ExprKind::Bool(_)
             | ExprKind::Ident(_) | ExprKind::GenericName { .. } | ExprKind::None => {}
         }
     }

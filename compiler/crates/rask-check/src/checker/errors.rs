@@ -1900,6 +1900,20 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// ctrl.comptime/CT40–CT44: the file `@embed_file` names couldn't be read:
+    /// missing, outside the package, or over the size limit.
+    #[error("can't embed `{path}`: {reason}")]
+    EmbedFileUnreadable { path: String, reason: String, span: Span },
+
+    /// `@embed_file` is a `string` or a `Vec<u8>`, and only the slot it fills
+    /// says which. `found` is the slot's type when it has one of its own.
+    #[error("`@embed_file` needs a `string` or `Vec<u8>` slot")]
+    EmbedFileNeedsType { found: Option<Type>, span: Span },
+
+    /// `@embed_file` into a `string` of a file that isn't UTF-8.
+    #[error("`{path}` isn't UTF-8, so it can't be a `string`")]
+    EmbedFileNotUtf8 { path: String, offset: usize, span: Span },
+
     /// type.primitives CV5–CV10: a conversion form applied to the wrong
     /// source/target kind (e.g. `floor` on an integer).
     #[error("invalid conversion: {message}")]
@@ -2559,6 +2573,9 @@ impl TypeError {
             | LegacyWrapperPattern { .. }
             | InvalidConvert { .. }
             | TypeParamCast { .. }
+            | EmbedFileUnreadable { .. }
+            | EmbedFileNeedsType { .. }
+            | EmbedFileNotUtf8 { .. }
             | ArrayRepeatCount { .. }
             | AtomicOrderDoesNotFit { .. }
             | FieldGivenTwice { .. }

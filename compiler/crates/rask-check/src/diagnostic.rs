@@ -3926,6 +3926,38 @@ impl ToDiagnostic for crate::TypeError {
                          mem.unsafe]",
                     )
             }
+            EmbedFileUnreadable { path, reason, span } => {
+                Diagnostic::error(format!("can't embed `{path}`"))
+                    .with_code("E0801")
+                    .with_primary(*span, reason.clone())
+                    .with_why(
+                        "`@embed_file` reads the file while compiling; its path is relative to the \
+                         package root and stays inside it, and the file is at most 16 MB \
+                         [ctrl.comptime/CT41, CT44]",
+                    )
+            }
+            EmbedFileNeedsType { found, span } => {
+                let label = match found {
+                    Some(ty) => format!("this goes into `{ty}`, which is neither"),
+                    None => "nothing here says whether it's text or bytes".to_string(),
+                };
+                let fix = "let data: string = @embed_file(\"…\")".to_string();
+                Diagnostic::error("`@embed_file` needs a `string` or `Vec<u8>` slot")
+                    .with_code("E0803")
+                    .with_primary(*span, label)
+                    .with_why(
+                        "the file is text or bytes, and only the type of the place it goes says \
+                         which [ctrl.comptime/CT42]",
+                    )
+                    .with_help(format!("give it a type:\n  {fix}\nor `Vec<u8>` for the raw bytes"))
+            }
+            EmbedFileNotUtf8 { path, offset, span } => {
+                Diagnostic::error(format!("`{path}` isn't UTF-8, so it can't be a `string`"))
+                    .with_code("E0804")
+                    .with_primary(*span, format!("invalid UTF-8 at byte {offset}"))
+                    .with_why("a `string` holds UTF-8 text [ctrl.comptime/CT42]")
+                    .with_help("embed it as bytes: give the slot the type `Vec<u8>`")
+            }
             TypeParamCast { param, could_be, target_name: n, span } => {
                 let (label, why) = match could_be {
                     Some(ty) => (

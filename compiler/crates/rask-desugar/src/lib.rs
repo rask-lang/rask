@@ -779,6 +779,7 @@ impl Desugarer {
             | ExprKind::Float(..)
             | ExprKind::String(_)
             | ExprKind::Bytes(_)
+            | ExprKind::EmbedFile { .. }
             | ExprKind::Char(_)
             | ExprKind::Bool(_) => true,
             ExprKind::Field { object, .. } => Self::reads_without_effect(object),
@@ -1019,6 +1020,7 @@ impl Desugarer {
             | ExprKind::Ident(_) | ExprKind::GenericName { .. }
             | ExprKind::None
             | ExprKind::Bytes(_)
+            | ExprKind::EmbedFile { .. }
             => {}
             ExprKind::String(_) | ExprKind::StringInterp(_) => {
                 // String interpolation desugaring handled below

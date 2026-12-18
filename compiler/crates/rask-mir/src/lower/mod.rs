@@ -7127,7 +7127,7 @@ impl<'a> MirLowerer<'a> {
             }
             // Literals — no free variables
             ExprKind::Int(..) | ExprKind::Float(..) | ExprKind::String(..)
-            | ExprKind::StringInterp(..) | ExprKind::Bytes(..)
+            | ExprKind::StringInterp(..) | ExprKind::Bytes(..) | ExprKind::EmbedFile { .. }
             | ExprKind::Char(..) | ExprKind::Bool(..) | ExprKind::None | ExprKind::GenericName { .. } => {}
         }
     }

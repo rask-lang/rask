@@ -1823,6 +1823,7 @@ impl<'a> MirLowerer<'a> {
                 MirOperand::Constant(MirConst::Bytes(b.clone())),
                 MirType::Buffer,
             )),
+            ExprKind::EmbedFile { .. } => self.lower_embed_file(expr),
             ExprKind::Char(c) => Ok((MirOperand::Constant(MirConst::Char(*c)), MirType::Char)),
             ExprKind::Bool(b) => Ok((MirOperand::Constant(MirConst::Bool(*b)), MirType::Bool)),
             // StringInterp is desugared to concat chains before MIR lowering
@@ -2499,6 +2500,28 @@ impl<'a> MirLowerer<'a> {
 
     /// `cast` is the cast expression itself: the checker's type for it is the
     /// target.
+    /// `@embed_file("path")`: the file's text as a static string, or its
+    /// bytes copied into a fresh `Vec<u8>`, whichever the checker gave it.
+    fn lower_embed_file(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
+        let ExprKind::EmbedFile { path, contents: Some(Ok(bytes)) } = &expr.kind else {
+            return Err(LoweringError::InvalidConstruct("`@embed_file` reached lowering unread".into()));
+        };
+        if matches!(self.checked_type_of(expr), Some(Type::String)) {
+            let text = String::from_utf8(bytes.clone()).map_err(|_| {
+                LoweringError::InvalidConstruct(format!("embedded `{path}` isn't UTF-8"))
+            })?;
+            return Ok((MirOperand::Constant(MirConst::String(text)), MirType::Buffer));
+        }
+        let vec_ty = MirType::Container(crate::types::ContainerKind::Vec);
+        let vec_local = self.builder.alloc_temp(vec_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+            dst: Some(vec_local),
+            func: FunctionRef::like("rask_bytes_to_vec", "bytes_to_vec"),
+            args: vec![MirOperand::Constant(MirConst::Bytes(bytes.clone()))],
+        }));
+        Ok((MirOperand::Local(vec_local), vec_ty))
+    }
+
     fn lower_cast(&mut self, cast: rask_ast::NodeId, expr: &Expr, ty: &TypeExpr) -> Result<TypedOperand, LoweringError> {
             // Interface object boxing: `value as any Interface`
             if let Some(boxed) = self.ctx.interface_casts.get(&cast).cloned() {

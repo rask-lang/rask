@@ -625,6 +625,17 @@ impl Hasher {
                 self.feed_tag(105);
                 self.feed_str(&rask_ast::token::bytes_literal(b));
             }
+            // The file's contents, not just its name: editing the embedded
+            // file has to rebuild what embeds it.
+            ExprKind::EmbedFile { path, contents } => {
+                self.feed_tag(106);
+                self.feed_str(path);
+                match contents {
+                    Some(Ok(bytes)) => self.feed_str(&rask_ast::token::bytes_literal(bytes)),
+                    Some(Err(why)) => self.feed_str(why),
+                    None => {}
+                }
+            }
             ExprKind::StringInterp(segments) => {
                 self.feed_tag(99);
                 for seg in segments {

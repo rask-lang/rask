@@ -127,6 +127,7 @@ impl TypeChecker {
             }
         }
         match &expr.kind {
+            ExprKind::EmbedFile { .. } => return self.check_embed_file(expr, Some(expected)),
             // `comptime { [1, 2] }` in a `Vec<i64>` slot is the literal in that
             // slot: the block's value is what's being asked for. A field's
             // default is spliced in as one, so a `Vec` default written as a
@@ -334,6 +335,51 @@ impl TypeChecker {
             return None;
         }
         Some(elem)
+    }
+
+    /// `@embed_file("path")`: the file's bytes as the `string` or `Vec<u8>`
+    /// the slot asks for (ctrl.comptime/CT40–CT44). Nothing else says which,
+    /// so a slot that's neither, or no slot, is an error.
+    fn check_embed_file(&mut self, expr: &Expr, expected: Option<&Type>) -> Type {
+        let ExprKind::EmbedFile { path, contents } = &expr.kind else { unreachable!() };
+        let span = expr.span;
+        let bytes = match contents {
+            Some(Ok(bytes)) => Some(bytes),
+            Some(Err(reason)) => {
+                self.errors.push(TypeError::EmbedFileUnreadable { path: path.clone(), reason: reason.clone(), span });
+                None
+            }
+            None => {
+                self.errors.push(TypeError::EmbedFileUnreadable {
+                    path: path.clone(),
+                    reason: "this program was given as text, with no file to find it beside".to_string(),
+                    span,
+                });
+                None
+            }
+        };
+        let expected = expected.map(|t| self.ctx.apply(t)).filter(|t| !matches!(t, Type::Var(_)));
+        let ty = match &expected {
+            Some(Type::String) => {
+                if let Some(Err(e)) = bytes.map(|b| std::str::from_utf8(b)) {
+                    self.errors.push(TypeError::EmbedFileNotUtf8 { path: path.clone(), offset: e.valid_up_to(), span });
+                }
+                Type::String
+            }
+            Some(t) if self.collection_elem_type(t).is_some_and(|e| e == Type::U8)
+                && !matches!(t, Type::Array { .. }) =>
+            {
+                t.clone()
+            }
+            Some(Type::Error) => Type::Error,
+            other => {
+                self.errors.push(TypeError::EmbedFileNeedsType { found: other.clone(), span });
+                Type::Error
+            }
+        };
+        self.node_types.insert(expr.id, ty.clone());
+        self.note_node_origin(expr);
+        ty
     }
 
     /// The element variable of a `Vec` destination whose element type hasn't
@@ -645,6 +691,7 @@ impl TypeChecker {
             ExprKind::Float { .. } => return self.infer_float_expr(expr),
             ExprKind::String(_) | ExprKind::StringInterp(_) => Type::String,
             ExprKind::Bytes(_) => Type::Bytes,
+            ExprKind::EmbedFile { .. } => return self.check_embed_file(expr, None),
             ExprKind::Char(_) => Type::Char,
             ExprKind::Bool(_) => Type::Bool,
             // OPT3: `none` is `T?` with inner type inferred from context.

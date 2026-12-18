@@ -3601,6 +3601,52 @@ impl Parser {
         Ok(StmtKind::Continue(label))
     }
 
+    /// `@embed_file("path")`, the one `@name(…)` written as an expression.
+    /// The path is a plain literal (ctrl.comptime/CT40): the file is read
+    /// before the program is checked, so nothing computed can name it.
+    fn parse_embed_file(&mut self, start: usize) -> Result<Expr, ParseError> {
+        self.advance();
+        let name_span = self.current().span;
+        let name = match self.current_kind() {
+            TokenKind::Ident(n) => n.clone(),
+            _ => String::new(),
+        };
+        if name != "embed_file" {
+            return Err(ParseError {
+                span: name_span,
+                message: if name.is_empty() {
+                    "expected an expression, found `@`".to_string()
+                } else {
+                    format!("`@{name}` isn't an expression")
+                },
+                hint: Some("the one `@` form an expression can be is `@embed_file(\"path\")`".to_string()),
+                why: Some("an `@name` elsewhere is an annotation, and goes on the line before a declaration".to_string()),
+            });
+        }
+        self.advance();
+        self.expect(&TokenKind::LParen)?;
+        let path = match self.current_kind() {
+            TokenKind::String(s, _) if !s.contains('{') && !s.contains('}') => s.clone(),
+            _ => {
+                return Err(ParseError {
+                    span: self.current().span,
+                    message: "`@embed_file` takes the path as a string literal".to_string(),
+                    hint: Some("write the path out: `@embed_file(\"data/world.json\")`".to_string()),
+                    why: Some(
+                        "the file is read when the program compiles, so its path has to be known \
+                         then; one computed at run time would name a file the build never saw \
+                         [ctrl.comptime/CT40]"
+                            .to_string(),
+                    ),
+                });
+            }
+        };
+        self.advance();
+        self.expect(&TokenKind::RParen)?;
+        let end = self.tokens[self.pos - 1].span.end;
+        Ok(Expr { id: self.next_id(), kind: ExprKind::EmbedFile { path, contents: None }, span: self.span(start, end) })
+    }
+
     fn is_expr_start(&self) -> bool {
         matches!(
             self.current_kind(),
@@ -3611,7 +3657,7 @@ impl Parser {
                 | TokenKind::Minus | TokenKind::Bang | TokenKind::Pipe | TokenKind::Try
                 | TokenKind::Take
                 | TokenKind::Amp | TokenKind::Star | TokenKind::Tilde
-                | TokenKind::None
+                | TokenKind::None | TokenKind::At
         )
     }
 
@@ -4144,6 +4190,7 @@ impl Parser {
                 self.advance();
                 Ok(Expr { id: self.next_id(), kind: ExprKind::Bytes(b), span: self.span(start, self.tokens[self.pos - 1].span.end) })
             }
+            TokenKind::At => self.parse_embed_file(start),
             TokenKind::Char(c) => {
                 self.advance();
                 Ok(Expr { id: self.next_id(), kind: ExprKind::Char(c), span: self.span(start, self.tokens[self.pos - 1].span.end) })

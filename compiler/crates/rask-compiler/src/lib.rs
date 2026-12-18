@@ -36,6 +36,7 @@ use rask_diagnostics::{Diagnostic, Severity, ToDiagnostic};
 
 pub mod emit;
 pub mod c_import;
+mod embed;
 pub mod c_macros;
 mod variadic;
 pub mod package_scope;
@@ -657,6 +658,9 @@ fn check_loaded_scoped(
         .filter_map(|(idx, p)| Some((idx as u16, p.parent()?.to_path_buf())))
         .collect();
 
+    // A file compiled on its own is its own package, so its folder is the root.
+    embed::fill(&mut decls, &source_dirs);
+
     // --- C headers, translated and merged as packages (struct.c-interop/CI1) ---
     let c = c_import::expand(
         &mut [c_import::Unit { decls: &mut decls, package: None }],
@@ -1224,6 +1228,16 @@ fn check_package_scoped(
             .flat_map(|p| p.files.iter())
             .filter_map(|f| Some((f.file_id, f.path.parent()?.to_path_buf())))
             .collect();
+        let roots: HashMap<u16, PathBuf> = pkg_ctx
+            .registry
+            .packages()
+            .iter()
+            .flat_map(|p| p.files.iter().map(|f| (f.file_id, p.root_dir.clone())))
+            .collect();
+        embed::fill(&mut pkg_ctx.all_decls, &roots);
+        for (_, decls) in merged.iter_mut() {
+            embed::fill(decls, &roots);
+        }
         let names: HashMap<rask_resolve::PackageId, String> =
             pkg_ctx.registry.packages().iter().map(|p| (p.id, p.name.clone())).collect();
         let mut units = vec![c_import::Unit { decls: &mut pkg_ctx.all_decls, package: None }];

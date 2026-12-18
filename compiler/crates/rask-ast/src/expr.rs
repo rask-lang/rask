@@ -42,6 +42,12 @@ pub enum ExprKind {
     String(String),
     /// Bytes literal `x"…"`, decoded
     Bytes(Vec<u8>),
+    /// `@embed_file("path")` (ctrl.comptime/CT40–CT44). `path` is the literal
+    /// as written, relative to the package root. The driver, which knows where
+    /// each file lives, reads it before anything checks it: `contents` is the
+    /// bytes, or why they couldn't be had. `None` means nothing read it. The
+    /// checker picks `string` or `Vec<u8>` from the expected type.
+    EmbedFile { path: String, contents: Option<Result<Vec<u8>, String>> },
     /// String with interpolation: "hello {name}, age {age}"
     /// Segments alternate between literal strings and expressions.
     StringInterp(Vec<StringSegment>),
@@ -801,6 +807,7 @@ pub fn expr_kind_name(kind: &ExprKind) -> &'static str {
         ExprKind::Float { .. } => "Float",
         ExprKind::String { .. } => "String",
         ExprKind::Bytes { .. } => "Bytes",
+        ExprKind::EmbedFile { .. } => "EmbedFile",
         ExprKind::StringInterp { .. } => "StringInterp",
         ExprKind::Char { .. } => "Char",
         ExprKind::Bool { .. } => "Bool",

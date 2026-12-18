@@ -30,6 +30,7 @@ links and then prints the wrong number.
 | `package-method/` | a dependency's method without `public`, rejected with E0413 | green (#1417) |
 | `default-features/` | `default: true` features reaching `cfg.features`, and a dependency's own `comptime if` | green (#1420) |
 | `variant-named-like-type/` | a variant spelled like the library's own struct, matched as `Circle(r)` on the enum and on the struct | green (#2119) |
+| `embed-file/` | `@embed_file` in the app and in a dependency, each relative to its own package root | green (#1890) |
 
 Five of the six are the same root: `check_package` flattens a dependency's public
 declarations into the root's and renames each through `prefix_decl`, which renames
