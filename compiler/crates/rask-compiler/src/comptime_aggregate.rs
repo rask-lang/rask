@@ -136,13 +136,10 @@ impl Writer<'_, '_> {
                 self.put(at, &f.to_le_bytes());
             }
             MirType::Buffer => {
-                let ComptimeValue::String(_) = v else {
+                let ComptimeValue::String(text) = v else {
                     return Err(gap(format!("a `{}` where a `string` goes", v.type_name())));
                 };
-                let mut slot = SerializedConst::default();
-                v.write_element(&mut slot).ok_or_else(|| gap("a string"))?;
-                self.put(at, &slot.bytes);
-                self.relocs.extend(slot.string_relocs.into_iter().map(|(o, t)| (at + o, t)));
+                crate::comptime_eval::put_string(&mut self.bytes, &mut self.relocs, at, text);
             }
             MirType::Struct(sid) => {
                 let ComptimeValue::Struct { fields, .. } = v else {

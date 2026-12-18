@@ -691,7 +691,7 @@ fn add_claims_package(
         }
     }
     let all_decls: Vec<Decl> = prepared.registry.get(claims_id)?.all_decls().cloned().collect();
-    let cfg = rask_comptime::CfgConfig::from_host("debug", prepared.resolved_feature_names.clone());
+    let cfg = rask_compiler::CfgConfig::from_host("debug", prepared.resolved_feature_names.clone());
     Some(ClaimsPackage {
         ctx: rask_compiler::PackageContext { registry: prepared.registry, root_id: claims_id, all_decls },
         config: crate::compiler_config(cfg).with_claims(),

@@ -1219,23 +1219,6 @@ impl Interpreter {
         self.fallback_keeps_shape = sites;
     }
 
-    pub fn inject_cfg(&mut self, cfg: &rask_comptime::CfgConfig) {
-        let mut fields = IndexMap::new();
-        fields.insert("os".to_string(), Value::String(Arc::new(Mutex::new(cfg.os.clone()))));
-        fields.insert("arch".to_string(), Value::String(Arc::new(Mutex::new(cfg.arch.clone()))));
-        fields.insert("env".to_string(), Value::String(Arc::new(Mutex::new(cfg.env.clone()))));
-        fields.insert("profile".to_string(), Value::String(Arc::new(Mutex::new(cfg.profile.clone()))));
-        fields.insert("debug".to_string(), Value::Bool(cfg.profile == "debug"));
-        fields.insert("features".to_string(), Value::vec(
-            cfg.features.iter().map(|f| Value::String(Arc::new(Mutex::new(f.clone())))).collect(),
-        ));
-        self.env.define("cfg".to_string(), Value::new_struct(
-            "Cfg".to_string(),
-            fields,
-            None,
-        ));
-    }
-
     /// Build the interpreter a task will run on: the program's tables, the
     /// block's captures, and the resources among them, which the task owes
     /// from here on (conc.async/S6). Every spawn form goes through

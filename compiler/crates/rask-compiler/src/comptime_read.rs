@@ -13,7 +13,6 @@
 //! Padding stays zero: only the bytes a type gives meaning are copied, so the
 //! same program folds to the same data every time.
 
-use rask_comptime::{ComptimeValue, SerializedConst};
 use rask_layout::FieldLayout;
 use rask_mir::lower::MirContext;
 use rask_mir::{ComptimeGlobalMeta, ContainerKind, FoldedForm, MirType};
@@ -177,10 +176,7 @@ impl<'a, 'c> Reader<'a, 'c> {
             (MirType::Buffer, MirType::Buffer) => {
                 let text = rask_miri::memory::string_bytes(src);
                 let text = std::str::from_utf8(text).map_err(|_| gap("bytes that aren't text"))?;
-                let mut slot = SerializedConst::default();
-                ComptimeValue::String(text.to_string()).write_element(&mut slot).ok_or_else(|| gap("a string"))?;
-                self.put(at, &slot.bytes);
-                self.relocs.extend(slot.string_relocs.into_iter().map(|(o, t)| (at + o, t)));
+                crate::comptime_eval::put_string(&mut self.bytes, &mut self.relocs, at, text);
             }
             (MirType::Struct(r), MirType::Struct(o)) => {
                 let (from, to) = (&self.run.mono.struct_layouts[r.id as usize], &self.prog.mono.struct_layouts[o.id as usize]);

@@ -248,7 +248,7 @@ fn check_front_end(code: &str) -> Result<(), (FailStage, String)> {
     }
 
     let modules = rask_compiler::builtin_modules(&parse_result.decls);
-    let found: Vec<_> = rask_compiler::ownership_diagnostics(&parse_result.decls, &typed, modules, &cfg, &[])
+    let found: Vec<_> = rask_compiler::ownership_diagnostics(&parse_result.decls, &typed, modules, &[])
         .into_iter()
         .filter(|d| matches!(d.severity, rask_diagnostics::Severity::Error))
         .collect();

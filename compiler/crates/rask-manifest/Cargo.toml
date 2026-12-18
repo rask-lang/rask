@@ -6,7 +6,6 @@ edition.workspace = true
 
 [dependencies]
 rask-ast = { path = "../rask-ast" }
-rask-comptime = { path = "../rask-comptime" }
 rask-compiler = { path = "../rask-compiler" }
 rask-diagnostics = { path = "../rask-diagnostics" }
 rask-interp = { path = "../rask-interp" }

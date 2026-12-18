@@ -211,13 +211,13 @@ pub fn build_cfg(
     target: Option<&str>,
     profile: &str,
     features: Vec<String>,
-) -> Result<rask_comptime::CfgConfig, String> {
+) -> Result<rask_compiler::CfgConfig, String> {
     let Some(t) = target else {
-        return Ok(rask_comptime::CfgConfig::from_host(profile, features));
+        return Ok(rask_compiler::CfgConfig::from_host(profile, features));
     };
     let (arch, os) = rask_codegen::targets::arch_and_os(t)?;
     let env = rask_codegen::targets::target_env(t)?;
-    Ok(rask_comptime::CfgConfig::for_target(&arch, &os, &env, profile, features))
+    Ok(rask_compiler::CfgConfig::for_target(&arch, &os, &env, profile, features))
 }
 
 // ─── Runtime object cache ────────────────────────────────────────────────

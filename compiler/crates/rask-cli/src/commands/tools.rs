@@ -290,7 +290,7 @@ pub fn cmd_bindc(header: &str, out: Option<&str>, check: Option<&str>, hiding: &
         eprintln!("{}: {} isn't a file", output::error_label(), output::file_path(header));
         process::exit(1);
     }
-    let cfg = rask_comptime::CfgConfig::from_host("debug", Vec::new());
+    let cfg = rask_compiler::CfgConfig::from_host("debug", Vec::new());
     let dirs = std::collections::HashMap::new();
     let cx = rask_compiler::c_import::Context { source_dirs: &dirs, arch: &cfg.arch, os: &cfg.os };
     // The header as the file being written reaches it: its `header:` and

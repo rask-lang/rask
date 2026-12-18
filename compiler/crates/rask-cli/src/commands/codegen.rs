@@ -14,7 +14,7 @@ use crate::{output, Format};
 /// `cfg` is the build's, not the host's: `comptime if cfg.os` is decided in
 /// here, so a cfg built afterwards for codegen came too late and every
 /// cross-compile took the host's branch (#1315).
-fn run_pipeline(path: &str, format: Format, cfg: &rask_comptime::CfgConfig) -> (rask_compiler::CompileResult, Option<String>) {
+fn run_pipeline(path: &str, format: Format, cfg: &rask_compiler::CfgConfig) -> (rask_compiler::CompileResult, Option<String>) {
     run_pipeline_with(path, format, cfg, |_, _| {})
 }
 
@@ -23,7 +23,7 @@ fn run_pipeline(path: &str, format: Format, cfg: &rask_comptime::CfgConfig) -> (
 fn run_pipeline_with(
     path: &str,
     format: Format,
-    cfg: &rask_comptime::CfgConfig,
+    cfg: &rask_compiler::CfgConfig,
     transform: impl FnOnce(&mut Vec<rask_ast::decl::Decl>, &rask_check::TypedProgram),
 ) -> (rask_compiler::CompileResult, Option<String>) {
     let config = crate::compiler_config(cfg.clone());
@@ -58,7 +58,7 @@ fn run_pipeline_with(
 
 /// Dump monomorphization output for a single file.
 pub fn cmd_mono(path: &str, format: Format) {
-    let cfg = rask_comptime::CfgConfig::from_host("debug", vec![]);
+    let cfg = rask_compiler::CfgConfig::from_host("debug", vec![]);
     let (result, _source) = run_pipeline(path, format, &cfg);
     let mono = result.mono;
 
@@ -172,7 +172,7 @@ pub fn cmd_mono(path: &str, format: Format) {
 /// `before_passes` prints each function as lowering made it, the MIR the
 /// ownership check reads, instead of after every pass.
 pub fn cmd_mir(path: &str, format: Format, before_passes: bool) {
-    let cfg = rask_comptime::CfgConfig::from_host("debug", vec![]);
+    let cfg = rask_compiler::CfgConfig::from_host("debug", vec![]);
     let functions = if before_passes {
         let output = rask_compiler::compile_file(path, &crate::compiler_config(cfg));
         let Some(result) = &output.result else {
@@ -258,7 +258,7 @@ fn lower_or_exit(
 }
 
 /// The cfg for a single-file build, or exit on a target name nobody declared.
-fn target_cfg_or_exit(target: Option<&str>, release: bool) -> rask_comptime::CfgConfig {
+fn target_cfg_or_exit(target: Option<&str>, release: bool) -> rask_compiler::CfgConfig {
     let profile = if release { "release" } else { "debug" };
     let cfg = target
         .map_or(Ok(()), super::link::validate_target)

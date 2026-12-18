@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-//! Analysis commands: typecheck, ownership, comptime, unsafe report.
+//! Analysis commands: typecheck, ownership, unsafe report.
 
 use colored::Colorize;
 use rask_check::UnsafeCategory;
@@ -90,77 +90,6 @@ pub fn cmd_typecheck(path: &str, format: Format, verbose: bool) {
         }
 
         println!("{}", output::banner_ok("Typecheck"));
-    }
-}
-
-pub fn cmd_comptime(path: &str, format: Format) {
-    let p = Path::new(path);
-    let files: Vec<String> = if p.is_dir() {
-        let f = collect_rk_files(p);
-        if f.is_empty() {
-            eprintln!("{}: no .rk files found in {}", output::error_label(), output::file_path(path));
-            process::exit(1);
-        }
-        f
-    } else {
-        vec![path.to_string()]
-    };
-
-    let multi = files.len() > 1;
-    let mut total_evaluated = 0usize;
-    let mut total_errors = 0usize;
-
-    for file in &files {
-        // Checked first, like every other command: the evaluator reads what
-        // the resolver bound each name to, and an unchecked file has none of it.
-        let result = match crate::run_check(file, format) {
-            Ok(r) => r,
-            Err(n) => {
-                total_errors += n;
-                continue;
-            }
-        };
-        let mut comptime_interp = rask_compiler::comptime_interpreter(&result.decls, &result.typed, None);
-        let decls = &result.decls;
-
-        if multi && format == Format::Human {
-            println!("{} {} {}", "===".dimmed(), output::file_path(file), "===".dimmed());
-        }
-
-        for decl in decls {
-            if let rask_ast::decl::DeclKind::Const(c) = &decl.kind {
-                if matches!(c.init.kind, rask_ast::expr::ExprKind::Comptime { .. }) {
-                    match comptime_interp.eval_expr(&c.init) {
-                        Ok(val) => {
-                            total_evaluated += 1;
-                            if format == Format::Human {
-                                println!("  {} const {} = {:?}", output::status_pass(), c.name, val);
-                            }
-                        }
-                        Err(e) => {
-                            total_errors += 1;
-                            if format == Format::Human {
-                                eprintln!("  {} const {}: {}", output::status_fail(), c.name, e);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if format == Format::Human {
-        println!();
-        if total_errors == 0 {
-            println!("{}", output::banner_ok("Comptime"));
-            println!();
-            println!("Evaluated {} comptime block(s) successfully.", total_evaluated);
-        } else {
-            eprintln!("{}", output::banner_fail("Comptime", total_errors));
-            eprintln!();
-            eprintln!("{} evaluated, {} failed", total_evaluated, total_errors);
-            process::exit(1);
-        }
     }
 }
 

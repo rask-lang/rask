@@ -376,18 +376,6 @@ fn main() {
                 process::exit(1);
             }
         }
-        "comptime" => {
-            if cmd_args.contains(&"--help") || cmd_args.contains(&"-h") {
-                help::print_comptime_help();
-                return;
-            }
-            if cmd_args.len() < 3 {
-                eprintln!("{}: missing file or directory argument", output::error_label());
-                eprintln!("{}: {} {} {}", "Usage".yellow(), output::command("rask"), output::command("comptime"), output::arg("<file.rk | dir>"));
-                process::exit(1);
-            }
-            commands::analysis::cmd_comptime(cmd_args[2], format);
-        }
         "unsafe" => {
             if cmd_args.contains(&"--help") || cmd_args.contains(&"-h") {
                 help::print_unsafe_help();

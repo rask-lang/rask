@@ -178,7 +178,7 @@ pub fn build_package_test_binary(
     // failed on 17 stdlib functions `rask build` had simply discarded (#330,
     // #697). Now the test runner is the one thing it contributes — a decl
     // rewrite handed to the pipeline.
-    let cfg = rask_comptime::CfgConfig::from_host("debug", prepared.resolved_feature_names);
+    let cfg = rask_compiler::CfgConfig::from_host("debug", prepared.resolved_feature_names);
     let config = crate::compiler_config(cfg.clone());
     let mut pkg_ctx = rask_compiler::PackageContext {
         registry: prepared.registry,
@@ -483,7 +483,7 @@ pub fn build_test_binary(
 ) -> Result<TestBinary, TestOutcome> {
     // One frontend, shared with `rask build` — the test runner is the decl
     // rewrite handed to it, not a second copy of the pipeline (#330).
-    let cfg = rask_comptime::CfgConfig::from_host("debug", vec![]);
+    let cfg = rask_compiler::CfgConfig::from_host("debug", vec![]);
     let config = crate::compiler_config(cfg.clone());
     let mut tests = Vec::new();
     let mut comptime_records = String::new();
@@ -1382,7 +1382,7 @@ fn parse_bench_json_i64(s: &str, key: &str) -> Option<i64> {
 fn run_benchmark_file(path: &str, filter: Option<&str>, format: Format, interp: bool) -> BenchRun {
     // Same one frontend as the test runner — the benchmark runner is the decl
     // rewrite handed to it (#330).
-    let cfg = rask_comptime::CfgConfig::from_host("debug", vec![]);
+    let cfg = rask_compiler::CfgConfig::from_host("debug", vec![]);
     let config = crate::compiler_config(cfg.clone());
     let path_owned = path.to_string();
     let filter_owned = filter.map(|f| f.to_string());
