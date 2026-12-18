@@ -34,6 +34,7 @@
 //! is the next field of that value or a new value written over it (`Fill`).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::rc::Rc;
 
 use crate::analysis::cfg;
 use crate::analysis::dominators::DominatorTree;
@@ -296,7 +297,9 @@ type GuardDefs = BTreeMap<GuardKey, Vec<(usize, FlagSrc)>>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct State {
-    bind: BTreeMap<LocalId, BTreeSet<Bind>>,
+    /// Shared between states until one changes it: the solver copies whole
+    /// states per block, and most names' sets don't change.
+    bind: BTreeMap<LocalId, Rc<BTreeSet<Bind>>>,
     own: BTreeMap<Value, bool>,
     /// Owned values that are ours only where a runtime flag says so.
     guard: BTreeMap<Value, GuardKey>,
@@ -304,7 +307,12 @@ struct State {
 
 impl State {
     fn binds(&self, name: LocalId) -> BTreeSet<Bind> {
-        self.bind.get(&name).cloned().unwrap_or_else(|| BTreeSet::from([Bind::Other]))
+        (*self.shared_binds(name)).clone()
+    }
+
+    /// `binds`, without copying the set.
+    fn shared_binds(&self, name: LocalId) -> Rc<BTreeSet<Bind>> {
+        self.bind.get(&name).cloned().unwrap_or_else(|| Rc::new(BTreeSet::from([Bind::Other])))
     }
 
     fn owned(&self, v: Value) -> bool {
@@ -325,14 +333,33 @@ impl State {
     /// the box, and its drop is the box's. A view of `v` itself does: on that
     /// path the name's bytes are stale (`written_through`).
     fn holders(&self, v: Value) -> Vec<LocalId> {
-        self.bind
-            .iter()
-            .filter(|(_, s)| {
-                let mut held = s.iter().filter(|b| !matches!(b, Bind::View(w) if *w != v));
-                held.next() == Some(&Bind::Own(v)) && held.next().is_none()
-            })
-            .map(|(n, _)| *n)
-            .collect()
+        self.bind.iter().filter(|(_, s)| held_by(s) == Some(v)).map(|(n, _)| *n).collect()
+    }
+
+    /// `holders` of every value at once, in one pass over the names.
+    fn held(&self) -> BTreeMap<Value, Vec<LocalId>> {
+        let mut out: BTreeMap<Value, Vec<LocalId>> = BTreeMap::new();
+        for (n, set) in &self.bind {
+            if let Some(v) = held_by(set) {
+                out.entry(v).or_default().push(*n);
+            }
+        }
+        out
+    }
+
+    /// The value `name` certainly holds: `name` is one of its `holders`.
+    fn holds(&self, name: LocalId) -> Option<Value> {
+        self.bind.get(&name).and_then(|s| held_by(s))
+    }
+}
+
+/// The value a name bound to `set` certainly holds: exactly one value of its
+/// own, and no view of that same value.
+fn held_by(set: &BTreeSet<Bind>) -> Option<Value> {
+    let mut not_views = set.iter().filter(|b| !matches!(b, Bind::View(_)));
+    match (not_views.next(), not_views.next()) {
+        (Some(Bind::Own(v)), None) if !set.contains(&Bind::View(*v)) => Some(*v),
+        _ => None,
     }
 }
 
@@ -730,7 +757,7 @@ fn apply(
         match ev {
             Event::Make(n) => make(st, *n, bi, si),
             Event::Alias { dst, src } => {
-                let b = st.binds(*src);
+                let b = st.shared_binds(*src);
                 st.bind.insert(*dst, b);
             }
             Event::Part { dst, base } => {
@@ -743,7 +770,7 @@ fn apply(
                         Bind::Other => Bind::Other,
                     })
                     .collect();
-                st.bind.insert(*dst, seen);
+                st.bind.insert(*dst, Rc::new(seen));
             }
             Event::View { dst, base } => {
                 let seen: BTreeSet<Bind> = st
@@ -755,9 +782,9 @@ fn apply(
                     })
                     .collect();
                 if viewed.insert(*dst) {
-                    st.bind.insert(*dst, seen);
+                    st.bind.insert(*dst, Rc::new(seen));
                 } else {
-                    let cur = st.bind.entry(*dst).or_default();
+                    let cur = Rc::make_mut(st.bind.entry(*dst).or_default());
                     cur.extend(seen);
                     if cur.len() > 1 {
                         cur.remove(&Bind::Other);
@@ -771,7 +798,7 @@ fn apply(
                     .filter_map(|b| b.value())
                     .map(Bind::View)
                     .collect();
-                let cur = st.bind.entry(*dst).or_default();
+                let cur = Rc::make_mut(st.bind.entry(*dst).or_default());
                 cur.extend(seen);
             }
             Event::StoredViews { dst, base } => {
@@ -782,7 +809,7 @@ fn apply(
                             st.own.insert(v, false);
                         }
                     }
-                    st.bind.insert(*dst, held);
+                    st.bind.insert(*dst, Rc::new(held));
                 }
             }
             Event::Lends { dst, base } => {
@@ -796,7 +823,7 @@ fn apply(
                 if seen.is_empty() {
                     seen.insert(Bind::Other);
                 }
-                st.bind.insert(*dst, seen);
+                st.bind.insert(*dst, Rc::new(seen));
             }
             Event::Remake { dst, srcs } => {
                 let ours = !srcs.is_empty()
@@ -822,11 +849,11 @@ fn apply(
                         st.guard.insert(Value { block: bi as u32, at: si as u32, name: *dst }, g);
                     }
                 } else {
-                    st.bind.insert(*dst, BTreeSet::from([Bind::Other]));
+                    st.bind.insert(*dst, Rc::new(BTreeSet::from([Bind::Other])));
                 }
             }
             Event::Other(n) => {
-                st.bind.insert(*n, BTreeSet::from([Bind::Other]));
+                st.bind.insert(*n, Rc::new(BTreeSet::from([Bind::Other])));
             }
             Event::HandOver(n) => hand_over(st, moved, *n),
             Event::Fill(n) => {
@@ -875,7 +902,9 @@ fn written_through(st: &mut State, n: LocalId) {
         .collect();
     for v in mine {
         for (m, set) in st.bind.iter_mut() {
-            if *m != n && set.remove(&Bind::Own(v)) {
+            if *m != n && set.contains(&Bind::Own(v)) {
+                let set = Rc::make_mut(set);
+                set.remove(&Bind::Own(v));
                 set.insert(Bind::View(v));
             }
         }
@@ -907,7 +936,7 @@ fn hand_over(st: &mut State, moved: &BTreeSet<LocalId>, n: LocalId) {
     // The name stops standing for the struct, so that what it was handed to
     // doesn't keep the rest of it needed.
     if field_taken_from(st, moved, n).is_some() {
-        st.bind.insert(n, BTreeSet::from([Bind::Other]));
+        st.bind.insert(n, Rc::new(BTreeSet::from([Bind::Other])));
         return;
     }
     for b in st.binds(n) {
@@ -933,6 +962,9 @@ fn make(st: &mut State, n: LocalId, bi: usize, si: usize) {
         if let Some(holder) = holder {
             let old = Value { block: bi as u32, at: si as u32, name: holder };
             for binds in st.bind.values_mut() {
+                if !binds.iter().any(|b| b.value() == Some(v)) {
+                    continue;
+                }
                 let moved: BTreeSet<Bind> = binds
                     .iter()
                     .map(|b| match *b {
@@ -942,7 +974,7 @@ fn make(st: &mut State, n: LocalId, bi: usize, si: usize) {
                         b => b,
                     })
                     .collect();
-                *binds = moved;
+                *binds = Rc::new(moved);
             }
             st.own.insert(old, true);
             if let Some(g) = st.guard.remove(&v) {
@@ -950,7 +982,7 @@ fn make(st: &mut State, n: LocalId, bi: usize, si: usize) {
             }
         }
     }
-    st.bind.insert(n, BTreeSet::from([Bind::Own(v)]));
+    st.bind.insert(n, Rc::new(BTreeSet::from([Bind::Own(v)])));
     st.own.insert(v, true);
     st.guard.remove(&v);
 }
@@ -985,7 +1017,15 @@ fn join(
     // Each predecessor's state as this block sees it: what was released on
     // the edge is gone, and a phi's destination holds what its operand from
     // that predecessor holds.
-    let seen: Vec<State> = preds.iter().map(|&p| edge_view(bi, p, sh, exits[p].as_ref().unwrap(), kills)).collect();
+    let mut seen: Vec<State> = preds.iter().map(|&p| edge_view(bi, p, sh, exits[p].as_ref().unwrap(), kills)).collect();
+    // One way in: what the general join below gives, without comparing every
+    // name with itself. A flag only outlives the join on a value still ours.
+    if let [_] = seen[..] {
+        let mut out = seen.pop().unwrap();
+        let own = &out.own;
+        out.guard.retain(|v, _| own.get(v).copied().unwrap_or(false));
+        return Some(out);
+    }
 
     let mut out = State::default();
     let mut absorbed: BTreeSet<(usize, Value)> = BTreeSet::new();
@@ -1004,7 +1044,7 @@ fn join(
         names.extend(st.bind.keys().copied());
     }
     for n in names {
-        let sets: Vec<BTreeSet<Bind>> = seen.iter().map(|st| st.binds(n)).collect();
+        let sets: Vec<Rc<BTreeSet<Bind>>> = seen.iter().map(|st| st.shared_binds(n)).collect();
         if sets.iter().all(|s| *s == sets[0]) {
             // Never bound on any path stays unbound, so a later store makes a
             // value rather than writing a field of something foreign.
@@ -1033,7 +1073,7 @@ fn join(
             let rpo_at = |b: usize| sh.rpo.iter().position(|x| *x == b);
             let back_edge = |k: usize| matches!((rpo_at(preds[k]), rpo_at(bi)), (Some(p), Some(b)) if p >= b);
             for (k, st) in seen.iter().enumerate() {
-                if sets[k] == BTreeSet::from([Bind::Other]) && !back_edge(k) {
+                if *sets[k] == BTreeSet::from([Bind::Other]) && !back_edge(k) {
                     none.push(k);
                     continue;
                 }
@@ -1079,15 +1119,15 @@ fn join(
                 joined.push(j);
                 let mut held = views;
                 held.insert(Bind::Own(j));
-                out.bind.insert(n, held);
+                out.bind.insert(n, Rc::new(held));
                 continue;
             }
         }
         let mut u: BTreeSet<Bind> = BTreeSet::new();
         for s in sets {
-            u.extend(s);
+            u.extend(s.iter().copied());
         }
-        out.bind.insert(n, u);
+        out.bind.insert(n, Rc::new(u));
     }
 
     // A value ours on every way in stays ours. One ours on some ways in and
@@ -1159,7 +1199,7 @@ fn join(
                 }
             });
             if let (true, Some(b)) = (fits, held) {
-                *set = BTreeSet::from([b]);
+                *set = Rc::new(BTreeSet::from([b]));
             }
         }
     }
@@ -1180,8 +1220,8 @@ fn edge_view(bi: usize, p: usize, sh: &Shape, exit: &State, kills: &Kills) -> St
             .iter()
             .find(|(from, _)| *from == p)
             .and_then(|(_, l)| *l)
-            .map(|l| exit.binds(l))
-            .unwrap_or_else(|| BTreeSet::from([Bind::Other]));
+            .map(|l| exit.shared_binds(l))
+            .unwrap_or_else(|| Rc::new(BTreeSet::from([Bind::Other])));
         st.bind.insert(*dst, b);
     }
     st
@@ -1225,12 +1265,12 @@ fn killed_at(st: &mut State, kills: &Kills, bi: usize, si: usize) {
 fn entry_state(facts: &Facts, kills: &Kills) -> State {
     let mut st = State::default();
     for n in &facts.foreign {
-        st.bind.insert(*n, BTreeSet::from([Bind::Other]));
+        st.bind.insert(*n, Rc::new(BTreeSet::from([Bind::Other])));
     }
     // Made before the first statement. `u32::MAX` is a join's, so one short.
     for n in &facts.owned {
         let v = Value { block: 0, at: u32::MAX - 1, name: *n };
-        st.bind.insert(*n, BTreeSet::from([Bind::Own(v)]));
+        st.bind.insert(*n, Rc::new(BTreeSet::from([Bind::Own(v)])));
         st.own.insert(v, !kills.entry.contains(&v));
     }
     st
@@ -1244,31 +1284,48 @@ fn solve(
     kills: &Kills,
     updates: &mut HashSet<(usize, usize)>,
 ) -> (Vec<Option<State>>, Vec<Option<State>>, GuardDefs) {
+    // Sweeps in reverse postorder that redo a block only when a predecessor's
+    // exit changed since its last pass, so each block's last pass saw the
+    // settled exits. What a pass records (`updates`, flags) is kept per block
+    // and replaced when the block is redone.
     let n = func.blocks.len();
     let mut entries: Vec<Option<State>> = vec![None; n];
     let mut exits: Vec<Option<State>> = vec![None; n];
-    let mut defs = GuardDefs::new();
-    let mut changed = true;
+    let mut block_defs: Vec<GuardDefs> = vec![GuardDefs::new(); n];
+    let mut block_updates: Vec<HashSet<(usize, usize)>> = vec![HashSet::new(); n];
+    let mut dirty = vec![true; n];
     let mut rounds = 0;
-    while changed && rounds < 100 {
-        changed = false;
+    while dirty.iter().any(|d| *d) && rounds < 100 {
         rounds += 1;
-        updates.clear();
-        defs.clear();
         for &bi in &sh.rpo {
+            if !std::mem::take(&mut dirty[bi]) {
+                continue;
+            }
+            let mut defs = GuardDefs::new();
             let entry = if bi == 0 {
                 Some(entry_state(facts, kills))
             } else {
                 join(bi, sh, &exits, &live.at[bi][0], kills, &mut defs)
             };
             let Some(entry) = entry else { continue };
-            let exit = transfer(func, facts, live, bi, &entry, kills, updates);
+            let mut found = HashSet::new();
+            let exit = transfer(func, facts, live, bi, &entry, kills, &mut found);
+            block_defs[bi] = defs;
+            block_updates[bi] = found;
             if exits[bi].as_ref() != Some(&exit) {
                 exits[bi] = Some(exit);
-                changed = true;
+                for &s in &sh.succs[bi] {
+                    dirty[s] = true;
+                }
             }
             entries[bi] = Some(entry);
         }
+    }
+    updates.clear();
+    let mut defs = GuardDefs::new();
+    for &bi in &sh.rpo {
+        updates.extend(block_updates[bi].iter().copied());
+        defs.extend(std::mem::take(&mut block_defs[bi]));
     }
     (entries, exits, defs)
 }
@@ -1493,25 +1550,25 @@ fn before_overwrite(
             if is_phi(func, bi, si) {
                 continue;
             }
-            let before = st.clone();
+            // A store over the whole slot, or zeroing it for a new value.
+            let overwritten = match &func.blocks[bi].statements[si].kind {
+                MirStmtKind::Store { addr: slot, .. } | MirStmtKind::ZeroAggregate { local: slot }
+                    if facts.kills[bi][si].contains(slot) && !facts.reads[bi][si].contains(slot) =>
+                {
+                    Some(*slot)
+                }
+                _ => None,
+            };
+            let before = overwritten.map(|_| st.clone());
             apply(&mut st, &facts.moved_parts, &facts.events[bi][si], bi, si, &live.at[bi][si + 1], &mut HashSet::new());
             killed_at(&mut st, kills, bi, si);
-            // A store over the whole slot, or zeroing it for a new value.
-            let (MirStmtKind::Store { addr: slot, .. } | MirStmtKind::ZeroAggregate { local: slot }) =
-                &func.blocks[bi].statements[si].kind
-            else {
-                continue;
-            };
-            if !facts.kills[bi][si].contains(slot) || facts.reads[bi][si].contains(slot) {
+            let (Some(slot), Some(before)) = (overwritten, before) else { continue };
+            let Some(v) = before.holds(slot) else { continue };
+            if !before.owned(v) || !st.owned(v) || st.needed(v, &live.at[bi][si + 1]) {
                 continue;
             }
-            for v in before.own.iter().filter(|(_, o)| **o).map(|(v, _)| *v) {
-                if !before.holders(v).contains(slot) || !st.owned(v) || st.needed(v, &live.at[bi][si + 1]) {
-                    continue;
-                }
-                out.push((bi, si, si, *slot, v, st.guard.remove(&v)));
-                st.own.insert(v, false);
-            }
+            out.push((bi, si, si, slot, v, st.guard.remove(&v)));
+            st.own.insert(v, false);
         }
     }
     out
@@ -1577,8 +1634,8 @@ fn on_edges(
                         // holds it: the slot it sits in holds another turn's
                         // value on the other way in, so no later release
                         // could name it.
-                        let unnamed = entries[bi].as_ref().is_some_and(|e| e.holders(v).is_empty());
-                        remade || written_over || unnamed || !entries[bi].as_ref().is_some_and(|e| e.owned(v))
+                        let unnamed = || entries[bi].as_ref().is_some_and(|e| !e.bind.values().any(|s| held_by(s) == Some(v)));
+                        remade || written_over || !entries[bi].as_ref().is_some_and(|e| e.owned(v)) || unnamed()
                 };
                 if !site {
                     continue;
@@ -1801,8 +1858,7 @@ fn unwind_marks(
                 continue;
             }
             note_reads(&st, &mut read, &facts.reads[bi][si]);
-            let held_before: BTreeMap<Value, Vec<LocalId>> =
-                arm.keys().map(|v| (*v, st.holders(*v))).collect();
+            let held_before = if arm.is_empty() { BTreeMap::new() } else { st.held() };
             apply(&mut st, &facts.moved_parts, &facts.events[bi][si], bi, si, &live.at[bi][si + 1], &mut HashSet::new());
             forget_made(&mut read, &facts.events[bi][si], bi, si);
             // Handed over, or no longer held by the name it was armed under:
@@ -1832,7 +1888,7 @@ fn unwind_marks(
                     arm.remove(&v);
                     continue;
                 }
-                if made_here || !st.owned(v) || !st.holders(v).contains(&name) {
+                if made_here || !st.owned(v) || st.holds(name) != Some(v) {
                     marks.push(Mark {
                         at: MarkAt::In { block: bi, at: si, late: true },
                         kind: MarkKind::Disarm { slot: slot(v, name) },
@@ -1842,7 +1898,7 @@ fn unwind_marks(
                         continue;
                     }
                     let now = st.holders(v);
-                    let Some(next) = held_before[&v].iter().copied().filter(|m| now.contains(m)).min() else {
+                    let Some(next) = held_before.get(&v).into_iter().flatten().copied().filter(|m| now.contains(m)).min() else {
                         continue;
                     };
                     let guard = flags.of(st.guard.get(&v).copied());
@@ -1864,11 +1920,12 @@ fn unwind_marks(
                     arm.remove(&v);
                 }
             }
-            let owned: Vec<Value> = st.own.iter().filter(|(_, o)| **o).map(|(v, _)| *v).collect();
+            let owned: Vec<Value> =
+                st.own.iter().filter(|(v, o)| **o && !arm.contains_key(v)).map(|(v, _)| *v).collect();
+            let held = if owned.is_empty() { BTreeMap::new() } else { st.held() };
             for v in owned {
-                if arm.contains_key(&v)
-                    || !armable(v, &read)
-                    || st.holders(v).iter().any(|h| facts.caller_slots.contains(h))
+                if !armable(v, &read)
+                    || held.get(&v).is_some_and(|hs| hs.iter().any(|h| facts.caller_slots.contains(h)))
                 {
                     continue;
                 }
@@ -1891,7 +1948,7 @@ fn unwind_marks(
         };
         let cleanup_return = matches!(func.blocks[bi].terminator.kind, MirTerminatorKind::CleanupReturn { .. });
         for (v, name) in arm.clone() {
-            if cleanup_return || !st.owned(v) || !st.holders(v).contains(&name) {
+            if cleanup_return || !st.owned(v) || st.holds(name) != Some(v) {
                 // A value an `ensure` body reads stays armed while the bodies
                 // run: one that panics must not drop what the bodies after it
                 // would read (#1895). It comes off at the end of the last body
