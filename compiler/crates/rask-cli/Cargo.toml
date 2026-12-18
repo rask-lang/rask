@@ -17,7 +17,6 @@ rask-desugar = { path = "../rask-desugar" }
 rask-types = { path = "../rask-types" }
 rask-check = { path = "../rask-check" }
 rask-diagnostics = { path = "../rask-diagnostics" }
-rask-interp = { path = "../rask-interp" }
 rask-spec-test = { path = "../rask-spec-test" }
 rask-fmt = { path = "../rask-fmt" }
 rask-describe = { path = "../rask-describe" }

@@ -53,7 +53,7 @@ pub fn interp_program(input: &BackEnd, entry: &Entry) -> Result<&'static rask_mi
     // The library is unlinked once loaded: the mapping outlives the file.
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let lib = std::env::temp_dir().join(format!("rask_interp_{}_{n}.so", std::process::id()));
+    let lib = std::env::temp_dir().join(format!("rask_miri_{}_{n}.so", std::process::id()));
     super::link::shared_companions(&program.c_companions, &lib).map_err(|e| vec![e])?;
     let loaded = rask_miri::load(program.program, &[lib.as_path()]).map_err(interp);
     let _ = std::fs::remove_file(&lib);

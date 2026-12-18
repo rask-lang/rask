@@ -167,21 +167,18 @@ impl Playground {
         serde_json::to_string(&report).unwrap()
     }
 
-    /// Hand the interpreter what the typechecker worked out.
-    ///
-    /// `rask run --interp` does exactly this; leaving it out is why the
-    /// playground's error wrapping and try-chains behaved differently from a
-    /// local run.
     /// Get the version of the Rask compiler.
     pub fn version() -> String {
         env!("CARGO_PKG_VERSION").to_string()
     }
 }
 
-/// An interpreter for one run of `checked`, with its output captured.
+/// An interpreter for one run of `checked`, with its output captured: the
+/// checker's tables and the source for diagnostics.
 fn interpreter_for(checked: &rask_compiler::CheckResult) -> (Interpreter, Arc<Mutex<String>>) {
     let (mut interpreter, output) = Interpreter::with_captured_output();
-    rask_compiler::prepare_interpreter(&mut interpreter, checked);
+    interpreter.adopt_checker_tables(&checked.typed);
+    interpreter.set_sources(rask_compiler::source_map(&checked.source_files));
     (interpreter, output)
 }
 

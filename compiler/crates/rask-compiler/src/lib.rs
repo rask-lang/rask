@@ -229,20 +229,6 @@ pub fn source_map(source_files: &[(PathBuf, String)]) -> rask_ast::SourceMap {
     map
 }
 
-/// Ready an interpreter to run what `result` checked: the checker's tables,
-/// the source for diagnostics, and the packages.
-///
-/// Every tool that runs a program on the interpreter calls this. Each used to
-/// do it by hand, and the copies drifted: the benchmark runner skipped the
-/// source.
-pub fn prepare_interpreter(interp: &mut rask_interp::Interpreter, result: &CheckResult) {
-    interp.adopt_checker_tables(&result.typed);
-    interp.set_sources(source_map(&result.source_files));
-    if !result.package_names.is_empty() {
-        interp.register_packages(&result.package_names);
-    }
-}
-
 // ============================================================================
 // Package detection (moved from pipeline.rs — single implementation)
 // ============================================================================
