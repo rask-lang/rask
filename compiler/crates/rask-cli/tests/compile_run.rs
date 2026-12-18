@@ -1192,6 +1192,18 @@ fn a_field_default_that_does_io_is_rejected() {
     assert!(!out.contains("__decode_default"), "the generated name leaked into the message: {out}");
 }
 
+/// A compile-time call reading a run-time variable names it. It used to say
+/// the code "can't be built to run on its own", with no hint which name.
+#[test]
+fn a_comptime_value_reading_a_runtime_variable_names_it() {
+    let (failed, out) = compile_error_output("comptime_reads_runtime_value.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("`x` only has a value at run time").count(), 2, "{out}");
+    assert!(out.contains("`base` only has a value at run time"), "{out}");
+    assert!(out.contains("`base` is declared here"), "{out}");
+    assert!(!out.contains("`y`"), "a `let` inside the block is known while compiling: {out}");
+}
+
 /// #1552: a compile-time value is computed while compiling or the program
 /// doesn't compile. A const with no constant form used to run at startup with
 /// a warning, and a field default that couldn't be computed was built where it

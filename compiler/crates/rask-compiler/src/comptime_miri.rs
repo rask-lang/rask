@@ -300,7 +300,7 @@ impl Run<'_, '_> {
     /// Whether it was recorded.
     fn value(&mut self, name: &str, expr: &Expr, quota: usize, declared: Option<MirType>) -> bool {
         if !self.slots.contains_key(name) {
-            self.diags.push(cant_build("its code can't be built to run on its own", expr.span));
+            self.diags.push(self.unbuildable(expr));
             return false;
         }
         match call(self.program, &const_init_fn_name(name), quota) {
@@ -309,6 +309,44 @@ impl Run<'_, '_> {
                 self.diags.push(eval_error(&stop, expr.span));
                 false
             }
+        }
+    }
+
+    /// Why compile-time code `expr` has nothing to run. Usually it reads a
+    /// variable that only exists at run time (`make(x)` with `x` a
+    /// parameter), so it can't be lifted out of its function.
+    fn unbuildable(&self, expr: &Expr) -> Diagnostic {
+        let mut found = None;
+        rask_ast::visit::walk_expr_pruned(expr, &mut |e| {
+            if found.is_some() {
+                return false;
+            }
+            let ExprKind::Ident(ident) = &e.kind else { return true };
+            let local = self
+                .typed
+                .resolutions
+                .get(&e.id)
+                .and_then(|sym| self.typed.symbols.get(*sym))
+                .filter(|sym| matches!(sym.kind, rask_resolve::SymbolKind::Variable { .. } | rask_resolve::SymbolKind::Parameter { .. }))
+                // A `let` inside the compile-time code itself is fine.
+                .filter(|sym| sym.span.file_id != expr.span.file_id || sym.span.start < expr.span.start || sym.span.end > expr.span.end);
+            if let Some(sym) = local {
+                found = Some((ident.clone(), e.span, sym.span));
+            }
+            true
+        });
+        match found {
+            Some((ident, at, declared)) => Diagnostic::error(format!(
+                "can't compute this at compile time: `{ident}` only has a value at run time"
+            ))
+            .with_code("E0383")
+            .with_primary(at, format!("`{ident}` is read here"))
+            .with_secondary(declared, format!("`{ident}` is declared here"))
+            .with_why(
+                "a `comptime` value is computed while compiling, so everything it reads must be known then (ctrl.comptime/CT2)",
+            )
+            .with_fix("pass a value known while compiling (a literal or a module const), or compute this at run time"),
+            None => cant_build("its code can't be built to run on its own", expr.span),
         }
     }
 
@@ -324,7 +362,7 @@ impl Run<'_, '_> {
             return;
         }
         if !self.slots.contains_key(name) {
-            self.diags.push(cant_build("its code can't be built to run on its own", cond.span));
+            self.diags.push(self.unbuildable(cond));
             return;
         }
         match call(self.program, &const_init_fn_name(name), DEFAULT_BRANCH_QUOTA) {
