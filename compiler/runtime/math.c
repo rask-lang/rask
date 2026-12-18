@@ -4,8 +4,8 @@
 //
 // The names match what MIR mangles for `math.foo(x)` (`math_foo`), so codegen
 // resolves them by symbol with no dispatch table in between. The interpreter
-// links this same file (rask-interp/build.rs) and calls the same symbols, so
-// the two backends can't disagree on `sin(1.0)`.
+// (rask-miri) calls the same symbols in the same runtime, so the two backends
+// can't disagree on `sin(1.0)`.
 //
 // Every function here that isn't exact goes to CORE-MATH (`core-math/`), never
 // to the platform's libm. glibc, musl and Apple's libm differ in the last bit

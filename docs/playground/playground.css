@@ -134,6 +134,8 @@ main {
 .output-content.running { color: var(--c-cmt); }
 .output-content.error { color: var(--c-bad); }
 .output-content.diagnostic { color: var(--code-fg); }
+.output-content .stderr { color: var(--c-cmt); }
+.output-content .stderr { color: var(--c-cmt); }
 
 /* Diagnostic colours, from the compiler's own ANSI output. */
 .diag-error { color: var(--c-bad); }

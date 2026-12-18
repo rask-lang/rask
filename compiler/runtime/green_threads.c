@@ -62,8 +62,8 @@ void rask_runtime_shutdown(void) {
 // A closure runs once, and that is exactly what `rask_closure_spawn` does — including freeing the
 // closure allocation and carrying `result_owned`, which is how a task's boxed
 // return value survives the join.
-RaskTask *rask_green_closure_spawn(void *closure_ptr, int64_t result_owned) {
-    return rask_closure_spawn(closure_ptr, result_owned);
+RaskTask *rask_green_closure_spawn(void *closure_ptr, RaskTaskFn entry, int64_t result_owned) {
+    return rask_closure_spawn(closure_ptr, entry, result_owned);
 }
 
 // ─── Fiber waits ────────────────────────────────────────────
@@ -121,9 +121,21 @@ int rask_io_wait(int64_t fd, int64_t want_write) {
 // Holding a lock is no reason to wait: a task that then blocks on the lock
 // gives its slot back while it waits, so the owner gets one to finish in.
 int32_t rask_preempt_requested;
+#ifdef __wasm__
+// In the browser every task is a fiber on one thread (runtime/wasm/fiber.c),
+// so a task that never blocks keeps the others off the CPU: a loop polling
+// an Atomic another task sets would spin forever. Yield after a fixed number
+// of safe points; counting them rather than reading the clock keeps the
+// interleaving the same from run to run.
+#define WASM_YIELD_EVERY 4096
+static int64_t wasm_points;
+#endif
 void rask_preempt_point(void) {
     if (rask_preempt_unsafe()) return;
     rask_task_slot_preempt();
+#ifdef __wasm__
+    if (++wasm_points % WASM_YIELD_EVERY == 0) sched_yield();
+#endif
 }
 
 #endif // !RASK_HAS_GREEN

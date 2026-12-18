@@ -1,40 +1,20 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-//! Reserves the browser playground's stack, and tells the interpreter how much
-//! of it to use.
+//! Reserves the playground's stack.
 //!
-//! The interpreter measures how much stack it has spent and refuses to recurse
-//! further when it runs out (`rask_interp::stack_nearly_exhausted`). Off wasm it
-//! spawns the thread itself, so it knows the size; on wasm the size is a link
-//! argument, so the number has to travel from the linker to the interpreter.
-//! Both come from `RESERVED_BYTES` below — that is the one place to change it.
-//!
-//! wasm-ld's default is 1 MiB, which buys about 30 interpreted Rask frames.
+//! The interpreter recurses once per Rask call, on two stacks: the engine's
+//! own call stack, which wasm can't see or measure, and this shadow stack in
+//! linear memory, which the Rask stack check guards. Chromium's engine stack
+//! runs out after about 1650 Rask calls; the shadow stack takes about 2 KiB
+//! per call. So the shadow stack is sized for about 1200 calls plus the
+//! guard's reserve: deep recursion then stops with Rask's own stack-overflow
+//! panic, with ensures run and output kept, instead of an engine trap.
+//! Spawned tasks get the same size from the runtime (`runtime/wasm/fiber.c`).
 
-/// Linear memory set aside for the stack, reserved at load.
-const RESERVED_BYTES: usize = 32 * 1024 * 1024;
-
-/// What the interpreter is allowed to spend of it.
-///
-/// Deliberately short of the reservation, because on wasm the interpreter's
-/// guard is not the first limit a deep recursion meets: the host counts wasm
-/// frames against its own native stack and kills the call at around 1300 of
-/// ours, throwing a `RangeError` that no Rust code gets to see. Stopping at
-/// half the reservation (~640 frames, measured in Chromium) keeps Rask's own
-/// "recursion too deep" diagnostic the thing that fires. Overshooting is not a
-/// slightly worse error message: a trap skips every destructor, so
-/// wasm-bindgen's borrow of `Playground` is never returned and the instance is
-/// dead for good (#1172).
-const BUDGET_BYTES: usize = RESERVED_BYTES / 2;
+const STACK_BYTES: usize = (2560 + 256) * 1024;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-
-    let is_wasm = std::env::var("CARGO_CFG_TARGET_FAMILY")
-        .map(|f| f.split(',').any(|x| x == "wasm"))
-        .unwrap_or(false);
-
-    if is_wasm {
-        println!("cargo:rustc-link-arg=-zstack-size={RESERVED_BYTES}");
-        println!("cargo:rustc-env=RASK_WASM_STACK_BYTES={BUDGET_BYTES}");
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm64") {
+        println!("cargo:rustc-link-arg=-zstack-size={STACK_BYTES}");
     }
 }

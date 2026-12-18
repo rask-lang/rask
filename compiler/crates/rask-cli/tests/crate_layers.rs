@@ -85,20 +85,3 @@ fn layout_never_reaches_the_checker() {
          rule), so layout can only read type data, never the checker"
     );
 }
-
-#[test]
-fn the_native_pipeline_never_reaches_the_interpreter() {
-    let g = graph();
-    let mut found = Vec::new();
-    for c in ["rask-mono", "rask-mir", "rask-codegen"] {
-        if reaches(&g, c).contains("rask-interp") {
-            found.push(c);
-        }
-    }
-    assert!(
-        found.is_empty(),
-        "{found:?} can reach rask-interp. The interpreter is the reference the native \
-         backend is checked against; anything below the checker that shares its code \
-         can't disagree with it, and the differential gate stops measuring"
-    );
-}

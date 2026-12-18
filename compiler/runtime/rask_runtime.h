@@ -646,6 +646,15 @@ void        rask_char_to_string(RaskStr *out, int32_t codepoint);
 __extension__ typedef __int128 RaskI128;
 __extension__ typedef unsigned __int128 RaskU128;
 
+// The shapes C calls a `sort_by`/`sort_by_key` comparator in: its environment,
+// then the two elements by value when they're floats or 128-bit, by address
+// otherwise. Every shape C calls a Rask function in is written in this header:
+// the playground's interpreter can only hand C a function of a shape it names.
+typedef int64_t (*RaskCmpFn)(int64_t env, int64_t a, int64_t b);
+typedef int64_t (*RaskCmpFn128)(int64_t env, RaskI128 a, RaskI128 b);
+typedef int64_t (*RaskCmpFnF64)(int64_t env, double a, double b);
+typedef int64_t (*RaskCmpFnF32)(int64_t env, float a, float b);
+
 int32_t     rask_i128_mul(RaskI128 a, RaskI128 b, RaskI128 *out);
 int32_t     rask_u128_mul(RaskU128 a, RaskU128 b, RaskU128 *out);
 int32_t     rask_i128_div(RaskI128 a, RaskI128 b, RaskI128 *out);
@@ -950,6 +959,8 @@ RaskRack *rask_rack_new(void);
 typedef struct RaskStaged RaskStaged;
 RaskStaged *rask_rack_staged(RaskRack *r);
 void        rask_rack_apply(RaskRack *r, RaskStaged *s);
+// The shape C calls a staged relink's closure in: its environment, the node, its new target.
+typedef void (*RaskRelinkFn)(void *env, void *node, void *to);
 void        rask_staged_delete(RaskStaged *s, uint64_t key, void *node);
 void        rask_staged_insert(RaskStaged *s, uint64_t key, const void *value, int64_t elem_size,
                                int64_t field_count, const int32_t *fields,
@@ -1554,9 +1565,9 @@ void      rask_runtime_shutdown(void);
 typedef struct RaskTask RaskTask;
 
 // Function signature for spawned tasks: takes environment pointer, hands back
-// the task's return value. A task body that returns nothing still matches this
-// on every ABI Rask targets — the unused return register is simply garbage,
-// and join() on a `Handle<void>` never looks at it.
+// the task's return value. Lowering hands the spawn call an entry of exactly
+// this shape: a body whose result is narrower, or nothing, gets a thunk that
+// widens it, since wasm traps on a call whose signature doesn't match.
 typedef int64_t (*RaskTaskFn)(void *env);
 
 // How a joined task ended. Codegen turns this into the Result tag, so the
@@ -1614,7 +1625,7 @@ void      rask_task_set_current(RaskTask *t);
 void      rask_task_run_body(RaskTask *t, RaskTaskFn func, void *env);
 
 // `spawn`: a green task where there's a scheduler, a thread where there isn't.
-RASK_PANICS RaskTask *rask_green_closure_spawn(void *closure_ptr, int64_t result_owned);
+RASK_PANICS RaskTask *rask_green_closure_spawn(void *closure_ptr, RaskTaskFn entry, int64_t result_owned);
 
 // ─── Threads ───────────────────────────────────────────────
 // Phase A concurrency: one OS thread per spawn (conc.strategy/A1).
@@ -1655,10 +1666,10 @@ void rask_task_slot_preempt(void);
 int64_t rask_sleep_ns(int64_t ns);
 
 // Spawn a thread running a closure [func_ptr | captures...].
-RaskTask *rask_closure_spawn(void *closure_ptr, int64_t result_owned);
-RaskTask *rask_closure_spawn_then(void *closure_ptr, int64_t result_owned, void (*done)(void));
+RaskTask *rask_closure_spawn(void *closure_ptr, RaskTaskFn entry, int64_t result_owned);
+RaskTask *rask_closure_spawn_then(void *closure_ptr, RaskTaskFn entry, int64_t result_owned, void (*done)(void));
 // `Thread.spawn`: the same, refused under sim.
-RASK_PANICS RaskTask *rask_thread_spawn(void *closure_ptr, int64_t result_owned);
+RASK_PANICS RaskTask *rask_thread_spawn(void *closure_ptr, RaskTaskFn entry, int64_t result_owned);
 
 // ─── Worker pool (threadpool.c) ────────────────────────────
 // `using ThreadPool(workers: n)` brackets its block with these. Workers are
@@ -1674,7 +1685,7 @@ void rask_threadpool_close_if_open(void);
 
 // ThreadPool.spawn — enqueues a job. Outside a `using ThreadPool` block there
 // is no pool, so it falls back to one thread.
-RASK_PANICS RaskTask *rask_threadpool_spawn(void *closure_ptr, int64_t result_owned, int8_t requires_pool);
+RASK_PANICS RaskTask *rask_threadpool_spawn(void *closure_ptr, RaskTaskFn entry, int64_t result_owned, int8_t requires_pool);
 // A pooled job not yet started; whoever claims it first runs it.
 void      rask_task_pool_queue(RaskTask *t, RaskTaskFn func, void *env);
 int       rask_task_pool_claim(RaskTask *t);
@@ -1685,7 +1696,7 @@ void      rask_task_run_inline(RaskTask *t, RaskTaskFn func, void *env);
 // A task block joined in the frame that spawned it (conc.async/S5): its
 // closure points into the frame, and a panic before its join waits for it.
 // `target` is 0 for `spawn`, 1 for `Thread.spawn`, 2 for `ThreadPool.spawn`.
-RaskTask *rask_task_spawn_borrowed(int64_t target, void *closure_ptr, int64_t result_owned,
+RaskTask *rask_task_spawn_borrowed(int64_t target, void *closure_ptr, RaskTaskFn entry, int64_t result_owned,
                                    int8_t requires_pool);
 
 // ─── Channels ──────────────────────────────────────────────

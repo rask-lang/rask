@@ -276,13 +276,13 @@ fn sx(v: u128, bits: u32) -> i128 {
     }
 }
 
-fn signal(sig: libc::c_int, what: &str) -> Trap {
+fn signal(sig: std::ffi::c_int, what: &str) -> Trap {
     if ct::active() {
         return Trap::Fatal(what.to_string());
     }
     // SAFETY: raising a signal the runtime handles (flush, then die by it),
     // as the native instruction would have.
-    unsafe { libc::raise(sig) };
+    unsafe { crate::c::raise(sig) };
     Trap::Fatal(format!("{what} (signal {sig} returned)"))
 }
 
@@ -321,18 +321,18 @@ fn run(p: &'static Program, idx: usize, d: &Decoded, args: &[u128], frame: usize
                 Opcode::Udiv | Opcode::Urem => {
                     let (x, y) = (a(0), a(1));
                     if y == 0 {
-                        return Err(signal(libc::SIGFPE, "integer division by zero"));
+                        return Err(signal(crate::c::SIGFPE, "integer division by zero"));
                     }
                     if inst.op == Opcode::Udiv { x / y } else { x % y }
                 }
                 Opcode::Sdiv | Opcode::Srem => {
                     let (x, y) = (sx(a(0), w), sx(a(1), w));
                     if y == 0 {
-                        return Err(signal(libc::SIGFPE, "integer division by zero"));
+                        return Err(signal(crate::c::SIGFPE, "integer division by zero"));
                     }
                     if inst.op == Opcode::Sdiv {
                         if y == -1 && x == sx(1u128 << (w - 1), w) {
-                            return Err(signal(libc::SIGFPE, "integer division overflow"));
+                            return Err(signal(crate::c::SIGFPE, "integer division overflow"));
                         }
                         mask(x.wrapping_div(y) as u128, w)
                     } else {
@@ -478,7 +478,7 @@ fn run(p: &'static Program, idx: usize, d: &Decoded, args: &[u128], frame: usize
                                 .as_ref()
                                 .map_err(|e| Trap::Fatal(e.clone()))?;
                             if callee == 0 {
-                                return Err(signal(libc::SIGSEGV, "call through a null function pointer"));
+                                return Err(signal(crate::c::SIGSEGV, "call through a null function pointer"));
                             }
                             native.call(callee, &tmp)
                         }
@@ -515,7 +515,7 @@ fn run(p: &'static Program, idx: usize, d: &Decoded, args: &[u128], frame: usize
                 Opcode::Return => {
                     return Ok(inst.args.iter().map(|&r| regs[r as usize]).collect());
                 }
-                Opcode::Trap => return Err(signal(libc::SIGILL, "trap")),
+                Opcode::Trap => return Err(signal(crate::c::SIGILL, "trap")),
 
                 Opcode::Fpromote => (f32::from_bits(a(0) as u32) as f64).to_bits() as u128,
                 Opcode::Fdemote => (f64::from_bits(a(0) as u64) as f32).to_bits() as u128,

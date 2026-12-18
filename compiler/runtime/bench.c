@@ -8,7 +8,6 @@
 #include <stdlib.h>
 #include <time.h>
 
-typedef void (*bench_fn)(void);
 
 static int64_t clock_ns(void) {
     struct timespec ts;
@@ -23,7 +22,7 @@ static int cmp_i64(const void *a, const void *b) {
 }
 
 // Run a benchmark: warmup, auto-calibrate iterations, measure, print JSON line.
-void rask_bench_run(bench_fn fn, const char *name) {
+void rask_bench_run(void (*fn)(void), const char *name) {
     // Warmup: 3 iterations
     for (int i = 0; i < 3; i++) {
         fn();

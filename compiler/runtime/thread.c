@@ -171,14 +171,14 @@ void rask_task_adopt_closure(RaskTask *t, void *closure_base, int64_t result_own
 // and the handle's own join takes it back off.
 static void join_and_discard(int64_t h);
 
-RaskTask *rask_task_spawn_borrowed(int64_t target, void *closure_ptr, int64_t result_owned,
+RaskTask *rask_task_spawn_borrowed(int64_t target, void *closure_ptr, RaskTaskFn entry, int64_t result_owned,
                                    int8_t requires_pool) {
     tl_spawn_borrowed = 1;
     RaskTask *t;
     switch (target) {
-        case 0:  t = rask_green_closure_spawn(closure_ptr, result_owned); break;
-        case 1:  t = rask_thread_spawn(closure_ptr, result_owned); break;
-        default: t = rask_threadpool_spawn(closure_ptr, result_owned, requires_pool); break;
+        case 0:  t = rask_green_closure_spawn(closure_ptr, entry, result_owned); break;
+        case 1:  t = rask_thread_spawn(closure_ptr, entry, result_owned); break;
+        default: t = rask_threadpool_spawn(closure_ptr, entry, result_owned, requires_pool); break;
     }
     tl_spawn_borrowed = 0;
     rask_access_push(join_and_discard, (int64_t)(intptr_t)t);
@@ -323,8 +323,13 @@ static int64_t monotonic_ns(void) {
 // it, so a task holding a slot reaches `rask_task_slot_preempt` at its next
 // safe point only while there is someone to hand the slot to.
 static void slot_flag_update_locked(void) {
+#ifdef __wasm__
+    // fiber.c raises the flag whenever a second fiber lives, which covers any
+    // task waiting for a slot.
+#else
     int waiting = slots_total > 0 && slot_next > slot_granted;
     __atomic_store_n(&rask_preempt_requested, waiting, __ATOMIC_RELEASE);
+#endif
 }
 
 // `n <= 0` is `using Multitasking` with no count, which the green scheduler
@@ -941,13 +946,13 @@ static int64_t closure_spawn_entry(void *arg) {
 
 // `result_owned`: the closure hands back a heap box rather than a plain value.
 // See `RaskTask::result_owned`.
-RaskTask *rask_closure_spawn(void *closure_ptr, int64_t result_owned) {
-    return rask_closure_spawn_then(closure_ptr, result_owned, NULL);
+RaskTask *rask_closure_spawn(void *closure_ptr, RaskTaskFn entry, int64_t result_owned) {
+    return rask_closure_spawn_then(closure_ptr, entry, result_owned, NULL);
 }
 
 // `done` runs on the task's thread once the body has ended, panic included.
-RaskTask *rask_closure_spawn_then(void *closure_ptr, int64_t result_owned, void (*done)(void)) {
-    RaskTaskFn func = *(RaskTaskFn *)(closure_ptr);
+RaskTask *rask_closure_spawn_then(void *closure_ptr, RaskTaskFn entry, int64_t result_owned, void (*done)(void)) {
+    RaskTaskFn func = entry;
     void *env = (char *)closure_ptr + 8;
 
     RaskSpawnCtx *ctx = (RaskSpawnCtx *)rask_alloc(sizeof(RaskSpawnCtx));
@@ -958,7 +963,7 @@ RaskTask *rask_closure_spawn_then(void *closure_ptr, int64_t result_owned, void 
 // `Thread.spawn` — a raw OS thread, which sim can't schedule (sim/B1). Task
 // spawns reach `rask_closure_spawn` directly, so this is the only entry that
 // refuses.
-RaskTask *rask_thread_spawn(void *closure_ptr, int64_t result_owned) {
+RaskTask *rask_thread_spawn(void *closure_ptr, RaskTaskFn entry, int64_t result_owned) {
 #ifdef RASK_SIM
     if (rask_sim_active()) {
         rask_panic("Thread.spawn is not simulated: sim picks which task runs "
@@ -967,7 +972,7 @@ RaskTask *rask_thread_spawn(void *closure_ptr, int64_t result_owned) {
                    "`using ThreadPool { }`, which sim schedules like tasks");
     }
 #endif
-    return rask_closure_spawn(closure_ptr, result_owned);
+    return rask_closure_spawn(closure_ptr, entry, result_owned);
 }
 
 // O4: wait for detached tasks to finish reporting. Called from `main` after

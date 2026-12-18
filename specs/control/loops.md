@@ -2,7 +2,7 @@
 <!-- status: decided -->
 <!-- summary: Value-first iteration (borrowed elements by default), mutable iteration for in-place mutation, index mode for structural mutation -->
 <!-- depends: memory/borrowing.md, control/control-flow.md, stdlib/iteration.md -->
-<!-- implemented-by: compiler/crates/rask-parser/, compiler/crates/rask-interp/ -->
+<!-- implemented-by: compiler/crates/rask-parser/, compiler/crates/rask-mir/ -->
 
 # Loops
 

@@ -3,7 +3,7 @@
 //! Closure and task block lowering.
 
 use rask_ast::ty::TypeExpr;
-use super::{LoweringError, MirLowerer, TypedOperand};
+use super::{LoweringError, MirLowerer, SpawnEntry, TypedOperand};
 use rask_ast::NodeId;
 use crate::{
     BlockBuilder, FunctionRef, LocalId, MirOperand,
@@ -748,18 +748,23 @@ impl<'a> MirLowerer<'a> {
         // `int64_t (*)(void *)` and kept whatever was in the integer return
         // register — a stale pointer for a task returning `2.5f64`, which read
         // back as 3.3e-310, and nothing at all for a string.
+        //
+        // A result of no value or narrower than a word gets one too, widening
+        // it: calling a function through a pointer of another type is undefined
+        // in C, and on wasm it traps ("function signature mismatch").
         let boxes_result = for_spawn && crate::types::spawn_payload_is_boxed(&closure_ret, self.ctx.target());
-        let entry_name = if boxes_result {
-            self.synthesize_spawn_box_thunk(&closure_name, &closure_ret)
+        let narrow = closure_ret == MirType::Void || rask_layout::size_of(&closure_ret, self.ctx.target()) < 8;
+        let entry_name = if boxes_result || (for_spawn && narrow) {
+            self.synthesize_spawn_word_thunk(&closure_name, &closure_ret, boxes_result)
         } else {
-            closure_name
+            closure_name.clone()
         };
         // Handed straight to the spawn call being lowered, which is the next
         // thing that happens. The runtime has to know whether the word the task
         // hands back is a box it must free — see `GreenTask::result_owned` — and
         // this is the only place that knows, because it's the place that decided.
         if for_spawn {
-            self.spawn_result_boxed = boxes_result;
+            self.spawn_entry = Some(SpawnEntry { name: entry_name.clone(), boxes_result });
         }
 
         if c_abi {
@@ -823,7 +828,10 @@ impl<'a> MirLowerer<'a> {
         let result_local = self.builder.alloc_temp(MirType::FuncPtr(crate::types::SignatureId(0)));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ClosureCreate {
             dst: result_local,
-            func_name: entry_name,
+            // The body, not the entry: every analysis that follows a closure
+            // value to its body reads it from here. The task's entry point
+            // goes to the spawn call instead.
+            func_name: closure_name,
             captures,
             heap: carries,
             task_bound: closure_id.is_some_and(|id| self.ctx.task_bound_closures.contains(&id)),
@@ -1361,7 +1369,15 @@ impl<'a> MirLowerer<'a> {
             params, ret_ty.as_ref(), block, !borrows, &[], Some(body.id), role,
         )?;
         let task_value = task.clone();
-        let boxes_result = self.spawn_result_boxed;
+        let SpawnEntry { name: entry_fn, boxes_result } = self.spawn_entry.take().ok_or_else(|| {
+            LoweringError::InvalidConstruct("a task block's closure names its entry point".to_string())
+        })?;
+        let entry_addr = self.builder.alloc_temp(MirType::Ptr);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: entry_addr,
+            rvalue: crate::MirRValue::FuncAddr(entry_fn),
+        }));
+        let entry_addr = MirOperand::Local(entry_addr);
         let entry = match target {
             rask_ast::expr::SpawnTarget::Green => crate::TASK_ENTRIES[0],
             rask_ast::expr::SpawnTarget::Thread => crate::TASK_ENTRIES[1],
@@ -1384,11 +1400,11 @@ impl<'a> MirLowerer<'a> {
                 rask_ast::expr::SpawnTarget::Pool => 2,
             };
             let which = MirOperand::Constant(crate::operand::MirConst::Int(which));
-            (FunctionRef::runtime("rask_task_spawn_borrowed".to_string()), vec![which, task, boxes, requires_pool])
+            (FunctionRef::runtime("rask_task_spawn_borrowed".to_string()), vec![which, task, entry_addr, boxes, requires_pool])
         } else if target == rask_ast::expr::SpawnTarget::Pool {
-            (FunctionRef::keeping(entry, &[0]), vec![task, boxes, requires_pool])
+            (FunctionRef::keeping(entry, &[0]), vec![task, entry_addr, boxes, requires_pool])
         } else {
-            (FunctionRef::keeping(entry, &[0]), vec![task, boxes])
+            (FunctionRef::keeping(entry, &[0]), vec![task, entry_addr, boxes])
         };
         let handle_ty = self.lookup_expr_type(expr).unwrap_or(MirType::Ptr);
         let handle = self.builder.alloc_temp(handle_ty.clone());
@@ -1440,22 +1456,45 @@ impl<'a> MirLowerer<'a> {
         out
     }
 
-    /// Build the one-word entry point for a spawned closure whose result is
-    /// wider than a word, and return its name.
+    /// Build the one-word entry point (`int64_t (*)(void *)`) for a spawned
+    /// closure whose result isn't one word, and return its name. `boxes`: the
+    /// result goes on the heap and the word is its address. Otherwise the
+    /// word is the result widened, or 0 for none.
     ///
     /// Same environment pointer, forwarded untouched — the captures the caller
     /// already built are still the ones the real closure reads.
-    fn synthesize_spawn_box_thunk(&mut self, closure_name: &str, ret: &MirType) -> String {
-        let thunk_name = format!("{closure_name}__spawn_box");
+    fn synthesize_spawn_word_thunk(&mut self, closure_name: &str, ret: &MirType, boxes: bool) -> String {
+        let thunk_name = format!("{closure_name}__spawn_entry");
         let mut b = BlockBuilder::new(thunk_name.clone(), MirType::I64);
         let env = b.add_param("__env".to_string(), MirType::Ptr, rask_ast::ty::ParamMode::Borrow);
+        let call = |dst| {
+            MirStmt::dummy(MirStmtKind::Call {
+                dst,
+                func: FunctionRef::internal(closure_name.to_string()),
+                args: vec![MirOperand::Local(env)],
+            })
+        };
 
+        if *ret == MirType::Void {
+            b.push_stmt(call(None));
+            b.terminate(MirTerminator::dummy(MirTerminatorKind::Return {
+                value: Some(MirOperand::Constant(crate::operand::MirConst::Int(0))),
+            }));
+            self.synthesized_functions.push(b.finish());
+            return thunk_name;
+        }
         let value = b.alloc_local("__value".to_string(), ret.clone());
-        b.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-            dst: Some(value),
-            func: FunctionRef::internal(closure_name.to_string()),
-            args: vec![MirOperand::Local(env)],
-        }));
+        b.push_stmt(call(Some(value)));
+        if !boxes {
+            let word = b.alloc_local("__word".to_string(), MirType::I64);
+            b.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: word,
+                rvalue: crate::MirRValue::Cast { value: MirOperand::Local(value), target_ty: MirType::I64 },
+            }));
+            b.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: Some(MirOperand::Local(word)) }));
+            self.synthesized_functions.push(b.finish());
+            return thunk_name;
+        }
 
         let boxed = b.alloc_local("__boxed".to_string(), MirType::Ptr);
         b.push_stmt(super::alloc_block_for(boxed, rask_layout::size_of(ret, self.ctx.target()), ret, self.ctx.target()));

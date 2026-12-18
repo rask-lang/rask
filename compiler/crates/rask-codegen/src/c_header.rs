@@ -10,6 +10,7 @@
 
 use cranelift::prelude::types;
 use cranelift::prelude::Type;
+use rask_stdlib::runtime_header::Register;
 
 /// One prototype, as registers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,43 +22,22 @@ pub struct CPrototype {
     pub panics: bool,
 }
 
-/// The register a C type travels in, or `None` for one this can't say (a
-/// struct by value). `void` is `Some(None)`.
-fn c_register(ty: &str) -> Option<Option<Type>> {
-    if ty.contains('*') {
-        return Some(Some(types::I64));
-    }
-    // A parameter's name follows its type.
-    let words: Vec<&str> = ty
-        .split_whitespace()
-        .filter(|w| !matches!(*w, "const" | "_Noreturn" | "extern" | "static" | "inline"))
-        .collect();
-    let base = match words.as_slice() {
-        [] => return None,
-        [t] => *t,
-        [.., t, _name] if !matches!(*t, "unsigned" | "signed" | "long") => *t,
-        [.., t] => *t,
-    };
-    Some(match base {
-        "void" => None,
-        "int8_t" | "uint8_t" | "bool" | "char" => Some(types::I8),
-        "int16_t" | "uint16_t" => Some(types::I16),
-        "int32_t" | "uint32_t" | "int" | "unsigned" => Some(types::I32),
-        "int64_t" | "uint64_t" | "size_t" | "ssize_t" | "intptr_t" | "uintptr_t" | "long" => {
-            Some(types::I64)
-        }
-        "RaskI128" | "RaskU128" => Some(types::I128),
-        "float" => Some(types::F32),
-        t if rask_stdlib::runtime_header::is_fn_pointer_type(t) => Some(types::I64),
-        "double" => Some(types::F64),
-        _ => return None,
-    })
-}
-
 /// The registers `symbol` takes and returns, when the header declares it in
 /// a form this can read.
 pub fn prototype(symbol: &str) -> Option<CPrototype> {
     let w = rask_stdlib::runtime_header::prototype(symbol)?;
-    let params: Option<Vec<Type>> = w.params.iter().map(|p| c_register(p).flatten()).collect();
-    Some(CPrototype { params: params?, ret: c_register(&w.ret)?, panics: w.panics })
+    let r = w.registers()?;
+    Some(CPrototype { params: r.params.into_iter().map(cranelift_type).collect(), ret: r.ret.map(cranelift_type), panics: w.panics })
+}
+
+fn cranelift_type(r: Register) -> Type {
+    match r {
+        Register::I8 => types::I8,
+        Register::I16 => types::I16,
+        Register::I32 => types::I32,
+        Register::I64 => types::I64,
+        Register::I128 => types::I128,
+        Register::F32 => types::F32,
+        Register::F64 => types::F64,
+    }
 }

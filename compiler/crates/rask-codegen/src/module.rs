@@ -2603,6 +2603,11 @@ impl CodeGenerator {
     /// A generator that keeps each function's IR rather than compiling it,
     /// for `finish_interp`.
     pub fn new_for_interp(build_mode: BuildMode) -> CodegenResult<Self> {
+        // The browser playground has no native ISA to ask for. It compiles as
+        // a 64-bit Linux program (rask-wasm's `cfg`), so its IR is that one's.
+        #[cfg(target_arch = "wasm64")]
+        let mut gen = Self::new_with_target("x86_64-unknown-linux-gnu", build_mode)?;
+        #[cfg(not(target_arch = "wasm64"))]
         let mut gen = Self::new(build_mode)?;
         gen.capture = Some(Capture::default());
         Ok(gen)

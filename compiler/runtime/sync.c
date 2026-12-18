@@ -156,8 +156,6 @@ void rask_shared_free(RaskShared *s) {
 // Only the non-blocking `try_*` forms take a closure; every blocking access
 // is an acquire/release pair around code in the caller's frame.
 
-typedef int64_t (*RaskClosureFn1)(int64_t env, int64_t arg);
-
 int64_t rask_shared_clone_i64(int64_t shared) {
     RaskShared *s = (RaskShared *)(intptr_t)shared;
     atomic_fetch_add(&s->refcount, 1);

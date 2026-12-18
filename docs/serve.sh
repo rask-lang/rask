@@ -30,7 +30,7 @@ build_site() {
     # Rebuild playground examples from examples/*.rk
     node playground/build-examples.js
 
-    # Copy playground to /app/ if it exists
+    # Copy playground to /app/ if it exists (playground/build-wasm.sh makes pkg/)
     if [ -d "playground/pkg" ]; then
         mkdir -p build/app
         cp -r playground/*.html playground/*.js playground/*.css playground/*.png build/app/ 2>/dev/null || true

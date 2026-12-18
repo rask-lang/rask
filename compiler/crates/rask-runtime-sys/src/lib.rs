@@ -15,6 +15,13 @@ use std::sync::OnceLock;
 
 include!(concat!(env!("OUT_DIR"), "/symbols.rs"));
 
+#[cfg(any(target_arch = "wasm64", test))]
+mod float_text;
+#[cfg(target_arch = "wasm64")]
+mod wasm;
+#[cfg(target_arch = "wasm64")]
+pub use wasm::{set_switch_hook, take_output, Written};
+
 /// The address of runtime function `name`, when `rask_runtime.h` declares it.
 pub fn symbol(name: &str) -> Option<*const c_void> {
     static TABLE: OnceLock<HashMap<&'static str, usize>> = OnceLock::new();
@@ -100,13 +107,17 @@ pub unsafe fn set_origin_files(table: *const *const c_char, count: u64) {
     rask_origin_file_count = count;
 }
 
+#[cfg(not(target_arch = "wasm64"))]
 extern "C" {
     fn rask_runtime_main(argc: c_int, argv: *const *const c_char) -> c_int;
 }
+#[cfg(target_arch = "wasm64")]
+use wasm::run_main as rask_runtime_main;
 
 /// Run the runtime's `main` with `argv`: it sets the process up, calls
 /// `rask_main`, waits for detached tasks, frees the module constants and
-/// returns the exit status. A panic or `exit` ends the process.
+/// returns the exit status. A panic or `exit` ends the process; in the
+/// playground build it ends only the run, and this returns its status.
 ///
 /// # Safety
 /// Once per process, with `set_entry` called first.

@@ -14,5 +14,8 @@ rask-mir = { path = "../rask-mir" }
 rask-runtime-sys = { path = "../rask-runtime-sys" }
 cranelift-codegen = "0.114"
 cranelift-module = "0.114"
+
+# The playground build (wasm64) calls the runtime directly, by signature shape.
+[target.'cfg(not(target_arch = "wasm64"))'.dependencies]
 libffi = "4"
 libc = "0.2"

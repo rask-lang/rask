@@ -268,6 +268,23 @@ void rask_stack_guard_thread_exit(void) {
     clear_bounds();
 }
 
+#elif defined(__wasm__)
+
+// In the browser a "thread" is a fiber, and its stack is the C shadow stack in
+// linear memory that fiber.c hands it. Nothing faults below it, so the check
+// at every function entry is the only guard there is.
+void rask_wasm_stack_bounds(char **lo, char **hi);
+
+void rask_stack_guard_thread_init(void) {
+    char *lo, *hi;
+    rask_wasm_stack_bounds(&lo, &hi);
+    set_bounds(lo, hi, 0);
+}
+
+void rask_stack_guard_thread_exit(void) {
+    clear_bounds();
+}
+
 #else
 
 void rask_stack_guard_thread_init(void) {}

@@ -618,8 +618,6 @@ jobs:
     - uses: actions/checkout@v4
     - name: Setup Rust
       uses: dtolnay/rust-toolchain@stable
-      with:
-        targets: wasm32-unknown-unknown
     - name: Compiler cache (sccache)
       uses: mozilla-actions/sccache-action@v0.0.11
     # GitHub's cache store has refused sccache's startup read (503, "egress is
@@ -754,14 +752,46 @@ jobs:
       if: ${{ !cancelled() }}
       run: tests/clang_gate.sh
 
-    # The playground's wasm build. Nothing here compiled for wasm32, so a
-    # cfg-gated stdlib module could lose its callers' guards and only break in
-    # the deploy workflow — which is how docs deploys stayed red for 30
-    # consecutive runs (#622). `check` not `build`: enough to catch it, cheap.
-    - name: Wasm target builds
-      if: ${{ !cancelled() }}
-      run: cargo check -p rask-wasm --target wasm32-unknown-unknown
-      working-directory: compiler
+
+  # The playground: rask-miri and the C runtime built for wasm64 the way the
+  # deploy builds them, then every example with a golden output run in a real
+  # browser. Nothing else compiles for wasm, so a cfg-gated module losing its
+  # guards, or a runtime function the browser can't reach, only shows here
+  # (docs deploys once stayed red for 30 runs, #622).
+  gates-playground:
+    name: gates-playground (wasm64 in Chrome)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v4
+    - name: Setup Rust nightly
+      uses: dtolnay/rust-toolchain@nightly
+      with:
+        components: rust-src
+    - name: Cache Cargo
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          compiler/target/
+        key: ${{ runner.os }}-cargo-wasm64-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-wasm64-
+    - name: Install clang for wasm64
+      run: pip install ziglang
+    - name: Build the playground
+      run: sh docs/playground/build-wasm.sh
+    # The runner's Chrome is new enough for memory64 and JSPI; Playwright's
+    # own download is skipped.
+    - name: Run examples in the browser
+      env:
+        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        CHROMIUM_CHANNEL: chrome
+      run: |
+        npm install --prefix "$RUNNER_TEMP/pw" playwright
+        NODE_PATH="$RUNNER_TEMP/pw/node_modules" node docs/playground/smoke.js
 
   # Branch protection on main requires a check with this exact name. It used to
   # be the one big gates job; splitting that into four renamed it out of
@@ -782,7 +812,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: ${{ always() }}
-    needs: [gates-suite, gates-matrix, gates-memory, gates-memcheck, gates-target32, gates-names, gates-surface, gates-concurrency]
+    needs: [gates-suite, gates-matrix, gates-memory, gates-memcheck, gates-target32, gates-names, gates-surface, gates-concurrency, gates-playground]
     steps:
     - name: Every gate passed
       env:
@@ -795,6 +825,7 @@ jobs:
           gates-names=${{ needs.gates-names.result }}
           gates-surface=${{ needs.gates-surface.result }}
           gates-concurrency=${{ needs.gates-concurrency.result }}
+          gates-playground=${{ needs.gates-playground.result }}
       run: |
         echo "$RESULTS"
         failed=0

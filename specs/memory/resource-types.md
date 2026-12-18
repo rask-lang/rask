@@ -2,7 +2,7 @@
 <!-- status: decided -->
 <!-- summary: @resource marks struct types as linear — must be consumed exactly once -->
 <!-- depends: memory/linear.md, memory/ownership.md, control/ensure.md -->
-<!-- implemented-by: compiler/crates/rask-interp/ -->
+<!-- implemented-by: compiler/crates/rask-mir/ -->
 
 # Resource Types
 

@@ -14,13 +14,9 @@ on:
       - 'docs/install.sh'
       - 'writing/**'
       - 'examples/**'
-      - 'compiler/crates/rask-wasm/**'
-      - 'compiler/crates/rask-interp/**'
-      - 'compiler/crates/rask-lexer/**'
-      - 'compiler/crates/rask-parser/**'
-      - 'compiler/crates/rask-desugar/**'
-      - 'compiler/crates/rask-diagnostics/**'
-      - 'compiler/crates/rask-ast/**'
+      # The playground is the whole compiler and runtime built for the browser.
+      - 'compiler/**'
+      - 'stdlib/**'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
@@ -33,10 +29,15 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
+    # Nightly first so stable ends up the default; build-wasm.sh asks for
+    # nightly by name (wasm64 needs std built from source).
+    - name: Setup Rust nightly
+      uses: dtolnay/rust-toolchain@nightly
+      with:
+        components: rust-src
+
     - name: Setup Rust
       uses: dtolnay/rust-toolchain@stable
-      with:
-        targets: wasm32-unknown-unknown
 
     - name: Cache Cargo
       uses: actions/cache@v4
@@ -47,16 +48,14 @@ jobs:
           ~/.cargo/registry/cache/
           ~/.cargo/git/db/
           compiler/target/
-        key: ${{ runner.os }}-cargo-wasm-${{ hashFiles('**/Cargo.lock') }}
+        key: ${{ runner.os }}-cargo-wasm64-${{ hashFiles('**/Cargo.lock') }}
 
-    - name: Install wasm-pack
-      run: cargo install wasm-pack --locked || true
+    # The C runtime needs clang 19+ for wasm64; zig's comes from PyPI.
+    - name: Install clang for wasm64
+      run: pip install ziglang
 
     - name: Build WASM Playground
-      run: |
-        cd compiler/crates/rask-wasm
-        wasm-pack build --target web --out-dir ../../../docs/playground/pkg
-        rm -f ../../../docs/playground/pkg/.gitignore
+      run: sh docs/playground/build-wasm.sh
 
     # The blog is rendered by examples/markdown_renderer.rk — a Rask program —
     # so the deploy needs a compiler that can run it. Same crates the wasm build

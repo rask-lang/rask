@@ -285,8 +285,8 @@ void rask_threadpool_close_if_open(void) {
 // it may run in. Any other panics (CC3): the checker rejects every pool spawn
 // it can see outside the block, so this is a call it couldn't see (a stored
 // closure, an interface call).
-RaskTask *rask_threadpool_spawn(void *closure_ptr, int64_t result_owned, int8_t requires_pool) {
-    RaskTaskFn func = *(RaskTaskFn *)(closure_ptr);
+RaskTask *rask_threadpool_spawn(void *closure_ptr, RaskTaskFn entry, int64_t result_owned, int8_t requires_pool) {
+    RaskTaskFn func = entry;
     void *env = (char *)closure_ptr + 8;
 
     if (__atomic_load_n(&g_pool.depth, __ATOMIC_ACQUIRE) == 0) {
@@ -303,7 +303,7 @@ RaskTask *rask_threadpool_spawn(void *closure_ptr, int64_t result_owned, int8_t 
         pthread_mutex_lock(&g_pool.lock);
         g_pool.pending++;
         pthread_mutex_unlock(&g_pool.lock);
-        return rask_closure_spawn_then(closure_ptr, result_owned, job_done);
+        return rask_closure_spawn_then(closure_ptr, entry, result_owned, job_done);
     }
 
     RaskTask *task = rask_task_new();
