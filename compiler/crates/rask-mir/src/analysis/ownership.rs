@@ -992,8 +992,10 @@ fn make(st: &mut State, n: LocalId, bi: usize, si: usize) {
 /// released after a statement, or on an edge, is gone from there on.
 #[derive(Default)]
 struct Kills {
-    at: HashSet<(usize, usize, Value)>,
-    edges: HashSet<(usize, usize, Value)>,
+    /// By `(block, statement)`: every statement of every pass looks here.
+    at: BTreeMap<(usize, usize), BTreeSet<Value>>,
+    /// By `(from, to)`.
+    edges: BTreeMap<(usize, usize), BTreeSet<Value>>,
     /// Owned from entry and released before the first statement.
     entry: HashSet<Value>,
     /// The releases in `at` and in `edges` that run under a drop flag. A
@@ -1209,11 +1211,9 @@ fn join(
 /// `p`'s exit state as `bi` sees it along the edge between them.
 fn edge_view(bi: usize, p: usize, sh: &Shape, exit: &State, kills: &Kills) -> State {
     let mut st = exit.clone();
-    for (k_from, k_to, v) in &kills.edges {
-        if *k_from == p && *k_to == bi {
-            st.own.insert(*v, false);
-            st.guard.remove(v);
-        }
+    for v in kills.edges.get(&(p, bi)).into_iter().flatten() {
+        st.own.insert(*v, false);
+        st.guard.remove(v);
     }
     for (dst, ops) in &sh.phis[bi] {
         let b = ops
@@ -1254,11 +1254,9 @@ fn transfer(
 const ENTRY: usize = usize::MAX;
 
 fn killed_at(st: &mut State, kills: &Kills, bi: usize, si: usize) {
-    for (b, s, v) in &kills.at {
-        if *b == bi && *s == si {
-            st.own.insert(*v, false);
-            st.guard.remove(v);
-        }
+    for v in kills.at.get(&(bi, si)).into_iter().flatten() {
+        st.own.insert(*v, false);
+        st.guard.remove(v);
     }
 }
 
@@ -1409,7 +1407,7 @@ pub fn plan(func: &MirFunction, facts: &Facts) -> Plan {
                     if si == ENTRY {
                         kills.entry.insert(v);
                     } else {
-                        kills.at.insert((block, si, v));
+                        kills.at.entry((block, si)).or_default().insert(v);
                         if g.is_some() {
                             kills.guarded_at.insert((block, si, v));
                         }
@@ -1423,16 +1421,33 @@ pub fn plan(func: &MirFunction, facts: &Facts) -> Plan {
             before_returns(func, facts, &live, &entries, &kills, &mut flags, &mut out);
             break;
         }
-        // One edge per solve, the earliest in program order: a release on it
-        // changes what reaches everything after it, a loop's own back edge
-        // included, so the rest wait for the next solve.
-        let first = found.iter().map(|(pi, bi, _, _, _)| (order[*bi], order[*pi])).min().unwrap();
+        // A release on an edge changes what reaches everything after it, a
+        // loop's own back edge included. So in program order, take each edge
+        // neither of whose ends lies past one already taken: what this solve
+        // said about it still holds. The rest wait for the next solve.
+        let mut candidates: Vec<(usize, usize)> = found.iter().map(|(pi, bi, ..)| (*pi, *bi)).collect();
+        candidates.sort_by_key(|(pi, bi)| (order[*bi], order[*pi]));
+        candidates.dedup();
+        let mut reached = vec![false; func.blocks.len()];
+        let mut take: HashSet<(usize, usize)> = HashSet::new();
+        for (pi, bi) in candidates {
+            if reached[pi] || reached[bi] {
+                continue;
+            }
+            take.insert((pi, bi));
+            let mut stack = vec![bi];
+            while let Some(b) = stack.pop() {
+                if !std::mem::replace(&mut reached[b], true) {
+                    stack.extend(sh.succs[b].iter().copied());
+                }
+            }
+        }
         for (pi, bi, name, v, g) in found {
-            if (order[bi], order[pi]) != first {
+            if !take.contains(&(pi, bi)) {
                 continue;
             }
             out.push(Release::OnEdge { from: ids[pi], to: ids[bi], name, made: v.made(), guard: flags.of(g) });
-            kills.edges.insert((pi, bi, v));
+            kills.edges.entry((pi, bi)).or_default().insert(v);
             if g.is_some() {
                 kills.guarded_edges.insert((pi, bi, v));
             }
@@ -1444,7 +1459,7 @@ pub fn plan(func: &MirFunction, facts: &Facts) -> Plan {
     // back edge comes round again already released, so the second turn's
     // state at the same edge has it ours only under a flag. Unwrapped, the
     // release ran every turn and freed the value again (`last = l` in a loop).
-    for &(pi, bi, v) in &kills.edges {
+    for (&(pi, bi), v) in kills.edges.iter().flat_map(|(e, vs)| vs.iter().map(move |v| (e, *v))) {
         if kills.guarded_edges.contains(&(pi, bi, v)) {
             continue;
         }
