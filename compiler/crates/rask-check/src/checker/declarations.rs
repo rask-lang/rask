@@ -720,6 +720,156 @@ impl TypeChecker {
         }
     }
 
+    /// A type's name where a value goes: `let w = Point`. A type name is a
+    /// receiver (`Point.new()`, `Color.Red`) or a constructor (`Point(x: 1)`),
+    /// never a value of its own, and lowering had nothing to give it
+    /// ("unresolved variable `Point`") (#1726).
+    pub(super) fn check_type_names_as_values(&mut self, decls: &[Decl]) {
+        use rask_ast::expr::{Expr, ExprKind};
+        use rask_resolve::SymbolKind;
+        let mut exprs: Vec<&Expr> = Vec::new();
+        rask_ast::visit::walk_decls(decls, &mut |e| exprs.push(e));
+        let mut named_by_parent = std::collections::HashSet::new();
+        for e in &exprs {
+            match &e.kind {
+                ExprKind::MethodCall { object, .. }
+                | ExprKind::Field { object, .. }
+                | ExprKind::OptionalField { object, .. }
+                | ExprKind::DynamicField { object, .. } => {
+                    named_by_parent.insert(object.id);
+                }
+                ExprKind::Call { func, .. } => {
+                    named_by_parent.insert(func.id);
+                }
+                ExprKind::Spawn { receiver: Some(receiver), .. } => {
+                    named_by_parent.insert(receiver.id);
+                }
+                _ => {}
+            }
+        }
+        for e in exprs {
+            let (ExprKind::Ident(name) | ExprKind::GenericName { name, .. }) = &e.kind else { continue };
+            if named_by_parent.contains(&e.id) {
+                continue;
+            }
+            let Some(sym) = self.resolved.resolutions.get(&e.id).and_then(|id| self.resolved.symbols.get(*id)) else {
+                continue;
+            };
+            if matches!(
+                sym.kind,
+                SymbolKind::Struct { .. }
+                    | SymbolKind::Enum { .. }
+                    | SymbolKind::Interface { .. }
+                    | SymbolKind::TypeAlias { .. }
+                    | SymbolKind::BuiltinType { .. }
+            ) {
+                self.errors.push(TypeError::TypeNameAsValue { name: name.clone(), span: e.span });
+            }
+        }
+    }
+
+    /// type.overflow/CT1: arithmetic made only of integer literals is worked
+    /// out here, each step at the type the checker gave it, and a step that
+    /// doesn't fit is an error rather than a run-time panic. One error per
+    /// expression: the first step that overflows.
+    pub(super) fn check_constant_overflow(&mut self, decls: &[Decl]) {
+        use rask_ast::expr::{Expr, ExprKind};
+        let mut calls: Vec<&Expr> = Vec::new();
+        let mut inner = std::collections::HashSet::new();
+        rask_ast::visit::walk_decls(decls, &mut |e| {
+            if let ExprKind::MethodCall { object, args, .. } = &e.kind {
+                if self.operator_calls.contains(&e.id) {
+                    inner.insert(object.id);
+                    inner.extend(args.iter().map(|a| a.expr.id));
+                    calls.push(e);
+                }
+            }
+        });
+        for e in calls {
+            if !inner.contains(&e.id) {
+                let _ = self.fold_literal_arithmetic(e);
+            }
+        }
+    }
+
+    /// The value of literal-only integer arithmetic. `Ok(None)` when it isn't
+    /// that, `Err` once a step overflowed (already reported). Operators reach
+    /// here as the method calls desugaring made of them.
+    fn fold_literal_arithmetic(&mut self, e: &rask_ast::expr::Expr) -> Result<Option<i128>, ()> {
+        use rask_ast::expr::ExprKind;
+        let v = match &e.kind {
+            // A literal that doesn't fit already has its own error.
+            ExprKind::Int(n, _) => {
+                let fits = self.int_range_at(e.id).is_some_and(|(_, (min, max))| {
+                    if *n < 0 { min <= *n } else { (*n as u128) <= max }
+                });
+                return Ok(fits.then_some(*n));
+            }
+            ExprKind::MethodCall { object, method, args, .. } if self.operator_calls.contains(&e.id) => {
+                let Some(l) = self.fold_literal_arithmetic(object)? else { return Ok(None) };
+                let r = match args.as_slice() {
+                    [] => None,
+                    [a] => match self.fold_literal_arithmetic(&a.expr)? {
+                        Some(r) => Some(r),
+                        None => return Ok(None),
+                    },
+                    _ => return Ok(None),
+                };
+                let v = match (method.as_str(), r) {
+                    ("neg", None) => l.checked_neg(),
+                    ("add", Some(r)) => l.checked_add(r),
+                    ("sub", Some(r)) => l.checked_sub(r),
+                    ("mul", Some(r)) => l.checked_mul(r),
+                    ("div", Some(r)) if r != 0 => l.checked_div(r),
+                    ("rem", Some(r)) if r != 0 => l.checked_rem(r),
+                    _ => return Ok(None),
+                };
+                match v {
+                    Some(v) => v,
+                    // Literals that fit their type and still overflow 128
+                    // bits can only be at `i128` (u128 isn't worked out).
+                    None => {
+                        let Some((ty, (min, max))) = self.int_range_at(e.id) else { return Ok(None) };
+                        self.errors.push(TypeError::ConstantOverflow {
+                            value: None,
+                            ty,
+                            min: min.to_string(),
+                            max: max.to_string(),
+                            span: e.span,
+                        });
+                        return Err(());
+                    }
+                }
+            }
+            _ => return Ok(None),
+        };
+        let Some((ty, (min, max))) = self.int_range_at(e.id) else { return Ok(None) };
+        let fits = if v < 0 { min <= v } else { (v as u128) <= max };
+        if !fits {
+            self.errors.push(TypeError::ConstantOverflow {
+                value: Some(v.to_string()),
+                ty,
+                min: min.to_string(),
+                max: max.to_string(),
+                span: e.span,
+            });
+            return Err(());
+        }
+        Ok(Some(v))
+    }
+
+    /// The integer type the checker gave `node`, and its range. A u128
+    /// literal past i128::MAX arrives as a bit pattern, so 128-bit unsigned
+    /// isn't worked out at all.
+    fn int_range_at(&self, node: rask_ast::NodeId) -> Option<(Type, (i128, u128))> {
+        let ty = self.ctx.apply(self.node_types.get(&node)?);
+        if matches!(ty, Type::U128) {
+            return None;
+        }
+        let range = super::check_expr::int_range(&ty, self.types.target())?;
+        Some((ty, range))
+    }
+
     fn check_fn_bound_names(&mut self, f: &FnDecl) {
         self.check_param_bound_names(&f.type_params);
     }

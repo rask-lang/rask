@@ -1236,7 +1236,7 @@ fn a_default_argument_that_does_io_is_rejected() {
 fn a_field_default_that_overflows_is_rejected() {
     let (failed, out) = compile_error_output("field_default_overflows.rk");
     assert!(failed, "`@default(200 + 100)` on a u8 must not compile: {out}");
-    assert!(out.contains("200 + 100 exceeds u8 range [0, 255]"), "{out}");
+    assert!(out.contains("this arithmetic overflows `u8`: it comes to 300"), "{out}");
 }
 
 /// #1034: `some_u8 == 'h'` type-checked, then native compared the char as its
@@ -4688,11 +4688,14 @@ fn overflow_roundtrip_panics() {
 }
 
 #[test]
-fn overflow_narrow_literal_panics() {
-    // Both operands are bare literals (no local to read a width from) — native
-    // codegen used to default to signed 32-bit arithmetic and wrap silently
-    // instead of checking at the declared u8 width (#328).
-    assert_panics_both("overflow_narrow_literal.rk", "overflow");
+fn overflow_narrow_literal_is_compile_error() {
+    // Both operands are bare literals, so the sum is known at the declared u8
+    // width (#328) before anything runs: a compile error (type.overflow/CT1),
+    // not a panic on first use.
+    let (ok, out) = compile_only_succeeds("overflow_narrow_literal.rk");
+    assert!(!ok, "`let x: u8 = 200 + 100` must not compile: {out}");
+    assert!(out.contains("this arithmetic overflows `u8`: it comes to 300"), "{out}");
+    assert!(out.contains("`u8` holds 0 through 255"), "{out}");
 }
 
 // The message names the type that overflowed and the range it holds, on both
@@ -4729,7 +4732,6 @@ fn overflow_messages_name_the_type_and_its_range() {
     assert_names_type_and_range("overflow_div_min.rk", "i32", i32_range);
     // A narrower width, so a message hard-coded at i32 wouldn't pass.
     assert_names_type_and_range("overflow_sub.rk", "u8", "[0, 255]");
-    assert_names_type_and_range("overflow_narrow_literal.rk", "u8", "[0, 255]");
 }
 
 #[test]

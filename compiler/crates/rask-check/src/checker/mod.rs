@@ -40,7 +40,7 @@ pub use unreachable::Leaves;
 pub use derive::WrapperFns;
 pub(crate) mod resolved_types;
 
-pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConversion, LiteralValue, TypedProgram, WrapperMethod, PlacedArg, receiver_name, ErasedError};
+pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConversion, LiteralValue, TypedProgram, WrapperMethod, PlacedArg, receiver_name, ErasedError, BoxedAs};
 pub use type_table::{primitive_spelling, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook};
 pub use operators::{operator_interface, OperatorTarget};
 pub use inference::{TypeConstraint, InferenceContext};
@@ -358,11 +358,11 @@ pub struct TypeChecker {
     /// TR5 checks whose container hadn't resolved yet when the call was walked
     /// — `(argument node, was it an `as any Interface`, receiver, argument)`.
     pub(super) pending_interface_elem_coercions:
-        Vec<(NodeId, bool, Type, Type)>,
+        Vec<(NodeId, bool, Type, Type, Option<String>)>,
     /// TR5 for a value whose slot settles during solving (a method argument,
     /// a `catch` handler's value, a `??` default): `(value node, slot type,
-    /// value type)`, read once both have settled.
-    pub(super) pending_interface_coercions: Vec<(NodeId, Type, Type)>,
+    /// value type, boxing package)`, read once both have settled.
+    pub(super) pending_interface_coercions: Vec<(NodeId, Type, Type, Option<String>)>,
     /// ER18: the error a `try { … } catch e =>` handler is waiting for. Inner
     /// `try`s propagate to the innermost of these instead of to the enclosing
     /// function, which is what makes the handler cover the block.
@@ -374,7 +374,7 @@ pub struct TypeChecker {
     /// both, so a plain struct was rejected for lacking a `to_string` it was
     /// never going to need, and the suggested fix told the user to add
     /// `Displayable` when they had asked for debug output (#1032).
-    pub(super) debug_fmt_calls: std::collections::HashSet<NodeId>,
+    pub(super) fmt_spec_calls: HashMap<NodeId, rask_ast::fmt_spec::SpecType>,
     /// CALL6: the function each call resolves to, keyed by the call's NodeId.
     /// Free calls record here immediately; method calls record when their
     /// `HasMethod` constraint resolves.
@@ -449,7 +449,9 @@ pub struct TypeChecker {
     /// TR5: implicit interface coercion sites. NodeId of expression → the
     /// interface's symbol (`TypeTable::interface_symbol`).
     /// MIR lowering uses this to emit InterfaceBox instructions at coercion sites.
-    pub(super) interface_coercions: HashMap<NodeId, String>,
+    pub(super) interface_coercions: HashMap<NodeId, type_defs::BoxedAs>,
+    /// See `TypedProgram::interface_casts`.
+    pub(super) interface_casts: HashMap<NodeId, type_defs::BoxedAs>,
     /// See `TypedProgram::erased_try_errors`.
     pub(super) erased_try_errors: HashMap<NodeId, type_defs::ErasedError>,
     /// See `TypedProgram::catch_block_errors`.
@@ -825,7 +827,7 @@ impl TypeChecker {
             pending_interface_elem_coercions: Vec::new(),
             pending_interface_coercions: Vec::new(),
             try_block_errors: Vec::new(),
-            debug_fmt_calls: std::collections::HashSet::new(),
+            fmt_spec_calls: HashMap::new(),
             call_targets: HashMap::new(),
             operator_targets: HashMap::new(),
             literal_conversions: HashMap::new(),
@@ -848,6 +850,7 @@ impl TypeChecker {
             in_stmt_expr: false,
             binding_reach: BindingReach::Nowhere(DeadBinding::NotACondition),
             interface_coercions: HashMap::new(),
+            interface_casts: HashMap::new(),
             erased_try_errors: HashMap::new(),
             catch_block_errors: HashMap::new(),
             arm_widenings: HashMap::new(),
@@ -1007,6 +1010,7 @@ impl TypeChecker {
         self.check_user_annotations(decls);
         self.check_allow_names(decls);
         self.check_bound_names(decls);
+        self.check_type_names_as_values(decls);
 
         // Global scope for module-level bindings (imports, etc.)
         self.push_scope();
@@ -1107,6 +1111,7 @@ impl TypeChecker {
         // An integer literal has to fit the type it landed in.
         self.validate_pending_int_literals();
         self.validate_pending_literals();
+        self.check_constant_overflow(decls);
 
         for (node, value, value_span, default_span, span) in std::mem::take(&mut self.pending_literal_coalesce) {
             self.errors.push(TypeError::CoalesceOnNonOptional {
@@ -1352,7 +1357,7 @@ impl TypeChecker {
         // vtable for `any Shape` as a Shape with no bodies, and the interface
         // drop pass, seeing a slot nothing answers, stopped freeing the boxes
         // `c = a.twin()` replaced.
-        let interface_coercions: HashMap<NodeId, String> = self
+        let interface_coercions: HashMap<NodeId, type_defs::BoxedAs> = self
             .interface_coercions
             .iter()
             .filter(|(node, _)| !matches!(node_types.get(node), Some(Type::InterfaceObject { .. })))
@@ -1435,9 +1440,10 @@ impl TypeChecker {
             literal_conversions: std::mem::take(&mut self.literal_conversions),
             conformance_calls: std::mem::take(&mut self.conformance_calls),
             interface_coercions,
+            interface_casts: std::mem::take(&mut self.interface_casts),
             erased_try_errors: std::mem::take(&mut self.erased_try_errors)
                 .into_iter()
-                .map(|(id, e)| (id, type_defs::ErasedError { error: self.ctx.apply(&e.error), interface: e.interface }))
+                .map(|(id, e)| (id, type_defs::ErasedError { error: self.ctx.apply(&e.error), boxed: e.boxed }))
                 .collect(),
             catch_block_errors: std::mem::take(&mut self.catch_block_errors)
                 .into_iter()

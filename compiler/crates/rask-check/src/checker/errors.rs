@@ -823,6 +823,8 @@ pub enum TypeError {
     #[error("`{found}` can't be iterated")]
     NotIterable {
         found: Type,
+        /// A channel end: asked for its next value, not walked.
+        channel_end: bool,
         span: Span,
     },
     #[error("{operation} requires `unsafe` block")]
@@ -1211,6 +1213,42 @@ pub enum TypeError {
     NameNotBoundByTypePattern {
         name: String,
         ty: String,
+        span: Span,
+    },
+
+    /// `{s:x}`: a digit form on something that isn't a number.
+    #[error("`{{:{spec}}}` needs {wants}, found {ty}")]
+    FormatSpecNeedsNumber {
+        spec: String,
+        wants: &'static str,
+        ty: String,
+        span: Span,
+    },
+
+    /// Arithmetic on literals alone whose result doesn't fit its type:
+    /// `const BIG: i8 = 100 + 100` (type.overflow/CT1).
+    #[error("this arithmetic overflows `{ty}`")]
+    ConstantOverflow {
+        /// What it comes to; `None` when that is past 128 bits.
+        value: Option<String>,
+        ty: Type,
+        min: String,
+        max: String,
+        span: Span,
+    },
+
+    /// A range pattern written high to low: `5..=1` matches nothing.
+    #[error("`{start}..={end}` matches nothing")]
+    EmptyRangePattern {
+        start: String,
+        end: String,
+        span: Span,
+    },
+
+    /// A type's name where a value goes: `let w = Point`.
+    #[error("`{name}` is a type, not a value")]
+    TypeNameAsValue {
+        name: String,
         span: Span,
     },
 
@@ -1864,6 +1902,17 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// `x as i128` where `x: T`: `as` must be lossless for every type `T`
+    /// may be (CV1), and `could_be` is one it isn't, or `None` when the
+    /// bound doesn't even make `T` a number.
+    #[error("`as {target_name}` on `{param}` can lose data")]
+    TypeParamCast {
+        param: String,
+        could_be: Option<Type>,
+        target_name: String,
+        span: Span,
+    },
+
     /// type.primitives CV5–CV10: a conversion form applied to the wrong
     /// source/target kind (e.g. `floor` on an integer).
     #[error("invalid conversion: {message}")]
@@ -2119,6 +2168,11 @@ pub enum IndexErrorKind {
     /// A range indexed a Vec or a fixed array. There is no slice type for the
     /// result to have — only a string slices to another string.
     NoSliceType,
+    /// A type with no `[…]` at all: a struct, an enum, a scalar, or a
+    /// nominal type, which inherits nothing from its underlying type
+    /// (type.aliases/T10). Carries the nominal type's underlying type, if
+    /// it is one, so the fix can point at `.value`.
+    NoIndex { underlying: Option<Type> },
 }
 
 /// Where an interface requirement came from — drives the advice.
@@ -2192,6 +2246,9 @@ impl TypeError {
     pub fn at(self, span: Span) -> Self {
         match self {
             TypeError::GenericError(msg, _) => TypeError::GenericError(msg, span),
+            TypeError::NoSuchInterface { interface_name, known, .. } => {
+                TypeError::NoSuchInterface { interface_name, known, span }
+            }
             TypeError::TypeArgCount { name, params, expected, found, site, .. } => {
                 TypeError::TypeArgCount { name, params, expected, found, site, span }
             }
@@ -2224,6 +2281,7 @@ impl TypeError {
             | ErrorInterfaceMissing { ty, .. }
             | InfiniteType { ty, .. }
             | IntLiteralOutOfRange { ty, .. }
+            | ConstantOverflow { ty, .. }
             | ValueTooLarge { ty, .. }
             | NoSuchField { ty, .. }
             | NoSuchMethod { ty, .. }
@@ -2298,8 +2356,9 @@ impl TypeError {
             IndexTypeMismatch { container, found, kind, .. } => {
                 *container = f(container);
                 *found = f(found);
-                if let IndexErrorKind::ExpectedKey(k) = kind {
-                    *k = f(k);
+                match kind {
+                    IndexErrorKind::ExpectedKey(k) | IndexErrorKind::NoIndex { underlying: Some(k) } => *k = f(k),
+                    _ => {}
                 }
             }
 
@@ -2462,6 +2521,10 @@ impl TypeError {
             | UndefinedName { .. }
             | FieldPatternExactType { .. }
             | NameNotBoundByTypePattern { .. }
+            | TypeNameAsValue { .. }
+            | ConstantOverflow { .. }
+            | EmptyRangePattern { .. }
+            | FormatSpecNeedsNumber { .. }
             | UnknownContext { .. }
             | CyclicTypeAlias { .. }
             | CallableFieldNotAMethod { .. }
@@ -2510,6 +2573,7 @@ impl TypeError {
             | HandleLiteral { .. }
             | LegacyWrapperPattern { .. }
             | InvalidConvert { .. }
+            | TypeParamCast { .. }
             | ArrayRepeatCount { .. }
             | AtomicOrderDoesNotFit { .. }
             | FieldGivenTwice { .. }

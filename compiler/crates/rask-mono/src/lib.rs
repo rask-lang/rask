@@ -93,7 +93,7 @@ pub struct MonoProgram {
     /// Every vtable the program boxes into, by (concrete type, interface).
     /// The one place a vtable's name and slots are decided; lowering points a
     /// box at an entry and codegen builds the data from it.
-    pub vtables: HashMap<(Type, String), VTable>,
+    pub vtables: HashMap<(Type, rask_check::BoxedAs), VTable>,
     /// Every function's symbol by its declaration, and what a call runs.
     pub symbols: Symbols,
     /// The functions run from outside the program's own calls
@@ -1227,6 +1227,7 @@ mod tests {
             literal_conversions: std::collections::HashMap::new(),
             conformance_calls: std::collections::HashMap::new(),
             interface_coercions: std::collections::HashMap::new(),
+            interface_casts: std::collections::HashMap::new(),
             erased_try_errors: HashMap::new(),
             catch_block_errors: HashMap::new(),
             arm_widenings: std::collections::HashMap::new(),

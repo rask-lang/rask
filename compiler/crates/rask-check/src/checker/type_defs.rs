@@ -550,8 +550,19 @@ pub struct ErasedError {
     /// The error being boxed, in the body's own terms: a generic body's
     /// mentions its parameters.
     pub error: Type,
-    /// The interface's symbol (`TypeTable::interface_symbol`).
+    /// What it's boxed as.
+    pub boxed: BoxedAs,
+}
+
+/// TR5: what a value is boxed as. The interface's symbol
+/// (`TypeTable::interface_symbol`), and the package whose code does the
+/// boxing when the build has a foreign conformance (XC5): two packages can
+/// each make the same type conform, and a box made in `libb` runs `libb`'s
+/// bodies (#1771).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BoxedAs {
     pub interface: String,
+    pub package: Option<String>,
 }
 
 /// Where an `extend` block's method is filed under a name of its own, and the
@@ -705,9 +716,10 @@ pub struct TypedProgram {
     pub literal_conversions: HashMap<NodeId, LiteralConversion>,
     /// GT7: calls through a bound that names a generic interface.
     pub conformance_calls: HashMap<NodeId, ConformanceCall>,
-    /// TR5: implicit interface coercion sites. NodeId of expression → the
-    /// interface's symbol (`TypeTable::interface_symbol`).
-    pub interface_coercions: HashMap<NodeId, String>,
+    /// TR5: implicit interface coercion sites, by the value's node.
+    pub interface_coercions: HashMap<NodeId, BoxedAs>,
+    /// TR5: `value as any I`, by the cast's node.
+    pub interface_casts: HashMap<NodeId, BoxedAs>,
     /// ER32 at a `try`: its error is a concrete type and the function's is
     /// `any I`, so the error is boxed on the way out. Keyed by the `try`'s
     /// node.

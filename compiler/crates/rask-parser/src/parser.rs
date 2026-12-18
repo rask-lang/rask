@@ -4598,10 +4598,17 @@ impl Parser {
     }
 
     fn parse_paren_or_tuple_inner(&mut self, start: usize) -> Result<Expr, ParseError> {
+        // type.tuples/TU3: `()` is no value. A `void` function ends with a
+        // bare `return`.
         if self.check(&TokenKind::RParen) {
             self.advance();
             let end = self.tokens[self.pos - 1].span.end;
-            return Ok(Expr { id: self.next_id(), kind: ExprKind::Tuple(Vec::new()), span: self.span(start, end) });
+            return Err(ParseError {
+                span: self.span(start, end),
+                message: "`()` is not a value".to_string(),
+                hint: Some("a function returning `void` (or `void or E`) ends with a bare `return`".to_string()),
+                why: None,
+            });
         }
 
         self.skip_newlines();
@@ -4619,6 +4626,15 @@ impl Parser {
             self.skip_newlines();
             self.expect(&TokenKind::RParen)?;
             let end = self.tokens[self.pos - 1].span.end;
+            if elements.len() == 1 {
+                // type.tuples/TU3: no 1-tuples, in values as in types.
+                return Err(ParseError {
+                    span: self.span(start, end),
+                    message: "1-tuples are not supported".to_string(),
+                    hint: Some("tuples have two or more elements; drop the comma to use the value itself".to_string()),
+                    why: None,
+                });
+            }
             Ok(Expr { id: self.next_id(), kind: ExprKind::Tuple(elements), span: self.span(start, end) })
         } else {
             self.skip_newlines();

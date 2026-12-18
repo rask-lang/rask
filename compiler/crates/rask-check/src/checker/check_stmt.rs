@@ -89,7 +89,7 @@ impl TypeChecker {
             | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128
             | Type::Isize | Type::Usize | Type::F32 | Type::F64)
         {
-            self.errors.push(TypeError::NotIterable { found: resolved, span });
+            self.errors.push(TypeError::NotIterable { found: resolved, channel_end: false, span });
             return Type::Error;
         }
         if let ContainerElem::Known(elem) = self.container_elem_type(&resolved) {

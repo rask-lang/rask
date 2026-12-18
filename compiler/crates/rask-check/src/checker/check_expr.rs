@@ -449,23 +449,30 @@ impl TypeChecker {
         // it `io.copy(mutate src, mutate dst)` and `c.scaled(Sq(…))` passed the bare struct
         // where the fat pointer goes, and the first call through it read a
         // vtable out of the struct.
-        for (node, slot, value) in std::mem::take(&mut self.pending_interface_coercions) {
-            self.note_interface_coercion_node(node, false, &slot, &value);
+        for (node, slot, value, package) in std::mem::take(&mut self.pending_interface_coercions) {
+            self.note_interface_coercion_node(node, false, &slot, &value, package);
         }
         let pending = std::mem::take(&mut self.pending_interface_elem_coercions);
-        for (node, is_any_cast, recv_ty, arg_ty) in pending {
+        for (node, is_any_cast, recv_ty, arg_ty, package) in pending {
             let applied = self.ctx.apply(&arg_ty);
             for elem in Self::interface_object_type_args(&self.ctx.apply(&recv_ty)) {
                 let Type::InterfaceObject { ref interface_name, decl } = elem else { continue };
                 if crate::interfaces::implements_interface_object(&self.types, &applied, interface_name, decl) {
-                    self.note_interface_coercion_node(node, is_any_cast, &elem, &arg_ty);
+                    self.note_interface_coercion_node(node, is_any_cast, &elem, &arg_ty, package.clone());
                 }
             }
         }
     }
 
     pub(super) fn note_interface_coercion(&mut self, expr: &Expr, expected: &Type, found: &Type) {
-        self.note_interface_coercion_node(expr.id, Self::is_any_cast(expr), expected, found)
+        let package = self.boxing_package(expr.span);
+        self.note_interface_coercion_node(expr.id, Self::is_any_cast(expr), expected, found, package)
+    }
+
+    /// The package whose code boxes a value at `span`, when the build has a
+    /// foreign conformance for it to pick between (`BoxedAs`).
+    pub(super) fn boxing_package(&self, span: rask_ast::Span) -> Option<String> {
+        self.conformance_package_for_call(&Type::Error, "", span)
     }
 
     fn note_interface_coercion_node(
@@ -474,6 +481,7 @@ impl TypeChecker {
         is_any_cast: bool,
         expected: &Type,
         found: &Type,
+        package: Option<String>,
     ) {
         // `let b: (any Shape)? = Sq { … }` boxes the value, then wraps the box.
         // Only the box is a coercion; the wrap is the ordinary one any `T?`
@@ -484,7 +492,7 @@ impl TypeChecker {
         let expected = self.ctx.apply(expected);
         if let Some(inner) = expected.as_option() {
             if self.ctx.apply(found).as_option().is_none() {
-                self.note_interface_coercion_node(node, is_any_cast, inner, found);
+                self.note_interface_coercion_node(node, is_any_cast, inner, found, package);
             }
             return;
         }
@@ -525,7 +533,8 @@ impl TypeChecker {
         {
             return;
         }
-        self.interface_coercions.insert(node, self.types.interface_symbol(interface_name, *decl));
+        let interface = self.types.interface_symbol(interface_name, *decl);
+        self.interface_coercions.insert(node, super::type_defs::BoxedAs { interface, package });
     }
 
     /// True when the literal's own spelling doesn't pin a type, so the slot it
@@ -2250,7 +2259,8 @@ impl TypeChecker {
             // the success type is still open here, and `f.make(-1) catch
             // e => Tag(…)` was never boxed.
             if !Self::is_any_cast(&clause.body) {
-                self.pending_interface_coercions.push((clause.body.id, ok_ty.clone(), body_ty.clone()));
+                let package = self.boxing_package(clause.body.span);
+                self.pending_interface_coercions.push((clause.body.id, ok_ty.clone(), body_ty.clone(), package));
             }
             // `one(1) catch _ => 7` on an `i64? or E` was a mismatch.
             if ok_now.is_option() && !resolved_body.is_option() {
@@ -2686,6 +2696,11 @@ impl TypeChecker {
 
             // Validate interface satisfaction for `as any Interface` casts
             if let Type::InterfaceObject { ref interface_name, decl } = target {
+                let boxed = super::type_defs::BoxedAs {
+                    interface: self.types.interface_symbol(interface_name, decl),
+                    package: self.boxing_package(expr.span),
+                };
+                self.interface_casts.insert(expr.id, boxed);
                 if !matches!(inner_ty, Type::Var(_) | Type::Error) {
                     if !crate::interfaces::implements_interface_object(&self.types, &inner_ty, interface_name, decl) {
                         let ty_desc = match &inner_ty {
@@ -2712,12 +2727,14 @@ impl TypeChecker {
                 // check until literal defaults resolve `inner_ty` — for a
                 // non-number target too, or `5 as string` slipped past
                 // while the `5` was still a variable.
+                let param_bounds = self.param_bounds_of(&inner_ty);
                 self.pending_casts.push(PendingCast {
                     source: inner_ty,
                     target: target.clone(),
                     target_name: ty.to_string(),
                     convert: None,
                     in_unsafe: self.in_unsafe,
+                    param_bounds,
                     span: expr.span,
                 });
             } else if !matches!(target, Type::Error)
@@ -2755,12 +2772,14 @@ impl TypeChecker {
         let ty = {
             let inner_ty = self.infer_expr(inner);
             let target_ty = self.resolve_written(target, expr.span).unwrap_or(Type::Error);
+            let param_bounds = self.param_bounds_of(&inner_ty);
             self.pending_casts.push(PendingCast {
                 source: inner_ty,
                 target: target_ty.clone(),
                 target_name: target.to_string(),
                 convert: Some(*kind),
                 in_unsafe: self.in_unsafe,
+                param_bounds,
                 span: expr.span,
             });
             // CV7/CV10 yield `T?`. CV11/CV15/CV16 — and CV14 to an integer
@@ -3162,7 +3181,8 @@ impl TypeChecker {
             // The default stands in for the payload, so an erased payload
             // type boxes it, the way a `catch` handler's value is boxed.
             if !Self::is_any_cast(default) {
-                self.pending_interface_coercions.push((default.id, result.clone(), def_ty.clone()));
+                let package = self.boxing_package(default.span);
+                self.pending_interface_coercions.push((default.id, result.clone(), def_ty.clone(), package));
             }
             self.ctx.add_constraint(TypeConstraint::Coalesce {
                 node: expr.id,
@@ -3234,12 +3254,12 @@ impl TypeChecker {
                 match &arm.kind {
                     rask_ast::expr::SelectArmKind::Recv { channel, binding } => {
                         let chan_ty = self.infer_expr(channel);
-                        let elem = self.channel_end_element(&chan_ty, "Receiver", channel.span);
+                        let elem = self.channel_end_element(&chan_ty, rask_types::LangItem::Receiver, channel.span);
                         self.define_local(binding.clone(), elem);
                     }
                     rask_ast::expr::SelectArmKind::Send { channel, value } => {
                         let chan_ty = self.infer_expr(channel);
-                        let elem = self.channel_end_element(&chan_ty, "Sender", channel.span);
+                        let elem = self.channel_end_element(&chan_ty, rask_types::LangItem::Sender, channel.span);
                         let value_ty = self.infer_expr(value);
                         let _ = self.unify(&elem, &value_ty, value.span);
                     }
@@ -3883,10 +3903,11 @@ impl TypeChecker {
                         if !is_explicit_cast {
                             let arg_ty = self.infer_expr(&arg.expr);
                             if !matches!(arg_ty, Type::InterfaceObject { .. } | Type::Error) {
-                                self.interface_coercions.insert(
-                                    arg.expr.id,
-                                    self.types.interface_symbol(interface_name, *decl),
-                                );
+                                let boxed = super::type_defs::BoxedAs {
+                                    interface: self.types.interface_symbol(interface_name, *decl),
+                                    package: self.boxing_package(arg.expr.span),
+                                };
+                                self.interface_coercions.insert(arg.expr.id, boxed);
                             }
                         }
                     }
@@ -5284,6 +5305,7 @@ impl TypeChecker {
                     Self::is_any_cast(&arg.expr),
                     obj_ty.clone(),
                     arg_ty.clone(),
+                    self.boxing_package(arg.expr.span),
                 ));
                 continue;
             }
@@ -5375,11 +5397,7 @@ impl TypeChecker {
         // argument *types*, where a constant 1 and a constant 0 look the same.
         if method == "__fmt" && args.len() == 5 {
             if let ExprKind::Int(code, _) = &args[0].expr.kind {
-                if rask_ast::fmt_spec::SpecType::from_code(*code as i64)
-                    == rask_ast::fmt_spec::SpecType::Debug
-                {
-                    self.debug_fmt_calls.insert(call_id);
-                }
+                self.fmt_spec_calls.insert(call_id, rask_ast::fmt_spec::SpecType::from_code(*code as i64));
             }
         }
 
@@ -5860,8 +5878,11 @@ impl TypeChecker {
         if let Type::InterfaceObject { interface_name, decl } = self.ctx.apply(target) {
             let error = self.ctx.apply(src);
             if !matches!(error, Type::InterfaceObject { .. }) {
-                let interface = self.types.interface_symbol(&interface_name, decl);
-                self.erased_try_errors.insert(node, super::type_defs::ErasedError { error, interface });
+                let boxed = super::type_defs::BoxedAs {
+                    interface: self.types.interface_symbol(&interface_name, decl),
+                    package: self.boxing_package(span),
+                };
+                self.erased_try_errors.insert(node, super::type_defs::ErasedError { error, boxed });
             }
         }
     }
@@ -8065,7 +8086,8 @@ impl TypeChecker {
 
     /// CV1–CV4, CH5, BL3: reject any `as` cast that isn't lossless widening.
     fn check_as_cast(&mut self, src: &Type, pc: &PendingCast) {
-        let (Some(s), Some(t)) = (prim_of(src), prim_of(&pc.target)) else {
+        let t_prim = prim_of(&pc.target);
+        let (Some(s), Some(t)) = (prim_of(src), t_prim) else {
             // Not two numbers. What's left that `as` does: a fieldless
             // enum's discriminant (type.enums/E18), and a raw pointer's
             // address. Anything else reinterprets bits, which only `unsafe`
@@ -8081,15 +8103,13 @@ impl TypeChecker {
                 _ => false,
             };
             let pointer = matches!(src, Type::RawPtr(_)) || matches!(pc.target, Type::RawPtr(_));
-            // A type parameter isn't judged here: `x as i128` on `T: Integer`
-            // is lossless for most `T` and narrowing for `u128`, and only an
-            // instantiation knows which. Nothing re-checks it per
-            // instantiation yet (#1726).
-            let type_param = matches!(src, Type::UnresolvedNamed(_));
+            if let (Type::UnresolvedNamed(param), Some(_), false) = (src, t_prim, pc.in_unsafe) {
+                self.check_type_param_cast(param, pc);
+                return;
+            }
             if *src == pc.target
                 || pc.in_unsafe
                 || pointer
-                || type_param
                 || (to_int && fieldless_enum)
                 || matches!(src, Type::InterfaceObject { .. } | Type::Never)
             {
@@ -8114,6 +8134,50 @@ impl TypeChecker {
         });
     }
 
+    /// `x as i64` on `x: T`. No instantiation is checked on its own, so the
+    /// cast has to be lossless for every type the bound admits: `T: Float`
+    /// into `f64` is, `T: Integer` into anything isn't (`u128` fits nowhere
+    /// else, `i8` fits no unsigned type). A bound that doesn't make `T` a
+    /// number leaves nothing for `as` to convert.
+    fn check_type_param_cast(&mut self, param: &str, pc: &PendingCast) {
+        let bounds = pc.param_bounds.as_deref().unwrap_or(&[]);
+        let bound = |name: &str| bounds.iter().any(|b| b.is_name(name));
+        let mut members: Vec<Type> = Vec::new();
+        if bound("Integer") {
+            members.extend([
+                Type::I8, Type::I16, Type::I32, Type::I64, Type::I128, Type::Isize,
+                Type::U8, Type::U16, Type::U32, Type::U64, Type::U128, Type::Usize,
+            ]);
+        }
+        if bound("Float") {
+            members.extend([Type::F32, Type::F64]);
+        }
+        let could_be = if members.is_empty() {
+            None
+        } else {
+            let t = prim_of(&pc.target).expect("checked by the caller");
+            match members.into_iter().find(|m| !as_cast_is_lossless(m, &pc.target, prim_of(m).expect("a number"), t)) {
+                Some(m) => Some(m),
+                None => return,
+            }
+        };
+        self.errors.push(TypeError::TypeParamCast {
+            param: param.to_string(),
+            could_be,
+            target_name: pc.target_name.clone(),
+            span: pc.span,
+        });
+    }
+
+    /// The bounds of `ty` when it is a type parameter of the function being
+    /// checked.
+    fn param_bounds_of(&self, ty: &Type) -> Option<Vec<TypeExpr>> {
+        match self.ctx.apply(ty) {
+            Type::UnresolvedNamed(p) => self.current_type_param_bounds.get(&p).cloned(),
+            _ => None,
+        }
+    }
+
     /// The `ConvertError` type conversions fail with (CV11). Declared in
     /// `stdlib/builtins.rk`, which is always in scope — a conversion is core
     /// language, so its error can't need an import.
@@ -8128,17 +8192,13 @@ impl TypeChecker {
     /// known yet is pinned to `end<T>` for a fresh `T`: a bare fresh variable
     /// was tied to nothing, so an arm's value stayed unsolved and native had no
     /// type for the select.
-    fn channel_end_element(&mut self, chan_ty: &Type, end: &str, span: Span) -> Type {
+    fn channel_end_element(&mut self, chan_ty: &Type, end: rask_types::LangItem, span: Span) -> Type {
         if let Some(elem) = self.channel_element_type(chan_ty) {
             return elem;
         }
         let elem = self.ctx.fresh_var();
         if matches!(self.ctx.apply(chan_ty), Type::Var(_)) {
-            let args = vec![GenericArg::Type(Box::new(elem.clone()))];
-            let end_ty = match self.types.get_type_id(end) {
-                Some(base) => Type::Generic { base, args },
-                None => Type::UnresolvedGeneric { name: end.to_string(), args },
-            };
+            let end_ty = self.channel_end(end, vec![GenericArg::Type(Box::new(elem.clone()))]);
             let _ = self.unify(chan_ty, &end_ty, span);
         }
         elem
@@ -8158,8 +8218,10 @@ impl TypeChecker {
     /// anywhere else is a compile error rather than a no-op. A method that
     /// reads as if it did something always did.
     fn check_convert_method(&mut self, src: &Type, kind: ConvertKind, pc: &PendingCast) {
-        let src_is_int = matches!(prim_of(src), Some(Prim::Int { .. }));
-        let src_is_float = matches!(prim_of(src), Some(Prim::Float { .. }));
+        // A type parameter is a number by its bound.
+        let bound = |name: &str| pc.param_bounds.iter().flatten().any(|b| b.is_name(name));
+        let src_is_int = matches!(prim_of(src), Some(Prim::Int { .. })) || bound("Integer");
+        let src_is_float = matches!(prim_of(src), Some(Prim::Float { .. })) || bound("Float");
         let target_is_int = matches!(prim_of(&pc.target), Some(Prim::Int { .. }));
         let target_is_float = matches!(prim_of(&pc.target), Some(Prim::Float { .. }));
         if !(src_is_int || src_is_float) {
@@ -8285,10 +8347,56 @@ impl TypeChecker {
                         kind: IndexErrorKind::NotPositioned,
                         span,
                     });
+                } else if let Some(underlying) = self.never_indexed(container) {
+                    self.errors.push(TypeError::IndexTypeMismatch {
+                        container: self.nameable(&self.ctx.apply(container)),
+                        found: index.clone(),
+                        kind: IndexErrorKind::NoIndex { underlying },
+                        span,
+                    });
+                    return true;
                 }
             }
         }
         false
+    }
+
+    /// A settled type that has no `[…]`: `Some` with the underlying type
+    /// when it's a nominal type (whose fix is `.value[i]`), `Some(None)` for
+    /// anything else that can't be indexed, `None` while the type is still
+    /// open or might be indexable. Before this, `p[0]` on a struct reached
+    /// MIR lowering with no element type and stopped there.
+    fn never_indexed(&self, ty: &Type) -> Option<Option<Type>> {
+        let ty = self.ctx.apply(ty);
+        let nominal = |id: rask_types::TypeId| self.types.get_nominal_underlying(id).cloned();
+        match &ty {
+            Type::Unit
+            | Type::Bool
+            | Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize
+            | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::Usize
+            | Type::F32 | Type::F64
+            | Type::Char
+            | Type::Tuple(_)
+            | Type::Fn { .. }
+            | Type::Result { .. }
+            | Type::Union(_)
+            | Type::None => Some(None),
+            Type::Named(id) => match self.types.get(*id) {
+                Some(TypeDef::Struct { .. } | TypeDef::Enum { .. }) => Some(None),
+                Some(TypeDef::NominalAlias { .. }) => Some(nominal(*id)),
+                _ => None,
+            },
+            Type::Generic { base, .. } => match self.types.get(*base) {
+                Some(TypeDef::NominalAlias { .. }) => Some(nominal(*base)),
+                Some(TypeDef::Struct { .. } | TypeDef::Enum { .. })
+                    if self.classify_index_container(&ty).is_none() && !self.is_sequence_type(&ty) =>
+                {
+                    Some(None)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// A `Sequence<T>` is the one unindexable thing worth naming. SEQ41 made
@@ -8406,10 +8514,7 @@ impl TypeChecker {
                     // rx` type-checked on the deferred branch below and then
                     // died in lowering with a type error about the element
                     // (#1067).
-                    _ if matches!(
-                        self.generic_name_of(ty).as_deref(),
-                        Some("Receiver") | Some("Sender") | Some("Channel")
-                    ) => ContainerElem::NotIterable,
+                    _ if self.channel_element_type(ty).is_some() => ContainerElem::NotIterable,
                     // A user generic may implement the iterator protocol, and
                     // its element type isn't readable from here.
                     _ => ContainerElem::Deferred,
@@ -8508,6 +8613,9 @@ impl TypeChecker {
     /// than package state got at. `Shared` covers `Shared.mutex` too — the
     /// strategy is a type argument, not a different type (mem.shared-rack-heap/BX2).
     fn is_sync_box(&self, ty: &Type) -> bool {
+        if self.types.is_channel_end(ty) {
+            return true;
+        }
         let name = match ty {
             Type::Named(id) | Type::Generic { base: id, .. } => self.types.type_name(*id),
             Type::UnresolvedNamed(n) => n.clone(),
@@ -8515,7 +8623,7 @@ impl TypeChecker {
             _ => return false,
         };
         name.starts_with("Atomic")
-            || matches!(name.as_str(), "Shared" | "Channel" | "Sender" | "Receiver")
+            || matches!(name.as_str(), "Shared" | "Channel")
     }
 
     pub(super) fn validate_pending_mutations(&mut self) {
@@ -8773,6 +8881,9 @@ pub(super) struct PendingCast {
     pub convert: Option<ConvertKind>,
     /// Written inside `unsafe`, where `as` may reinterpret bits.
     pub in_unsafe: bool,
+    /// The source's bounds when it is a type parameter: the cast has to hold
+    /// for every type they admit.
+    pub param_bounds: Option<Vec<TypeExpr>>,
     pub span: Span,
 }
 
@@ -9310,7 +9421,7 @@ impl TypeChecker {
                 if i == target_at {
                     continue;
                 }
-                self.pending_interface_coercions.push((node, target.clone(), ty.clone()));
+                self.pending_interface_coercions.push((node, target.clone(), ty.clone(), self.boxing_package(span)));
                 // Into an `any I` arm the others are boxed, which only a
                 // coercion does; equal they'd have to be the interface.
                 if matches!(self.ctx.apply(&target), Type::InterfaceObject { .. }) {

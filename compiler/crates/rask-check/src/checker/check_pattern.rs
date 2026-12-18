@@ -1010,6 +1010,17 @@ impl TypeChecker {
                     end_ty,
                     span,
                 ));
+                // A range written high to low matches nothing, so its arm
+                // could never run.
+                if let (Some(lo), Some(hi)) = (range_bound(start), range_bound(end)) {
+                    if lo > hi {
+                        self.errors.push(TypeError::EmptyRangePattern {
+                            start: range_bound_text(start),
+                            end: range_bound_text(end),
+                            span: rask_ast::Span { end: end.span.end, ..start.span },
+                        });
+                    }
+                }
                 vec![]
             }
 
@@ -1679,5 +1690,26 @@ impl TypeChecker {
             bindings.extend(self.check_pattern(pat, &ty, span));
         }
         bindings
+    }
+}
+
+/// A range pattern bound's value: an integer or char literal, maybe negated.
+fn range_bound(e: &rask_ast::expr::Expr) -> Option<i128> {
+    use rask_ast::expr::{ExprKind, UnaryOp};
+    match &e.kind {
+        ExprKind::Int(n, _) => Some(*n),
+        ExprKind::Char(c) => Some(*c as i128),
+        ExprKind::Unary { op: UnaryOp::Neg, operand } => range_bound(operand).and_then(i128::checked_neg),
+        ExprKind::MethodCall { object, method, args, .. } if method == "neg" && args.is_empty() => {
+            range_bound(object).and_then(i128::checked_neg)
+        }
+        _ => None,
+    }
+}
+
+fn range_bound_text(e: &rask_ast::expr::Expr) -> String {
+    match &e.kind {
+        rask_ast::expr::ExprKind::Char(c) => format!("{c:?}"),
+        _ => range_bound(e).map(|n| n.to_string()).unwrap_or_default(),
     }
 }

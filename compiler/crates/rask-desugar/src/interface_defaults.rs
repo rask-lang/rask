@@ -12,6 +12,8 @@
 //! than one shared function.
 
 use rask_ast::decl::{Decl, DeclKind, FnDecl};
+use rask_ast::rewrite::{self, Rewrite};
+use rask_ast::ty::TypeExpr;
 use std::collections::{HashMap, HashSet};
 
 /// Injected method positions, keyed by declaration index. The caller gives these
@@ -21,8 +23,10 @@ use std::collections::{HashMap, HashSet};
 pub(crate) type Injected = HashMap<usize, HashSet<usize>>;
 
 pub(crate) fn inject(decls: &mut [Decl]) -> Injected {
-    // Interface name → (super-interfaces, methods that came with a body).
-    let mut interfaces: HashMap<String, (Vec<String>, Vec<FnDecl>)> = HashMap::new();
+    // Interface name → (super-interfaces as written, methods that came with a body).
+    let mut interfaces: HashMap<String, (Vec<TypeExpr>, Vec<FnDecl>)> = HashMap::new();
+    // Interface name → its type parameters (GT1), bound per conformance.
+    let mut params: HashMap<String, Vec<String>> = HashMap::new();
     for decl in decls.iter() {
         if let DeclKind::Interface(t) = &decl.kind {
             // A `duck interface` is satisfied by shape, so there's no `extend` block
@@ -36,7 +40,8 @@ pub(crate) fn inject(decls: &mut [Decl]) -> Injected {
                 .filter(|m| !m.body.is_empty())
                 .cloned()
                 .collect();
-            let supers = t.super_interfaces.iter().filter_map(|s| s.name()).collect();
+            let supers = t.super_interfaces.clone();
+            params.insert(t.name.to_string(), t.type_params.iter().map(|p| p.name.clone()).collect());
             interfaces.insert(t.name.to_string(), (supers, defaults));
         }
     }
@@ -71,20 +76,28 @@ pub(crate) fn inject(decls: &mut [Decl]) -> Injected {
         let target = block.target_ty.name().unwrap_or_default();
 
         // The header's interfaces and everything above them: a default declared two
-        // levels up is still part of what this block promises.
-        let mut claimed: Vec<String> = Vec::new();
-        let mut queue: Vec<String> = block.interface.iter().filter_map(|n| n.name()).collect();
-        while let Some(name) = queue.pop() {
-            if claimed.contains(&name) {
+        // levels up is still part of what this block promises. Each comes with its
+        // parameters bound: `Report implements Render<Html>` binds `Render`'s `F` to
+        // `Html` in every default copied from it, and a super-interface's arguments
+        // are read with the sub-interface's bindings applied.
+        let mut claimed: Vec<(String, HashMap<String, TypeExpr>)> = Vec::new();
+        let mut queue: Vec<TypeExpr> = block.interface.iter().cloned().collect();
+        while let Some(applied) = queue.pop() {
+            let Some(name) = applied.name() else { continue };
+            if claimed.iter().any(|(n, _)| *n == name) {
                 continue;
             }
+            let bindings: HashMap<String, TypeExpr> = params
+                .get(&name)
+                .map(|names| names.iter().cloned().zip(applied.args().iter().cloned()).collect())
+                .unwrap_or_default();
             if let Some((supers, _)) = interfaces.get(&name) {
-                queue.extend(supers.iter().cloned());
+                queue.extend(supers.iter().map(|s| s.substitute(&|n| bindings.get(n).cloned())));
             }
-            claimed.push(name);
+            claimed.push((name, bindings));
         }
 
-        for interface_name in &claimed {
+        for (interface_name, bindings) in &claimed {
             let Some((_, defaults)) = interfaces.get(interface_name) else { continue };
             for method in defaults {
                 let taken = owned.get(&target).is_some_and(|s| s.contains(&method.name));
@@ -96,9 +109,22 @@ pub(crate) fn inject(decls: &mut [Decl]) -> Injected {
                     .entry(decl_index)
                     .or_default()
                     .insert(block.methods.len());
-                block.methods.push(method.clone());
+                let mut copy = method.clone();
+                if !bindings.is_empty() {
+                    rewrite::rewrite_fn(&mut copy, &mut BindParams(bindings));
+                }
+                block.methods.push(copy);
             }
         }
     }
     injected
+}
+
+/// The interface's type parameters, written as the conformance's arguments.
+struct BindParams<'a>(&'a HashMap<String, TypeExpr>);
+
+impl Rewrite for BindParams<'_> {
+    fn ty(&mut self, t: &mut TypeExpr) {
+        *t = t.substitute(&|n| self.0.get(n).cloned());
+    }
 }

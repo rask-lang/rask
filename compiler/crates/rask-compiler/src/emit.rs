@@ -190,9 +190,9 @@ fn run_passes(
     // Which body each vtable slot can land in, for the passes that follow a
     // call through one to the body it reaches.
     let mut vtable_bodies = rask_mir::vtable_layout::VtableBodies::default();
-    for ((_, interface), vtable) in &input.mono.vtables {
+    for ((_, boxed), vtable) in &input.mono.vtables {
         for slot in &vtable.slots {
-            vtable_bodies.insert(interface, &slot.method, slot.symbol.clone());
+            vtable_bodies.insert(&boxed.interface, &slot.method, slot.symbol.clone());
         }
     }
     rask_mir::transform::addr_taken::run_all(&mut functions, target, &vtable_bodies);

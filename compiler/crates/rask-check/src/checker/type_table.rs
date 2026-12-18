@@ -2173,7 +2173,7 @@ impl TypeTable {
                 }
                 // A link names a node and owns nothing: a struct with a
                 // `Link<File>` field owes no close (mem.racks/RK23).
-                if Self::is_nonlinear_wrapper(&self.type_name(*base)) {
+                if self.is_nonlinear_wrapper(ty) {
                     return false;
                 }
                 args.iter().any(|a| match a {
@@ -2201,7 +2201,7 @@ impl TypeTable {
                         return true;
                     }
                 }
-                if Self::is_nonlinear_wrapper(base_name) {
+                if self.is_nonlinear_wrapper(ty) {
                     return false;
                 }
                 args.iter().any(|a| match a {
@@ -2255,7 +2255,7 @@ impl TypeTable {
                 if Self::is_obligation_container(name) {
                     return self.container_holds_linear(args);
                 }
-                !Self::is_nonlinear_wrapper(name)
+                !self.is_nonlinear_wrapper(ty)
                     && (self.is_transitive_resource_by_id(*base)
                         || self.instance_slot_owes(*base, args))
             }
@@ -2264,7 +2264,7 @@ impl TypeTable {
                 if Self::is_obligation_container(base) {
                     return self.container_holds_linear(args);
                 }
-                !Self::is_nonlinear_wrapper(base)
+                !self.is_nonlinear_wrapper(ty)
                     && self
                         .type_names
                         .get(base)
@@ -2459,14 +2459,14 @@ impl TypeTable {
             Type::Generic { base, args } => {
                 let full = self.type_name(*base);
                 let name = full.as_str();
-                !Self::is_nonlinear_wrapper(name)
+                !self.is_nonlinear_wrapper(ty)
                     && args
                         .iter()
                         .any(|a| matches!(a, GenericArg::Type(t) if self.holds_linear_value(t)))
             }
             Type::UnresolvedGeneric { name, args } => {
                 let base = name;
-                !Self::is_nonlinear_wrapper(base)
+                !self.is_nonlinear_wrapper(ty)
                     && args
                         .iter()
                         .any(|a| matches!(a, GenericArg::Type(t) if self.holds_linear_value(t)))
@@ -2945,14 +2945,13 @@ impl TypeTable {
     /// so a channel carrying a resource, which is the shape `mem.linear/L5`
     /// blesses as a consumption (`ch.send(file)`), demanded a `close()` that
     /// neither end has (#882).
-    fn is_nonlinear_wrapper(name: &str) -> bool {
-        matches!(
-            name,
-            "Link"
-                | "Channel"
-                | "Sender"
-                | "Receiver"
-        )
+    fn is_nonlinear_wrapper(&self, ty: &Type) -> bool {
+        let name = match ty {
+            Type::Generic { base, .. } => self.type_name(*base),
+            Type::UnresolvedGeneric { name, .. } => name.clone(),
+            _ => return false,
+        };
+        matches!(name.as_str(), "Link" | "Channel") || self.is_channel_end(ty)
     }
 
     /// HA1/HA4: a Map key has to be Hashable. `Some((ty, fix))` names the key
@@ -3167,6 +3166,11 @@ impl TypeTable {
     /// Is `ty` the lang item `item` (or an instance of it)?
     pub fn is_lang(&self, ty: &Type, item: rask_types::LangItem) -> bool {
         matches!(ty, Type::Named(id) | Type::Generic { base: id, .. } if self.lang(item) == Some(*id))
+    }
+
+    /// Is `ty` a `Sender<T>` or a `Receiver<T>`?
+    pub fn is_channel_end(&self, ty: &Type) -> bool {
+        self.is_lang(ty, rask_types::LangItem::Sender) || self.is_lang(ty, rask_types::LangItem::Receiver)
     }
 
     /// Did the stdlib declare this type?

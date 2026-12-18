@@ -52,14 +52,12 @@ impl TypeChecker {
     /// or `Channel<T>`. `None` for anything else.
     pub(super) fn channel_element_type(&self, ty: &Type) -> Option<Type> {
         let applied = self.ctx.apply(ty);
-        let (name, args) = match &applied {
-            Type::Generic { base, args } => (self.types.type_name(*base), args.as_slice()),
-            Type::UnresolvedGeneric { name, args } => (name.clone(), args.as_slice()),
+        let args = match &applied {
+            Type::Generic { args, .. } if self.types.is_channel_end(&applied) => args,
+            // `Channel` has no declaration: the checker can only spell it.
+            Type::UnresolvedGeneric { name, args } if name == "Channel" => args,
             _ => return None,
         };
-        if !matches!(name.as_str(), "Receiver" | "Sender" | "Channel") {
-            return None;
-        }
         match args.first() {
             Some(GenericArg::Type(t)) => Some(self.resolve_named(t)),
             _ => None,
@@ -964,9 +962,45 @@ impl TypeChecker {
             // `{:debug}` is the free half of the D3 split: developer-facing
             // output for every type, no opt-in. Only `{}` and a bare
             // `to_string()` need Displayable.
-            let is_debug = call_node
-                .map(|n| self.debug_fmt_calls.contains(&n))
-                .unwrap_or(false);
+            let spec = call_node.and_then(|n| self.fmt_spec_calls.get(&n)).copied();
+            let is_debug = spec == Some(rask_ast::fmt_spec::SpecType::Debug);
+            // `{s:x}` printed the string: a digit form needs a number to
+            // write in it (std.fmt/CM3, #1726).
+            if let Some(spec) = spec {
+                use rask_ast::fmt_spec::SpecType;
+                let resolved = self.resolve_named(&ty);
+                // A type parameter counts by its bound: `T: Integer` is some
+                // integer at every instance.
+                let bound = |name: &str| match &resolved {
+                    Type::UnresolvedNamed(p) => self
+                        .current_type_param_bounds
+                        .get(p)
+                        .is_some_and(|bs| bs.iter().any(|b| b.is_name(name))),
+                    _ => false,
+                };
+                let integer = Self::integer_is_signed(&resolved).is_some() || bound("Integer");
+                let float = matches!(resolved, Type::F32 | Type::F64) || bound("Float");
+                let wants = match spec {
+                    SpecType::Hex { .. } | SpecType::Binary | SpecType::Octal if !integer => Some("an integer"),
+                    SpecType::Exp if !integer && !float => Some("a number"),
+                    _ => None,
+                };
+                if let Some(wants) = wants {
+                    return Err(TypeError::FormatSpecNeedsNumber {
+                        spec: match spec {
+                            SpecType::Hex { upper: false } => "x",
+                            SpecType::Hex { upper: true } => "X",
+                            SpecType::Binary => "b",
+                            SpecType::Octal => "o",
+                            _ => "e",
+                        }
+                        .to_string(),
+                        wants,
+                        ty: self.render_type(&ty),
+                        span,
+                    });
+                }
+            }
             if let Some(Callee::Method { body, package, .. }) = call_node.and_then(|n| self.call_targets.get_mut(&n)) {
                 *body = self.types.method_body(&ty, &method, package.as_deref());
             }
@@ -1526,8 +1560,9 @@ impl TypeChecker {
             Type::UnresolvedNamed(name) if name == "Random" => {
                 self.resolve_rng_method(&method, &args, &ret, call_node, span)
             }
-            // Shared<T>, Sender<T>, Receiver<T>, Channel<T>
-            Type::UnresolvedGeneric { name, args: type_args } if matches!(name.as_str(), "Shared" | "Sender" | "Receiver" | "Channel") => {
+            // Shared<T>, Channel<T>. The channel ends are declared, so they
+            // resolve as any declared generic does.
+            Type::UnresolvedGeneric { name, args: type_args } if matches!(name.as_str(), "Shared" | "Channel") => {
                 self.resolve_concurrency_generic_method(name, &type_args, &method, &args, &ret, call_node, span)
             }
             // `Channel.buffered(n)` / `.unbuffered()` with no explicit `<T>`.
@@ -2597,9 +2632,19 @@ impl TypeChecker {
     }
 
     /// `(Sender<T>, Receiver<T>)`, what a channel constructor hands back.
-    fn channel_ends(inner_args: &[GenericArg]) -> Type {
-        let end = |name: &str| Type::UnresolvedGeneric { name: name.to_string(), args: inner_args.to_vec() };
-        Type::Tuple(vec![end("Sender"), end("Receiver")])
+    fn channel_ends(&self, inner_args: &[GenericArg]) -> Type {
+        let end = |item| self.channel_end(item, inner_args.to_vec());
+        Type::Tuple(vec![end(rask_types::LangItem::Sender), end(rask_types::LangItem::Receiver)])
+    }
+
+    /// `Sender<T>` or `Receiver<T>` as stdlib/async.rk declares it, whether or
+    /// not the program imported the name. `Channel` is declared beside them,
+    /// so naming it pulled them in; `Type::Error` would mean it didn't.
+    pub(super) fn channel_end(&self, item: rask_types::LangItem, args: Vec<GenericArg>) -> Type {
+        match self.types.lang(item) {
+            Some(base) => Type::Generic { base, args },
+            None => Type::Error,
+        }
     }
 
     pub(super) fn resolve_concurrency_generic_method(
@@ -2612,24 +2657,6 @@ impl TypeChecker {
         call_node: Option<NodeId>,
         span: Span,
     ) -> Result<bool, TypeError> {
-        // What `Sender` and `Receiver` declare in stdlib/async.rk. `Shared`
-        // is the compiler's (its strategy decides what a call means,
-        // conc.sync/SH2), and the retired box names are only here to be
-        // rejected with a pointer to it.
-        if matches!(type_name, "Sender" | "Receiver") {
-            let targs: Vec<Type> = type_args
-                .iter()
-                .map(|a| match a {
-                    GenericArg::Type(t) => (**t).clone(),
-                })
-                .collect();
-            let self_ty = Type::UnresolvedGeneric { name: type_name.to_string(), args: type_args.to_vec() };
-            if let Some(answer) =
-                self.resolve_declared_stdlib_method(type_name, &self_ty, &targs, method, args, ret, call_node, span)
-            {
-                return answer;
-            }
-        }
         // Extract inner type T from generic args
         let inner_type = if let Some(GenericArg::Type(t)) = type_args.first() {
             *t.clone()
@@ -2710,25 +2737,17 @@ impl TypeChecker {
                 };
                 self.unify(ret, &shared_ty, span)
             }
-            // Sender<T>.clone() -> Sender<T>
-            ("Sender", "clone") if args.is_empty() => {
-                let sender_ty = Type::UnresolvedGeneric {
-                    name: "Sender".to_string(),
-                    args: inner_args.clone(),
-                };
-                self.unify(ret, &sender_ty, span)
-            }
             // `Channel` is only where a channel's two ends come from: there is
             // no type to declare, so its two constructors are answered here.
             // Declared as a struct, native lowering stopped seeing the
             // constructor and sent on a null handle.
             ("Channel", "buffered") if args.len() == 1 => {
                 let _ = self.unify(&args[0], &Type::U64, span);
-                let ends = Self::channel_ends(&inner_args);
+                let ends = self.channel_ends(&inner_args);
                 self.unify(ret, &ends, span)
             }
             ("Channel", "unbuffered") if args.is_empty() => {
-                let ends = Self::channel_ends(&inner_args);
+                let ends = self.channel_ends(&inner_args);
                 self.unify(ret, &ends, span)
             }
             // Written `Shared.new(0)` the element type comes from the value, so
@@ -2947,7 +2966,7 @@ impl TypeChecker {
                 };
                 Some(self.resolve_atomic_method(payload, method, args, ret, call_node, span))
             }
-            "Shared" | "Sender" | "Receiver" | "Channel" if !type_args.is_empty() => {
+            "Shared" | "Channel" if !type_args.is_empty() => {
                 Some(self.resolve_concurrency_generic_method(type_name, type_args, method, args, ret, call_node, span))
             }
             name if matches!(name, "Instant" | "Duration" | "TcpListener" | "TcpConnection" | "Response" | "Request" | "Shared")
@@ -3183,7 +3202,9 @@ impl TypeChecker {
                 Type::Var(id) if !self.ctx.literal_vars.contains_key(&id) => {}
                 // A literal: the payload.
                 Type::Var(_) => {
-                    let _ = self.unify(operand, inner, span);
+                    if self.unify(operand, inner, span).is_err() {
+                        return Err(self.incomparable_with_optional(&self_ty, method, operand, span));
+                    }
                 }
                 // `none` has no payload type of its own, so unless it's tied to
                 // the receiver here it stays `?` forever: the node came out of
@@ -3195,11 +3216,36 @@ impl TypeChecker {
                 }
                 // A typed bare value keeps its own type: lowering makes it
                 // present, and integers compare across widths
-                // (type.operators/ORD4).
-                _ => {}
+                // (type.operators/ORD4). Anything else has to be the payload's
+                // type: `g() == "one"` on an `i32?` type-checked and both
+                // backends answered `false` (#1726).
+                bare => {
+                    let payload = self.resolve_named(&self.ctx.apply(inner));
+                    let numeric = Self::integer_is_signed(&payload).is_some()
+                        || matches!(payload, Type::F32 | Type::F64);
+                    let fits = if matches!(payload, Type::Var(_)) {
+                        true
+                    } else if numeric {
+                        self.reject_incomparable_operand(method, &payload, &bare, span).is_ok()
+                    } else {
+                        self.unify(operand, inner, span).is_ok()
+                    };
+                    if !fits {
+                        return Err(self.incomparable_with_optional(&self_ty, method, operand, span));
+                    }
+                }
             }
         }
         self.unify(ret, &want_ret, span)
+    }
+
+    fn incomparable_with_optional(&self, optional: &Type, method: &str, operand: &Type, span: Span) -> TypeError {
+        TypeError::IncomparableOperands {
+            left: optional.clone(),
+            right: self.ctx.apply(operand),
+            op: Self::operator_spelling(method).to_string(),
+            span,
+        }
     }
 
     /// std.api/SD4: neither wrapper has methods — the operators are the whole

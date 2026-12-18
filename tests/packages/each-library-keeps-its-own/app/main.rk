@@ -30,6 +30,8 @@ func main() {
     // twice after the direct calls were already right.
     println(liba.describe_generic(d))
     println(libb.describe_generic(d))
+    println(liba.describe_boxed(d))
+    println(libb.describe_boxed(d))
     return
 }
 
@@ -39,4 +41,6 @@ test "each library keeps its own conformance" {
     assert libb.describe(d) == "b:7"
     assert liba.describe_generic(d) == "a:7"
     assert libb.describe_generic(d) == "b:7"
+    assert liba.describe_boxed(d) == "a:7"
+    assert libb.describe_boxed(d) == "b:7"
 }

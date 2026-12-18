@@ -164,12 +164,12 @@ pub struct Monomorphizer<'a> {
     interface_methods: HashMap<String, Vec<String>>,
     /// Expression NodeId → interface name, for implicit TR5 coercion sites (a value
     /// passed where `any Interface` is expected, with no written-out cast).
-    interface_coercions: HashMap<NodeId, String>,
+    interface_coercions: HashMap<NodeId, rask_check::BoxedAs>,
     /// All declarations, for roots that don't come from a function body
     /// (module-level `const` initializers).
     decls: &'a [Decl],
     /// Every vtable a box site needs (`mark_boxed`).
-    pub vtables: HashMap<(Type, String), crate::VTable>,
+    pub vtables: HashMap<(Type, rask_check::BoxedAs), crate::VTable>,
 }
 
 use crate::symbols::MethodOwner;
@@ -524,7 +524,7 @@ impl<'a> Monomorphizer<'a> {
     }
 
     /// Record implicit interface-coercion sites (TR5) from the type checker.
-    pub fn set_interface_coercions(&mut self, coercions: &HashMap<NodeId, String>) {
+    pub fn set_interface_coercions(&mut self, coercions: &HashMap<NodeId, rask_check::BoxedAs>) {
         self.interface_coercions = coercions.clone();
     }
 
@@ -532,21 +532,23 @@ impl<'a> Monomorphizer<'a> {
     /// type's own body for each of the interface's methods. An instance of a
     /// type that `needs_instantiation` gets the instance's body:
     /// `io.copy(reader, …)` with a `BufferedReader<Buffer>` needs
-    /// `BufferedReader_read$Buffer`.
-    fn mark_boxed(&mut self, ty: Type, interface_name: &str) {
+    /// `BufferedReader_read$Buffer`. A box made in a package that declares
+    /// the conformance itself runs that package's bodies (XC5).
+    fn mark_boxed(&mut self, ty: Type, boxed: &rask_check::BoxedAs) {
         let Some(typed) = self.typed else { return };
-        let key = (ty, interface_name.to_string());
+        let key = (ty, boxed.clone());
         if self.vtables.contains_key(&key) {
             return;
         }
         let ty = &key.0;
+        let interface_name = boxed.interface.as_str();
         let Some(methods) = self.interface_methods.get(interface_name).cloned() else { return };
         let mut slots = Vec::with_capacity(methods.len());
         for method in methods {
             // No body is left empty, and codegen reports the slot by name.
             let Some(qualified) = typed
                 .types
-                .method_body(ty, &method, None)
+                .method_body(ty, &method, boxed.package.as_deref())
                 .and_then(|decl| self.symbols.by_decl.get(&decl).cloned())
             else {
                 slots.push(crate::VTableSlot { method, symbol: String::new() });
@@ -569,9 +571,9 @@ impl<'a> Monomorphizer<'a> {
     }
 
     /// The vtable for the value at `id`, boxed as `any interface_name`.
-    fn mark_boxed_value(&mut self, id: NodeId, interface_name: &str) {
+    fn mark_boxed_value(&mut self, id: NodeId, boxed: &rask_check::BoxedAs) {
         if let Some(ty) = self.node_type(id) {
-            self.mark_boxed(ty, interface_name);
+            self.mark_boxed(ty, boxed);
         }
     }
 
@@ -1566,8 +1568,8 @@ impl<'a> Monomorphizer<'a> {
     fn visit_expr(&mut self, expr: &Expr) {
         // TR5: implicit coercion to `any Interface` (function arg, field, element)
         // with no written-out cast — the checker flags these by NodeId.
-        if let Some(interface_name) = self.interface_coercions.get(&expr.id).cloned() {
-            self.mark_boxed_value(expr.id, &interface_name);
+        if let Some(boxed) = self.interface_coercions.get(&expr.id).cloned() {
+            self.mark_boxed_value(expr.id, &boxed);
         }
         if matches!(expr.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
             self.note_map_key_fns(expr.id);
@@ -1760,7 +1762,7 @@ impl<'a> Monomorphizer<'a> {
                         None => Some(erased.error.clone()),
                     };
                     if let Some(error) = error {
-                        self.mark_boxed(error, &erased.interface);
+                        self.mark_boxed(error, &erased.boxed);
                     }
                 }
                 self.visit_expr(e)
@@ -1837,10 +1839,10 @@ impl<'a> Monomorphizer<'a> {
             ExprKind::Closure { body, .. } | ExprKind::Spawn { body, .. } => {
                 self.visit_expr(body);
             }
-            ExprKind::Cast { expr: inner, ty } => {
+            ExprKind::Cast { expr: inner, .. } => {
                 // TR5: `value as any Interface` boxes `value` — pull in the vtable's methods.
-                if let TypeExpr::Any(interface) = ty {
-                    self.mark_boxed_value(inner.id, &interface.to_string());
+                if let Some(boxed) = self.typed.and_then(|t| t.interface_casts.get(&expr.id)).cloned() {
+                    self.mark_boxed_value(inner.id, &boxed);
                 }
                 self.visit_expr(inner);
             }
