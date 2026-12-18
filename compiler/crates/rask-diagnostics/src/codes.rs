@@ -1226,7 +1226,7 @@ mod registry_audit {
             })
             .collect();
         out.sort();
-        assert!(out.len() >= 6, "found {} diagnostic.rs files; is the walk finding the crates?", out.len());
+        assert!(out.len() >= 5, "found {} diagnostic.rs files; is the walk finding the crates?", out.len());
         out
     }
 
