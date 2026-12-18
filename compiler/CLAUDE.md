@@ -54,11 +54,13 @@ A confusing error is a bug.
 - **rask-codegen**: stdlib calls into the C runtime come from `@native("sym")`
   declarations plus `rask_runtime.h` (`dispatch.rs`). Anything else lowering
   calls by C symbol carries a `CallAbi`.
-- **rask-interp**: the reference for what the answer should be, because it
-  shares nothing below the AST. A bug in MIR lowering or a MIR pass is invisible
-  to everything built on MIR. Its Rust stdlib is shrinking: a module written in
-  Rask lives in `stdlib/*.rk`, and a Rust copy would be a second implementation
-  (`RASK_IMPLEMENTED_TYPES`).
+- **rask-miri**: `--interp`, comptime and build scripts. Runs the same MIR as
+  native against the same C runtime, so a backend disagreement is in codegen or
+  in how one side calls the runtime. A MIR lowering bug gives the same wrong
+  answer on both; only a test's expected output catches it.
+- **rask-interp** (and rask-comptime): the browser playground's AST interpreter
+  until the C runtime runs on wasm (#2344). Nothing else uses it; it gets
+  nothing the playground doesn't need.
 - **rask-stdlib**: a new stdlib function is declared in `stdlib/*.rk` and says
   where its body lives: a Rask body, `comptime func`, `@native("symbol")`,
   `@builtin` (the compiler lowers it, e.g. `Shared.read`) or `@unimplemented`.

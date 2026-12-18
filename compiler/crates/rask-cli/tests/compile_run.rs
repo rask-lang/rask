@@ -1192,6 +1192,18 @@ fn a_field_default_that_does_io_is_rejected() {
     assert!(!out.contains("__decode_default"), "the generated name leaked into the message: {out}");
 }
 
+/// A compile-time call reading a run-time variable names it. It used to say
+/// the code "can't be built to run on its own", with no hint which name.
+#[test]
+fn a_comptime_value_reading_a_runtime_variable_names_it() {
+    let (failed, out) = compile_error_output("comptime_reads_runtime_value.rk");
+    assert!(failed, "{out}");
+    assert_eq!(out.matches("`x` only has a value at run time").count(), 2, "{out}");
+    assert!(out.contains("`base` only has a value at run time"), "{out}");
+    assert!(out.contains("`base` is declared here"), "{out}");
+    assert!(!out.contains("`y`"), "a `let` inside the block is known while compiling: {out}");
+}
+
 /// #1552: a compile-time value is computed while compiling or the program
 /// doesn't compile. A const with no constant form used to run at startup with
 /// a warning, and a field default that couldn't be computed was built where it
@@ -1224,7 +1236,7 @@ fn a_default_argument_that_does_io_is_rejected() {
 fn a_field_default_that_overflows_is_rejected() {
     let (failed, out) = compile_error_output("field_default_overflows.rk");
     assert!(failed, "`@default(200 + 100)` on a u8 must not compile: {out}");
-    assert!(out.contains("300 doesn't fit in `u8`"), "{out}");
+    assert!(out.contains("200 + 100 exceeds u8 range [0, 255]"), "{out}");
 }
 
 /// #1034: `some_u8 == 'h'` type-checked, then native compared the char as its
@@ -7949,23 +7961,17 @@ sum=500500
     }
 }
 
-// Unbounded recursion is a reported error, not a vanished process — and now that
-// the interpreter grows its stack rather than stopping at the end of one, the
-// thing that stops it is the cap on how much stack the chain may hold. The depth
-// reached depends on how heavy the frames are and on the build profile, so the
-// test pins the diagnostic and the exit code rather than a number.
+// Unbounded recursion is a panic naming where it ran out of stack, exit 101,
+// not a vanished process (#759). Both backends run the same code and hit the
+// same stack guard, so they report it the same way.
 #[test]
 fn runaway_recursion_is_reported_not_aborted() {
-    let (stdout, stderr, code) = run_capture("--interp", "runaway_recursion.rk");
-    let out = format!("{}{}", stdout, stderr);
-    // Running out of stack is a panic (ctrl.panics/S5), so 101 like native.
-    assert_eq!(code, 101, "should exit 101, not abort: {}", out);
-    assert!(out.contains("R0023"), "should be the recursion diagnostic: {}", out);
-    assert!(out.contains("recursion too deep"), "{}", out);
-    assert!(
-        out.contains("`down`"),
-        "should name the innermost function: {}", out,
-    );
+    for mode in ["--native", "--interp"] {
+        let (stdout, stderr, code) = run_capture(mode, "runaway_recursion.rk");
+        let out = format!("{}{}", stdout, stderr);
+        assert_eq!(code, 101, "{mode}: should exit 101, not abort: {out}");
+        assert!(out.contains("runaway_recursion.rk:6: stack overflow"), "{mode}: {out}");
+    }
 }
 
 // `r is MyErr.Worse as w` was rejected as "not a branch of `i64 or MyErr` — this
@@ -10456,6 +10462,40 @@ fn a_target_name_emits_the_object_format_it_names() {
         let _ = std::fs::remove_file(&out);
         let _ = std::fs::remove_file(&obj);
     }
+}
+
+// A comptime struct went into a 32-bit program with its fields crossed: the
+// copy paired fields by position in each machine's layout, and layout orders
+// fields by size, so `{ b: usize, c: u64 }` has `c` first on the 64-bit host
+// and `b` first on the target. `c`'s 5000000000 landed in the 32-bit `b` and
+// was rejected as too big for it; a `string` beside a `usize` was rejected as
+// a u64 going into a buffer.
+#[test]
+fn comptime_struct_fields_keep_their_names_on_a_narrower_target() {
+    let dir = std::env::temp_dir().join(format!("rask_ct_narrow_{}_{}", std::process::id(), next_tmp_id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("narrow.rk");
+    std::fs::write(
+        &src,
+        "struct Duo { b: usize, c: u64 }\n\
+         struct Named { n: usize, s: string }\n\
+         func duo() -> Duo { return Duo(b: 2, c: 5000000000) }\n\
+         func named() -> Named { return Named(n: 1, s: \"x\") }\n\
+         const DUO = comptime { duo() }\n\
+         const NAMED = comptime { named() }\n\
+         func main() { println(\"{DUO.b} {DUO.c} {NAMED.n} {NAMED.s}\") }\n",
+    )
+    .unwrap();
+    let out = Command::new(rask_binary())
+        .args(["compile", "--dump-mir", "--target", "arm-none"])
+        .arg(&src)
+        .arg("-o")
+        .arg(dir.join("narrow"))
+        .env("RASK_RUNTIME_DIR", runtime_dir())
+        .output()
+        .expect("failed to run rask");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 // `comptime if cfg.os` answered for the host on every `--target`: the

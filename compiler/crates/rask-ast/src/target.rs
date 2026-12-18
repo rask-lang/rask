@@ -41,6 +41,12 @@ impl Target {
     /// interpreter, a unit test) works in.
     pub const LP64: Target = Target { pointer_bits: 64, c_char_unsigned: false };
 
+    /// The machine the compiler itself runs on, which is where code run
+    /// while compiling runs.
+    pub fn host() -> Target {
+        Target::for_arch(std::env::consts::ARCH)
+    }
+
     /// The target an architecture name stands for, spelled as a target triple
     /// and `cfg.arch` spell it.
     ///

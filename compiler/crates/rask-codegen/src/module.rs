@@ -100,6 +100,17 @@ pub struct CodeGenerator {
     inline_regions: HashMap<String, Vec<rask_mir::InlineRegion>>,
     /// Each layout's field types as MIR types, from lowering.
     field_types: rask_mir::FieldTypes,
+    /// Set when the program runs in the interpreter: each body is kept as IR
+    /// here instead of being compiled (`new_for_interp`).
+    capture: Option<Capture>,
+}
+
+#[derive(Default)]
+struct Capture {
+    functions: HashMap<cranelift_module::FuncId, codegen::ir::Function>,
+    places: HashMap<cranelift_module::FuncId, Vec<rask_ast::Span>>,
+    inlined: HashMap<cranelift_module::FuncId, Vec<rask_mir::InlineRegion>>,
+    data: HashMap<cranelift_module::DataId, DataDescription>,
 }
 
 impl CodeGenerator {
@@ -177,6 +188,7 @@ impl CodeGenerator {
             sources: SourceMap::default(),
             inline_regions: HashMap::new(),
             field_types: rask_mir::FieldTypes::default(),
+            capture: None,
         })
     }
 
@@ -272,6 +284,7 @@ impl CodeGenerator {
             sources: SourceMap::default(),
             inline_regions: HashMap::new(),
             field_types: rask_mir::FieldTypes::default(),
+            capture: None,
         })
     }
 
@@ -311,8 +324,7 @@ impl CodeGenerator {
             let gv = self.module.declare_data_in_data(data_id, &mut desc);
             desc.write_data_addr(*id as u32 * 8, gv, 0);
         }
-        self.module
-            .define_data(table_id, &desc)
+        self.define_data_body(table_id, &desc)
             .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
 
         let count_id = self.module
@@ -321,8 +333,7 @@ impl CodeGenerator {
         let mut desc = DataDescription::new();
         desc.define((count as u64).to_le_bytes().to_vec().into_boxed_slice());
         desc.set_align(8);
-        self.module
-            .define_data(count_id, &desc)
+        self.define_data_body(count_id, &desc)
             .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
         Ok(())
     }
@@ -361,36 +372,6 @@ impl CodeGenerator {
     /// Declare runtime functions as external imports.
     /// These are provided by the C runtime (compiler/runtime/runtime.c).
     pub fn declare_runtime_functions(&mut self) -> CodegenResult<()> {
-        // stdlib `math` — every entry is f64 in, f64 or bool out, so declare
-        // them from a table instead of 19 near-identical blocks. Symbol names
-        // match what MIR mangles for `math.foo(x)`; runtime/math.c provides them.
-        {
-            const MATH_F64: &[(&str, usize)] = &[
-                ("math_sin", 1), ("math_cos", 1), ("math_tan", 1),
-                ("math_asin", 1), ("math_acos", 1), ("math_atan", 1),
-                ("math_atan2", 2),
-                ("math_exp", 1), ("math_ln", 1), ("math_log2", 1), ("math_log10", 1),
-                ("math_hypot", 2),
-                ("math_to_radians", 1), ("math_to_degrees", 1),
-            ];
-            // is_nan/is_inf/is_finite are f64 methods (not math module functions);
-            // their MIR call name is `f64_is_nan` etc. — declared as stdlib
-            // entries in dispatch.rs, which reuse the same `math_is_nan`-family
-            // C symbols runtime/math.c provides.
-
-            for (name, arity) in MATH_F64 {
-                let mut sig = self.module.make_signature();
-                for _ in 0..*arity {
-                    sig.params.push(AbiParam::new(types::F64));
-                }
-                sig.returns.push(AbiParam::new(types::F64));
-                let id = self.module
-                    .declare_function(name, Linkage::Import, &sig)
-                    .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
-                self.func_ids.insert((*name).to_string(), id);
-            }
-        }
-
         // rask_print_i64(val: i64) -> void
         {
             let mut sig = self.module.make_signature();
@@ -1674,8 +1655,7 @@ impl CodeGenerator {
                 let mut desc = DataDescription::new();
                 desc.define(bytes.into_boxed_slice());
 
-                self.module
-                    .define_data(data_id, &desc)
+                self.define_data_body(data_id, &desc)
                     .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
 
                 self.string_data.insert(s.clone(), data_id);
@@ -1721,8 +1701,7 @@ impl CodeGenerator {
         // The runtime reads the count and capacity straight out of the header.
         desc.set_align(8);
 
-        self.module
-            .define_data(data_id, &desc)
+        self.define_data_body(data_id, &desc)
             .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
 
         self.string_header_data.insert(s.to_vec(), data_id);
@@ -1748,8 +1727,7 @@ impl CodeGenerator {
         desc.define(bytes.into_boxed_slice());
         desc.set_align(4);
 
-        self.module
-            .define_data(data_id, &desc)
+        self.define_data_body(data_id, &desc)
             .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
 
         self.element_offset_data.insert(offsets.to_vec(), data_id);
@@ -1771,8 +1749,7 @@ impl CodeGenerator {
         let mut desc = DataDescription::new();
         desc.define(bytes.into_boxed_slice());
 
-        self.module
-            .define_data(data_id, &desc)
+        self.define_data_body(data_id, &desc)
             .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
 
         self.string_data.insert(s.to_string(), data_id);
@@ -1824,8 +1801,7 @@ impl CodeGenerator {
                 desc.write_data_addr(*offset as u32, gv, 0);
             }
 
-            self.module
-                .define_data(data_id, &desc)
+            self.define_data_body(data_id, &desc)
                 .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
 
             self.comptime_data.insert(name.clone(), data_id);
@@ -1875,8 +1851,7 @@ impl CodeGenerator {
             desc.define_zeroinit(size as usize);
             // A scalar's natural alignment is its size; a pointer's is 8.
             desc.set_align(size.next_power_of_two().min(16) as u64);
-            self.module
-                .define_data(data_id, &desc)
+            self.define_data_body(data_id, &desc)
                 .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
             self.comptime_data.insert(name.to_string(), data_id);
         }
@@ -1945,8 +1920,7 @@ impl CodeGenerator {
                 }
             }
 
-            self.module
-                .define_data(data_id, &desc)
+            self.define_data_body(data_id, &desc)
                 .map_err(|e| CodegenError::CraneliftError(e.to_string()))?;
 
             self.vtable_data.insert(vt.data_name.clone(), data_id);
@@ -1998,8 +1972,7 @@ impl CodeGenerator {
         fb.ins().return_(&results);
         fb.finalize();
 
-        self.module
-            .define_function(func_id, &mut self.ctx)
+        self.define_function_body(func_id)
             .map_err(|e| CodegenError::CraneliftError(format!("{:?}", e)))?;
         self.load_self_thunks.insert(name, func_id);
         Ok(func_id)
@@ -2168,8 +2141,7 @@ impl CodeGenerator {
         };
 
         // Define the function in the module
-        self.module
-            .define_function(body_id, &mut self.ctx)
+        self.define_function_body(body_id)
             .map_err(|e| CodegenError::CraneliftError(format!("{:?}", e)))?;
 
         // Collect debug info (srclocs, variables, inline regions)
@@ -2183,6 +2155,13 @@ impl CodeGenerator {
                 ) {
                     self.debug_srclocs.push(info);
                 }
+            }
+        }
+
+        if let Some(capture) = &mut self.capture {
+            capture.places.insert(body_id, srclocs.into_spans());
+            if let Some(regions) = self.inline_regions.get(&mir_fn.name) {
+                capture.inlined.insert(body_id, regions.clone());
             }
         }
 
@@ -2236,8 +2215,7 @@ impl CodeGenerator {
         b.ins().return_(&results);
         b.finalize();
 
-        self.module
-            .define_function(func_id, &mut self.ctx)
+        self.define_function_body(func_id)
             .map_err(|e| CodegenError::CraneliftError(format!("{:?}", e)))?;
         Ok(())
     }
@@ -2419,8 +2397,7 @@ impl CodeGenerator {
         fn_builder.ins().return_(&[]);
         fn_builder.finalize();
 
-        self.module
-            .define_function(main_id, &mut self.ctx)
+        self.define_function_body(main_id)
             .map_err(|e| CodegenError::CraneliftError(format!("{:?}", e)))?;
 
         Ok(())
@@ -2531,8 +2508,7 @@ impl CodeGenerator {
 
         fn_builder.finalize();
 
-        self.module
-            .define_function(main_id, &mut self.ctx)
+        self.define_function_body(main_id)
             .map_err(|e| CodegenError::CraneliftError(format!("{:?}", e)))?;
 
         Ok(())
@@ -2619,10 +2595,72 @@ impl CodeGenerator {
         fn_builder.ins().return_(&[]);
         fn_builder.finalize();
 
-        self.module
-            .define_function(main_id, &mut self.ctx)
+        self.define_function_body(main_id)
             .map_err(|e| CodegenError::CraneliftError(format!("{:?}", e)))?;
         Ok(())
+    }
+
+    /// A generator that keeps each function's IR rather than compiling it,
+    /// for `finish_interp`.
+    pub fn new_for_interp(build_mode: BuildMode) -> CodegenResult<Self> {
+        let mut gen = Self::new(build_mode)?;
+        gen.capture = Some(Capture::default());
+        Ok(gen)
+    }
+
+    pub(crate) fn define_function_body(
+        &mut self,
+        id: cranelift_module::FuncId,
+    ) -> cranelift_module::ModuleResult<()> {
+        if let Some(capture) = &mut self.capture {
+            capture.functions.insert(id, self.ctx.func.clone());
+            return Ok(());
+        }
+        self.module.define_function(id, &mut self.ctx).map(|_| ())
+    }
+
+    fn define_data_body(
+        &mut self,
+        id: cranelift_module::DataId,
+        desc: &DataDescription,
+    ) -> cranelift_module::ModuleResult<()> {
+        if let Some(capture) = &mut self.capture {
+            capture.data.insert(id, desc.clone());
+            return Ok(());
+        }
+        self.module.define_data(id, desc)
+    }
+
+    /// Every declared function and data object, with the IR or bytes of the
+    /// ones this program defines. Only for a generator from `new_for_interp`.
+    pub fn finish_interp(mut self) -> CodegenResult<crate::ClifProgram> {
+        self.define_origin_files()?;
+        let mut capture = self.capture.take().ok_or_else(|| {
+            CodegenError::CraneliftError("finish_interp on a compiling generator".to_string())
+        })?;
+        let decls = self.module.declarations();
+        let functions = decls
+            .get_functions()
+            .map(|(id, decl)| crate::ClifFunction {
+                name: decl.linkage_name(id).into_owned(),
+                linkage: decl.linkage,
+                signature: decl.signature.clone(),
+                body: capture.functions.remove(&id),
+                places: capture.places.remove(&id).unwrap_or_default(),
+                inlined: capture.inlined.remove(&id).unwrap_or_default(),
+            })
+            .collect();
+        let data = decls
+            .get_data_objects()
+            .map(|(id, decl)| crate::ClifData {
+                name: decl.linkage_name(id).into_owned(),
+                linkage: decl.linkage,
+                writable: decl.writable,
+                tls: decl.tls,
+                body: capture.data.remove(&id),
+            })
+            .collect();
+        Ok(crate::ClifProgram { functions, data, sources: std::mem::take(&mut self.sources) })
     }
 
     /// Emit the final object file. Consumes self because finish() takes ownership.
@@ -2827,6 +2865,12 @@ pub(crate) fn piece_type(kind: rask_mir::c_call::PieceKind) -> cranelift_codegen
 
 /// The object symbol of a program function C doesn't call by name. The `.`
 /// keeps it out of C's namespace.
-pub(crate) fn program_fn_symbol(name: &str) -> String {
+pub fn program_fn_symbol(name: &str) -> String {
     format!("rask_fn.{name}")
+}
+
+/// The program function behind an object symbol: `program_fn_symbol`
+/// undone, or the symbol itself for one C calls by name.
+pub fn program_fn_name(symbol: &str) -> &str {
+    symbol.strip_prefix("rask_fn.").unwrap_or(symbol)
 }

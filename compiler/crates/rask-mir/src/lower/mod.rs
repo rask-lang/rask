@@ -478,6 +478,7 @@ fn const_init_is_literal(init: &Expr, ctx: &MirContext) -> bool {
         &init.kind,
         ExprKind::Int(..) | ExprKind::Float(..) | ExprKind::String(_) | ExprKind::Bytes(_) | ExprKind::Bool(_)
     ) && !ctx.folded.nodes.contains_key(&init.id)
+        && !ctx.typed.is_some_and(|t| t.literal_conversions.contains_key(&init.id))
 }
 
 /// Empty tables, for the fields a caller doesn't have. `'static`, so they
@@ -512,7 +513,7 @@ mod empty {
 impl<'a> MirContext<'a> {
     /// The machine being lowered for.
     pub fn target(&self) -> rask_ast::Target {
-        self.type_defs.target()
+        self.target
     }
 
     /// A context from the checker's and monomorphizer's output.
@@ -566,6 +567,7 @@ impl<'a> MirContext<'a> {
             handle_releases: rask_mono::drop_names::handle_releases(&typed.types),
             // Straight off the checker — never optional.
             type_defs: &typed.types,
+            target: typed.types.target(),
             mutate_self_fns: Some(&typed.mutate_self_fns),
             interface_coercions: &typed.interface_coercions,
             erased_try_errors: &typed.erased_try_errors,
@@ -583,6 +585,7 @@ impl<'a> MirContext<'a> {
             signatures: std::cell::OnceCell::new(),
             // Defaults; the `with_*` below set the ones a caller has.
             folded: empty::folded(),
+            comptime_inline: false,
             package_modules: empty::strings(),
             sources: None,
             interface_methods: HashMap::new(),
@@ -603,6 +606,14 @@ impl<'a> MirContext<'a> {
 
     pub fn with_folded(mut self, folded: &'a Folded) -> Self {
         self.folded = folded;
+        self
+    }
+
+    /// Code run while compiling: it runs on the compiler's own machine, at
+    /// its pointer width, whatever the program is built for.
+    pub fn running_comptime(mut self) -> Self {
+        self.comptime_inline = true;
+        self.target = rask_ast::Target::host();
         self
     }
 
@@ -800,9 +811,16 @@ pub struct MirContext<'a> {
     /// asking about exactly those (#791). This is the declarations as the checker
     /// recorded them — the same thing the interpreter reads off its AST maps.
     pub type_defs: &'a rask_check::TypeTable,
+    /// The machine being lowered for: the checker's, except for code run
+    /// while compiling, which runs on the compiler's own machine.
+    pub target: rask_ast::Target,
     /// Every value computed at compile time. Lowering reads these instead
     /// of lowering the code that would compute them.
     pub folded: &'a Folded,
+    /// Lowering a program that runs while compiling (`rask_compiler::
+    /// comptime_miri`): a `comptime` block is its code, a `comptime if` is an
+    /// `if`, and a literal its type builds calls that type's conversion.
+    pub comptime_inline: bool,
     /// Names of imported external packages — used to recognize cross-package
     /// qualified calls like `pkg.func()` and `pkg.Type` field access.
     pub package_modules: &'a std::collections::HashSet<String>,
@@ -1273,6 +1291,7 @@ impl<'a> MirContext<'a> {
             node_types: NodeMap::of(map),
             type_names: &EMPTY_TYPE_NAMES,
             type_defs: &EMPTY_TYPE_DEFS,
+            target: rask_ast::Target::LP64,
             folded: &EMPTY_FOLDED,
             package_modules: &EMPTY_PACKAGES,
             sources: None,
@@ -1309,6 +1328,7 @@ impl<'a> MirContext<'a> {
             call_targets: NodeMap::of(&EMPTY_TARGETS),
             instance_args: None,
             stand_in: false,
+            comptime_inline: false,
             copy_params: Default::default(),
             type_params: &[],
             owner_bounds: &[],
@@ -8677,6 +8697,8 @@ mod tests {
             node_types: NodeMap::of(&node_types),
             type_names: &type_names,
             type_defs: &empty_type_defs,
+            target: rask_ast::Target::LP64,
+            comptime_inline: false,
             folded: &folded,
             package_modules: &std::collections::HashSet::new(),
             sources: None,
@@ -8788,6 +8810,8 @@ mod tests {
             node_types: NodeMap::of(&node_types),
             type_names: &type_names,
             type_defs: &empty_type_defs,
+            target: rask_ast::Target::LP64,
+            comptime_inline: false,
             folded: &folded,
             package_modules: &std::collections::HashSet::new(),
             sources: None,
@@ -8906,6 +8930,8 @@ mod tests {
             node_types: NodeMap::of(&node_types),
             type_names: &type_names,
             type_defs: &empty_type_defs,
+            target: rask_ast::Target::LP64,
+            comptime_inline: false,
             folded: &folded,
             package_modules: &std::collections::HashSet::new(),
             sources: None,

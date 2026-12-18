@@ -193,6 +193,17 @@ pub enum TypeError {
         available: Vec<String>,
         span: Span,
     },
+    /// `module.name` naming nothing the module has: not a type it exports and
+    /// not a function. It used to type-check as an open variable, and lowering
+    /// then failed with "unresolved variable `module`".
+    #[error("`{module}` has no member `{member}`")]
+    NoSuchModuleMember {
+        module: String,
+        member: String,
+        /// The module's types and functions, for a near-name suggestion.
+        available: Vec<String>,
+        span: Span,
+    },
     /// `module.f(…)` where the module declares `f` without `public`. The
     /// stdlib is its own package, so that member is the module's (#1410).
     #[error("`{module}.{function}` is not public")]
@@ -2348,6 +2359,7 @@ impl TypeError {
             | ArgumentChangedLater { .. }
             | UnimplementedStdlibMethod { .. }
             | NoSuchModuleFunction { .. }
+            | NoSuchModuleMember { .. }
             | PrivateModuleFunction { .. }
             | NotDisplayable { .. }
             | UnboundedTypeParamMethod { .. }

@@ -82,14 +82,8 @@ impl Interpreter {
             }
 
             // --- Command-line arguments ---
-            "args" => {
-                let args_vec: Vec<Value> = self
-                    .cli_args
-                    .iter()
-                    .map(|s| Value::String(Arc::new(Mutex::new(s.clone()))))
-                    .collect();
-                Ok(Value::vec(args_vec))
-            }
+            // The playground runs a program with none.
+            "args" => Ok(Value::vec(vec![])),
 
             // --- Process control ---
             "exit" => {

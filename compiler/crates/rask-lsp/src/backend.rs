@@ -215,8 +215,8 @@ fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOutput {
     // decls flow through resolve/typecheck so hover still works.
 
     // --- Build configuration into `comptime` code (CC1) ---
-    let cfg = rask_comptime::CfgConfig::from_host("debug", vec![]);
-    rask_comptime::apply_cfg(&mut parse_result.decls, &cfg);
+    let cfg = rask_compiler::CfgConfig::from_host("debug", vec![]);
+    rask_compiler::apply_cfg(&mut parse_result.decls, &cfg);
 
     // --- Desugar (operators + default/named args) ---
     let desugared = rask_desugar::desugar(
@@ -262,7 +262,7 @@ fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOutput {
                     .collect()
             })
             .unwrap_or_default();
-        rask_comptime::apply_cfg(&mut sibling_decls, &cfg);
+        rask_compiler::apply_cfg(&mut sibling_decls, &cfg);
         rask_desugar::desugar(
             &mut sibling_decls,
             rask_desugar::Desugaring::Program { stdlib: rask_stdlib::StubRegistry::desugar_declarations() },
@@ -333,7 +333,7 @@ fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOutput {
     if type_errors.is_empty() {
         let modules = rask_compiler::builtin_modules(&parse_result.decls);
         let sources = [(uri.to_file_path().unwrap_or_default(), source.to_string())];
-        for diag in rask_compiler::ownership_diagnostics(&parse_result.decls, &typed, modules, &cfg, &sources) {
+        for diag in rask_compiler::ownership_diagnostics(&parse_result.decls, &typed, modules, &sources) {
             if is_current_file_diagnostic(&diag, &current_file_spans) {
                 diags.push(diag);
             }

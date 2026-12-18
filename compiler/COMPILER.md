@@ -32,11 +32,12 @@ compiler/crates/
 ├── rask-mono/           Stage 6: Eliminate generics
 ├── rask-mir/            Stage 7: Flatten into basic blocks (MIR)
 ├── rask-codegen/        Stage 8: Generate machine code (Cranelift)
-├── rask-interp/         Alternative to 6-8: interpret the AST directly
+├── rask-miri/           Alternative to 8: run MIR against the C runtime (--interp, comptime, build scripts)
+├── rask-interp/         Playground only: interpret the AST, until the runtime runs on wasm
 ├── rask-cli/            The `rask` command—dispatches to everything
 ├── rask-diagnostics/    Error formatting (shared by all stages)
 ├── rask-stdlib/         Built-in type methods (print, Vec, etc.)
-├── rask-comptime/       Compile-time evaluation
+├── rask-comptime/       Playground only: comptime on the AST
 ├── rask-fmt/            Code formatter
 ├── rask-lint/           Linter
 ├── rask-describe/       Public API display

@@ -60,13 +60,7 @@ impl Interpreter {
             Value::Nominal { type_name, .. } => type_name.clone(),
             _ => return None,
         };
-        let conformance_key = self.conformance_method_name(method);
-        let lookup = |ms: &HashMap<String, Arc<FnDecl>>| -> Option<Arc<FnDecl>> {
-            conformance_key
-                .as_ref()
-                .and_then(|k| ms.get(k).cloned())
-                .or_else(|| ms.get(method).cloned())
-        };
+        let lookup = |ms: &HashMap<String, Arc<FnDecl>>| ms.get(method).cloned();
         self.methods
             .get(&type_name)
             .and_then(&lookup)
@@ -480,16 +474,7 @@ impl Interpreter {
             _ => receiver.type_name().to_string(),
         };
 
-        // XC4/XC5: where two packages put the same method on this type, each
-        // block is keyed with the package that wrote it. The running package
-        // decides which one this call means.
-        let conformance_key = self.conformance_method_name(method);
-        let lookup = |ms: &HashMap<String, Arc<FnDecl>>| -> Option<Arc<FnDecl>> {
-            conformance_key
-                .as_ref()
-                .and_then(|k| ms.get(k).cloned())
-                .or_else(|| ms.get(method).cloned())
-        };
+        let lookup = |ms: &HashMap<String, Arc<FnDecl>>| ms.get(method).cloned();
         // Enum struct variants store name as "Shape.Circle" — strip variant to find methods under "Shape"
         let resolved_method = self.methods.get(&type_name)
             .and_then(&lookup)

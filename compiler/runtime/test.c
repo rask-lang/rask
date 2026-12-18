@@ -140,12 +140,15 @@ static void json_print_escaped(const char *s) {
 
 // Every result record starts with the mark the runner passed in
 // RASK_TEST_RECORD_MARK, so the runner can tell records from what the tests
-// print. It is taken out of the environment before any Rask code runs, so a
-// test can't read it, and a program the test starts doesn't inherit it. Run
-// by hand, with no mark, the records are bare JSON lines.
+// print. The runner's entry point takes it out of the environment before any
+// Rask code runs, so a test can't read it, and a program the test starts
+// doesn't inherit it. Run by hand, with no mark, the records are bare JSON
+// lines. Not a load-time constructor: with the runtime compiled into `rask`
+// for the interpreter, that ran once in the compiler, before the runner had
+// set the variable.
 static char *record_mark_value;
 
-__attribute__((constructor)) static void record_mark_take(void) {
+void rask_test_take_record_mark(void) {
     const char *mark = getenv("RASK_TEST_RECORD_MARK");
     record_mark_value = strdup(mark ? mark : "");
     unsetenv("RASK_TEST_RECORD_MARK");
@@ -382,6 +385,7 @@ static int test_run_one(test_fn fn, const char *name) {
 
 // First call of the test runner's entry point, ahead of the module constants.
 void rask_test_start(void) {
+    rask_test_take_record_mark();
 #ifdef RASK_SIM
     sim_start();
 #endif

@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdarg.h>
+#include <pthread.h>
 
 // Status codes, kind tags and encodings shared with the compiler.
 #include "rask_abi.h"
@@ -29,6 +30,11 @@ typedef struct {
     // A block aligned to `align`, a power of two past 16, that `free` takes
     // back. NULL refuses over-aligned types: asking for one panics.
     void *(*alloc_aligned)(int64_t size, int64_t align, void *ctx);
+    // For `RASK_LEAK_CHECK`, an allocator that keeps its own books: how many
+    // of its blocks are live and their bytes, and where they came from, in
+    // place of the stats and `RASK_LEAK_TRACE`'s table. Both NULL or both set.
+    int64_t (*live_blocks)(int64_t *bytes, void *ctx);
+    void  (*report_leaks)(void *ctx);
     void  *ctx;
 } RaskAllocator;
 
@@ -42,6 +48,9 @@ typedef struct {
 
 void  rask_allocator_set(const RaskAllocator *a);
 void  rask_alloc_stats(RaskAllocStats *out);
+// The live blocks by the allocator's own count, when it keeps one: 1 and the
+// count, else 0.
+int   rask_allocator_live(int64_t *count, int64_t *bytes);
 
 // These use the active allocator (default: malloc/free).
 void *rask_alloc(int64_t size);
@@ -111,7 +120,14 @@ void rask_poison_stack(void);
 // `thread` one, and a fiber the `fiber_start` one with its own stack.
 #define RASK_STACK_RESERVE (256 * 1024)
 extern __thread char *rask_stack_limit;
-void rask_stack_guard_main_init(void);
+// How many times its usual size every stack Rask code runs on gets: the
+// threads the runtime starts and the tasks' fibers. 1 natively; the
+// interpreter, which spends far more stack per Rask call, sets more before
+// the program starts.
+void   rask_stack_scale_set(size_t k);
+size_t rask_stack_scale(void);
+// `pthread_create` with the stack scaled.
+int rask_thread_create(pthread_t *thread, void *(*fn)(void *), void *arg);
 void rask_stack_guard_thread_init(void);
 void rask_stack_guard_thread_exit(void);
 // Release a thread's runtime state; the last call a thread makes.
@@ -303,6 +319,7 @@ static inline int rask_owned_guard(const char *elem, const int32_t *entries, int
 // entry decides whether the entries after it apply, so the walk has to be able
 // to skip and cannot be a loop over the single-entry calls above.
 void rask_owned_release_all(char *elem, const int32_t *entries, int64_t count);
+void rask_owned_release(char *elem, int32_t entry);
 // Free a handle through its stdlib type's declared release, by its index in
 // `RASK_HANDLE_RELEASES`. Null handles and unknown indexes do nothing.
 void rask_handle_release(int64_t index, void *handle);
@@ -436,10 +453,14 @@ double math_tan(double x);
 double math_asin(double x);
 double math_acos(double x);
 double math_atan(double x);
+double math_atan2(double y, double x);
 double math_exp(double x);
 double math_ln(double x);
 double math_log2(double x);
 double math_log10(double x);
+double math_hypot(double x, double y);
+double math_to_radians(double degrees);
+double math_to_degrees(double radians);
 double math_fract(double x);
 int8_t math_is_nan(double x);
 int8_t math_is_inf(double x);
@@ -643,6 +664,23 @@ void        rask_print_i128(RaskI128 val);
 void        rask_print_u128(RaskU128 val);
 void        rask_eprint_i128(RaskI128 val);
 void        rask_eprint_u128(RaskU128 val);
+// The print family codegen calls for `print`/`println` (runtime.c).
+void        rask_print_i64(int64_t val);
+void        rask_print_bool(int8_t val);
+void        rask_print_f64(double val);
+void        rask_print_f32(float val);
+void        rask_print_char(int32_t codepoint);
+void        rask_print_u64(uint64_t val);
+void        rask_print_string(const RaskStr *s);
+void        rask_print_newline(void);
+void        rask_eprint_i64(int64_t val);
+void        rask_eprint_bool(int8_t val);
+void        rask_eprint_f64(double val);
+void        rask_eprint_f32(float val);
+void        rask_eprint_char(int32_t codepoint);
+void        rask_eprint_u64(uint64_t val);
+void        rask_eprint_string(const RaskStr *s);
+void        rask_eprint_newline(void);
 void        rask_assert_fail_cmp_i128(RaskI128 left, RaskI128 right,
                                       const char *op, const char *file,
                                       int32_t line, int32_t col);
@@ -1125,6 +1163,11 @@ int32_t     rask_libc_mkdir_or_dir(const char *path, uint32_t mode);
 RaskVec    *rask_file_lines(int64_t file);
 
 // ─── IO module ──────────────────────────────────────────────
+// Raw file-descriptor I/O (runtime.c).
+int64_t     rask_io_open(const char *path, int64_t flags, int64_t mode);
+int64_t     rask_io_close(int64_t fd);
+int64_t     rask_io_read(int64_t fd, void *buf, int64_t len);
+int64_t     rask_io_write(int64_t fd, const void *buf, int64_t len);
 int64_t     rask_io_read_line(RaskStr *out, RaskStr *err_out);
 int64_t     rask_io_write_string(int64_t fd, int64_t str_ptr);
 int64_t     rask_io_std_write_text(int64_t which, int64_t str_ptr);
@@ -1176,11 +1219,6 @@ void    rask_net_remote_addr(RaskStr *out, int64_t fd);
 void    rask_net_local_addr(RaskStr *out, int64_t fd);
 int8_t  rask_net_is_invalid(int64_t handle);
 int8_t  rask_net_is_unresolved(int64_t handle);
-
-// ─── Filesystem metadata ────────────────────────────────────
-int64_t rask_metadata_size(int64_t meta_ptr);
-int64_t rask_metadata_accessed(int64_t meta_ptr);
-int64_t rask_metadata_modified(int64_t meta_ptr);
 
 // ─── Process ────────────────────────────────────────────────
 void    rask_exit(int64_t code);
@@ -1394,6 +1432,15 @@ void rask_check_fail(const char *msg);
 #define RASK_TEST_SKIPPED 2
 int rask_test_call(void (*fn)(void), char **error_msg, int *expects_fail);
 const char *rask_test_record_mark(void);
+// The test and benchmark runners codegen emits (test.c, bench.c).
+void rask_test_start(void);
+// Take RASK_TEST_RECORD_MARK out of the environment; first thing a runner does.
+void rask_test_take_record_mark(void);
+int  rask_test_run(void (*fn)(void), const char *name);
+void rask_test_skip(const char *reason);
+void rask_test_skip_flag(void);
+void rask_test_expect_fail(void);
+void rask_bench_run(void (*fn)(void), const char *name);
 void rask_test_json_escaped(const char *s);
 
 // Claims (type.claims). `claims.input<T>` lowers to a shape of T and a call
@@ -1776,6 +1823,19 @@ void rask_unwind_pop(RaskUnwindRec *rec);
 
 // Drain the whole stack LIFO (ctrl.panic/U1, U6, E2, E3).
 void rask_ensure_run_all(void);
+
+// A panic carried through frames the runtime doesn't see: the interpreter's,
+// which catch each C call's panic (rask_panic_catch) and hand it outward
+// themselves. Each frame notes the head on entry and runs what a panic would
+// have run down to it on the way out; the outermost raises it again.
+void *rask_unwind_head(void);
+void  rask_unwind_run_to(void *head);
+// Release what a panic releases before it unwinds: the print lock and the
+// held accesses, down to the handler.
+void  rask_panic_release_held(void);
+// Raise a caught panic again: `msg` is malloc'd and owned by this call,
+// `located` says it starts with `file:line: `.
+_Noreturn void rask_panic_rethrow(char *msg, int located);
 
 // Park/resume the current thread's stack head (opaque; for fiber workers).
 void *rask_ensure_stack_take(void);

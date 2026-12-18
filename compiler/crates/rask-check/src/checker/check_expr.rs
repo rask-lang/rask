@@ -6094,6 +6094,9 @@ impl TypeChecker {
             if let Some(type_id) = self.module_member_type(object, field) {
                 return Type::Named(type_id);
             }
+            if let Some(ty) = self.no_such_module_member(object, field, span) {
+                return ty;
+            }
             if self.lookup_local(name).is_none() && !self.type_owns_member(name, field) {
                 if let Some(type_id) = self.types.get_type_id(field) {
                     if self.types.get(type_id).is_some() {
@@ -6201,6 +6204,36 @@ impl TypeChecker {
     /// never the program's type of the same name (#1470).
     fn module_member_type(&self, head: &Expr, member: &str) -> Option<rask_types::TypeId> {
         self.types.module_type_id(self.module_named_by(head)?, member)
+    }
+
+    /// `http.Nonexistent`: a field through a stdlib module that names neither
+    /// a type it exports nor a function (those were answered before this).
+    /// Reported here; left open, the name reached lowering as a variable.
+    fn no_such_module_member(&mut self, head: &Expr, member: &str, span: Span) -> Option<Type> {
+        let module = self.module_named_by(head)?;
+        // `env`, `core`, `cfg` have no `.rk` file and are answered by name.
+        if rask_stdlib::modules::is_compiler_module(module) {
+            return None;
+        }
+        let reg = rask_stdlib::StubRegistry::load();
+        let exports = rask_stdlib::modules::exports(module);
+        let mut available: Vec<String> = exports
+            .types
+            .iter()
+            .cloned()
+            .chain(exports.enums.iter().map(|(n, _)| n.clone()))
+            .chain(exports.functions.iter().cloned())
+            .chain(reg.methods(module).iter().filter(|m| m.is_pub && !m.unimplemented).map(|m| m.name.clone()))
+            .collect();
+        available.sort();
+        available.dedup();
+        self.errors.push(TypeError::NoSuchModuleMember {
+            module: module.to_string(),
+            member: member.to_string(),
+            available,
+            span,
+        });
+        Some(Type::Error)
     }
 
     /// The stdlib module `head` names, by what the resolver bound it to: its

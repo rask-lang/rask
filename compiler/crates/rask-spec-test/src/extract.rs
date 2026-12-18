@@ -37,8 +37,6 @@ pub enum Expectation {
     Pending,
     /// Run and verify output matches expected (interpreter + native)
     Run(String),
-    /// Run through interpreter only — escape hatch for unimplemented codegen
-    RunInterpOnly(String),
     /// A `<!-- test: … -->` comment naming something that isn't an annotation.
     ///
     /// Unknown spellings used to return `None`, which is how the extractor says
@@ -174,13 +172,7 @@ fn parse_annotation_multi(lines: &[&str], start: usize) -> Option<(Expectation, 
         let test_spec = content.strip_prefix("test:")?.trim();
 
         // Check for run variants with inline expected output: "run | expected"
-        if test_spec.starts_with("run-interp") {
-            let rest = test_spec.strip_prefix("run-interp").unwrap().trim();
-            if let Some(expected) = rest.strip_prefix("|") {
-                let expected = process_escapes(expected.trim());
-                return Some((Expectation::RunInterpOnly(expected), 1));
-            }
-        } else if test_spec.starts_with("run") {
+        if test_spec.starts_with("run") {
             let rest = test_spec.strip_prefix("run").unwrap().trim();
             if let Some(expected) = rest.strip_prefix("|") {
                 let expected = process_escapes(expected.trim());
@@ -221,11 +213,9 @@ fn parse_annotation_multi(lines: &[&str], start: usize) -> Option<(Expectation, 
     }
 
     let test_spec = first_line_content.strip_prefix("test:")?.trim();
-    let interp_only = match test_spec {
-        "run" => false,
-        "run-interp" => true,
-        other => return Some((Expectation::Invalid(other.to_string()), 1)),
-    };
+    if test_spec != "run" {
+        return Some((Expectation::Invalid(test_spec.to_string()), 1));
+    }
 
     // Collect expected output until -->
     let mut expected_lines = Vec::new();
@@ -234,8 +224,7 @@ fn parse_annotation_multi(lines: &[&str], start: usize) -> Option<(Expectation, 
         let line = lines[i];
         if line.trim() == "-->" {
             let expected = expected_lines.join("\n");
-            let exp = if interp_only { Expectation::RunInterpOnly(expected) } else { Expectation::Run(expected) };
-            return Some((exp, i - start + 1));
+            return Some((Expectation::Run(expected), i - start + 1));
         }
         if line.trim().ends_with("-->") {
             // Last line with content before -->
@@ -244,8 +233,7 @@ fn parse_annotation_multi(lines: &[&str], start: usize) -> Option<(Expectation, 
                 expected_lines.push(content);
             }
             let expected = expected_lines.join("\n");
-            let exp = if interp_only { Expectation::RunInterpOnly(expected) } else { Expectation::Run(expected) };
-            return Some((exp, i - start + 1));
+            return Some((Expectation::Run(expected), i - start + 1));
         }
         expected_lines.push(line);
         i += 1;
@@ -269,13 +257,13 @@ fn is_rask_code_fence(line: &str) -> bool {
 ///
 /// Returns true if the file has `test "..."` blocks, making it eligible for
 /// differential testing via `rask test <file>`.
-/// The reason after a `// test-specs: native may fail` line, when the file
-/// has one: a program whose plain native run fails some of the time on
-/// purpose, such as a race shown off for sim to find. Its native failures are
-/// shown and don't fail the run.
-pub fn native_may_fail(source: &str) -> Option<String> {
+/// The reason after a `// test-specs: may fail` line, when the file has one:
+/// a program whose plain run fails some of the time on purpose, such as a race
+/// shown off for sim to find. Both backends run real threads, so either can
+/// lose the race. Its failures are shown and don't fail the run.
+pub fn may_fail(source: &str) -> Option<String> {
     source.lines().find_map(|line| {
-        let rest = line.trim().strip_prefix("// test-specs: native may fail")?;
+        let rest = line.trim().strip_prefix("// test-specs: may fail")?;
         Some(rest.trim_start_matches(|c: char| c == ':' || c == ',' || c.is_whitespace()).to_string())
     })
 }
@@ -309,10 +297,10 @@ mod tests {
     }
 
     #[test]
-    fn native_may_fail_reads_its_reason() {
-        let src = "// A race.\n//\n// test-specs: native may fail: timing decides\ntest \"t\" {}\n";
-        assert_eq!(native_may_fail(src).as_deref(), Some("timing decides"));
-        assert_eq!(native_may_fail("test \"t\" {}\n"), None);
+    fn may_fail_reads_its_reason() {
+        let src = "// A race.\n//\n// test-specs: may fail: timing decides\ntest \"t\" {}\n";
+        assert_eq!(may_fail(src).as_deref(), Some("timing decides"));
+        assert_eq!(may_fail("test \"t\" {}\n"), None);
     }
 
     fn parse_single(line: &str) -> Option<Expectation> {

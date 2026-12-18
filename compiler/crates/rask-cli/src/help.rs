@@ -65,7 +65,6 @@ pub fn print_usage() {
             ("lex", "<file>", "Print tokens"),
             ("parse", "<file>", "Print the AST"),
             ("resolve", "<file>", "Print resolved symbols"),
-            ("comptime", "<file | dir>", "Evaluate comptime blocks"),
             ("mono", "<file>", "Dump monomorphized functions and layouts"),
             ("mir", "<file>", "Dump MIR"),
         ]),
@@ -690,22 +689,6 @@ pub fn print_typecheck_help() {
     println!("{}", output::section_header("Options:"));
     println!("  {}  Output type information as structured JSON", output::arg("--json"));
     println!("  {}  Print the type table and expression types", output::arg("--verbose, -v"));
-}
-
-pub fn print_comptime_help() {
-    println!("{}", output::section_header("Comptime"));
-    println!();
-    println!("Evaluate compile-time blocks in Rask source files.");
-    println!("Accepts a single file or a directory.");
-    println!("Runs comptime blocks and displays their results.");
-    println!();
-    println!("{}: {} {} {}", "Usage".yellow(),
-        output::command("rask"),
-        output::command("comptime"),
-        output::arg("<file.rk | dir>"));
-    println!();
-    println!("{}", output::section_header("Options:"));
-    println!("  {}  Output comptime results as structured JSON", output::arg("--json"));
 }
 
 pub fn print_unsafe_help() {

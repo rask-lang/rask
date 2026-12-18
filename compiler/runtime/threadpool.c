@@ -176,7 +176,7 @@ static void start_workers(int64_t worker_count) {
             continue;
         }
 #endif
-        if (pthread_create(&g_pool.workers[i], NULL, pool_worker, NULL) != 0) {
+        if (rask_thread_create(&g_pool.workers[i], pool_worker, NULL) != 0) {
             g_pool.worker_count = i;
             break;
         }

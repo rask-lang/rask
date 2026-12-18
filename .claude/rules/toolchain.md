@@ -17,9 +17,9 @@ Releases: https://github.com/rask-lang/rask/releases
 
 **Native is the default everywhere.** `--interp` opts out. `rask test --native`
 is accepted and does nothing, so a bug "reproduced on the interpreter" with it
-was native all along. When the backends disagree, the interpreter says what the
-answer should be; it isn't what ships. A native crash, SIGILL, flake or
-divergence: the `debug-native` skill.
+was native all along. `--interp` runs the same MIR as native, so a
+disagreement is in codegen or a runtime call; a lowering bug shows on both. A
+native crash, SIGILL, flake or divergence: the `debug-native` skill.
 
 ## Things that waste time
 

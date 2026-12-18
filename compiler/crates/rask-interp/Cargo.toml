@@ -8,7 +8,6 @@ edition.workspace = true
 rask-diagnostics = { path = "../rask-diagnostics" }
 rask-ast = { path = "../rask-ast" }
 rask-c-parse = { path = "../rask-c-parse" }
-rask-comptime = { path = "../rask-comptime" }
 rask-lexer = { path = "../rask-lexer" }
 rask-parser = { path = "../rask-parser" }
 rask-types = { path = "../rask-types" }
@@ -31,10 +30,10 @@ unicode-width = "0.2"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# Compiles the runtime's math.c and CORE-MATH so both backends compute the
-# same float bits (build.rs).
-[build-dependencies]
-cc = "1"
+# The runtime's math.c and CORE-MATH, so both backends compute the same float
+# bits (float_math.rs).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rask-runtime-sys = { path = "../rask-runtime-sys" }
 
 [dev-dependencies]
 rask-desugar = { path = "../rask-desugar" }

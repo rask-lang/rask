@@ -126,6 +126,11 @@ void rask_stack_guard_fiber_start(char *lo, char *hi) {
     started_hi = hi;
 }
 
+// Fiber stacks are their native size here; only `rask run --interp` scales them.
+size_t rask_stack_scale(void) {
+    return 1;
+}
+
 // Deep enough to use a good part of the stack, shallow enough for 1 MiB.
 static int recurse(int n) {
     volatile char pad[256];

@@ -211,13 +211,13 @@ pub fn build_cfg(
     target: Option<&str>,
     profile: &str,
     features: Vec<String>,
-) -> Result<rask_comptime::CfgConfig, String> {
+) -> Result<rask_compiler::CfgConfig, String> {
     let Some(t) = target else {
-        return Ok(rask_comptime::CfgConfig::from_host(profile, features));
+        return Ok(rask_compiler::CfgConfig::from_host(profile, features));
     };
     let (arch, os) = rask_codegen::targets::arch_and_os(t)?;
     let env = rask_codegen::targets::target_env(t)?;
-    Ok(rask_comptime::CfgConfig::for_target(&arch, &os, &env, profile, features))
+    Ok(rask_compiler::CfgConfig::for_target(&arch, &os, &env, profile, features))
 }
 
 // ─── Runtime object cache ────────────────────────────────────────────────
@@ -515,6 +515,36 @@ pub fn link_executable_with(
         return Err(msg);
     }
 
+    Ok(())
+}
+
+/// Compile `sources`, C the program calls that no library provides
+/// (`rask_compiler::emit::Interp::c_companions`), into a shared library at
+/// `lib`, for the interpreter to load beside the program.
+pub fn shared_companions(sources: &[String], lib: &Path) -> Result<(), String> {
+    let runtime_dir = find_runtime_dir()?;
+    let config = TargetConfig::for_target(None, &runtime_dir, false)?;
+    let mut srcs = Vec::new();
+    for (i, src) in sources.iter().enumerate() {
+        let path = lib.with_extension(format!("{i}.c"));
+        std::fs::write(&path, src).map_err(|e| format!("writing {}: {}", path.display(), e))?;
+        srcs.push(path);
+    }
+    let out = process::Command::new(&config.cc)
+        .args(&config.cc_args)
+        .args(profile_cflags(false))
+        .args(["-shared", "-fPIC", "-o"])
+        .arg(lib)
+        .args(&srcs)
+        .output()
+        .map_err(|e| format!("failed to run {}: {}", config.cc, e));
+    for src in &srcs {
+        let _ = std::fs::remove_file(src);
+    }
+    let out = out?;
+    if !out.status.success() {
+        return Err(format!("compiling the C beside the program failed:\n{}", String::from_utf8_lossy(&out.stderr)));
+    }
     Ok(())
 }
 

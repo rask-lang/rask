@@ -221,11 +221,6 @@ impl Interpreter {
                 }
                 DeclKind::Impl(impl_decl) => {
                     let base_name = impl_decl.target_ty.name().unwrap_or_default();
-                    // XC5: where another package declares the same method on
-                    // this type, the package goes in the key — otherwise the
-                    // second block read overwrites the first and one library
-                    // runs the other's body.
-                    let suffix = self.conformance_disambiguation.get(&decl.id).cloned();
                     let header = impl_decl.target_ty.args().to_vec();
                     if !header.is_empty() {
                         for method in &impl_decl.methods {
@@ -251,13 +246,7 @@ impl Interpreter {
                                 )
                             })
                             .unwrap_or_else(|| method.name.clone());
-                        // XC5 on top of that: two packages can put the same
-                        // method on one type, and the applied argument doesn't
-                        // tell those apart either.
-                        let key = match &suffix {
-                            Some(pkg) => rask_types::conformance_symbol(&name, pkg),
-                            None => name,
-                        };
+                        let key = name;
                         type_methods.insert(key, Arc::new(method.clone()));
                     }
                 }
@@ -487,7 +476,6 @@ impl Interpreter {
 
     /// Run a single test block with isolation and check-continuation.
     pub(super) fn run_single_test(&mut self, name: &str, body: &[Stmt]) -> TestResult {
-        let start = crate::Stopwatch::start();
         let mut errors: Vec<String> = Vec::new();
         let mut ensures: Vec<super::call::Scheduled> = Vec::new();
         let mut skipped: Option<String> = None;
@@ -596,7 +584,6 @@ impl Interpreter {
         TestResult {
             name: name.to_string(),
             passed,
-            duration: start.elapsed(),
             errors,
             skipped,
             output,
@@ -605,7 +592,6 @@ impl Interpreter {
 
     /// Run an @test function.
     pub(super) fn run_test_function(&mut self, func: &FnDecl) -> TestResult {
-        let start = crate::Stopwatch::start();
         let mut errors: Vec<String> = Vec::new();
         let mut skipped: Option<String> = None;
         let mut expect_fail = false;
@@ -656,116 +642,19 @@ impl Interpreter {
         TestResult {
             name: func.name.clone(),
             passed,
-            duration: start.elapsed(),
             errors,
             skipped,
             output,
         }
     }
 
-    /// Run a single benchmark with warmup and auto-calibrated iterations.
-    ///
-    /// Where there is no clock — the browser playground — there is nothing to
-    /// calibrate against and nothing to report, so the body runs once and the
-    /// numbers come back zero. Running it is still worth something: the
-    /// playground's job with a `benchmark` block is to show it executes, and
-    /// calibrating against a stopped clock would spin to the 10,000-iteration
-    /// ceiling to measure nothing.
+    /// Run a benchmark body once. The playground has no clock, so there is
+    /// nothing to time; it shows the body runs, or why it doesn't.
     pub(super) fn run_single_benchmark(&mut self, name: &str, body: &[Stmt]) -> BenchmarkResult {
-        // Timings for a body that didn't finish measure how long it took to
-        // fail, so a failure ends the run and carries the reason instead. Every
-        // pass used to discard its result (#1182).
-        let failed = |name: &str, e: crate::RuntimeDiagnostic| BenchmarkResult {
-            name: name.to_string(),
-            iterations: 0,
-            total: std::time::Duration::ZERO,
-            min: std::time::Duration::ZERO,
-            max: std::time::Duration::ZERO,
-            mean: std::time::Duration::ZERO,
-            median: std::time::Duration::ZERO,
-            error: Some(e.error.to_string()),
-        };
-
-        if !crate::has_clock() {
-            self.env.push_scope();
-            let outcome = self.exec_stmts(body);
-            self.env.pop_scope();
-            if let Err(e) = outcome {
-                return failed(name, e);
-            }
-            return BenchmarkResult {
-                name: name.to_string(),
-                iterations: 1,
-                total: std::time::Duration::ZERO,
-                min: std::time::Duration::ZERO,
-                max: std::time::Duration::ZERO,
-                mean: std::time::Duration::ZERO,
-                median: std::time::Duration::ZERO,
-                error: None,
-            };
-        }
-
-        // Warmup: 3 iterations. A body that fails fails here, before any clock
-        // has started — which is the cheapest place to find out.
-        for _ in 0..3 {
-            self.env.push_scope();
-            let outcome = self.exec_stmts(body);
-            self.env.pop_scope();
-            if let Err(e) = outcome {
-                return failed(name, e);
-            }
-        }
-
-        // Calibrate: find iteration count that takes >100ms total
-        let mut iterations: u64 = 10;
-        loop {
-            let start = crate::Stopwatch::start();
-            for _ in 0..iterations {
-                self.env.push_scope();
-                let outcome = self.exec_stmts(body);
-                self.env.pop_scope();
-                if let Err(e) = outcome {
-                    return failed(name, e);
-                }
-            }
-            let elapsed = start.elapsed();
-            if elapsed.as_millis() >= 100 || iterations >= 10_000 {
-                break;
-            }
-            iterations *= 2;
-        }
-
-        // Measure
-        let mut timings: Vec<std::time::Duration> = Vec::with_capacity(iterations as usize);
-        for _ in 0..iterations {
-            self.env.push_scope();
-            let start = crate::Stopwatch::start();
-            let outcome = self.exec_stmts(body);
-            let elapsed = start.elapsed();
-            self.env.pop_scope();
-            if let Err(e) = outcome {
-                return failed(name, e);
-            }
-            timings.push(elapsed);
-        }
-
-        timings.sort();
-        let total: std::time::Duration = timings.iter().sum();
-        let min = timings[0];
-        let max = timings[timings.len() - 1];
-        let mean = total / iterations as u32;
-        let median = timings[timings.len() / 2];
-
-        BenchmarkResult {
-            name: name.to_string(),
-            iterations,
-            total,
-            min,
-            max,
-            mean,
-            median,
-            error: None,
-        }
+        self.env.push_scope();
+        let outcome = self.exec_stmts(body);
+        self.env.pop_scope();
+        BenchmarkResult { name: name.to_string(), error: outcome.err().map(|e| e.error.to_string()) }
     }
 }
 
@@ -813,38 +702,20 @@ mod tests {
         }
     }
 
-    /// #1182: every pass discarded its result, so a body that failed still
-    /// produced min/max/mean/median — timings for how long it took to fail.
-    /// The CLI can't reach this path (it only falls back to the interpreter
-    /// when native won't *build*), so it's pinned here.
+    /// A failing body says why. Every timing pass used to discard its result,
+    /// so a failure read as a measurement (#1182).
     #[test]
-    fn a_failing_body_carries_its_error_and_no_timings() {
+    fn a_failing_body_carries_its_error() {
         let mut interp = super::super::Interpreter::new();
         let result = interp.run_single_benchmark("boom", &[divide_by_zero()]);
-
         let err = result.error.expect("a body that fails has to say so");
-        assert!(
-            err.contains("division by zero"),
-            "should carry the reason, got {:?}",
-            err,
-        );
-        assert_eq!(result.iterations, 0, "nothing completed, so nothing was measured");
-        assert_eq!(result.total, std::time::Duration::ZERO);
-        assert_eq!(result.median, std::time::Duration::ZERO);
+        assert!(err.contains("division by zero"), "should carry the reason, got {err:?}");
     }
 
-    /// The other half: a body that works still reports, and reports nothing
-    /// wrong. Without this the fix could be "always report an error".
     #[test]
     fn a_working_body_reports_no_error() {
         let mut interp = super::super::Interpreter::new();
-        let body = vec![Stmt {
-            id: NodeId(0),
-            kind: StmtKind::Expr(int(1)),
-            span: sp(),
-        }];
-        let result = interp.run_single_benchmark("fine", &body);
-        assert!(result.error.is_none(), "a body that works reports nothing wrong");
-        assert!(result.iterations > 0, "and it measured something");
+        let body = vec![Stmt { id: NodeId(0), kind: StmtKind::Expr(int(1)), span: sp() }];
+        assert!(interp.run_single_benchmark("fine", &body).error.is_none());
     }
 }

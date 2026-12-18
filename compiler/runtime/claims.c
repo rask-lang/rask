@@ -449,7 +449,9 @@ void rask_claim_step(void) {
 // unused digits, so the walk can be longer than the domain it covers.
 #define MAX_WALK (1LL << 20)
 
-// Read before sim seals the environment (sim/B4).
+// Read by `rask_claim_start`, before sim seals the environment (sim/B4) and
+// before any Rask code runs. Not a load-time constructor, for the reason
+// `rask_test_take_record_mark` gives.
 static int64_t cfg_samples = DEFAULT_SAMPLES;
 static int64_t cfg_shrink_claim = -1;
 static int64_t cfg_shrink_input = -1;
@@ -457,7 +459,7 @@ static char   *cfg_shrink_path;
 static uint64_t cfg_seed_offset;
 static char    *cfg_only;   // ",2,5,": run only these claims; NULL runs all
 
-__attribute__((constructor)) static void claim_config_take(void) {
+static void claim_config_take(void) {
     const char *n = getenv("RASK_CLAIM_SAMPLES");
     if (n && *n) cfg_samples = strtoll(n, NULL, 10);
     // `<claim>:<input>:<path>`: run only that claim, on the candidates in
@@ -613,6 +615,8 @@ static int64_t run_candidates(void (*fn)(void), const char *name, uint64_t seed,
 }
 
 void rask_claim_start(void) {
+    claim_config_take();
+    rask_test_take_record_mark();
 #ifdef RASK_SIM
     rask_sim_begin(0, 10000000);
 #endif

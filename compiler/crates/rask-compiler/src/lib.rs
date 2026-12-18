@@ -40,11 +40,23 @@ pub mod c_macros;
 mod variadic;
 pub mod package_scope;
 pub mod runners;
+#[cfg(target_arch = "wasm32")]
 mod comptime_aggregate;
+#[cfg(target_arch = "wasm32")]
+mod comptime_ast;
 mod comptime_eval;
+#[cfg(not(target_arch = "wasm32"))]
+mod callable;
+#[cfg(not(target_arch = "wasm32"))]
+pub use callable::{Callable, Reach};
+#[cfg(not(target_arch = "wasm32"))]
+mod comptime_miri;
+#[cfg(not(target_arch = "wasm32"))]
+mod comptime_read;
 
 // Re-export key types so callers don't need direct deps on pipeline crates.
-pub use rask_comptime::CfgConfig;
+mod cfg;
+pub use cfg::{apply_cfg, CfgConfig, CfgFolds};
 pub use rask_effects::{EffectMap, EffectWarning};
 pub use rask_mir::{ComptimeGlobalMeta, Folded};
 pub use rask_mono::MonoProgram;
@@ -215,22 +227,6 @@ pub fn source_map(source_files: &[(PathBuf, String)]) -> rask_ast::SourceMap {
         map.push(path.to_string_lossy(), text.as_str());
     }
     map
-}
-
-/// Ready an interpreter to run what `result` checked: the same `cfg`, the
-/// checker's tables, the source for diagnostics, and the packages.
-///
-/// Every tool that runs a program on the interpreter calls this. Each used to
-/// do it by hand, and the copies drifted: the benchmark runner skipped the
-/// `cfg` and the source, and `rask run --interp` and the manifest loader used
-/// the host's `cfg` whatever the check was for.
-pub fn prepare_interpreter(interp: &mut rask_interp::Interpreter, result: &CheckResult) {
-    interp.inject_cfg(&result.cfg);
-    interp.adopt_checker_tables(&result.typed);
-    interp.set_sources(source_map(&result.source_files));
-    if !result.package_names.is_empty() {
-        interp.register_packages(&result.package_names);
-    }
 }
 
 // ============================================================================
@@ -490,13 +486,39 @@ const BUILD_SCRIPT_PRELUDE: &str = "import build.{BuildContext, BuildError}";
 /// (struct.build/BL1): the package's code may need what the script
 /// generates, so it can't be part of this check. The build module is in
 /// scope without an import (BL4).
+///
+/// The script is checked with [`BUILD_SCRIPT_DRIVER`] beside it, which is
+/// what `rask build` calls. The driver names the script's `build`, so a
+/// script without one, or with another shape, fails there; that's reported
+/// as what the script lacks, not as the driver's mistake.
 pub fn check_build_script(path: &Path, source: &str, config: &CompilerConfig) -> PipelineOutput<CheckResult> {
     let mut exports: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let files = [(path.to_path_buf(), source.to_string())];
+    let driver_path = path.with_file_name("<build driver>");
+    let files = [(path.to_path_buf(), source.to_string()), (driver_path, BUILD_SCRIPT_DRIVER.to_string())];
     let mut out = check_loaded_scoped(&files, config, &mut exports, Some(BUILD_SCRIPT_PRELUDE));
     package_scope::unqualify_diagnostics(&mut out.diagnostics, &exports);
+    let in_driver = |d: &Diagnostic| d.primary_span().is_some_and(|s| s.file_id == 1);
+    if out.diagnostics.iter().any(|d| d.severity == rask_diagnostics::Severity::Error && in_driver(d)) {
+        out.diagnostics.retain(|d| !in_driver(d));
+        out.diagnostics.push(
+            Diagnostic::error("`build.rk` has no `func build(ctx: BuildContext) -> void or Error`")
+                .with_code("E0988")
+                .with_help("`rask build` calls the script's `build` with the package's context; declare it with this signature"),
+        );
+        out.result = None;
+    }
     out
 }
+
+/// The function `rask build` calls, checked with the script: strings in, the
+/// script's record out (`BuildContext.run_script`).
+pub const BUILD_SCRIPT_ENTRY: &str = "rask_build_main";
+
+const BUILD_SCRIPT_DRIVER: &str = "\
+func rask_build_main(package_name: string, package_version: string, package_dir: string, profile: string, target: string, host: string, gen_dir: string, out_dir: string, step_dir: string) -> string {
+    return BuildContext.run_script(build, package_name, package_version, package_dir, profile, target, host, gen_dir, out_dir, step_dir)
+}
+";
 
 /// The warnings about the program as written: W1 (unused imports) and W4
 /// (unreachable code). Each is the first template round's, since a later
@@ -505,7 +527,7 @@ pub fn check_build_script(path: &Path, source: &str, config: &CompilerConfig) ->
 /// makes the next copy look dead. And each reads past the `comptime if cfg.*`
 /// branches this target folded away, because the source holds every target's.
 struct WrittenWarnings<F: Fn(u16) -> bool> {
-    folds: rask_comptime::CfgFolds,
+    folds: CfgFolds,
     /// Whether a file is the program's own. A dependency's warnings are its
     /// author's to hear about.
     ours: F,
@@ -514,7 +536,7 @@ struct WrittenWarnings<F: Fn(u16) -> bool> {
 }
 
 impl<F: Fn(u16) -> bool> WrittenWarnings<F> {
-    fn new(folds: rask_comptime::CfgFolds, ours: F) -> Self {
+    fn new(folds: CfgFolds, ours: F) -> Self {
         WrittenWarnings { folds, ours, unused_imports: None, unreachable: None }
     }
 
@@ -659,7 +681,7 @@ fn check_loaded_scoped(
     package_scope::expand_stdlib_globs(&mut parse_result.decls);
 
     // --- Build configuration into `comptime` code (CC1) ---
-    let folds = rask_comptime::apply_cfg(&mut parse_result.decls, &config.cfg);
+    let folds = apply_cfg(&mut parse_result.decls, &config.cfg);
 
     // --- Desugar (accumulate errors, continue) ---
     let desugared = rask_desugar::desugar(
@@ -758,12 +780,12 @@ fn check_loaded_scoped(
 
     // --- Comptime folds (CT1) and comptime tests (T11) ---
     if !diags.iter().any(|d| matches!(d.severity, Severity::Error)) {
-        diags.extend(comptime_diagnostics_for(&parse_result.decls, &typed, &config.cfg));
+        diags.extend(comptime_diagnostics_for(&parse_result.decls, &typed, builtin_modules(&parse_result.decls), &source_files));
     }
 
     // --- Ownership verdict, on MIR ---
     if !diags.iter().any(|d| matches!(d.severity, Severity::Error)) {
-        diags.extend(ownership_diagnostics(&parse_result.decls, &typed, builtin_modules(&parse_result.decls), &config.cfg, &source_files));
+        diags.extend(ownership_diagnostics(&parse_result.decls, &typed, builtin_modules(&parse_result.decls), &source_files));
     }
 
     drop_stdlib_cascade(&mut diags);
@@ -808,7 +830,7 @@ fn name_template_instances(diags: &mut [Diagnostic], instances: &[(Span, String)
 }
 
 /// What a failed monomorphization tells the programmer.
-fn mono_error_diagnostic(e: &rask_mono::MonomorphizeError) -> Diagnostic {
+pub(crate) fn mono_error_diagnostic(e: &rask_mono::MonomorphizeError) -> Diagnostic {
     match e {
         rask_mono::MonomorphizeError::InstantiationTooDeep { .. } => Diagnostic::error(e.to_string())
             .with_code("E0927")
@@ -895,13 +917,12 @@ fn has_comptime_length(decls: &[Decl]) -> bool {
 fn comptime_diagnostics_for(
     decls: &[Decl],
     typed: &rask_check::TypedProgram,
-    cfg: &CfgConfig,
+    package_modules: HashSet<String>,
+    source_files: &[(PathBuf, String)],
 ) -> Vec<Diagnostic> {
-    // T11 tests need neither typecheck output nor monomorphization — the AST
-    // interpreter runs them straight off the decls.
-    let mut diags = evaluate_comptime_tests(decls, typed, Some(cfg));
-
-    if !comptime_eval::has_comptime(decls, typed) && !has_comptime_length(decls) {
+    let mut diags = Vec::new();
+    let has_comptime_test = decls.iter().any(|d| matches!(&d.kind, DeclKind::Test(t) if t.is_comptime));
+    if !comptime_eval::has_comptime(decls, typed) && !has_comptime_length(decls) && !has_comptime_test {
         return diags;
     }
     // `Roots::Analysis`, not `Roots::Main`: a file of `test` blocks
@@ -929,7 +950,7 @@ fn comptime_diagnostics_for(
         // stays quiet about them rather than reporting them twice.
         Err(_) => return diags,
     };
-    diags.extend(fold_comptime(decls, typed, &mono, Some(cfg)).1);
+    diags.extend(fold_comptime(&layout_decls, typed, &mono, &package_modules, &source_map(source_files), true).1);
     diags
 }
 
@@ -946,7 +967,6 @@ pub fn ownership_diagnostics(
     decls: &[Decl],
     typed: &TypedProgram,
     package_modules: HashSet<String>,
-    cfg: &CfgConfig,
     source_files: &[(PathBuf, String)],
 ) -> Vec<Diagnostic> {
     let mut decls = runners::with_every_entry(decls);
@@ -960,8 +980,8 @@ pub fn ownership_diagnostics(
         Ok(mono) => mono,
         Err(e) => return vec![mono_error_diagnostic(&e)],
     };
-    let (folded, _) = fold_comptime(&decls, typed, &mono, Some(cfg));
     let sources = source_map(source_files);
+    let (folded, _) = fold_comptime(&decls, typed, &mono, &package_modules, &sources, false);
     let input = emit::BackEnd {
         mono: &mono,
         typed,
@@ -1225,7 +1245,7 @@ fn check_package_scoped(
 
     // --- Build configuration into `comptime` code (CC1) ---
     // After the merge, so a dependency's `comptime if` is settled too.
-    let folds = rask_comptime::apply_cfg(&mut pkg_ctx.all_decls, &config.cfg);
+    let folds = apply_cfg(&mut pkg_ctx.all_decls, &config.cfg);
     if diags.iter().any(|d| d.severity == Severity::Error) {
         return PipelineOutput::fail_with_sources(diags, source_files);
     }
@@ -1392,13 +1412,13 @@ fn check_package_scoped(
 
     // --- Comptime folds (CT1) and comptime tests (T11) ---
     if !diags.iter().any(|d| matches!(d.severity, Severity::Error)) {
-        diags.extend(comptime_diagnostics_for(&pkg_ctx.all_decls, &typed, &config.cfg));
+        diags.extend(comptime_diagnostics_for(&pkg_ctx.all_decls, &typed, builtin_modules(&pkg_ctx.all_decls), &source_files));
     }
 
     // --- Ownership verdict, on MIR ---
     if !diags.iter().any(|d| matches!(d.severity, Severity::Error)) {
         let modules = builtin_modules(&pkg_ctx.all_decls);
-        diags.extend(ownership_diagnostics(&pkg_ctx.all_decls, &typed, modules, &config.cfg, &source_files));
+        diags.extend(ownership_diagnostics(&pkg_ctx.all_decls, &typed, modules, &source_files));
     }
 
     drop_stdlib_cascade(&mut diags);
@@ -1470,7 +1490,7 @@ fn compile_single(
     transform: impl FnOnce(&mut Vec<Decl>, &TypedProgram),
 ) -> PipelineOutput<CompileResult> {
     let check_output = check_single(path, config);
-    finalize_compile(check_output, HashSet::new(), config, transform)
+    finalize_compile(check_output, HashSet::new(), transform)
 }
 
 pub fn compile_package(
@@ -1488,7 +1508,7 @@ pub fn compile_package_with(
 ) -> PipelineOutput<CompileResult> {
     let package_modules = builtin_modules(&pkg_ctx.all_decls);
     let check_output = check_package(pkg_ctx, config);
-    finalize_compile(check_output, package_modules, config, transform)
+    finalize_compile(check_output, package_modules, transform)
 }
 
 /// Fill in the parameter types `type.gradual` let the author leave out.
@@ -1498,7 +1518,7 @@ pub fn compile_package_with(
 /// interpolate an address instead of the string (#905). The checker already
 /// solved it; this copies the answer in, so the declaration says what the
 /// function actually takes.
-fn write_back_inferred_params(decls: &mut [Decl], typed: &TypedProgram) {
+pub(crate) fn write_back_inferred_params(decls: &mut [Decl], typed: &TypedProgram) {
     fn fill(f: &mut rask_ast::decl::FnDecl, typed: &TypedProgram) {
         let Some(solved) = typed.inferred_fn_params.get(&f.name) else {
             return;
@@ -1523,7 +1543,6 @@ fn write_back_inferred_params(decls: &mut [Decl], typed: &TypedProgram) {
 fn finalize_compile(
     check_output: PipelineOutput<CheckResult>,
     package_modules: HashSet<String>,
-    config: &CompilerConfig,
     transform: impl FnOnce(&mut Vec<Decl>, &TypedProgram),
 ) -> PipelineOutput<CompileResult> {
     let diags = check_output.diagnostics;
@@ -1536,7 +1555,7 @@ fn finalize_compile(
     // back half of the pipeline adds its own, and mono in particular names
     // types.
     let qualified = check.qualified_names.clone();
-    let mut out = finalize_compile_inner(check, package_modules, config, transform, diags, pkg_source_files);
+    let mut out = finalize_compile_inner(check, package_modules, transform, diags, pkg_source_files);
     package_scope::unqualify_diagnostics(&mut out.diagnostics, &qualified);
     return out;
 }
@@ -1544,7 +1563,6 @@ fn finalize_compile(
 fn finalize_compile_inner(
     mut check: CheckResult,
     package_modules: HashSet<String>,
-    config: &CompilerConfig,
     transform: impl FnOnce(&mut Vec<Decl>, &TypedProgram),
     mut diags: Vec<Diagnostic>,
     pkg_source_files: Vec<(PathBuf, String)>,
@@ -1592,7 +1610,7 @@ fn finalize_compile_inner(
     // those. Running them again was free only in the sense that a comptime test
     // has no side effects — it still interpreted every body twice on `rask run`
     // and `rask build`.
-    let (folded, ct_diags) = fold_comptime(&check.decls, &check.typed, &mono, Some(&config.cfg));
+    let (folded, ct_diags) = fold_comptime(&check.decls, &check.typed, &mono, &package_modules, &source_map(&pkg_source_files), false);
     // Check folded these same consts a moment ago, so anything it already
     // reported is in `diags` and would print twice. Both passes fold by
     // design — check has to answer "does this compile" without building the
@@ -1626,7 +1644,7 @@ fn finalize_compile_inner(
 
 // The comptime-global evaluator lives in `comptime_eval` — the single source
 // of truth used by both the pipeline (below) and the CLI's test/bench paths.
-pub use crate::comptime_eval::{evaluate_comptime_tests, fold_comptime, interpreter as comptime_interpreter};
+pub use crate::comptime_eval::fold_comptime;
 
 pub(crate) fn is_comptime_init(init: &rask_ast::expr::Expr, comptime_fns: &HashSet<rask_ast::NodeId>, typed: &rask_check::TypedProgram) -> bool {
     use rask_ast::expr::ExprKind;

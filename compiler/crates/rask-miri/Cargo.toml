@@ -1,13 +1,18 @@
+# SPDX-License-Identifier: (MIT OR Apache-2.0)
 [package]
 name = "rask-miri"
 version.workspace = true
 edition = "2021"
+license.workspace = true
 
+# Runs a program by interpreting the Cranelift IR codegen builds for it, over
+# real memory, against the C runtime compiled into the compiler.
 [dependencies]
-rask-mir = { path = "../rask-mir" }
-rask-check = { path = "../rask-check" }
-rask-layout = { path = "../rask-layout" }
-rask-stdlib = { path = "../rask-stdlib" }
-
-[dev-dependencies]
 rask-ast = { path = "../rask-ast" }
+rask-codegen = { path = "../rask-codegen" }
+rask-mir = { path = "../rask-mir" }
+rask-runtime-sys = { path = "../rask-runtime-sys" }
+cranelift-codegen = "0.114"
+cranelift-module = "0.114"
+libffi = "4"
+libc = "0.2"

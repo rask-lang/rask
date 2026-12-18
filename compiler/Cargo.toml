@@ -14,6 +14,7 @@ members = [
     "crates/rask-template",
     "crates/rask-mir",
     "crates/rask-miri",
+    "crates/rask-runtime-sys",
     "crates/rask-codegen",
     "crates/rask-diagnostics",
     "crates/rask-interp",

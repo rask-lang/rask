@@ -287,6 +287,18 @@ fn a_new_project_takes_every_everyday_command_with_no_path() {
     assert!(test.all().contains("double"), "the test should have run:\n{test:?}");
 }
 
+/// The starter `main.rk` prints the project name inside a string literal, so
+/// a name with quotes, a backslash or braces has to come out escaped.
+#[test]
+fn the_starter_program_prints_any_name_as_written() {
+    let dir = TempDir::new();
+    let name = "we{ird} \"app\" \\ x";
+    let init = rask_in(dir.path(), &["init", name]);
+    assert_eq!(init.code, 0, "{init:?}");
+    let run = rask_in(&dir.path().join(name), &["run"]);
+    assert_eq!((run.code, run.stdout.as_str()), (0, format!("Hello from {name}!\n").as_str()), "{run:?}");
+}
+
 /// A folder with `main.rk` and a sub-package directory, and no `rask.toml`,
 /// is a package: `rask run .` built it, but `rask check .` checked each file
 /// alone (`unknown package: pa`) and `rask run . --interp` said

@@ -82,28 +82,6 @@ pub(crate) fn show_diagnostic_multi(
     }
 }
 
-/// Show an error the program hit while running, placed by its span's file id:
-/// in a package, a panic may come from any of its files.
-pub(crate) fn show_runtime_diagnostic(
-    diagnostic: &Diagnostic,
-    source_files: &[(std::path::PathBuf, String)],
-    format: Format,
-) {
-    match format {
-        Format::Human => show_diagnostic_multi(diagnostic, source_files),
-        Format::Json => {
-            let named: Vec<(String, &str)> = source_files
-                .iter()
-                .map(|(path, text)| (path.to_string_lossy().into_owned(), text.as_str()))
-                .collect();
-            let sources = sources_for(&named);
-            let head = named.first().map(|(name, _)| name.as_str()).unwrap_or("");
-            let report = json::to_json_report(std::slice::from_ref(diagnostic), &sources, head, "runtime");
-            println!("{}", json::to_json_string(&report));
-        }
-    }
-}
-
 /// Show multiple diagnostics. In JSON mode, emit a single structured report.
 pub(crate) fn show_diagnostics(
     diagnostics: &[Diagnostic],
@@ -398,18 +376,6 @@ fn main() {
                 process::exit(1);
             }
         }
-        "comptime" => {
-            if cmd_args.contains(&"--help") || cmd_args.contains(&"-h") {
-                help::print_comptime_help();
-                return;
-            }
-            if cmd_args.len() < 3 {
-                eprintln!("{}: missing file or directory argument", output::error_label());
-                eprintln!("{}: {} {} {}", "Usage".yellow(), output::command("rask"), output::command("comptime"), output::arg("<file.rk | dir>"));
-                process::exit(1);
-            }
-            commands::analysis::cmd_comptime(cmd_args[2], format);
-        }
         "unsafe" => {
             if cmd_args.contains(&"--help") || cmd_args.contains(&"-h") {
                 help::print_unsafe_help();
@@ -446,7 +412,7 @@ fn main() {
             if interp {
                 let mut program_args: Vec<String> = vec![file.to_string()];
                 program_args.extend(prog_args.iter().map(|s| s.to_string()));
-                commands::run::cmd_run(file, program_args, format);
+                commands::codegen::cmd_run_interp(file, program_args, format);
             } else if Path::new(file).is_dir() {
                 let profile = if release {
                     "release".to_string()
@@ -666,28 +632,18 @@ fn main() {
                 commands::sim::cmd_test_sim(file, filter, format, opts);
                 return;
             }
-            if interp {
-                // A package directory checks as one program — `check_file`
-                // finds the manifest and merges every package's declarations
-                // — so the interpreter takes the same decl list a single file
-                // gives it. A directory of loose files has no manifest and no
-                // shared namespace, so each one still runs on its own.
-                if p.is_dir() && !rask_resolve::package::is_package_root(p) {
-                    commands::run::cmd_test_files_interp(file, filter, format);
-                } else {
-                    commands::run::cmd_test_interp(file, filter, format);
-                }
-            } else if p.is_dir() {
+            let target = if interp { commands::run::TestTarget::Interp } else { commands::run::TestTarget::Native };
+            if p.is_dir() {
                 // A package directory → single project (all files share types).
                 // Anything else → folder of standalone files; run each
                 // independently so duplicate type names across files don't collide.
                 if rask_resolve::package::is_package_root(p) {
-                    commands::run::cmd_test_project(file, filter, format);
+                    commands::run::cmd_test_project(file, filter, format, target);
                 } else {
-                    commands::run::cmd_test_files_native(file, filter, format);
+                    commands::run::cmd_test_files(file, filter, format, target);
                 }
             } else {
-                commands::run::cmd_test_native(file, filter, format);
+                commands::run::cmd_test_file(file, filter, format, target);
             }
         }
         "benchmark" | "bench" => {

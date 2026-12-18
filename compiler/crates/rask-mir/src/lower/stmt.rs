@@ -1959,6 +1959,9 @@ impl<'a> MirLowerer<'a> {
                         Ok(())
                     }
                     Some(super::FoldedStmt::Ran) => Ok(()),
+                    // Running while compiling: a `comptime if` is an `if`, a
+                    // block is its statements.
+                    None if self.ctx.comptime_inline => self.lower_block(stmts).map(|_| ()),
                     None => Err(LoweringError::InvalidConstruct(
                         "a `comptime` statement reached lowering unsettled: its condition depends on \
                          something only an unrolled `comptime for` knows, and that isn't known here"

@@ -1,99 +1,54 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-
-//! Virtual memory model for the MIR interpreter.
+//! Reading what a comptime run left in memory: the runtime's own accessors
+//! for its strings and collections, so their layout stays the runtime's.
 //!
-//! Stack frames hold locals indexed by LocalId. No heap — comptime
-//! doesn't allow pools, raw pointers, or runtime allocations.
+//! Every function takes an address the caller read out of a loaded program's
+//! data and vouches for: a live value of the named kind.
 
-use rask_mir::{LocalId, MirFunction, MirType};
+use std::ffi::c_void;
 
-use crate::{MiriError, MiriValue};
-
-/// A single stack frame: one per function call.
-pub struct StackFrame {
-    /// Local variable slots, indexed by `LocalId.0`.
-    /// `None` means uninitialized.
-    pub locals: Vec<Option<MiriValue>>,
-    /// Function name (for error messages).
-    pub func_name: String,
-    /// Types of each local (for type-aware operations).
-    pub local_types: Vec<MirType>,
-    /// Ensure cleanup stack: block IDs to execute on scope exit.
-    pub cleanup_stack: Vec<rask_mir::BlockId>,
+extern "C" {
+    fn rask_string_len(s: *const c_void) -> i64;
+    fn rask_string_ptr(s: *const c_void) -> *const u8;
+    fn rask_vec_len(v: *const c_void) -> i64;
+    fn rask_vec_as_ptr(v: *const c_void) -> i64;
+    fn rask_vec_free(v: *mut c_void);
+    fn rask_map_entries(m: *const c_void, voff: i64, stride: i64) -> *mut c_void;
+    pub(crate) fn rask_string_from_bytes(out: *mut c_void, data: *const std::ffi::c_char, len: i64);
+    pub(crate) fn rask_string_free(s: *const c_void);
 }
 
-impl StackFrame {
-    /// Create a frame for the given function, with all locals uninitialized.
-    pub fn new(func: &MirFunction) -> Self {
-        let local_count = func.locals.len();
-        Self {
-            locals: vec![None; local_count],
-            func_name: func.name.clone(),
-            local_types: func.locals.iter().map(|l| l.ty.clone()).collect(),
-            cleanup_stack: Vec::new(),
-        }
+/// The bytes of the string whose 16-byte header is at `header`.
+///
+/// # Safety
+/// `header` is a live `RaskStr`, and the bytes are read before it changes.
+pub unsafe fn string_bytes<'a>(header: usize) -> &'a [u8] {
+    let len = rask_string_len(header as *const c_void) as usize;
+    if len == 0 {
+        return &[];
     }
-
-    /// Read a local. Errors if uninitialized.
-    pub fn get(&self, id: LocalId) -> Result<&MiriValue, MiriError> {
-        let idx = id.0 as usize;
-        self.locals
-            .get(idx)
-            .and_then(|slot| slot.as_ref())
-            .ok_or(MiriError::UninitializedLocal(id))
-    }
-
-    /// Write a local.
-    pub fn set(&mut self, id: LocalId, value: MiriValue) {
-        let idx = id.0 as usize;
-        if idx >= self.locals.len() {
-            self.locals.resize(idx + 1, None);
-        }
-        self.locals[idx] = Some(value);
-    }
-
-    /// Get the type of a local.
-    pub fn local_type(&self, id: LocalId) -> Option<&MirType> {
-        self.local_types.get(id.0 as usize)
-    }
+    std::slice::from_raw_parts(rask_string_ptr(header as *const c_void), len)
 }
 
-/// Call stack: manages nested function calls.
-pub struct CallStack {
-    pub frames: Vec<StackFrame>,
-    /// Maximum call depth (default 256, reasonable for comptime).
-    pub max_depth: usize,
+/// The element buffer and length of the `RaskVec` at `vec`.
+///
+/// # Safety
+/// `vec` is a live `RaskVec`.
+pub unsafe fn vec_parts(vec: usize) -> (usize, usize) {
+    let v = vec as *const c_void;
+    (rask_vec_as_ptr(v) as usize, rask_vec_len(v) as usize)
 }
 
-impl CallStack {
-    pub fn new() -> Self {
-        Self {
-            frames: Vec::new(),
-            max_depth: 256,
-        }
-    }
-
-    pub fn push(&mut self, frame: StackFrame) -> Result<(), MiriError> {
-        if self.frames.len() >= self.max_depth {
-            return Err(MiriError::StackOverflow);
-        }
-        self.frames.push(frame);
-        Ok(())
-    }
-
-    pub fn pop(&mut self) -> Option<StackFrame> {
-        self.frames.pop()
-    }
-
-    pub fn current(&self) -> Result<&StackFrame, MiriError> {
-        self.frames.last().ok_or(MiriError::StackOverflow)
-    }
-
-    pub fn current_mut(&mut self) -> Result<&mut StackFrame, MiriError> {
-        self.frames.last_mut().ok_or(MiriError::StackOverflow)
-    }
-
-    pub fn depth(&self) -> usize {
-        self.frames.len()
-    }
+/// Each entry of the `RaskMap` at `map` as a `(key, value)` tuple of
+/// `stride` bytes with the value at `voff`, handed to `read` as one buffer
+/// and entry count.
+///
+/// # Safety
+/// `map` is a live `RaskMap` whose keys and values fit that tuple.
+pub unsafe fn with_map_entries<R>(map: usize, voff: usize, stride: usize, read: impl FnOnce(usize, usize) -> R) -> R {
+    let entries = rask_map_entries(map as *const c_void, voff as i64, stride as i64);
+    let (ptr, len) = vec_parts(entries as usize);
+    let out = read(ptr, len);
+    rask_vec_free(entries);
+    out
 }

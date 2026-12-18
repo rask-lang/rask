@@ -16,7 +16,7 @@ fn stdlib_bodies_pass_the_ownership_checker() {
     let out = check_source("probe.rk", "func main() {}\n", &config);
     let checked = out.result.expect("an empty program checks");
     let modules = builtin_modules(&checked.decls);
-    let found = ownership_diagnostics(&checked.decls, &checked.typed, modules, &config.cfg, &[]);
+    let found = ownership_diagnostics(&checked.decls, &checked.typed, modules, &[]);
 
     let sources: Vec<(&str, &str, u16)> = rask_stdlib::stubs::stub_sources().collect();
     let place = |span: rask_ast::Span| {

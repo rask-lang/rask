@@ -56,6 +56,24 @@ pub(crate) fn copy_bytes(
 // expression's widths ran out. The operand values can't be in a static message,
 // but the type and its range can, and those are what the reader needs.
 pub(crate) const OV_DIV_ZERO: &str = "division by zero";
+/// How every overflow message starts, codegen's own and the runtime's
+/// operand-carrying ones (`rask_panic_overflow_*` in runtime.c, int128.c).
+const OV_PREFIX: &str = "integer overflow: ";
+/// `rask_panic_shift_amount`.
+const OV_SHIFT_PREFIX: &str = "shift amount ";
+
+/// Which arithmetic check a panic message came from, if any. Comptime reports
+/// these under their own codes (type.overflow/CT1); the messages are written
+/// here and in the runtime, so this is where they're read back.
+pub fn arithmetic_fault(message: &str) -> Option<crate::ArithmeticFault> {
+    if message == OV_DIV_ZERO {
+        Some(crate::ArithmeticFault::DivisionByZero)
+    } else if message.starts_with(OV_PREFIX) || message.starts_with(OV_SHIFT_PREFIX) {
+        Some(crate::ArithmeticFault::Overflow)
+    } else {
+        None
+    }
+}
 /// mem.unsafe, debug-mode safety: a raw-pointer access through null. Worded
 /// as the interpreter words it.
 pub(crate) const PTR_NULL_READ: &str = "null pointer read";
@@ -4765,8 +4783,8 @@ impl<'a> FunctionBuilder<'a> {
                 Self::lower_operand_as_cstr(builder, arg, ctx)?
             } else {
                 let label = match func.name.as_str() {
-                    "todo" => "not yet implemented",
-                    "unreachable" => "entered unreachable code",
+                    "todo" => rask_mir::TODO_PANIC,
+                    "unreachable" => rask_mir::UNREACHABLE_PANIC,
                     _ => "panic",
                 };
                 ctx.string_globals.get(label)

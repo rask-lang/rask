@@ -128,14 +128,15 @@ jobs:
       if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
       run: tests/differential.sh
 
-    # libs/ ships with the toolchain and has its own test blocks, which ran
-    # nowhere. A multi-file package is also the only place file order can
+    # libs/ and the manifest loader ship with the toolchain and have their own
+    # test blocks. A multi-file package is also the only place file order can
     # change what compiles (#1543).
     - name: libs/ package tests (both backends)
       if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
       run: |
-        for d in libs/*/; do
-          (cd "$d" && ../../compiler/target/release/rask test . && ../../compiler/target/release/rask test --interp .)
+        rask="$PWD/compiler/target/release/rask"
+        for d in libs/*/ compiler/crates/rask-manifest/loader/; do
+          (cd "$d" && "$rask" test . && "$rask" test --interp .)
         done
 
   # ── The type x carrier matrix, alone. It builds and runs 267 small programs

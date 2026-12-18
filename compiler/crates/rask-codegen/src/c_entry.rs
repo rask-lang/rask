@@ -265,8 +265,7 @@ impl CodeGenerator {
             CRet::Unsupported => unreachable!("refused by c_entry_signature"),
         }
         b.finalize();
-        self.module
-            .define_function(e.thunk, &mut self.ctx)
+        self.define_function_body(e.thunk)
             .map_err(|err| CodegenError::CraneliftError(format!("C entry: {:?}", err)))?;
         self.module.clear_context(&mut self.ctx);
         Ok(())

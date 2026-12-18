@@ -202,20 +202,4 @@ mod tests {
         let pkg = rask_manifest::load_text(&manifest_text("my \"app\" \\ x", &schema)).unwrap();
         assert_eq!(pkg.name, "my \"app\" \\ x");
     }
-
-    #[test]
-    fn the_starter_program_prints_any_name_as_written() {
-        let name = "we{ird} \"app\" \\ x";
-        let lexed = rask_lexer::Lexer::new(&main_text(name)).tokenize();
-        assert!(lexed.is_ok(), "{:?}", lexed.errors);
-        let mut parsed = rask_parser::Parser::new(lexed.tokens).parse();
-        assert!(parsed.is_ok(), "{:?}", parsed.errors);
-        rask_desugar::desugar(
-            &mut parsed.decls,
-            rask_desugar::Desugaring::Program { stdlib: rask_stdlib::StubRegistry::desugar_declarations() },
-        );
-        let (mut interp, out) = rask_interp::Interpreter::with_captured_output();
-        interp.run(&parsed.decls).unwrap();
-        assert_eq!(out.lock().unwrap().trim_end(), format!("Hello from {name}!"));
-    }
 }

@@ -268,17 +268,24 @@ void rask_leak_check(void) {
         return;
     }
 
-    RaskAllocStats st;
-    rask_alloc_stats(&st);
-    // The allocation count is the verdict, not the byte total. `rask_free`
+    // An allocator keeping its own books counts exactly, bytes included, and
+    // only its own blocks: under the interpreter the stats also hold what the
+    // compiler allocated before the program started.
+    int64_t live_allocs = 0, live_bytes = 0;
+    int exact = rask_allocator_live(&live_allocs, &live_bytes);
+    // Otherwise the allocation count is the verdict, not the byte total. `rask_free`
     // isn't told the size of what it releases, so `bytes_freed` undercounts
     // every free that goes through it — a program that gave everything back
     // still reported "32 bytes never released, in 0 allocations". The count is
     // exact on both sides, so a clean program ends at exactly zero live
     // allocations, and that is what makes this a gate rather than a threshold.
-    int64_t live_allocs = st.alloc_count - st.free_count;
+    if (!exact) {
+        RaskAllocStats st;
+        rask_alloc_stats(&st);
+        live_allocs = st.alloc_count - st.free_count;
+        live_bytes = st.bytes_allocated - st.bytes_freed;
+    }
     if (live_allocs <= 0) return;
-    int64_t live_bytes = st.bytes_allocated - st.bytes_freed;
 
     // `_exit` below skips stdio's flush, and to a pipe stdout is fully
     // buffered: a leaking program's whole output vanished, leaving only the
@@ -287,11 +294,15 @@ void rask_leak_check(void) {
 
     int64_t live_strings = atomic_load_explicit(&rask_string_live_buffers, memory_order_acquire);
     fprintf(stderr,
-            "rask: %lld allocation%s never released (%lld bytes, undercounted)\n",
+            "rask: %lld allocation%s never released (%lld bytes%s)\n",
             (long long)live_allocs,
             live_allocs == 1 ? "" : "s",
-            (long long)live_bytes);
-    if (live_strings > 0) {
+            (long long)live_bytes,
+            exact ? "" : ", undercounted");
+    // The string counter is process-wide like the stats, so it is only told
+    // when the stats are the source; an exact allocator names every block's
+    // line instead.
+    if (!exact && live_strings > 0) {
         fprintf(stderr, "  %lld of them %s a heap string still holding a reference\n",
                 (long long)live_strings, live_strings == 1 ? "is" : "are");
     }

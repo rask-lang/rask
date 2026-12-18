@@ -127,7 +127,6 @@ struct RegisteredProgram {
 pub struct TestResult {
     pub name: String,
     pub passed: bool,
-    pub duration: std::time::Duration,
     pub errors: Vec<String>,
     /// Test was skipped via skip("reason")
     pub skipped: Option<String>,
@@ -137,21 +136,11 @@ pub struct TestResult {
     pub output: String,
 }
 
-/// Result of running a single benchmark.
+/// A benchmark body, run once.
 #[derive(Debug)]
 pub struct BenchmarkResult {
     pub name: String,
-    pub iterations: u64,
-    pub total: std::time::Duration,
-    pub min: std::time::Duration,
-    pub max: std::time::Duration,
-    pub mean: std::time::Duration,
-    pub median: std::time::Duration,
-    /// Why the body stopped, when it did. Every pass used to discard its
-    /// result, so a body that panicked or divided by zero still produced a row
-    /// of min/max/mean/median measuring how long it took to fail — printed next
-    /// to the ones that worked (#1182). There was nowhere to put the reason
-    /// either, which is what this is.
+    /// Why the body stopped, when it did.
     pub error: Option<String>,
 }
 
@@ -228,9 +217,6 @@ pub struct Interpreter {
     /// a job's closure carries off only what it names, and lost it.
     pub(crate) thread_pool: Option<Arc<crate::value::ThreadPoolInner>>,
     /// Command-line arguments passed to the program.
-    pub(crate) cli_args: Vec<String>,
-    /// Build script state (set when running via `run_build`).
-    pub(crate) build_state: Option<crate::build_context::BuildState>,
     /// The program's files by `Span::file_id`, for error origins (ER15) and
     /// panic locations.
     pub(crate) sources: Arc<rask_ast::SourceMap>,
@@ -290,19 +276,8 @@ pub struct Interpreter {
     /// (`["(K, V)"]` for `extend Pairs<(K, V)>`), for a header that has any. A
     /// method call matches them against the receiver's type.
     pub(crate) extend_header_patterns: HashMap<(String, String), Vec<rask_ast::ty::TypeExpr>>,
-    /// XC4/XC5: which package each source file belongs to, and which `extend`
-    /// blocks carry their package in the method name because the block is on a
-    /// type that package doesn't own.
-    ///
-    /// Native puts the package in the symbol; a tree-walker has no symbols, so
-    /// it keys the method the same way and answers a call from whichever
-    /// package is currently executing. Both empty outside a package build.
-    pub(crate) file_packages: HashMap<u16, String>,
-    pub(crate) conformance_disambiguation: HashMap<rask_ast::NodeId, String>,
     /// OR4: each `implements` block's interface by its own name (the checker's).
     pub(crate) conformance_interfaces: HashMap<rask_ast::NodeId, String>,
-    /// The package whose function is running, innermost last.
-    pub(crate) package_stack: Vec<Option<String>>,
     /// OR1: operator calls the checker resolved to a conformance, so `2.0 * m`
     /// runs the `f64 implements Mul<Meters>` body instead of asking the float
     /// layer to multiply a struct.
@@ -637,133 +612,17 @@ impl Interpreter {
     }
 
     pub fn new() -> Self {
-        Self {
-            env: Environment::new(),
-            functions: HashMap::new(),
-            template_copies: HashMap::new(),
-            copies_of: HashMap::new(),
-            function_keys: HashMap::new(),
-            named_functions: HashMap::new(),
-            enums: HashMap::new(),
-            struct_decls: HashMap::new(),
-            union_decls: HashMap::new(),
-            failed_call_span: None,
-            runtime_checks: crate::resource::runtime_checks_enabled(),
-            type_decls: Vec::new(),
-            monomorphized_structs: HashMap::new(),
-            methods: HashMap::new(),
-            nominal_targets: HashMap::new(),
-            transparent_aliases: HashMap::new(),
-            const_facts: Arc::new(HashMap::new()),
-            resource_tracker: ResourceTracker::new(),
-            output_buffer: None,
-            thread_pool: None,
-            cli_args: vec![],
-            build_state: None,
-            sources: Arc::default(),
-            node_types: HashMap::new(),
-            escaping_closures: std::collections::HashSet::new(),
-            ensure_cancels: Arc::new(HashMap::new()),
-            cancelled_ensures: std::collections::HashSet::new(),
-            closure_captures: Default::default(),
-            moving_reads: Default::default(),
-            moved_captures: Default::default(),
-            pending_moves: Vec::new(),
-            task_bound_closures: std::collections::HashSet::new(),
-            generic_closure_captures: Arc::new(HashMap::new()),
-            types: Arc::new(rask_check::TypeTable::default()),
-            call_type_args: Arc::new(HashMap::new()),
-            generic_frames: Vec::new(),
-            returned_depth: None,
-            extend_header_patterns: HashMap::new(),
-            file_packages: HashMap::new(),
-            conformance_disambiguation: HashMap::new(),
-            conformance_interfaces: HashMap::new(),
-            package_stack: Vec::new(),
-            operator_targets: HashMap::new(),
-            pattern_targets: Arc::new(HashMap::new()),
-            literal_conversions: HashMap::new(),
-            conformance_calls: HashMap::new(),
-            call_depth: 0,
-            overflow_unwinding: false,
-            error_wraps: HashMap::new(),
-            try_chain_placement: HashMap::new(),
-            else_binding_types: HashMap::new(),
-            pending_try_step: None,
-            fallback_keeps_shape: std::collections::HashSet::new(),
-            err_returns: std::collections::HashSet::new(),
-            c_macro_calls: HashMap::new(),
-            lent_args: None,
-            yield_stack: Vec::new(),
-        }
+        Self::printing_to(None)
     }
 
-    pub fn with_args(args: Vec<String>) -> Self {
-        Self {
-            env: Environment::new(),
-            functions: HashMap::new(),
-            template_copies: HashMap::new(),
-            copies_of: HashMap::new(),
-            function_keys: HashMap::new(),
-            named_functions: HashMap::new(),
-            enums: HashMap::new(),
-            struct_decls: HashMap::new(),
-            union_decls: HashMap::new(),
-            failed_call_span: None,
-            runtime_checks: crate::resource::runtime_checks_enabled(),
-            type_decls: Vec::new(),
-            monomorphized_structs: HashMap::new(),
-            methods: HashMap::new(),
-            nominal_targets: HashMap::new(),
-            transparent_aliases: HashMap::new(),
-            const_facts: Arc::new(HashMap::new()),
-            resource_tracker: ResourceTracker::new(),
-            output_buffer: None,
-            thread_pool: None,
-            cli_args: args,
-            node_types: HashMap::new(),
-            escaping_closures: std::collections::HashSet::new(),
-            ensure_cancels: Arc::new(HashMap::new()),
-            cancelled_ensures: std::collections::HashSet::new(),
-            closure_captures: Default::default(),
-            moving_reads: Default::default(),
-            moved_captures: Default::default(),
-            pending_moves: Vec::new(),
-            task_bound_closures: std::collections::HashSet::new(),
-            generic_closure_captures: Arc::new(HashMap::new()),
-            types: Arc::new(rask_check::TypeTable::default()),
-            call_type_args: Arc::new(HashMap::new()),
-            generic_frames: Vec::new(),
-            returned_depth: None,
-            extend_header_patterns: HashMap::new(),
-            file_packages: HashMap::new(),
-            conformance_disambiguation: HashMap::new(),
-            conformance_interfaces: HashMap::new(),
-            package_stack: Vec::new(),
-            operator_targets: HashMap::new(),
-            pattern_targets: Arc::new(HashMap::new()),
-            literal_conversions: HashMap::new(),
-            conformance_calls: HashMap::new(),
-            call_depth: 0,
-            overflow_unwinding: false,
-            error_wraps: HashMap::new(),
-            try_chain_placement: HashMap::new(),
-            else_binding_types: HashMap::new(),
-            pending_try_step: None,
-            fallback_keeps_shape: std::collections::HashSet::new(),
-            err_returns: std::collections::HashSet::new(),
-            c_macro_calls: HashMap::new(),
-            build_state: None,
-            sources: Arc::default(),
-            lent_args: None,
-            yield_stack: Vec::new(),
-        }
-    }
-
-    /// Returns interpreter and output buffer reference.
+    /// An interpreter whose output goes to the returned buffer, not stdout.
     pub fn with_captured_output() -> (Self, Arc<Mutex<String>>) {
         let buffer = Arc::new(Mutex::new(String::new()));
-        let interp = Self {
+        (Self::printing_to(Some(buffer.clone())), buffer)
+    }
+
+    fn printing_to(output_buffer: Option<Arc<Mutex<String>>>) -> Self {
+        Self {
             env: Environment::new(),
             functions: HashMap::new(),
             template_copies: HashMap::new(),
@@ -782,10 +641,8 @@ impl Interpreter {
             transparent_aliases: HashMap::new(),
             const_facts: Arc::new(HashMap::new()),
             resource_tracker: ResourceTracker::new(),
-            output_buffer: Some(buffer.clone()),
+            output_buffer,
             thread_pool: None,
-            cli_args: vec![],
-            build_state: None,
             sources: Arc::default(),
             node_types: HashMap::new(),
             escaping_closures: std::collections::HashSet::new(),
@@ -802,10 +659,7 @@ impl Interpreter {
             generic_frames: Vec::new(),
             returned_depth: None,
             extend_header_patterns: HashMap::new(),
-            file_packages: HashMap::new(),
-            conformance_disambiguation: HashMap::new(),
             conformance_interfaces: HashMap::new(),
-            package_stack: Vec::new(),
             operator_targets: HashMap::new(),
             pattern_targets: Arc::new(HashMap::new()),
             literal_conversions: HashMap::new(),
@@ -821,12 +675,11 @@ impl Interpreter {
             c_macro_calls: HashMap::new(),
             lent_args: None,
             yield_stack: Vec::new(),
-        };
-        (interp, buffer)
+        }
     }
 
     /// Turn the scope-exit leak check on or off, whatever `RASK_RUNTIME_CHECKS` said.
-    pub fn set_runtime_checks(&mut self, on: bool) {
+    pub(crate) fn set_runtime_checks(&mut self, on: bool) {
         self.runtime_checks = on;
     }
 
@@ -894,20 +747,6 @@ impl Interpreter {
         }
     }
 
-    /// Supply the checker's static expression types, enabling width-aware
-    /// integer overflow checks (type.overflow). Without this the interpreter
-    /// falls back to unchecked i64 arithmetic.
-    pub fn set_escaping_closures(
-        &mut self,
-        escaping: std::collections::HashSet<rask_ast::NodeId>,
-    ) {
-        self.escaping_closures = escaping;
-    }
-
-    pub fn set_node_types(&mut self, node_types: HashMap<rask_ast::NodeId, rask_types::Type>) {
-        self.node_types = node_types;
-    }
-
     /// Take every per-node table the checker produced.
     ///
     /// Four call sites set the same four tables one at a time, so a new one was
@@ -935,10 +774,6 @@ impl Interpreter {
         self.generic_closure_captures = Arc::new(typed.generic_closure_captures.clone());
         self.types = Arc::new(typed.types.clone());
         self.call_type_args = Arc::new(typed.call_type_args.clone());
-        // XC4/XC5: which package wrote each file, and which `extend` blocks
-        // carry their package in the method name.
-        self.file_packages = typed.file_packages.clone();
-        self.conformance_disambiguation = typed.conformance_disambiguation.clone();
         self.conformance_interfaces = typed.conformance_interfaces.clone();
         self.named_functions = typed
             .resolutions
@@ -958,23 +793,6 @@ impl Interpreter {
     fn named_function(&self, name_node: rask_ast::NodeId) -> Option<&str> {
         let decl = self.named_functions.get(&name_node)?;
         self.function_keys.get(decl).map(String::as_str)
-    }
-
-    /// The package whose code is running. `None` outside a package build, and
-    /// for anything the compiler generated.
-    pub(crate) fn current_package(&self) -> Option<&str> {
-        self.package_stack.last()?.as_deref()
-    }
-
-    /// XC4/XC5: the name a method is registered under for the package that is
-    /// running — `label` becomes `label~liba` where that package's block is on
-    /// someone else's type.
-    pub(crate) fn conformance_method_name(&self, method: &str) -> Option<String> {
-        if self.conformance_disambiguation.is_empty() {
-            return None;
-        }
-        let pkg = self.current_package()?;
-        Some(rask_types::conformance_symbol(method, pkg))
     }
 
     /// The nominal type name of a runtime value, for matching against a generic
@@ -1305,51 +1123,6 @@ impl Interpreter {
         }
     }
 
-    /// ER31a: supply the `try` sites whose error gets wrapped in the enclosing
-    /// function's error enum. Without this, those errors propagate unwrapped and
-    /// the caller's `match` on the boundary enum finds a variant it doesn't know.
-    pub fn set_error_wraps(
-        &mut self,
-        wraps: HashMap<rask_ast::NodeId, rask_types::ErrorWrap>,
-    ) {
-        self.error_wraps = wraps;
-    }
-
-    /// ER16a: supply the `try` sites that attach to a step inside a postfix
-    /// chain rather than to the whole operand.
-    pub fn set_try_chain_placement(
-        &mut self,
-        placement: HashMap<rask_ast::NodeId, rask_ast::NodeId>,
-    ) {
-        self.try_chain_placement = placement;
-    }
-
-    /// ER14a: supply the `??` sites whose right side is still wrapped, so a
-    /// present left operand is handed back with its layer intact.
-    pub fn set_fallback_keeps_shape(
-        &mut self,
-        sites: std::collections::HashSet<rask_ast::NodeId>,
-    ) {
-        self.fallback_keeps_shape = sites;
-    }
-
-    pub fn inject_cfg(&mut self, cfg: &rask_comptime::CfgConfig) {
-        let mut fields = IndexMap::new();
-        fields.insert("os".to_string(), Value::String(Arc::new(Mutex::new(cfg.os.clone()))));
-        fields.insert("arch".to_string(), Value::String(Arc::new(Mutex::new(cfg.arch.clone()))));
-        fields.insert("env".to_string(), Value::String(Arc::new(Mutex::new(cfg.env.clone()))));
-        fields.insert("profile".to_string(), Value::String(Arc::new(Mutex::new(cfg.profile.clone()))));
-        fields.insert("debug".to_string(), Value::Bool(cfg.profile == "debug"));
-        fields.insert("features".to_string(), Value::vec(
-            cfg.features.iter().map(|f| Value::String(Arc::new(Mutex::new(f.clone())))).collect(),
-        ));
-        self.env.define("cfg".to_string(), Value::new_struct(
-            "Cfg".to_string(),
-            fields,
-            None,
-        ));
-    }
-
     /// Build the interpreter a task will run on: the program's tables, the
     /// block's captures, and the resources among them, which the task owes
     /// from here on (conc.async/S6). Every spawn form goes through
@@ -1661,14 +1434,6 @@ impl Interpreter {
         }
     }
 
-    fn write_output_ln(&self) {
-        if let Some(buf) = &self.output_buffer {
-            buf.lock().unwrap().push('\n');
-        } else {
-            println!();
-        }
-    }
-
     fn is_resource_type(&self, name: &str) -> bool {
         if name == "File" {
             return true;
@@ -1843,7 +1608,7 @@ impl Interpreter {
         }
     }
 
-    /// Register external package names so `pkg.func()` works at runtime.
+    /// Bind the stdlib modules the program imports, so `hex.encode()` works.
     pub fn register_packages(&mut self, names: &[String]) {
         for name in names {
             // `import string.StringBuilder` names the `string` stub file, but
@@ -1896,38 +1661,6 @@ impl Interpreter {
         }
     }
 
-    /// Call one function of a Rask program as a library: `name(args...)`,
-    /// where every parameter is a `string` and so is the result. How the
-    /// toolchain runs Rask code it ships, like the manifest loader, with no
-    /// `main` and no process boundary between them.
-    pub fn call_string_function(
-        &mut self,
-        decls: &[Decl],
-        name: &str,
-        args: &[&str],
-    ) -> Result<String, RuntimeDiagnostic> {
-        self.register_declarations(decls)
-            .map_err(|e| RuntimeDiagnostic::new(e, Span::new(0, 0)))?;
-        let func = self.functions.get(name).cloned().ok_or_else(|| {
-            RuntimeDiagnostic::new(
-                RuntimeError::Generic(format!("no function `{name}` to call")),
-                Span::new(0, 0),
-            )
-        })?;
-        let args: Vec<Value> = args
-            .iter()
-            .map(|a| Value::String(Arc::new(Mutex::new(a.to_string()))))
-            .collect();
-        let value = crate::on_interp_stack(|| self.call_function(&func, args, None))?;
-        match value {
-            Value::String(ref s) => Ok(s.lock().unwrap().clone()),
-            other => Err(RuntimeDiagnostic::new(
-                RuntimeError::Generic(format!("`{name}` returned {}, not a string", other.type_name())),
-                func.span,
-            )),
-        }
-    }
-
     /// The error `main` returned, if it returned one. `ret_ty` is main's
     /// declared return type — without a `T or E` there's no error branch and
     /// every value is a success.
@@ -1955,66 +1688,15 @@ impl Interpreter {
         }
     }
 
-    /// Run a build script: register declarations, find `func build(ctx)`,
-    /// call it with the BuildContext value. Sets `build_state` so method
-    /// dispatch can accumulate link flags and other state.
-    pub fn run_build(
-        &mut self,
-        decls: &[Decl],
-        state: crate::build_context::BuildState,
-    ) -> Result<Value, RuntimeDiagnostic> {
-        let ctx_value = state.to_value();
-        self.build_state = Some(state);
-
-        let registered = self.register_declarations(decls)
-            .map_err(|e| RuntimeDiagnostic::new(e, Span::new(0, 0)))?;
-
-        // Find func build — it's the entry point for build scripts
-        let build_fn = registered.entry_fn
-            .or_else(|| self.functions.get("build").map(|f| (**f).clone()))
-            .ok_or_else(|| RuntimeDiagnostic::new(
-                RuntimeError::Generic("build.rk has no func build()".into()),
-                Span::new(0, 0),
-            ))?;
-
-        // If func build takes a parameter, pass ctx; otherwise call with no args
-        let value = if build_fn.params.is_empty() {
-            self.call_function(&build_fn, vec![], None)?
-        } else {
-            self.call_function(&build_fn, vec![ctx_value], None)?
-        };
-        // An error `build` returns, by `try` or by `return`, is a failed
-        // build. It used to come back as an ordinary value and the build went
-        // on without whatever the script hadn't got to yet: a `try` on a
-        // missing directory skipped every `compile_c` after it, and the link
-        // then failed on symbols nobody had compiled.
-        if let Some(err) = Self::main_error_return(build_fn.ret_ty.as_ref(), &value) {
-            let msg = self
-                .describe_error_value(err)
-                .map_err(|e| RuntimeDiagnostic::new(e, build_fn.span))?;
-            return Err(RuntimeDiagnostic::new(
-                RuntimeError::Generic(format!("build() returned an error: {msg}")),
-                build_fn.span,
-            ));
-        }
-        Ok(value)
-    }
-
-    /// Take the build state after a build script finishes.
-    pub fn take_build_state(&mut self) -> Option<crate::build_context::BuildState> {
-        self.build_state.take()
-    }
-
     /// Run all tests in the program (test blocks + @test functions).
     /// Does NOT require an entry point.
-    pub fn run_tests(&mut self, decls: &[Decl], filter: Option<&str>) -> Vec<TestResult> {
+    pub fn run_tests(&mut self, decls: &[Decl]) -> Vec<TestResult> {
         let registered = match self.register_declarations(decls) {
             Ok(r) => r,
             Err(e) => {
                 return vec![TestResult {
                     name: "<registration>".to_string(),
                     passed: false,
-                    duration: std::time::Duration::ZERO,
                     errors: vec![format!("{}", e)],
                     skipped: None,
                     output: String::new(),
@@ -2028,20 +1710,10 @@ impl Interpreter {
             let mut results = Vec::new();
 
             for test_decl in &registered.tests {
-                if let Some(pat) = filter {
-                    if !test_decl.name.contains(pat) {
-                        continue;
-                    }
-                }
                 results.push(self.run_single_test(&test_decl.name, &test_decl.body));
             }
 
             for test_fn in &registered.test_fns {
-                if let Some(pat) = filter {
-                    if !test_fn.name.contains(pat) {
-                        continue;
-                    }
-                }
                 results.push(self.run_test_function(test_fn));
             }
 
@@ -2049,8 +1721,8 @@ impl Interpreter {
         })
     }
 
-    /// Run all benchmarks in the program.
-    pub fn run_benchmarks(&mut self, decls: &[Decl], filter: Option<&str>) -> Vec<BenchmarkResult> {
+    /// Run each benchmark body once.
+    pub fn run_benchmarks(&mut self, decls: &[Decl]) -> Vec<BenchmarkResult> {
         let registered = match self.register_declarations(decls) {
             Ok(r) => r,
             Err(e) => {
@@ -2062,11 +1734,6 @@ impl Interpreter {
         let mut results = Vec::new();
 
         for bench in &registered.benchmarks {
-            if let Some(pat) = filter {
-                if !bench.name.contains(pat) {
-                    continue;
-                }
-            }
             results.push(self.run_single_benchmark(&bench.name, &bench.body));
         }
 

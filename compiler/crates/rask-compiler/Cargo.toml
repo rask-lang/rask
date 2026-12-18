@@ -9,7 +9,6 @@ rask-ast = { path = "../rask-ast" }
 rask-lexer = { path = "../rask-lexer" }
 rask-parser = { path = "../rask-parser" }
 rask-desugar = { path = "../rask-desugar" }
-rask-comptime = { path = "../rask-comptime" }
 rask-resolve = { path = "../rask-resolve" }
 rask-types = { path = "../rask-types" }
 rask-layout = { path = "../rask-layout" }
@@ -21,6 +20,10 @@ rask-mono = { path = "../rask-mono" }
 rask-template = { path = "../rask-template" }
 rask-mir = { path = "../rask-mir" }
 rask-codegen = { path = "../rask-codegen" }
-rask-miri = { path = "../rask-miri" }
 rask-c-parse = { path = "../rask-c-parse" }
-rask-interp = { path = "../rask-interp" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rask-miri = { path = "../rask-miri" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rask-comptime = { path = "../rask-comptime" }

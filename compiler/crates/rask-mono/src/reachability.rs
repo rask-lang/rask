@@ -765,6 +765,21 @@ impl<'a> Monomorphizer<'a> {
         }
     }
 
+    /// The conversion behind each literal a type builds (type.primitives/L9).
+    /// A program run while compiling calls it where the literal is.
+    pub fn add_literal_conversion_roots(&mut self) {
+        let Some(typed) = self.typed else { return };
+        let symbols: Vec<String> = typed
+            .literal_conversions
+            .values()
+            .filter_map(|conv| typed.types.method_body(&Type::Named(conv.ty), &conv.method, None))
+            .filter_map(|decl| self.symbols.by_decl.get(&decl).cloned())
+            .collect();
+        for symbol in symbols {
+            self.enqueue_root(symbol);
+        }
+    }
+
     /// Seed the work queue with main()
     pub fn add_entry(&mut self, name: &str) -> bool {
         if self.fn_table.contains_key(name) {

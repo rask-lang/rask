@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: (MIT OR Apache-2.0)
+[package]
+name = "rask-runtime-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+links = "rask_runtime"
+
+# The C runtime compiled into the compiler, for the backends that run a
+# program in-process: rask-miri calls every runtime function, rask-interp the
+# float math (build.rs).
+[build-dependencies]
+cc = "1"

@@ -52,6 +52,8 @@ struct Shapes {
     named_variants: HashMap<String, Vec<Field>>,
     /// Variant names with positional fields, in any enum.
     positional_variants: HashSet<String>,
+    /// Names the program's imports put in scope: modules, packages, C headers.
+    imported: HashSet<String>,
 }
 
 impl Shapes {
@@ -105,6 +107,19 @@ impl Shapes {
                 _ => {}
             }
         }
+        for decl in decls {
+            match &decl.kind {
+                DeclKind::Import(i) if !i.is_glob => {
+                    if let Some(name) = i.alias.as_ref().or(i.path.last()) {
+                        shapes.imported.insert(name.clone());
+                    }
+                }
+                DeclKind::CImport(c) => {
+                    shapes.imported.insert(c.alias.clone());
+                }
+                _ => {}
+            }
+        }
         // A program's own function owns its name the same way its own struct
         // does. `func time(x)` called as `time(1)` was built as the stdlib's
         // `time` namespace struct, which has no fields, so the call failed
@@ -132,6 +147,12 @@ impl Shapes {
         }
         // `Response.json(…)`: a type's own function, not something built.
         if method && path.len() >= 2 && self.names_a_type(&path[path.len() - 2]) {
+            return None;
+        }
+        // `w.os()` is a method on the value `w`, not the `os` namespace built:
+        // a struct is reached through a module or package, which an import
+        // names.
+        if method && !self.imported.contains(path[0].as_str()) {
             return None;
         }
         if let Some(fields) = self.structs.get(last.as_str()) {

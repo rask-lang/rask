@@ -809,7 +809,7 @@ func build(ctx: BuildContext) -> void or Error {
 | Manifest in `rask.toml` (PK1-PK4) | Implemented (`struct.manifest`) |
 | `rask build` end-to-end pipeline | Implemented |
 | Output directories (OD1-OD5) | Implemented |
-| Build scripts via interpreter (BL1-BL3) | Implemented |
+| Build scripts (BL1-BL3): `BuildContext` written in Rask (`stdlib/build.rk`), run on rask-miri | Implemented |
 | Build script caching (LC1-LC2) | Implemented |
 | Compilation caching (XC1-XC5) | Implemented |
 | Parallel dependency checking (PP1-PP3) | Not implemented |

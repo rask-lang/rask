@@ -1006,6 +1006,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bcc35a38544a891a5f7c865aca548a982ccb3b8650a5b06d0fd33a10283c56fc"
 
 [[package]]
+name = "libffi"
+version = "4.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b0feebbe0ccd382a2790f78d380540500d7b78ed7a3498b68fcfbc1593749a94"
+dependencies = [
+ "libc",
+ "libffi-sys",
+]
+
+[[package]]
+name = "libffi-sys"
+version = "3.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "90c6c6e17136d4bc439d43a2f3c6ccf0731cccc016d897473a29791d3c2160c3"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "libredox"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1305,7 +1324,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1425,16 +1444,15 @@ dependencies = [
  "rask-check",
  "rask-codegen",
  "rask-compiler",
- "rask-comptime",
  "rask-describe",
  "rask-desugar",
  "rask-diagnostics",
  "rask-fmt",
- "rask-interp",
  "rask-lexer",
  "rask-lint",
  "rask-manifest",
  "rask-mir",
+ "rask-miri",
  "rask-parser",
  "rask-resolve",
  "rask-spec-test",
@@ -1477,7 +1495,6 @@ dependencies = [
  "rask-desugar",
  "rask-diagnostics",
  "rask-effects",
- "rask-interp",
  "rask-layout",
  "rask-lexer",
  "rask-mir",
@@ -1550,13 +1567,11 @@ dependencies = [
 name = "rask-interp"
 version = "0.7.0"
 dependencies = [
- "cc",
  "indexmap",
  "libc",
  "rask-ast",
  "rask-c-parse",
  "rask-check",
- "rask-comptime",
  "rask-desugar",
  "rask-diagnostics",
  "rask-layout",
@@ -1564,6 +1579,7 @@ dependencies = [
  "rask-mono",
  "rask-parser",
  "rask-resolve",
+ "rask-runtime-sys",
  "rask-stdlib",
  "rask-types",
  "thiserror 1.0.69",
@@ -1610,7 +1626,6 @@ dependencies = [
  "rask-ast",
  "rask-check",
  "rask-compiler",
- "rask-comptime",
  "rask-desugar",
  "rask-diagnostics",
  "rask-effects",
@@ -1633,9 +1648,7 @@ version = "0.7.0"
 dependencies = [
  "rask-ast",
  "rask-compiler",
- "rask-comptime",
  "rask-diagnostics",
- "rask-interp",
  "rask-resolve",
  "regex",
  "serde_json",
@@ -1662,11 +1675,14 @@ dependencies = [
 name = "rask-miri"
 version = "0.7.0"
 dependencies = [
+ "cranelift-codegen",
+ "cranelift-module",
+ "libc",
+ "libffi",
  "rask-ast",
- "rask-check",
- "rask-layout",
+ "rask-codegen",
  "rask-mir",
- "rask-stdlib",
+ "rask-runtime-sys",
 ]
 
 [[package]]
@@ -1715,6 +1731,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rask-runtime-sys"
+version = "0.7.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "rask-semantic-hash"
 version = "0.7.0"
 dependencies = [
@@ -1730,7 +1753,6 @@ dependencies = [
  "rask-compiler",
  "rask-desugar",
  "rask-diagnostics",
- "rask-interp",
  "rask-lexer",
  "rask-parser",
  "rask-resolve",

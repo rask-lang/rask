@@ -370,9 +370,10 @@ fn compute_layouts(
     decls: &[Decl],
     types: &rask_check::TypeTable,
     inst: Option<&Instantiations>,
+    target: rask_ast::Target,
 ) -> (Vec<StructLayout>, Vec<EnumLayout>, LayoutCache) {
     let declared = declared_types(decls, types);
-    let mut layout_cache = LayoutCache::new(types.target());
+    let mut layout_cache = LayoutCache::new(target);
     // Every type whose size its declaration states (a handle, a runtime
     // scalar), whether or not its declaration is among `decls`: a program
     // holds a `Vec` without the stdlib's declarations being laid out.
@@ -844,6 +845,10 @@ pub enum Roots {
     /// ownership on MIR: a function nothing calls is still the programmer's
     /// code, and its moves are still checked.
     Every,
+    /// The module consts, the conversions of the literals types build, and
+    /// the runner entries a `comptime` statement or test becomes: what a
+    /// program run while compiling computes. No `main`.
+    Comptime,
 }
 
 /// Monomorphize a type-checked program.
@@ -867,19 +872,25 @@ pub fn monomorphize(
     mono.set_package_modules(package_modules);
     mono.set_interface_coercions(&program.interface_coercions);
 
-    let has_main = mono.add_entry("main");
-    match roots {
-        Roots::Main if !has_main => return Err(MonomorphizeError::NoEntryPoint),
-        Roots::Analysis if !has_main => mono.add_all_plain_fn_roots(),
-        Roots::Every => {
-            mono.add_all_plain_fn_roots();
-            mono.add_generic_stand_ins();
+    if roots == Roots::Comptime {
+        mono.add_module_const_roots();
+        mono.add_literal_conversion_roots();
+        mono.add_runner_entries();
+    } else {
+        let has_main = mono.add_entry("main");
+        match roots {
+            Roots::Main if !has_main => return Err(MonomorphizeError::NoEntryPoint),
+            Roots::Analysis if !has_main => mono.add_all_plain_fn_roots(),
+            Roots::Every => {
+                mono.add_all_plain_fn_roots();
+                mono.add_generic_stand_ins();
+            }
+            _ => {}
         }
-        _ => {}
+        mono.add_module_const_roots();
+        mono.add_exported_roots();
+        mono.add_runner_entries();
     }
-    mono.add_module_const_roots();
-    mono.add_exported_roots();
-    mono.add_runner_entries();
 
     mono.run();
     if let Some(chain) = mono.too_deep.take() {
@@ -992,6 +1003,8 @@ pub fn monomorphize(
         decls,
         &program.types,
         Some(&Instantiations { reached, type_names: &type_names }),
+        // What runs while compiling runs on the compiler's machine.
+        if roots == Roots::Comptime { rask_ast::Target::host() } else { program.types.target() },
     );
 
     // `Ordering` has no decl to compute a layout from — the compiler registers

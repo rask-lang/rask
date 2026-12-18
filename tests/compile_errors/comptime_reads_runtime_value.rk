@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `comptime func` called with a parameter, or a `comptime` block reading a
+// local, has nothing to compute with while compiling (E0383). The error names
+// the variable and where it was declared. It used to say only that the code
+// "can't be built to run on its own".
+
+comptime func double(n: i32) -> i32 {
+    return n * 2
+}
+
+struct Kay {
+    v: i32
+}
+
+extend Kay {
+    comptime func make(n: i32) -> Kay {
+        return Kay(v: n)
+    }
+}
+
+func free_call(x: i32) -> i32 {
+    // ERROR: `x` only exists at run time [E0383]
+    return double(x)
+}
+
+func method_call(x: i32) -> i32 {
+    // ERROR: `x` only exists at run time [E0383]
+    return Kay.make(x).v
+}
+
+func block() -> i32 {
+    let base = 3
+    // ERROR: `base` only exists at run time [E0383]
+    return comptime { base + 1 }
+}
+
+func fine() -> i32 {
+    // A `let` inside the comptime block itself is known while compiling.
+    return comptime {
+        let y = 4
+        double(y)
+    }
+}
+
+func main() {
+    println("{free_call(1)} {method_call(2)} {block()} {fine()}")
+}

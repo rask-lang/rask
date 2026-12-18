@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //! Run extracted spec tests through the compiler and (optionally) native codegen.
 //!
-//! When a `rask_binary` path is provided, `Run` tests execute through both the
-//! tree-walk interpreter and native compilation, comparing outputs. This
-//! differential testing surfaces codegen/MIR bugs: if the interpreter produces
-//! correct output but the native binary doesn't, the bug is in the backend.
+//! `Run` tests and `.rk` test files go through the `rask` binary twice, on the
+//! interpreter (`--interp`, rask-miri) and natively. Both run the same MIR, so
+//! a disagreement is a codegen or runtime-call bug, not a lowering one.
 
 use crate::extract::{Expectation, FailStage, SpecTest};
 use std::path::PathBuf;
@@ -14,36 +13,30 @@ use std::path::PathBuf;
 pub struct TestResult {
     /// The test that was run
     pub test: SpecTest,
-    /// Whether the interpreter test passed
+    /// Whether the test passed (for `Run`, on the interpreter)
     pub passed: bool,
-    /// Description of what happened (interpreter)
+    /// Description of what happened (for `Run`, on the interpreter)
     pub message: String,
-    /// Native compilation result (only for Run tests when binary is available)
+    /// Native result, for `Run` tests
     pub native_result: Option<NativeResult>,
 }
 
-/// Result of native (compiled) execution.
+/// Result of one `rask run` of a block.
 #[derive(Debug)]
 pub struct NativeResult {
-    /// Whether native output matched expected
+    /// Whether the output matched expected
     pub passed: bool,
     /// Description of what happened
     pub message: String,
-    /// The actual stdout from native execution (for diffing)
+    /// The actual stdout (for diffing)
     pub actual_output: Option<String>,
 }
 
 /// Configuration for the test runner.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct RunConfig {
-    /// Path to the `rask` binary for native compilation tests.
-    /// When None, native tests are skipped.
-    pub rask_binary: Option<PathBuf>,
-}
-
-/// Run a single spec test and return the result.
-pub fn run_test(test: SpecTest) -> TestResult {
-    run_test_with_config(test, &RunConfig::default())
+    /// The `rask` binary that runs `Run` tests and `.rk` test files.
+    pub rask_binary: PathBuf,
 }
 
 /// Run a single spec test with configuration.
@@ -74,14 +67,13 @@ pub fn run_test_with_config(test: SpecTest, config: &RunConfig) -> TestResult {
                 format!(
                     "`<!-- test: {spec} -->` is not an annotation — the block is untested. \
                      Use one of: compile, compile-fail: <stage>, parse, parse-fail, skip, \
-                     pending, `run | expected`, `run-interp | expected`",
+                     pending, `run | expected`",
                 )
             },
             native_result: None,
         },
         Expectation::Pending => run_pending_test(test),
         Expectation::Run(expected) => run_run_test(test, &expected, config),
-        Expectation::RunInterpOnly(expected) => run_run_test_interp_only(test, &expected),
     }
 }
 
@@ -248,7 +240,7 @@ fn check_front_end(code: &str) -> Result<(), (FailStage, String)> {
     }
 
     let modules = rask_compiler::builtin_modules(&parse_result.decls);
-    let found: Vec<_> = rask_compiler::ownership_diagnostics(&parse_result.decls, &typed, modules, &cfg, &[])
+    let found: Vec<_> = rask_compiler::ownership_diagnostics(&parse_result.decls, &typed, modules, &[])
         .into_iter()
         .filter(|d| matches!(d.severity, rask_diagnostics::Severity::Error))
         .collect();
@@ -402,89 +394,20 @@ fn wrap_in_main(code: &str) -> String {
     }
 }
 
-/// Run a test through interpreter only (escape hatch for unimplemented codegen).
-fn run_run_test_interp_only(test: SpecTest, expected: &str) -> TestResult {
-    let (passed, message) = run_interpreter(&test.code, expected);
-    TestResult {
-        test,
-        passed,
-        message,
-        native_result: None,
-    }
-}
-
 /// Run a test through both interpreter and native compilation.
 fn run_run_test(test: SpecTest, expected: &str, config: &RunConfig) -> TestResult {
-    let (interp_passed, interp_message) = run_interpreter(&test.code, expected);
-
-    let native_result = config.rask_binary.as_ref().map(|binary| {
-        run_native(&test.code, expected, binary)
-    });
-
+    let interp = run_block(&test.code, expected, &config.rask_binary, true);
+    let native = run_block(&test.code, expected, &config.rask_binary, false);
     TestResult {
         test,
-        passed: interp_passed,
-        message: interp_message,
-        native_result,
+        passed: interp.passed,
+        message: interp.message,
+        native_result: Some(native),
     }
 }
 
-/// Check a block the way `rask check` would, as one file. The message is the
-/// first few errors when it doesn't check.
-fn check(code: &str) -> Result<rask_compiler::CheckResult, String> {
-    let config = rask_compiler::CompilerConfig::new(rask_compiler::CfgConfig::from_host("debug", vec![]));
-    let output = rask_compiler::check_source("spec.rk", code, &config);
-    if output.has_errors() {
-        let errors: Vec<String> = output
-            .diagnostics
-            .iter()
-            .filter(|d| matches!(d.severity, rask_diagnostics::Severity::Error))
-            .take(3)
-            .map(|d| d.message.clone())
-            .collect();
-        return Err(format!("check failed: {}", errors.join("; ")));
-    }
-    output.result.ok_or_else(|| "check failed".to_string())
-}
-
-/// Run code through the tree-walk interpreter and compare output.
-fn run_interpreter(code: &str, expected: &str) -> (bool, String) {
-    let code = wrap_in_main(code);
-    let checked = match check(&code) {
-        Ok(checked) => checked,
-        Err(message) => return (false, message),
-    };
-
-    // Run with captured output, on what the checker resolved, as
-    // `rask run --interp` does.
-    let (mut interp, output_buffer) = rask_interp::Interpreter::with_captured_output();
-    rask_compiler::prepare_interpreter(&mut interp, &checked);
-    let decls = rask_compiler::program_decls(&checked.decls, Some(&checked.typed));
-
-    match interp.run(&decls) {
-        Ok(_) => {
-            let actual = output_buffer.lock().unwrap();
-            let actual_trimmed = actual.trim_end();
-            let expected_trimmed = expected.trim_end();
-
-            if actual_trimmed == expected_trimmed {
-                (true, "output matched".to_string())
-            } else {
-                (false, format!(
-                    "output mismatch:\n  expected: {:?}\n  actual:   {:?}",
-                    expected_trimmed, actual_trimmed
-                ))
-            }
-        }
-        Err(e) => (false, format!("runtime error: {}", e)),
-    }
-}
-
-/// Run code through native compilation and compare output.
-///
-/// Writes code to a temp file, invokes `rask run <file>` (which defaults to
-/// native compilation), captures stdout.
-fn run_native(code: &str, expected: &str, rask_binary: &std::path::Path) -> NativeResult {
+/// Run a block with `rask run [--interp]` and compare its output.
+fn run_block(code: &str, expected: &str, rask_binary: &std::path::Path, interp: bool) -> NativeResult {
     let code = wrap_in_main(code);
 
     // Write to temp file
@@ -504,11 +427,13 @@ fn run_native(code: &str, expected: &str, rask_binary: &std::path::Path) -> Nati
         };
     }
 
-    // Run native compilation (rask run defaults to native)
-    let result = std::process::Command::new(rask_binary)
-        .arg("run")
-        .arg(&tmp_file)
-        .output();
+    let mut cmd = std::process::Command::new(rask_binary);
+    cmd.arg("run");
+    if interp {
+        cmd.arg("--interp");
+    }
+    let result = cmd.arg(&tmp_file).output();
+    let backend = if interp { "interpreter" } else { "native" };
 
     // Clean up temp file
     let _ = std::fs::remove_file(&tmp_file);
@@ -524,7 +449,7 @@ fn run_native(code: &str, expected: &str, rask_binary: &std::path::Path) -> Nati
                 NativeResult {
                     passed: false,
                     message: format!(
-                        "native exited with {}: {}",
+                        "{backend} exited with {}: {}",
                         output.status.code().unwrap_or(-1),
                         stderr.lines().take(3).collect::<Vec<_>>().join("; "),
                     ),
@@ -533,14 +458,14 @@ fn run_native(code: &str, expected: &str, rask_binary: &std::path::Path) -> Nati
             } else if actual_trimmed == expected_trimmed {
                 NativeResult {
                     passed: true,
-                    message: "native matched".to_string(),
+                    message: format!("{backend} matched"),
                     actual_output: Some(stdout),
                 }
             } else {
                 NativeResult {
                     passed: false,
                     message: format!(
-                        "native output mismatch:\n  expected: {:?}\n  actual:   {:?}",
+                        "{backend} output mismatch:\n  expected: {:?}\n  actual:   {:?}",
                         expected_trimmed, actual_trimmed,
                     ),
                     actual_output: Some(stdout),
@@ -555,140 +480,61 @@ fn run_native(code: &str, expected: &str, rask_binary: &std::path::Path) -> Nati
     }
 }
 
-/// Run a `.rk` file's test blocks through the interpreter.
-///
-/// Returns (passed, total, failures) where failures is a list of test names.
-fn run_rk_tests_interp(source: &str) -> (usize, usize, Vec<String>) {
-    let checked = match check(source) {
-        Ok(checked) => checked,
-        Err(message) => return (0, 1, vec![message]),
-    };
-
-    let mut interp = rask_interp::Interpreter::new();
-    rask_compiler::prepare_interpreter(&mut interp, &checked);
-    let decls = rask_compiler::program_decls(&checked.decls, Some(&checked.typed));
-    let results = interp.run_tests(&decls, None);
-
-    let total = results.len();
-    let mut passed = 0;
-    let mut failures = Vec::new();
-    for r in &results {
-        if r.passed {
-            passed += 1;
-        } else {
-            let err_msg = r.errors.first().map(|e| e.as_str()).unwrap_or("failed");
-            failures.push(format!("{}: {}", r.name, err_msg));
-        }
-    }
-    (passed, total, failures)
+/// One backend's `rask test` run over a file or a package.
+#[derive(Debug)]
+pub struct LegRun {
+    pub passed: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    /// It printed its summary, so it compiled and ran every test.
+    pub finished: bool,
+    /// `rask test` exited zero. It exits 1 when a test fails, and a run can
+    /// also fail after a clean summary: a false claim, a leak, a crash on
+    /// the way out.
+    pub exit_ok: bool,
+    pub failures: Vec<String>,
 }
 
-/// Run a `.rk` file's test blocks natively via `rask test <file>`.
-///
-/// Returns (passed, total, failures).
-fn run_rk_tests_native(path: &std::path::Path, rask_binary: &std::path::Path) -> (usize, usize, Vec<String>) {
-    let result = std::process::Command::new(rask_binary)
-        .arg("test")
-        .arg(path)
-        .output();
+impl LegRun {
+    pub fn total(&self) -> usize {
+        self.passed + self.failed
+    }
 
-    match result {
-        Ok(output) => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-
-            // Parse test results from output
-            // Native test output format: "  ✓ test name" or "  ✗ test name"
-            let mut passed = 0;
-            let mut total = 0;
-            let mut failures = Vec::new();
-
-            for line in stderr.lines().chain(stdout.lines()) {
-                let trimmed = line.trim();
-                if trimmed.contains("✓") && trimmed.contains("test ") {
-                    total += 1;
-                    passed += 1;
-                } else if trimmed.contains("✗") && trimmed.contains("test ") {
-                    total += 1;
-                    failures.push(trimmed.to_string());
-                }
-            }
-
-            // If we couldn't parse output, check exit code
-            if total == 0 {
-                if output.status.success() {
-                    // Probably compiled and tests passed but we couldn't parse
-                    (1, 1, vec![])
-                } else {
-                    let err_preview: String = stderr.lines()
-                        .filter(|l| !l.contains("warning:"))
-                        .take(3)
-                        .collect::<Vec<_>>()
-                        .join("; ");
-                    (0, 1, vec![format!("native test failed (exit {}): {}", output.status.code().unwrap_or(-1), err_preview)])
-                }
-            } else {
-                (passed, total, failures)
-            }
-        }
-        Err(e) => (0, 1, vec![format!("failed to run rask binary: {}", e)]),
+    /// `may fail` excuses tests that lose and a run that dies after its
+    /// summary, never one that didn't get that far: a file that stops
+    /// compiling still fails.
+    fn ok(&self, may_fail: bool) -> bool {
+        self.finished && (may_fail || (self.failed == 0 && self.exit_ok && self.passed + self.skipped > 0))
     }
 }
 
-/// Result of running a `.rk` test file through both backends.
+/// Result of running a `.rk` test file, or a package, through both backends.
 #[derive(Debug)]
 pub struct RkTestResult {
-    /// Path to the .rk file
     pub path: std::path::PathBuf,
-    /// Interpreter: (passed, total)
-    pub interp_passed: usize,
-    pub interp_total: usize,
-    pub interp_failures: Vec<String>,
-    /// Native: (passed, total) — None if binary unavailable
-    pub native_passed: Option<usize>,
-    pub native_total: Option<usize>,
-    pub native_failures: Vec<String>,
-    /// Why the file's native run is allowed to fail, from its
-    /// `// test-specs: native may fail …` line.
-    pub native_may_fail: Option<String>,
+    pub interp: LegRun,
+    pub native: LegRun,
+    /// Why the file's runs are allowed to fail, from its
+    /// `// test-specs: may fail …` line.
+    pub may_fail: Option<String>,
 }
 
 impl RkTestResult {
     pub fn interp_ok(&self) -> bool {
-        self.interp_passed == self.interp_total && self.interp_total > 0
+        self.interp.ok(self.may_fail.is_some())
     }
     pub fn native_ok(&self) -> bool {
-        if self.native_may_fail.is_some() {
-            return true;
-        }
-        match (self.native_passed, self.native_total) {
-            (Some(p), Some(t)) => p == t && t > 0,
-            _ => true, // Not run
-        }
+        self.native.ok(self.may_fail.is_some())
     }
 }
 
 /// Run a `.rk` file through both interpreter and native test runners.
 pub fn run_rk_test_file(path: &std::path::Path, source: &str, config: &RunConfig) -> RkTestResult {
-    let native_may_fail = crate::extract::native_may_fail(source);
-    let (ip, it, ifails) = run_rk_tests_interp(source);
-
-    let (np, nt, nfails) = if let Some(binary) = &config.rask_binary {
-        let (p, t, f) = run_rk_tests_native(path, binary);
-        (Some(p), Some(t), f)
-    } else {
-        (None, None, vec![])
-    };
-
     RkTestResult {
         path: path.to_path_buf(),
-        interp_passed: ip,
-        interp_total: it,
-        interp_failures: ifails,
-        native_passed: np,
-        native_total: nt,
-        native_failures: nfails,
-        native_may_fail,
+        interp: run_tests(path, &config.rask_binary, true),
+        native: run_tests(path, &config.rask_binary, false),
+        may_fail: crate::extract::may_fail(source),
     }
 }
 
@@ -700,29 +546,17 @@ pub fn run_rk_test_file(path: &std::path::Path, source: &str, config: &RunConfig
 /// passing test. Both runs go through the `rask` binary, which loads the
 /// whole package.
 pub fn run_rk_package(root: &std::path::Path, rask_binary: &std::path::Path) -> RkTestResult {
-    let (ip, it, ifails) = run_package_tests(root, rask_binary, true);
-    let (np, nt, nfails) = run_package_tests(root, rask_binary, false);
     RkTestResult {
         path: root.to_path_buf(),
-        interp_passed: ip,
-        interp_total: it,
-        interp_failures: ifails,
-        native_passed: Some(np),
-        native_total: Some(nt),
-        native_failures: nfails,
-        native_may_fail: None,
+        interp: run_tests(root, rask_binary, true),
+        native: run_tests(root, rask_binary, false),
+        may_fail: None,
     }
 }
 
-/// `(passed, total, failures)` from `rask test [--interp] <root>`, read off
-/// its summary line (`15 tests, 14 passed, 0 failed, 1 skipped`). A skipped
-/// test counts as neither. A run that exits non-zero passed nothing, whatever
-/// its summary says.
-fn run_package_tests(
-    root: &std::path::Path,
-    rask_binary: &std::path::Path,
-    interp: bool,
-) -> (usize, usize, Vec<String>) {
+/// `rask test [--interp] <path>`, read off its summary line
+/// (`15 tests, 13 passed, 1 failed, 1 skipped`).
+fn run_tests(root: &std::path::Path, rask_binary: &std::path::Path, interp: bool) -> LegRun {
     let mut cmd = std::process::Command::new(rask_binary);
     cmd.arg("test");
     if interp {
@@ -730,35 +564,40 @@ fn run_package_tests(
     }
     let output = match cmd.arg(root).output() {
         Ok(o) => o,
-        Err(e) => return (0, 1, vec![format!("failed to run rask binary: {}", e)]),
+        Err(e) => {
+            return LegRun {
+                passed: 0,
+                failed: 0,
+                skipped: 0,
+                finished: false,
+                exit_ok: false,
+                failures: vec![format!("failed to run rask binary: {}", e)],
+            }
+        }
     };
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let lines: Vec<&str> = stdout.lines().chain(stderr.lines()).collect();
-    let count = |line: &str, word: &str| -> Option<usize> {
+    let count = |line: &str, word: &str| -> usize {
         let words: Vec<&str> = line.split(|c: char| c == ',' || c.is_whitespace()).filter(|w| !w.is_empty()).collect();
-        words.windows(2).find(|w| w[1] == word).and_then(|w| w[0].parse().ok())
+        words.windows(2).find(|w| w[1] == word).and_then(|w| w[0].parse().ok()).unwrap_or(0)
     };
     let summary = lines.iter().rev().find(|l| l.contains(" tests,") && l.contains(" passed"));
-    let failures: Vec<String> = lines
+    let exit_ok = output.status.success();
+    let code = output.status.code().unwrap_or(-1);
+    let mut failures: Vec<String> = lines
         .iter()
         .map(|l| l.trim())
         .filter(|l| l.starts_with('\u{2717}'))
         .map(|l| l.to_string())
         .collect();
     match summary {
-        // A run can print a clean summary and still fail after it: a false
-        // claim, a leak check, a crash on the way out. The exit code decides.
-        Some(_) if !output.status.success() => {
-            let mut failures = failures;
-            failures.push(format!("rask test exited {} after its summary", output.status.code().unwrap_or(-1)));
-            let total = summary.and_then(|l| count(l, "tests")).unwrap_or(1).max(1);
-            (0, total, failures)
-        }
         Some(line) => {
-            let passed = count(line, "passed").unwrap_or(0);
-            let failed = count(line, "failed").unwrap_or(0);
-            (passed, passed + failed, failures)
+            let failed = count(line, "failed");
+            if !exit_ok && failed == 0 {
+                failures.push(format!("rask test exited {code} after a summary with no failures"));
+            }
+            LegRun { passed: count(line, "passed"), failed, skipped: count(line, "skipped"), finished: true, exit_ok, failures }
         }
         None => {
             let preview: String = stderr
@@ -767,7 +606,8 @@ fn run_package_tests(
                 .take(3)
                 .collect::<Vec<_>>()
                 .join("; ");
-            (0, 1, vec![format!("package test run failed (exit {}): {}", output.status.code().unwrap_or(-1), preview)])
+            failures.push(format!("rask test stopped before running its tests (exit {code}): {preview}"));
+            LegRun { passed: 0, failed: 0, skipped: 0, finished: false, exit_ok, failures }
         }
     }
 }

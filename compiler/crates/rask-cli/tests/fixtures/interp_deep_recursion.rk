@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import thread.Thread
+func depth(n: i64) -> i64 {
+    if n == 0 { return 0 }
+    return 1 + depth(n - 1)
+}
+func main() {
+    println("main {depth(50000)}")
+    using Multitasking {
+        let h = spawn { return depth(1500) }
+        println("task {h.join()!}")
+    }
+    let t = Thread.spawn { return depth(1500) }
+    println("thread {t.join()!}")
+}

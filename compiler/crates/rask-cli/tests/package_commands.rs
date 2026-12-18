@@ -819,9 +819,10 @@ fn check_json_places_an_error_in_the_file_it_is_in() {
 }
 
 /// A panic in the second file of a package is reported in that file, by the
-/// file its span belongs to. The interpreter used to guess the file from which
-/// sources were long enough to hold the span, and with two candidates it named
-/// the package directory instead.
+/// file its span belongs to. The tree-walking interpreter used to guess the
+/// file from which sources were long enough to hold the span, and with two
+/// candidates it named the package directory instead. Both backends now print
+/// the runtime's own panic line, so they must agree on it.
 #[test]
 fn interp_panic_is_located_in_its_own_file() {
     let dir = TempDir::new("two_files");
@@ -829,18 +830,13 @@ fn interp_panic_is_located_in_its_own_file() {
     // The helper is longer than main, so both files could hold the span.
     dir.write("main.rk", "func main() {\n    boom(3)\n}\n");
     dir.write("helper.rk", "\n\n\n\n\n\n\n\n\n\nfunc boom(n: i64) {\n    if n > 0 {\n        panic(\"deep in helper\")\n    }\n}\n");
-    let here = format!("{}:13:9", dir.path().join("helper.rk").display());
+    let here = format!("panic at {}:13: deep in helper", dir.path().join("helper.rk").display());
 
-    let run = rask(dir.path(), &["run", "--interp", "."]);
-    assert_eq!(run.code, 101, "{:?}", run);
-    assert!(run.stderr.contains(&here), "{:?}", run);
-
-    let run = rask(dir.path(), &["run", "--interp", "--format", "json", "."]);
-    assert_eq!(run.code, 101, "{:?}", run);
-    let report: serde_json::Value = serde_json::from_str(&run.stdout).expect("a JSON report on stdout");
-    let at = &report["diagnostics"][0]["location"];
-    assert_eq!(at["file"], dir.path().join("helper.rk").display().to_string(), "{:?}", run);
-    assert_eq!(at["line"], 13, "{:?}", run);
+    for args in [&["run", "--interp", "."][..], &["run", "."][..]] {
+        let run = rask(dir.path(), args);
+        assert_eq!(run.code, 101, "{args:?}: {:?}", run);
+        assert!(run.stderr.contains(&here), "{args:?}: {:?}", run);
+    }
 }
 
 /// A sub-package's own `Color` is its own type, not the stdlib's

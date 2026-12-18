@@ -573,28 +573,8 @@ pub fn prepare_build(path: &str, opts: BuildOptions) -> PreparedBuild {
 
             let step_cache = root.join("build").join(".build-cache").join("steps");
 
-            let build_state = rask_interp::BuildState {
-                package_name: bin_name.clone(),
-                package_version: pkg_version,
-                package_dir: root.clone(),
-                profile: opts.profile.clone(),
-                target: opts.target.clone().unwrap_or_else(|| host_triple.clone()),
-                host: host_triple.clone(),
-                gen_dir: gen_dir.clone(),
-                out_dir: out_dir.clone(),
-                step_cache_dir: Some(step_cache),
-                link_libraries: Vec::new(),
-                link_search_paths: Vec::new(),
-                extra_objects: Vec::new(),
-                declared_deps: Vec::new(),
-                tool_versions: std::collections::HashMap::new(),
-                // Root package is unrestricted (struct.build/PM9)
-                allowed_capabilities: None,
-            };
-
             // Checked on its own, as the separate unit it is (BL1): the
-            // package's code may need what the script generates. The
-            // interpreter runs what the checker resolved each name to.
+            // package's code may need what the script generates.
             let build_rk = root.join("build.rk");
             let source = match fs::read_to_string(&build_rk) {
                 Ok(s) => s,
@@ -616,59 +596,60 @@ pub fn prepare_build(path: &str, opts: BuildOptions) -> PreparedBuild {
                 process::exit(1);
             };
 
-            let mut interp = rask_interp::Interpreter::new();
-            rask_compiler::prepare_interpreter(&mut interp, &checked);
-            // The stdlib's Rask-written half comes along, as it does for
-            // `rask run --interp`: `ctx.package_dir.as_string()` is in
-            // stdlib/path.rk.
-            let script_decls = rask_compiler::program_decls(&checked.decls, Some(&checked.typed));
-            match interp.run_build(&script_decls, build_state) {
-                Ok(_) => {
-                    if opts.verbose {
-                        eprintln!("  {} build script", "Finished".green().bold());
-                    }
-
-                    // Extract accumulated link state + save LC2 cache
-                    if let Some(state) = interp.take_build_state() {
-                        link_opts.libs = state.link_libraries.clone();
-                        link_opts.search_paths = state.link_search_paths.clone();
-                        let obj_strings: Vec<String> = state.extra_objects
-                            .iter()
-                            .map(|p| p.to_string_lossy().into_owned())
-                            .collect();
-                        link_opts.objects = obj_strings.clone();
-
-                        // Persist build script cache (LC2)
-                        let new_hash = super::cache::hash_build_inputs(&build_rk_content, &state.declared_deps);
-                        if let Err(e) = super::cache::save_build_cache(
-                            &build_cache_dir,
-                            new_hash,
-                            &state.declared_deps,
-                            &state.link_libraries,
-                            &state.link_search_paths,
-                            &obj_strings,
-                        ) {
-                            if opts.verbose {
-                                eprintln!("warning: failed to cache build script state: {}", e);
-                            }
-                        }
-                    }
-
-                    // Re-discover to pick up any .rk-gen/ files
-                    let mut fresh_registry = PackageRegistry::new();
-                    match fresh_registry.discover(&root) {
-                        Ok(new_id) => {
-                            registry = fresh_registry;
-                            root_id = new_id;
-                        }
-                        Err(e) => {
-                            eprintln!("{}: re-discovery after build script: {}", output::error_label(), e);
-                            process::exit(1);
-                        }
-                    }
+            let entry = rask_compiler::BUILD_SCRIPT_ENTRY;
+            let path_text = |p: &Path| p.to_string_lossy().into_owned();
+            let target = opts.target.clone().unwrap_or_else(|| host_triple.clone());
+            let ran = rask_compiler::Callable::build(&checked, &[entry], rask_compiler::Reach::World).and_then(|script| {
+                script.call(entry, &[
+                    &bin_name,
+                    &pkg_version,
+                    &path_text(&root),
+                    &opts.profile,
+                    &target,
+                    &host_triple,
+                    &path_text(&gen_dir),
+                    &path_text(&out_dir),
+                    &path_text(&step_cache),
+                ])
+            });
+            let record = match ran.and_then(|report| BuildRecord::read(&report)) {
+                Ok(record) => record,
+                Err(message) => {
+                    eprintln!("{}: build script failed: {}", output::error_label(), message);
+                    process::exit(1);
                 }
-                Err(diag) => {
-                    eprintln!("{}: build script failed: {}", output::error_label(), diag.error);
+            };
+            if opts.verbose {
+                eprintln!("  {} build script", "Finished".green().bold());
+            }
+            link_opts.libs = record.libraries.clone();
+            link_opts.search_paths = record.search_paths.clone();
+            link_opts.objects = record.objects.clone();
+
+            // Persist build script cache (LC2)
+            let new_hash = super::cache::hash_build_inputs(&build_rk_content, &record.dependencies);
+            if let Err(e) = super::cache::save_build_cache(
+                &build_cache_dir,
+                new_hash,
+                &record.dependencies,
+                &record.libraries,
+                &record.search_paths,
+                &record.objects,
+            ) {
+                if opts.verbose {
+                    eprintln!("warning: failed to cache build script state: {}", e);
+                }
+            }
+
+            // Re-discover to pick up any .rk-gen/ files
+            let mut fresh_registry = PackageRegistry::new();
+            match fresh_registry.discover(&root) {
+                Ok(new_id) => {
+                    registry = fresh_registry;
+                    root_id = new_id;
+                }
+                Err(e) => {
+                    eprintln!("{}: re-discovery after build script: {}", output::error_label(), e);
                     process::exit(1);
                 }
             }
@@ -975,4 +956,35 @@ pub fn cmd_targets() {
     let host = std::env::consts::ARCH;
     let os = std::env::consts::OS;
     println!("  {} {}-{}", "Host:".dimmed(), host, os);
+}
+
+/// What a build script asked of the link and of the next build, as
+/// `build.run_script` reports it.
+#[derive(Default)]
+struct BuildRecord {
+    libraries: Vec<String>,
+    search_paths: Vec<String>,
+    objects: Vec<String>,
+    dependencies: Vec<PathBuf>,
+}
+
+impl BuildRecord {
+    /// The record, or the script's error message.
+    fn read(report: &str) -> Result<BuildRecord, String> {
+        let (status, rest) = report.split_once('\n').unwrap_or((report, ""));
+        if status != "ok" {
+            return Err(rest.to_string());
+        }
+        let mut record = BuildRecord::default();
+        for line in rest.lines() {
+            match line.split_once('\t') {
+                Some(("lib", v)) => record.libraries.push(v.to_string()),
+                Some(("search", v)) => record.search_paths.push(v.to_string()),
+                Some(("object", v)) => record.objects.push(v.to_string()),
+                Some(("dep", v)) => record.dependencies.push(PathBuf::from(v)),
+                _ => return Err(format!("unreadable build record line `{line}`")),
+            }
+        }
+        Ok(record)
+    }
 }

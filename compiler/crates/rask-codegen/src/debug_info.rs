@@ -56,8 +56,8 @@ pub struct SrcLocEntry {
 /// into this table, one per function, and the table keeps both halves.
 #[derive(Default)]
 pub struct SrcLocTable {
-    places: Vec<(u16, u32)>,
-    index: HashMap<(u16, u32), u32>,
+    places: Vec<rask_ast::Span>,
+    index: HashMap<(u16, usize, usize), u32>,
 }
 
 impl SrcLocTable {
@@ -68,10 +68,9 @@ impl SrcLocTable {
         if span.end == 0 {
             return SourceLoc::default();
         }
-        let place = (span.file_id, span.start as u32);
         let places = &mut self.places;
-        let i = *self.index.entry(place).or_insert_with(|| {
-            places.push(place);
+        let i = *self.index.entry((span.file_id, span.start, span.end)).or_insert_with(|| {
+            places.push(span);
             (places.len() - 1) as u32
         });
         // +1: SourceLoc(0) is something Cranelift keeps for itself.
@@ -83,7 +82,12 @@ impl SrcLocTable {
         if loc.is_default() || loc.bits() == 0 {
             return None;
         }
-        self.places.get(loc.bits() as usize - 1).copied()
+        self.places.get(loc.bits() as usize - 1).map(|s| (s.file_id, s.start as u32))
+    }
+
+    /// The span behind each `SourceLoc`, at `bits - 1`.
+    pub fn into_spans(self) -> Vec<rask_ast::Span> {
+        self.places
     }
 }
 

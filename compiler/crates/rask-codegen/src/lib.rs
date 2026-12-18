@@ -18,7 +18,15 @@ pub mod targets;
 mod tests;
 pub mod vtable;
 
-pub use module::CodeGenerator;
+pub use builder::arithmetic_fault;
+pub use module::{program_fn_name, program_fn_symbol, CodeGenerator};
+
+/// An arithmetic check that fired (`arithmetic_fault`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArithmeticFault {
+    Overflow,
+    DivisionByZero,
+}
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -48,6 +56,38 @@ pub struct ExternFuncSig {
     /// C ABI classifier lays a struct argument out by.
     pub param_types: Vec<rask_types::Type>,
     pub ret_ty: Option<rask_types::Type>,
+}
+
+/// A program as Cranelift IR, for the interpreter (`rask-miri`): what native
+/// compiles, kept uncompiled. Indexed by `FuncId` and `DataId`, whose
+/// numbers are what the IR's external names refer to.
+pub struct ClifProgram {
+    pub functions: Vec<ClifFunction>,
+    pub data: Vec<ClifData>,
+    /// The user's source files, so a place can be named by file and line.
+    pub sources: rask_ast::SourceMap,
+}
+
+pub struct ClifFunction {
+    pub name: String,
+    pub linkage: cranelift_module::Linkage,
+    pub signature: cranelift_codegen::ir::Signature,
+    /// None for an import: a runtime or C function.
+    pub body: Option<cranelift_codegen::ir::Function>,
+    /// Where the body's instructions came from: `SourceLoc` `n` is
+    /// `places[n - 1]`, and 0 is no place.
+    pub places: Vec<rask_ast::Span>,
+    /// The calls the inliner spliced into the body, so a place inside one
+    /// can name the function it came from.
+    pub inlined: Vec<rask_mir::InlineRegion>,
+}
+
+pub struct ClifData {
+    pub name: String,
+    pub linkage: cranelift_module::Linkage,
+    pub writable: bool,
+    pub tls: bool,
+    pub body: Option<cranelift_module::DataDescription>,
 }
 
 #[derive(Debug, Clone)]

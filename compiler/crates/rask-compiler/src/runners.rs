@@ -32,8 +32,7 @@ pub fn extract_tests(decls: &mut Vec<Decl>, filter: Option<&str>) -> Vec<(String
                 // caller and ends the test (#932); inside an ordinary void
                 // function it's a compile error, and the two must not be
                 // told apart by the return type they share.
-                let marker = rask_ast::attr::Attr::synthetic("test_body", None);
-                test_fns.push(body_fn(decl, fn_name, t.body.clone(), vec![marker, entry_marker()]));
+                test_fns.push(test_body_fn(decl.id, decl.span, fn_name, t.body.clone()));
             }
             // @test functions — include as tests, keep the original function too
             DeclKind::Fn(f) if f.attrs.iter().any(|a| a.is("test")) && f.params.is_empty() => {
@@ -85,7 +84,7 @@ pub fn with_every_entry(decls: &[Decl]) -> Vec<Decl> {
 
 /// Marks a function the runner calls. Monomorphization takes each as a root
 /// (`rask_mono::RUNNER_ENTRY`); nothing in the program calls them.
-fn entry_marker() -> rask_ast::attr::Attr {
+pub(crate) fn entry_marker() -> rask_ast::attr::Attr {
     rask_ast::attr::Attr::synthetic(rask_mono::RUNNER_ENTRY, None)
 }
 
@@ -102,7 +101,7 @@ pub fn extract_benchmarks(decls: &mut Vec<Decl>, filter: Option<&str>) -> Vec<(S
             }
             let fn_name = format!("__bench_{}", benchmarks.len());
             benchmarks.push((b.name.clone(), fn_name.clone()));
-            bench_fns.push(body_fn(decl, fn_name, b.body.clone(), vec![entry_marker()]));
+            bench_fns.push(body_fn(decl.id, decl.span, fn_name, b.body.clone(), vec![entry_marker()]));
         }
     }
 
@@ -133,11 +132,28 @@ fn is_main(d: &Decl) -> bool {
     matches!(&d.kind, DeclKind::Fn(f) if f.name == "main")
 }
 
-fn body_fn(block: &Decl, name: String, body: Vec<Stmt>, attrs: Vec<rask_ast::attr::Attr>) -> Decl {
+/// A test block's body as a function the runner calls.
+///
+/// Marked so MIR can tell a test body from any other function that happens to
+/// return nothing. `try` inside one has no caller and ends the test (#932);
+/// inside an ordinary void function it's a compile error, and the two must not
+/// be told apart by the return type they share.
+pub(crate) fn test_body_fn(id: rask_ast::NodeId, span: rask_ast::Span, name: String, body: Vec<Stmt>) -> Decl {
+    let marker = rask_ast::attr::Attr::synthetic("test_body", None);
+    body_fn(id, span, name, body, vec![marker, entry_marker()])
+}
+
+pub(crate) fn body_fn(
+    id: rask_ast::NodeId,
+    span: rask_ast::Span,
+    name: String,
+    body: Vec<Stmt>,
+    attrs: Vec<rask_ast::attr::Attr>,
+) -> Decl {
     Decl {
-        id: block.id,
+        id,
         kind: DeclKind::Fn(FnDecl {
-            id: block.id,
+            id,
             name,
             type_params: vec![],
             params: vec![],
@@ -150,10 +166,10 @@ fn body_fn(block: &Decl, name: String, body: Vec<Stmt>, attrs: Vec<rask_ast::att
             abi: None,
             attrs,
             doc: None,
-            span: block.span,
-            decl_start: block.span.start,
+            span,
+            decl_start: span.start,
         }),
-        span: block.span,
+        span,
     }
 }
 
