@@ -4917,9 +4917,7 @@ fn panic_ensure_e3_first_panic_wins() {
 // last trigger was a pool still holding a resource; with pools gone, every
 // unconsumed linear value is a compile error, so the guard and that half of
 // the rule were deleted (rask-lang/rask#1296). A guard that comes back needs
-// its unwind behaviour specified and tested here. The interpreter's
-// RASK_RUNTIME_CHECKS leak check isn't one: it skips a scope a panic is
-// unwinding (rask-interp `resource::tests`).
+// its unwind behaviour specified and tested here.
 
 #[test]
 fn panic_detached_task_reports_to_stderr() {
@@ -7294,7 +7292,7 @@ fn json_value_encodes_the_same_on_both_backends() {
 //   the name. Reachability names it now and lowering reads the answer.
 //
 //   interp — right output, wrong code. `json.encode` ran a Rust encoder inside
-//   rask-interp, a second implementation of this same output, and the two
+//   the old AST interpreter, a second implementation of this same output, and the two
 //   disagreed on Map key order: the Rust one walks the insertion-ordered
 //   backing store while native walks seeded order (determinism/D7).
 // `json.encode_pretty` exists at all, and runs the Rask printer on both backends.

@@ -468,6 +468,16 @@ static int64_t unbuffered_try_recv(RaskChannel *ch, void *data_out) {
 
 // ─── Public API ────────────────────────────────────────────
 
+// A try that finds nothing means the caller is waiting on another task. With
+// threads that task runs meanwhile; on the browser build's one thread it runs
+// only if the caller yields, so a loop polling `try_receive` would spin
+// forever without this.
+static inline void poll_failed(void) {
+#if defined(__wasm__)
+    sched_yield();
+#endif
+}
+
 void rask_channel_new(int64_t elem_size, int64_t capacity,
                       RaskSender **tx_out, RaskRecver **rx_out) {
     if (elem_size <= 0) {
@@ -510,19 +520,17 @@ int64_t rask_channel_try_send(RaskSender *tx, const void *data) {
     RASK_SIM_POINT();
     RASK_CHECK_NONNULL(tx, "Sender.try_send: tx handle is null");
     RaskChannel *ch = tx->chan;
-    if (ch->capacity > 0) {
-        return buffered_try_send(ch, data);
-    }
-    return unbuffered_try_send(ch, data);
+    int64_t r = ch->capacity > 0 ? buffered_try_send(ch, data) : unbuffered_try_send(ch, data);
+    if (r == RASK_CHAN_FULL) poll_failed();
+    return r;
 }
 
 int64_t rask_channel_try_recv(RaskRecver *rx, void *data_out) {
     RASK_SIM_POINT();
     RaskChannel *ch = rx->chan;
-    if (ch->capacity > 0) {
-        return buffered_try_recv(ch, data_out);
-    }
-    return unbuffered_try_recv(ch, data_out);
+    int64_t r = ch->capacity > 0 ? buffered_try_recv(ch, data_out) : unbuffered_try_recv(ch, data_out);
+    if (r == RASK_CHAN_EMPTY) poll_failed();
+    return r;
 }
 
 RaskSender *rask_sender_clone(RaskSender *tx) {

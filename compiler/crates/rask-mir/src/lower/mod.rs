@@ -2783,9 +2783,7 @@ pub struct MirLowerer<'a> {
 }
 
 /// One field's compile-time-known metadata inside an unrolled `comptime for
-/// field in reflect.fields<T>()` body (CT48–CT54). Mirrors the interpreter's
-/// FieldInfo shape (rask-interp/src/stdlib/reflect.rs) so native and interp
-/// agree.
+/// field in reflect.fields<T>()` body (CT48–CT54).
 #[derive(Clone)]
 pub(crate) struct ReflectFieldConst {
     pub(crate) name: String,

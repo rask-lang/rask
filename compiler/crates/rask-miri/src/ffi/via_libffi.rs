@@ -90,7 +90,6 @@ pub(super) fn resolve(p: &Program, name: &str) -> Option<usize> {
     if let Some(a) = rask_runtime_sys::symbol(name) {
         return Some(a as usize);
     }
-    eprintln!("TMPRESOLVE {name}");
     let c = CString::new(name).ok()?;
     p.libraries
         .iter()

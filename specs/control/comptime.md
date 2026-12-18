@@ -2,7 +2,7 @@
 <!-- status: decided -->
 <!-- summary: Explicit comptime keyword for compile-time evaluation; restricted subset, no I/O -->
 <!-- depends: types/generics.md -->
-<!-- implemented-by: compiler/crates/rask-comptime/, compiler/crates/rask-miri/, compiler/crates/rask-interp/ -->
+<!-- implemented-by: compiler/crates/rask-mir/, compiler/crates/rask-miri/ -->
 
 # Compile-Time Execution
 

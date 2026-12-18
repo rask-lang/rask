@@ -20,7 +20,7 @@ mod float_text;
 #[cfg(target_arch = "wasm64")]
 mod wasm;
 #[cfg(target_arch = "wasm64")]
-pub use wasm::{set_switch_hook, take_output};
+pub use wasm::{set_switch_hook, take_output, Written};
 
 /// The address of runtime function `name`, when `rask_runtime.h` declares it.
 pub fn symbol(name: &str) -> Option<*const c_void> {

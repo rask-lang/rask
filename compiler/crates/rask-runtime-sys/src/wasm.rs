@@ -102,20 +102,32 @@ pub unsafe extern "C" fn posix_memalign(out: *mut *mut c_void, align: usize, siz
 // ─── Output ────────────────────────────────────────────────
 
 // stdout and stderr land in one stream, in the order written, as a terminal
-// would show them.
-static OUTPUT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+// would show them. Each run of writes remembers which of the two it went to,
+// so the page can set stderr apart.
+static OUTPUT: Mutex<Vec<Written>> = Mutex::new(Vec::new());
+
+/// Consecutive writes to one stream.
+pub struct Written {
+    pub stderr: bool,
+    pub bytes: Vec<u8>,
+}
 
 #[no_mangle]
-pub unsafe extern "C" fn rask_wasm_write(_fd: c_int, p: *const c_char, n: usize) {
+pub unsafe extern "C" fn rask_wasm_write(fd: c_int, p: *const c_char, n: usize) {
     if n == 0 {
         return;
     }
     let bytes = std::slice::from_raw_parts(p as *const u8, n);
-    OUTPUT.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(bytes);
+    let stderr = fd == 2;
+    let mut output = OUTPUT.lock().unwrap_or_else(|e| e.into_inner());
+    match output.last_mut() {
+        Some(last) if last.stderr == stderr => last.bytes.extend_from_slice(bytes),
+        _ => output.push(Written { stderr, bytes: bytes.to_vec() }),
+    }
 }
 
 /// Everything the runtime wrote since the last call.
-pub fn take_output() -> Vec<u8> {
+pub fn take_output() -> Vec<Written> {
     std::mem::take(&mut *OUTPUT.lock().unwrap_or_else(|e| e.into_inner()))
 }
 

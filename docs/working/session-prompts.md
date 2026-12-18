@@ -20,10 +20,8 @@ cargo test --release --workspace      52 binaries, 0 failures
 | Lane | Owns | Issues |
 |---|---|---|
 | **L1 Namespace** | `rask-resolve/`, `rask-stdlib/mir_metadata.rs`, corpus `import` lines | #977, #923, #975 |
-| **L2 Interpreter** | `rask-interp/` | #935, interp halves generally |
 | **L3 Diagnostics & tooling** | `rask-diagnostics/`, `rask-lint/`, `rask-fmt/` | #900, #892, #893, #897, #898 |
 | **L4 Codegen singles** | `rask-codegen/src/builder.rs` | #903, #933, #929 |
-| **L5 Comptime** | `rask-comptime/`, MIR comptime paths | #930, #931 |
 | **L6 Panics & unwinding** | `runtime/*.c`, codegen panic path | #299 family |
 | **L7 Agent benchmark** | new files only | — |
 
@@ -139,25 +137,6 @@ type_names/stdlib_type_names maps (#515).
 
 ---
 
-## L2 — Interpreter (#935)
-
-```
-<SHARED PREAMBLE>
-
-The interpreter treats a raw pointer as a plain i64 (#935): `*ptr` silently yields 0, and
-`ptr.read()` / `ptr.offset()` don't exist. Native handles all of it, so this is the interpreter
-lagging, and `tests/suite/t_month_unsafe.rk` is 1/6 there against 6/6 native.
-
-Native is the reference for what the answer should be — read rask-codegen's raw-pointer path and
-mirror its semantics, don't invent them. specs/memory/unsafe.md has the rules (U3, UF1).
-
-While you're in rask-interp, `t_month_unsafe.rk` and `examples/19_unsafe.rk` are the corpus for
-this; 19_unsafe is in tests/known_fail_examples.txt because the interpreter has no `extern "C"` at
-all, which is the same gap one layer up. Enrolling that example is a bonus, not the task.
-```
-
----
-
 ## L3 — Diagnostics & tooling (#900, #892, #893, #897, #898)
 
 Five small, independent, all in the presentation layer. Good first lane.
@@ -201,28 +180,6 @@ you'd both be editing a 7,273-line file.
 For #933, note rask_mono::abi::slot_scalar_bytes now owns "how wide does a scalar sit in a slot"
 for floats and narrow integers — if i128 wants a rule, it belongs there, not in a fourth local
 answer. Four sites disagreed about this before it existed (#902, #972, both halves of #973).
-```
-
----
-
-## L5 — Comptime (#930, #931)
-
-```
-<SHARED PREAMBLE>
-
-Two comptime bugs, both native-only:
-
-#930  Comptime field access by string literal — `p.("x")` — reaches native MIR unresolved. Only the
-      `comptime for` form is handled. Probe: t_month_comptime_field_literal.rk (interp 4/4, native
-      BUILD-FAIL).
-#931  A comptime FieldInfo.name has no resolved type natively: string methods fail at MIR lowering,
-      and pushing it into an inferred Vec corrupts the string. Probe:
-      t_month_reflect_field_strings.rk (interp 6/6, native BUILD-FAIL).
-
-Both are "the comptime value reached MIR without a type". Related: every node_types miss the
-compiler makes is in an auto-derived `compare` body, because auto_derive_interfaces registers a
-MethodSig with no body and the checker never visits what's synthesized later — see the measurement
-on #725. If comptime bodies have the same shape, say so on that issue.
 ```
 
 ---

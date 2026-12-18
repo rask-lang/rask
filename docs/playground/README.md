@@ -5,7 +5,7 @@ Browser-based interactive playground for trying Rask code.
 ## Architecture
 
 - **Frontend**: CodeMirror 6 editor with One Dark theme
-- **Backend**: Rask interpreter compiled to WASM via wasm-pack
+- **Backend**: the compiler, `rask-miri` and the C runtime compiled to wasm64 (`compiler/crates/rask-wasm`)
 - **Features**: Live execution, example programs, URL sharing
 
 ## Development
@@ -39,11 +39,17 @@ This generates `examples.js` with all examples organized into:
 ### Building WASM
 
 ```bash
-cd compiler/crates/rask-wasm
-wasm-pack build --target web
+pip install ziglang          # clang 19+ for the C runtime; or set RASK_WASM_CC
+rustup toolchain install nightly --component rust-src
+sh docs/playground/build-wasm.sh
 ```
 
-Copy output to `docs/playground/pkg/`.
+That writes `pkg/rask.wasm`. To run every example with a golden output in
+headless Chromium and compare:
+
+```bash
+NODE_PATH=$(npm root -g) node docs/playground/smoke.js
+```
 
 ### Local Development
 
@@ -63,11 +69,14 @@ Open http://localhost:8000
 - `playground.css` - Styling
 - `examples.js` - **Auto-generated** from `examples/*.rk`
 - `build-examples.js` - Build script for examples
-- `pkg/` - WASM module and bindings
+- `rask.js` - Loads `pkg/rask.wasm` and runs the scheduler's task switches
+- `build-wasm.sh` - Builds `pkg/rask.wasm`
+- `smoke.js` - Runs the examples in a browser against their golden output
+- `pkg/` - The WASM module
 
 ## Deployment
 
-Deployed to GitHub Pages via `.github/workflows/gh-pages.yml`:
+Deployed to GitHub Pages via `.github/workflows/docs.yml`:
 - Builds WASM module
 - Generates examples.js
 - Deploys to `https://rask-lang.dev/app/`

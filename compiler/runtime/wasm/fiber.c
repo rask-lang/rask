@@ -15,9 +15,9 @@
 // plain global, so it is saved and restored around every switch.
 //
 // Time is virtual on top of the host clock: when every fiber is asleep or
-// waiting with a deadline, the clock jumps to the earliest deadline instead of
-// waiting for it. A program that sleeps finishes at once and reads the time
-// it would have read.
+// waiting with a deadline (or yielding, which is how a poll loop waits), the
+// clock jumps to the earliest deadline instead of waiting for it. A program
+// that sleeps finishes at once and reads the time it would have read.
 
 #include <errno.h>
 #include <pthread.h>
@@ -125,10 +125,11 @@ int gettimeofday(struct timeval *restrict tv, void *restrict tz) {
 }
 
 // A deadline in CLOCK_REALTIME (what pthread_cond_timedwait takes) as a
-// monotonic one.
+// monotonic one. Callers built it from the clock above, which already
+// includes the virtual offset, so both sides of the subtraction must too.
 static int64_t realtime_to_mono(const struct timespec *t) {
     int64_t real = (int64_t)t->tv_sec * 1000000000 + t->tv_nsec;
-    return real - host_ns(1) + host_ns(0);
+    return real - (host_ns(1) + clock_offset_ns) + now_ns();
 }
 
 // ─── Run queue ─────────────────────────────────────────────
@@ -416,8 +417,16 @@ int pthread_detach(pthread_t t) {
 pthread_t pthread_self(void) { return current; }
 int pthread_equal(pthread_t a, pthread_t b) { return a == b; }
 
+// A yield with nothing runnable still hands over if some task sleeps: the
+// caller is waiting on another task (polling a channel, say), so it counts as
+// waiting and the clock jumps to the earliest sleeper. Otherwise a poll loop
+// against a task in `sleep` would spin forever on a clock that never moves.
 int sched_yield(void) {
-    if (!run_head) return 0;
+    if (!run_head) {
+        Fiber *sleeper = wake_earliest_timer();
+        if (!sleeper) return 0;
+        make_runnable(sleeper);
+    }
     make_runnable(current);
     reschedule();
     return 0;
@@ -514,7 +523,7 @@ static int cond_wait_until(pthread_cond_t *c, pthread_mutex_t *m, int64_t deadli
 int pthread_cond_wait(pthread_cond_t *restrict c, pthread_mutex_t *restrict m) { return cond_wait_until(c, m, 0); }
 
 int pthread_cond_timedwait(pthread_cond_t *restrict c, pthread_mutex_t *restrict m, const struct timespec *restrict abstime) {
-    int64_t deadline = realtime_to_mono(abstime) + clock_offset_ns;
+    int64_t deadline = realtime_to_mono(abstime);
     if (deadline <= now_ns()) deadline = now_ns() + 1;
     return cond_wait_until(c, m, deadline);
 }

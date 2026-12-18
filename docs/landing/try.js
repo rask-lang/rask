@@ -74,14 +74,10 @@ let loading = null;
 /// Fetch and start the interpreter, once.
 function interpreter() {
     if (!loading) {
-        // Both URLs carry the build stamp. The binary needs its own: the glue
-        // resolves it as `new URL('rask_wasm_bg.wasm', import.meta.url)`, and
-        // resolving a relative path against a URL drops the query, so stamping
-        // the glue alone would leave the 6 MB module on a fixed name.
-        loading = import('/app/pkg/rask_wasm.js?v=dev')
-            .then(async module => {
-                await module.default({ module_or_path: '/app/pkg/rask_wasm_bg.wasm?v=dev' });
-                wasm = new module.Playground();
+        loading = import('/app/rask.js?v=dev')
+            .then(module => module.load('/app/pkg/rask.wasm?v=dev'))
+            .then(loaded => {
+                wasm = loaded;
                 return wasm;
             })
             .catch(err => {
@@ -145,24 +141,17 @@ function runner({ area, paint, run, out, onEdit }) {
 
         try {
             const rask = await interpreter();
-            const result = rask.run(area.value);
-            say(result || '(no output)', 'ok');
+            // HTML, escaped by the Rust side with spans for its colours. The
+            // spans do the colouring, so a failure keeps the normal code
+            // foreground: `bad` would paint the source line and the text after
+            // `fix:` red along with everything else.
+            const { ok, html } = await rask.run(area.value);
+            out.hidden = false;
+            out.innerHTML = html || '(no output)';
+            out.className = `${base} ${ok ? 'ok' : 'diag'}`;
         } catch (error) {
-            // `Playground::run` answers `Result<String, String>`, so a compiler
-            // or runtime diagnostic arrives as a string, already escaped by the
-            // Rust side with spans for its colours. Anything else means the
-            // module itself fell over, or never arrived.
-            if (typeof error === 'string') {
-                // The spans inside do the colouring, so the block keeps the
-                // normal code foreground. `bad` would paint the source line
-                // and the text after `fix:` red along with everything else.
-                out.hidden = false;
-                out.innerHTML = error;
-                out.className = `${base} diag`;
-            } else {
-                say(`Couldn't start the interpreter: ${error.message || error}\n\n` +
-                    'The full playground may have better luck.', 'bad');
-            }
+            say(`Couldn't start the interpreter: ${error.message || error}\n\n` +
+                'The full playground may have better luck.', 'bad');
         } finally {
             run.disabled = false;
         }

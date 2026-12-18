@@ -5,8 +5,8 @@
 //! A wasm call through a function pointer must name the callee's exact
 //! type, so each signature shape (the wasm types it lowers to) gets a caller
 //! of its own, generated from the runtime header by `build.rs`. The set is
-//! closed: every C function the interpreter can reach is in the runtime, or
-//! is one of Cranelift's libcalls.
+//! closed: every C function the interpreter can reach is in the runtime.
+//! A user's `extern "C"` function outside it fails to resolve.
 //!
 //! A trampoline is a real function C can call: each shape C calls function
 //! pointers in has a fixed pool of them, and a slot is handed to an

@@ -143,6 +143,11 @@ the playground. `rask-interp` and `rask-comptime` are deleted.
 *Number:* suite programs whose `rask run` output comes from MIR.
 *Cost, accepted:* no independent second implementation. A lowering bug is wrong
 on both paths and only an assertion catches it.
+**Done** 2026-12-18: comptime, `rask run --interp` and the playground all run
+MIR through `rask-miri`, so every suite program's interpreted output comes from
+MIR. The playground is `rask-miri` and the C runtime built for wasm64, with
+`spawn` tasks taking turns on the browser's one thread (#2344). `rask-interp`
+and `rask-comptime` are deleted.
 
 **All of it ships as v0.8**, parts C and identity included (decided
 2026-12-16). The corpus in #2123 is part of the gate: each issue there closes

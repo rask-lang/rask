@@ -39,8 +39,8 @@ step warms a cache and none of them gates, so they report and carry on.
 A `SessionStart` hook is *not* a substitute: it isn't snapshotted, so it re-runs
 the build on every session instead of caching once.
 
-Not in there: the `wasm32-unknown-unknown` target CI's `rask-wasm` gate needs.
-It's another rustup download plus a cold dep build for that target, and the
+Not in there: the nightly toolchain and `ziglang` the playground build needs.
+It's another rustup download plus a cold build of std and every dep for wasm64, and the
 setup script has a ~5-minute budget to fit in — a run that overshoots leaves
 you with no snapshot at all, which is worse than any of this.
 

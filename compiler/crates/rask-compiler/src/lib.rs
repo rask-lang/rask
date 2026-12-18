@@ -363,8 +363,8 @@ pub use rask_stdlib::is_stdlib_span;
 /// that are written in Rask.
 ///
 /// Native compiles `stdlib/*.rk` including its bodies (`compilable_decls`); the
-/// interpreter used to ignore that source entirely and run hand-written Rust
-/// from `rask-interp/src/stdlib/` instead. So a module written in Rask still had
+/// old AST interpreter used to ignore that source entirely and run hand-written
+/// Rust instead. So a module written in Rask still had
 /// two implementations, one per backend, and they disagreed — `Path.parent()`
 /// answered `none` natively (#688) while the interpreter got it right, and the
 /// rest of the Path family segfaulted. Handing the same source to both backends
@@ -1474,6 +1474,17 @@ pub fn compile_file_with(
         Ok(None) => compile_single(path, config, transform),
         Err(e) => package_error_output(&e),
     }
+}
+
+/// `compile_file_with` for source already in memory, as one compilation unit.
+/// The browser playground has no filesystem.
+pub fn compile_source_with(
+    name: &str,
+    source: &str,
+    config: &CompilerConfig,
+    transform: impl FnOnce(&mut Vec<Decl>, &TypedProgram),
+) -> PipelineOutput<CompileResult> {
+    finalize_compile(check_source(name, source, config), HashSet::new(), transform)
 }
 
 fn compile_single(

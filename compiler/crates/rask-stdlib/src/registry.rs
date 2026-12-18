@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-//! Which methods a stdlib type or module has, by name, for "did you mean" and
-//! the interpreter's drift tests, and which layer each lives in.
+//! Which methods a stdlib type or module has, by name, for "did you mean", and
+//! which layer each lives in.
 //!
 //! A type declared in `stdlib/*.rk` answers from its declaration, the
 //! primitives included (stdlib/int.rk, float.rk, char.rk). Only the SIMD
@@ -76,36 +76,6 @@ pub const REGISTERED_TYPES: &[&str] = &[
 pub const REGISTERED_MODULES: &[&str] = &[
     "fs", "net", "json", "time", "math", "random", "os", "io", "cli",
 ];
-
-/// Types whose methods are written in Rask, in `stdlib/*.rk`, rather than
-/// natively in each backend.
-///
-/// Both backends run that source — native through `compilable_decls`, the
-/// interpreter through the same — so there is one implementation and it can't
-/// disagree with itself. A Rust implementation in `rask-interp/src/stdlib/` for
-/// one of these would be a *second* one, which is what the drift test checks.
-///
-/// `Path` was the first: 46 lines of declarations, 192 lines of C and 184 lines
-/// of Rust, for pure string manipulation that the two backends got different
-/// answers from (#688).
-///
-/// The HTTP types followed: the interpreter answered them from Rust, and the
-/// two drifted three times in one week — native lost the url, the
-/// interpreter never closed a connection, native dropped response headers
-/// (#1378).
-///
-/// Then `cli`: a C parser and a Rust one that read `--output out.txt`
-/// differently.
-pub const RASK_IMPLEMENTED_TYPES: &[&str] = &[
-    "Path", "Handles", "Wide",
-    "Request", "Response", "Headers", "Method", "HttpServer", "Responder", "HttpClient",
-    "Args", "Parser", "CliError",
-];
-
-/// True when this type's methods live in Rask rather than in the backends.
-pub fn is_rask_implemented(type_name: &str) -> bool {
-    RASK_IMPLEMENTED_TYPES.contains(&type_name)
-}
 
 /// The methods a program can call on `type_name`: the public, implemented
 /// ones its declaration in `stdlib/*.rk` has. A hand list per type drifted from
