@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A method whose name matches a stdlib namespace struct (`os`, `build`) is a
+// call on the value. Desugar used to read `w.os()` as building the `os`
+// struct, and the checker said "expected `i32`, found `os`".
+
+struct Wrap {
+    n: i32
+}
+
+extend Wrap {
+    public func os(self) -> i32 {
+        return self.n
+    }
+
+    public func build(self) -> string {
+        return "built {self.n}"
+    }
+}
+
+test "a method named after a stdlib namespace calls the method" {
+    let w = Wrap(n: 7)
+    assert w.os() == 7
+    assert w.build() == "built 7"
+}
