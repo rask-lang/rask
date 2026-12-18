@@ -504,7 +504,7 @@ mod empty {
     empty_of!(claim_generators, HashMap<String, String>);
     empty_of!(custom_decodes, HashMap<String, rask_mono::CustomDecodeFn>);
     empty_of!(custom_encodes, HashMap<String, String>);
-    empty_of!(vtables, HashMap<(rask_types::Type, String), rask_mono::VTable>);
+    empty_of!(vtables, HashMap<(rask_types::Type, rask_check::BoxedAs), rask_mono::VTable>);
     empty_of!(symbols, rask_mono::Symbols);
     empty_of!(erased_try_errors, HashMap<NodeId, rask_check::ErasedError>);
     empty_of!(catch_block_errors, HashMap<NodeId, Type>);
@@ -570,6 +570,7 @@ impl<'a> MirContext<'a> {
             target: typed.types.target(),
             mutate_self_fns: Some(&typed.mutate_self_fns),
             interface_coercions: &typed.interface_coercions,
+            interface_casts: &typed.interface_casts,
             erased_try_errors: &typed.erased_try_errors,
             catch_block_errors: &typed.catch_block_errors,
             arm_widenings: &typed.arm_widenings,
@@ -832,8 +833,10 @@ pub struct MirContext<'a> {
     /// The methods of each interface declared `take self`, by the same keys.
     /// A call through `any Interface` to one of these consumes the box.
     pub interface_take_self: HashMap<String, std::collections::HashSet<String>>,
-    /// TR5: implicit interface coercion sites. NodeId of expression → interface name.
-    pub interface_coercions: &'a HashMap<NodeId, String>,
+    /// TR5: implicit interface coercion sites, by the value's node.
+    pub interface_coercions: &'a HashMap<NodeId, rask_check::BoxedAs>,
+    /// TR5: `value as any I`, by the cast's node.
+    pub interface_casts: &'a HashMap<NodeId, rask_check::BoxedAs>,
     /// See `TypedProgram::arm_widenings`.
     pub arm_widenings: &'a HashMap<NodeId, rask_types::Type>,
     /// CB1/CB2: function values passed where C wants a function pointer.
@@ -894,7 +897,7 @@ pub struct MirContext<'a> {
     /// initializers (`MonoProgram::unreached_consts`).
     pub unreached_consts: &'a std::collections::HashSet<String>,
     /// Monomorphization's vtables, by (concrete type, interface).
-    pub vtables: &'a HashMap<(rask_types::Type, String), rask_mono::VTable>,
+    pub vtables: &'a HashMap<(rask_types::Type, rask_check::BoxedAs), rask_mono::VTable>,
     /// See `TypedProgram::erased_try_errors`.
     pub erased_try_errors: &'a HashMap<NodeId, rask_check::ErasedError>,
     /// See `TypedProgram::catch_block_errors`.
@@ -1198,14 +1201,14 @@ impl<'a> MirContext<'a> {
     }
 
     /// The error a `try` boxes into the function's `any I`, at this instance,
-    /// and the interface's symbol (`TypedProgram::erased_try_errors`).
-    pub fn erased_try_error(&self, try_id: NodeId) -> Option<(Type, String)> {
+    /// and what it's boxed as (`TypedProgram::erased_try_errors`).
+    pub fn erased_try_error(&self, try_id: NodeId) -> Option<(Type, rask_check::BoxedAs)> {
         let erased = self.erased_try_errors.get(&try_id)?;
         let error = match &self.node_types.instance {
             Some((inst, _)) => inst.ty(&erased.error)?,
             None => erased.error.clone(),
         };
-        Some((error, erased.interface.clone()))
+        Some((error, erased.boxed.clone()))
     }
 
     /// What a `try { … } catch e =>` handler binds, at this instance.
@@ -1257,7 +1260,7 @@ impl<'a> MirContext<'a> {
             std::sync::LazyLock::new(std::collections::HashSet::new);
         static EMPTY_TYPE_NAMES: std::sync::LazyLock<HashMap<rask_types::TypeId, String>> =
             std::sync::LazyLock::new(HashMap::new);
-        static EMPTY_COERCIONS: std::sync::LazyLock<HashMap<NodeId, String>> =
+        static EMPTY_COERCIONS: std::sync::LazyLock<HashMap<NodeId, rask_check::BoxedAs>> =
             std::sync::LazyLock::new(HashMap::new);
         static EMPTY_ERROR_WRAPS: std::sync::LazyLock<HashMap<NodeId, rask_types::ErrorWrap>> =
             std::sync::LazyLock::new(HashMap::new);
@@ -1298,6 +1301,7 @@ impl<'a> MirContext<'a> {
             interface_methods: HashMap::new(),
             interface_take_self: HashMap::new(),
             interface_coercions: &EMPTY_COERCIONS,
+            interface_casts: &EMPTY_COERCIONS,
             erased_try_errors: empty::erased_try_errors(),
             catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,
@@ -8705,6 +8709,7 @@ mod tests {
             interface_methods: HashMap::new(),
             interface_take_self: HashMap::new(),
             interface_coercions: &empty_coercions,
+            interface_casts: &empty_coercions,
             erased_try_errors: empty::erased_try_errors(),
             catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,
@@ -8818,6 +8823,7 @@ mod tests {
             interface_methods: HashMap::new(),
             interface_take_self: HashMap::new(),
             interface_coercions: &empty_coercions,
+            interface_casts: &empty_coercions,
             erased_try_errors: empty::erased_try_errors(),
             catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,
@@ -8938,6 +8944,7 @@ mod tests {
             interface_methods: HashMap::new(),
             interface_take_self: HashMap::new(),
             interface_coercions: &empty_coercions,
+            interface_casts: &empty_coercions,
             erased_try_errors: empty::erased_try_errors(),
             catch_block_errors: empty::catch_block_errors(),
             arm_widenings: &EMPTY_ARM_WIDENINGS,

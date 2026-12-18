@@ -984,10 +984,11 @@ impl<'a> MirLowerer<'a> {
         &mut self,
         concrete_mir_ty: &MirType,
         concrete: Option<&rask_types::Type>,
-        interface_name: &str,
+        boxed: &rask_check::BoxedAs,
     ) -> Result<(String, String), LoweringError> {
+        let interface_name = boxed.interface.as_str();
         let vtable_name = concrete
-            .and_then(|t| self.ctx.vtables.get(&(t.clone(), interface_name.to_string())))
+            .and_then(|t| self.ctx.vtables.get(&(t.clone(), boxed.clone())))
             .map(|vt| vt.name.clone())
             .ok_or_else(|| LoweringError::InvalidConstruct(format!(
                 "no vtable was made for `{}` as `any {}`",
@@ -1020,10 +1021,11 @@ impl<'a> MirLowerer<'a> {
         val: MirOperand,
         concrete_mir_ty: &MirType,
         concrete: Option<&rask_types::Type>,
-        interface_name: &str,
+        boxed: &rask_check::BoxedAs,
         owns_value: bool,
     ) -> Result<(MirOperand, MirType), LoweringError> {
-        let (vtable_name, concrete_type) = self.interface_vtable(concrete_mir_ty, concrete, interface_name)?;
+        let (vtable_name, concrete_type) = self.interface_vtable(concrete_mir_ty, concrete, boxed)?;
+        let interface_name = boxed.interface.as_str();
         let concrete_size = (rask_layout::size_of(concrete_mir_ty, self.ctx.target()) as i64) as u32;
         let concrete_align = rask_layout::align_of(concrete_mir_ty, self.ctx.target());
         let interface_obj_ty = MirType::InterfaceObject { interface_name: interface_name.to_string() };
@@ -1458,7 +1460,7 @@ impl<'a> MirLowerer<'a> {
     /// `None` for an argument that names no place, which the ordinary path
     /// boxes.
     fn lower_mutate_into_any(&mut self, arg: &Expr) -> Result<Option<TypedOperand>, LoweringError> {
-        let Some(interface_name) = self.ctx.interface_coercions.get(&arg.id).cloned() else {
+        let Some(boxed) = self.ctx.interface_coercions.get(&arg.id).cloned() else {
             return Ok(None);
         };
         if !matches!(&arg.kind, ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. }) {
@@ -1482,7 +1484,8 @@ impl<'a> MirLowerer<'a> {
             // that holds it, which is what a box's data pointer gives too.
             self.scalar_mutate_address(arg, &concrete_mir, None)?.0
         };
-        let (vtable_name, concrete_type) = self.interface_vtable(&concrete_mir, Some(&concrete), &interface_name)?;
+        let (vtable_name, concrete_type) = self.interface_vtable(&concrete_mir, Some(&concrete), &boxed)?;
+        let interface_name = boxed.interface;
         let obj_ty = MirType::InterfaceObject { interface_name: interface_name.clone() };
         let dst = self.builder.alloc_temp(obj_ty.clone());
         let target = self.ctx.target();
@@ -1763,10 +1766,10 @@ impl<'a> MirLowerer<'a> {
         // holding a bare struct pointer that the first method call dispatched
         // through (#335, #474, #481).
         if !matches!(ty, MirType::InterfaceObject { .. }) {
-            if let Some(interface_name) = self.ctx.interface_coercions.get(&expr.id).cloned() {
+            if let Some(boxed) = self.ctx.interface_coercions.get(&expr.id).cloned() {
                 let concrete = self.ctx.lookup_raw_type(expr.id).map(std::borrow::Cow::into_owned);
                 let owns_value = Self::builds_its_value(&expr.kind);
-                return self.emit_interface_box(op, &ty, concrete.as_ref(), &interface_name, owns_value);
+                return self.emit_interface_box(op, &ty, concrete.as_ref(), &boxed, owns_value);
             }
         }
         Ok((op, ty))
@@ -2495,12 +2498,11 @@ impl<'a> MirLowerer<'a> {
     /// target.
     fn lower_cast(&mut self, cast: rask_ast::NodeId, expr: &Expr, ty: &TypeExpr) -> Result<TypedOperand, LoweringError> {
             // Interface object boxing: `value as any Interface`
-            if let TypeExpr::Any(interface) = ty {
-                let interface_name = interface.to_string();
+            if let Some(boxed) = self.ctx.interface_casts.get(&cast).cloned() {
                 let (val, concrete_mir_ty) = self.lower_expr(expr)?;
                 let concrete = self.ctx.lookup_raw_type(expr.id).map(std::borrow::Cow::into_owned);
                 let owns_value = Self::builds_its_value(&expr.kind);
-                return self.emit_interface_box(val, &concrete_mir_ty, concrete.as_ref(), &interface_name, owns_value);
+                return self.emit_interface_box(val, &concrete_mir_ty, concrete.as_ref(), &boxed, owns_value);
             }
 
             let (val, source_ty) = self.lower_expr(expr)?;

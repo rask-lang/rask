@@ -40,7 +40,7 @@ pub use unreachable::Leaves;
 pub use derive::WrapperFns;
 pub(crate) mod resolved_types;
 
-pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConversion, LiteralValue, TypedProgram, WrapperMethod, PlacedArg, receiver_name, ErasedError};
+pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConversion, LiteralValue, TypedProgram, WrapperMethod, PlacedArg, receiver_name, ErasedError, BoxedAs};
 pub use type_table::{primitive_spelling, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook};
 pub use operators::{operator_interface, OperatorTarget};
 pub use inference::{TypeConstraint, InferenceContext};
@@ -358,11 +358,11 @@ pub struct TypeChecker {
     /// TR5 checks whose container hadn't resolved yet when the call was walked
     /// — `(argument node, was it an `as any Interface`, receiver, argument)`.
     pub(super) pending_interface_elem_coercions:
-        Vec<(NodeId, bool, Type, Type)>,
+        Vec<(NodeId, bool, Type, Type, Option<String>)>,
     /// TR5 for a value whose slot settles during solving (a method argument,
     /// a `catch` handler's value, a `??` default): `(value node, slot type,
-    /// value type)`, read once both have settled.
-    pub(super) pending_interface_coercions: Vec<(NodeId, Type, Type)>,
+    /// value type, boxing package)`, read once both have settled.
+    pub(super) pending_interface_coercions: Vec<(NodeId, Type, Type, Option<String>)>,
     /// ER18: the error a `try { … } catch e =>` handler is waiting for. Inner
     /// `try`s propagate to the innermost of these instead of to the enclosing
     /// function, which is what makes the handler cover the block.
@@ -449,7 +449,9 @@ pub struct TypeChecker {
     /// TR5: implicit interface coercion sites. NodeId of expression → the
     /// interface's symbol (`TypeTable::interface_symbol`).
     /// MIR lowering uses this to emit InterfaceBox instructions at coercion sites.
-    pub(super) interface_coercions: HashMap<NodeId, String>,
+    pub(super) interface_coercions: HashMap<NodeId, type_defs::BoxedAs>,
+    /// See `TypedProgram::interface_casts`.
+    pub(super) interface_casts: HashMap<NodeId, type_defs::BoxedAs>,
     /// See `TypedProgram::erased_try_errors`.
     pub(super) erased_try_errors: HashMap<NodeId, type_defs::ErasedError>,
     /// See `TypedProgram::catch_block_errors`.
@@ -843,6 +845,7 @@ impl TypeChecker {
             in_stmt_expr: false,
             binding_reach: BindingReach::Nowhere(DeadBinding::NotACondition),
             interface_coercions: HashMap::new(),
+            interface_casts: HashMap::new(),
             erased_try_errors: HashMap::new(),
             catch_block_errors: HashMap::new(),
             arm_widenings: HashMap::new(),
@@ -1346,7 +1349,7 @@ impl TypeChecker {
         // vtable for `any Shape` as a Shape with no bodies, and the interface
         // drop pass, seeing a slot nothing answers, stopped freeing the boxes
         // `c = a.twin()` replaced.
-        let interface_coercions: HashMap<NodeId, String> = self
+        let interface_coercions: HashMap<NodeId, type_defs::BoxedAs> = self
             .interface_coercions
             .iter()
             .filter(|(node, _)| !matches!(node_types.get(node), Some(Type::InterfaceObject { .. })))
@@ -1429,9 +1432,10 @@ impl TypeChecker {
             literal_conversions: std::mem::take(&mut self.literal_conversions),
             conformance_calls: std::mem::take(&mut self.conformance_calls),
             interface_coercions,
+            interface_casts: std::mem::take(&mut self.interface_casts),
             erased_try_errors: std::mem::take(&mut self.erased_try_errors)
                 .into_iter()
-                .map(|(id, e)| (id, type_defs::ErasedError { error: self.ctx.apply(&e.error), interface: e.interface }))
+                .map(|(id, e)| (id, type_defs::ErasedError { error: self.ctx.apply(&e.error), boxed: e.boxed }))
                 .collect(),
             catch_block_errors: std::mem::take(&mut self.catch_block_errors)
                 .into_iter()

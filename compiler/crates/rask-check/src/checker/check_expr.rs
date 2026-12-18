@@ -449,23 +449,30 @@ impl TypeChecker {
         // it `io.copy(mutate src, mutate dst)` and `c.scaled(Sq(…))` passed the bare struct
         // where the fat pointer goes, and the first call through it read a
         // vtable out of the struct.
-        for (node, slot, value) in std::mem::take(&mut self.pending_interface_coercions) {
-            self.note_interface_coercion_node(node, false, &slot, &value);
+        for (node, slot, value, package) in std::mem::take(&mut self.pending_interface_coercions) {
+            self.note_interface_coercion_node(node, false, &slot, &value, package);
         }
         let pending = std::mem::take(&mut self.pending_interface_elem_coercions);
-        for (node, is_any_cast, recv_ty, arg_ty) in pending {
+        for (node, is_any_cast, recv_ty, arg_ty, package) in pending {
             let applied = self.ctx.apply(&arg_ty);
             for elem in Self::interface_object_type_args(&self.ctx.apply(&recv_ty)) {
                 let Type::InterfaceObject { ref interface_name, decl } = elem else { continue };
                 if crate::interfaces::implements_interface_object(&self.types, &applied, interface_name, decl) {
-                    self.note_interface_coercion_node(node, is_any_cast, &elem, &arg_ty);
+                    self.note_interface_coercion_node(node, is_any_cast, &elem, &arg_ty, package.clone());
                 }
             }
         }
     }
 
     pub(super) fn note_interface_coercion(&mut self, expr: &Expr, expected: &Type, found: &Type) {
-        self.note_interface_coercion_node(expr.id, Self::is_any_cast(expr), expected, found)
+        let package = self.boxing_package(expr.span);
+        self.note_interface_coercion_node(expr.id, Self::is_any_cast(expr), expected, found, package)
+    }
+
+    /// The package whose code boxes a value at `span`, when the build has a
+    /// foreign conformance for it to pick between (`BoxedAs`).
+    pub(super) fn boxing_package(&self, span: rask_ast::Span) -> Option<String> {
+        self.conformance_package_for_call(&Type::Error, "", span)
     }
 
     fn note_interface_coercion_node(
@@ -474,6 +481,7 @@ impl TypeChecker {
         is_any_cast: bool,
         expected: &Type,
         found: &Type,
+        package: Option<String>,
     ) {
         // `let b: (any Shape)? = Sq { … }` boxes the value, then wraps the box.
         // Only the box is a coercion; the wrap is the ordinary one any `T?`
@@ -484,7 +492,7 @@ impl TypeChecker {
         let expected = self.ctx.apply(expected);
         if let Some(inner) = expected.as_option() {
             if self.ctx.apply(found).as_option().is_none() {
-                self.note_interface_coercion_node(node, is_any_cast, inner, found);
+                self.note_interface_coercion_node(node, is_any_cast, inner, found, package);
             }
             return;
         }
@@ -525,7 +533,8 @@ impl TypeChecker {
         {
             return;
         }
-        self.interface_coercions.insert(node, self.types.interface_symbol(interface_name, *decl));
+        let interface = self.types.interface_symbol(interface_name, *decl);
+        self.interface_coercions.insert(node, super::type_defs::BoxedAs { interface, package });
     }
 
     /// True when the literal's own spelling doesn't pin a type, so the slot it
@@ -2250,7 +2259,8 @@ impl TypeChecker {
             // the success type is still open here, and `f.make(-1) catch
             // e => Tag(…)` was never boxed.
             if !Self::is_any_cast(&clause.body) {
-                self.pending_interface_coercions.push((clause.body.id, ok_ty.clone(), body_ty.clone()));
+                let package = self.boxing_package(clause.body.span);
+                self.pending_interface_coercions.push((clause.body.id, ok_ty.clone(), body_ty.clone(), package));
             }
             // `one(1) catch _ => 7` on an `i64? or E` was a mismatch.
             if ok_now.is_option() && !resolved_body.is_option() {
@@ -2679,6 +2689,11 @@ impl TypeChecker {
 
             // Validate interface satisfaction for `as any Interface` casts
             if let Type::InterfaceObject { ref interface_name, decl } = target {
+                let boxed = super::type_defs::BoxedAs {
+                    interface: self.types.interface_symbol(interface_name, decl),
+                    package: self.boxing_package(expr.span),
+                };
+                self.interface_casts.insert(expr.id, boxed);
                 if !matches!(inner_ty, Type::Var(_) | Type::Error) {
                     if !crate::interfaces::implements_interface_object(&self.types, &inner_ty, interface_name, decl) {
                         let ty_desc = match &inner_ty {
@@ -3155,7 +3170,8 @@ impl TypeChecker {
             // The default stands in for the payload, so an erased payload
             // type boxes it, the way a `catch` handler's value is boxed.
             if !Self::is_any_cast(default) {
-                self.pending_interface_coercions.push((default.id, result.clone(), def_ty.clone()));
+                let package = self.boxing_package(default.span);
+                self.pending_interface_coercions.push((default.id, result.clone(), def_ty.clone(), package));
             }
             self.ctx.add_constraint(TypeConstraint::Coalesce {
                 node: expr.id,
@@ -3876,10 +3892,11 @@ impl TypeChecker {
                         if !is_explicit_cast {
                             let arg_ty = self.infer_expr(&arg.expr);
                             if !matches!(arg_ty, Type::InterfaceObject { .. } | Type::Error) {
-                                self.interface_coercions.insert(
-                                    arg.expr.id,
-                                    self.types.interface_symbol(interface_name, *decl),
-                                );
+                                let boxed = super::type_defs::BoxedAs {
+                                    interface: self.types.interface_symbol(interface_name, *decl),
+                                    package: self.boxing_package(arg.expr.span),
+                                };
+                                self.interface_coercions.insert(arg.expr.id, boxed);
                             }
                         }
                     }
@@ -5277,6 +5294,7 @@ impl TypeChecker {
                     Self::is_any_cast(&arg.expr),
                     obj_ty.clone(),
                     arg_ty.clone(),
+                    self.boxing_package(arg.expr.span),
                 ));
                 continue;
             }
@@ -5853,8 +5871,11 @@ impl TypeChecker {
         if let Type::InterfaceObject { interface_name, decl } = self.ctx.apply(target) {
             let error = self.ctx.apply(src);
             if !matches!(error, Type::InterfaceObject { .. }) {
-                let interface = self.types.interface_symbol(&interface_name, decl);
-                self.erased_try_errors.insert(node, super::type_defs::ErasedError { error, interface });
+                let boxed = super::type_defs::BoxedAs {
+                    interface: self.types.interface_symbol(&interface_name, decl),
+                    package: self.boxing_package(span),
+                };
+                self.erased_try_errors.insert(node, super::type_defs::ErasedError { error, boxed });
             }
         }
     }
@@ -9300,7 +9321,7 @@ impl TypeChecker {
                 if i == target_at {
                     continue;
                 }
-                self.pending_interface_coercions.push((node, target.clone(), ty.clone()));
+                self.pending_interface_coercions.push((node, target.clone(), ty.clone(), self.boxing_package(span)));
                 // Into an `any I` arm the others are boxed, which only a
                 // coercion does; equal they'd have to be the interface.
                 if matches!(self.ctx.apply(&target), Type::InterfaceObject { .. }) {

@@ -1647,7 +1647,8 @@ impl TypeChecker {
             let applied = self.ctx.apply(param_ty);
             let peeled = applied.as_option().cloned().unwrap_or_else(|| applied.clone());
             if matches!(peeled, Type::InterfaceObject { .. }) {
-                self.pending_interface_coercions.push((node, applied, arg_ty.clone()));
+                let package = self.boxing_package(span);
+                self.pending_interface_coercions.push((node, applied, arg_ty.clone(), package));
             }
         }
         self.resolve_coercion(
@@ -2002,8 +2003,11 @@ impl TypeChecker {
                             (&resolved_err, value_node)
                         {
                             if !matches!(resolved_ret, Type::InterfaceObject { .. }) {
-                                self.interface_coercions
-                                    .insert(node, self.types.interface_symbol(interface_name, *decl));
+                                let boxed = super::type_defs::BoxedAs {
+                                    interface: self.types.interface_symbol(interface_name, *decl),
+                                    package: self.boxing_package(span),
+                                };
+                                self.interface_coercions.insert(node, boxed);
                             }
                         }
                     }
