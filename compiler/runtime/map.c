@@ -231,9 +231,12 @@ static void map_check_no_borrows(const RaskMap *m, const char *op) {
     }
 }
 
+static inline int map_links_inline(RaskMap *m);
+
 static void map_drop_borrow(int64_t handle) {
     RaskMap *m = (RaskMap *)(intptr_t)handle;
     if (m && m->borrows > 0) m->borrows--;
+    if (m) rask_link_map_loan_close(m);
 }
 
 // Value pointer lent straight out of the table, so a `mutate` callee writes the
@@ -250,11 +253,27 @@ void *rask_map_borrow_elem(RaskMap *m, const void *key) {
     // A callee that panics never reaches the release the caller emitted after
     // the call; the held-access list gives it back on the way out (ctrl.panic/U3).
     rask_access_push(map_drop_borrow, (int64_t)(intptr_t)m);
+    // A callee can write links into the value; the rack has to see them
+    // counted against `m` once it's back (rack.c, "Loans of a container entry").
+    if (map_links_inline(m) || rask_elem_strs_are_links(&m->val_strs)) {
+        rask_link_map_loan_open(m, slot);
+    }
     return slot;
 }
 
+// The same loan for a value the caller already holds the address of: a
+// `with m[k] as e` binding handed to a `mutate` call.
+void rask_map_lend_value(RaskMap *m, void *value) {
+    if (!m) return;
+    m->borrows++;
+    rask_access_push(map_drop_borrow, (int64_t)(intptr_t)m);
+    if (map_links_inline(m) || rask_elem_strs_are_links(&m->val_strs)) {
+        rask_link_map_loan_open(m, value);
+    }
+}
+
 void rask_map_release_elem(RaskMap *m) {
-    if (m && m->borrows > 0) m->borrows--;
+    map_drop_borrow((int64_t)(intptr_t)m);
     rask_access_pop((int64_t)(intptr_t)m);
 }
 
@@ -605,6 +624,9 @@ void *rask_map_take(RaskMap *m, const void *key) {
             // buffer that stays theirs (#1873).
             rask_owned_release_all(m->keys + slot * m->key_size,
                                    m->key_strs.offsets, m->key_strs.count);
+            // The value leaves with its links; the map's records on their
+            // nodes count one entry fewer (#1818).
+            if (m->link_edges) rask_link_entry_gone(m, m->vals + slot * m->val_size);
             return m->vals + slot * m->val_size;
         }
     }
@@ -630,9 +652,16 @@ void rask_map_clear(RaskMap *m) {
     // to find them (#1828).
     int has_key = m->key_strs.offsets && m->key_strs.count > 0;
     int has_val = m->val_strs.offsets && m->val_strs.count > 0;
-    if (has_key || has_val) {
+    int has_links = m->link_edges != NULL;
+    if (has_key || has_val || has_links) {
         for (int64_t i = 0; i < m->cap; i++) {
             if (m->states[i] != MAP_OCCUPIED) continue;
+            // Out of the map before its links are counted back, so a check
+            // of what the map still names doesn't find the leaving entry.
+            if (has_links) {
+                m->states[i] = MAP_EMPTY;
+                rask_link_entry_gone(m, m->vals + i * m->val_size);
+            }
             if (has_key) {
                 rask_owned_release_all(m->keys + i * m->key_size,
                                        m->key_strs.offsets, m->key_strs.count);

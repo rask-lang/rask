@@ -21,7 +21,7 @@ use rask_mir::Folded;
 use rask_mono::MonoProgram;
 use rask_check::TypedProgram;
 
-use crate::is_comptime_init;
+use crate::{comptime_fn_decls, is_comptime_init};
 
 /// CT35: backwards branches allowed per fold unless `@comptime_quota` says more.
 pub(crate) const DEFAULT_BRANCH_QUOTA: usize = 1_000;
@@ -97,9 +97,10 @@ pub(crate) fn no_constant_form(what: &str, span: Span) -> Diagnostic {
 
 /// Does the program have anything to fold?
 pub(crate) fn has_comptime(decls: &[Decl], typed: &TypedProgram) -> bool {
+    let comptime_fns = comptime_fn_decls(decls);
     !typed.literal_conversions.is_empty()
-        || decls.iter().any(|d| matches!(&d.kind, DeclKind::Const(c) if is_comptime_init(&c.init, decls)))
-        || !targets(decls).is_empty()
+        || decls.iter().any(|d| matches!(&d.kind, DeclKind::Const(c) if is_comptime_init(&c.init, &comptime_fns, typed)))
+        || !targets(decls, &comptime_fns, typed).is_empty()
 }
 
 /// A compile-time position: a value, or a `comptime` statement.
@@ -117,14 +118,19 @@ pub(crate) enum Target<'a> {
 /// Nor inside a `comptime for`: its body is unrolled per field during
 /// lowering, and what it decides can depend on which field it's on. Lowering
 /// settles those, and one it can't settle is an error there.
-pub(crate) fn targets(decls: &[Decl]) -> Vec<Target<'_>> {
+pub(crate) fn targets<'a>(
+    decls: &'a [Decl],
+    comptime_fns: &std::collections::HashSet<rask_ast::NodeId>,
+    typed: &TypedProgram,
+) -> Vec<Target<'a>> {
     struct Collect<'a, 'd> {
-        decls: &'d [Decl],
+        comptime_fns: &'d std::collections::HashSet<rask_ast::NodeId>,
+        typed: &'d TypedProgram,
         found: Vec<Target<'a>>,
     }
     impl<'a> rask_ast::visit::Visit<'a> for Collect<'a, '_> {
         fn expr(&mut self, e: &'a Expr) -> bool {
-            if matches!(e.kind, ExprKind::Comptime { .. }) || is_comptime_init(e, self.decls) {
+            if matches!(e.kind, ExprKind::Comptime { .. }) || is_comptime_init(e, self.comptime_fns, self.typed) {
                 self.found.push(Target::Value(e));
                 return false;
             }
@@ -141,7 +147,7 @@ pub(crate) fn targets(decls: &[Decl]) -> Vec<Target<'_>> {
             }
         }
     }
-    let mut c = Collect { decls, found: Vec::new() };
+    let mut c = Collect { comptime_fns, typed, found: Vec::new() };
     for decl in decls {
         let bodies: Vec<&[rask_ast::stmt::Stmt]> = match &decl.kind {
             // A generic body that asks about codecs is answered per instance,

@@ -23,7 +23,7 @@ use rask_ast::ty::ParamMode;
 use super::{Frame, Program};
 use crate::analysis::uses;
 use crate::check::{keeps_arg, Finding, Modes, UnnamedDelete};
-use crate::{ContainerKind, LocalId, MirStmtKind, MirType};
+use crate::{ContainerKind, LocalId, MirOperand, MirRValue, MirStmtKind, MirType};
 
 pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
@@ -106,6 +106,12 @@ pub(super) struct Links<'f> {
     /// Links from `insert`, by the local the call writes, with the rack
     /// local the call inserted into.
     placed: HashMap<LocalId, Option<LocalId>>,
+    /// Values moved into another value this body owns, by the moved
+    /// local's root: `Slot.Full(r)` stores `r` in the enum, `rs.push(r)`
+    /// keeps it in the vector. The rack goes when that value goes. A
+    /// vector's MIR type doesn't say it holds racks, so this is the only
+    /// way to know freeing `rs` frees `r`'s nodes.
+    kept_in: HashMap<LocalId, LocalId>,
 }
 
 impl<'f> Links<'f> {
@@ -122,7 +128,35 @@ impl<'f> Links<'f> {
                 _ => None,
             })
             .collect();
-        Links { frame, placed }
+        let mut links = Links { frame, placed, kept_in: HashMap::new() };
+        let mut kept_in = HashMap::new();
+        for stmt in frame.func.blocks.iter().flat_map(|b| &b.statements) {
+            match &stmt.kind {
+                MirStmtKind::Store { addr, value: MirOperand::Local(v), .. } => {
+                    kept_in.insert(links.root(*v), links.root(frame.place(*addr).root));
+                }
+                MirStmtKind::Assign { dst, rvalue: MirRValue::WrapSome(MirOperand::Local(v)) } => {
+                    kept_in.insert(links.root(*v), links.root(*dst));
+                }
+                // A container method that takes an argument keeps it in
+                // the container.
+                MirStmtKind::Call { func: f, args, .. } if f.shape.is_some() && f.borrows_receiver() => {
+                    let Some(recv) = args.first().and_then(uses::operand_local) else { continue };
+                    let recv = frame.place(recv).root;
+                    if !matches!(frame.func.local_ty(recv), Some(MirType::Container(_))) {
+                        continue;
+                    }
+                    for (i, a) in args.iter().enumerate().skip(1) {
+                        if let (true, Some(v)) = (f.gives(i), uses::operand_local(a)) {
+                            kept_in.insert(links.root(v), links.root(recv));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        links.kept_in = kept_in;
+        links
     }
 
     /// The `insert` result or `take` link parameter `l` is a copy of. Two
@@ -158,6 +192,12 @@ impl<'f> Links<'f> {
         Some(self.home(self.inserted_into(l)?))
     }
 
+    /// Was a value that `may_be_rack` says may hold a rack moved into `l`
+    /// (`rs.push(r)`, `Slot.Full(r)`)?
+    pub(super) fn holds_moved(&self, l: LocalId, may_be_rack: &dyn Fn(LocalId) -> bool) -> bool {
+        self.kept_in.iter().any(|(&v, &h)| h == l && may_be_rack(v))
+    }
+
     fn inserted_into(&self, l: LocalId) -> Option<LocalId> {
         Some(self.root((*self.placed.get(&self.origin(l)?)?)?))
     }
@@ -165,7 +205,41 @@ impl<'f> Links<'f> {
     fn home(&self, rack: LocalId) -> LocalId {
         let frame = self.frame;
         let at = frame.containers.get(&rack).map_or_else(|| frame.place(rack).root, |r| r.root);
-        self.root(at)
+        let mut h = self.root(at);
+        for _ in 0..16 {
+            match self.kept_in.get(&h) {
+                Some(&next) if next != h => h = next,
+                _ => break,
+            }
+        }
+        h
+    }
+
+    /// Does the rack `rack` (a root, as `rack_of` gives) provably stay in
+    /// this body? Only when every use of it, or of a copy of it, borrows it
+    /// as a method's receiver (`world.insert(..)`, `world.snapshot()`), is
+    /// copied to a name `root` follows, or drops it. Any other use may move
+    /// it somewhere this body doesn't follow: `w2 = world` on a `mut`, an
+    /// `if` or `match` that yields it, a call that returns it. Such a rack
+    /// may be the one that left, so its links can't be vouched for.
+    pub(super) fn stays_home(&self, rack: LocalId) -> bool {
+        let func = self.frame.func;
+        let ours = |u: LocalId| self.root(u) == rack;
+        let stmt_ok = |stmt: &crate::MirStmt| match &stmt.kind {
+            MirStmtKind::Drop { .. } | MirStmtKind::ScopeEnd { .. } => true,
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(u)) } => {
+                self.frame.copied_from.get(dst) == Some(u)
+            }
+            MirStmtKind::Call { func: f, args, .. } => {
+                f.borrows_receiver()
+                    && args.iter().skip(1).all(|a| uses::operand_local(a).is_none_or(|u| !ours(u)))
+            }
+            _ => false,
+        };
+        func.blocks.iter().all(|b| {
+            b.statements.iter().all(|s| stmt_ok(s) || !uses::stmt_uses(s).into_iter().any(ours))
+                && !uses::terminator_uses(&b.terminator).into_iter().any(ours)
+        })
     }
 
     /// The local `l` is a copy of, followed back as far as it goes.

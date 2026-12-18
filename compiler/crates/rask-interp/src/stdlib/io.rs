@@ -43,9 +43,16 @@ impl Interpreter {
             _ => 1,
         };
         // 0 is stdin, 1 stdout, 2 stderr, as the handles' `stream` says.
+        // Under `rask test` stdout is captured for the report, and a write
+        // through an `io.stdout()` handle belongs there as much as a
+        // `println` does (#1605).
+        let buffer = self.output_buffer.clone();
         let write_to = |which: i64, bytes: &[u8]| -> i64 {
             let r = if which == 2 {
                 std::io::stderr().write_all(bytes)
+            } else if let Some(buf) = &buffer {
+                buf.lock().unwrap().push_str(&String::from_utf8_lossy(bytes));
+                Ok(())
             } else {
                 std::io::stdout().write_all(bytes)
             };

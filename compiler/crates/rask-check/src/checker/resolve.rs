@@ -1820,7 +1820,8 @@ impl TypeChecker {
             // `bool` is Equal and Comparable with `false < true`
             // (type.operators, support table), Hashable and Displayable.
             Type::Bool => self
-                .resolve_provided_method(&ty, &method, &args, &ret, span)
+                .resolve_declared_primitive_method("bool", &ty, &method, &args, &ret, call_node, span)
+                .or_else(|| self.resolve_provided_method(&ty, &method, &args, &ret, span))
                 .unwrap_or_else(|| Err(TypeError::NoSuchMethod { ty, method, span })),
             // Raw pointers. The eager path in check_expr catches these when the
             // receiver's type is already known; it isn't when the pointer came
@@ -2189,8 +2190,8 @@ impl TypeChecker {
     /// A method `extend string`, `char`, `f32` or `f64` declares in the
     /// stdlib, checked like any declared method (`apply_method_sig`): each
     /// argument against its parameter, at the receiver's own width (`to_bits`
-    /// is `u32` on an `f32`). `None` when the type's own `extend` blocks
-    /// declare no such method. The operators (`add`, `eq`, …) come from
+    /// is `u32` on an `f32`). `None` when neither the type's `extend` blocks
+    /// nor a conformance block declares such a method. The operators (`add`, `eq`, …) come from
     /// conformances and keep the caller's arms, which say what's wrong with a
     /// mixed `f64 + i64` instead of "expected `i64`".
     #[allow(clippy::too_many_arguments)]
@@ -2204,7 +2205,12 @@ impl TypeChecker {
         call_node: Option<NodeId>,
         span: Span,
     ) -> Option<Result<bool, TypeError>> {
-        rask_stdlib::lookup_method(primitive, method)?;
+        // A program's own `f64 implements Named` is declared here too, so
+        // `x.name()` is found like a struct's would be (#2285). The operators
+        // stay with the caller's arms unless an `extend` block declares them.
+        if rask_ast::expr::is_operator_method(method) {
+            rask_stdlib::lookup_method(primitive, method)?;
+        }
         let id = self.types.primitive_id(primitive)?;
         let sig = match self.types.get(id)? {
             TypeDef::Primitive { methods, .. } => methods.iter().find(|m| m.name == method)?.clone(),
@@ -2567,33 +2573,26 @@ impl TypeChecker {
 
     /// `s.try_read(|v| …)` and `try_write`: tie the closure to the box.
     ///
-    /// The arms used to invent a fresh variable for the result and unify the
-    /// return with *that*, which relates the call to nothing, so the binding
-    /// was left open unless annotated (#1155).
-    ///
-    /// Two constraints, both off the closure's own `Type::Fn`: its parameter is
-    /// the box's `T`, so `|v| v * 2` knows `v` is an `i64` instead of guessing
-    /// from use, and its return is the call's `R`, wrapped in an optional:
-    /// `try_read`/`try_write` can come back without the lock.
+    /// The closure fills `func(T) -> R` for `try_read` and `func(mutate T) ->
+    /// R` for `try_write`, and the call answers `R?`: either can come back
+    /// without the lock. Unifying against the whole slot pins `v` to the box's
+    /// `T` and checks the parameter's mode like any other function slot
+    /// (`type.functions/FT1`), so `try_write(|v| …)` is told it needs `|mutate
+    /// v: T|` instead of compiling to a write the closure can't make.
     fn unify_accessor_closure(
         &mut self,
         closure_ty: &Type,
         inner_type: &Type,
+        mode: rask_ast::ty::ParamMode,
         ret: &Type,
         span: Span,
     ) -> Result<bool, TypeError> {
-        let result = match self.ctx.apply(closure_ty) {
-            Type::Fn { params, ret: closure_ret } => {
-                if let Some(param) = params.first() {
-                    let _ = self.unify(&param.ty, inner_type, span);
-                }
-                *closure_ret
-            }
-            // Not pinned yet — the closure's own type arrives from a deferred
-            // constraint. A variable here still ties the two together once it
-            // is, which is what the old code was missing.
-            _ => self.ctx.fresh_var(),
+        let result = self.ctx.fresh_var();
+        let slot = Type::Fn {
+            params: vec![rask_types::FnParam { mode, ty: inner_type.clone() }],
+            ret: Box::new(result.clone()),
         };
+        self.unify(&slot, closure_ty, span)?;
         self.unify(ret, &Type::option(result), span)
     }
 
@@ -2675,13 +2674,13 @@ impl TypeChecker {
             ("Shared", "staged") if args.is_empty() => {
                 self.unify(ret, &inner_type, span)
             }
-            // Shared<T>.try_read(|T| -> R) -> Option<R>  (non-blocking, R3)
+            // Shared<T>.try_read(|T| -> R) -> R?  (non-blocking, R3)
             ("Shared", "try_read") if args.len() == 1 => {
-                self.unify_accessor_closure(&args[0], &inner_type, ret, span)
+                self.unify_accessor_closure(&args[0], &inner_type, rask_ast::ty::ParamMode::Borrow, ret, span)
             }
-            // Shared<T>.try_write(|T| -> R) -> Option<R>  (non-blocking, R3)
+            // Shared<T>.try_write(|mutate T| -> R) -> R?  (non-blocking, R3)
             ("Shared", "try_write") if args.len() == 1 => {
-                self.unify_accessor_closure(&args[0], &inner_type, ret, span)
+                self.unify_accessor_closure(&args[0], &inner_type, rask_ast::ty::ParamMode::Mutate, ret, span)
             }
             // The single-expression shorthands `Cell` had (conc.sync API table).
             ("Shared", "get") if args.is_empty() => {

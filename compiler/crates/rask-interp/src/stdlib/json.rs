@@ -118,7 +118,7 @@ impl Interpreter {
                 }
                 Ok(Value::new_struct(name, out, None))
             }
-            Value::Enum { name, variant, fields, variant_index, origin } => {
+            Value::Enum { name, variant, fields, variant_index, origin, type_args } => {
                 if self.writes_itself(name) {
                     let wire = self.call_rask_method(name, "encode", value.clone(), vec![], None)?;
                     return self.written_as(&wire);
@@ -130,9 +130,10 @@ impl Interpreter {
                 Ok(Value::Enum {
                     name: name.clone(),
                     variant: variant.clone(),
-                    fields: mapped,
+                    fields: mapped.into(),
                     variant_index: *variant_index,
                     origin: origin.clone(),
+                    type_args: type_args.clone(),
                 })
             }
             Value::Vec(v) => {
@@ -816,7 +817,7 @@ fn value_to_json(
                 name: name.clone(),
                 variant: variant.clone(),
                 fields: fields.clone(),
-                variant_index: *variant_index, origin: None,
+                variant_index: *variant_index, origin: None, type_args: None,
             })
         }
         // std.encoding/E22-E25: unit and tuple-shaped variants. A struct-shaped
@@ -1171,10 +1172,10 @@ fn json_to_typed(
         };
         let mut answer = answer;
         return match &mut answer {
-            Value::Enum { variant, fields, .. } if variant == "Ok" && fields.len() == 1 => Ok(fields.remove(0)),
+            Value::Enum { variant, fields, .. } if variant == "Ok" && fields.len() == 1 => Ok(fields[0].clone()),
             Value::Enum { variant, fields, .. } if variant == "Err" && fields.len() == 1 => {
-                let why = match fields.remove(0) {
-                    Value::String(ref s) => s.lock().unwrap().clone(),
+                let why = match &fields[0] {
+                    Value::String(s) => s.lock().unwrap().clone(),
                     other => format!("{:?}", other),
                 };
                 let where_ = if path.is_empty() { "the value" } else { path };

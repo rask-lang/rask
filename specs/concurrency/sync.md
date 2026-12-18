@@ -101,7 +101,7 @@ extend Shared<T, S> {
     func write(self) -> T            // inline or `with` (R5)
     func staged(self) -> T           // staged access (ST1) — Readers and Mutex only
     func try_read<R>(self, f: |T| -> R) -> R?
-    func try_write<R>(self, f: |T| -> R) -> R?
+    func try_write<R>(self, f: |mutate T| -> R) -> R?
 
     func get(self) -> T              // copy the value out; Copy types only
     func set(self, value: T)         // replace the value
@@ -282,7 +282,7 @@ Panic is the only way another task can see a half-done update. Suspension keeps 
 with m.write() as v { v.push(item) }
 
 // Non-blocking: closure
-let got_it = m.try_write(|v| v.push(item))
+let got_it = m.try_write(|mutate v: Vec<Item>| v.push(item))
 ```
 
 ## Edge Cases

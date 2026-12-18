@@ -27,18 +27,30 @@ use super::rack_flow::RackFlow;
 use super::tasks::footprint_closures;
 use super::{Frame, Program};
 use crate::analysis::{cfg, uses};
-use crate::check::{keeps_arg, Finding, LinkLoss, Modes};
+use crate::check::{keeps_arg, Finding, LinkLoss, LinkReader, Modes};
 use crate::{BlockId, ContainerKind, LocalId, MirOperand, MirRValue, MirStmt, MirStmtKind, MirType, NodesGone};
 use rask_ast::Span;
 
 /// How a link died: where, whether on every path reaching here, and how.
-/// A closure that captured a link dies with it; `captured` is that link.
+/// What reads its node under another name dies with it; `through` says
+/// which link and how.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Death {
     at: Span,
     maybe: bool,
     how: LinkLoss,
-    captured: Option<LocalId>,
+    through: Option<Through>,
+}
+
+/// Why a local that isn't the link dies with it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Through {
+    /// A closure that captured the link, or a view through it (`view`),
+    /// or calls one that did.
+    Captured { link: LocalId, view: Option<LocalId> },
+    /// A view bound through the link, `let k = a.kids`: it sits in the
+    /// node (#2297).
+    Viewed(LocalId),
 }
 
 type State = HashMap<LocalId, Death>;
@@ -94,6 +106,58 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             .map(|&l| (l, LinkLoss::Revoked))
             .collect::<Vec<_>>()
     };
+    // The views bound through each link: they read the node where it sits.
+    let mut views_of: HashMap<LocalId, Vec<LocalId>> = HashMap::new();
+    for v in func.locals.iter().map(|l| l.id) {
+        let Some(w) = frame.view_in(v) else { continue };
+        let Some(root) = frame.region(w).map(|r| r.root) else { continue };
+        if root != v && is_link(root) {
+            views_of.entry(root).or_default().push(v);
+        }
+    }
+
+    // A rack made here from nothing (`Rack.new()`), with nothing moved
+    // into it: it holds only nodes this body inserted.
+    let made_here = |g: LocalId| {
+        let g = known.root(g);
+        let built = func.blocks.iter().flat_map(|b| &b.statements).any(|s| {
+            matches!(&s.kind, MirStmtKind::Call { dst: Some(d), args, .. } if *d == g && args.is_empty())
+        });
+        // A vector's or enum's MIR type doesn't say whether it holds racks.
+        let may_be_rack = |v: LocalId| match func.local_ty(v) {
+            Some(MirType::Container(ContainerKind::Vec | ContainerKind::Map) | MirType::Enum(_) | MirType::Tuple(_)) => true,
+            Some(MirType::Array { .. }) => true,
+            _ => holds_rack(v),
+        };
+        built && !known.holds_moved(g, &may_be_rack)
+    };
+    // The links into the racks a value handed away holds. A link into a
+    // rack of another node type survives, as does one into a rack this
+    // body owns under another name, and one this body didn't insert when
+    // the rack given was made here.
+    let gave = |g: LocalId| -> Vec<(LocalId, LinkLoss)> {
+        let nodes = func.local_ty(g).map(|t| program.edges.rack_nodes(t)).unwrap_or_default();
+        let gone = known.root(g);
+        links
+            .iter()
+            .copied()
+            .filter(|&l| {
+                let node = func.local_ty(l).and_then(|t| t.as_link());
+                if !nodes.is_empty() && !nodes.contains(&None) && !node.is_some_and(|n| nodes.contains(&Some(n))) {
+                    return false;
+                }
+                if known.rack_home(l) == Some(gone) {
+                    return true;
+                }
+                if known.rack_of(l).is_some() {
+                    return false;
+                }
+                !(known.rack_home(l).is_none() && made_here(g))
+            })
+            .map(|l| (l, LinkLoss::Revoked))
+            .collect()
+    };
+
     // The links a statement kills, after it has read its operands.
     let kills = |stmt: &MirStmt| -> Vec<(LocalId, LinkLoss)> {
         if let MirStmtKind::ClosureCall { closure, .. } = &stmt.kind {
@@ -139,8 +203,16 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         match deletes(stmt, &program.deleting, &racks, modes, &is_link, &rack, &holds_rack) {
             Some(Deletes::Named(victim)) => named_delete(victim),
             Some(Deletes::Every(node)) => of_nodes(node.as_ref().map(std::slice::from_ref), LinkLoss::Revoked),
-            Some(Deletes::Left(nodes)) => of_nodes(nodes.as_deref(), LinkLoss::RackLeft),
+            // A link survives only when its rack provably never moves in this
+            // body: `world.snapshot()` crossing to a task leaves `world`'s
+            // links alive. A rack that moves anywhere (`w2 = world`, out of an
+            // `if`, through a call that returns it) may be what left.
+            Some(Deletes::Left(nodes)) => of_nodes(nodes.as_deref(), LinkLoss::RackLeft)
+                .into_iter()
+                .filter(|&(l, _)| known.rack_of(l).is_none_or(|r| !known.stays_home(r)))
+                .collect(),
             Some(Deletes::Unnamed) => unnamed(),
+            Some(Deletes::Gave(given)) => given.iter().flat_map(|&g| gave(g)).collect(),
             None => Vec::new(),
         }
     };
@@ -152,7 +224,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             // only calling it, or handing it on, follows the link.
             let copied = match &stmt.kind {
                 MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(s)) } => {
-                    state.get(s).filter(|d| d.captured.is_some()).map(|&d| (*dst, d))
+                    state.get(s).filter(|d| matches!(d.through, Some(Through::Captured { .. }))).map(|&d| (*dst, d))
                 }
                 _ => None,
             };
@@ -162,7 +234,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             );
             for l in uses::stmt_uses(stmt) {
                 if let Some(&d) = state.get(&l) {
-                    if d.captured.is_some() && (copied.is_some() || releases) {
+                    if d.through.is_some() && (copied.is_some() || releases) {
                         continue;
                     }
                     report(l, stmt.span, d);
@@ -175,15 +247,24 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 state.insert(dst, d);
             }
             for (l, how) in kills(stmt) {
-                let death = Death { at: stmt.span, maybe: false, how, captured: None };
+                let death = Death { at: stmt.span, maybe: false, how, through: None };
                 state.insert(l, death);
-                // Also a closure that calls one that captured it.
+                for &v in views_of.get(&l).into_iter().flatten() {
+                    state.insert(v, Death { through: Some(Through::Viewed(l)), ..death });
+                }
+                // Also a closure that captured it or a view through it, or
+                // calls one that did.
+                let views = views_of.get(&l).map_or(&[][..], Vec::as_slice);
                 for &c in frame.closure_fn.keys() {
-                    let reaches = footprint_closures(frame, c)
-                        .into_iter()
-                        .any(|inner| frame.closure_fn[&inner].1.iter().any(|x| x.local_id == l));
-                    if reaches {
-                        state.insert(c, Death { captured: Some(l), ..death });
+                    let captured = footprint_closures(frame, c).into_iter().find_map(|inner| {
+                        frame.closure_fn[&inner].1.iter().find_map(|x| match x.local_id {
+                            x if x == l => Some(None),
+                            x if views.contains(&x) => Some(Some(x)),
+                            _ => None,
+                        })
+                    });
+                    if let Some(view) = captured {
+                        state.insert(c, Death { through: Some(Through::Captured { link: l, view }), ..death });
                     }
                 }
             }
@@ -231,9 +312,26 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                 return;
             }
             reported.push((l, d.at));
-            let captured_by = d.captured.map(|link| (name.clone(), frame.name_of(link).unwrap_or_else(|| "a link".to_string())));
-            let name = captured_by.as_ref().map_or(name, |(_, link)| link.clone());
-            found.push(Finding::LinkDeleted { name, used, deleted_at: d.at, maybe: d.maybe, how: d.how, captured_by: captured_by.map(|(c, _)| c) });
+            let link_name = |link: LocalId| frame.name_of(link).unwrap_or_else(|| "a link".to_string());
+            let view_path = |v: LocalId, name: &str| {
+                frame.view_in(v).and_then(|w| func.views.get(&w)).map_or_else(|| name.to_string(), |w| w.path.clone())
+            };
+            let (name, reader) = match d.through {
+                None => (name, None),
+                Some(Through::Captured { link, view }) => {
+                    let view = view.map(|v| {
+                        let n = frame.name_of(v).unwrap_or_default();
+                        let path = view_path(v, &n);
+                        (n, path)
+                    });
+                    (link_name(link), Some(LinkReader::Closure { name, view }))
+                }
+                Some(Through::Viewed(link)) => {
+                    let path = view_path(l, &name);
+                    (link_name(link), Some(LinkReader::View { name, path }))
+                }
+            };
+            found.push(Finding::LinkDeleted { name, used, deleted_at: d.at, maybe: d.maybe, how: d.how, reader });
         });
     }
     found
@@ -251,6 +349,9 @@ enum Deletes {
     /// Nodes a call picks, through a `deleting` parameter: every link dies
     /// but a `take` link this body was handed.
     Unnamed,
+    /// Every node of the racks these values hold, handed to a function
+    /// that frees them, or may.
+    Gave(Vec<LocalId>),
 }
 
 /// What this program's functions do with a rack handed to them.
@@ -295,8 +396,9 @@ fn deletes(
                 None => racks.flow.frees(&f.name, i).unwrap_or(true),
             }
     };
-    if (0..args.len()).any(gives_rack) {
-        return Some(Deletes::Every(None));
+    let given: Vec<LocalId> = (0..args.len()).filter(|&i| gives_rack(i)).filter_map(arg).collect();
+    if !given.is_empty() {
+        return Some(Deletes::Gave(given));
     }
     if deleting.get(&f.name).is_some_and(|d| d.iter().enumerate().any(|(i, &del)| del && arg(i).is_some())) {
         return Some(Deletes::Unnamed);
@@ -361,7 +463,7 @@ pub(super) fn closure_kills(
     let mut unnamed = false;
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         match deletes(stmt, deleting, racks, modes, &is_link, &rack, &holds_rack) {
-            Some(Deletes::Every(_) | Deletes::Left(_)) => return Some(Kill::Every),
+            Some(Deletes::Every(_) | Deletes::Left(..) | Deletes::Gave(_)) => return Some(Kill::Every),
             Some(Deletes::Unnamed) => unnamed = true,
             Some(Deletes::Named(victim)) => match capture_of(victim) {
                 Some(o) => offsets.push(o),
@@ -392,7 +494,7 @@ fn join(into: &mut State, from: &State) -> bool {
                 // A link named on one path and revoked on another keeps the
                 // weaker claim: its node may still be alive.
                 let how = if e.how == LinkLoss::Deleted { d.how } else { e.how };
-                let merged = Death { at: e.at, maybe: true, how, captured: e.captured.or(d.captured) };
+                let merged = Death { at: e.at, maybe: true, how, through: e.through.or(d.through) };
                 if *e != merged {
                     *e = merged;
                     changed = true;

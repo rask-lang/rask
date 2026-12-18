@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a view link's node changed through a mutating call (E0378)
+//
+// `p: Link<Node>` is a view: it reads the node and writes none of it. An
+// assignment through it was refused, but a call that changes the node in
+// place (`p.kids.push(k)`, a `mutate self` method, `insert` on a map
+// field) was never asked, so the node changed anyway (#2158).
+//
+// A copy of a `@copies` field is the caller's own: changing it is fine.
+import memory.Link
+import memory.Rack
+
+@copies
+struct Pos { x: i64, y: i64 }
+extend Pos {
+    func nudge(mutate self) { self.x += 1 }
+}
+
+struct Inner { c: i64 }
+extend Inner {
+    func bump(mutate self) { self.c += 1 }
+}
+
+struct Node { kids: Vec<Link<Node>>, inner: Inner, pos: Pos, m: Map<string, i64> }
+
+func grow(mutate r: Rack<Node>, p: Link<Node>) {
+    let k = r.insert(Node(kids: Vec.new(), inner: Inner(c: 0), pos: Pos(x: 0, y: 0), m: Map.new()))
+    p.kids.push(k)              // ERROR: `p` is a view; `push` changes its node [E0378]
+}
+
+func bump(p: Link<Node>) {
+    p.inner.bump()              // ERROR: a `mutate self` method changes the node too [E0378]
+}
+
+func tag(p: Link<Node>) {
+    p.m.insert("a", 1)          // ERROR: so does inserting into a field's map [E0378]
+}
+
+func moved(p: Link<Node>) -> i64 {
+    mut q = p.pos
+    q.nudge()
+    return q.x
+}
+
+func main() {
+}

@@ -23,6 +23,47 @@ struct SyncAccess {
 }
 
 impl TypeChecker {
+    /// A `comptime if` inside a `comptime for` is settled while the loop
+    /// unrolls (ctrl.comptime/CT56), so its conditions, `else if` links
+    /// included, may read the loop's item, module consts, literals and
+    /// `reflect` answers. A local of the function holds a run-time value:
+    /// the interpreter used to read it anyway and native failed in lowering
+    /// with a message about the loop (#1881).
+    fn check_unrolled_comptime_if(&mut self, body: &[Stmt]) {
+        struct Names<'a>(Vec<&'a Expr>);
+        impl<'a> rask_ast::visit::Visit<'a> for Names<'a> {
+            fn expr(&mut self, e: &'a Expr) -> bool {
+                if matches!(e.kind, ExprKind::Ident(_)) {
+                    self.0.push(e);
+                }
+                // A closure's parameters are its own, not the function's.
+                !matches!(e.kind, ExprKind::Closure { .. })
+            }
+        }
+        let Some((cond, _, mut rest)) = rask_ast::comptime_if::parts(body) else { return };
+        let mut names = Names(Vec::new());
+        rask_ast::visit::visit_expr(cond, &mut names);
+        while let Some(ExprKind::If { cond, else_branch, .. }) = rest.map(|e| &e.kind) {
+            rask_ast::visit::visit_expr(cond, &mut names);
+            rest = else_branch.as_deref();
+        }
+        let mut reported = std::collections::HashSet::new();
+        for e in names.0 {
+            let ExprKind::Ident(n) = &e.kind else { continue };
+            let Some(d) = self.local_types.iter().rposition(|scope| scope.contains_key(n)) else { continue };
+            // A module const is decided before the loop unrolls, and a
+            // `comptime N: usize` generic parameter is a constant of the instance.
+            if matches!(self.local_types[d].get(n), Some((_, super::BindingKind::ModuleConst)))
+                || self.comptime_for_bindings.contains(&(n.clone(), d))
+                || self.current_comptime_params.contains(n)
+                || !reported.insert(n.clone())
+            {
+                continue;
+            }
+            self.errors.push(TypeError::ComptimeIfReadsRuntime { name: n.clone(), span: e.span });
+        }
+    }
+
     /// Type a `for` binding takes when iterating `iter_ty`.
     ///
     /// The element type is spelled out wherever it can be read off the
@@ -76,6 +117,13 @@ impl TypeChecker {
     pub(super) fn validate_for_mutate_sources(&mut self) {
         for (node, ty, span) in std::mem::take(&mut self.pending_for_mutate) {
             let resolved = self.resolve_named(&self.ctx.apply(&ty));
+            // A rack's loop hands out links, and a link already writes the
+            // node it names. `mutate` would only let the body point the
+            // binding at another node, which changes nothing in the rack.
+            if self.generic_base_name(&resolved) == Some("Rack") {
+                self.errors.push(TypeError::ForMutateOverRack { found: resolved, span });
+                continue;
+            }
             let through_as_sequence = self.sequence_coercions.contains_key(&node);
             let read_only = through_as_sequence
                 || matches!(self.sequence_element(&resolved), Some((_, ParamMode::Borrow)));
@@ -596,6 +644,9 @@ impl TypeChecker {
                 self.ensure_floor = outer_floor;
             }
             StmtKind::Comptime(body) => {
+                if !self.comptime_for_bindings.is_empty() {
+                    self.check_unrolled_comptime_if(body);
+                }
                 for s in body {
                     self.check_stmt(s);
                 }

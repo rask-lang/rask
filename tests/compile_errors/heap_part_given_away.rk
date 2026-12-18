@@ -11,6 +11,7 @@
 // One marker per rejection, on the line the compiler points at.
 
 import memory.Heap
+import memory.Rack
 
 struct Step {
     public label: string
@@ -198,6 +199,69 @@ func bad_holder_captured() -> func() -> string {
     return || "none"
 }
 
+// --- a copy of a link names the same node, so it holds the box too ---
+func bad_link_copy_replaces() {
+    mut world: Rack<Step> = Rack.new()
+    let a = world.insert(Step(label: "a", next: Heap(Step(label: "b", next: none))))
+    let b = a
+    if a.next? as n {
+        // ERROR: cannot replace `b.next` while `n` reads a box inside it [E0957]
+        b.next = none
+        println(n.label)
+    }
+}
+
+// --- a walk into a field still can't drop a sibling box ---
+struct Perch {
+    public t: Twig
+}
+
+func bad_field_walk_drops_sibling() {
+    mut h = Perch(t: Twig(label: "p", a: Heap(Twig(label: "a", a: none, b: none)), b: Heap(Twig(label: "b", a: none, b: none))))
+    if h.t.b? as y {
+        if h.t.a? as x {
+            // ERROR: cannot replace `h.t` while `y` reads a box inside it [E0957]
+            h.t = *x
+            println(y.label)
+        }
+    }
+}
+
+// --- a type pattern reads the box in place, the same as `? as` ---
+struct Slot {
+    public r: Heap<i64>?
+}
+
+enum Lost {
+    Gone
+}
+
+struct Pick {
+    public r: Heap<i64> or Lost
+}
+
+func pick() -> Heap<i64> or Lost {
+    return Heap(5)
+}
+
+func bad_type_pattern_optional_field() {
+    let h = Slot(r: Heap(5))
+    match h.r {
+        // ERROR: cannot give away `b` — `h.r` still holds it [E0956]
+        Heap<i64> as b => drop(b),
+        none => {}
+    }
+}
+
+func bad_type_pattern_result_field() {
+    let h = Pick(r: pick())
+    match h.r {
+        // ERROR: cannot give away `b` — `h.r` still holds it [E0956]
+        Heap<i64> as b => drop(b),
+        Lost as e => println(e.message()),
+    }
+}
+
 // --- what is fine: reading it where it is ---
 func good_read() {
     let second = Heap(Step(label: "b", next: none))
@@ -261,6 +325,50 @@ func good_two_step_walk() {
         }
     }
     eat(cur)
+}
+
+// --- and a type pattern over a bare optional local takes the box ---
+func good_type_pattern_local() {
+    let o: Heap<i64>? = Heap(5)
+    match o {
+        Heap<i64> as b => drop(b),
+        none => {}
+    }
+}
+
+// --- a walk into a field: the old value goes, its box's contents stay ---
+func good_field_walk() {
+    mut h = Perch(t: Twig(label: "a", a: Heap(Twig(label: "b", a: none, b: none)), b: none))
+    loop {
+        println(h.t.label)
+        if h.t.a? as n {
+            h.t = *n
+        } else {
+            break
+        }
+    }
+}
+
+enum Pile {
+    Empty
+    Top(i64, Heap<Pile>)
+}
+
+struct Stack {
+    public items: Pile
+}
+
+extend Stack {
+    // popping through `self` is the same walk
+    func pop(mutate self) -> i64? {
+        match self.items {
+            Pile.Top(v, rest) => {
+                self.items = *rest
+                return v
+            }
+            Pile.Empty => return none
+        }
+    }
 }
 
 func main() {}

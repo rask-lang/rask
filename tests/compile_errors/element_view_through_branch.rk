@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: an element's field handed on through an `if` or `match`
+// value (E0906)
+//
+// `let x = v[0].items; q.push(x)` is refused: the field is the vector's, and
+// `q` would become a second owner. Through a branch value it compiled, and
+// native freed the field twice (#2262): the join between the branches
+// dropped the "this is the element's" mark.
+
+struct Bag {
+    items: Vec<i64>
+    n: usize
+}
+
+func via_if(v: Vec<Bag>, mutate q: Vec<Vec<i64>>, c: bool) {
+    let x = if c { v[0].items } else { [1].to_vec() }
+    // ERROR: the element's field gets a second owner [E0906]
+    q.push(x)
+}
+
+func via_match(v: Vec<Bag>, mutate q: Vec<Vec<i64>>) {
+    let x = match v[0].n {
+        0 => v[0].items
+        _ => [2].to_vec()
+    }
+    // ERROR: the element's field gets a second owner [E0906]
+    q.push(x)
+}
+
+func main() {
+}

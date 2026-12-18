@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A generic type's method called through `any I` knows its type arguments
+// (#1764).
+//
+// `Sq<T> implements Shape` with `name_of<T>()` in a method printed `sq<T>`
+// when the call went through a `Vec<any Shape>`: the receiver's static type
+// is `any Shape`, which says nothing about `T`. Natively the box is built per
+// instantiation; the interpreter now has the value remember what its literal
+// bound `T` to. Generic enums the same.
+import std.reflect
+interface Shape {
+    func label(self) -> string
+}
+struct Sq<T> { side: T }
+Sq<U> implements Shape {
+    func label(self) -> string { return "{reflect.name_of<U>()}:{self.side}" }
+}
+func make<V>(take x: V) -> Sq<V> { return Sq(side: x) }
+
+enum Maybe<T> {
+    Yes(v: T)
+    Pair(a: T, b: T)
+    No
+}
+Maybe<T> implements Shape {
+    func label(self) -> string { return reflect.name_of<T>() }
+}
+func show(s: any Shape) -> string { return s.label() }
+
+test "through a vector of any" {
+    mut v: Vec<any Shape> = Vec.new()
+    v.push(Sq(side: 3))
+    v.push(make("a"))
+    v.push(Sq(side: 2.5))
+    mut out = ""
+    for x in v { out = "{out}{x.label()} " }
+    assert out == "i64:3 string:a f64:2.5 "
+}
+
+test "through an any parameter" {
+    assert show(Sq(side: true)) == "bool:true"
+}
+
+test "a direct call still binds from the static type" {
+    assert Sq(side: 7).label() == "i64:7"
+}
+
+test "a generic enum's variants through any" {
+    mut v: Vec<any Shape> = Vec.new()
+    v.push(Maybe.Yes(v: "s"))
+    v.push(Maybe.Pair(a: 1.5, b: 2.5))
+    let no: Maybe<bool> = Maybe.No
+    v.push(no)
+    mut out = ""
+    for x in v { out = "{out}{x.label()} " }
+    assert out == "string f64 bool "
+}

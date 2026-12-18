@@ -1646,14 +1646,51 @@ fn finalize_compile_inner(
 // of truth used by both the pipeline (below) and the CLI's test/bench paths.
 pub use crate::comptime_eval::fold_comptime;
 
-pub(crate) fn is_comptime_init(init: &rask_ast::expr::Expr, decls: &[Decl]) -> bool {
+pub(crate) fn is_comptime_init(init: &rask_ast::expr::Expr, comptime_fns: &HashSet<rask_ast::NodeId>, typed: &rask_check::TypedProgram) -> bool {
     use rask_ast::expr::ExprKind;
 
-    matches!(&init.kind, ExprKind::Comptime { .. })
-        || matches!(&init.kind, ExprKind::Call { func, .. }
-            if matches!(&func.kind, ExprKind::Ident(name)
-                if decls.iter().any(|d| matches!(&d.kind,
-                    DeclKind::Fn(f) if f.name == *name && f.is_comptime))))
+    matches!(&init.kind, ExprKind::Comptime { .. }) || calls_comptime_fn(init, comptime_fns, typed)
+}
+
+/// Is `e` a call the checker bound to a `comptime func`, free or declared on
+/// a type? Read off the call's resolved callee, not its spelling:
+/// `Kay.make(21)` with `make` a `comptime func` in `extend Kay` is one too
+/// (ctrl.comptime/CT2), and used to run at run time (#1743).
+pub(crate) fn calls_comptime_fn(
+    e: &rask_ast::expr::Expr,
+    comptime_fns: &HashSet<rask_ast::NodeId>,
+    typed: &rask_check::TypedProgram,
+) -> bool {
+    use rask_ast::expr::ExprKind;
+    if !matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
+        return false;
+    }
+    let decl = match typed.call_targets.get(&e.id) {
+        Some(rask_check::Callee::Free(sym)) => match typed.symbols.get(*sym).map(|s| &s.kind) {
+            Some(rask_resolve::SymbolKind::Function { decl, .. }) => Some(*decl),
+            _ => None,
+        },
+        Some(rask_check::Callee::Method { body, .. }) => *body,
+        None => None,
+    };
+    decl.is_some_and(|d| comptime_fns.contains(&d))
+}
+
+/// Every `comptime func` the program declares, free or in a type's block,
+/// by declaration.
+pub(crate) fn comptime_fn_decls(decls: &[Decl]) -> HashSet<rask_ast::NodeId> {
+    let mut out = HashSet::new();
+    for decl in decls {
+        let methods: &[rask_ast::decl::FnDecl] = match &decl.kind {
+            DeclKind::Fn(f) => std::slice::from_ref(f),
+            DeclKind::Struct(s) => &s.methods,
+            DeclKind::Enum(e) => &e.methods,
+            DeclKind::Impl(i) => &i.methods,
+            _ => &[],
+        };
+        out.extend(methods.iter().filter(|f| f.is_comptime).map(|f| f.id));
+    }
+    out
 }
 
 // ============================================================================

@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a `take self` method called on part of a `mutate` parameter (E0909)
+//
+// `w.job.into(mutate q)` with `into(take self, …)` hands `w.job` to the
+// method, which keeps it, while the caller's `w` still holds it. It
+// compiled; the interpreter left the caller's job in place and native
+// emptied it (#2264). `q.push(w.job)` was already E0909, and a method's
+// receiver is an argument like any other. On a value the function owns
+// it's a partial move instead, and compiles.
+
+struct Job { log: Vec<i64> }
+struct Wrap { job: Job, n: i64 }
+enum State { Running(Job), Idle }
+
+extend Job {
+    func into(take self, mutate q: Vec<Job>) { q.push(self) }
+}
+
+func direct(mutate w: Wrap, mutate q: Vec<Job>) {
+    // ERROR: the method keeps `w.job` while `w` still holds it [E0909]
+    w.job.into(mutate q)
+}
+
+func bound(mutate w: Wrap, mutate q: Vec<Job>) {
+    let Wrap(job, n) = w
+    // ERROR: a name bound out of `w` is still part of `w` [E0909]
+    job.into(mutate q)
+}
+
+func payload(mutate s: State, mutate q: Vec<Job>) {
+    match s {
+        // ERROR: a payload of `s` is still part of `s` [E0909]
+        State.Running(job) => job.into(mutate q)
+        State.Idle => {}
+    }
+}
+
+func owned(take w: Wrap, mutate q: Vec<Job>) {
+    w.job.into(mutate q)
+}
+
+func main() {
+    mut q: Vec<Job> = Vec.new()
+    mut w = Wrap(job: Job(log: [1]), n: 1)
+    direct(mutate w, mutate q)
+    bound(mutate w, mutate q)
+    mut s = State.Running(Job(log: [2]))
+    payload(mutate s, mutate q)
+    owned(Wrap(job: Job(log: [3]), n: 1), mutate q)
+}

@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A local link dies when its rack is given away whole (E0328).
+//
+// Whoever owns a rack decides when its nodes are freed. Hand the rack to a
+// `take` parameter, `discard` it, or hand on a struct that holds it, and a
+// link this body kept into it can't be trusted: the new owner may already
+// have freed the node, and the memory may hold some other rack's node.
+import memory.Rack
+
+struct Node {
+    x: i64
+}
+
+struct Graph {
+    nodes: Rack<Node>
+}
+
+func eat(take r: Rack<Node>) -> void {
+    println("{r.len()}")
+}
+
+func eat_graph(take g: Graph) -> void {
+    println("{g.nodes.len()}")
+}
+
+func given_away() {
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(x: 1))
+    eat(r)
+    // ERROR: `a` names a node of `r`, which was given away [E0328]
+    println("{a.x}")
+}
+
+func freed() {
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(x: 1))
+    discard r
+    // ERROR: `a` names a node of `r`, which was freed [E0328]
+    println("{a.x}")
+}
+
+func inside_struct() {
+    mut g = Graph(nodes: Rack.new())
+    let a = g.nodes.insert(Node(x: 1))
+    eat_graph(g)
+    // ERROR: `a` names a node of `g`, which was given away [E0328]
+    println("{a.x}")
+}
+
+// Racks moved into something this body still owns go with it.
+func pushed_then_freed() {
+    mut rs: Vec<Rack<Node>> = Vec.new()
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(x: 1))
+    rs.push(r)
+    println("{a.x}")
+    discard rs
+    // ERROR: `a` names a node of `rs`, which was freed [E0328]
+    println("{a.x}")
+}
+
+func element_rack_freed() {
+    mut rs: Vec<Rack<Node>> = Vec.new()
+    rs.push(Rack.new())
+    let a = rs[0].insert(Node(x: 1))
+    discard rs
+    // ERROR: `a` names a node of `rs`, which was freed [E0328]
+    println("{a.x}")
+}
+
+enum Slot {
+    Full(Rack<Node>)
+    Empty
+}
+
+func payload_freed() {
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(x: 1))
+    let s = Slot.Full(r)
+    discard s
+    // ERROR: `a` names a node of `s`, which was freed [E0328]
+    println("{a.x}")
+}
+
+// Reading through the link before the hand-off is fine.
+func read_first() {
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(x: 1))
+    println("{a.x}")
+    eat(r)
+}
+
+func main() {
+    given_away()
+    freed()
+    inside_struct()
+    read_first()
+    pushed_then_freed()
+    element_rack_freed()
+    payload_freed()
+}

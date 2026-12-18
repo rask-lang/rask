@@ -511,6 +511,11 @@ impl Interpreter {
                         Ok(Value::Unit)
                     }
                     Value::Vec(ref v) => self.exec_vec_loop(iter, &v, binding, body, loop_label),
+                    // A rack walks its links, as `rack.nodes()` gives them (#2326).
+                    Value::Rack(ref r) => {
+                        let links = std::sync::Arc::new(std::sync::Mutex::new(crate::value::VecData::new(crate::rack::links_of(r))));
+                        self.exec_vec_loop(iter, &links, binding, body, loop_label)
+                    }
                     // type.sequence/SEQ6: a Sequence is a function taking a
                     // yield. Iterating one is calling it — the loop hands over a
                     // yield that runs the body and answers whether to continue,
@@ -729,10 +734,7 @@ impl Interpreter {
         }
         let ty = self.node_types.get(&iter.id)?;
         // A `T: Float` loop reads its width off the call's type arguments.
-        let ty = match self.generic_frames.last().and_then(|f| f.as_deref()) {
-            Some(frame) => rask_check::substitute_type(ty, frame),
-            None => ty.clone(),
-        };
+        let ty = self.in_instance(ty);
         let rask_types::Type::Generic { args: elems, .. } = ty else { return None };
         match elems.as_slice() {
             [rask_types::GenericArg::Type(t)] if matches!(**t, rask_types::Type::F32 | rask_types::Type::F64) => {

@@ -364,18 +364,16 @@ int64_t rask_mutex_data(int64_t mutex) {
     return (int64_t)(intptr_t)m->data;
 }
 
-int64_t rask_mutex_try_lock_ptr(int64_t mutex, int64_t closure) {
+// `m.try_read(f)` / `try_write(f)` (conc.sync/R3): take the lock if it is
+// free and hand back the payload's address, or 0 if someone holds it. The
+// closure runs in the caller's frame, which then calls rask_mutex_release; the
+// access is registered so a panic inside the closure still unlocks (U3/U4).
+int64_t rask_mutex_try_acquire(int64_t mutex) {
     RaskMutex *m = (RaskMutex *)(intptr_t)mutex;
-    if (rask_task_mutex_trylock(&m->lock) == 0) {
-        RASK_SIM_TRACE("acquire", "Mutex try_lock", &m->lock);
-        RaskClosureFn1 fn = (RaskClosureFn1)(intptr_t)CLOSURE_FUNC(closure);
-        int64_t env = CLOSURE_ENV(closure);
-        rask_access_push(rask_mutex_release, mutex);   // U3/U4
-        int64_t result = fn(env, (int64_t)(intptr_t)m->data);
-        rask_mutex_release(mutex);
-        return result;
-    }
-    return 0; // lock not acquired
+    if (rask_task_mutex_trylock(&m->lock) != 0) return 0;
+    RASK_SIM_TRACE("acquire", "Mutex try_lock", &m->lock);
+    rask_access_push(rask_mutex_release, mutex);   // U3/U4
+    return (int64_t)(intptr_t)m->data;
 }
 
 int64_t rask_mutex_clone(int64_t mutex) {
@@ -390,8 +388,8 @@ void rask_mutex_drop(int64_t mutex) {
 
 // ─── Pointer-based wrappers for aggregate types ──────────
 //
-// These work with any data size. A `try_*` closure receives a pointer to
-// the data inside the Shared, not a copy, so writes land in place.
+// These work with any data size. Every access hands back the payload's address
+// inside the box, not a copy, so writes land in place.
 
 int64_t rask_shared_new_ptr(int64_t data_ptr, int64_t data_size, const int32_t *owned,
                             int64_t n_owned, int64_t data_align) {
@@ -430,37 +428,23 @@ void rask_shared_release(int64_t shared) {
     user_rwunlock(&s->lock);
 }
 
-// Non-blocking read: returns 1+result on success, 0 if contended (R3)
-int64_t rask_shared_try_read_ptr(int64_t shared, int64_t closure) {
+// Non-blocking acquire for `try_read`/`try_write` (conc.sync/R3): the
+// payload's address with the lock held, or 0 if contended. The caller runs the
+// closure and then calls rask_shared_release.
+int64_t rask_shared_try_read_acquire(int64_t shared) {
     RaskShared *s = (RaskShared *)(intptr_t)shared;
-    if (rask_task_rwlock_tryrdlock(&s->lock) == 0) {
-        RASK_SIM_TRACE("acquire", "Shared try_read", &s->lock);
-        RaskClosureFn1 fn = (RaskClosureFn1)(intptr_t)CLOSURE_FUNC(closure);
-        int64_t env = CLOSURE_ENV(closure);
-        rask_access_push(rask_shared_release, shared);   // U3/U4
-        int64_t result = fn(env, (int64_t)(intptr_t)s->data);
-        rask_shared_release(shared);
-        // Encode as Option: tag=0 (Some) in high bits, payload in low bits
-        // For i64 results, pack as (result << 1) | 1 to distinguish from None(0)
-        return (result << 1) | 1;
-    }
-    return 0; // None
+    if (rask_task_rwlock_tryrdlock(&s->lock) != 0) return 0;
+    RASK_SIM_TRACE("acquire", "Shared try_read", &s->lock);
+    rask_access_push(rask_shared_release, shared);   // U3/U4
+    return (int64_t)(intptr_t)s->data;
 }
 
-// Non-blocking write: returns 1+result on success, 0 if contended (R3)
-int64_t rask_shared_try_write_ptr(int64_t shared, int64_t closure) {
+int64_t rask_shared_try_write_acquire(int64_t shared) {
     RaskShared *s = (RaskShared *)(intptr_t)shared;
-    if (rask_task_rwlock_trywrlock(&s->lock) == 0) {
-        RASK_SIM_TRACE("acquire", "Shared try_write", &s->lock);
-        RaskClosureFn1 fn = (RaskClosureFn1)(intptr_t)CLOSURE_FUNC(closure);
-        int64_t env = CLOSURE_ENV(closure);
-        rask_access_push(rask_shared_release, shared);   // U3/U4
-        int64_t result = fn(env, (int64_t)(intptr_t)s->data);
-        *(int64_t *)s->data = result;
-        rask_shared_release(shared);
-        return (result << 1) | 1;
-    }
-    return 0; // None
+    if (rask_task_rwlock_trywrlock(&s->lock) != 0) return 0;
+    RASK_SIM_TRACE("acquire", "Shared try_write", &s->lock);
+    rask_access_push(rask_shared_release, shared);   // U3/U4
+    return (int64_t)(intptr_t)s->data;
 }
 
 

@@ -855,7 +855,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
         .iter()
         .map(|f| {
             use rask_mir::check::{views::Owner, Finding};
-            let mut found = rask_mir::check::check(f, &modes);
+            let mut found = rask_mir::check::check(f, &modes, target);
             found.extend(rask_mir::check::views::check(f, &modes, &program, target));
             // `let m = n` with `n` a box view is one mistake: `m` never
             // freeing the box is what giving it to `m` would mean.
@@ -1060,14 +1060,14 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         at,
                     ),
                 },
-                Finding::MutateLeftEmpty { name, consumed_at, declared_at, maybe } => {
-                    (K::MutateParamLeftEmpty { name, consumed_at, declared_at, maybe }, consumed_at)
+                Finding::MutateLeftEmpty { name, consumed_at, declared_at, maybe, early } => {
+                    (K::MutateParamLeftEmpty { name, consumed_at, declared_at, maybe, early }, consumed_at)
                 }
                 Finding::CarriesLinear { name, ty, at } => {
                     (K::LinearCaptureCarried { name, ty: Some(ty).filter(|t| !t.is_empty()) }, at)
                 }
                 Finding::CarriesUncloneable { name, ty, at } => (K::CarriesUncloneable { captured: name, ty }, at),
-                Finding::Overwritten { name, at, consume, via } => (K::LinearOverwritten { name, consume, via }, at),
+                Finding::Overwritten { name, at, consume, through } => (K::LinearOverwritten { name, consume, through }, at),
                 Finding::CommitDeferred { name, at, acquired_at, ensure: true, consume } => {
                     (K::EnsureConsumesNothing { name, acquired_at, consume }, at)
                 }
@@ -1270,7 +1270,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                     };
                     (K::PointerEscapes { pointee, into }, at)
                 }
-                Finding::LinkDeleted { name, used, deleted_at, maybe, how, captured_by } => {
+                Finding::LinkDeleted { name, used, deleted_at, maybe, how, reader } => {
                     use rask_mir::check::{error::MoveReason, LinkLoss};
                     let reason = match how {
                         LinkLoss::Deleted => MoveReason::LinkDeleted,
@@ -1278,8 +1278,8 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         LinkLoss::RackLeft => MoveReason::LinkRackLeft,
                         LinkLoss::RackFreed => MoveReason::LinkRackFreed,
                     };
-                    let kind = if let Some(closure) = captured_by {
-                        K::CapturedLinkDead { closure, link: name, deleted_at, maybe, reason }
+                    let kind = if let Some(reader) = reader {
+                        K::LinkReaderDead { reader, link: name, deleted_at, maybe, reason }
                     } else if maybe {
                         K::UseAfterMaybeMove { name, moved_at: deleted_at, reason }
                     } else {

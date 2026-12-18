@@ -20,6 +20,8 @@
 
 use std::collections::HashMap;
 
+use rask_ast::ty::ParamMode;
+
 use crate::analysis::call_graph::CallGraph;
 use crate::operand::{BinOp, MirConst};
 use crate::{
@@ -112,6 +114,88 @@ fn builds_borrowing_closure(func: &MirFunction) -> bool {
         })
 }
 
+/// Storage a body reaches by address and can write for someone else: one
+/// of its parameters, or a variable of the frame that made it, captured by
+/// reference and found at that offset of the environment.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Root {
+    Param(usize),
+    Capture(u32),
+}
+
+/// Locals that name a parameter's or a by-reference capture's storage: the
+/// local itself, plus whatever is derived from it by a copy or by adding a
+/// field offset. Both `Store` and a forwarded call argument are checked
+/// against this rather than against the ids, so an address computed on the
+/// way to a write still counts.
+fn storage_aliases(f: &MirFunction) -> HashMap<LocalId, Root> {
+    let mut alias: HashMap<LocalId, Root> =
+        f.params.iter().enumerate().map(|(i, p)| (p.id, Root::Param(i))).collect();
+    for s in f.blocks.iter().flat_map(|b| b.statements.iter()) {
+        if let MirStmtKind::LoadCapture { dst, offset, access, .. } = &s.kind {
+            if matches!(access, crate::CaptureAccess::Borrowed | crate::CaptureAccess::Out) {
+                alias.insert(*dst, Root::Capture(*offset));
+            }
+        }
+    }
+    let placed = placed_locals(f);
+    // A derived local can be defined after the one it comes from is itself
+    // discovered, so iterate rather than assuming a single pass reaches all.
+    loop {
+        let mut changed = false;
+        for b in &f.blocks {
+            for s in &b.statements {
+                // A name bound where an element sits (`for mutate e in a`,
+                // `with a[1] as e`) is that element.
+                if let MirStmtKind::BindPlace { dst, addr } = &s.kind {
+                    if let Some(&r) = alias.get(addr) {
+                        changed |= alias.insert(*dst, r).is_none();
+                    }
+                    continue;
+                }
+                // A lend's data pointer is the lent storage, so a call that
+                // writes through the lend writes the parameter.
+                if let MirStmtKind::InterfaceLend { dst, addr: MirOperand::Local(a), .. } = &s.kind {
+                    if let Some(&r) = alias.get(a) {
+                        changed |= alias.insert(*dst, r).is_none();
+                    }
+                    continue;
+                }
+                let MirStmtKind::Assign { dst, rvalue } = &s.kind else { continue };
+                let src = match rvalue {
+                    MirRValue::Use(MirOperand::Local(id)) => *id,
+                    // Only `base + offset`: the base is the address, and a
+                    // constant offset keeps it inside the same storage.
+                    MirRValue::BinaryOp { op: BinOp::Add, left: MirOperand::Local(id), .. } => *id,
+                    // The address of a bound element is the element's
+                    // address (`f(mutate e)` inside `for mutate e in a`).
+                    MirRValue::Ref(id) if placed.contains(id) => *id,
+                    _ => continue,
+                };
+                let Some(&r) = alias.get(&src) else { continue };
+                if alias.insert(*dst, r).is_none() {
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    alias
+}
+
+fn placed_locals(f: &MirFunction) -> std::collections::HashSet<LocalId> {
+    f.blocks
+        .iter()
+        .flat_map(|b| b.statements.iter())
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::BindPlace { dst, .. } => Some(*dst),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Which parameter positions a function can write through, by name.
 ///
 /// A direct `Store` to a parameter is the obvious case, and it's all this used
@@ -169,114 +253,79 @@ fn builds_borrowing_closure(func: &MirFunction) -> bool {
 /// shape only because it is a pointer *value*, which still points at the
 /// caller's variable after being copied; an aggregate's local *is* the
 /// storage, so copying it is what loses the write.
-/// Locals that name a parameter's storage: the parameter itself, plus whatever
-/// is derived from it by a copy or by adding a field offset. Both `Store` and a
-/// forwarded call argument are checked against this rather than against the
-/// parameter ids, so an address computed on the way to a write still counts.
-fn param_aliases(f: &MirFunction) -> HashMap<LocalId, usize> {
-    let mut alias: HashMap<LocalId, usize> =
-        f.params.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
-    let placed = placed_locals(f);
-    // A derived local can be defined after the one it comes from is itself
-    // discovered, so iterate rather than assuming a single pass reaches all.
-    loop {
-        let mut changed = false;
-        for b in &f.blocks {
-            for s in &b.statements {
-                // A name bound where an element sits (`for mutate e in a`,
-                // `with a[1] as e`) is that element.
-                if let MirStmtKind::BindPlace { dst, addr } = &s.kind {
-                    if let Some(&i) = alias.get(addr) {
-                        changed |= alias.insert(*dst, i).is_none();
-                    }
-                    continue;
-                }
-                // A lend's data pointer is the lent storage, so a call that
-                // writes through the lend writes the parameter.
-                if let MirStmtKind::InterfaceLend { dst, addr: MirOperand::Local(a), .. } = &s.kind {
-                    if let Some(&i) = alias.get(a) {
-                        changed |= alias.insert(*dst, i).is_none();
-                    }
-                    continue;
-                }
-                let MirStmtKind::Assign { dst, rvalue } = &s.kind else { continue };
-                let src = match rvalue {
-                    MirRValue::Use(MirOperand::Local(id)) => *id,
-                    // Only `base + offset`: the base is the address, and a
-                    // constant offset keeps it inside the same storage.
-                    MirRValue::BinaryOp { op: BinOp::Add, left: MirOperand::Local(id), .. } => *id,
-                    // The address of a bound element is the element's
-                    // address (`f(mutate e)` inside `for mutate e in a`).
-                    MirRValue::Ref(id) if placed.contains(id) => *id,
-                    _ => continue,
-                };
-                let Some(&i) = alias.get(&src) else { continue };
-                if alias.insert(*dst, i).is_none() {
-                    changed = true;
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    alias
-}
-
-/// Names bound where an element sits (`BindPlace`).
-fn placed_locals(f: &MirFunction) -> std::collections::HashSet<LocalId> {
-    f.blocks
-        .iter()
-        .flat_map(|b| b.statements.iter())
-        .filter_map(|s| match &s.kind {
-            MirStmtKind::BindPlace { dst, .. } => Some(*dst),
-            _ => None,
-        })
-        .collect()
-}
-
 pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<String, std::collections::HashSet<usize>> {
     use std::collections::HashSet;
 
     let known: HashMap<&str, &MirFunction> =
         fns.iter().map(|f| (f.name.as_str(), f)).collect();
 
-    let mut written: HashMap<String, HashSet<usize>> = HashMap::new();
+    // What each body writes, parameters and by-reference captures alike. A
+    // `for` body over a sequence is a closure that reaches the loop's
+    // variables by reference, so `w = Bag(...)` in it writes the `mutate w`
+    // of the function around the loop. Counting parameters only, that
+    // function looked like it left `w` alone, the caller kept freeing its own
+    // copy of the old value, and the value the loop handed on was freed
+    // twice (#2182).
+    let mut written: HashMap<String, HashSet<Root>> = HashMap::new();
 
-    // Seed with direct stores through a parameter. An element store is one:
-    // `a[0] = x` on a `mutate a: [string; 2]` writes the caller's array, and
-    // inlined onto a copy of it the caller never saw the write.
+    // Seed with direct stores. An element store is one: `a[0] = x` on a
+    // `mutate a: [string; 2]` writes the caller's array, and inlined onto a
+    // copy of it the caller never saw the write.
     for f in fns {
         let mut set = HashSet::new();
-        let alias = param_aliases(f);
+        let alias = storage_aliases(f);
         // Assigning a bound element writes the element; assigning a copy
-        // of a parameter writes only the copy.
+        // of a parameter writes only the copy. A by-reference capture's own
+        // local is the creator's variable: assigning it writes there.
         let placed = placed_locals(f);
         for b in &f.blocks {
             for s in &b.statements {
                 let written = match &s.kind {
                     MirStmtKind::Assign { dst, .. } if placed.contains(dst) => Some(dst),
+                    MirStmtKind::Assign { dst, .. } if loads_capture(f, *dst) => Some(dst),
                     MirStmtKind::Store { addr, .. } => Some(addr),
                     MirStmtKind::ArrayStore { base, .. } => Some(base),
                     MirStmtKind::ZeroAggregate { local } => Some(local),
                     _ => None,
                 };
-                if let Some(&i) = written.and_then(|w| alias.get(w)) {
-                    set.insert(i);
+                if let Some(&r) = written.and_then(|w| alias.get(w)) {
+                    set.insert(r);
                 }
             }
         }
         written.insert(f.name.clone(), set);
     }
 
-    // Propagate through forwarding until nothing changes.
+    // Propagate through forwarding and through closures made over the
+    // storage until nothing changes.
     loop {
         let mut changed = false;
         for f in fns {
-            let alias = param_aliases(f);
-            let mut add: HashSet<usize> = HashSet::new();
+            let alias = storage_aliases(f);
+            let shaped = |id: &LocalId, r: Root| match r {
+                Root::Param(i) => pointer_shaped(&f.params[i].ty),
+                Root::Capture(_) => f.locals.iter().any(|l| l.id == *id && pointer_shaped(&l.ty)),
+            };
+            let mut add: HashSet<Root> = HashSet::new();
             for b in &f.blocks {
                 for s in &b.statements {
+                    // A closure made here over the storage by reference
+                    // writes it wherever its body writes that capture.
+                    if let MirStmtKind::ClosureCreate { func_name, captures, .. } = &s.kind {
+                        let body = known.get(func_name.as_str()).map(|_| written.get(func_name));
+                        for c in captures.iter().filter(|c| c.by_ref) {
+                            let Some(&r) = alias.get(&c.local_id) else { continue };
+                            let writes = match body {
+                                Some(set) => set.is_some_and(|set| set.contains(&Root::Capture(c.offset))),
+                                // Nothing to inspect — assume the worst.
+                                None => true,
+                            };
+                            if writes {
+                                add.insert(r);
+                            }
+                        }
+                        continue;
+                    }
                     // Every statement that hands arguments to a callee. A
                     // closure or an interface method has no body here to
                     // inspect, so it is an unknown callee.
@@ -298,24 +347,24 @@ pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<String, std
                     });
                     for (j, id) in args.enumerate().chain(receiver.map(|r| (usize::MAX, Some(r)))) {
                         let Some(id) = id else { continue };
-                        let Some(&i) = alias.get(&id) else { continue };
-                        if !pointer_shaped(&f.params[i].ty) {
+                        let Some(&r) = alias.get(&id) else { continue };
+                        if !shaped(&id, r) {
                             continue;
                         }
                         let callee_writes = match callee.filter(|name| known.contains_key(name)) {
-                            Some(name) => written.get(name).is_some_and(|s| s.contains(&j)),
+                            Some(name) => written.get(name).is_some_and(|s| s.contains(&Root::Param(j))),
                             // Nothing to inspect — assume the worst.
                             None => true,
                         };
                         if callee_writes {
-                            add.insert(i);
+                            add.insert(r);
                         }
                     }
                 }
             }
             if let Some(set) = written.get_mut(&f.name) {
-                for i in add {
-                    changed |= set.insert(i);
+                for r in add {
+                    changed |= set.insert(r);
                 }
             }
         }
@@ -325,10 +374,24 @@ pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<String, std
     }
 
     written
+        .into_iter()
+        .map(|(name, set)| {
+            let params = set.into_iter().filter_map(|r| match r {
+                Root::Param(i) => Some(i),
+                Root::Capture(_) => None,
+            });
+            (name, params.collect())
+        })
+        .collect()
 }
 
-/// True if a parameter of this type is passed as a pointer to the caller's
-/// storage, so a callee could write back through it.
+/// `id` is where a body keeps a variable it captured by reference.
+fn loads_capture(f: &MirFunction, id: LocalId) -> bool {
+    f.blocks.iter().flat_map(|b| b.statements.iter()).any(|s| {
+        matches!(&s.kind, MirStmtKind::LoadCapture { dst, access: crate::CaptureAccess::Borrowed | crate::CaptureAccess::Out, .. } if *dst == id)
+    })
+}
+
 fn pointer_shaped(ty: &MirType) -> bool {
     matches!(
         ty,
@@ -571,6 +634,21 @@ fn try_inline_call(
 
     // --- Copy callee blocks with renumbering ---
 
+    // The callee's frame ends at each of its returns: what its own
+    // variables and `take` parameters still own goes there, as it would out
+    // of line, not at the caller's end (#1527). A borrowed or `mutate`
+    // parameter's value is the caller's, and stays. Ahead of the copy of the
+    // returned value into the caller's destination, which reads it.
+    let ended: Vec<LocalId> = callee
+        .locals
+        .iter()
+        .filter(|l| match callee.params.iter().position(|p| p.id == l.id) {
+            Some(i) => callee.param_modes.get(i) == Some(&ParamMode::Take),
+            None => true,
+        })
+        .filter_map(|l| local_map.get(&l.id).copied())
+        .collect();
+
     // First, assign args to param locals
     let mut entry_prefix: Vec<MirStmt> = Vec::new();
     for (i, param) in callee.params.iter().enumerate() {
@@ -602,6 +680,13 @@ fn try_inline_call(
 
         for stmt in &callee_block.statements {
             new_stmts.push(remap_stmt(stmt, &local_map, &block_map));
+        }
+        let returns = matches!(
+            callee_block.terminator.kind,
+            MirTerminatorKind::Return { .. } | MirTerminatorKind::CleanupReturn { .. }
+        );
+        if returns && !ended.is_empty() {
+            new_stmts.push(MirStmt::new(MirStmtKind::ScopeEnd { locals: ended.clone() }, callee_block.terminator.span));
         }
 
         // CleanupReturn: jump through the remapped chain blocks.
@@ -980,6 +1065,9 @@ fn remap_stmt(
         },
         MirStmtKind::Drop { local } => MirStmtKind::Drop {
             local: local_map.get(local).copied().unwrap_or(*local),
+        },
+        MirStmtKind::ScopeEnd { locals } => MirStmtKind::ScopeEnd {
+            locals: locals.iter().map(|l| local_map.get(l).copied().unwrap_or(*l)).collect(),
         },
         MirStmtKind::RcIncContents { local, for_hand_off } => MirStmtKind::RcIncContents {
             local: local_map.get(local).copied().unwrap_or(*local),

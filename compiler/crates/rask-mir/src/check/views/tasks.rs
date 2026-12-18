@@ -413,6 +413,14 @@ fn loaner(func: &MirFunction, l: LocalId) -> Option<Loaner> {
     if let Some(h) = func.loop_items.iter().find(|h| h.local == l) {
         return Some(Loaner::Loop(h.collection.clone()));
     }
+    // `if s.c? as c` with `s` lent: `c` is as lent as `s` is (#2238).
+    if func.parts.iter().any(|p| p.local == l) {
+        return match crate::check::lender(func, l, true)? {
+            crate::check::Lender::Part { from, .. } => Some(Loaner::Part(from)),
+            crate::check::Lender::LoopItem { collection, .. } => Some(Loaner::Loop(collection)),
+            _ => None,
+        };
+    }
     func.holds.iter().find_map(|h| match &h.binding {
         Some((b, _)) if *b == l => Some(match h.form {
             crate::HoldForm::With => Loaner::With(h.collection.clone()),

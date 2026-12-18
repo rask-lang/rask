@@ -99,6 +99,9 @@ pub struct MonoProgram {
     /// The functions run from outside the program's own calls
     /// (`Monomorphizer::roots`).
     pub roots: Vec<String>,
+    /// Stdlib consts nothing reachable reads, whose initializers don't run
+    /// before `main` (`Monomorphizer::unreached_consts`, #1622).
+    pub unreached_consts: std::collections::HashSet<String>,
 }
 
 /// Everything recorded per node, for the whole program: the checker's records
@@ -919,10 +922,28 @@ pub fn monomorphize(
     // them: `reflect.fields<Holder<string>>()` calls a native stub, so no
     // instance of a generic function carries `Holder<string>`, and the field
     // facts were read off the shared layout, where `t: T` is one word (#968).
+    //
+    // A stand-in (`Roots::Every`) is a generic body at its own parameters, so
+    // its `Inl<Item>` names no instance: `Item` is the parameter, not a type.
+    // Laid out anyway, it sized `Item` as an unknown name and warned
+    // "unknown type 'Item' in layout" — silent only for a one-letter name,
+    // which layout guesses is a parameter (#1813). A stand-in still counts
+    // for what it names concretely, like a `Inl<u8>` built inside it.
+    let mut stand_in_types: Vec<(Type, Vec<&str>)> = Vec::new();
+    for f in mono.results.iter().filter(|f| f.stand_in) {
+        let params: Vec<&str> = f.type_args.iter().map(|b| b.param.as_str()).collect();
+        let inst = Instance::new(&f.type_args, &f.projections, program);
+        for id in reachability::body_nodes(&f.body) {
+            let call_args = inst.call_type_args(id).unwrap_or_default().into_iter().map(|b| b.ty);
+            for ty in inst.node_type(id).into_iter().chain(call_args) {
+                stand_in_types.push((ty, params.clone()));
+            }
+        }
+    }
     let instance_node_types: Vec<Type> = mono
         .results
         .iter()
-        .filter(|f| !f.type_args.is_empty())
+        .filter(|f| !f.type_args.is_empty() && !f.stand_in)
         .flat_map(|f| {
             let inst = Instance::new(&f.type_args, &f.projections, program);
             reachability::body_nodes(&f.body).into_iter().flat_map(move |id| {
@@ -954,9 +975,15 @@ pub fn monomorphize(
         // would have said `value` is sixteen bytes was never emitted.
         // Reflection then read the shared layout and reported a `string` field
         // as an eight-byte `i64` (#968).
-        .chain(mono.results.iter().flat_map(|f| f.type_args.iter().map(|b| &b.ty)))
+        .chain(mono.results.iter().filter(|f| !f.stand_in).flat_map(|f| f.type_args.iter().map(|b| &b.ty)))
     {
         collect_generic_instances(ty, &mut reached);
+    }
+    for (ty, params) in &stand_in_types {
+        let mut found = Vec::new();
+        collect_generic_instances(ty, &mut found);
+        let concrete = |a: &Type| rask_layout::settle(a, rask_layout::Unsolved::Refuse, &|n| params.contains(&n)).is_some();
+        reached.extend(found.into_iter().filter(|(_, args)| args.iter().all(concrete)));
     }
     for d in declared_types(decls, &program.types) {
         if matches!(d.def, TypeDef::Struct { .. } | TypeDef::Enum { .. } | TypeDef::Union { .. })
@@ -996,6 +1023,7 @@ pub fn monomorphize(
         return Err(err);
     }
 
+    let unreached_consts = mono.unreached_consts();
     Ok(MonoProgram {
         functions: mono.results,
         struct_layouts,
@@ -1010,6 +1038,7 @@ pub fn monomorphize(
         vtables: mono.vtables,
         symbols: mono.symbols,
         roots: mono.roots,
+        unreached_consts,
     })
 }
 

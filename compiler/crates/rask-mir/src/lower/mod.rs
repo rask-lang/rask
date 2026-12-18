@@ -597,6 +597,7 @@ impl<'a> MirContext<'a> {
             custom_encodes: empty::custom_encodes(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
+            unreached_consts: empty::strings(),
             resource_types: empty::strings(),
             nominal_underlying: empty::nominal_map(),
             const_slot_types: std::cell::RefCell::new(HashMap::new()),
@@ -752,6 +753,7 @@ impl<'a> MirContext<'a> {
         self.custom_encodes = &mono.custom_encodes;
         self.vtables = &mono.vtables;
         self.symbols = &mono.symbols;
+        self.unreached_consts = &mono.unreached_consts;
         self
     }
 
@@ -888,6 +890,9 @@ pub struct MirContext<'a> {
     /// Every function's symbol, and what a method call runs, from
     /// monomorphization.
     pub symbols: &'a rask_mono::Symbols,
+    /// Stdlib consts nothing reachable reads: `main` doesn't run their
+    /// initializers (`MonoProgram::unreached_consts`).
+    pub unreached_consts: &'a std::collections::HashSet<String>,
     /// Monomorphization's vtables, by (concrete type, interface).
     pub vtables: &'a HashMap<(rask_types::Type, String), rask_mono::VTable>,
     /// See `TypedProgram::erased_try_errors`.
@@ -1319,6 +1324,7 @@ impl<'a> MirContext<'a> {
             custom_encodes: empty::custom_encodes(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
+            unreached_consts: empty::strings(),
             call_targets: NodeMap::of(&EMPTY_TARGETS),
             instance_args: None,
             stand_in: false,
@@ -1732,7 +1738,7 @@ impl<'a> MirContext<'a> {
         }
     }
 
-    fn mir_holds_link(&self, ty: &MirType, depth: u32) -> bool {
+    pub(crate) fn mir_holds_link(&self, ty: &MirType, depth: u32) -> bool {
         if depth > 8 {
             return false;
         }
@@ -2630,6 +2636,10 @@ pub struct MirLowerer<'a> {
     /// or map, the container too: a link stored into the element is recorded
     /// against it (`emit_link_store`).
     pub(crate) placed_locals: HashMap<LocalId, Option<stmt::ElementHolder>>,
+    /// A whole value being written over a `with`/`for mutate` binding whose
+    /// element holds links: the container the element is lent from and the
+    /// release that ends the loan once the store is done (`lower_stmt`).
+    pub(crate) assign_loan: Option<(MirOperand, &'static str)>,
     /// Each variable a pattern or `? as` bound that owes a consume, with its
     /// type shown for messages.
     pub(crate) linear_bindings: HashMap<LocalId, String>,
@@ -3290,7 +3300,7 @@ impl<'a> MirLowerer<'a> {
     pub(crate) fn bind_element_in_place(&mut self, local: LocalId, collection: MirOperand, at: MirOperand, map: bool) -> LocalId {
         let slot = self.emit_element_slot(collection.clone(), at, map);
         self.bind_place(local, slot);
-        self.placed_locals.insert(local, Some(stmt::ElementHolder { coll: collection, map }));
+        self.placed_locals.insert(local, Some(stmt::ElementHolder { coll: collection, map, slot }));
         slot
     }
 
@@ -5326,6 +5336,7 @@ impl<'a> MirLowerer<'a> {
             guard_views: HashMap::new(),
             matched_var: None,
             placed_locals: HashMap::new(),
+            assign_loan: None,
             linear_bindings: HashMap::new(),
             lent_captures: std::collections::HashSet::new(),
             captured_lent_replacements: Vec::new(),
@@ -5569,12 +5580,16 @@ impl<'a> MirLowerer<'a> {
         }
 
         // Run every const's init thunk before main's first line, in declaration
-        // order — the same order the interpreter evaluates them in.
+        // order — the same order the interpreter evaluates them in. A stdlib
+        // const nothing reachable reads isn't run (#1622).
         if is_entry_point {
             let mut seen = std::collections::HashSet::new();
             for d in all_decls {
                 let DeclKind::Const(c) = &d.kind else { continue };
-                if !lowerer.const_slots.contains_key(&c.name) || !seen.insert(c.name.clone()) {
+                if !lowerer.const_slots.contains_key(&c.name)
+                    || ctx.unreached_consts.contains(&c.name)
+                    || !seen.insert(c.name.clone())
+                {
                     continue;
                 }
                 lowerer.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
@@ -8716,6 +8731,7 @@ mod tests {
             custom_encodes: empty::custom_encodes(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
+            unreached_consts: empty::strings(),
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
             stand_in: false,
@@ -8828,6 +8844,7 @@ mod tests {
             custom_encodes: empty::custom_encodes(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
+            unreached_consts: empty::strings(),
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
             stand_in: false,
@@ -8947,6 +8964,7 @@ mod tests {
             custom_encodes: empty::custom_encodes(),
             vtables: empty::vtables(),
             symbols: empty::symbols(),
+            unreached_consts: empty::strings(),
             call_targets: NodeMap::of(&empty_targets),
             instance_args: None,
             stand_in: false,

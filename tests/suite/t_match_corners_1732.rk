@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Match and field corners that once went wrong on one backend or both
+// (#1732): a `T or (E1 | E2)` match, an optional enum, a tuple with a
+// struct part, and `?.field` through an optional link. The last one
+// crashed native, which handed back the link instead of the node's field,
+// and the interpreter refused a field read on a link.
+
+import memory.{Rack, Link}
+
+enum ParseError {
+    Bad
+}
+
+enum DivError {
+    Zero
+    Overflow
+}
+
+func work(k: i64) -> i64 or (ParseError | DivError) {
+    if k == 0 {
+        return ParseError.Bad
+    }
+    if k == 1 {
+        return DivError.Overflow
+    }
+    return k
+}
+
+func show(k: i64) -> string {
+    match work(k) {
+        i64 as v => return "ok {v}",
+        ParseError.Bad => return "bad",
+        DivError.Zero => return "zero",
+        DivError.Overflow => return "overflow",
+    }
+}
+
+func opt(d: DivError?) -> string {
+    match d {
+        DivError.Zero => return "zero",
+        DivError.Overflow => return "overflow",
+        none => return "z",
+    }
+}
+
+struct Pt {
+    public x: i64
+    public y: i64
+}
+
+func tup(p: Pt, b: bool) -> i64 {
+    match (p, b) {
+        (Pt(x, y), true) => return x + y,
+        (_, false) => return -1,
+    }
+}
+
+struct Node {
+    public id: i64
+    public name: string
+    public parent: Link<Node>?
+}
+
+test "a union of error enums picks the named arm" {
+    assert show(0) == "bad"
+    assert show(1) == "overflow"
+    assert show(5) == "ok 5"
+}
+
+test "an optional enum picks the variant arm" {
+    assert opt(DivError.Overflow) == "overflow"
+    assert opt(DivError.Zero) == "zero"
+    assert opt(none) == "z"
+}
+
+test "a tuple with a struct part" {
+    assert tup(Pt(x: 1, y: 2), true) == 3
+    assert tup(Pt(x: 1, y: 2), false) == -1
+}
+
+test "a field read through an optional link" {
+    mut r: Rack<Node> = Rack.new()
+    let a = r.insert(Node(id: 7, name: "root", parent: none))
+    let b = r.insert(Node(id: 8, name: "kid", parent: a))
+    assert (b.parent?.name ?? "-") == "root"
+    assert (b.parent?.id ?? 0) == 7
+    assert (a.parent?.name ?? "-") == "-"
+    assert (a.parent?.id ?? 0) == 0
+}

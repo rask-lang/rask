@@ -392,12 +392,13 @@ fn tuple_nulled(v: &Value, rack_id: u32, dead: &Arc<Mutex<StructData>>) -> Optio
         return None;
     }
     Some(match v {
-        Value::Enum { name, variant, variant_index, origin, .. } => Value::Enum {
+        Value::Enum { name, variant, variant_index, origin, type_args, .. } => Value::Enum {
             name: name.clone(),
             variant: variant.clone(),
-            fields: rebuilt,
+            fields: rebuilt.into(),
             variant_index: *variant_index,
             origin: origin.clone(),
+            type_args: type_args.clone(),
         },
         _ => Value::tuple(rebuilt),
     })
@@ -430,6 +431,25 @@ pub fn register_var(cell: &Arc<Mutex<Value>>, old: Option<&Value>, value: &Value
     let mut now = Vec::new();
     tuple_links(value, &mut now);
     for (rack_id, target) in now {
+        if let Some(rack) = crate::value::rack_by_id(rack_id) {
+            rack.lock().unwrap().register_backlink(&target, Backlink::Var(Arc::downgrade(cell)));
+        }
+    }
+}
+
+/// A closure carried a copy of a link out of its frame. Its environment is
+/// storage like a field, so delete sets a captured `Link?` to none (#1821).
+/// A bare `Link` has no none to be set to, so it isn't recorded; native
+/// doesn't record one either.
+pub fn register_captured_link(cell: &Arc<Mutex<Value>>) {
+    if !links_possible() {
+        return;
+    }
+    let value = cell.lock().unwrap().clone();
+    if matches!(value, Value::Link { .. }) {
+        return;
+    }
+    if let Some((rack_id, target)) = any_link(&value) {
         if let Some(rack) = crate::value::rack_by_id(rack_id) {
             rack.lock().unwrap().register_backlink(&target, Backlink::Var(Arc::downgrade(cell)));
         }
@@ -684,6 +704,15 @@ fn fix_elements(vec: &Arc<Mutex<crate::value::VecData>>, rack_id: u32, dead: &Ar
         .collect();
     if !doomed.is_empty() {
         EDGES_FIXED.fetch_add(doomed.len(), Ordering::Relaxed);
+        // A fixed array `[Link<T>?; N]` keeps its length: each slot is a
+        // place like a field, and goes to `none`. Removing it shortened the
+        // array, and reading its last slot ran off the end (#1803).
+        if guard.array {
+            for &i in &doomed {
+                guard.items[i] = Value::none();
+            }
+            return;
+        }
         // Back to front, so each index is still where the loops last saw it.
         for &i in doomed.iter().rev() {
             guard.removed_at(i);
@@ -828,7 +857,12 @@ fn fix_holders(holders: &[Backlink], rack_id: u32, node: &Arc<Mutex<StructData>>
             Backlink::Var(w) => {
                 if let Some(cell) = w.upgrade() {
                     let current = cell.lock().unwrap().clone();
-                    if let Some(fixed) = tuple_nulled(&current, rack_id, node) {
+                    // A closure's own copy of a captured link
+                    // (`register_captured_link`).
+                    if is_link_to(&current, rack_id, node) {
+                        EDGES_FIXED.fetch_add(1, Ordering::Relaxed);
+                        *cell.lock().unwrap() = Value::none();
+                    } else if let Some(fixed) = tuple_nulled(&current, rack_id, node) {
                         *cell.lock().unwrap() = fixed;
                     }
                 }
@@ -935,7 +969,7 @@ fn null_foreign(value: &Value, rack_id: u32) -> Option<Value> {
                 .collect();
             changed.then(|| Value::tuple(next))
         }
-        Value::Enum { name, variant, fields, variant_index, origin } => {
+        Value::Enum { name, variant, fields, variant_index, origin, type_args } => {
             if is_foreign_link(value, rack_id) {
                 return Some(Value::none());
             }
@@ -951,9 +985,10 @@ fn null_foreign(value: &Value, rack_id: u32) -> Option<Value> {
             changed.then(|| Value::Enum {
                 name: name.clone(),
                 variant: variant.clone(),
-                fields: next,
+                fields: next.into(),
                 variant_index: *variant_index,
                 origin: origin.clone(),
+                type_args: type_args.clone(),
             })
         }
         _ => None,
@@ -1019,6 +1054,14 @@ fn sever_racks_within(value: &Value, seen: &mut std::collections::HashSet<usize>
         }
         _ => {}
     }
+}
+
+/// Every live node, as links, in slot order (mem.racks/RK12): what
+/// `rack.nodes()` hands back and what `for n in rack` walks.
+pub fn links_of(rack: &Arc<Mutex<RackData>>) -> Vec<Value> {
+    let rack = rack.lock().unwrap();
+    let rack_id = rack.rack_id;
+    rack.live_nodes().into_iter().map(|node| Value::Link { rack_id, node }).collect()
 }
 
 /// Deep-copy a rack, rewriting every edge inside the copy to point at the copy.
@@ -1127,7 +1170,7 @@ fn rewrite_links(
         }
         // An edge field is `Link<T>?`, so the common case arrives wrapped in an
         // Option rather than bare. Enum payloads generally: rewrite each field.
-        Value::Enum { name, variant, fields, variant_index, origin } => {
+        Value::Enum { name, variant, fields, variant_index, origin, type_args } => {
             let mut changed = false;
             let next: Vec<Value> = fields
                 .iter()
@@ -1142,9 +1185,10 @@ fn rewrite_links(
             changed.then(|| Value::Enum {
                 name: name.clone(),
                 variant: variant.clone(),
-                fields: next,
+                fields: next.into(),
                 variant_index: *variant_index,
                 origin: origin.clone(),
+                type_args: type_args.clone(),
             })
         }
         // A struct value inside a node field. `StructData::clone` copies the field

@@ -126,6 +126,8 @@ pub struct StdlibMethodMeta {
     pub takes_self: bool,
     /// Declared `take self` — the call consumes its receiver.
     pub take_self: bool,
+    /// Declared `mutate self` — the call writes its receiver in place.
+    pub mutate_self: bool,
     /// Which declared parameters are `take`, positionally. The receiver is not
     /// among them; see `keeps_argument` for the index shift.
     pub takes: Vec<bool>,
@@ -221,6 +223,7 @@ fn build_cache() -> MetadataCache {
                 ret_ty: method.ret_ty.clone(),
                 takes_self: method.takes_self,
                 take_self: method.take_self,
+                mutate_self: method.mutate_self,
                 takes: method.param_modes.iter().map(|m| m.is_take).collect(),
                 effects: method.effects,
                 owner: Some(type_name.to_string()),
@@ -244,6 +247,7 @@ fn build_cache() -> MetadataCache {
             ret_ty: func.ret_ty.clone(),
             takes_self: false,
             take_self: false,
+            mutate_self: false,
             takes: func.param_modes.iter().map(|m| m.is_take).collect(),
             effects: func.effects,
             owner: None,

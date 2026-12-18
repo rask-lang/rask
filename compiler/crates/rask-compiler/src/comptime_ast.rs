@@ -16,7 +16,7 @@ use rask_mono::MonoProgram;
 
 use crate::comptime_aggregate::{encode, encode_list, encode_map, natural_type, NoBytes};
 use crate::comptime_eval::{dedup, no_constant_form, quota_of, targets, Target, DEFAULT_BRANCH_QUOTA};
-use crate::is_comptime_init;
+use crate::{comptime_fn_decls, is_comptime_init};
 
 /// An interpreter for the program's compile-time code: its functions and which expressions the checker typed as enums.
 fn interpreter(decls: &[Decl], typed: &TypedProgram) -> ComptimeInterpreter {
@@ -118,6 +118,7 @@ pub(crate) fn fold_on_ast(
         .with_nominal_underlying(&nominals);
 
     let mut fold = Fold { interp, typed, mono, ctx: &ctx, folded: Folded::default(), diags: Vec::new() };
+    let comptime_fns = comptime_fn_decls(decls);
 
     // Module consts first, in declaration order, so compile-time code can read
     // them: `func f(n: i32 = MAX_RETRIES)` folds `MAX_RETRIES` at every call.
@@ -126,7 +127,7 @@ pub(crate) fn fold_on_ast(
     // value otherwise (`const S = Shared.new(…)`).
     for decl in decls {
         let DeclKind::Const(c) = &decl.kind else { continue };
-        if is_comptime_init(&c.init, decls) {
+        if is_comptime_init(&c.init, &comptime_fns, typed) {
             let quota = quota_of(c, decl.span, &mut fold.diags);
             let declared = c.ty.as_ref().map(|t| fold.ctx.resolve_type_expr(t));
             if let Some(v) = fold.fold(&c.init, quota, declared) {
@@ -142,7 +143,7 @@ pub(crate) fn fold_on_ast(
         }
     }
 
-    for target in targets(decls) {
+    for target in targets(decls, &comptime_fns, typed) {
         match target {
             Target::Value(e) => {
                 fold.fold(e, DEFAULT_BRANCH_QUOTA, None);

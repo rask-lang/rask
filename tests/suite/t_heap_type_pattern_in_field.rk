@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A type pattern naming `Heap<i64>` on an optional or a `T or E` field.
+// The interpreter keeps `Heap(x)` as plain `x`, so the pattern never
+// matched there and it failed with "no matching arm"; native once took the
+// wrong arm (#1791).
+
+import memory.Heap
+
+enum Bad {
+    Gone
+}
+
+struct Holder {
+    public r: Heap<i64>?
+}
+
+struct Held {
+    public r: Heap<i64> or Bad
+}
+
+func mk(ok: bool) -> Heap<i64> or Bad {
+    if ok {
+        return Heap(5)
+    }
+    return Bad.Gone
+}
+
+func read_opt(h: Holder) -> i64 {
+    match h.r {
+        Heap<i64> as b => return *b,
+        none => return -1,
+    }
+}
+
+func read_res(h: Held) -> i64 {
+    match h.r {
+        Heap<i64> as b => return *b,
+        Bad as _ => return -2,
+    }
+}
+
+test "a Heap type pattern on an optional field" {
+    assert read_opt(Holder(r: Heap(5))) == 5
+    assert read_opt(Holder(r: none)) == -1
+}
+
+test "a Heap type pattern on a result field" {
+    assert read_res(Held(r: mk(true))) == 5
+    assert read_res(Held(r: mk(false))) == -2
+}
+
+test "a Heap type pattern on an optional local takes the box" {
+    let o: Heap<i64>? = Heap(7)
+    match o {
+        Heap<i64> as b => {
+            assert *b == 7
+            drop(b)
+        },
+        none => panic("absent"),
+    }
+}

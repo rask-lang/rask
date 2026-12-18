@@ -8,6 +8,8 @@
 // element and the vector freed them again. Copy values, owned (`take`)
 // values and tasks joined in their block are fine. In a generic body it
 // depends on `T`, so the call that makes `T` a `Vec` is the one reported.
+// A part a pattern binds out of a lent value is as lent as the value: a task
+// that closed `c` out of a borrowed `s` closed it twice (#2238).
 
 import async.JoinError
 
@@ -82,6 +84,24 @@ func detached_in_with(mutate rows: Vec<Vec<i64>>) {
             // ERROR: `row` is inside `rows` [E0982]
             println("{row.len()}")
         }.detach()
+    }
+}
+
+@resource
+struct Conn { id: i64 }
+
+extend Conn {
+    func close(take self) { println("close {self.id}") }
+}
+
+@resource
+struct Spare { c: Conn? }
+
+func closes_lent_part(s: Spare) {
+    if s.c? as c {
+        // ERROR: part of `s`, which the caller lent [E0982]
+        let h = spawn { c.close() }
+        h.join()!
     }
 }
 

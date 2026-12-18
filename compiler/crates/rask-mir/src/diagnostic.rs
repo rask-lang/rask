@@ -95,6 +95,10 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                         "the caller's, and the task may run after they free it".to_string(),
                         format!("take it: `take {name}: …` in the signature moves it into the task; or clone what the task needs before the spawn; or join the task in this block so it borrows"),
                     ),
+                    Loaner::Part(from) => (
+                        format!("part of `{from}`, which the caller lent, and the task may run after they free it"),
+                        format!("take the whole value: `take {from}: …` in the signature lets the task own its part; or clone what the task needs before the spawn; or join the task in this block so it borrows"),
+                    ),
                     Loaner::Loop(from) => (
                         format!("an element `{from}` still holds, and the task may run after `{from}` is freed"),
                         format!("clone it for the task (`let mine = {name}.clone()` before the spawn); or walk `{from}.take_all()` so the loop owns each item; or join the task inside the loop so it borrows"),
@@ -121,6 +125,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 };
                 let whose = match lender {
                     Loaner::Caller => "the caller's".to_string(),
+                    Loaner::Part(from) => format!("part of `{from}`, the caller's"),
                     Loaner::Loop(from) => format!("an element `{from}` still holds"),
                     Loaner::With(from) => format!("borrowed inside `{from}`"),
                 };
@@ -143,9 +148,21 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 link_deleted_diagnostic(name, *moved_at, self.span, maybe, reason)
             }
 
-            CapturedLinkDead { closure, link, deleted_at, maybe, reason } => {
-                link_deleted_diagnostic(link, *deleted_at, self.span, *maybe, reason)
-                    .with_note(format!("`{closure}` captured `{link}`, so calling `{closure}` follows it"))
+            LinkReaderDead { reader, link, deleted_at, maybe, reason } => {
+                let d = link_deleted_diagnostic(link, *deleted_at, self.span, *maybe, reason);
+                match reader {
+                    crate::check::LinkReader::Closure { name: closure, view: None } => {
+                        d.with_note(format!("`{closure}` captured `{link}`, so calling `{closure}` follows it"))
+                    }
+                    crate::check::LinkReader::Closure { name: closure, view: Some((view, path)) } => d
+                        .with_note(format!(
+                            "`{closure}` captured `{view}`, which views `{path}` where it sits in the node, so calling `{closure}` reads that node"
+                        ))
+                        .with_fix(format!("bind a copy that outlives the node: `let {view} = {path}.clone()`")),
+                    crate::check::LinkReader::View { name, path } => d
+                        .with_note(format!("`{name}` views `{path}` where it sits in the node, so reading `{name}` reads that node"))
+                        .with_fix(format!("bind a copy that outlives the node: `let {name} = {path}.clone()`")),
+                }
             }
 
             MutableCaptureConflict { name, holder, captured_at, second_closure } => {
@@ -785,16 +802,27 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("a binding of an element that isn't Copy is a view: it reads the element where the collection keeps it. The checker doesn't tell one index from another, so a write to any element of the collection while the view lives could be a write under it [mem.borrowing/E4, S5]".to_string())
             }
 
-            ViewOutlivedReplace { name, path, viewed_at, given: Some(owner), .. } => {
-                Diagnostic::error(format!("`{}` given away while `{}` views `{}`", owner, name, path))
+            ViewOutlivedReplace { name, path, viewed_at, element, given: Some(gone) } => {
+                let owner = &gone.what;
+                let (verb, does) = if gone.freed { ("freed", "frees") } else { ("given away", "gives away") };
+                let (viewed, what_goes, reads) = if *element {
+                    (format!("an element of `{}`", path), "its elements".to_string(), "one of them")
+                } else {
+                    (format!("`{}`", path), format!("`{}`", path), "it")
+                };
+                Diagnostic::error(format!("`{}` {} while `{}` views {}", owner, verb, name, viewed))
                     .with_code("E0958")
-                    .with_primary(self.span, format!("this gives `{}` away, and `{}` with it, while `{}` still reads it", owner, path, name))
-                    .with_secondary(*viewed_at, format!("`{}` views `{}` until its block ends", name, path))
+                    .with_primary(self.span, format!("this {} `{}`, and {} with it, while `{}` still reads {}", does, owner, what_goes, name, reads))
+                    .with_secondary(*viewed_at, format!("`{}` views {} until its block ends", name, viewed))
                     .with_fix(format!(
-                        "finish with `{n}` before giving `{o}` away, or keep a separate value with `let {n} = {p}.clone()`",
-                        n = name, o = owner, p = path
+                        "finish with `{n}` before this line, or make `{n}` its own value with `.clone()` where it's bound",
+                        n = name
                     ))
-                    .with_why("a field read is a view of storage the struct still holds, valid until its block ends. Giving the struct away hands that storage to its new owner, which can free it while the view still reads it [mem.borrowing/S1]".to_string())
+                    .with_why(if *element {
+                        "binding an element that isn't Copy makes a view: it reads the element where the collection keeps it, until its block ends. Freeing the collection, or handing it to a new owner that can free it, takes that storage away while the view still reads it [mem.borrowing/S1]".to_string()
+                    } else {
+                        "a field read is a view of storage the struct still holds, valid until its block ends. Freeing the struct, or handing it to a new owner that can free it, takes that storage away while the view still reads it [mem.borrowing/S1]".to_string()
+                    })
             }
 
             ViewOutlivedReplace { name, path, viewed_at, element: false, given: None } => {
@@ -809,22 +837,30 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_why("a field read is a view of storage the struct still holds, valid until its block ends, and the source can't be replaced while it's held: that frees what the view reads. `let old = p.f` followed by `p.f = …` is a move only when the refill always runs [mem.borrowing/S1, S5]".to_string())
             }
 
-            MutateParamLeftEmpty { name, consumed_at, declared_at, maybe } => {
-                let label = if *maybe {
+            MutateParamLeftEmpty { name, consumed_at, declared_at, maybe, early } => {
+                let label = if early.is_some() {
+                    format!("`{}` is given away here", name)
+                } else if *maybe {
                     format!("`{}` is given away on some paths here and not replaced", name)
                 } else {
                     format!("`{}` is given away here and not replaced", name)
                 };
-                let fix = if *maybe {
+                let fix = if early.is_some() {
+                    format!("put `{}` back before the `try`, or catch the error here and refill `{}` before returning it", name, name)
+                } else if *maybe {
                     format!("put a value back on every path — or move the `{}` out of the branch", name)
                 } else {
                     format!("assign a replacement before returning: `{} = …`", name)
                 };
-                Diagnostic::error(format!("gave `{}` away and didn't put anything back", name))
+                let d = Diagnostic::error(format!("gave `{}` away and didn't put anything back", name))
                     .with_code("E0836")
                     .with_primary(*consumed_at, label)
-                    .with_secondary(*declared_at, format!("`{}` is declared `mutate`", name))
-                    .with_fix(fix)
+                    .with_secondary(*declared_at, format!("`{}` is declared `mutate`", name));
+                let d = match early {
+                    Some(at) => d.with_secondary(*at, format!("this `try` can return early, before `{}` is put back", name)),
+                    None => d,
+                };
+                d.with_fix(fix)
                     .with_why("a `mutate` parameter is exclusive access, not ownership: the caller keeps the value and reads it after the call. Taking it out and writing a replacement back is what the mode is for — leaving the slot empty hands them a hole [mem.parameters/PM2, PM6]".to_string())
             }
 
@@ -1250,40 +1286,44 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_why("resource types must be explicitly consumed — this prevents resource leaks")
             }
 
-            LinearOverwritten { name, consume, via } => {
-                use crate::check::error::OverwriteVia;
-                let why = "a linear value is consumed exactly once; writing over it would throw the first one away unconsumed, which is the leak linearity rules out [mem.linear/L1]";
-                let consume_first = match consume.first() {
-                    Some(call) => format!("consume it first: `{}`, then assign", call),
-                    None => format!("consume `{}` before assigning a new value to it", name),
-                };
-                let d = Diagnostic::error(format!("`{}` still holds a value that has to be consumed", name)).with_code("E0948");
-                match via {
-                    None => d
-                        .with_primary(self.span, "assigning here drops the old value without consuming it")
-                        .with_fix(consume_first),
-                    Some(OverwriteVia::Mutate { root, declared_at, whole: true }) => d
-                        .with_primary(self.span, "assigning here drops the caller's value without consuming it")
-                        .with_secondary(*declared_at, format!("`{}` is a `mutate` parameter: the caller still owns what it holds", root))
+            LinearOverwritten { name, consume, through } => {
+                let d = Diagnostic::error(format!("`{}` still holds a value that has to be consumed", name))
+                    .with_code("E0948")
+                    .with_primary(self.span, "assigning here drops the old value without consuming it")
+                    .with_why("a linear value is consumed exactly once; writing over it would throw the first one away unconsumed, which is the leak linearity rules out [mem.linear/L1]");
+                match through {
+                    Some(crate::Through::Caller) => d
+                        .with_note(format!(
+                            "`{}` is a `mutate` parameter: the caller owns the old value, so this function can't consume it",
+                            name
+                        ))
                         .with_fix(format!(
-                            "take `{0}` with `take {0}` and return the new value, or have the caller consume the old one and pass the new one in",
-                            root
+                            "change `{}` where it is instead of replacing it, or declare `take {}` and return the new value",
+                            name, name
                         )),
-                    Some(OverwriteVia::Mutate { root, declared_at, whole: false }) => d
-                        .with_primary(self.span, "assigning here drops the caller's value without consuming it")
-                        .with_secondary(*declared_at, format!("`{}` is a `mutate` parameter: the caller still owns what it holds", root))
-                        .with_fix(match consume.first() {
-                            Some(_) => consume_first,
-                            None => format!("move the old value out first (`let old = {}`), assign, then consume `old`", name),
-                        }),
-                    Some(OverwriteVia::Link { link }) => d
-                        .with_primary(self.span, format!("assigning here drops the value in `{}`'s node without consuming it", link))
+                    Some(crate::Through::Link(link)) => d
+                        .with_note(format!(
+                            "`{}` is in the node `{}` links to, and a node can't hand out one field",
+                            name, link
+                        ))
                         .with_fix(format!(
-                            "take the node out of its rack (`rack.take({})`), consume `{}` there, and insert the node again",
-                            link, name
+                            "take the whole node out with `rack.take({})`, consume what it holds, and insert a new node",
+                            link
                         )),
+                    Some(crate::Through::Element(elem)) => d
+                        .with_note(format!(
+                            "`{}` is in `{}`, and an element can't hand out one field",
+                            name, elem
+                        ))
+                        .with_fix("swap the whole element out with `vec.replace(i, new)` and consume the old one"),
+                    None => d.with_fix(match consume.first() {
+                        Some(call) => format!("consume it first: `{}`, then assign", call),
+                        None => format!(
+                            "move the old value out first, `let old = {}`, consume `old`, then assign",
+                            name
+                        ),
+                    }),
                 }
-                .with_why(why)
             }
 
             ResourceNotConsumed { name, consume, maybe } => {
@@ -1375,15 +1415,24 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
             }
 
             ResourceDiscardedAsStatement { type_name } => {
+                // `make().id` and a bare `make()` statement land here alike:
+                // the resource never gets a name, so nothing can consume it.
+                let short = type_name.split(['<', '.']).next().unwrap_or(type_name);
+                let name = short.chars().next().map(|c| c.to_lowercase().to_string()).unwrap_or_else(|| "r".into());
                 Diagnostic::error(format!(
-                    "value of resource type `{}` is dropped without being consumed",
+                    "this `{}` is dropped as soon as it's made, and nothing consumes it",
                     type_name
                 ))
                 .with_code("E0840")
-                .with_primary(self.span, "produced here and immediately dropped")
-                .with_help("bind it to a name and call a consuming method on it, e.g. `let h = ...; h.join()`")
-                .with_fix("bind the value to a name so it can be consumed")
-                .with_why("resource types must be explicitly consumed — this prevents resource leaks")
+                .with_primary(self.span, format!("a `{}` is made here and dropped at the end of this expression", type_name))
+                .with_help(format!(
+                    "a resource has to reach a call that takes it; reading a field off it, or ignoring it, lets it fall on the floor"
+                ))
+                .with_fix(format!(
+                    "bind it first — `let {n} = …` — read what you need from `{n}`, then consume `{n}` (or `ensure` the call right after binding it)",
+                    n = name
+                ))
+                .with_why("a resource is consumed exactly once, by a call you write; the compiler never drops one for you, because that would skip its cleanup [mem.linear/L1]")
             }
 
             OwnedNotConsumed { name } => {

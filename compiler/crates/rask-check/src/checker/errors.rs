@@ -894,6 +894,13 @@ pub enum TypeError {
         through_as_sequence: bool,
         span: Span,
     },
+    /// `for mutate h in rack`. The loop gives links, which write their nodes
+    /// without `mutate` (#2326).
+    #[error("`for mutate` over a `{found}`, whose links already write their nodes")]
+    ForMutateOverRack {
+        found: Type,
+        span: Span,
+    },
     /// `break 42` from a `while` or a `for` (ctrl.flow/CF20, CF21).
     ///
     /// Those forms are statements — when the condition goes false there is
@@ -2033,6 +2040,16 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// ctrl.comptime: inside a `comptime for`, a `comptime if` is decided per
+    /// item while the loop unrolls, so its condition can read the item, module
+    /// consts, literals and `reflect` answers, not a value the program only
+    /// has at run time.
+    #[error("a `comptime if` can't read `{name}`: its value is only known at run time")]
+    ComptimeIfReadsRuntime {
+        name: String,
+        span: Span,
+    },
+
     /// std.collections/V1 (#310): an index expression `c[i]` whose index type
     /// doesn't match what the container accepts.
     #[error("cannot index {container} with {found}")]
@@ -2223,6 +2240,7 @@ impl TypeError {
             | ForceUnwrapOnNonOptional { found, .. }
             | NotIterable { found, .. }
             | ForMutateReadOnlySource { found, .. }
+            | ForMutateOverRack { found, .. }
             | NotOnOptional { found, .. }
             | DerefOptionalPointer { found, .. }
             | PresenceTestOnResult { found, .. }
@@ -2329,6 +2347,7 @@ impl TypeError {
             | GuardElseMustDiverge { .. }
             | GuardNeverFails { .. }
             | ReflectItemNotUnrolled { .. }
+            | ComptimeIfReadsRuntime { .. }
             | DuplicateConformance { .. }
             | ForeignCoreConformance { .. }
             | AmbiguousConformance { .. }

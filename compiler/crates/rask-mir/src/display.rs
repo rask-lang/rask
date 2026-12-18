@@ -316,6 +316,10 @@ impl fmt::Display for MirStmt {
             MirStmtKind::Drop { local } => {
                 write!(f, "drop(_{})", local.0)
             }
+            MirStmtKind::ScopeEnd { locals } => {
+                let names: Vec<String> = locals.iter().map(|l| format!("_{}", l.0)).collect();
+                write!(f, "scope_end({})", names.join(", "))
+            }
             MirStmtKind::RcIncContents { local, .. } => {
                 write!(f, "rc_inc_contents(_{})", local.0)
             }

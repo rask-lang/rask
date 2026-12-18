@@ -124,6 +124,11 @@ pub struct Monomorphizer<'a> {
     /// entry, test runners, C exports, the error message main prints. Nothing
     /// in a body names them, so they are where liveness starts.
     pub roots: Vec<String>,
+    /// The stdlib's private consts, by their qualified names, with their
+    /// initializers: run only when reachable code reads one (#1622).
+    stdlib_consts: HashMap<String, Expr>,
+    /// Those a reachable body has read.
+    reached_consts: HashSet<String>,
     /// The key `hash`/`eq` each map-building call needs (`note_map_key_fns`).
     pub map_key_fns: HashMap<NodeId, crate::MapKeyFns>,
     /// The field defaults each decoded struct calls (`note_decode_defaults`).
@@ -412,6 +417,8 @@ impl<'a> Monomorphizer<'a> {
             too_deep: None,
             results: Vec::new(),
             roots: Vec::new(),
+            stdlib_consts: HashMap::new(),
+            reached_consts: HashSet::new(),
             bound_symbols: HashMap::new(),
             map_key_fns: HashMap::new(),
             decode_defaults: HashMap::new(),
@@ -580,13 +587,43 @@ impl<'a> Monomorphizer<'a> {
     /// though no function body mentions it. Without this a const like
     /// `const config = Shared.new(Config.from_env())` leaves `Config_from_env`
     /// undeclared and codegen fails on the injected call.
+    ///
+    /// A program's own consts run before `main`, in order, whether read or
+    /// not, as the interpreter runs them. A private stdlib const runs only if
+    /// something reachable reads it: a program that never imports `terminal`
+    /// allocated `COLOR_MODE`'s `Atomic` at startup all the same (#1622).
     pub fn add_module_const_roots(&mut self) {
         for decl in self.decls {
             if let DeclKind::Const(c) = &decl.kind {
+                if rask_stdlib::is_stdlib_span(decl.span) && !c.is_pub {
+                    self.stdlib_consts.insert(c.name.clone(), c.init.clone());
+                    continue;
+                }
                 let init = c.init.clone();
                 self.visit_expr(&init);
             }
         }
+    }
+
+    /// The stdlib consts nothing reachable reads: their initializers aren't
+    /// run at startup. Complete once `run` has finished.
+    pub fn unreached_consts(&self) -> HashSet<String> {
+        self.stdlib_consts
+            .keys()
+            .filter(|name| !self.reached_consts.contains(*name))
+            .cloned()
+            .collect()
+    }
+
+    /// `name` read in a reachable body: a stdlib const is reached, and what
+    /// its initializer calls with it.
+    fn reach_const(&mut self, name: &str) {
+        if self.reached_consts.contains(name) {
+            return;
+        }
+        let Some(init) = self.stdlib_consts.get(name).cloned() else { return };
+        self.reached_consts.insert(name.to_string());
+        self.visit_expr(&init);
     }
 
     /// An `extern "C"` function with a body is exported for something outside
@@ -1855,6 +1892,9 @@ impl<'a> Monomorphizer<'a> {
             // nothing emitted it and MIR lowering reported the name as an
             // unresolved variable.
             ExprKind::Ident(_) | ExprKind::GenericName { .. } => {
+                if let ExprKind::Ident(name) = &expr.kind {
+                    self.reach_const(name);
+                }
                 // A generic one is instantiated where it's named: the checker
                 // recorded its type arguments under this node, the same as for
                 // a call, and MIR reads the rewrite to point the function value

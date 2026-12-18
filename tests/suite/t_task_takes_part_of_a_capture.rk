@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A task joined where it was spawned borrows its frame, unless its block
+// gives away something it names; then it takes that capture with it. Giving
+// away the whole capture counted, giving away one field of it didn't, so the
+// task still only borrowed `b` and moving `b.items` was refused (#2265):
+//
+//     let h = spawn {
+//         q.push(b.items)    // E0909 "`b` is a capture: the closure reads it"
+//         ...
+//     }
+
+struct Bag {
+    items: Vec<i64>
+    n: usize
+}
+
+test "a task can move a field out of what it captured" {
+    using Multitasking {
+        let b = Bag(items: [1, 2].to_vec(), n: 0)
+        let h = spawn {
+            mut q: Vec<Vec<i64>> = Vec.new()
+            q.push(b.items)
+            return q[0].len()
+        }
+        assert h.join()! == 2
+    }
+}
+
+test "a task can take its capture apart" {
+    using Multitasking {
+        let c = Bag(items: [3].to_vec(), n: 1)
+        let h = spawn {
+            let Bag(items, n) = c
+            return items.len() + n
+        }
+        assert h.join()! == 2
+    }
+}
+
+test "a task can move the whole capture too" {
+    using Multitasking {
+        let b = Bag(items: [1, 2, 3].to_vec(), n: 0)
+        let h = spawn {
+            mut q: Vec<Bag> = Vec.new()
+            q.push(b)
+            return q[0].items.len()
+        }
+        assert h.join()! == 3
+    }
+}
+
+test "a task that only reads a capture still borrows it" {
+    using Multitasking {
+        let b = Bag(items: [4, 5].to_vec(), n: 0)
+        let h = spawn {
+            return b.items.len()
+        }
+        assert h.join()! == 2
+        assert b.items[0] == 4
+    }
+}

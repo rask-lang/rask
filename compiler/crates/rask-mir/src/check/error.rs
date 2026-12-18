@@ -76,8 +76,8 @@ pub enum OwnershipErrorKind {
     },
 
     /// A closure called after a link it captured died (#2269).
-    CapturedLinkDead {
-        closure: String,
+    LinkReaderDead {
+        reader: crate::check::LinkReader,
         link: String,
         deleted_at: Span,
         maybe: bool,
@@ -259,6 +259,8 @@ pub enum OwnershipErrorKind {
         /// True when only *some* paths consumed it — the message differs, and so
         /// does the fix.
         maybe: bool,
+        /// The `try` whose early return is the exit that leaves it empty.
+        early: Option<Span>,
     },
 
     /// S5: `p.f` written over while `name`, a view of it, is still in scope.
@@ -270,9 +272,9 @@ pub enum OwnershipErrorKind {
         /// The view is of an element (`rows[i]`, `rows.get(i)!`, a pick),
         /// and the write reaches some element of the same collection.
         element: bool,
-        /// The variable holding `path` given away whole (`discard b`,
-        /// `keep.push(b)`) rather than `path` written over.
-        given: Option<String>,
+        /// The variable holding `path` freed or given away whole
+        /// (`discard b`, `keep.push(b)`) rather than `path` written over.
+        given: Option<crate::check::views::Gone>,
     },
 
     /// mem.ownership/O12, O13: a part moved out of a value read, or the
@@ -424,8 +426,9 @@ pub enum OwnershipErrorKind {
         name: String,
         /// As in `ResourceNotConsumed`.
         consume: Vec<String>,
-        /// The place isn't this frame's own (#2222).
-        via: Option<OverwriteVia>,
+        /// The link or element `name` is reached through: the old value
+        /// can't be moved out of it, so no order of statements fixes this.
+        through: Option<crate::Through>,
     },
 
     /// Resource type not consumed before scope exit.
@@ -790,16 +793,6 @@ pub enum OwnershipErrorKind {
         inner: Box<OwnershipErrorKind>,
         inner_span: Span,
     },
-}
-
-/// How a frame reaches a place it writes a resource over without owning it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum OverwriteVia {
-    /// A `mutate` parameter: the caller gets it back. `whole` when the
-    /// place is the parameter itself, which can't be given away first.
-    Mutate { root: String, declared_at: Span, whole: bool },
-    /// A link: the place is in a rack node, and nothing takes it out.
-    Link { link: String },
 }
 
 /// Where a resource handed on by `ConsumeLentPart` still lives.

@@ -405,7 +405,10 @@ void rask_closure_free(void *ptr) {
     if (!ptr) return;
     int64_t *base = closure_header(ptr);
     const int32_t *entries = (const int32_t *)(intptr_t)base[1];
-    if (entries) rask_owned_release_all((char *)ptr + 8, entries, base[2]);
+    if (entries) {
+        rask_link_forget_owned((char *)ptr + 8, entries, base[2]);
+        rask_owned_release_all((char *)ptr + 8, entries, base[2]);
+    }
     if (base[3] & RASK_CLOSURE_HEAP) {
         rask_realloc((void *)closure_block_start(base), base[0], 0);
     }
@@ -441,7 +444,19 @@ void *rask_closure_clone(const void *ptr) {
 void rask_closure_retain_env(void *copy) {
     int64_t *base = closure_header(copy);
     const int32_t *entries = (const int32_t *)(intptr_t)base[1];
-    if (entries) rask_owned_retain_all((char *)copy + 8, entries, base[2]);
+    if (entries) {
+        rask_owned_retain_all((char *)copy + 8, entries, base[2]);
+        rask_link_register_owned((char *)copy + 8, entries, base[2]);
+    }
+}
+
+// The captures are stored: record the links among them. Only a closure that
+// captured a link calls this (codegen knows from its entry list).
+void rask_closure_register_links(void *ptr) {
+    if (!ptr) return;
+    int64_t *base = closure_header(ptr);
+    const int32_t *entries = (const int32_t *)(intptr_t)base[1];
+    rask_link_register_owned((char *)ptr + 8, entries, base[2]);
 }
 
 // ─── Trait object blocks ───────────────────────────────────

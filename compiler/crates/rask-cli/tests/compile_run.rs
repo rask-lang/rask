@@ -3235,14 +3235,16 @@ fn error_rack_link_use_after_delete() {
         "must not suggest cloning — that would be a second dead pointer: {}",
         out
     );
-    // Six: a read, a write, `contains`, a read after `clear`, a read after a
-    // bulk-delete loop, and a read through a *derived* alias of the deleted node.
+    // Eight: a read, a write, `contains`, a read after `clear`, a read after a
+    // bulk-delete loop, a read through a *derived* alias of the deleted node,
+    // and a lent link parameter read after a delete the body picked itself,
+    // in the body and one call away (#2161).
     // `contains` is correct too — a non-optional link's type already asserts the
     // node is alive, so asking is a question with no meaning.
     assert_eq!(
         out.matches("error[E0328]").count(),
-        6,
-        "exactly the six uses after delete rejected: {}",
+        8,
+        "exactly the eight uses after delete rejected: {}",
         out
     );
     assert!(
@@ -8112,7 +8114,12 @@ fn error_field_view_outlives_replace() {
 fn error_mutate_param_left_empty() {
     let (failed, out) = compile_error_output("mutate_param_left_empty.rk");
     assert!(failed, "a consumed `mutate` parameter must be replaced: {}", out);
-    assert_eq!(out.matches("error[E0836]").count(), 2, "two sites, no more: {}", out);
+    assert_eq!(out.matches("error[E0836]").count(), 3, "three sites, no more: {}", out);
+    assert!(
+        out.contains("this `try` can return early, before `b` is put back"),
+        "a refill after a `try` names the `try` (#2155): {}", out,
+    );
+    assert!(!out.contains("`refill_before_try`"), "refilling before the `try` is fine: {}", out);
     assert!(
         out.contains("didn't put anything back"),
         "should say what's missing: {}", out,
@@ -8302,7 +8309,7 @@ fn error_consume_lent_part() {
     let mut sites = error_sites(&out);
     sites.retain(|(_, c)| c.is_some());
     let e = |line| (line, Some("E0994".to_string()));
-    assert_eq!(sites, vec![e(34), e(39), e(44), e(49), e(54), e(56), e(59), e(65), e(68), e(84), e(89), e(97), e(103), e(120), e(126), e(143), e(160), e(167), e(174), (182, Some("E0899".to_string())), e(206), e(214), e(238), e(244)], "{out}");
+    assert_eq!(sites, vec![e(34), e(39), e(44), e(49), e(54), e(56), e(59), e(65), e(68), e(84), e(89), e(97), e(103), e(120), e(126), (148, Some("E0899".to_string())), e(155), e(172), e(179), e(186), (194, Some("E0899".to_string())), e(218), e(226), e(250), e(256)], "{out}");
     assert!(out.contains("put a new value back before returning: `s.c = …`"), "a `mutate` part's fix is refilling it: {out}");
     assert!(out.contains("`take s: …` in the signature"), "a borrowed parameter's fix is `take`: {out}");
     assert!(out.contains("`let e = v.remove(i)`"), "an element's fix is taking it out: {out}");
@@ -8565,6 +8572,32 @@ fn run_rask_test_source(src: &str, interp: bool) -> String {
 
     let _ = std::fs::remove_file(&path);
     String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+/// Bytes written through an `io.stdout()` handle under `rask test` belong
+/// under that test in the report, the way `println` does. The interpreter
+/// wrote them straight to the terminal, above the report (#1605).
+#[test]
+fn test_report_captures_stdout_handle_writes() {
+    let src = r#"
+import io
+
+test "handle" {
+    mut out = io.stdout()
+    ensure out.close()
+    let _ = out.write_text("via handle\n")
+    out.close()
+}
+
+func main() {}
+"#;
+    for interp in [false, true] {
+        let report = run_rask_test_source(src, interp);
+        assert!(
+            report.contains("│ via handle"),
+            "interp={interp}: the handle's write isn't under its test:\n{report}"
+        );
+    }
 }
 
 const TRY_IN_TEST_SRC: &str = r#"
@@ -11633,4 +11666,45 @@ fn generic_instances_repeating_one_mistake_report_it_once() {
 #[test]
 fn generic_instance_with_two_mistakes_reports_both() {
     assert_eq!(check_error_count("instance_errors_two_mistakes_one_call.rk"), 2);
+}
+
+// #1818: popping a link out of a vector takes back its share of the
+// container's record on the node, so `delete` doesn't rescan the vector for
+// an entry that left. Only the time shows it: left in place, the record made
+// popping and deleting 100 000 nodes take about two minutes (each delete
+// scanned what was left); taken back, a fraction of a second. The bound
+// leaves room for a slow machine and still fails the quadratic version.
+#[test]
+fn pop_then_delete_stays_linear() {
+    let src = r#"
+import memory.Link
+import memory.Rack
+
+struct Nd {
+    id: i64
+}
+
+func main() {
+    mut g: Rack<Nd> = Rack.new()
+    mut hs: Vec<Link<Nd>> = Vec.new()
+    for i in 0..100000 {
+        hs.push(g.insert(Nd(id: i)))
+    }
+    mut total = 0
+    while hs.pop() is Link<Nd> as h {
+        total += h.id
+        g.delete(h)
+    }
+    println("total {total} left {g.len()}")
+}
+"#;
+    let start = std::time::Instant::now();
+    let out = run_rask_run_source(src, false);
+    let took = start.elapsed();
+    assert!(out.contains("total 4999950000 left 0"), "wrong answer: {}", out);
+    assert!(
+        took < std::time::Duration::from_secs(30),
+        "popping then deleting 100 000 nodes took {:?}: delete is rescanning the vector",
+        took,
+    );
 }

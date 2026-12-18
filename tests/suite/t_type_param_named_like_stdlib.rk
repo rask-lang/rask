@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A type parameter is the parameter, whatever else shares its name. A struct
+// written `Inl<Output: Copy>` was refused with "`Output` isn't Copy": the bound
+// check ran after the struct's scope had closed and read `Output` as the
+// stdlib's `os.Output`. Any parameter name longer than a letter also drew an
+// "unknown type in layout" warning. And the interpreter's `transmute` inside
+// a generic body sized `Duo<T>` without knowing `T` (#1813).
+
+struct Inl<Output: Copy> {
+    v: Output,
+}
+
+struct Pair<Item> {
+    a: Item,
+    b: Item,
+}
+
+@copies
+struct Duo<T> {
+    a: T,
+    b: T,
+}
+
+func bits<T: Copy>(d: Duo<T>) -> u128 {
+    unsafe {
+        return transmute(d)
+    }
+}
+
+test "a bounded parameter named like a stdlib type" {
+    let i = Inl<i64>(v: 9)
+    assert i.v == 9
+}
+
+test "a parameter with a longer name lays out at its argument" {
+    let p = Pair<string>(a: "left", b: "right")
+    assert p.a == "left"
+    assert p.b == "right"
+}
+
+test "transmute in a generic body sees the instance" {
+    let d = Duo<i64>(a: 1, b: 2)
+    let two: u128 = 2
+    assert bits(d) == (two << 64) + 1
+}

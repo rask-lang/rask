@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A rack that changes hands before it goes to a task: under another name,
+// out of an `if`, or back from a call. Its links still die when the task
+// takes it. Only a rack that never moves (`world.snapshot()` sent instead)
+// keeps its links alive; one that moves anywhere may be the one that left.
+import memory.Rack
+
+struct Node { id: i32 }
+
+func walk(s: Rack<Node>) -> i32 {
+    mut t = 0
+    for n in s.nodes() { t += n.id }
+    return t
+}
+
+func pass(take r: Rack<Node>) -> Rack<Node> {
+    return r
+}
+
+func reassigned() {
+    mut world: Rack<Node> = Rack.new()
+    let a = world.insert(Node(id: 1))
+    mut w2: Rack<Node> = Rack.new()
+    w2 = world
+    using Multitasking {
+        let h = spawn { return walk(w2) }
+        if h.join()? as r { println("{r}") }
+    }
+    // ERROR: `a` points into the rack the task took [E0328]
+    println("{a.id}")
+}
+
+func through_if(c: bool) {
+    mut world: Rack<Node> = Rack.new()
+    let a = world.insert(Node(id: 1))
+    let w2 = if c { world } else { Rack.new() }
+    using Multitasking {
+        let h = spawn { return walk(w2) }
+        if h.join()? as r { println("{r}") }
+    }
+    // ERROR: `a` points into the rack the task took [E0328]
+    println("{a.id}")
+}
+
+func returned() {
+    mut world: Rack<Node> = Rack.new()
+    let a = world.insert(Node(id: 1))
+    let w2 = pass(world)
+    using Multitasking {
+        let h = spawn { return walk(w2) }
+        if h.join()? as r { println("{r}") }
+    }
+    // ERROR: `a` points into the rack the task took [E0328]
+    println("{a.id}")
+}
+
+func main() {}

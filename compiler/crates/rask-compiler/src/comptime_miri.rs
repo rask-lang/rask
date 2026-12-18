@@ -33,7 +33,7 @@ use crate::comptime_eval::{
 };
 use crate::comptime_read::{Side, Typed};
 use crate::emit::{BackEnd, BuildMode, Entry};
-use crate::is_comptime_init;
+use crate::{comptime_fn_decls, is_comptime_init};
 
 /// Interpreted frames deep a comptime run may go (CT29).
 const MAX_DEPTH: usize = 256;
@@ -157,17 +157,18 @@ impl Job<'_> {
 fn jobs<'a>(decls: &'a [Decl], typed: &'a TypedProgram, run_tests: bool) -> Vec<Job<'a>> {
     let mut jobs = Vec::new();
     let mut seen = HashSet::new();
+    let comptime_fns = comptime_fn_decls(decls);
     for decl in decls {
         if let DeclKind::Const(c) = &decl.kind {
             if seen.insert(c.name.as_str()) {
-                jobs.push(Job::Const { decl: c, span: decl.span, comptime: is_comptime_init(&c.init, decls) });
+                jobs.push(Job::Const { decl: c, span: decl.span, comptime: is_comptime_init(&c.init, &comptime_fns, typed) });
             }
         }
     }
     // A default is a block at every use, so the same node can turn up more
     // than once.
     let mut nodes = HashSet::new();
-    for target in targets(decls) {
+    for target in targets(decls, &comptime_fns, typed) {
         match target {
             Target::Value(expr) if nodes.insert(expr.id) => {
                 jobs.push(Job::Value { name: format!("__rask_ct_{}", expr.id.0), expr });
