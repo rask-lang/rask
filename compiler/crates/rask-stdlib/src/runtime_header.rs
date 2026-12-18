@@ -23,12 +23,15 @@ pub struct Written {
     pub panics: bool,
 }
 
-/// What the header declares: its functions by name, and the names it gives
-/// function-pointer types (`typedef void (*RaskEnsureFn)(void *ctx)`).
+/// What the header declares: its functions by name, the names it gives
+/// function-pointer types (`typedef void (*RaskEnsureFn)(void *ctx)`), and
+/// every function-pointer type it writes anywhere (a typedef, a parameter, a
+/// struct field).
 #[derive(Default)]
 struct Header {
     functions: HashMap<String, Written>,
     fn_pointers: HashSet<String>,
+    pointer_types: Vec<Written>,
 }
 
 fn header() -> &'static Header {
@@ -68,7 +71,7 @@ fn parse(header: &str) -> Header {
         text.push_str(line);
         text.push(' ');
     }
-    let mut out = Header::default();
+    let mut out = Header { pointer_types: pointer_types(&text), ..Header::default() };
     for decl in text.split(|c| c == ';' || c == '{' || c == '}') {
         let decl = decl.trim();
         if decl.contains("typedef") {
@@ -100,6 +103,95 @@ fn parse(header: &str) -> Header {
         out.functions.insert(name.to_string(), Written { ret, params, panics });
     }
     out
+}
+
+/// Every `ret (*name)(params)` in `text`, as a prototype.
+fn pointer_types(text: &str) -> Vec<Written> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find("(*").map(|i| i + from) {
+        from = at + 2;
+        let rest = &text[at + 2..];
+        let name_len = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+        let Some(params) = rest[name_len..].trim_start().strip_prefix(')').map(str::trim_start) else { continue };
+        let Some(params) = params.strip_prefix('(') else { continue };
+        let Some(close) = params.find(')') else { continue };
+        let start = text[..at].rfind(|c| matches!(c, '(' | ',' | ';' | '{' | '}')).map_or(0, |i| i + 1);
+        let ret = text[start..at].split_whitespace().filter(|w| *w != "typedef").collect::<Vec<_>>().join(" ");
+        let params = params[..close]
+            .split(',')
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty() && p != "void")
+            .collect();
+        out.push(Written { ret, params, panics: false });
+    }
+    out
+}
+
+/// The register a C value travels in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Register {
+    I8,
+    I16,
+    I32,
+    I64,
+    I128,
+    F32,
+    F64,
+}
+
+/// A prototype as registers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Registers {
+    pub params: Vec<Register>,
+    /// `None` for `void`.
+    pub ret: Option<Register>,
+}
+
+impl Written {
+    /// The registers this takes and returns, when every type is one
+    /// `register` can say.
+    pub fn registers(&self) -> Option<Registers> {
+        let params: Option<Vec<Register>> = self.params.iter().map(|p| register(p).flatten()).collect();
+        Some(Registers { params: params?, ret: register(&self.ret)? })
+    }
+}
+
+/// The register C type `ty` (a parameter may carry its name) travels in, or
+/// `None` for one this can't say: a struct by value, `...`. `void` is
+/// `Some(None)`.
+pub fn register(ty: &str) -> Option<Option<Register>> {
+    if ty.contains('*') {
+        return Some(Some(Register::I64));
+    }
+    let words: Vec<&str> = ty
+        .split_whitespace()
+        .filter(|w| !matches!(*w, "const" | "_Noreturn" | "extern" | "static" | "inline"))
+        .collect();
+    let base = match words.as_slice() {
+        [] => return None,
+        [t] => *t,
+        [.., t, _name] if !matches!(*t, "unsigned" | "signed" | "long") => *t,
+        [.., t] => *t,
+    };
+    Some(match base {
+        "void" => None,
+        "int8_t" | "uint8_t" | "bool" | "char" => Some(Register::I8),
+        "int16_t" | "uint16_t" => Some(Register::I16),
+        "int32_t" | "uint32_t" | "int" | "unsigned" => Some(Register::I32),
+        "int64_t" | "uint64_t" | "size_t" | "ssize_t" | "intptr_t" | "uintptr_t" | "long" => Some(Register::I64),
+        "RaskI128" | "RaskU128" => Some(Register::I128),
+        "float" => Some(Register::F32),
+        "double" => Some(Register::F64),
+        t if is_fn_pointer_type(t) => Some(Register::I64),
+        _ => return None,
+    })
+}
+
+/// Every function-pointer type the header writes, as prototypes: the shapes
+/// in which C calls a function it was handed.
+pub fn pointer_prototypes() -> &'static [Written] {
+    &header().pointer_types
 }
 
 /// The prototype `symbol` has in the header.
@@ -141,5 +233,14 @@ mod tests {
         assert!(declares("rask_vec_push"));
         assert!(all().len() > 400);
         assert!(is_fn_pointer_type("RaskEnsureFn"));
+    }
+
+    #[test]
+    fn reads_function_pointer_types() {
+        let h = parse("typedef int64_t (*RaskTaskFn)(void *env);\nvoid f(RaskMap *m, void (*fn)(char *value, void *ctx), void *ctx);");
+        let shapes: Vec<_> = h.pointer_types.iter().map(|w| w.registers().unwrap()).collect();
+        assert_eq!(shapes[0], Registers { params: vec![Register::I64], ret: Some(Register::I64) });
+        assert_eq!(shapes[1], Registers { params: vec![Register::I64, Register::I64], ret: None });
+        assert!(pointer_prototypes().len() > 10);
     }
 }

@@ -1491,7 +1491,6 @@ dependencies = [
  "rask-c-parse",
  "rask-check",
  "rask-codegen",
- "rask-comptime",
  "rask-desugar",
  "rask-diagnostics",
  "rask-effects",

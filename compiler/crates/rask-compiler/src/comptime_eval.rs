@@ -40,21 +40,7 @@ pub fn fold_comptime(
     sources: &rask_ast::SourceMap,
     run_tests: bool,
 ) -> (Folded, Vec<Diagnostic>) {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        crate::comptime_miri::fold(decls, typed, mono, package_modules, sources, run_tests)
-    }
-    // No libffi on wasm, so no `rask-miri`: the playground folds on the AST
-    // interpreter.
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (package_modules, sources);
-        let (folded, mut diags) = crate::comptime_ast::fold_on_ast(decls, typed, mono);
-        if run_tests {
-            diags.extend(crate::comptime_ast::evaluate_comptime_tests(decls, typed));
-        }
-        (folded, diags)
-    }
+    crate::comptime_miri::fold(decls, typed, mono, package_modules, sources, run_tests)
 }
 
 /// A default is a block at every use; its errors are one error, at the

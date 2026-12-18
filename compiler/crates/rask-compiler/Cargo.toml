@@ -21,9 +21,4 @@ rask-template = { path = "../rask-template" }
 rask-mir = { path = "../rask-mir" }
 rask-codegen = { path = "../rask-codegen" }
 rask-c-parse = { path = "../rask-c-parse" }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rask-miri = { path = "../rask-miri" }
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-rask-comptime = { path = "../rask-comptime" }

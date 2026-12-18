@@ -37,6 +37,17 @@ thread_local! {
     static CALLS: RefCell<Vec<(u32, u32)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// This thread's call stack, taken out for a fiber switch (`crate::fibers`).
+#[cfg(target_arch = "wasm64")]
+pub(crate) fn take_state() -> Vec<(u32, u32)> {
+    CALLS.with(|c| std::mem::take(&mut *c.borrow_mut()))
+}
+
+#[cfg(target_arch = "wasm64")]
+pub(crate) fn put_state(calls: Vec<(u32, u32)>) {
+    CALLS.with(|c| *c.borrow_mut() = calls);
+}
+
 struct Block {
     size: usize,
     site: Option<Span>,
@@ -69,7 +80,7 @@ impl Heap {
             if let Some(f) = self.freed.remove(&old) {
                 self.freed_bytes -= f.size;
                 // SAFETY: from malloc or posix_memalign, freed once, here.
-                unsafe { libc::free(old as *mut c_void) };
+                unsafe { crate::c::free(old as *mut c_void) };
             }
         }
     }
@@ -166,13 +177,13 @@ fn record(ptr: *mut c_void, size: i64, site: Option<Span>) -> *mut c_void {
 
 extern "C" fn alloc(size: i64, _: *mut c_void) -> *mut c_void {
     // SAFETY: plain malloc.
-    record(unsafe { libc::malloc(size as usize) }, size, here(None))
+    record(unsafe { crate::c::malloc(size as usize) }, size, here(None))
 }
 
 extern "C" fn alloc_aligned(size: i64, align: i64, _: *mut c_void) -> *mut c_void {
     let mut ptr = std::ptr::null_mut();
     // SAFETY: `align` is a power of two past 16, as the runtime asks.
-    if unsafe { libc::posix_memalign(&mut ptr, align as usize, size as usize) } != 0 {
+    if unsafe { crate::c::posix_memalign(&mut ptr, align as usize, size as usize) } != 0 {
         return std::ptr::null_mut();
     }
     record(ptr, size, here(None))
@@ -188,7 +199,7 @@ extern "C" fn realloc(ptr: *mut c_void, _old: i64, new_size: i64, ctx: *mut c_vo
     if let Some(block) = h.live.remove(&addr) {
         // Moved every time, so a pointer kept into the old block is caught.
         // SAFETY: plain malloc.
-        let fresh = unsafe { libc::malloc(new_size as usize) };
+        let fresh = unsafe { crate::c::malloc(new_size as usize) };
         if fresh.is_null() {
             h.live.insert(addr, block);
             return fresh;
@@ -205,7 +216,7 @@ extern "C" fn realloc(ptr: *mut c_void, _old: i64, new_size: i64, ctx: *mut c_vo
     }
     // Allocated before tracking began.
     // SAFETY: a libc block nothing else holds.
-    let fresh = unsafe { libc::realloc(ptr, new_size as usize) };
+    let fresh = unsafe { crate::c::realloc(ptr, new_size as usize) };
     drop(h);
     record(fresh, new_size, site)
 }
@@ -228,7 +239,7 @@ extern "C" fn free(ptr: *mut c_void, _: *mut c_void) {
     drop(h);
     // Allocated before tracking began.
     // SAFETY: a libc block the runtime is done with.
-    unsafe { libc::free(ptr) };
+    unsafe { crate::c::free(ptr) };
 }
 
 /// Whether `v`, `bytes` wide, is all poison: worth looking up.
@@ -259,16 +270,13 @@ fn inside(offset: usize) -> String {
 }
 
 fn misuse(headline: &str, f: Freed, verb: &str, at: Option<Span>) -> ! {
-    // SAFETY: flushing C's stdout so the program's output stays ahead of
-    // the report, as it would natively.
-    unsafe { libc::fflush(std::ptr::null_mut()) };
-    eprintln!(
-        "rask: {headline}\n  allocated at {}\n  freed at {}\n  {verb} at {}",
+    crate::c::eprint(&format!(
+        "rask: {headline}\n  allocated at {}\n  freed at {}\n  {verb} at {}\n",
         line(f.allocated),
         line(f.freed),
         line(at)
-    );
-    std::process::abort();
+    ));
+    crate::c::abort_now()
 }
 
 extern "C" fn live_blocks(bytes: *mut i64, _: *mut c_void) -> i64 {
@@ -291,8 +299,9 @@ extern "C" fn report_leaks(_: *mut c_void) {
     drop(h);
     let mut groups: Vec<_> = groups.into_iter().collect();
     groups.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| a.0.cmp(&b.0)));
-    eprintln!("  still held, by the line that allocated it:");
+    let mut text = "  still held, by the line that allocated it:\n".to_string();
     for (at, (count, bytes)) in groups {
-        eprintln!("    {count} allocation{}, {bytes} bytes — {at}", if count == 1 { "" } else { "s" });
+        text += &format!("    {count} allocation{}, {bytes} bytes — {at}\n", if count == 1 { "" } else { "s" });
     }
+    crate::c::eprint(&text);
 }
