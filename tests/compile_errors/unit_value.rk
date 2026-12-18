@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: `()` written as a value
+//
+// Spec: type.tuples (TU3)
+//
+// A tuple has two or more elements, and there is no unit value to write. A
+// function that returns nothing ends with a bare `return`.
+
+func nothing() {
+    // ERROR: `()` is not a value [E0100]
+    return ()
+}
+
+func main() {
+    nothing()
+}

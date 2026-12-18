@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Two tasks over one `Shared`, ordered by a channel (#1218).
+//
+// One task writes the `Shared` and signals; the other waits for the signal
+// and reads. A tutorial built this way once aborted with "double free or
+// corruption" under a loaded parallel gate and never again. Kept here so the
+// valgrind and leak gates run it on every suite pass, and repeated so a race
+// in how the two clones of the `Shared` are released gets many chances.
+
+import sync.Shared
+
+func handoff() -> i64 {
+    using Multitasking {
+        mut config = Shared.new(35000)
+        mut (tx, rx) = Channel<bool>.buffered(1)
+        let writer = config.clone()
+
+        let atc = spawn {
+            writer.set(37000)
+            tx.send(true)!
+        }
+
+        let pilot = spawn {
+            rx.receive()!
+            return config.get()
+        }
+
+        atc.join()!
+        return pilot.join()!
+    }
+}
+
+test "the reader sees what the writer set before signalling" {
+    assert handoff() == 37000
+}
+
+@allow(blocking_loop)
+test "and keeps seeing it, run after run" {
+    for i in 0..200 {
+        assert handoff() == 37000
+    }
+}

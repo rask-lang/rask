@@ -229,7 +229,7 @@ impl<'a> InterfaceChecker<'a> {
             return Vec::new();
         }
         seen.push(id);
-        let Some(TypeDef::Interface { super_interfaces, methods, .. }) = self.types.get(id) else {
+        let Some(TypeDef::Interface { super_interfaces, methods, type_params, .. }) = self.types.get(id) else {
             return Vec::new();
         };
         let mut all = methods.clone();
@@ -237,13 +237,47 @@ impl<'a> InterfaceChecker<'a> {
             let Some(pid) = self.types.parent_interface(id, parent) else {
                 continue;
             };
+            // `Fancy<G>: Render<G>`: the parent's methods say `F`, which this
+            // interface calls `G`. Unbound, a `Fancy<Text>` conformance was
+            // asked for `render(self, F)` and no method could match (#1759).
+            let bindings = self.parent_bindings(pid, parent, type_params);
             for m in self.declared_interface_methods(pid, seen) {
+                let m = substitute_signature(&m, &bindings);
                 if !all.iter().any(|existing| existing.name == m.name) {
                     all.push(m);
                 }
             }
         }
         all
+    }
+
+    /// What the parent interface `pid`'s parameters are, as `written` in a
+    /// child's header, in the child's own terms: a child parameter stays a
+    /// parameter.
+    fn parent_bindings(
+        &self,
+        pid: TypeId,
+        written: &TypeExpr,
+        child_params: &[rask_types::InterfaceTypeParam],
+    ) -> HashMap<String, Type> {
+        let Some(TypeDef::Interface { type_params, .. }) = self.types.get(pid) else {
+            return HashMap::new();
+        };
+        let args = written.args();
+        type_params
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                let arg = args.get(i).or(p.default.as_ref())?;
+                let ty = match arg.name() {
+                    Some(n) if arg.args().is_empty() && child_params.iter().any(|c| c.name == n) => {
+                        Type::UnresolvedNamed(n)
+                    }
+                    _ => crate::checker::resolve_type_expr(arg, self.types).ok()?,
+                };
+                Some((p.name.clone(), ty))
+            })
+            .collect()
     }
 
     /// G1: is this a nominal user-declared interface (registered, not `duck`)?

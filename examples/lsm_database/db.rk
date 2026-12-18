@@ -107,7 +107,7 @@ extend Db {
             try self.flush()
         }
 
-        return ()
+        return
     }
 
     func get(mutate self, key: string) -> string or DbError {
@@ -165,7 +165,7 @@ extend Db {
             try self.flush()
         }
 
-        return ()
+        return
     }
 
     func scan(mutate self, start: string, end: string) -> Vec<KeyValue> or DbError {
@@ -209,7 +209,7 @@ extend Db {
     }
 
     func flush(mutate self) -> void or DbError {
-        if self.memtable.is_empty() { return () }
+        if self.memtable.is_empty() { return }
 
         let id = self.next_sst_id
         self.next_sst_id += 1
@@ -234,13 +234,13 @@ extend Db {
             try self.compact_level(0)
         }
 
-        return ()
+        return
     }
 
     func compact_level(mutate self, level: i32) -> void or DbError {
         let level_idx = level.wrap<usize>()
-        if self.levels[level_idx].len() < 2 { return () }
-        if level >= MAX_LEVELS - 1 { return () }
+        if self.levels[level_idx].len() < 2 { return }
+        if level >= MAX_LEVELS - 1 { return }
 
         let a = self.levels[level_idx][0].clone()
         let b = self.levels[level_idx][1].clone()
@@ -265,7 +265,7 @@ extend Db {
             ssts.push(merged)
         }
 
-        return ()
+        return
     }
 
     func stats(self) -> DbStats {
@@ -294,7 +294,7 @@ extend Db {
             try self.compact_level(level)
             level += 1
         }
-        return ()
+        return
     }
 
     func close(take self) -> void or DbError {
@@ -302,7 +302,7 @@ extend Db {
         self.wal.close() catch e => {
             return DbError.Wal(e)
         }
-        return ()
+        return
     }
 }
 

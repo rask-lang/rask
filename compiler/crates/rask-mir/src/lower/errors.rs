@@ -196,7 +196,7 @@ impl<'a> MirLowerer<'a> {
         // bare concrete value. The caller then read its first two words as
         // {data, vtable} and called through whatever the second one happened
         // to be, which is a segfault as soon as anyone asks for `.message()`.
-        let box_interface: Option<(rask_types::Type, String)> = match (&handler, &wrap) {
+        let box_interface: Option<(rask_types::Type, rask_check::BoxedAs)> = match (&handler, &wrap) {
             (None, None) => self.ctx.erased_try_error(try_id),
             _ => None,
         };

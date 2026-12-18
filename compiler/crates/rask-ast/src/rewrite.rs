@@ -184,7 +184,7 @@ pub fn rewrite_decl(decl: &mut Decl, r: &mut impl Rewrite) {
     }
 }
 
-fn rewrite_fn(f: &mut FnDecl, r: &mut impl Rewrite) {
+pub fn rewrite_fn(f: &mut FnDecl, r: &mut impl Rewrite) {
     r.func(f);
     rewrite_attrs(&mut f.attrs, r);
     for tp in &mut f.type_params {

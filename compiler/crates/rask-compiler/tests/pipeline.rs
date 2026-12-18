@@ -471,7 +471,7 @@ fn comptime_cfg_elimination_runs() {
     let _ = std::fs::remove_file(&path);
 }
 
-// CT1: a comptime initializer that overflows is a compile error, so `check` has
+// CT1: a comptime initializer that overflows is a compile error (E0430), so `check` has
 // to run the fold — otherwise it answers "does this compile" with yes for a
 // program `run` refuses, and the interpreter reports the same overflow at
 // runtime under its own code instead of as the compile error it is (#325).
@@ -485,7 +485,7 @@ fn check_reports_a_comptime_overflow() {
     assert!(!output.succeeded(), "a comptime overflow must fail the check");
     let msgs: Vec<&String> = output.diagnostics.iter().map(|d| &d.message).collect();
     assert!(
-        msgs.iter().any(|m| m.contains("integer overflow")),
+        msgs.iter().any(|m| m.contains("overflows `i32`")),
         "the diagnostic should name the overflow: {:?}", msgs,
     );
     let _ = std::fs::remove_file(&path);

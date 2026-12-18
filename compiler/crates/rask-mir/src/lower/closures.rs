@@ -659,6 +659,7 @@ impl<'a> MirLowerer<'a> {
             let saved_locals = std::mem::replace(&mut self.locals, closure_locals);
             let saved_captures = std::mem::replace(&mut self.addressed_locals, addressed_locals);
             let saved_placed = std::mem::take(&mut self.placed_locals);
+            let saved_open_with = std::mem::take(&mut self.open_with_elements);
             let saved_loop_stack = std::mem::take(&mut self.loop_stack);
             // The cleanup chain belongs to the enclosing function, and its
             // blocks live in that function's MIR. A `return` inside this body
@@ -705,6 +706,7 @@ impl<'a> MirLowerer<'a> {
             self.locals = saved_locals;
             self.addressed_locals = saved_captures;
             self.placed_locals = saved_placed;
+            self.open_with_elements = saved_open_with;
             self.loop_stack = saved_loop_stack;
             self.ensure_stack = saved_ensure_stack;
             self.ensure_flags = saved_ensure_flags;
@@ -1125,6 +1127,7 @@ impl<'a> MirLowerer<'a> {
             let saved_locals = std::mem::replace(&mut self.locals, yield_locals);
             let saved_captures = std::mem::replace(&mut self.addressed_locals, body_captures);
             let saved_placed = std::mem::take(&mut self.placed_locals);
+            let saved_open_with = std::mem::take(&mut self.open_with_elements);
             let saved_exits = std::mem::replace(
                 &mut self.seq_exits,
                 inner_flag.map(|flag| super::SeqExits { flag, stop_block: outer_exit_block, outer: Vec::new() }),
@@ -1195,6 +1198,7 @@ impl<'a> MirLowerer<'a> {
             self.locals = saved_locals;
             self.addressed_locals = saved_captures;
             self.placed_locals = saved_placed;
+            self.open_with_elements = saved_open_with;
             outer_exits = std::mem::replace(&mut self.seq_exits, saved_exits)
                 .map(|e| e.outer)
                 .unwrap_or_default();

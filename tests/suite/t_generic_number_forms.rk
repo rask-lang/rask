@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A type parameter bounded by `Integer` or `Float` is a number by its bound,
+// so the forms that need one accept it: `{x:x}`, `{x:e}` and the conversion
+// methods. An `as` from one has to be lossless for every type the bound lets
+// in, which leaves `T: Float` into `f64` (#1726).
+
+func hex<T: Integer>(x: T) -> string { return "{x:x}" }
+func sci<T: Float>(x: T) -> string { return "{x:e}" }
+func widest<T: Float>(x: T) -> f64 { return x as f64 }
+func to_i128<T: Integer>(x: T) -> i128 { return x.to<i128>()! }
+func to_byte<T: Integer>(x: T) -> u8 { return x.clamp<u8>() }
+
+test "format forms on a bounded type parameter" {
+    assert hex(255u8) == "ff"
+    assert hex(4096) == "1000"
+    assert sci(2.5) == "2.5e0"
+}
+
+test "conversions from a bounded type parameter" {
+    let big: u128 = 5
+    assert widest(2.5f32) == 2.5
+    assert to_i128(big) == 5
+    assert to_i128(-3i8) == -3
+    assert to_byte(300) == 255
+    assert to_byte(-4) == 0
+}
