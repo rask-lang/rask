@@ -90,8 +90,8 @@ impl Playground {
         let (mut interpreter, _output) = interpreter_for(&checked);
 
         let all = rask_compiler::program_decls(&checked.decls, Some(&checked.typed));
-        let results = interpreter.run_tests(&all, None);
-        let benchmarks = interpreter.run_benchmarks(&all, None);
+        let results = interpreter.run_tests(&all);
+        let benchmarks = interpreter.run_benchmarks(&all);
 
         if results.is_empty() && benchmarks.is_empty() {
             return Err(escape_html(
@@ -145,7 +145,13 @@ impl Playground {
             report.push_str("\nBenchmarks ran once each, untimed — timing needs a clock and the\n");
             report.push_str("browser gives wasm none. `rask benchmark` measures them properly.\n");
             for b in &benchmarks {
-                report.push_str(&format!("ran   {}\n", escape_html(&b.name)));
+                match &b.error {
+                    None => report.push_str(&format!("ran   {}\n", escape_html(&b.name))),
+                    Some(e) => {
+                        failed += 1;
+                        report.push_str(&format!("FAIL  {}\n        {}\n", escape_html(&b.name), escape_html(e)));
+                    }
+                }
             }
         }
 
@@ -174,11 +180,13 @@ impl Playground {
 }
 
 /// An interpreter for one run of `checked`, with its output captured: the
-/// checker's tables and the source for diagnostics.
+/// checker's tables, the source for diagnostics, and the stdlib modules the
+/// program imports (`import hex` binds `hex`).
 fn interpreter_for(checked: &rask_compiler::CheckResult) -> (Interpreter, Arc<Mutex<String>>) {
     let (mut interpreter, output) = Interpreter::with_captured_output();
     interpreter.adopt_checker_tables(&checked.typed);
     interpreter.set_sources(rask_compiler::source_map(&checked.source_files));
+    interpreter.register_packages(&checked.package_names);
     (interpreter, output)
 }
 

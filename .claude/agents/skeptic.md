@@ -19,7 +19,8 @@ gives `ld` errors that look like codegen bugs.
 ## Where Rask changes usually break
 
 - **Backends disagree.** Run every repro with `rask run --interp` and `rask run`
-  (native). The interpreter is the reference for what the answer should be. A
+  (native). Both run the same MIR, so a lowering bug shows on both:
+  check the answer against what the spec says, not against the other backend. A
   divergence is a finding even if the change didn't cause it, but say which.
 - **The fix is a patch.** Write the root cause in one sentence. If the diff
   doesn't touch the thing that sentence names, it treats a symptom. Workarounds
