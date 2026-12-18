@@ -172,8 +172,8 @@ pub fn cmd_test_specs(path: Option<&str>) {
         if !rk_interp_fails.is_empty() {
             println!("\n{}", "Failed .rk test files (interpreter):".red().bold());
             for r in &rk_interp_fails {
-                println!("  {} {} ({}/{})", output::status_fail(), output::file_path(&r.path.display().to_string()), r.interp_passed, r.interp_total);
-                for f in &r.interp_failures {
+                println!("  {} {} ({}/{})", output::status_fail(), output::file_path(&r.path.display().to_string()), r.interp.passed, r.interp.total());
+                for f in &r.interp.failures {
                     println!("       {}", f);
                 }
             }
@@ -186,10 +186,10 @@ pub fn cmd_test_specs(path: Option<&str>) {
                     "  {} {} (native: {}/{})",
                     "!".yellow().bold(),
                     output::file_path(&r.path.display().to_string()),
-                    r.native_passed,
-                    r.native_total,
+                    r.native.passed,
+                    r.native.total(),
                 );
-                for f in &r.native_failures {
+                for f in &r.native.failures {
                     println!("       {}", f);
                 }
             }
@@ -221,8 +221,10 @@ pub fn cmd_test_specs(path: Option<&str>) {
     }
 
     // Native is what ships, so a native failure fails the run as an
-    // interpreter one does, unless the file says it may.
-    if summary.failed > 0 || summary.native_failed > 0 {
+    // interpreter one does, unless the file says it may. A file can also
+    // fail with no test failing: it didn't compile, ran no test, or died
+    // after its summary.
+    if summary.failed > 0 || summary.native_failed > 0 || !rk_results.is_empty() {
         process::exit(1);
     }
 }
@@ -324,53 +326,50 @@ fn collect_test_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// One leg's line: `interp: 2/3 FAIL`.
+fn leg_status(name: &str, leg: &rask_spec_test::LegRun, ok: bool, may_fail: bool) -> String {
+    let skipped = if leg.skipped > 0 { format!(", {} skipped", leg.skipped) } else { String::new() };
+    let verdict = if !ok {
+        "FAIL".red().bold().to_string()
+    } else if may_fail && (leg.failed > 0 || !leg.exit_ok) {
+        "allowed to fail".yellow().to_string()
+    } else {
+        "ok".green().to_string()
+    };
+    format!("{name}: {}/{}{skipped} {verdict}", leg.passed, leg.total())
+}
+
 /// Print one `.rk` result and add it to the summary.
 fn report_rk(rk_result: &rask_spec_test::RkTestResult, summary: &mut rask_spec_test::TestSummary) {
-    // Display results
-    let (ip, it) = (rk_result.interp_passed, rk_result.interp_total);
-    let interp_status = if ip == it && it > 0 {
-        format!("interp: {}/{} {}", ip, it, "ok".green())
-    } else if rk_result.may_fail.is_some() {
-        format!("interp: {}/{} {}", ip, it, "allowed to fail".yellow())
-    } else {
-        format!("interp: {}/{} {}", rk_result.interp_passed, rk_result.interp_total, "FAIL".red().bold())
-    };
-
-    let (np, nt) = (rk_result.native_passed, rk_result.native_total);
-    let native_status = if np == nt && nt > 0 {
-        format!("  native: {}/{} {}", np, nt, "ok".green())
-    } else if rk_result.may_fail.is_some() {
-        format!("  native: {}/{} {}", np, nt, "allowed to fail".yellow())
-    } else {
-        format!("  native: {}/{} {}", np, nt, "FAIL".red().bold())
-    };
-
-    println!("  {} {}{}", if rk_result.interp_ok() { output::status_pass() } else { output::status_fail() }, interp_status, native_status);
-
-    // Show failures
-    for f in &rk_result.interp_failures {
+    let may_fail = rk_result.may_fail.is_some();
+    let (interp, native) = (&rk_result.interp, &rk_result.native);
+    println!(
+        "  {} {}  {}",
+        if rk_result.interp_ok() && rk_result.native_ok() { output::status_pass() } else { output::status_fail() },
+        leg_status("interp", interp, rk_result.interp_ok(), may_fail),
+        leg_status("native", native, rk_result.native_ok(), may_fail),
+    );
+    for f in &interp.failures {
         println!("       {} {}", "interp:".red(), f);
     }
-    for f in &rk_result.native_failures {
+    for f in &native.failures {
         println!("       {} {}", "native:".red(), f);
     }
 
-    // Update summary
-    summary.total += it;
-    summary.passed += ip;
-    summary.native_total += nt;
-    summary.native_passed += np;
+    summary.total += interp.total();
+    summary.passed += interp.passed;
+    summary.native_total += native.total();
+    summary.native_passed += native.passed;
     match &rk_result.may_fail {
         None => {
-            summary.failed += it - ip;
-            summary.native_failed += nt - np;
+            summary.failed += interp.failed;
+            summary.native_failed += native.failed;
         }
-        Some(reason) if ip < it || np < nt => {
+        Some(reason) if interp.failed + native.failed > 0 || !interp.exit_ok || !native.exit_ok => {
             println!("       {} may fail here: {}", "note:".yellow(), reason);
         }
         Some(_) => {}
     }
-
 }
 
 /// The package `path` belongs to: the nearest directory above it holding a

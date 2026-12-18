@@ -480,19 +480,40 @@ fn run_block(code: &str, expected: &str, rask_binary: &std::path::Path, interp: 
     }
 }
 
-/// Result of running a `.rk` test file through both backends.
+/// One backend's `rask test` run over a file or a package.
+#[derive(Debug)]
+pub struct LegRun {
+    pub passed: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    /// It printed its summary, so it compiled and ran every test.
+    pub finished: bool,
+    /// `rask test` exited zero. It exits 1 when a test fails, and a run can
+    /// also fail after a clean summary: a false claim, a leak, a crash on
+    /// the way out.
+    pub exit_ok: bool,
+    pub failures: Vec<String>,
+}
+
+impl LegRun {
+    pub fn total(&self) -> usize {
+        self.passed + self.failed
+    }
+
+    /// `may fail` excuses tests that lose and a run that dies after its
+    /// summary, never one that didn't get that far: a file that stops
+    /// compiling still fails.
+    fn ok(&self, may_fail: bool) -> bool {
+        self.finished && (may_fail || (self.failed == 0 && self.exit_ok && self.passed + self.skipped > 0))
+    }
+}
+
+/// Result of running a `.rk` test file, or a package, through both backends.
 #[derive(Debug)]
 pub struct RkTestResult {
-    /// Path to the .rk file
     pub path: std::path::PathBuf,
-    /// Interpreter: (passed, total)
-    pub interp_passed: usize,
-    pub interp_total: usize,
-    pub interp_failures: Vec<String>,
-    /// Native: (passed, total)
-    pub native_passed: usize,
-    pub native_total: usize,
-    pub native_failures: Vec<String>,
+    pub interp: LegRun,
+    pub native: LegRun,
     /// Why the file's runs are allowed to fail, from its
     /// `// test-specs: may fail …` line.
     pub may_fail: Option<String>,
@@ -500,34 +521,20 @@ pub struct RkTestResult {
 
 impl RkTestResult {
     pub fn interp_ok(&self) -> bool {
-        if self.may_fail.is_some() {
-            return true;
-        }
-        self.interp_passed == self.interp_total && self.interp_total > 0
+        self.interp.ok(self.may_fail.is_some())
     }
     pub fn native_ok(&self) -> bool {
-        if self.may_fail.is_some() {
-            return true;
-        }
-        self.native_passed == self.native_total && self.native_total > 0
+        self.native.ok(self.may_fail.is_some())
     }
 }
 
 /// Run a `.rk` file through both interpreter and native test runners.
 pub fn run_rk_test_file(path: &std::path::Path, source: &str, config: &RunConfig) -> RkTestResult {
-    let may_fail = crate::extract::may_fail(source);
-    let (ip, it, ifails) = run_tests(path, &config.rask_binary, true);
-    let (np, nt, nfails) = run_tests(path, &config.rask_binary, false);
-
     RkTestResult {
         path: path.to_path_buf(),
-        interp_passed: ip,
-        interp_total: it,
-        interp_failures: ifails,
-        native_passed: np,
-        native_total: nt,
-        native_failures: nfails,
-        may_fail,
+        interp: run_tests(path, &config.rask_binary, true),
+        native: run_tests(path, &config.rask_binary, false),
+        may_fail: crate::extract::may_fail(source),
     }
 }
 
@@ -539,29 +546,17 @@ pub fn run_rk_test_file(path: &std::path::Path, source: &str, config: &RunConfig
 /// passing test. Both runs go through the `rask` binary, which loads the
 /// whole package.
 pub fn run_rk_package(root: &std::path::Path, rask_binary: &std::path::Path) -> RkTestResult {
-    let (ip, it, ifails) = run_tests(root, rask_binary, true);
-    let (np, nt, nfails) = run_tests(root, rask_binary, false);
     RkTestResult {
         path: root.to_path_buf(),
-        interp_passed: ip,
-        interp_total: it,
-        interp_failures: ifails,
-        native_passed: np,
-        native_total: nt,
-        native_failures: nfails,
+        interp: run_tests(root, rask_binary, true),
+        native: run_tests(root, rask_binary, false),
         may_fail: None,
     }
 }
 
-/// `(passed, total, failures)` from `rask test [--interp] <path>`, read off
-/// its summary line (`15 tests, 14 passed, 0 failed, 1 skipped`). A skipped
-/// test counts as neither. A run that exits non-zero passed nothing, whatever
-/// its summary says.
-fn run_tests(
-    root: &std::path::Path,
-    rask_binary: &std::path::Path,
-    interp: bool,
-) -> (usize, usize, Vec<String>) {
+/// `rask test [--interp] <path>`, read off its summary line
+/// (`15 tests, 13 passed, 1 failed, 1 skipped`).
+fn run_tests(root: &std::path::Path, rask_binary: &std::path::Path, interp: bool) -> LegRun {
     let mut cmd = std::process::Command::new(rask_binary);
     cmd.arg("test");
     if interp {
@@ -569,35 +564,40 @@ fn run_tests(
     }
     let output = match cmd.arg(root).output() {
         Ok(o) => o,
-        Err(e) => return (0, 1, vec![format!("failed to run rask binary: {}", e)]),
+        Err(e) => {
+            return LegRun {
+                passed: 0,
+                failed: 0,
+                skipped: 0,
+                finished: false,
+                exit_ok: false,
+                failures: vec![format!("failed to run rask binary: {}", e)],
+            }
+        }
     };
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let lines: Vec<&str> = stdout.lines().chain(stderr.lines()).collect();
-    let count = |line: &str, word: &str| -> Option<usize> {
+    let count = |line: &str, word: &str| -> usize {
         let words: Vec<&str> = line.split(|c: char| c == ',' || c.is_whitespace()).filter(|w| !w.is_empty()).collect();
-        words.windows(2).find(|w| w[1] == word).and_then(|w| w[0].parse().ok())
+        words.windows(2).find(|w| w[1] == word).and_then(|w| w[0].parse().ok()).unwrap_or(0)
     };
     let summary = lines.iter().rev().find(|l| l.contains(" tests,") && l.contains(" passed"));
-    let failures: Vec<String> = lines
+    let exit_ok = output.status.success();
+    let code = output.status.code().unwrap_or(-1);
+    let mut failures: Vec<String> = lines
         .iter()
         .map(|l| l.trim())
         .filter(|l| l.starts_with('\u{2717}'))
         .map(|l| l.to_string())
         .collect();
     match summary {
-        // A run can print a clean summary and still fail after it: a false
-        // claim, a leak check, a crash on the way out. The exit code decides.
-        Some(_) if !output.status.success() => {
-            let mut failures = failures;
-            failures.push(format!("rask test exited {} after its summary", output.status.code().unwrap_or(-1)));
-            let total = summary.and_then(|l| count(l, "tests")).unwrap_or(1).max(1);
-            (0, total, failures)
-        }
         Some(line) => {
-            let passed = count(line, "passed").unwrap_or(0);
-            let failed = count(line, "failed").unwrap_or(0);
-            (passed, passed + failed, failures)
+            let failed = count(line, "failed");
+            if !exit_ok && failed == 0 {
+                failures.push(format!("rask test exited {code} after a summary with no failures"));
+            }
+            LegRun { passed: count(line, "passed"), failed, skipped: count(line, "skipped"), finished: true, exit_ok, failures }
         }
         None => {
             let preview: String = stderr
@@ -606,7 +606,8 @@ fn run_tests(
                 .take(3)
                 .collect::<Vec<_>>()
                 .join("; ");
-            (0, 1, vec![format!("package test run failed (exit {}): {}", output.status.code().unwrap_or(-1), preview)])
+            failures.push(format!("rask test stopped before running its tests (exit {code}): {preview}"));
+            LegRun { passed: 0, failed: 0, skipped: 0, finished: false, exit_ok, failures }
         }
     }
 }
