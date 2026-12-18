@@ -136,6 +136,15 @@ precision loss the overflow rules exist to prevent, riding the one operator that
 promises the opposite. Precision loss gets named like any other loss:
 `total.round<f32>()`.
 
+### CV1: casts from a type parameter
+
+A generic function is checked once, not per instance, so `x as U` on `x: T` has
+to be lossless for every type `T`'s bound admits. `T: Float` into `f64` is.
+`T: Integer` into anything isn't: `T` could be `u128`, which fits nowhere else,
+or `i8`, which fits no unsigned type. Name the policy instead,
+`x.to<i128>()!` or `x.clamp<u8>()`, which work on a bounded `T`. An unbounded
+`T` may not be a number at all, so `as` has nothing to convert.
+
 ### CV1a: which conversions are implicit
 
 The test is one question: **can every value of the source be represented in the

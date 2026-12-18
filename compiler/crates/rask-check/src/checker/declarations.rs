@@ -824,8 +824,22 @@ impl TypeChecker {
                     ("rem", Some(r)) if r != 0 => l.checked_rem(r),
                     _ => return Ok(None),
                 };
-                let Some(v) = v else { return Ok(None) };
-                v
+                match v {
+                    Some(v) => v,
+                    // Literals that fit their type and still overflow 128
+                    // bits can only be at `i128` (u128 isn't worked out).
+                    None => {
+                        let Some((ty, (min, max))) = self.int_range_at(e.id) else { return Ok(None) };
+                        self.errors.push(TypeError::ConstantOverflow {
+                            value: None,
+                            ty,
+                            min: min.to_string(),
+                            max: max.to_string(),
+                            span: e.span,
+                        });
+                        return Err(());
+                    }
+                }
             }
             _ => return Ok(None),
         };
@@ -833,7 +847,7 @@ impl TypeChecker {
         let fits = if v < 0 { min <= v } else { (v as u128) <= max };
         if !fits {
             self.errors.push(TypeError::ConstantOverflow {
-                value: v.to_string(),
+                value: Some(v.to_string()),
                 ty,
                 min: min.to_string(),
                 max: max.to_string(),

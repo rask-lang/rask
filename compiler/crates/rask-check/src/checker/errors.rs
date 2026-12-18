@@ -1221,7 +1221,8 @@ pub enum TypeError {
     /// `const BIG: i8 = 100 + 100` (type.overflow/CT1).
     #[error("this arithmetic overflows `{ty}`")]
     ConstantOverflow {
-        value: String,
+        /// What it comes to; `None` when that is past 128 bits.
+        value: Option<String>,
         ty: Type,
         min: String,
         max: String,
@@ -1888,6 +1889,17 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// `x as i128` where `x: T`: `as` must be lossless for every type `T`
+    /// may be (CV1), and `could_be` is one it isn't, or `None` when the
+    /// bound doesn't even make `T` a number.
+    #[error("`as {target_name}` on `{param}` can lose data")]
+    TypeParamCast {
+        param: String,
+        could_be: Option<Type>,
+        target_name: String,
+        span: Span,
+    },
+
     /// type.primitives CV5–CV10: a conversion form applied to the wrong
     /// source/target kind (e.g. `floor` on an integer).
     #[error("invalid conversion: {message}")]
@@ -2546,6 +2558,7 @@ impl TypeError {
             | HandleLiteral { .. }
             | LegacyWrapperPattern { .. }
             | InvalidConvert { .. }
+            | TypeParamCast { .. }
             | ArrayRepeatCount { .. }
             | AtomicOrderDoesNotFit { .. }
             | FieldGivenTwice { .. }

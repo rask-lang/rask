@@ -2944,18 +2944,22 @@ impl ToDiagnostic for crate::TypeError {
             .with_help("drop the spec to print the value as it is, or format a number")
             .with_why("hex, binary, octal and scientific write a number's digits; other values have none to write [std.fmt/CM3]"),
 
-            ConstantOverflow { value, ty, min, max, span } => Diagnostic::error(format!(
-                "this arithmetic overflows `{ty}`: it comes to {value}"
-            ))
-            .with_code("E0430")
-            .with_primary(*span, format!("{value} doesn't fit in `{ty}`"))
-            .with_why(format!(
-                "`{ty}` holds {min} through {max}; every operand here is a literal, so the \
-                 overflow is known now and would only panic later [type.overflow/CT1]"
-            ))
-            .with_help(format!(
-                "use a type that holds {value}, or wrap on purpose with `.wrapping_add()` and friends"
-            )),
+            ConstantOverflow { value, ty, min, max, span } => {
+                let (comes_to, it, holds) = match value {
+                    Some(v) => (format!(": it comes to {v}"), v.clone(), v.clone()),
+                    None => (String::new(), "the result".to_string(), "it".to_string()),
+                };
+                Diagnostic::error(format!("this arithmetic overflows `{ty}`{comes_to}"))
+                    .with_code("E0430")
+                    .with_primary(*span, format!("{it} doesn't fit in `{ty}`"))
+                    .with_why(format!(
+                        "`{ty}` holds {min} through {max}; every operand here is a literal, so the \
+                         overflow is known now and would only panic later [type.overflow/CT1]"
+                    ))
+                    .with_help(format!(
+                        "use a type that holds {holds}, or wrap on purpose with `.wrapping_add()` and friends"
+                    ))
+            }
 
             EmptyRangePattern { start, end, span } => Diagnostic::error(format!(
                 "`{start}..={end}` matches nothing"
@@ -3921,6 +3925,27 @@ impl ToDiagnostic for crate::TypeError {
                          reinterpretation, which is unsafe [type.primitives/CV1–CV4, \
                          mem.unsafe]",
                     )
+            }
+            TypeParamCast { param, could_be, target_name: n, span } => {
+                let (label, why) = match could_be {
+                    Some(ty) => (
+                        format!("`{param}` could be `{ty}`, which `as` can't turn into `{n}` without loss"),
+                        "`as` only permits lossless conversion, and in a generic function it has to be \
+                         lossless for every type the bound lets in [type.primitives/CV1]",
+                    ),
+                    None => (
+                        format!("`{param}` may not be a number, so `as {n}` has nothing to convert"),
+                        "`as` converts between numbers; a bound of `Integer` or `Float` is what makes \
+                         `{param}` one [type.primitives/CV1]",
+                    ),
+                };
+                let fix = format!("x.to<{n}>()!   // asserts it fits");
+                Diagnostic::error(label.clone())
+                    .with_code("E0817")
+                    .with_primary(*span, label)
+                    .with_why(why.replace("{param}", param))
+                    .with_help(format!("use an explicit conversion:\n  {fix}"))
+                    .with_fix(fix)
             }
             InvalidConvert { message, span } => {
                 Diagnostic::error(message.clone())

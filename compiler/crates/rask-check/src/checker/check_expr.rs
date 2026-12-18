@@ -2720,12 +2720,14 @@ impl TypeChecker {
                 // check until literal defaults resolve `inner_ty` — for a
                 // non-number target too, or `5 as string` slipped past
                 // while the `5` was still a variable.
+                let param_bounds = self.param_bounds_of(&inner_ty);
                 self.pending_casts.push(PendingCast {
                     source: inner_ty,
                     target: target.clone(),
                     target_name: ty.to_string(),
                     convert: None,
                     in_unsafe: self.in_unsafe,
+                    param_bounds,
                     span: expr.span,
                 });
             } else if !matches!(target, Type::Error)
@@ -2763,12 +2765,14 @@ impl TypeChecker {
         let ty = {
             let inner_ty = self.infer_expr(inner);
             let target_ty = self.resolve_written(target, expr.span).unwrap_or(Type::Error);
+            let param_bounds = self.param_bounds_of(&inner_ty);
             self.pending_casts.push(PendingCast {
                 source: inner_ty,
                 target: target_ty.clone(),
                 target_name: target.to_string(),
                 convert: Some(*kind),
                 in_unsafe: self.in_unsafe,
+                param_bounds,
                 span: expr.span,
             });
             // CV7/CV10 yield `T?`. CV11/CV15/CV16 — and CV14 to an integer
@@ -8072,7 +8076,8 @@ impl TypeChecker {
 
     /// CV1–CV4, CH5, BL3: reject any `as` cast that isn't lossless widening.
     fn check_as_cast(&mut self, src: &Type, pc: &PendingCast) {
-        let (Some(s), Some(t)) = (prim_of(src), prim_of(&pc.target)) else {
+        let t_prim = prim_of(&pc.target);
+        let (Some(s), Some(t)) = (prim_of(src), t_prim) else {
             // Not two numbers. What's left that `as` does: a fieldless
             // enum's discriminant (type.enums/E18), and a raw pointer's
             // address. Anything else reinterprets bits, which only `unsafe`
@@ -8088,15 +8093,13 @@ impl TypeChecker {
                 _ => false,
             };
             let pointer = matches!(src, Type::RawPtr(_)) || matches!(pc.target, Type::RawPtr(_));
-            // A type parameter isn't judged here: `x as i128` on `T: Integer`
-            // is lossless for most `T` and narrowing for `u128`, and only an
-            // instantiation knows which. Nothing re-checks it per
-            // instantiation yet (#1726).
-            let type_param = matches!(src, Type::UnresolvedNamed(_));
+            if let (Type::UnresolvedNamed(param), Some(_), false) = (src, t_prim, pc.in_unsafe) {
+                self.check_type_param_cast(param, pc);
+                return;
+            }
             if *src == pc.target
                 || pc.in_unsafe
                 || pointer
-                || type_param
                 || (to_int && fieldless_enum)
                 || matches!(src, Type::InterfaceObject { .. } | Type::Never)
             {
@@ -8119,6 +8122,50 @@ impl TypeChecker {
             class: classify_invalid_cast(s, t),
             span: pc.span,
         });
+    }
+
+    /// `x as i64` on `x: T`. No instantiation is checked on its own, so the
+    /// cast has to be lossless for every type the bound admits: `T: Float`
+    /// into `f64` is, `T: Integer` into anything isn't (`u128` fits nowhere
+    /// else, `i8` fits no unsigned type). A bound that doesn't make `T` a
+    /// number leaves nothing for `as` to convert.
+    fn check_type_param_cast(&mut self, param: &str, pc: &PendingCast) {
+        let bounds = pc.param_bounds.as_deref().unwrap_or(&[]);
+        let bound = |name: &str| bounds.iter().any(|b| b.is_name(name));
+        let mut members: Vec<Type> = Vec::new();
+        if bound("Integer") {
+            members.extend([
+                Type::I8, Type::I16, Type::I32, Type::I64, Type::I128, Type::Isize,
+                Type::U8, Type::U16, Type::U32, Type::U64, Type::U128, Type::Usize,
+            ]);
+        }
+        if bound("Float") {
+            members.extend([Type::F32, Type::F64]);
+        }
+        let could_be = if members.is_empty() {
+            None
+        } else {
+            let t = prim_of(&pc.target).expect("checked by the caller");
+            match members.into_iter().find(|m| !as_cast_is_lossless(m, &pc.target, prim_of(m).expect("a number"), t)) {
+                Some(m) => Some(m),
+                None => return,
+            }
+        };
+        self.errors.push(TypeError::TypeParamCast {
+            param: param.to_string(),
+            could_be,
+            target_name: pc.target_name.clone(),
+            span: pc.span,
+        });
+    }
+
+    /// The bounds of `ty` when it is a type parameter of the function being
+    /// checked.
+    fn param_bounds_of(&self, ty: &Type) -> Option<Vec<TypeExpr>> {
+        match self.ctx.apply(ty) {
+            Type::UnresolvedNamed(p) => self.current_type_param_bounds.get(&p).cloned(),
+            _ => None,
+        }
     }
 
     /// The `ConvertError` type conversions fail with (CV11). Declared in
@@ -8161,8 +8208,10 @@ impl TypeChecker {
     /// anywhere else is a compile error rather than a no-op. A method that
     /// reads as if it did something always did.
     fn check_convert_method(&mut self, src: &Type, kind: ConvertKind, pc: &PendingCast) {
-        let src_is_int = matches!(prim_of(src), Some(Prim::Int { .. }));
-        let src_is_float = matches!(prim_of(src), Some(Prim::Float { .. }));
+        // A type parameter is a number by its bound.
+        let bound = |name: &str| pc.param_bounds.iter().flatten().any(|b| b.is_name(name));
+        let src_is_int = matches!(prim_of(src), Some(Prim::Int { .. })) || bound("Integer");
+        let src_is_float = matches!(prim_of(src), Some(Prim::Float { .. })) || bound("Float");
         let target_is_int = matches!(prim_of(&pc.target), Some(Prim::Int { .. }));
         let target_is_float = matches!(prim_of(&pc.target), Some(Prim::Float { .. }));
         if !(src_is_int || src_is_float) {
@@ -8822,6 +8871,9 @@ pub(super) struct PendingCast {
     pub convert: Option<ConvertKind>,
     /// Written inside `unsafe`, where `as` may reinterpret bits.
     pub in_unsafe: bool,
+    /// The source's bounds when it is a type parameter: the cast has to hold
+    /// for every type they admit.
+    pub param_bounds: Option<Vec<TypeExpr>>,
     pub span: Span,
 }
 

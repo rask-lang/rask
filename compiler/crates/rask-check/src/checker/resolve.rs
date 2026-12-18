@@ -969,8 +969,17 @@ impl TypeChecker {
             if let Some(spec) = spec {
                 use rask_ast::fmt_spec::SpecType;
                 let resolved = self.resolve_named(&ty);
-                let integer = Self::integer_is_signed(&resolved).is_some();
-                let float = matches!(resolved, Type::F32 | Type::F64);
+                // A type parameter counts by its bound: `T: Integer` is some
+                // integer at every instance.
+                let bound = |name: &str| match &resolved {
+                    Type::UnresolvedNamed(p) => self
+                        .current_type_param_bounds
+                        .get(p)
+                        .is_some_and(|bs| bs.iter().any(|b| b.is_name(name))),
+                    _ => false,
+                };
+                let integer = Self::integer_is_signed(&resolved).is_some() || bound("Integer");
+                let float = matches!(resolved, Type::F32 | Type::F64) || bound("Float");
                 let wants = match spec {
                     SpecType::Hex { .. } | SpecType::Binary | SpecType::Octal if !integer => Some("an integer"),
                     SpecType::Exp if !integer && !float => Some("a number"),

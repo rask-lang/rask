@@ -138,3 +138,39 @@ test "a nested block on another element is fine" {
     assert v[0] == 6
     assert v[1] == 11
 }
+
+// The nested check compares against the index the outer element was opened
+// at, not the variable's value now. It read the variable, so a cursor that
+// moved on panicked as if it aliased, and one that moved off hid a real alias.
+test "an outer index that moves on is not an alias" {
+    mut v: Vec<i64> = [1, 2, 3, 4]
+    mut i = 0
+    while i + 1 < v.len() {
+        with v[i] as cur {
+            i += 1
+            with v[i] as next { next += cur }
+        }
+    }
+    assert v[3] == 10
+}
+
+test "an outer index that moves off still catches the alias" {
+    mut note = ""
+    using Multitasking {
+        let h = spawn {
+            mut v: Vec<i64> = [5, 6]
+            mut i = 0
+            with v[i] as a {
+                i = 1
+                with v[0] as b { b += 10 }
+                a += 1
+            }
+            return v[0]
+        }
+        match h.join() {
+            i64 as _ => { note = "returned" },
+            JoinError.Panicked(msg) => { note = msg },
+        }
+    }
+    assert note.contains("duplicate key in same collection")
+}

@@ -5753,6 +5753,23 @@ impl<'a> MirLowerer<'a> {
                     if let Some(map) = map {
                         let (obj_op, _) = self.lower_expr(object)?;
                         let idx_op = self.lower_index_of(object, index)?;
+                        // The alias check of a nested `with` reads this index
+                        // later, after the body may have changed the variable
+                        // it came from (`with v[i] as cur { i += 1; with v[i] … }`),
+                        // so it keeps the value the element was opened at.
+                        // A Map element is compared by slot, so its key stays as is.
+                        let idx_op = match idx_op {
+                            MirOperand::Local(l) if !map => {
+                                let ty = self.builder.local_type(l).expect("a local has a type");
+                                let at = self.builder.alloc_temp(ty);
+                                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                                    dst: at,
+                                    rvalue: MirRValue::Use(MirOperand::Local(l)),
+                                }));
+                                MirOperand::Local(at)
+                            }
+                            other => other,
+                        };
                         let elem_ty = self.index_result_ty(&binding.source, object);
                         Some((obj_op, idx_op, map, elem_ty))
                     } else {
