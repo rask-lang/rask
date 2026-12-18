@@ -243,4 +243,27 @@ mod tests {
         assert_eq!(shapes[1], Registers { params: vec![Register::I64, Register::I64], ret: None });
         assert!(pointer_prototypes().len() > 10);
     }
+
+    /// The playground's interpreter can hand C a Rask function only in a shape
+    /// this header writes down. A function-pointer type declared in a `.c` file
+    /// is a shape the header doesn't know: `sort_by` on floats called through
+    /// one in vec.c, and in the browser that call hit a table index that
+    /// wasn't there.
+    #[test]
+    fn function_pointer_types_are_declared_in_the_header() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime");
+        let mut found = vec![];
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "c") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                for (n, line) in text.lines().enumerate() {
+                    if line.trim_start().starts_with("typedef") && line.contains("(*") {
+                        found.push(format!("{}:{}: {}", path.file_name().unwrap().to_string_lossy(), n + 1, line.trim()));
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "declare these in rask_runtime.h:\n{}", found.join("\n"));
+    }
 }

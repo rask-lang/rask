@@ -1464,7 +1464,7 @@ int rask_fiber_sleep_ns(int64_t ns) {
 // `result_owned` says the closure hands back a heap box rather than a plain
 // value — see `RaskTask::result_owned`. The compiler knows the payload type and
 // passes it; the runtime only needs to know whether to free.
-RaskTask *rask_green_closure_spawn(void *closure_ptr, int64_t result_owned) {
+RaskTask *rask_green_closure_spawn(void *closure_ptr, RaskTaskFn entry, int64_t result_owned) {
     GreenScheduler *s = g_sched;
     if (!s) {
         rask_panic("spawn outside `using Multitasking {}` block");
@@ -1472,7 +1472,7 @@ RaskTask *rask_green_closure_spawn(void *closure_ptr, int64_t result_owned) {
     GreenTask *t = task_new();
     // The closure's return value is the task's result — it's what `h.join()`
     // hands back.
-    t->body = *(int64_t (**)(void *))(closure_ptr);
+    t->body = entry;
     t->body_arg = (char *)closure_ptr + 8;
     t->task = rask_task_new();
     rask_task_adopt_closure(t->task, closure_ptr, result_owned);

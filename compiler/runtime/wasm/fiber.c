@@ -49,7 +49,9 @@ extern size_t rask_green_thread_tls_size(void);
 enum { NEW, RUNNABLE, BLOCKED, DONE };
 
 #define MAX_KEYS 64
-#define DEFAULT_STACK (8u << 20)
+/* Sized against the engine's own stack, like the main fiber's (see
+ * crates/rask-wasm/build.rs): about 1200 Rask calls plus the guard's reserve. */
+#define DEFAULT_STACK ((2560u + 256u) << 10)
 
 struct RaskFiber {
     int64_t id;
@@ -81,6 +83,17 @@ static int64_t fiber_count, fiber_cap;
 static Fiber *current = &main_fiber;
 static Fiber *run_head, *run_tail;
 static Fiber *reap;             // finished and detached; freed on the next switch
+// Fibers other than main that haven't finished. While there are any, the
+// safe points codegen puts at every function entry and loop back-edge call
+// `rask_preempt_point`, which yields now and then (green_threads.c): one
+// thread runs everything, so a task spinning on a flag another task sets
+// would otherwise never let that task run.
+static int64_t others_live;
+
+static void others_changed(int64_t by) {
+    others_live += by;
+    rask_preempt_requested = others_live > 0;
+}
 static int64_t clock_offset_ns;
 
 static void (*key_dtors[MAX_KEYS])(void *);
@@ -317,6 +330,7 @@ __attribute__((export_name("rask_fiber_start"))) void rask_fiber_start(int64_t i
         }
     }
     self->state = DONE;
+    others_changed(-1);
     if (self->joiner) {
         make_runnable(self->joiner);
         self->joiner = NULL;
@@ -345,6 +359,19 @@ int pthread_attr_getstacksize(const pthread_attr_t *restrict a, size_t *restrict
     return 0;
 }
 int pthread_attr_setdetachstate(pthread_attr_t *a, int s) { a->detached = s == PTHREAD_CREATE_DETACHED; return 0; }
+
+// The main fiber runs on the stack the linker reserved.
+extern char __stack_low[], __stack_high[];
+
+void rask_wasm_stack_bounds(char **lo, char **hi) {
+    if (current == &main_fiber) {
+        *lo = __stack_low;
+        *hi = __stack_high;
+    } else {
+        *lo = current->stack;
+        *hi = current->stack + current->stack_size;
+    }
+}
 
 int pthread_create(pthread_t *restrict t, const pthread_attr_t *restrict attr, void *(*fn)(void *), void *restrict arg) {
     if (!main_fiber.tls) {
@@ -387,6 +414,7 @@ int pthread_create(pthread_t *restrict t, const pthread_attr_t *restrict attr, v
     f->arg = arg;
     f->detached = attr && attr->detached;
     f->state = NEW;
+    others_changed(1);
     make_runnable(f);
     *t = f;
     return 0;

@@ -94,7 +94,16 @@ async function request(module, name, source) {
         const what = err instanceof RangeError
             ? 'The program ran out of stack.'
             : `The playground crashed on this program: ${err}\n\nThat is a compiler bug, not your code. Please report it at https://github.com/rask-lang/rask/issues; the program is the whole repro.`;
-        return { status: 1, text: escape(what) };
+        // What it printed before the trap still belongs on the page.
+        let before = '';
+        try {
+            e.rask_output_after_trap();
+            before = new TextDecoder().decode(new Uint8Array(e.memory.buffer, Number(e.rask_result()), Number(e.rask_result_len())));
+        } catch (_) {
+            // The trap left the instance unusable; the message alone will do.
+        }
+        if (before && !before.endsWith('\n')) before += '\n';
+        return { status: 1, text: before + escape(what) };
     }
     const ptr = Number(e.rask_result());
     const len = Number(e.rask_result_len());

@@ -2606,12 +2606,13 @@ pub struct MirLowerer<'a> {
     synthesized_functions: Vec<MirFunction>,
     /// Counter for generating unique closure function names
     closure_counter: u32,
-    /// Whether the task block just lowered boxes its result.
+    /// The entry point of the task block just lowered, and whether it boxes
+    /// its result.
     ///
-    /// Written by `lower_closure_expecting` and read by `lower_spawn`, right
+    /// Written by `lower_closure_expecting` and taken by `lower_spawn`, right
     /// after. A one-shot handoff rather than a return value because the
     /// decision is made where the closure's entry point is built.
-    spawn_result_boxed: bool,
+    spawn_entry: Option<SpawnEntry>,
     /// The last carrying task block's captures as the frame named them, by
     /// environment offset, for the spawn that builds it.
     task_sources: Vec<(u32, LocalId)>,
@@ -2780,6 +2781,15 @@ pub struct MirLowerer<'a> {
     /// Raw pointers whose block lowering saw made, by the local holding them.
     /// See `PtrBlock`.
     ptr_blocks: HashMap<LocalId, PtrBlock>,
+}
+
+/// How a task block's closure is started: the function the runtime calls with
+/// its environment (`int64_t (*)(void *)`), and whether the word it hands back
+/// is a heap box. The closure's own body when its result is already one word,
+/// else a thunk that widens or boxes it.
+pub(crate) struct SpawnEntry {
+    pub(crate) name: String,
+    pub(crate) boxes_result: bool,
 }
 
 /// One field's compile-time-known metadata inside an unrolled `comptime for
@@ -5327,7 +5337,7 @@ impl<'a> MirLowerer<'a> {
             ctx,
             synthesized_functions: Vec::new(),
             closure_counter: 0,
-            spawn_result_boxed: false,
+            spawn_entry: None,
             task_sources: Vec::new(),
             c_callback: false,
             addressed_locals: std::collections::HashSet::new(),

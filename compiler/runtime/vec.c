@@ -1844,12 +1844,7 @@ int64_t rask_f64_compare_total(double a, double b) {
 /* Ordering's tags, from rask-stdlib's ORDERING_VARIANTS: Less, Equal, Greater. */
 #define RASK_ORDERING_EQUAL 1
 
-typedef int64_t (*RaskCmpFn)(int64_t env, int64_t a, int64_t b);
-// A 128-bit value is one C argument; the ABI splits it over two registers the
-// same way Cranelift splits an `i128` parameter.
-typedef int64_t (*RaskCmpFn128)(int64_t env, __int128 a, __int128 b);
-typedef int64_t (*RaskCmpFnF64)(int64_t env, double a, double b);
-typedef int64_t (*RaskCmpFnF32)(int64_t env, float a, float b);
+/* The comparator shapes (RaskCmpFn and kin) are in rask_runtime.h. */
 
 // One `sort_by` or `sort_by_key` call's comparison.
 typedef struct {

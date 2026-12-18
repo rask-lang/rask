@@ -126,6 +126,13 @@ pub extern "C" fn rask_bench() -> c_int {
     answer(report.text, report.failed as c_int)
 }
 
+/// After the run trapped (the engine's stack ran out, or a bug): what the
+/// program wrote before that, as HTML, in `RESULT`.
+#[no_mangle]
+pub extern "C" fn rask_output_after_trap() -> c_int {
+    answer(output_html(&rask_runtime_sys::take_output()), 1)
+}
+
 /// Check without running: the diagnostics as JSON for the editor. Always 0.
 #[no_mangle]
 pub extern "C" fn rask_check() -> c_int {

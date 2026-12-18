@@ -12,7 +12,6 @@
 #include <time.h>
 #include <unistd.h>
 
-typedef void (*test_fn)(void);
 
 // Panic recovery declarations from panic.c
 extern RaskPanicCtx *rask_panic_install(void);
@@ -247,7 +246,7 @@ static int sim_select(const char *name) {
 // reason, and `*expects_fail` whether the test called `expect_fail()`. Shared
 // by the test runner below and the claim runner (claims.c), which calls one
 // claim body per generated input.
-int rask_test_call(test_fn fn, char **error_msg, int *expects_fail) {
+int rask_test_call(void (*fn)(void), char **error_msg, int *expects_fail) {
     rask_test_skipped = 0;
     rask_test_skip_reason = NULL;
     rask_test_expects_fail = 0;
@@ -296,7 +295,7 @@ int rask_test_call(test_fn fn, char **error_msg, int *expects_fail) {
 }
 
 // Catch panics, print the JSON result line. Returns 0 on pass, 1 on fail.
-static int test_run_one(test_fn fn, const char *name) {
+static int test_run_one(void (*fn)(void), const char *name) {
     int64_t start = clock_ns();
     char *error_msg = NULL;
     int expects_fail = 0;
@@ -392,7 +391,7 @@ void rask_test_start(void) {
 }
 
 // Run a single test. Returns 0 on pass, 1 on fail.
-int rask_test_run(test_fn fn, const char *name) {
+int rask_test_run(void (*fn)(void), const char *name) {
 #ifdef RASK_SIM
     if (!sim_select(name)) return 0;
     int failed = test_run_one(fn, name);

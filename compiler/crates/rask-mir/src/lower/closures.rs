@@ -3,7 +3,7 @@
 //! Closure and task block lowering.
 
 use rask_ast::ty::TypeExpr;
-use super::{LoweringError, MirLowerer, TypedOperand};
+use super::{LoweringError, MirLowerer, SpawnEntry, TypedOperand};
 use rask_ast::NodeId;
 use crate::{
     BlockBuilder, FunctionRef, LocalId, MirOperand,
@@ -757,14 +757,14 @@ impl<'a> MirLowerer<'a> {
         let entry_name = if boxes_result || (for_spawn && narrow) {
             self.synthesize_spawn_word_thunk(&closure_name, &closure_ret, boxes_result)
         } else {
-            closure_name
+            closure_name.clone()
         };
         // Handed straight to the spawn call being lowered, which is the next
         // thing that happens. The runtime has to know whether the word the task
         // hands back is a box it must free — see `GreenTask::result_owned` — and
         // this is the only place that knows, because it's the place that decided.
         if for_spawn {
-            self.spawn_result_boxed = boxes_result;
+            self.spawn_entry = Some(SpawnEntry { name: entry_name.clone(), boxes_result });
         }
 
         if c_abi {
@@ -828,7 +828,10 @@ impl<'a> MirLowerer<'a> {
         let result_local = self.builder.alloc_temp(MirType::FuncPtr(crate::types::SignatureId(0)));
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ClosureCreate {
             dst: result_local,
-            func_name: entry_name,
+            // The body, not the entry: every analysis that follows a closure
+            // value to its body reads it from here. The task's entry point
+            // goes to the spawn call instead.
+            func_name: closure_name,
             captures,
             heap: carries,
             task_bound: closure_id.is_some_and(|id| self.ctx.task_bound_closures.contains(&id)),
@@ -1366,7 +1369,15 @@ impl<'a> MirLowerer<'a> {
             params, ret_ty.as_ref(), block, !borrows, &[], Some(body.id), role,
         )?;
         let task_value = task.clone();
-        let boxes_result = self.spawn_result_boxed;
+        let SpawnEntry { name: entry_fn, boxes_result } = self.spawn_entry.take().ok_or_else(|| {
+            LoweringError::InvalidConstruct("a task block's closure names its entry point".to_string())
+        })?;
+        let entry_addr = self.builder.alloc_temp(MirType::Ptr);
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            dst: entry_addr,
+            rvalue: crate::MirRValue::FuncAddr(entry_fn),
+        }));
+        let entry_addr = MirOperand::Local(entry_addr);
         let entry = match target {
             rask_ast::expr::SpawnTarget::Green => crate::TASK_ENTRIES[0],
             rask_ast::expr::SpawnTarget::Thread => crate::TASK_ENTRIES[1],
@@ -1389,11 +1400,11 @@ impl<'a> MirLowerer<'a> {
                 rask_ast::expr::SpawnTarget::Pool => 2,
             };
             let which = MirOperand::Constant(crate::operand::MirConst::Int(which));
-            (FunctionRef::runtime("rask_task_spawn_borrowed".to_string()), vec![which, task, boxes, requires_pool])
+            (FunctionRef::runtime("rask_task_spawn_borrowed".to_string()), vec![which, task, entry_addr, boxes, requires_pool])
         } else if target == rask_ast::expr::SpawnTarget::Pool {
-            (FunctionRef::keeping(entry, &[0]), vec![task, boxes, requires_pool])
+            (FunctionRef::keeping(entry, &[0]), vec![task, entry_addr, boxes, requires_pool])
         } else {
-            (FunctionRef::keeping(entry, &[0]), vec![task, boxes])
+            (FunctionRef::keeping(entry, &[0]), vec![task, entry_addr, boxes])
         };
         let handle_ty = self.lookup_expr_type(expr).unwrap_or(MirType::Ptr);
         let handle = self.builder.alloc_temp(handle_ty.clone());

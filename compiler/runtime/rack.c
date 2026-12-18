@@ -2047,8 +2047,6 @@ static int ptr_cmp(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-typedef void (*RaskRelinkFn)(void *env, void *node, void *to);
-
 // RK18, RK19: sort by key; inserts and relinks in that order; then every
 // delete. Holding the deletes back means no slot an apply frees is reused by
 // the same apply, a relink never meets a half-deleted node, and an inserted
