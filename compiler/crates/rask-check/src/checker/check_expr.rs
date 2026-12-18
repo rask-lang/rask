@@ -2362,6 +2362,9 @@ impl TypeChecker {
     fn infer_unwrap_expr(&mut self, expr: &Expr) -> Type {
         let ExprKind::Unwrap { expr: inner, message, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
         if let Some(msg) = message {
+            // ER15: the message is built on the way to the panic; a `try`
+            // there would turn the force into an early return.
+            Self::scan_expr_for_try(msg, &|span| TypeError::TryInUnwrapMessage { span }, &mut self.errors);
             let msg_ty = self.infer_expr(msg);
             self.ctx.add_constraint(TypeConstraint::Equal(Type::String, msg_ty, msg.span));
         }

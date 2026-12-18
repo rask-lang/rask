@@ -3436,6 +3436,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix("remove `try`")
                     .with_why("cleanup runs at scope exit, after the function has already decided what it returns — an error raised there has nowhere to go, so ensure ignores it by default and `else |e|` is how you see it [ctrl.ensure/ER3-ER4]")
             }
+            TryInUnwrapMessage { span } => {
+                Diagnostic::error("`try` can't be used inside an unwrap message")
+                    .with_code("E0853")
+                    .with_primary(*span, "this would return early instead of panicking")
+                    .with_help("work the value out before the line, or drop the `try`: `let why = try reason()` then `x! \"lookup failed: {why}\"`")
+                    .with_fix("bind the value first")
+                    .with_why("the message is built only when the `!` fails, on the way to a panic; a `try` that fails there would return from the function instead, so the force would quietly stop being one [type.errors/ER15]")
+            }
             TypeTestOnOptional { shown, binding, span } => {
                 let fix = match binding {
                     Some(n) => format!("{shown}? as {n}"),

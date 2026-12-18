@@ -1543,6 +1543,11 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// type.errors/ER15: the message of `x! "..."` is built on the panic path,
+    /// so a `try` in it would turn the force into an early return.
+    #[error("`try` can't be used inside an unwrap message")]
+    TryInUnwrapMessage { span: Span },
+
     /// `a is i64 as n` on a plain optional, which `a? as n` spells.
     #[error("a type test on an optional is spelled with `?`")]
     TypeTestOnOptional {
@@ -2499,6 +2504,7 @@ impl TypeError {
             | ValueTestWithIs { .. }
             | NegatedAbsenceTest { .. }
             | TryInEnsure { .. }
+            | TryInUnwrapMessage { .. }
             | LegacyWrapperConstructor { .. }
             | PrimitiveTypeCalled { .. }
             | HandleLiteral { .. }
