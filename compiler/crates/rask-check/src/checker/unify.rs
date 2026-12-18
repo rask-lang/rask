@@ -1019,6 +1019,7 @@ impl TypeChecker {
             }
             ContainerElem::NotIterable => Err(TypeError::NotIterable {
                 found: self.nameable(&resolved),
+                channel_end: self.channel_element_type(&resolved).is_some(),
                 span,
             }),
         }

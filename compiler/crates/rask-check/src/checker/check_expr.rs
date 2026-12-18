@@ -3243,12 +3243,12 @@ impl TypeChecker {
                 match &arm.kind {
                     rask_ast::expr::SelectArmKind::Recv { channel, binding } => {
                         let chan_ty = self.infer_expr(channel);
-                        let elem = self.channel_end_element(&chan_ty, "Receiver", channel.span);
+                        let elem = self.channel_end_element(&chan_ty, rask_types::LangItem::Receiver, channel.span);
                         self.define_local(binding.clone(), elem);
                     }
                     rask_ast::expr::SelectArmKind::Send { channel, value } => {
                         let chan_ty = self.infer_expr(channel);
-                        let elem = self.channel_end_element(&chan_ty, "Sender", channel.span);
+                        let elem = self.channel_end_element(&chan_ty, rask_types::LangItem::Sender, channel.span);
                         let value_ty = self.infer_expr(value);
                         let _ = self.unify(&elem, &value_ty, value.span);
                     }
@@ -8135,17 +8135,13 @@ impl TypeChecker {
     /// known yet is pinned to `end<T>` for a fresh `T`: a bare fresh variable
     /// was tied to nothing, so an arm's value stayed unsolved and native had no
     /// type for the select.
-    fn channel_end_element(&mut self, chan_ty: &Type, end: &str, span: Span) -> Type {
+    fn channel_end_element(&mut self, chan_ty: &Type, end: rask_types::LangItem, span: Span) -> Type {
         if let Some(elem) = self.channel_element_type(chan_ty) {
             return elem;
         }
         let elem = self.ctx.fresh_var();
         if matches!(self.ctx.apply(chan_ty), Type::Var(_)) {
-            let args = vec![GenericArg::Type(Box::new(elem.clone()))];
-            let end_ty = match self.types.get_type_id(end) {
-                Some(base) => Type::Generic { base, args },
-                None => Type::UnresolvedGeneric { name: end.to_string(), args },
-            };
+            let end_ty = self.channel_end(end, vec![GenericArg::Type(Box::new(elem.clone()))]);
             let _ = self.unify(chan_ty, &end_ty, span);
         }
         elem
@@ -8459,10 +8455,7 @@ impl TypeChecker {
                     // rx` type-checked on the deferred branch below and then
                     // died in lowering with a type error about the element
                     // (#1067).
-                    _ if matches!(
-                        self.generic_name_of(ty).as_deref(),
-                        Some("Receiver") | Some("Sender") | Some("Channel")
-                    ) => ContainerElem::NotIterable,
+                    _ if self.channel_element_type(ty).is_some() => ContainerElem::NotIterable,
                     // A user generic may implement the iterator protocol, and
                     // its element type isn't readable from here.
                     _ => ContainerElem::Deferred,
@@ -8561,6 +8554,9 @@ impl TypeChecker {
     /// than package state got at. `Shared` covers `Shared.mutex` too — the
     /// strategy is a type argument, not a different type (mem.shared-rack-heap/BX2).
     fn is_sync_box(&self, ty: &Type) -> bool {
+        if self.types.is_channel_end(ty) {
+            return true;
+        }
         let name = match ty {
             Type::Named(id) | Type::Generic { base: id, .. } => self.types.type_name(*id),
             Type::UnresolvedNamed(n) => n.clone(),
@@ -8568,7 +8564,7 @@ impl TypeChecker {
             _ => return false,
         };
         name.starts_with("Atomic")
-            || matches!(name.as_str(), "Shared" | "Channel" | "Sender" | "Receiver")
+            || matches!(name.as_str(), "Shared" | "Channel")
     }
 
     pub(super) fn validate_pending_mutations(&mut self) {

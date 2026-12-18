@@ -1127,7 +1127,9 @@ impl<'a> MirLowerer<'a> {
         if elems.len() != 2 {
             return None;
         }
-        (self.head_name(&elems[0]).as_deref() == Some("Sender")).then_some(which)
+        let is_sender = matches!(&elems[0], rask_types::Type::Generic { base, .. }
+            if self.ctx.type_defs.lang(rask_types::LangItem::Sender) == Some(*base));
+        is_sender.then_some(which)
     }
 
     pub(super) fn resolve_tuple_field(

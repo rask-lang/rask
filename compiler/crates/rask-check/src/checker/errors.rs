@@ -815,6 +815,8 @@ pub enum TypeError {
     #[error("`{found}` can't be iterated")]
     NotIterable {
         found: Type,
+        /// A channel end: asked for its next value, not walked.
+        channel_end: bool,
         span: Span,
     },
     #[error("{operation} requires `unsafe` block")]

@@ -52,14 +52,12 @@ impl TypeChecker {
     /// or `Channel<T>`. `None` for anything else.
     pub(super) fn channel_element_type(&self, ty: &Type) -> Option<Type> {
         let applied = self.ctx.apply(ty);
-        let (name, args) = match &applied {
-            Type::Generic { base, args } => (self.types.type_name(*base), args.as_slice()),
-            Type::UnresolvedGeneric { name, args } => (name.clone(), args.as_slice()),
+        let args = match &applied {
+            Type::Generic { args, .. } if self.types.is_channel_end(&applied) => args,
+            // `Channel` has no declaration: the checker can only spell it.
+            Type::UnresolvedGeneric { name, args } if name == "Channel" => args,
             _ => return None,
         };
-        if !matches!(name.as_str(), "Receiver" | "Sender" | "Channel") {
-            return None;
-        }
         match args.first() {
             Some(GenericArg::Type(t)) => Some(self.resolve_named(t)),
             _ => None,
@@ -1553,8 +1551,9 @@ impl TypeChecker {
             Type::UnresolvedNamed(name) if name == "Random" => {
                 self.resolve_rng_method(&method, &args, &ret, call_node, span)
             }
-            // Shared<T>, Sender<T>, Receiver<T>, Channel<T>
-            Type::UnresolvedGeneric { name, args: type_args } if matches!(name.as_str(), "Shared" | "Sender" | "Receiver" | "Channel") => {
+            // Shared<T>, Channel<T>. The channel ends are declared, so they
+            // resolve as any declared generic does.
+            Type::UnresolvedGeneric { name, args: type_args } if matches!(name.as_str(), "Shared" | "Channel") => {
                 self.resolve_concurrency_generic_method(name, &type_args, &method, &args, &ret, call_node, span)
             }
             // `Channel.buffered(n)` / `.unbuffered()` with no explicit `<T>`.
@@ -2624,9 +2623,19 @@ impl TypeChecker {
     }
 
     /// `(Sender<T>, Receiver<T>)`, what a channel constructor hands back.
-    fn channel_ends(inner_args: &[GenericArg]) -> Type {
-        let end = |name: &str| Type::UnresolvedGeneric { name: name.to_string(), args: inner_args.to_vec() };
-        Type::Tuple(vec![end("Sender"), end("Receiver")])
+    fn channel_ends(&self, inner_args: &[GenericArg]) -> Type {
+        let end = |item| self.channel_end(item, inner_args.to_vec());
+        Type::Tuple(vec![end(rask_types::LangItem::Sender), end(rask_types::LangItem::Receiver)])
+    }
+
+    /// `Sender<T>` or `Receiver<T>` as stdlib/async.rk declares it, whether or
+    /// not the program imported the name. `Channel` is declared beside them,
+    /// so naming it pulled them in; `Type::Error` would mean it didn't.
+    pub(super) fn channel_end(&self, item: rask_types::LangItem, args: Vec<GenericArg>) -> Type {
+        match self.types.lang(item) {
+            Some(base) => Type::Generic { base, args },
+            None => Type::Error,
+        }
     }
 
     pub(super) fn resolve_concurrency_generic_method(
@@ -2639,24 +2648,6 @@ impl TypeChecker {
         call_node: Option<NodeId>,
         span: Span,
     ) -> Result<bool, TypeError> {
-        // What `Sender` and `Receiver` declare in stdlib/async.rk. `Shared`
-        // is the compiler's (its strategy decides what a call means,
-        // conc.sync/SH2), and the retired box names are only here to be
-        // rejected with a pointer to it.
-        if matches!(type_name, "Sender" | "Receiver") {
-            let targs: Vec<Type> = type_args
-                .iter()
-                .map(|a| match a {
-                    GenericArg::Type(t) => (**t).clone(),
-                })
-                .collect();
-            let self_ty = Type::UnresolvedGeneric { name: type_name.to_string(), args: type_args.to_vec() };
-            if let Some(answer) =
-                self.resolve_declared_stdlib_method(type_name, &self_ty, &targs, method, args, ret, call_node, span)
-            {
-                return answer;
-            }
-        }
         // Extract inner type T from generic args
         let inner_type = if let Some(GenericArg::Type(t)) = type_args.first() {
             *t.clone()
@@ -2737,25 +2728,17 @@ impl TypeChecker {
                 };
                 self.unify(ret, &shared_ty, span)
             }
-            // Sender<T>.clone() -> Sender<T>
-            ("Sender", "clone") if args.is_empty() => {
-                let sender_ty = Type::UnresolvedGeneric {
-                    name: "Sender".to_string(),
-                    args: inner_args.clone(),
-                };
-                self.unify(ret, &sender_ty, span)
-            }
             // `Channel` is only where a channel's two ends come from: there is
             // no type to declare, so its two constructors are answered here.
             // Declared as a struct, native lowering stopped seeing the
             // constructor and sent on a null handle.
             ("Channel", "buffered") if args.len() == 1 => {
                 let _ = self.unify(&args[0], &Type::U64, span);
-                let ends = Self::channel_ends(&inner_args);
+                let ends = self.channel_ends(&inner_args);
                 self.unify(ret, &ends, span)
             }
             ("Channel", "unbuffered") if args.is_empty() => {
-                let ends = Self::channel_ends(&inner_args);
+                let ends = self.channel_ends(&inner_args);
                 self.unify(ret, &ends, span)
             }
             // Written `Shared.new(0)` the element type comes from the value, so
@@ -2974,7 +2957,7 @@ impl TypeChecker {
                 };
                 Some(self.resolve_atomic_method(payload, method, args, ret, call_node, span))
             }
-            "Shared" | "Sender" | "Receiver" | "Channel" if !type_args.is_empty() => {
+            "Shared" | "Channel" if !type_args.is_empty() => {
                 Some(self.resolve_concurrency_generic_method(type_name, type_args, method, args, ret, call_node, span))
             }
             name if matches!(name, "Instant" | "Duration" | "TcpListener" | "TcpConnection" | "Response" | "Request" | "Shared")
