@@ -379,8 +379,13 @@ pub fn rewrite_expr(expr: &mut Expr, r: &mut impl Rewrite) {
 
         ExprKind::Try { expr: inner }
         | ExprKind::Take { place: inner }
-        | ExprKind::IsPresent { expr: inner, .. }
-        | ExprKind::Unwrap { expr: inner, .. } => rewrite_expr(inner, r),
+        | ExprKind::IsPresent { expr: inner, .. } => rewrite_expr(inner, r),
+        ExprKind::Unwrap { expr: inner, message, .. } => {
+            rewrite_expr(inner, r);
+            if let Some(m) = message {
+                rewrite_expr(m, r);
+            }
+        }
 
         ExprKind::Cast { expr: inner, ty } => {
             rewrite_expr(inner, r);

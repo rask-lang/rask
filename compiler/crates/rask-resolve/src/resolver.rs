@@ -3006,8 +3006,11 @@ impl Resolver {
                 self.resolve_expr(&clause.body);
                 self.scopes.pop();
             }
-            ExprKind::Unwrap { expr: inner, .. } => {
+            ExprKind::Unwrap { expr: inner, message, .. } => {
                 self.resolve_expr(inner);
+                if let Some(m) = message {
+                    self.resolve_expr(m);
+                }
             }
             ExprKind::NullCoalesce { value, default } => {
                 self.resolve_expr(value);

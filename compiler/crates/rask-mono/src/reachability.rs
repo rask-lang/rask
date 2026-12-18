@@ -1775,8 +1775,9 @@ impl<'a> Monomorphizer<'a> {
                 // ER15: `r!` panics *using* the error's `message()`, a body
                 // nothing in the source names (#1009). Only when no custom
                 // message was written: `r! "msg"` says what to print.
-                if message.is_none() {
-                    self.queue_error_messages(e.id);
+                match message {
+                    Some(m) => self.visit_expr(m),
+                    None => self.queue_error_messages(e.id),
                 }
                 self.visit_expr(e)
             }

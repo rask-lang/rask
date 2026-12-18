@@ -1302,8 +1302,11 @@ impl TypeChecker {
                 kids.extend(args.iter().map(|a| &a.expr));
             }
             EK::Field { object, .. } | EK::OptionalField { object, .. } => kids.push(object),
+            EK::Unwrap { expr: inner, message, .. } => {
+                kids.push(inner);
+                kids.extend(message.iter().map(|m| m.as_ref()));
+            }
             EK::IsPresent { expr: inner, .. }
-            | EK::Unwrap { expr: inner, .. }
             | EK::Cast { expr: inner, .. }
             | EK::Convert { expr: inner, .. }
             | EK::IsPattern { expr: inner, .. } => kids.push(inner),

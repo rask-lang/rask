@@ -2360,7 +2360,11 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_unwrap_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::Unwrap { expr: inner, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::Unwrap { expr: inner, message, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
+        if let Some(msg) = message {
+            let msg_ty = self.infer_expr(msg);
+            self.ctx.add_constraint(TypeConstraint::Equal(Type::String, msg_ty, msg.span));
+        }
         let ty = {
             let inner_ty = self.infer_expr(inner);
             let resolved = self.settle_number(&inner_ty);

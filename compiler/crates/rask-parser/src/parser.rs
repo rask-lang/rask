@@ -4143,17 +4143,7 @@ impl Parser {
             TokenKind::String(s, positions) => {
                 self.advance();
                 let str_span = self.span(start, self.tokens[self.pos - 1].span.end);
-                // `}` alone matters too: it closes nothing. An `@message`
-                // template is read even without braces, since a raw one is an
-                // error either way.
-                if s.contains('{') || s.contains('}') || self.in_message_template {
-                    match self.parse_string_interpolation(&s, &positions, str_span) {
-                        Some(segments) => Ok(Expr { id: self.next_id(), kind: ExprKind::StringInterp(segments), span: str_span }),
-                        None => Ok(Expr { id: self.next_id(), kind: ExprKind::String(s), span: str_span }),
-                    }
-                } else {
-                    Ok(Expr { id: self.next_id(), kind: ExprKind::String(s), span: str_span })
-                }
+                Ok(self.string_literal(&s, &positions, str_span))
             }
             TokenKind::Bytes(b) => {
                 self.advance();
@@ -5001,7 +4991,7 @@ impl Parser {
                     let msg_token = self.advance().clone();
                     end = msg_token.span.end;
                     if let TokenKind::String(s, positions) = &msg_token.kind {
-                        Some(self.fixed_text(s, positions, msg_token.span, "an unwrap message"))
+                        Some(Box::new(self.string_literal(s, positions, msg_token.span)))
                     } else {
                         None
                     }
@@ -5972,8 +5962,8 @@ impl Parser {
         }
     }
 
-    /// The text of a string literal that can't interpolate: a pattern, or an
-    /// unwrap message. Braces read as they do in any other string, so `"\\{"`
+    /// The text of a string literal that can't interpolate: a pattern, a test
+    /// name. Braces read as they do in any other string, so `"\\{"`
     /// is one brace here too, and a hole is an error rather than text.
     fn fixed_text(&mut self, s: &str, positions: &StrPositions, span: Span, what: &str) -> String {
         if !s.contains('{') && !s.contains('}') {
@@ -6005,6 +5995,22 @@ impl Parser {
             }
         }
         text
+    }
+
+    /// A string literal as an expression: plain text, or segments when it
+    /// interpolates.
+    fn string_literal(&mut self, s: &str, positions: &StrPositions, str_span: Span) -> Expr {
+        // `}` alone matters too: it closes nothing. An `@message` template is
+        // read even without braces, since a raw one is an error either way.
+        let kind = if s.contains('{') || s.contains('}') || self.in_message_template {
+            match self.parse_string_interpolation(s, positions, str_span) {
+                Some(segments) => ExprKind::StringInterp(segments),
+                None => ExprKind::String(s.to_string()),
+            }
+        } else {
+            ExprKind::String(s.to_string())
+        };
+        Expr { id: self.next_id(), kind, span: str_span }
     }
 
     /// `format`'s template, parsed as any string is but with `{}` and `{0}`

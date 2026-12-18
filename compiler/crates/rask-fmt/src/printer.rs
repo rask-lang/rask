@@ -2117,7 +2117,7 @@ impl<'a> Printer<'a> {
                 self.emit("!");
                 if let Some(msg) = message {
                     self.emit(" ");
-                    self.emit(&format!("\"{}\"", msg));
+                    self.format_expr(msg);
                 }
             }
             ExprKind::NullCoalesce { value, default } => {

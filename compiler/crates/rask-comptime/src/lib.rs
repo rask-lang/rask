@@ -1756,7 +1756,10 @@ impl ComptimeInterpreter {
                             _ => "unwrapped none".to_string(),
                         };
                         let text = match message {
-                            Some(m) => format!("{m}: {what}"),
+                            Some(m) => match self.eval_expr(m)? {
+                                ComptimeValue::String(m) => format!("{m}: {what}"),
+                                _ => what,
+                            },
                             None => what,
                         };
                         return Err(ComptimeError::Panic(text));

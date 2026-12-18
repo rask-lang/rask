@@ -157,7 +157,8 @@ pub enum ExprKind {
     /// Unwrap expression (postfix !) - panics if None/Err
     Unwrap {
         expr: Box<Expr>,
-        message: Option<String>,
+        /// `x! "msg {v}"`: a string expression, built only when it panics.
+        message: Option<Box<Expr>>,
         /// The `!` itself: where a panic from it is reported (ctrl.panic/S6).
         /// The node's span starts at the operand, which on a multi-line call
         /// is several lines up, and on `a()!.b()!` is the same for both.

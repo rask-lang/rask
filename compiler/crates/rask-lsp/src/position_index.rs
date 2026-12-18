@@ -246,8 +246,11 @@ fn visit_expr(expr: &Expr, index: &mut PositionIndex) {
         ExprKind::IsPresent { expr: e, .. } => {
             visit_expr(e, index);
         }
-        ExprKind::Unwrap { expr: e, .. } => {
+        ExprKind::Unwrap { expr: e, message, .. } => {
             visit_expr(e, index);
+            if let Some(m) = message {
+                visit_expr(m, index);
+            }
         }
         ExprKind::NullCoalesce { value, default } => {
             visit_expr(value, index);
