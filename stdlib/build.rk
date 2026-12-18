@@ -2,8 +2,8 @@
 
 // What a build script's `func build(ctx: BuildContext)` gets (struct.build).
 // `rask build` compiles the script with a small driver that calls
-// `BuildContext.run_script`, and runs it on rask-miri. What the script asks the link to do
-// comes back as `run_script`'s result.
+// `BuildContext.run_script` and runs it on rask-miri. What the script asks
+// the link to do comes back as `run_script`'s result.
 //
 // The spec's fuller shape (a `Target` with arch/os/env, `ProfileInfo`,
 // `features`, `compile_c` taking options) isn't implemented yet; this
@@ -13,7 +13,8 @@ import fs
 import os
 // Workaround (#2347): `os.Command.new` in a stdlib body resolves against
 // the user program's imports, so the types are imported by name.
-import os.{Command, Stdio}
+import os.Command
+import os.Stdio
 import digest
 import hex
 import sync.Shared
@@ -84,10 +85,18 @@ extend BuildContext {
         script(ctx) catch e => return "error\n{e.message()}"
         mut lines: Vec<string> = ["ok"]
         with ctx.record.read() as r {
-            for l in r.libraries { lines.push("lib\t{l}") }
-            for s in r.search_paths { lines.push("search\t{s}") }
-            for o in r.objects { lines.push("object\t{o}") }
-            for d in r.dependencies { lines.push("dep\t{d}") }
+            for l in r.libraries {
+                lines.push("lib\t{l}")
+            }
+            for s in r.search_paths {
+                lines.push("search\t{s}")
+            }
+            for o in r.objects {
+                lines.push("object\t{o}")
+            }
+            for d in r.dependencies {
+                lines.push("dep\t{d}")
+            }
         }
         return lines.join("\n")
     }
