@@ -48,6 +48,19 @@ func swap_then_report(k: i64) -> i64 {
     return s.items[0]
 }
 func forward(mutate g: Grow) -> i64 { return viaany(mutate g) }
+struct Fresh { items: Vec<i64>, n: i64 }
+Fresh implements Src {
+    func pull(mutate self) -> i64 {
+        mut fresh: Vec<i64> = Vec.new()
+        fresh.push(self.n)
+        self.items = fresh
+        self.n += 1
+        return self.n
+    }
+}
+func forward_fresh(mutate f: Fresh) -> i64 { return viaany(mutate f) }
+func forward_bump(mutate s: string) { bumped(mutate s) }
+func forward_generic<T: Bump>(mutate x: T) { bumped(mutate x) }
 
 test "field" {
     mut h = Holder(g: Grow(items: Vec.new(), n: 0), tag: 7)
@@ -118,4 +131,25 @@ test "scalar and string" {
     mut s = "hi"
     bumped(mutate s)
     assert s == "hi!"
+}
+// A forwarder that is inlined still writes its caller's storage: the lend
+// inside it points at the parameter, not at a copy of it.
+test "forwarded element whose field is replaced" {
+    mut v: Vec<Fresh> = Vec.new()
+    v.push(Fresh(items: Vec.new(), n: 0))
+    forward_fresh(mutate v[0])
+    forward_fresh(mutate v[0])
+    assert v[0].n == 2
+    assert v[0].items[0] == 1
+}
+test "forwarded string and generic" {
+    mut s = "ab"
+    forward_bump(mutate s)
+    assert s == "ab!"
+    forward_generic(mutate s)
+    assert s == "ab!!"
+    mut ks: Vec<i64> = Vec.new()
+    ks.push(1)
+    forward_generic(mutate ks[0])
+    assert ks[0] == 11
 }

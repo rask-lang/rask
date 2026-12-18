@@ -191,6 +191,14 @@ fn param_aliases(f: &MirFunction) -> HashMap<LocalId, usize> {
                     }
                     continue;
                 }
+                // A lend's data pointer is the lent storage, so a call that
+                // writes through the lend writes the parameter.
+                if let MirStmtKind::InterfaceLend { dst, addr: MirOperand::Local(a), .. } = &s.kind {
+                    if let Some(&i) = alias.get(a) {
+                        changed |= alias.insert(*dst, i).is_none();
+                    }
+                    continue;
+                }
                 let MirStmtKind::Assign { dst, rvalue } = &s.kind else { continue };
                 let src = match rvalue {
                     MirRValue::Use(MirOperand::Local(id)) => *id,
@@ -272,15 +280,25 @@ pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<String, std
                     // Every statement that hands arguments to a callee. A
                     // closure or an interface method has no body here to
                     // inspect, so it is an unknown callee.
-                    let (callee, args) = match &s.kind {
-                        MirStmtKind::Call { func, args, .. } => (Some(func.name.as_str()), args),
-                        MirStmtKind::ClosureCall { args, .. }
-                        | MirStmtKind::InterfaceCall { args, .. } => (None, args),
+                    let (callee, args, receiver) = match &s.kind {
+                        MirStmtKind::Call { func, args, .. } => (Some(func.name.as_str()), args, None),
+                        MirStmtKind::ClosureCall { args, .. } => (None, args, None),
+                        // The receiver too: a `mutate self` method writes
+                        // through it, and a lent one is the caller's storage.
+                        MirStmtKind::InterfaceCall { args, interface_object, .. } => {
+                            (None, args, Some(*interface_object))
+                        }
                         _ => continue,
                     };
-                    for (j, arg) in args.iter().enumerate() {
-                        let MirOperand::Local(id) = arg else { continue };
-                        let Some(&i) = alias.get(id) else { continue };
+                    // Positions matter for a known callee; the receiver only
+                    // comes with an unknown one, so it needs none.
+                    let args = args.iter().map(|a| match a {
+                        MirOperand::Local(id) => Some(*id),
+                        _ => None,
+                    });
+                    for (j, id) in args.enumerate().chain(receiver.map(|r| (usize::MAX, Some(r)))) {
+                        let Some(id) = id else { continue };
+                        let Some(&i) = alias.get(&id) else { continue };
                         if !pointer_shaped(&f.params[i].ty) {
                             continue;
                         }

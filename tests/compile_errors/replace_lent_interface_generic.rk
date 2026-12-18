@@ -6,7 +6,7 @@
 // type.interfaces/TR18 through a generic: `reset` alone is fine, and so is
 // calling it with a concrete type. With `T = any Src` its `x = y` replaces the
 // caller's value with another type's, so the call is refused at the instance
-// (E0325). Swapping the contents through the methods compiles.
+// (E0323). Swapping the contents through the methods compiles.
 
 interface Src {
     func pull(mutate self) -> i64
@@ -21,7 +21,7 @@ func reset<T>(mutate x: T, take y: T) {
 }
 
 func via_generic(mutate s: any Src) {
-    // ERROR: the instance replaces what this call lends it [E0325]
+    // ERROR: the instance replaces what this call lends it [E0323]
     reset(mutate s, Tiny(k: 1) as any Src)
 }
 

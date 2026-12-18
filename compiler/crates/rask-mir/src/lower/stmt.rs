@@ -158,7 +158,11 @@ impl<'a> MirLowerer<'a> {
     fn note_lent_replacement(&mut self, target: &Expr, at: rask_ast::Span) {
         let ExprKind::Ident(name) = &target.kind else { return };
         let Some((id, ty)) = self.locals.get(name).cloned() else { return };
-        if !matches!(ty, MirType::InterfaceObject { .. }) || !self.builder.mutate_param(id) {
+        if !matches!(ty, MirType::InterfaceObject { .. }) {
+            return;
+        }
+        let captured = self.lent_captures.contains(name);
+        if !captured && !self.builder.mutate_param(id) {
             return;
         }
         let shown = self
@@ -166,7 +170,12 @@ impl<'a> MirLowerer<'a> {
             .lookup_raw_type(target.id)
             .map(|t| self.ctx.type_defs.display_type_names(&t).to_string())
             .unwrap_or_else(|| "any".to_string());
-        self.builder.note_lent_replacement(crate::LentReplacement { param: name.clone(), ty: shown, at });
+        let replacement = crate::LentReplacement { param: name.clone(), ty: shown, at };
+        if captured {
+            self.captured_lent_replacements.push(replacement);
+        } else {
+            self.builder.note_lent_replacement(replacement);
+        }
     }
 
     /// Strip derefs that are borrows through a transparent `Owned`, leaving a

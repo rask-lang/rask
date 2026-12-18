@@ -502,7 +502,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     "`{}` replaces its `mutate` parameter `{}`, and this call lends it an `{}`",
                     func, param, ty
                 ))
-                .with_code("E0325")
+                .with_code("E0323")
                 .with_primary(self.span, format!("`{}` gets an `{}` here", param, ty))
                 .with_secondary(*at, format!("a whole new value for `{}`, in `{}`", param, func))
                 .with_fix(format!("pass the concrete value instead of an `{}`, or have `{}` return the new value", ty, func))
