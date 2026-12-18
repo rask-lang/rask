@@ -114,6 +114,15 @@ pub fn stdlib_entries() -> &'static [StdlibEntry] {
 /// takes nothing from here but the symbol and the registers.
 pub fn declared_entries() -> Vec<Result<StdlibEntry, String>> {
     let reg = rask_stdlib::StubRegistry::load();
+    let fieldless_enums: Vec<String> = rask_stdlib::StubRegistry::all_type_decls()
+        .into_iter()
+        .filter_map(|d| match d.kind {
+            rask_ast::decl::DeclKind::Enum(e) if e.variants.iter().all(|v| v.fields.is_empty()) => {
+                Some(e.name)
+            }
+            _ => None,
+        })
+        .collect();
     let mut names: Vec<&str> = reg.type_names().collect();
     names.sort_unstable();
     let mut out = Vec::new();
@@ -134,6 +143,7 @@ pub fn declared_entries() -> Vec<Result<StdlibEntry, String>> {
                     runtime_args: m.runtime_args.as_deref(),
                 },
                 native,
+                &fieldless_enums,
             ));
         }
     }
@@ -153,6 +163,7 @@ pub fn declared_entries() -> Vec<Result<StdlibEntry, String>> {
                 runtime_args: None,
             },
             native,
+            &fieldless_enums,
         ));
     }
     out
@@ -171,7 +182,11 @@ struct NativeSig<'a> {
     runtime_args: Option<&'a [rask_stdlib::RuntimeArg]>,
 }
 
-fn declared_entry(m: NativeSig<'_>, native: &rask_stdlib::NativeDecl) -> Result<StdlibEntry, String> {
+fn declared_entry(
+    m: NativeSig<'_>,
+    native: &rask_stdlib::NativeDecl,
+    fieldless_enums: &[String],
+) -> Result<StdlibEntry, String> {
     use rask_ast::ty::TypeExpr;
     use rask_stdlib::NativeReturn;
 
@@ -253,15 +268,6 @@ fn declared_entry(m: NativeSig<'_>, native: &rask_stdlib::NativeDecl) -> Result<
         .map(|(i, _)| position(i))
         .collect::<Result<_, _>>()?;
     // Parameters declared as a stdlib enum with no payloads cross as the tag.
-    let fieldless_enums: Vec<String> = rask_stdlib::StubRegistry::all_type_decls()
-        .into_iter()
-        .filter_map(|d| match d.kind {
-            rask_ast::decl::DeclKind::Enum(e) if e.variants.iter().all(|v| v.fields.is_empty()) => {
-                Some(e.name)
-            }
-            _ => None,
-        })
-        .collect();
     let mut tags = 0u8;
     for (i, (_, ty)) in m.params.iter().enumerate() {
         if ty.bare_name().is_some_and(|n| fieldless_enums.iter().any(|e| e == n)) {
