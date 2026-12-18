@@ -424,6 +424,7 @@ go down.
 | [lone_brace_in_string.rk](lone_brace_in_string.rk) | `"hello {name"`, `"'}'"`, `"hello {}"` outside `format`, a hole in a match pattern or an `x! "…"` message (E0100). `{{`, which is not the escape, in a string or a `format` template; a raw string as a `format` or `@message` template; a test name with a lone brace. A brace that belongs to no interpolation; literal braces are written `\{` and `\}`, and raw strings do not interpolate. These used to pass through as text |
 | [closure_reads_mutated_receiver.rk](closure_reads_mutated_receiver.rk) | `v.remove_where(\|x\| x < v.len())`: the closure reads `v` while the call has it lent for writing (E0320) |
 | [closure_carries_uncloneable.rk](closure_carries_uncloneable.rk) | A returned closure carrying an `any Displayable` (E0976); cloning the closure would have to clone it |
+| [bitwise_mixing.rk](bitwise_mixing.rk) | `1 << bits - 1`, `a \| b & m`, `a & 0xff + b`, `a << 2 >> 1` (E0100). A bitwise operator beside arithmetic or a different bitwise one needs parentheses; the wrong reading gave a wrong number, not an error |
 
 ## Running Tests
 

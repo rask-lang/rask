@@ -530,6 +530,21 @@ impl BinOp {
         }
     }
 
+    /// `&` `|` `^` `<<` `>>`.
+    pub fn is_bitwise(self) -> bool {
+        matches!(self, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr)
+    }
+
+    /// Whether `self` with `other` as a direct operand needs parentheses
+    /// written (type.operators/P5): a bitwise operator beside an arithmetic
+    /// one, or beside a different bitwise one. `1 << n - 1` and `a | b & m`
+    /// are errors; `a | b | c` and `a + b * c` aren't.
+    pub fn mixes_with(self, other: BinOp) -> bool {
+        let arith = |o: BinOp| matches!(o, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod);
+        let numeric = |o: BinOp| arith(o) || o.is_bitwise();
+        numeric(self) && numeric(other) && self != other && (self.is_bitwise() || other.is_bitwise())
+    }
+
     /// Comparisons don't chain: `a < b < c` is an error, so one nested in
     /// another always keeps its parentheses.
     pub fn is_comparison(self) -> bool {

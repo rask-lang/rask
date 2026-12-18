@@ -4053,10 +4053,25 @@ impl Parser {
                 }
 
                 let op_tok = self.current_kind().clone();
+                let op_span = self.current().span;
                 let op = self.parse_binop()?;
                 self.skip_newlines();
+                let rhs_start = self.current().span.start;
                 let rhs = self.parse_expr_bp(r_bp)?;
                 let end = rhs.span.end;
+                // P5: there is no paren node, but a parenthesized operand's
+                // span starts after its `(`, so an operand that starts where
+                // its side of the operator does was written bare.
+                let bare = |e: &Expr, at: usize| match &e.kind {
+                    ExprKind::Binary { op, .. } if e.span.start == at => Some(*op),
+                    _ => None,
+                };
+                if let Some(inner) = bare(&lhs, start).filter(|i| op.mixes_with(*i)) {
+                    return Err(mixed_operators(op_span, inner, op, true));
+                }
+                if let Some(inner) = bare(&rhs, rhs_start).filter(|i| op.mixes_with(*i)) {
+                    return Err(mixed_operators(op_span, inner, op, false));
+                }
                 lhs = Expr {
                     id: self.next_id(),
                     kind: ExprKind::Binary { op, left: Box::new(lhs), right: Box::new(rhs) },
@@ -6485,6 +6500,28 @@ fn starts_an_expression(kind: &TokenKind) -> bool {
             | TokenKind::Break
             | TokenKind::Continue
     )
+}
+
+/// P5: `outer` has `inner` as a bare operand, on its left or its right, and
+/// one of the two is bitwise. The message shows both groupings, so the fix is
+/// one copy.
+fn mixed_operators(span: Span, inner: BinOp, outer: BinOp, inner_on_left: bool) -> ParseError {
+    let (i, o) = (inner.symbol(), outer.symbol());
+    let (written, other) = if inner_on_left {
+        (format!("(a {i} b) {o} c"), format!("a {i} (b {o} c)"))
+    } else {
+        (format!("a {o} (b {i} c)"), format!("(a {o} b) {i} c"))
+    };
+    ParseError {
+        span,
+        message: format!("`{i}` and `{o}` together need parentheses"),
+        hint: Some(format!("this reads as `{written}`; write that, or `{other}` if you meant it")),
+        why: Some(
+            "where bitwise operators rank against arithmetic and each other differs between \
+             languages, so Rask makes the grouping visible [type.operators/P5]"
+                .to_string(),
+        ),
+    }
 }
 
 /// The six operators P2 refuses to chain: ordering and equality.
