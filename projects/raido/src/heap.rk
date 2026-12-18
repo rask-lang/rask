@@ -684,7 +684,7 @@ extend GcHeap {
         if !v.is_ref() {
             return v
         }
-        return Value(tag: TAG_REF | self.objs[v.bits].gen << 8, bits: v.bits)
+        return Value(tag: TAG_REF | (self.objs[v.bits].gen << 8), bits: v.bits)
     }
 
     func import(self, v: Value) -> Value or HeapError {

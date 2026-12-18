@@ -183,19 +183,19 @@ extend Reader {
     func u16(mutate self) -> i64 or SnapshotError {
         let lo = try self.u8()
         let hi = try self.u8()
-        return lo | hi << 8
+        return lo | (hi << 8)
     }
 
     func u32(mutate self) -> i64 or SnapshotError {
         let lo = try self.u16()
         let hi = try self.u16()
-        return lo | hi << 16
+        return lo | (hi << 16)
     }
 
     func i64(mutate self) -> i64 or SnapshotError {
         let lo = try self.u32()
         let hi = try self.u32()
-        return lo | hi << 32
+        return lo | (hi << 32)
     }
 
     // Refs come back as object numbers, which are also the new slots.
