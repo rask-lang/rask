@@ -101,7 +101,7 @@ Target: 90%+ coverage of each compiler phase.
 
 Tests embedded in spec markdown files using annotations. Implemented in `rask-spec-test`.
 
-**Differential testing:** `run` tests execute through both the tree-walk interpreter and native compilation (mono → MIR → Cranelift → binary). Output from both paths is compared against the expected value. Any divergence between interpreter and codegen is a backend bug. The interpreter acts as the oracle — it's simpler and closer to correct for basic operations.
+**Differential testing:** `run` tests execute through both the MIR interpreter (`rask run --interp`) and native compilation (mono → MIR → Cranelift → binary). Output from both paths is compared against the expected value. Any divergence between the two is a backend bug. Both legs share lowering, so a MIR lowering bug shows up in both; the expected value is what catches it.
 
 Annotations:
 - `<!-- test: parse -->` — Must parse successfully
@@ -111,8 +111,7 @@ Annotations:
   `lex`, `parse`, `resolve`, `typecheck`, `ownership`, or `unbuilt` when the rule
   is specified and the check isn't written yet. The stage is required: without
   one, "fails somewhere" is satisfied by a fragment naming undefined symbols
-- `<!-- test: run | expected -->` — Run via interpreter + native, verify output matches
-- `<!-- test: run-interp | expected -->` — Interpreter only (escape hatch for unimplemented codegen)
+- `<!-- test: run | expected -->` — Run via MIR interpreter + native, verify output matches
 - `<!-- test: skip -->` — Don't test
 - `<!-- test: pending -->` — Canon syntax the compiler hasn't implemented yet. Expected to fail; if it *passes*, the test fails and tells you to promote the annotation. Use this instead of `skip` when the block is right and the compiler is behind, so the docs can lead the implementation without going quietly stale
 
@@ -160,8 +159,7 @@ Summary includes native stats:
 | **S2: Single responsibility** | Each block tests one concept |
 | **S3: Run on spec edit** | Auto-run via hook when specs change |
 | **S4: Staleness warnings** | Warn if spec dependencies changed |
-| **S5: Differential by default** | `run` tests exercise both interpreter and codegen |
-| **S6: Escape hatch** | `run-interp` for features codegen doesn't support yet |
+| **S5: Differential by default** | `run` tests exercise both the MIR interpreter and codegen |
 
 Command: `rask test-specs specs/`
 
@@ -254,8 +252,8 @@ tests/e2e/
 
 **Interpreter vs Compiled:**
 
-Rask has a tree-walk interpreter (already implemented) for fast testing and a compiler for full validation:
-- **Interpreter**: Fast iteration, no codegen, useful for parser/type-checker validation
+Rask has a MIR interpreter (`rask run --interp`) for fast testing and a compiler for full validation:
+- **Interpreter**: Fast iteration, no codegen or linking; runs MIR against the C runtime
 - **Compiler**: Full pipeline including codegen, linking, optimization
 
 E2E tests run in both modes to ensure consistency.
@@ -294,7 +292,7 @@ fn test_hello_world() {
 | **E1: Full execution** | Compile + link + run |
 | **E2: Observable behavior** | Check stdout, stderr, exit code, files |
 | **E3: Realistic programs** | Multi-file, with stdlib usage |
-| **E4: Both modes** | Test compiled binary AND interpreter (tree-walk interpreter for fast iteration) |
+| **E4: Both modes** | Test compiled binary AND interpreter (MIR interpreter for fast iteration) |
 
 Categories:
 - Basic features (variables, functions, control flow)

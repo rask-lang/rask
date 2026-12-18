@@ -116,7 +116,7 @@ while IFS= read -r md; do
         /^<!-- tour: *[a-z]+ *-->[ \t]*$/ { marker = $0; next }
         /^```rask/ {
             verified = 0
-            if (marker ~ /test: *(compile|run|run-interp)/) verified = 1
+            if (marker ~ /test: *(compile|run)/) verified = 1
             if (tour == 1 && marker ~ /^<!-- tour:/) verified = 1
             infence = 1
             marker = ""

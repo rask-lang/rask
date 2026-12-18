@@ -1755,7 +1755,6 @@ dependencies = [
  "rask-compiler",
  "rask-desugar",
  "rask-diagnostics",
- "rask-interp",
  "rask-lexer",
  "rask-parser",
  "rask-resolve",

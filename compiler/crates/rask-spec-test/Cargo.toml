@@ -13,6 +13,5 @@ rask-desugar = { path = "../rask-desugar" }
 rask-resolve = { path = "../rask-resolve" }
 rask-check = { path = "../rask-check" }
 rask-stdlib = { path = "../rask-stdlib" }
-rask-interp = { path = "../rask-interp" }
 rask-compiler = { path = "../rask-compiler" }
 rask-diagnostics = { path = "../rask-diagnostics" }

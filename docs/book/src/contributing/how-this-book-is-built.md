@@ -102,10 +102,9 @@ ever up for debate.
 A chapter describes the language as it's designed. A bug in one backend is a bug, not a
 smaller language, and it never decides what a page is allowed to teach.
 
-When the two backends disagree the interpreter is the reference, so a block that runs
-correctly there is correct. Mark it `<!-- test: run-interp | expected -->`, which exists
-for this, and file the native gap. The block stays verified, the chapter stays honest,
-and the marker is what the fix later deletes.
+When a correct block fails on a backend, file the gap and mark the block
+`<!-- test: pending -->`. The runner expects it to fail and tells you when it starts
+passing, the chapter stays honest, and the marker is what the fix later deletes.
 
 What this rules out is quietly teaching less. The scoped-access chapter dropped recursive `Heap`
 for a day because the recursive case doesn't lower on native ([#1234]), and what the page

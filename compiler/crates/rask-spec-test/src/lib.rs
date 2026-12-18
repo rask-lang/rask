@@ -18,7 +18,6 @@
 //! - `<!-- test: parse-fail -->` - Must fail to parse
 //! - `<!-- test: skip -->` - Don't test this block
 //! - `<!-- test: run | expected -->` - Run via interpreter + native, verify output
-//! - `<!-- test: run-interp | expected -->` - Run via interpreter only (codegen escape hatch)
 //! - (no annotation) - Skipped by default
 //! - `<!-- surface -->` - A stdlib spec's promised declarations (see [`surface`]);
 //!   must parse, and the stdlib coverage gate compares it against `stdlib/*.rk`
@@ -30,4 +29,4 @@ pub mod surface;
 
 pub use deps::{check_staleness, extract_deps, SpecDeps, StalenessWarning};
 pub use extract::{extract_tests, has_rk_tests, skipped, Expectation, FailStage, SpecTest};
-pub use runner::{run_test, run_test_with_config, run_rk_package, run_rk_test_file, NativeResult, RkTestResult, RunConfig, TestResult, TestSummary};
+pub use runner::{run_test_with_config, run_rk_package, run_rk_test_file, NativeResult, RkTestResult, RunConfig, TestResult, TestSummary};

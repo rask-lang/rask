@@ -19,16 +19,15 @@ pub fn cmd_test_specs(path: Option<&str>) {
         process::exit(1);
     }
 
-    // Find the rask binary for native compilation tests.
-    // Use current executable since we ARE the rask binary.
-    let rask_binary = std::env::current_exe().ok();
-    let config = RunConfig {
-        rask_binary: rask_binary.clone(),
+    // Blocks and test files run through this binary, on both backends.
+    let rask_binary = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(e) => {
+            eprintln!("{}: can't find the running rask binary to run spec tests with: {e}", output::error_label());
+            process::exit(1);
+        }
     };
-
-    if rask_binary.is_none() {
-        eprintln!("{}: could not determine rask binary path, native tests will be skipped", "warn".yellow().bold());
-    }
+    let config = RunConfig { rask_binary };
 
     let mut summary = TestSummary::default();
     let mut all_results = Vec::new();
@@ -82,11 +81,7 @@ pub fn cmd_test_specs(path: Option<&str>) {
                 continue;
             }
             println!("{}", output::file_path(&root.display().to_string()));
-            let Some(binary) = &config.rask_binary else {
-                println!("  {} skipped: a package runs through the rask binary, and there isn't one\n", "warn".yellow().bold());
-                continue;
-            };
-            let rk_result = run_rk_package(&root, binary);
+            let rk_result = run_rk_package(&root, &config.rask_binary);
             report_rk(&rk_result, &mut summary);
             if !rk_result.interp_ok() || !rk_result.native_ok() {
                 rk_results.push(rk_result);
@@ -191,8 +186,8 @@ pub fn cmd_test_specs(path: Option<&str>) {
                     "  {} {} (native: {}/{})",
                     "!".yellow().bold(),
                     output::file_path(&r.path.display().to_string()),
-                    r.native_passed.unwrap_or(0),
-                    r.native_total.unwrap_or(0),
+                    r.native_passed,
+                    r.native_total,
                 );
                 for f in &r.native_failures {
                     println!("       {}", f);
@@ -332,23 +327,22 @@ fn collect_test_files(dir: &Path) -> Vec<PathBuf> {
 /// Print one `.rk` result and add it to the summary.
 fn report_rk(rk_result: &rask_spec_test::RkTestResult, summary: &mut rask_spec_test::TestSummary) {
     // Display results
-    let interp_status = if rk_result.interp_ok() {
-        format!("interp: {}/{} {}", rk_result.interp_passed, rk_result.interp_total, "ok".green())
+    let (ip, it) = (rk_result.interp_passed, rk_result.interp_total);
+    let interp_status = if ip == it && it > 0 {
+        format!("interp: {}/{} {}", ip, it, "ok".green())
+    } else if rk_result.may_fail.is_some() {
+        format!("interp: {}/{} {}", ip, it, "allowed to fail".yellow())
     } else {
         format!("interp: {}/{} {}", rk_result.interp_passed, rk_result.interp_total, "FAIL".red().bold())
     };
 
-    let native_status = match (rk_result.native_passed, rk_result.native_total) {
-        (Some(p), Some(t)) if p == t && t > 0 => {
-            format!("  native: {}/{} {}", p, t, "ok".green())
-        }
-        (Some(p), Some(t)) if rk_result.native_may_fail.is_some() => {
-            format!("  native: {}/{} {}", p, t, "allowed to fail".yellow())
-        }
-        (Some(p), Some(t)) => {
-            format!("  native: {}/{} {}", p, t, "FAIL".red().bold())
-        }
-        _ => String::new(),
+    let (np, nt) = (rk_result.native_passed, rk_result.native_total);
+    let native_status = if np == nt && nt > 0 {
+        format!("  native: {}/{} {}", np, nt, "ok".green())
+    } else if rk_result.may_fail.is_some() {
+        format!("  native: {}/{} {}", np, nt, "allowed to fail".yellow())
+    } else {
+        format!("  native: {}/{} {}", np, nt, "FAIL".red().bold())
     };
 
     println!("  {} {}{}", if rk_result.interp_ok() { output::status_pass() } else { output::status_fail() }, interp_status, native_status);
@@ -362,17 +356,19 @@ fn report_rk(rk_result: &rask_spec_test::RkTestResult, summary: &mut rask_spec_t
     }
 
     // Update summary
-    summary.total += rk_result.interp_total;
-    summary.passed += rk_result.interp_passed;
-    summary.failed += rk_result.interp_total - rk_result.interp_passed;
-    if let (Some(np), Some(nt)) = (rk_result.native_passed, rk_result.native_total) {
-        summary.native_total += nt;
-        summary.native_passed += np;
-        if rk_result.native_may_fail.is_none() {
+    summary.total += it;
+    summary.passed += ip;
+    summary.native_total += nt;
+    summary.native_passed += np;
+    match &rk_result.may_fail {
+        None => {
+            summary.failed += it - ip;
             summary.native_failed += nt - np;
-        } else if np < nt {
-            println!("       {} native may fail here: {}", "note:".yellow(), rk_result.native_may_fail.as_deref().unwrap_or(""));
         }
+        Some(reason) if ip < it || np < nt => {
+            println!("       {} may fail here: {}", "note:".yellow(), reason);
+        }
+        Some(_) => {}
     }
 
 }

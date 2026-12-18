@@ -2,7 +2,7 @@
 // The sim showcase (rask-lang.dev/showcase/sim/). Two transfers out of one
 // account at once. Every touch of the balances holds the lock, and the test
 // still fails: a transfer checks the balance and debits it in separate locks.
-// test-specs: native may fail: a plain run passes or fails by timing.
+// test-specs: may fail: a plain run passes or fails by timing.
 import sync.Shared
 
 struct Bank {
