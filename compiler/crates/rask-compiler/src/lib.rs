@@ -500,13 +500,39 @@ const BUILD_SCRIPT_PRELUDE: &str = "import build.{BuildContext, BuildError}";
 /// (struct.build/BL1): the package's code may need what the script
 /// generates, so it can't be part of this check. The build module is in
 /// scope without an import (BL4).
+///
+/// The script is checked with [`BUILD_SCRIPT_DRIVER`] beside it, which is
+/// what `rask build` calls. The driver names the script's `build`, so a
+/// script without one, or with another shape, fails there; that's reported
+/// as what the script lacks, not as the driver's mistake.
 pub fn check_build_script(path: &Path, source: &str, config: &CompilerConfig) -> PipelineOutput<CheckResult> {
     let mut exports: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let files = [(path.to_path_buf(), source.to_string())];
+    let driver_path = path.with_file_name("<build driver>");
+    let files = [(path.to_path_buf(), source.to_string()), (driver_path, BUILD_SCRIPT_DRIVER.to_string())];
     let mut out = check_loaded_scoped(&files, config, &mut exports, Some(BUILD_SCRIPT_PRELUDE));
     package_scope::unqualify_diagnostics(&mut out.diagnostics, &exports);
+    let in_driver = |d: &Diagnostic| d.primary_span().is_some_and(|s| s.file_id == 1);
+    if out.diagnostics.iter().any(|d| d.severity == rask_diagnostics::Severity::Error && in_driver(d)) {
+        out.diagnostics.retain(|d| !in_driver(d));
+        out.diagnostics.push(
+            Diagnostic::error("`build.rk` has no `func build(ctx: BuildContext) -> void or Error`")
+                .with_code("E0988")
+                .with_help("`rask build` calls the script's `build` with the package's context; declare it with this signature"),
+        );
+        out.result = None;
+    }
     out
 }
+
+/// The function `rask build` calls, checked with the script: strings in, the
+/// script's record out (`BuildContext.run_script`).
+pub const BUILD_SCRIPT_ENTRY: &str = "rask_build_main";
+
+const BUILD_SCRIPT_DRIVER: &str = "\
+func rask_build_main(package_name: string, package_version: string, package_dir: string, profile: string, target: string, host: string, gen_dir: string, out_dir: string, step_dir: string) -> string {
+    return BuildContext.run_script(build, package_name, package_version, package_dir, profile, target, host, gen_dir, out_dir, step_dir)
+}
+";
 
 /// The warnings about the program as written: W1 (unused imports) and W4
 /// (unreachable code). Each is the first template round's, since a later

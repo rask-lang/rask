@@ -228,8 +228,6 @@ pub struct Interpreter {
     pub(crate) thread_pool: Option<Arc<crate::value::ThreadPoolInner>>,
     /// Command-line arguments passed to the program.
     pub(crate) cli_args: Vec<String>,
-    /// Build script state (set when running via `run_build`).
-    pub(crate) build_state: Option<crate::build_context::BuildState>,
     /// The program's files by `Span::file_id`, for error origins (ER15) and
     /// panic locations.
     pub(crate) sources: Arc<rask_ast::SourceMap>,
@@ -619,7 +617,6 @@ impl Interpreter {
             output_buffer: None,
             thread_pool: None,
             cli_args: vec![],
-            build_state: None,
             sources: Arc::default(),
             node_types: HashMap::new(),
             escaping_closures: std::collections::HashSet::new(),
@@ -713,7 +710,6 @@ impl Interpreter {
             fallback_keeps_shape: std::collections::HashSet::new(),
             err_returns: std::collections::HashSet::new(),
             c_macro_calls: HashMap::new(),
-            build_state: None,
             sources: Arc::default(),
             lent_args: None,
             yield_stack: Vec::new(),
@@ -745,7 +741,6 @@ impl Interpreter {
             output_buffer: Some(buffer.clone()),
             thread_pool: None,
             cli_args: vec![],
-            build_state: None,
             sources: Arc::default(),
             node_types: HashMap::new(),
             escaping_closures: std::collections::HashSet::new(),
@@ -1822,56 +1817,6 @@ impl Interpreter {
             Err(e) if e.is_panic() => Err(e),
             _ => Ok(format!("{}", owned)),
         }
-    }
-
-    /// Run a build script: register declarations, find `func build(ctx)`,
-    /// call it with the BuildContext value. Sets `build_state` so method
-    /// dispatch can accumulate link flags and other state.
-    pub fn run_build(
-        &mut self,
-        decls: &[Decl],
-        state: crate::build_context::BuildState,
-    ) -> Result<Value, RuntimeDiagnostic> {
-        let ctx_value = state.to_value();
-        self.build_state = Some(state);
-
-        let registered = self.register_declarations(decls)
-            .map_err(|e| RuntimeDiagnostic::new(e, Span::new(0, 0)))?;
-
-        // Find func build — it's the entry point for build scripts
-        let build_fn = registered.entry_fn
-            .or_else(|| self.functions.get("build").map(|f| (**f).clone()))
-            .ok_or_else(|| RuntimeDiagnostic::new(
-                RuntimeError::Generic("build.rk has no func build()".into()),
-                Span::new(0, 0),
-            ))?;
-
-        // If func build takes a parameter, pass ctx; otherwise call with no args
-        let value = if build_fn.params.is_empty() {
-            self.call_function(&build_fn, vec![], None)?
-        } else {
-            self.call_function(&build_fn, vec![ctx_value], None)?
-        };
-        // An error `build` returns, by `try` or by `return`, is a failed
-        // build. It used to come back as an ordinary value and the build went
-        // on without whatever the script hadn't got to yet: a `try` on a
-        // missing directory skipped every `compile_c` after it, and the link
-        // then failed on symbols nobody had compiled.
-        if let Some(err) = Self::main_error_return(build_fn.ret_ty.as_ref(), &value) {
-            let msg = self
-                .describe_error_value(err)
-                .map_err(|e| RuntimeDiagnostic::new(e, build_fn.span))?;
-            return Err(RuntimeDiagnostic::new(
-                RuntimeError::Generic(format!("build() returned an error: {msg}")),
-                build_fn.span,
-            ));
-        }
-        Ok(value)
-    }
-
-    /// Take the build state after a build script finishes.
-    pub fn take_build_state(&mut self) -> Option<crate::build_context::BuildState> {
-        self.build_state.take()
     }
 
     /// Run all tests in the program (test blocks + @test functions).

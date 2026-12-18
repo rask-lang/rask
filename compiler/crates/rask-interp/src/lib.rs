@@ -13,7 +13,6 @@ mod interp;
 mod builtins;
 mod stdlib;
 mod float_math;
-pub mod build_context;
 
 /// Spawn a thread to run interpreted Rask code.
 ///
@@ -601,7 +600,6 @@ pub fn join_detached_reapers() {
     }
 }
 
-pub use build_context::BuildState;
 pub use interp::{BenchmarkResult, Interpreter, RuntimeDiagnostic, RuntimeError, TestResult};
 
 #[cfg(test)]

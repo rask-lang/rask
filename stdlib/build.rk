@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 
 // What a build script's `func build(ctx: BuildContext)` gets (struct.build).
-// Declared here so a build script type-checks like any other program; the
-// interpreter, which runs build scripts, answers every method itself, so
-// each is `@builtin`.
+// `rask build` compiles the script with a small driver that calls
+// `BuildContext.run_script`, and runs it on rask-miri. What the script asks the link to do
+// comes back as `run_script`'s result.
 //
 // The spec's fuller shape (a `Target` with arch/os/env, `ProfileInfo`,
 // `features`, `compile_c` taking options) isn't implemented yet; this
-// declares what the interpreter does today.
+// declares what `rask build` does today.
+
+import fs
+import os
+// Workaround (#2347): `os.Command.new` in a stdlib body resolves against
+// the user program's imports, so the types are imported by name.
+import os.{Command, Stdio}
+import digest
+import hex
+import sync.Shared
 
 /// Why a build action failed: the command, file or tool and what it said.
 public struct BuildError {
@@ -33,66 +42,303 @@ public struct BuildContext {
     /// Where `write_source` puts generated `.rk` files (`.rk-gen/`).
     public gen_dir: Path
     public out_dir: Path
+    /// Where `step` keeps each step's input hash.
+    step_dir: string
+    record: Shared<Record, Local>
+}
+
+/// What the script asked of the link and of the next build.
+struct Record {
+    libraries: Vec<string>
+    search_paths: Vec<string>
+    objects: Vec<string>
+    dependencies: Vec<string>
+    /// `program=version`, one per program, for step hashes.
+    tool_versions: Vec<string>
 }
 
 extend BuildContext {
+    /// Run `script` with a context made of the rest, and describe what it did:
+    /// `ok` then one `kind<TAB>value` line per library (`lib`), search path
+    /// (`search`), object (`object`) and dependency (`dep`); or `error` then the
+    /// script's message.
+    public func run_script(script: func(BuildContext) -> void or Error, package_name: string, package_version: string, package_dir: string, profile: string, target: string, host: string, gen_dir: string, out_dir: string, step_dir: string) -> string {
+        let ctx = BuildContext(
+            package_name
+            package_version
+            package_dir: Path.from(package_dir)
+            profile
+            target
+            host
+            gen_dir: Path.from(gen_dir)
+            out_dir: Path.from(out_dir)
+            step_dir
+            record: Shared.local(Record(
+                libraries: Vec.new()
+                search_paths: Vec.new()
+                objects: Vec.new()
+                dependencies: Vec.new()
+                tool_versions: Vec.new()
+            ))
+        )
+        script(ctx) catch e => return "error\n{e.message()}"
+        mut lines: Vec<string> = ["ok"]
+        with ctx.record.read() as r {
+            for l in r.libraries { lines.push("lib\t{l}") }
+            for s in r.search_paths { lines.push("search\t{s}") }
+            for o in r.objects { lines.push("object\t{o}") }
+            for d in r.dependencies { lines.push("dep\t{d}") }
+        }
+        return lines.join("\n")
+    }
+
     /// Write a `.rk` file into `gen_dir`, compiled with the package.
-    @builtin
-    public func write_source(self, name: string, code: string) -> void or BuildError {}
+    public func write_source(self, name: string, code: string) -> void or BuildError {
+        return write_under(self.gen_dir.as_string(), name, code, "write_source")
+    }
 
     /// Write a file into `out_dir`.
-    @builtin
-    public func write_file(self, name: string, data: string) -> void or BuildError {}
+    public func write_file(self, name: string, data: string) -> void or BuildError {
+        return write_under(self.out_dir.as_string(), name, data, "write_file")
+    }
 
     /// Mark a file as an input: changing it reruns the build script.
-    @builtin
-    public func declare_dependency(self, path: string) -> void or BuildError {}
+    public func declare_dependency(self, path: string) -> void or BuildError {
+        let full = "{self.package_dir.as_string()}/{path}"
+        with self.record.write() as r {
+            r.dependencies.push(full)
+        }
+        return
+    }
 
     /// An environment variable, if set.
-    @builtin
-    public func env(self, name: string) -> string? {}
+    public func env(self, name: string) -> string? {
+        return os.env(name)
+    }
 
     /// Print a build warning.
-    @builtin
-    public func warning(self, msg: string) {}
+    public func warning(self, msg: string) -> void {
+        eprintln("warning: {msg}")
+    }
 
     /// Run a program in the package directory; an error when it exits non-zero.
-    @builtin
-    public func exec(self, program: string, args: Vec<string>) -> void or BuildError {}
+    public func exec(self, program: string, args: Vec<string>) -> void or BuildError {
+        let out = Command.new(program)
+            .args(args)
+            .working_dir(self.package_dir.as_string())
+            .stdout(Stdio.Inherit)
+            .stderr(Stdio.Inherit)
+            .run() catch e => return BuildError(reason: "exec: failed to run `{program}`: {e.message()}")
+        if !out.success() {
+            return BuildError(reason: "exec: `{program}` exited with status {out.status}")
+        }
+        return
+    }
 
     /// Run a program and capture what it printed, trimmed.
-    @builtin
-    public func exec_output(self, program: string, args: Vec<string>) -> string or BuildError {}
+    public func exec_output(self, program: string, args: Vec<string>) -> string or BuildError {
+        let out = Command.new(program)
+            .args(args)
+            .working_dir(self.package_dir.as_string())
+            .run() catch e => return BuildError(reason: "exec_output: failed to run `{program}`: {e.message()}")
+        if !out.success() {
+            return BuildError(reason: "exec_output: `{program}` failed: {out.stderr.trim()}")
+        }
+        return out.stdout.trim().to_string()
+    }
 
     /// Look a program up on `PATH`.
-    @builtin
-    public func find_program(self, name: string) -> Path? {}
+    public func find_program(self, name: string) -> Path? {
+        let path = os.env("PATH") ?? ""
+        for part in path.split(":") {
+            let dir = part.to_string()
+            if dir.is_empty() { continue }
+            let candidate = "{dir}/{name}"
+            if fs.exists(candidate) {
+                return Path.from(candidate)
+            }
+        }
+        return none
+    }
 
     /// Whether `target` differs from `host`.
-    @builtin
-    public func is_cross_compiling(self) -> bool {}
+    public func is_cross_compiling(self) -> bool {
+        return self.target != self.host
+    }
 
     /// Compile C sources to objects linked into the package.
-    @builtin
-    public func compile_c(self, sources: Vec<string>, flags: Vec<string>) -> void or BuildError {}
+    public func compile_c(self, sources: Vec<string>, flags: Vec<string>) -> void or BuildError {
+        let dir = self.package_dir.as_string()
+        for source in sources {
+            let src = "{dir}/{source}"
+            if !fs.exists(src) {
+                return BuildError(reason: "compile_c: source not found: {src}")
+            }
+            let stem = Path.from(source).stem() ?? "out"
+            let obj = "{self.out_dir.as_string()}/{stem}.o"
+            fs.create_dir_all(self.out_dir.as_string()) catch e => return BuildError(reason: "compile_c: {e.message()}")
+            let out = Command.new("cc")
+                .args(["-c", src, "-o", obj])
+                .args(flags.clone())
+                .working_dir(dir)
+                .stdout(Stdio.Inherit)
+                .stderr(Stdio.Inherit)
+                .run() catch e => return BuildError(reason: "compile_c: failed to run cc: {e.message()}")
+            if !out.success() {
+                return BuildError(reason: "compile_c: cc failed for `{source}`")
+            }
+            with self.record.write() as r {
+                r.objects.push(obj)
+            }
+        }
+        return
+    }
 
     /// Link with a system library (`-l`).
-    @builtin
-    public func link_library(self, name: string) {}
+    public func link_library(self, name: string) -> void {
+        with self.record.write() as r {
+            r.libraries.push(name)
+        }
+    }
 
     /// Add a library search path (`-L`).
-    @builtin
-    public func link_search_path(self, path: string) {}
+    public func link_search_path(self, path: string) -> void {
+        with self.record.write() as r {
+            r.search_paths.push(path)
+        }
+    }
 
     /// Take a library's link flags from pkg-config.
-    @builtin
-    public func pkg_config(self, name: string) -> void or BuildError {}
+    public func pkg_config(self, name: string) -> void or BuildError {
+        let out = Command.new("pkg-config")
+            .args(["--cflags", "--libs", name])
+            .run() catch e => return BuildError(reason: "pkg_config: failed to run pkg-config: {e.message()}")
+        if !out.success() {
+            return BuildError(reason: "pkg_config: `{name}` not found: {out.stderr.trim()}")
+        }
+        // `-I` flags are for C includes; linking Rask needs only these two.
+        for flag in out.stdout.trim().to_string().split(" ") {
+            let f = flag.to_string()
+            if f.starts_with("-l") {
+                self.link_library(f[2..].to_string())
+            } else if f.starts_with("-L") {
+                self.link_search_path(f[2..].to_string())
+            }
+        }
+        return
+    }
 
     /// Record a tool's version, so a step reruns when the tool changes.
-    @builtin
-    public func tool_version(self, program: string, flag: string) -> string or BuildError {}
+    public func tool_version(self, program: string, flag: string) -> string or BuildError {
+        let out = Command.new(program)
+            .arg(flag)
+            .run() catch e => return BuildError(reason: "tool_version: failed to run `{program}`: {e.message()}")
+        let version = out.stdout.trim().to_string()
+        let key = "{program}="
+        with self.record.write() as r {
+            mut kept: Vec<string> = Vec.new()
+            for v in r.tool_versions {
+                if !v.starts_with(key) { kept.push(v.clone()) }
+            }
+            kept.push("{key}{version}")
+            r.tool_versions = kept
+        }
+        return version
+    }
 
     /// Run `body` unless `inputs` are unchanged since it last succeeded.
-    @builtin
-    public func step(self, name: string, inputs: Vec<string>, body: func() -> void or Error) -> void or Error {}
+    public func step(self, name: string, inputs: Vec<string>, body: func() -> void or Error) -> void or Error {
+        let hash = self.hash_inputs(inputs)
+        let file = "{self.step_dir}/{name}.hash"
+        if fs.exists(file) {
+            let last = fs.read_text(file) catch e => ""
+            if last.trim() == hash {
+                return
+            }
+        }
+        try body()
+        try fs.create_dir_all(self.step_dir)
+        try fs.write_text(file, hash)
+        return
+    }
+
+    /// A digest of `inputs`' paths and contents, and of the recorded tool
+    /// versions. A `*` in an input's last part matches any run of characters.
+    func hash_inputs(self, inputs: Vec<string>) -> string {
+        let dir = self.package_dir.as_string()
+        mut files: Vec<string> = Vec.new()
+        for input in inputs {
+            let full = if Path.from(input).is_absolute() { input.clone() } else { "{dir}/{input}" }
+            if !full.contains("*") {
+                files.push(full)
+                continue
+            }
+            let p = Path.from(full)
+            mut parent = "."
+            if p.parent()? as q {
+                parent = q.as_string()
+            }
+            let pattern = p.file_name() ?? "*"
+            let entries = fs.read_dir(parent) catch e => Vec.new()
+            for entry in entries {
+                if glob_matches(pattern, entry.name) {
+                    files.push(entry.path.clone())
+                }
+            }
+        }
+        files.sort()
+        mut d = digest.Sha256.new()
+        for file in files {
+            // A directory or an unreadable file counts by name only.
+            let data = fs.read_bytes(file) catch e => Vec.new()
+            d.update(text_bytes(file))
+            d.update(data)
+        }
+        with self.record.read() as r {
+            mut versions = r.tool_versions.clone()
+            versions.sort()
+            for v in versions {
+                d.update(text_bytes(v))
+            }
+        }
+        mut digits: Vec<u8> = Vec.new()
+        for b in d.build() {
+            digits.push(b)
+        }
+        return hex.encode(digits)
+    }
+}
+
+/// Write `text` to `dir/name`, making the directories on the way.
+func write_under(dir: string, name: string, text: string, method: string) -> void or BuildError {
+    let path = "{dir}/{name}"
+    if Path.from(path).parent()? as parent {
+        fs.create_dir_all(parent.as_string()) catch e => return BuildError(reason: "{method}: {e.message()}")
+    }
+    fs.write_text(path, text) catch e => return BuildError(reason: "{method}: {e.message()}")
+    return
+}
+
+/// `pattern` with at most one `*`, at either end, against a file name.
+func glob_matches(pattern: string, name: string) -> bool {
+    if pattern == "*" {
+        return true
+    }
+    if pattern.starts_with("*") {
+        return name.ends_with(pattern[1..].to_string())
+    }
+    if pattern.ends_with("*") {
+        return name.starts_with(pattern[..pattern.len() - 1].to_string())
+    }
+    return pattern == name
+}
+
+/// A string's bytes, with a zero after them so `ab`+`c` and `a`+`bc` differ.
+func text_bytes(s: string) -> Vec<u8> {
+    mut out: Vec<u8> = Vec.new()
+    for b in s.bytes() {
+        out.push(b)
+    }
+    out.push(0)
+    return out
 }

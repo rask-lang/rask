@@ -440,16 +440,6 @@ impl Interpreter {
                 let guard = s.lock().unwrap();
                 self.call_cstring_method(&guard.fields, method)
             }
-            Value::Struct(ref s) if s.lock().unwrap().name == "BuildContext" => {
-                if method == "step" {
-                    return self.call_build_step(args);
-                }
-                let state = self.build_state.as_mut().ok_or_else(|| {
-                    RuntimeError::Generic("BuildContext used outside build script".into())
-                })?;
-                crate::build_context::call_method(state, method, args)
-                    .map_err(RuntimeError::Generic)
-            }
             Value::RawPtr(p) => crate::ptr::call_ptr_method(p, method, args, self.types.target()),
             Value::SimdF32x8(data) => match method {
                 "sum" => {
@@ -835,69 +825,6 @@ impl Interpreter {
     }
 
 
-    /// Handle ctx.step(name, inputs, body) — incremental build step.
-    /// Hashes input files, skips if unchanged since last run.
-    fn call_build_step(&mut self, args: Vec<Value>) -> Result<Value, RuntimeError> {
-        use crate::build_context;
-
-        if args.len() != 3 {
-            return Err(RuntimeError::Generic(format!(
-                "step expects 3 args (name, inputs, body), got {}", args.len()
-            )));
-        }
-
-        let name = match &args[0] {
-            Value::String(s) => s.lock().unwrap().clone(),
-            _ => return Err(RuntimeError::TypeError("step: name must be string".into())),
-        };
-
-        let inputs: Vec<String> = match &args[1] {
-            Value::Vec(v) => {
-                let items = v.lock().unwrap();
-                items.iter().map(|item| match item {
-                    Value::String(s) => Ok(s.lock().unwrap().clone()),
-                    _ => Err(RuntimeError::TypeError("step: inputs must be Vec<string>".into())),
-                }).collect::<Result<Vec<_>, _>>()?
-            }
-            _ => return Err(RuntimeError::TypeError("step: inputs must be Vec<string>".into())),
-        };
-
-        let closure = args[2].clone();
-        if !matches!(closure, Value::Closure { .. }) {
-            return Err(RuntimeError::TypeError("step: body must be a closure".into()));
-        }
-
-        let state = self.build_state.as_ref().ok_or_else(|| {
-            RuntimeError::Generic("step() used outside build script".into())
-        })?;
-
-        // ST1: a step whose inputs hash as they did when it last succeeded
-        // doesn't run again.
-        let cached = match &state.step_cache_dir {
-            Some(cache_dir) => {
-                let current = build_context::hash_inputs(&state.package_dir, &inputs, &state.tool_versions)
-                    .map_err(RuntimeError::Generic)?;
-                if build_context::load_step_hash(cache_dir, &name) == Some(current) {
-                    return Ok(Value::ok(Value::Unit));
-                }
-                Some((cache_dir.clone(), current))
-            }
-            None => None,
-        };
-
-        // The body's own `void or Error` is the step's.
-        let result = self.call_value(closure, Vec::new())?;
-        let failed = matches!(&result, Value::Enum { name, variant, .. } if name == "Result" && variant == "Err");
-        // A body that ran off its end gave back nothing; that's success.
-        let result = match result {
-            r @ Value::Enum { .. } if matches!(&r, Value::Enum { name, .. } if name == "Result") => r,
-            _ => Value::ok(Value::Unit),
-        };
-        if let (Some((cache_dir, hash)), false) = (cached, failed) {
-            let _ = build_context::save_step_hash(&cache_dir, &name, hash);
-        }
-        Ok(result)
-    }
 }
 
 #[cfg(test)]
