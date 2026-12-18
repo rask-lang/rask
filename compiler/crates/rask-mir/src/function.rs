@@ -78,6 +78,17 @@ pub struct InstanceOf {
     /// `take` on a `Shared<T>` where `T` is one of `plain_params`
     /// (conc.sync/SH9): it empties a box other handles may still read.
     pub plain_takes: Vec<PlainTake>,
+    /// `x = v` on a `mutate x: T` where `T` is an `any I` here
+    /// (type.interfaces/TR18): the caller lent a value of its own type.
+    pub lent_replacements: Vec<LentReplacement>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LentReplacement {
+    pub param: String,
+    /// `any Src`.
+    pub ty: String,
+    pub at: rask_ast::Span,
 }
 
 #[derive(Debug, Clone)]

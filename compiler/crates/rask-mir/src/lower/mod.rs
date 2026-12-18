@@ -2613,6 +2613,12 @@ pub struct MirLowerer<'a> {
     /// Each variable a pattern or `? as` bound that owes a consume, with its
     /// type shown for messages.
     pub(crate) linear_bindings: HashMap<LocalId, String>,
+    /// While a closure body is lowered: its captures that are a `mutate`
+    /// parameter of type `any I` of the enclosing function (TR18).
+    pub(crate) lent_captures: std::collections::HashSet<String>,
+    /// Replacements of such a capture, handed to the enclosing function
+    /// once the closure body is done.
+    pub(crate) captured_lent_replacements: Vec<crate::LentReplacement>,
     /// While a `for` body over a sequence is lowered: its exits to the
     /// enclosing function, each with the loop's variables it moved.
     pub(crate) seq_exits: Option<SeqExits>,
@@ -5301,6 +5307,8 @@ impl<'a> MirLowerer<'a> {
             matched_var: None,
             placed_locals: HashMap::new(),
             linear_bindings: HashMap::new(),
+            lent_captures: std::collections::HashSet::new(),
+            captured_lent_replacements: Vec::new(),
             seq_exits: None,
             parent_name: func_name,
             pointer_checks: PointerChecks::of(&fn_decl.attrs),
@@ -5350,6 +5358,7 @@ impl<'a> MirLowerer<'a> {
                     .map(|b| (b.param.clone(), shown(&b.ty)))
                     .collect(),
                 plain_takes: Vec::new(),
+                lent_replacements: Vec::new(),
             });
         }
         // A stdlib method that hands back a view says so in its declaration;
@@ -7546,15 +7555,6 @@ pub(crate) enum ElemWriteback {
         dst: LocalId,
         /// The spill slot the callee wrote through.
         addr: LocalId,
-    },
-    /// A variable handed `mutate` to an `any I` parameter. The box holds a
-    /// copy of it, so the callee's writes land in the box; copy them back.
-    InterfaceCopyBack {
-        /// The box the callee got.
-        interface_object: LocalId,
-        /// The address of the caller's variable or field.
-        dst_addr: LocalId,
-        size: u32,
     },
 }
 

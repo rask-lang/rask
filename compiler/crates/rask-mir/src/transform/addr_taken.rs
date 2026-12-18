@@ -505,7 +505,8 @@ fn redirect_def(stmt: &mut MirStmt, to: LocalId) {
         | MirStmtKind::BindPlace { dst, .. }
         | MirStmtKind::ResourceRegister { dst, .. }
         | MirStmtKind::GlobalRef { dst, .. }
-        | MirStmtKind::InterfaceBox { dst, .. } => *dst = to,
+        | MirStmtKind::InterfaceBox { dst, .. }
+        | MirStmtKind::InterfaceLend { dst, .. } => *dst = to,
         MirStmtKind::Call { dst: Some(d), .. }
         | MirStmtKind::ClosureCall { dst: Some(d), .. }
         | MirStmtKind::InterfaceCall { dst: Some(d), .. } => *d = to,

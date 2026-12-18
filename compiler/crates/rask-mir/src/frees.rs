@@ -285,6 +285,14 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             kinds.insert(*id, if program.copy.is_copy(ty) { Kind::Counted } else { Kind::Moves });
         }
     }
+    // A lent `any I` points at a value the frame holds under another name
+    // (or was lent itself): it owns nothing, and a call writing through it
+    // writes that name (`ref_of`).
+    for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+        if let MirStmtKind::InterfaceLend { dst, .. } = &stmt.kind {
+            kinds.remove(dst);
+        }
+    }
     if kinds.is_empty() {
         return;
     }
@@ -389,6 +397,13 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
                 }
                 continue;
             }
+            if let MirStmtKind::InterfaceLend { dst, addr: MirOperand::Local(a), .. } = &stmt.kind {
+                let root = if frame.named(a) { Some(*a) } else { ref_of.get(a).copied() };
+                if let Some(r) = root {
+                    ref_of.entry(*dst).or_insert(r);
+                }
+                continue;
+            }
             let MirStmtKind::Assign { dst, rvalue } = &stmt.kind else { continue };
             let root = match rvalue {
                 MirRValue::Ref(src) if frame.named(src) => *src,
@@ -410,7 +425,7 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
 
     // `&s` itself, not an address inside it: a call writing through one
     // writes the whole value.
-    let whole_ref: HashMap<LocalId, LocalId> = func
+    let mut whole_ref: HashMap<LocalId, LocalId> = func
         .blocks
         .iter()
         .flat_map(|b| b.statements.iter())
@@ -419,6 +434,20 @@ fn insert_for_function(func: &mut MirFunction, program: &Program) {
             _ => None,
         })
         .collect();
+    // A lent `any I` is the whole value it points at, as `&s` is.
+    for stmt in func.blocks.iter().flat_map(|b| b.statements.iter()) {
+        if let MirStmtKind::InterfaceLend { dst, addr: MirOperand::Local(a), .. } = &stmt.kind {
+            match whole_ref.get(a).copied() {
+                Some(r) => {
+                    whole_ref.insert(*dst, r);
+                }
+                None if frame.named(a) => {
+                    whole_ref.insert(*dst, *a);
+                }
+                None => {}
+            }
+        }
+    }
 
     // Names the frame keeps, lent to a box made from them (`owns_value` off),
     // through every copy of that box. A box that leaves for a keeper, or

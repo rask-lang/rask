@@ -287,6 +287,14 @@ impl BlockBuilder {
         }
     }
 
+    /// `param = v` on a `mutate` parameter that is an `any I` in this
+    /// instance. Outside an instance the type checker already refused it.
+    pub fn note_lent_replacement(&mut self, replacement: crate::LentReplacement) {
+        if let Some(instance) = self.function.instance.as_mut() {
+            instance.lent_replacements.push(replacement);
+        }
+    }
+
     /// `local` holds a value that has to be consumed exactly once.
     pub fn note_linear(&mut self, local: LocalId, owed: crate::Owed) {
         self.function.linear_locals.insert(local, owed);

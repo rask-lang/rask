@@ -1403,21 +1403,9 @@ impl<'a> FunctionBuilder<'a> {
             // ── Interface object support ──────────────────────────────────
 
             MirStmtKind::InterfaceBox { dst, value, vtable_name, concrete_size, .. } => Self::lower_interface_box(builder, dst, value, vtable_name, concrete_size, ctx)?,
-            MirStmtKind::InterfaceWriteBack { interface_object, dst_addr, size } => {
-                let var = |id: &LocalId| ctx.var_map.get(id).copied().ok_or_else(|| {
-                    CodegenError::UnsupportedFeature("InterfaceWriteBack: local not found".to_string())
-                });
-                let fat = builder.use_var(var(interface_object)?);
-                let data = builder.ins().load(
-                    types::I64,
-                    MemFlags::new(),
-                    fat,
-                    crate::layouts::FAT_PTR_DATA_OFFSET,
-                );
-                let dst = builder.use_var(var(dst_addr)?);
-                copy_bytes(builder, data, 0, dst, 0, *size);
+            MirStmtKind::InterfaceLend { dst, addr, vtable_name, .. } => {
+                Self::lower_interface_lend(builder, dst, addr, vtable_name, ctx)?
             }
-
             MirStmtKind::InterfaceCall { dst, interface_object, method_name, vtable_offset, args, .. } => Self::lower_interface_call(builder, dst, interface_object, method_name, vtable_offset, args, ctx)?,
 
             // A *borrowed* box — one built for a call while the frame keeps
@@ -3077,6 +3065,34 @@ impl<'a> FunctionBuilder<'a> {
         } else {
             builder.ins().store(MemFlags::new(), val, data_ptr, 0);
         }
+    }
+
+    /// A lent `any I`: the fat pointer's data is the caller's own storage.
+    /// Nothing is allocated, so nothing is released.
+    fn lower_interface_lend(
+        builder: &mut ClifFunctionBuilder,
+        dst: &LocalId,
+        addr: &MirOperand,
+        vtable_name: &str,
+        ctx: &CodegenCtx,
+    ) -> CodegenResult<()> {
+        let gv = ctx.vtable_globals.get(vtable_name).ok_or_else(|| {
+            CodegenError::UnsupportedFeature(format!("InterfaceLend: vtable '{}' not found", vtable_name))
+        })?;
+        let vtable_ptr = builder.ins().global_value(types::I64, *gv);
+        // A by-address local's var holds its address, as a pointer's does.
+        let data_ptr = Self::lower_operand(builder, addr, ctx)?;
+        let (ss, _) = ctx.stack_slot_map.get(dst).ok_or_else(|| {
+            CodegenError::UnsupportedFeature("InterfaceLend destination stack slot not found".to_string())
+        })?;
+        let slot = ss.addr(builder, 0);
+        builder.ins().store(MemFlags::new(), data_ptr, slot, crate::layouts::FAT_PTR_DATA_OFFSET);
+        builder.ins().store(MemFlags::new(), vtable_ptr, slot, crate::layouts::FAT_PTR_VTABLE_OFFSET);
+        let var = ctx.var_map.get(dst).ok_or_else(|| {
+            CodegenError::UnsupportedFeature("InterfaceLend destination variable not found".to_string())
+        })?;
+        builder.def_var(*var, slot);
+        Ok(())
     }
 
     fn lower_interface_box(

@@ -191,6 +191,14 @@ fn param_aliases(f: &MirFunction) -> HashMap<LocalId, usize> {
                     }
                     continue;
                 }
+                // A lend's data pointer is the lent storage, so a call that
+                // writes through the lend writes the parameter.
+                if let MirStmtKind::InterfaceLend { dst, addr: MirOperand::Local(a), .. } = &s.kind {
+                    if let Some(&i) = alias.get(a) {
+                        changed |= alias.insert(*dst, i).is_none();
+                    }
+                    continue;
+                }
                 let MirStmtKind::Assign { dst, rvalue } = &s.kind else { continue };
                 let src = match rvalue {
                     MirRValue::Use(MirOperand::Local(id)) => *id,
@@ -251,9 +259,6 @@ pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<String, std
                     MirStmtKind::Store { addr, .. } => Some(addr),
                     MirStmtKind::ArrayStore { base, .. } => Some(base),
                     MirStmtKind::ZeroAggregate { local } => Some(local),
-                    // A `mutate` argument boxed into `any I` is copied back
-                    // through its address once the call returns.
-                    MirStmtKind::InterfaceWriteBack { dst_addr, .. } => Some(dst_addr),
                     _ => None,
                 };
                 if let Some(&i) = written.and_then(|w| alias.get(w)) {
@@ -275,15 +280,25 @@ pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<String, std
                     // Every statement that hands arguments to a callee. A
                     // closure or an interface method has no body here to
                     // inspect, so it is an unknown callee.
-                    let (callee, args) = match &s.kind {
-                        MirStmtKind::Call { func, args, .. } => (Some(func.name.as_str()), args),
-                        MirStmtKind::ClosureCall { args, .. }
-                        | MirStmtKind::InterfaceCall { args, .. } => (None, args),
+                    let (callee, args, receiver) = match &s.kind {
+                        MirStmtKind::Call { func, args, .. } => (Some(func.name.as_str()), args, None),
+                        MirStmtKind::ClosureCall { args, .. } => (None, args, None),
+                        // The receiver too: a `mutate self` method writes
+                        // through it, and a lent one is the caller's storage.
+                        MirStmtKind::InterfaceCall { args, interface_object, .. } => {
+                            (None, args, Some(*interface_object))
+                        }
                         _ => continue,
                     };
-                    for (j, arg) in args.iter().enumerate() {
-                        let MirOperand::Local(id) = arg else { continue };
-                        let Some(&i) = alias.get(id) else { continue };
+                    // Positions matter for a known callee; the receiver only
+                    // comes with an unknown one, so it needs none.
+                    let args = args.iter().map(|a| match a {
+                        MirOperand::Local(id) => Some(*id),
+                        _ => None,
+                    });
+                    for (j, id) in args.enumerate().chain(receiver.map(|r| (usize::MAX, Some(r)))) {
+                        let Some(id) = id else { continue };
+                        let Some(&i) = alias.get(&id) else { continue };
                         if !pointer_shaped(&f.params[i].ty) {
                             continue;
                         }
@@ -326,6 +341,9 @@ fn pointer_shaped(ty: &MirType) -> bool {
             | MirType::Buffer
             | MirType::Option(_)
             | MirType::Result { .. }
+            // A fat pointer whose data is the value: a lent one is the
+            // caller's own storage.
+            | MirType::InterfaceObject { .. }
     )
 }
 
@@ -907,6 +925,20 @@ fn remap_stmt(
             vtable_name: vtable_name.clone(),
             owns_value: *owns_value,
         },
+        MirStmtKind::InterfaceLend {
+            dst, addr, concrete, concrete_size, concrete_align, concrete_type, interface_name, vtable_name,
+        } => {
+            MirStmtKind::InterfaceLend {
+                dst: local_map.get(dst).copied().unwrap_or(*dst),
+                addr: remap_operand(addr, local_map),
+                concrete: concrete.clone(),
+                concrete_size: *concrete_size,
+                concrete_align: *concrete_align,
+                concrete_type: concrete_type.clone(),
+                interface_name: interface_name.clone(),
+                vtable_name: vtable_name.clone(),
+            }
+        }
         MirStmtKind::InterfaceCall {
             dst,
             interface_object,
@@ -927,11 +959,6 @@ fn remap_stmt(
         MirStmtKind::InterfaceDrop { interface_object, release } => MirStmtKind::InterfaceDrop {
             interface_object: local_map.get(interface_object).copied().unwrap_or(*interface_object),
             release: *release,
-        },
-        MirStmtKind::InterfaceWriteBack { interface_object, dst_addr, size } => MirStmtKind::InterfaceWriteBack {
-            interface_object: local_map.get(interface_object).copied().unwrap_or(*interface_object),
-            dst_addr: local_map.get(dst_addr).copied().unwrap_or(*dst_addr),
-            size: *size,
         },
         MirStmtKind::Phi { dst, args } => MirStmtKind::Phi {
             dst: local_map.get(dst).copied().unwrap_or(*dst),

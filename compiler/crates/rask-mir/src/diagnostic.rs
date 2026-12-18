@@ -496,6 +496,19 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 )
             }
 
+            ReplaceLentInGenericInstance { chain, param, ty, at } => {
+                let func = chain.last().map(String::as_str).unwrap_or("?");
+                Diagnostic::error(format!(
+                    "`{}` replaces its `mutate` parameter `{}`, and this call lends it an `{}`",
+                    func, param, ty
+                ))
+                .with_code("E0323")
+                .with_primary(self.span, format!("`{}` gets an `{}` here", param, ty))
+                .with_secondary(*at, format!("a whole new value for `{}`, in `{}`", param, func))
+                .with_fix(format!("pass the concrete value instead of an `{}`, or have `{}` return the new value", ty, func))
+                .with_why("the caller fixed the concrete type when it lent the value, and a different type wouldn't fit its slot [type.interfaces/TR18]")
+            }
+
             TakeInGenericInstance { chain, param, type_arg, take_at } => {
                 let func = chain.last().map(String::as_str).unwrap_or("?");
                 let via = if chain.len() > 1 {

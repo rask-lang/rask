@@ -190,17 +190,23 @@ pub enum MirStmtKind {
         /// caller handed it, and the box only borrows it.
         owns_value: bool,
     },
-    /// Copy the value inside an interface object back to `dst_addr`.
-    ///
-    /// A `mutate` argument boxed into an `any I` parameter: the box holds a
-    /// copy of the caller's value, the callee writes to that copy, and this
-    /// puts the result back where the caller's value lives once the call
-    /// returns. The box still only borrows, so its block is all that's freed.
-    InterfaceWriteBack {
-        interface_object: LocalId,
-        /// The address of the caller's storage.
-        dst_addr: LocalId,
-        size: u32,
+    /// Lend a value the caller holds as an interface object: the fat
+    /// pointer's data is `addr`, the caller's own storage, so a `mutate`
+    /// callee's writes land there. Nothing is allocated, and nothing is
+    /// released when the object goes: the value stays the caller's.
+    InterfaceLend {
+        dst: LocalId,
+        /// The value's address: a by-address variable itself, or a pointer
+        /// into a variable, field or borrowed element.
+        addr: MirOperand,
+        /// The value's type, size and align, which describe the vtable.
+        /// The size is also what a call given the object may write over.
+        concrete: MirType,
+        concrete_size: u32,
+        concrete_align: u32,
+        concrete_type: String,
+        interface_name: String,
+        vtable_name: String,
     },
     /// Call a method through an interface object's vtable.
     ///

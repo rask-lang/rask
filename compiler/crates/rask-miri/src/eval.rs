@@ -313,7 +313,7 @@ impl MiriEngine {
             MirStmtKind::InterfaceBox { .. }
             | MirStmtKind::InterfaceCall { .. }
             | MirStmtKind::InterfaceDrop { .. }
-            | MirStmtKind::InterfaceWriteBack { .. } => {
+            | MirStmtKind::InterfaceLend { .. } => {
                 return Err(MiriError::UnsupportedOperation(
                     "interface objects are not yet supported in compile-time evaluation".to_string(),
                 ));

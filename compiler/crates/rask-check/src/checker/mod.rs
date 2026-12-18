@@ -58,6 +58,10 @@ use borrow::ActiveBorrow;
 pub enum BindingKind {
     /// `mut x` — rebindable, mutable
     Mut,
+    /// A `mutate` parameter. Writable like `mut`, except that a whole
+    /// assignment to one of type `any I` is refused: the caller lent its own
+    /// value, whose type it fixed, so the callee can't swap in another.
+    MutateParam,
     /// `let x` — deep-immutable local binding
     Let,
     /// A module-level `const`. One instance for the whole program, reachable

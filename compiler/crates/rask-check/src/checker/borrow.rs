@@ -76,6 +76,13 @@ impl TypeChecker {
         }
     }
 
+    /// Define a `mutate` parameter: writable, but see `BindingKind::MutateParam`.
+    pub(super) fn define_mutate_param(&mut self, name: String, ty: Type) {
+        if let Some(scope) = self.local_types.last_mut() {
+            scope.insert(name, (ty, super::BindingKind::MutateParam));
+        }
+    }
+
     /// Define a default (read-only) parameter. Use `define_local` for `mutate`/`take` params.
     pub(super) fn define_local_param(&mut self, name: String, ty: Type) {
         if let Some(scope) = self.local_types.last_mut() {

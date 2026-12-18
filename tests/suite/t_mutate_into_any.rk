@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// A concrete value handed `mutate` to an `any I` parameter: the box holds a
-// copy, and what the callee did to it is copied back after the call.
+// A concrete value handed `mutate` to an `any I` parameter: the interface
+// object points at the caller's own storage, so the callee's writes land
+// there with nothing to copy back, even when the callee panics.
 interface Src {
     func pull(mutate self) -> i64
 }
@@ -19,7 +20,47 @@ extend Runner {
     func srun(mutate s: any Src) -> i64 { return s.pull() }
 }
 func viaany(mutate s: any Src) -> i64 { return s.pull() }
+struct Swap { items: Vec<i64>, n: i64 }
+Swap implements Src {
+    func pull(mutate self) -> i64 {
+        mut fresh: Vec<i64> = Vec.new()
+        fresh.push(42)
+        self.items = fresh
+        self.n += 1
+        if self.n > 1 { panic("boom") }
+        return self.n
+    }
+}
+interface Bump {
+    func bump(mutate self)
+}
+i64 implements Bump {
+    func bump(mutate self) { self = self + 10 }
+}
+string implements Bump {
+    func bump(mutate self) { self = "{self}!" }
+}
+func bumped(mutate b: any Bump) { b.bump() }
+func swap_then_report(k: i64) -> i64 {
+    mut s = Swap(items: Vec.new(), n: k)
+    s.items.push(7)
+    viaany(mutate s)
+    return s.items[0]
+}
 func forward(mutate g: Grow) -> i64 { return viaany(mutate g) }
+struct Fresh { items: Vec<i64>, n: i64 }
+Fresh implements Src {
+    func pull(mutate self) -> i64 {
+        mut fresh: Vec<i64> = Vec.new()
+        fresh.push(self.n)
+        self.items = fresh
+        self.n += 1
+        return self.n
+    }
+}
+func forward_fresh(mutate f: Fresh) -> i64 { return viaany(mutate f) }
+func forward_bump(mutate s: string) { bumped(mutate s) }
+func forward_generic<T: Bump>(mutate x: T) { bumped(mutate x) }
 
 test "field" {
     mut h = Holder(g: Grow(items: Vec.new(), n: 0), tag: 7)
@@ -48,4 +89,67 @@ test "forwarded" {
     forward(mutate g)
     assert g.n == 2
     assert g.items.len() == 200
+}
+test "vec element" {
+    mut v: Vec<Grow> = Vec.new()
+    v.push(Grow(items: Vec.new(), n: 0))
+    viaany(mutate v[0])
+    viaany(mutate v[0])
+    assert v[0].n == 2
+    assert v[0].items.len() == 200
+}
+test "field of a vec element" {
+    mut hs: Vec<Holder> = Vec.new()
+    hs.push(Holder(g: Grow(items: Vec.new(), n: 0), tag: 3))
+    viaany(mutate hs[0].g)
+    assert hs[0].g.n == 1
+    assert hs[0].g.items.len() == 100
+    assert hs[0].tag == 3
+}
+test "array element" {
+    mut arr = [Grow(items: Vec.new(), n: 0), Grow(items: Vec.new(), n: 5)]
+    viaany(mutate arr[1])
+    assert arr[0].n == 0
+    assert arr[1].n == 6
+    assert arr[1].items.len() == 100
+}
+test "field replaced" {
+    assert swap_then_report(0) == 42
+}
+test "callee panics after replacing a field" {
+    using Multitasking {
+        let h = spawn { swap_then_report(1) }
+        let got = h.join() catch e => -1
+        assert got == -1
+    }
+}
+test "scalar and string" {
+    mut k: i64 = 1
+    bumped(mutate k)
+    bumped(mutate k)
+    assert k == 21
+    mut s = "hi"
+    bumped(mutate s)
+    assert s == "hi!"
+}
+// A forwarder that is inlined still writes its caller's storage: the lend
+// inside it points at the parameter, not at a copy of it.
+test "forwarded element whose field is replaced" {
+    mut v: Vec<Fresh> = Vec.new()
+    v.push(Fresh(items: Vec.new(), n: 0))
+    forward_fresh(mutate v[0])
+    forward_fresh(mutate v[0])
+    assert v[0].n == 2
+    assert v[0].items[0] == 1
+}
+test "forwarded string and generic" {
+    mut s = "ab"
+    forward_bump(mutate s)
+    assert s == "ab!"
+    forward_generic(mutate s)
+    assert s == "ab!!"
+    mut ks: Vec<i64> = Vec.new()
+    ks.push(1)
+    forward_generic(mutate ks[0])
+    assert ks[0] == 11
 }

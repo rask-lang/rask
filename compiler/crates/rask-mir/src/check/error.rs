@@ -745,6 +745,16 @@ pub enum OwnershipErrorKind {
         take_at: Span,
     },
 
+    /// type.interfaces/TR18 per instantiation: a generic body assigns a whole
+    /// `mutate x: T`, and this call makes `T` an `any I` the caller lent.
+    ReplaceLentInGenericInstance {
+        chain: Vec<String>,
+        param: String,
+        /// `any Src`.
+        ty: String,
+        at: Span,
+    },
+
     /// conc.async/S5 per instantiation: a leaving task in a generic body reads
     /// a borrowed `x: T`, and this call makes `T` a type that moves.
     TaskBorrowInGenericInstance {

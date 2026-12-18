@@ -431,7 +431,7 @@ fn rename_stmt(
                 return Some(orig);
             }
         }
-        MirStmtKind::InterfaceBox { dst, value, .. } => {
+        MirStmtKind::InterfaceBox { dst, value, .. } | MirStmtKind::InterfaceLend { dst, addr: value, .. } => {
             rename_operand(value, version_stack, num_orig_locals);
             let orig = dst.0 as usize;
             if orig < num_orig_locals {
@@ -460,10 +460,6 @@ fn rename_stmt(
         }
         MirStmtKind::InterfaceDrop { interface_object, .. } => {
             *interface_object = current_version(*interface_object, version_stack, num_orig_locals);
-        }
-        MirStmtKind::InterfaceWriteBack { interface_object, dst_addr, .. } => {
-            *interface_object = current_version(*interface_object, version_stack, num_orig_locals);
-            *dst_addr = current_version(*dst_addr, version_stack, num_orig_locals);
         }
         MirStmtKind::RcInc { local }
         | MirStmtKind::RcDec { local }
