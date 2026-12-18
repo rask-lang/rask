@@ -8101,7 +8101,12 @@ impl<'a> FunctionBuilder<'a> {
 
         // Apply arg adaptation
         let call_adapt = match arg_adapt {
-            ArgAdapt::None => CallAdapt::None,
+            ArgAdapt::None => {
+                if !func.runtime {
+                    Self::fieldless_enums_as_tags(builder, args, mir_args, ctx);
+                }
+                CallAdapt::None
+            }
 
             ArgAdapt::ShareIntoDst => {
                 let Some((dst_ss, _)) = dst.and_then(|id| ctx.stack_slot_map.get(id)) else {
@@ -8253,6 +8258,27 @@ impl<'a> FunctionBuilder<'a> {
     /// `MemoryOrder` as its tag. Passed as the enum, the order was the address
     /// of a slot, which the runtime read as no order it knew and ran SeqCst:
     /// every `Relaxed` was ignored.
+    /// A `@native` function's enum argument with no payloads (`fence(order:
+    /// MemoryOrder)`) crosses as its tag, the `int64_t` the C side switches
+    /// on. Its MIR value is the enum's address.
+    fn fieldless_enums_as_tags(
+        builder: &mut ClifFunctionBuilder,
+        args: &mut [Value],
+        mir_args: &[MirOperand],
+        ctx: &CodegenCtx,
+    ) {
+        for (i, op) in mir_args.iter().enumerate().take(args.len()) {
+            let Some(MirType::Enum(id)) = Self::operand_mir_type(op, ctx.locals) else { continue };
+            let fieldless = ctx
+                .enum_layouts
+                .get(id.id as usize)
+                .is_some_and(|l| l.variants.iter().all(|v| v.fields.is_empty()));
+            if fieldless {
+                args[i] = Self::load_enum_tag(builder, ctx, args[i], id.id as usize);
+            }
+        }
+    }
+
     fn atomic_args(
         builder: &mut ClifFunctionBuilder,
         payload: u8,

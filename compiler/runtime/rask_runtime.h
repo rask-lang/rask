@@ -713,6 +713,9 @@ int64_t     rask_cstring_from_string(const RaskStr *s);
 int64_t     rask_cstring_as_ptr(int64_t cs);
 void        rask_cstring_free(int64_t cs);
 void        rask_atomic_free(int64_t ptr);
+// `sync.fence` and `sync.compiler_fence`: the order crosses as its tag.
+void        rask_fence(int64_t ordering);
+void        rask_compiler_fence(int64_t ordering);
 // Atomic<T>: the payload crosses as its bits in an int64_t, the order as its tag.
 RASK_PANICS int64_t rask_atomic_new(int64_t bits, int64_t size, int64_t kind);
 RASK_PANICS int64_t rask_atomic_default(int64_t size, int64_t kind);

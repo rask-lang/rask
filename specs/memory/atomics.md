@@ -213,7 +213,7 @@ let final_value = counter.take()
 
 ## Memory Fences
 
-Fences enforce ordering without an atomic variable.
+Fences enforce ordering without an atomic variable. Both are free functions in `sync`: `import sync.{fence, compiler_fence}`.
 
 | Operation | Description |
 |-----------|-------------|
