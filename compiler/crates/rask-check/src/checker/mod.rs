@@ -678,6 +678,11 @@ pub struct TypeChecker {
     /// Bare `Pair(a, b)` patterns that matched a struct. See
     /// `TypedProgram::struct_shorthand_patterns`.
     pub(super) struct_shorthand_patterns: std::collections::HashSet<(rask_ast::Span, String)>,
+    /// Patterns already reported as the wrong shape for their value (E0420).
+    /// A match holding one isn't checked for exhaustiveness: what the arm
+    /// meant to cover is unknown, and "missing `Circle`" beside "test the
+    /// `Circle` branch first" says the same thing twice.
+    pub(super) misshapen_patterns: std::collections::HashSet<rask_ast::NodeId>,
     /// Calls whose labels or defaults moved their arguments: call → where each
     /// parameter's argument comes from (`arg_labels`).
     pub(super) arg_places: HashMap<NodeId, Vec<arg_labels::Placement>>,
@@ -911,6 +916,7 @@ impl TypeChecker {
 
             type_test_patterns: std::collections::HashSet::new(),
             struct_shorthand_patterns: std::collections::HashSet::new(),
+            misshapen_patterns: std::collections::HashSet::new(),
             arg_places: HashMap::new(),
             call_modes: HashMap::new(),
             arg_hoists: HashMap::new(),

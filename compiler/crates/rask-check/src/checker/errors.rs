@@ -146,6 +146,14 @@ pub enum TypeError {
         fields: Vec<String>,
         span: Span,
     },
+    /// `Circle(r)` on a `Circle or Fail`: the branch has to be tested first.
+    #[error("`{name}(…)` takes a `{name}` apart, and this value is a `{scrutinee}`")]
+    StructPatternOnBranch {
+        name: String,
+        scrutinee: Type,
+        fields: Vec<String>,
+        span: Span,
+    },
     #[error("type {ty} is not callable")]
     NotCallable { ty: Type, span: Span },
     #[error("no such field '{field}' on type {ty}")]
@@ -2259,6 +2267,7 @@ impl TypeError {
             MissingReturn { expected_type, .. } => *expected_type = f(expected_type),
 
             PatternVariantMismatch { scrutinee, .. } => *scrutinee = f(scrutinee),
+            StructPatternOnBranch { scrutinee, .. } => *scrutinee = f(scrutinee),
             TupleArity { tuple, .. } => *tuple = f(tuple),
             RangeNotCountable { ty, .. } => *ty = f(ty),
             ConstantPatternType { ty, .. } => *ty = f(ty),

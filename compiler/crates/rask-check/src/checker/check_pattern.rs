@@ -308,6 +308,52 @@ impl TypeChecker {
         Some(bindings)
     }
 
+    /// `Circle(r)` on a `Circle or Fail`: a struct's pattern takes a struct
+    /// apart, and the value is a choice between branches, so the branch has
+    /// to be tested first (`s is Circle as c`, then `c.r`). Reported here,
+    /// with the fields bound as errors so the arm body doesn't fail on top.
+    /// `None` when the value isn't a `T or E` with that struct as a branch,
+    /// or when a branch enum has a variant of that name, which the variant
+    /// pattern reaches through the branch (`type.unions`, variant patterns).
+    fn struct_pattern_on_branch(
+        &mut self,
+        pattern: &Pattern,
+        name: &str,
+        bound: Vec<String>,
+        scrutinee_ty: &Type,
+        span: Span,
+    ) -> Option<Vec<(String, Type)>> {
+        if name.contains('.') {
+            return None;
+        }
+        let resolved = self.ctx.apply(scrutinee_ty);
+        if !matches!(resolved, Type::Result { .. }) {
+            return None;
+        }
+        if !self.branch_variants(name, &resolved).is_empty() {
+            return None;
+        }
+        let leaves = two_branch_leaves(&self.ctx, &self.types, &resolved);
+        let is_struct = |id: &rask_types::TypeId, this: &Self| {
+            matches!(this.types.get(*id), Some(TypeDef::Struct { name: n, .. }) if n == name)
+        };
+        let names_branch = leaves.iter().any(|l| match l {
+            Type::Named(id) | Type::Generic { base: id, .. } => is_struct(id, self),
+            _ => false,
+        });
+        if !names_branch {
+            return None;
+        }
+        self.misshapen_patterns.insert(pattern.id);
+        self.errors.push(TypeError::StructPatternOnBranch {
+            name: name.to_string(),
+            scrutinee: resolved,
+            fields: bound.clone(),
+            span: if pattern.span.end > pattern.span.start { pattern.span } else { span },
+        });
+        Some(bound.into_iter().map(|b| (b, Type::Error)).collect())
+    }
+
     /// `Cash(amount: i32)` where `amount` is an `i32`: a type pattern on a field
     /// of exactly that type. It always matches and binds nothing, and it is
     /// what a learner writes meaning a type annotation. Reported once, and the
@@ -749,6 +795,10 @@ impl TypeChecker {
                 if let Some(bindings) = self.check_struct_shorthand(name, as_type.as_deref(), fields, scrutinee_ty, span) {
                     return bindings;
                 }
+                let bound = pattern.bound_names().into_iter().map(str::to_string).collect();
+                if let Some(bindings) = self.struct_pattern_on_branch(pattern, as_type.as_deref().unwrap_or(name), bound, scrutinee_ty, span) {
+                    return bindings;
+                }
                 self.check_constructor_pattern(pattern.id, name, fields, scrutinee_ty, span)
             }
 
@@ -762,6 +812,10 @@ impl TypeChecker {
                 // … }` — and then there was no name to look up either, so the
                 // fields went back to fresh variables and `at` had no type
                 // (#1026). The scrutinee says which enum it is; ask it.
+                let bound = pattern.bound_names().into_iter().map(str::to_string).collect();
+                if let Some(bindings) = self.struct_pattern_on_branch(pattern, name, bound, scrutinee_ty, span) {
+                    return bindings;
+                }
                 let name = &self.qualify_variant_name(name, scrutinee_ty);
                 if let Some(variant_fields) = self.types.struct_variant_fields(name) {
                     if let Some((enum_id, _)) = self.enum_id_from_pattern_name(name) {

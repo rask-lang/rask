@@ -6505,6 +6505,9 @@ impl TypeChecker {
     /// => … }` through the checker, to stop at runtime with "no matching arm"
     /// (#1402).
     fn check_match_exhaustiveness(&mut self, scrutinee_ty: &Type, arms: &[MatchArm], span: Span) {
+        if arms.iter().any(|a| self.misshapen_patterns.contains(&a.pattern.id)) {
+            return;
+        }
         let guarded = arms.iter().any(|a| a.guard.is_some());
         let unguarded: Vec<&Pattern> = arms.iter().filter(|a| a.guard.is_none()).map(|a| &a.pattern).collect();
         if let Some(gap) = self.exhaustiveness_gap(scrutinee_ty, &unguarded, guarded, span) {

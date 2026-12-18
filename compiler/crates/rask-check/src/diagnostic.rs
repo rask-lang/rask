@@ -517,6 +517,21 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("a struct is built and matched by field name, so a position says nothing about which field it means")
             }
 
+            StructPatternOnBranch { name, scrutinee, fields, span } => {
+                let binder = name.chars().next().map(|c| c.to_ascii_lowercase()).unwrap_or('v');
+                let reads = if fields.is_empty() {
+                    String::new()
+                } else {
+                    let list = fields.iter().map(|f| format!("{binder}.{f}")).collect::<Vec<_>>().join(", ");
+                    format!(", then read {list}")
+                };
+                Diagnostic::error(format!("`{}(…)` takes a `{}` apart, and this value is a `{}`", name, name, scrutinee))
+                    .with_code("E0420")
+                    .with_primary(*span, format!("the value may hold another branch than `{}`", name))
+                    .with_fix(format!("test the branch and bind it with `{name} as {binder}`{reads}"))
+                    .with_why("a struct's pattern takes a struct apart; a two-branch value is a choice between types, and a type pattern is what picks the branch (type.errors/ER23, ER27)")
+            }
+
             NotCallable { ty, span } => {
                 Diagnostic::error(format!("a value of type `{}` can't be called", ty))
                     .with_code("E0311")
