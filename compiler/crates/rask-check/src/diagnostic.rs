@@ -2947,6 +2947,27 @@ impl ToDiagnostic for crate::TypeError {
             .with_help("drop the spec to print the value as it is, or format a number")
             .with_why("hex, binary, octal and scientific write a number's digits; other values have none to write [std.fmt/CM3]"),
 
+            ConstantOverflow { value, ty, min, max, span } => Diagnostic::error(format!(
+                "this arithmetic overflows `{ty}`: it comes to {value}"
+            ))
+            .with_code("E0430")
+            .with_primary(*span, format!("{value} doesn't fit in `{ty}`"))
+            .with_why(format!(
+                "`{ty}` holds {min} through {max}; every operand here is a literal, so the \
+                 overflow is known now and would only panic later [type.overflow/CT1]"
+            ))
+            .with_help(format!(
+                "use a type that holds {value}, or wrap on purpose with `.wrapping_add()` and friends"
+            )),
+
+            EmptyRangePattern { start, end, span } => Diagnostic::error(format!(
+                "`{start}..={end}` matches nothing"
+            ))
+            .with_code("E0431")
+            .with_primary(*span, "the start is above the end")
+            .with_help(format!("write it low to high: `{end}..={start}`"))
+            .with_why("a range pattern matches the values from its start up to its end, so this arm could never run"),
+
             TypeNameAsValue { name, span } => Diagnostic::error(format!(
                 "`{name}` is a type, not a value"
             ))
@@ -4138,6 +4159,22 @@ impl ToDiagnostic for crate::TypeError {
                          hold one [type.sequence/SEQ39]"
                             .to_string(),
                         Some("materialize it first: `seq.to_vec()[i]`".to_string()),
+                    ),
+                    K::NoIndex { underlying: Some(under) } => (
+                        format!("cannot index `{}`", container),
+                        format!(
+                            "`{}` is its own type, not a `{}`: a nominal type keeps none of its \
+                             underlying type's operators, `[…]` included [type.aliases/T10]",
+                            container, under
+                        ),
+                        Some("index the value inside: `x.value[i]`".to_string()),
+                    ),
+                    K::NoIndex { underlying: None } => (
+                        format!("cannot index `{}`", container),
+                        "`[…]` reads a position of a `Vec`, an array, a string or `bytes`, \
+                         or a key of a `Map`; nothing else has an index [type.operators/IX1]"
+                            .to_string(),
+                        None,
                     ),
                 };
                 let mut diag = Diagnostic::error(label.clone())

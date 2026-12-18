@@ -18,7 +18,8 @@ use rask_ast::ty::TypeExpr;
 
 /// An element a `with` binding was bound to: where it was looked up and the
 /// slot the lookup found.
-struct PlacedElement {
+#[derive(Clone)]
+pub(super) struct PlacedElement {
     collection: MirOperand,
     at: MirOperand,
     /// Compare the slots themselves to find two names for one element (a
@@ -5799,11 +5800,15 @@ impl<'a> MirLowerer<'a> {
                 }
             }
             self.emit_with_alias_check(&placed);
+            let opened = placed.len();
+            self.open_with_elements.extend(placed);
             let holds: Vec<usize> = holds
                 .into_iter()
                 .map(|(c, name, at, b)| self.builder.open_hold(c, None, name, crate::HoldForm::With, at, Some(b)))
                 .collect();
             let value = self.lower_block(body);
+            let still_open = self.open_with_elements.len() - opened;
+            self.open_with_elements.truncate(still_open);
             for h in holds {
                 self.builder.close_hold(h);
             }
@@ -5828,9 +5833,13 @@ impl<'a> MirLowerer<'a> {
     /// same, which is also right for elements that take no space. A Map value
     /// has no index to compare, and its key type decides what equal means, so
     /// the slots the lookups returned are compared instead.
+    ///
+    /// An element an enclosing `with` holds open counts the same way, so
+    /// `with v[i] as a { with v[j] as b { … } }` panics when `i == j`.
     fn emit_with_alias_check(&mut self, placed: &[PlacedElement]) {
+        let open = self.open_with_elements.clone();
         for (j, later) in placed.iter().enumerate() {
-            for earlier in &placed[..j] {
+            for earlier in open.iter().chain(&placed[..j]) {
                 if earlier.by_slot != later.by_slot {
                     continue;
                 }

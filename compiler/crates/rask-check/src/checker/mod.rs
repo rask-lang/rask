@@ -1105,6 +1105,7 @@ impl TypeChecker {
         // An integer literal has to fit the type it landed in.
         self.validate_pending_int_literals();
         self.validate_pending_literals();
+        self.check_constant_overflow(decls);
 
         for (node, value, value_span, default_span, span) in std::mem::take(&mut self.pending_literal_coalesce) {
             self.errors.push(TypeError::CoalesceOnNonOptional {

@@ -107,3 +107,34 @@ test "the same Map key twice panics" {
     }
     assert note.contains("duplicate key in same collection")
 }
+
+// A `with` inside another one holds two names for the element too, so it
+// panics the same way (#1726). Both backends printed 6 before.
+test "a nested block on the same element panics" {
+    mut note = ""
+    using Multitasking {
+        let h = spawn {
+            mut v: Vec<i64> = [5]
+            with v[0] as p {
+                with v[0] as q { q += 1 }
+                p += 0
+            }
+            return v[0]
+        }
+        match h.join() {
+            i64 as _ => { note = "returned" },
+            JoinError.Panicked(msg) => { note = msg },
+        }
+    }
+    assert note.contains("duplicate key in same collection")
+}
+
+test "a nested block on another element is fine" {
+    mut v: Vec<i64> = [5, 6]
+    with v[0] as p {
+        with v[1] as q { q += p }
+        p += 1
+    }
+    assert v[0] == 6
+    assert v[1] == 11
+}

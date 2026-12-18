@@ -8292,10 +8292,56 @@ impl TypeChecker {
                         kind: IndexErrorKind::NotPositioned,
                         span,
                     });
+                } else if let Some(underlying) = self.never_indexed(container) {
+                    self.errors.push(TypeError::IndexTypeMismatch {
+                        container: self.nameable(&self.ctx.apply(container)),
+                        found: index.clone(),
+                        kind: IndexErrorKind::NoIndex { underlying },
+                        span,
+                    });
+                    return true;
                 }
             }
         }
         false
+    }
+
+    /// A settled type that has no `[…]`: `Some` with the underlying type
+    /// when it's a nominal type (whose fix is `.value[i]`), `Some(None)` for
+    /// anything else that can't be indexed, `None` while the type is still
+    /// open or might be indexable. Before this, `p[0]` on a struct reached
+    /// MIR lowering with no element type and stopped there.
+    fn never_indexed(&self, ty: &Type) -> Option<Option<Type>> {
+        let ty = self.ctx.apply(ty);
+        let nominal = |id: rask_types::TypeId| self.types.get_nominal_underlying(id).cloned();
+        match &ty {
+            Type::Unit
+            | Type::Bool
+            | Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize
+            | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::Usize
+            | Type::F32 | Type::F64
+            | Type::Char
+            | Type::Tuple(_)
+            | Type::Fn { .. }
+            | Type::Result { .. }
+            | Type::Union(_)
+            | Type::None => Some(None),
+            Type::Named(id) => match self.types.get(*id) {
+                Some(TypeDef::Struct { .. } | TypeDef::Enum { .. }) => Some(None),
+                Some(TypeDef::NominalAlias { .. }) => Some(nominal(*id)),
+                _ => None,
+            },
+            Type::Generic { base, .. } => match self.types.get(*base) {
+                Some(TypeDef::NominalAlias { .. }) => Some(nominal(*base)),
+                Some(TypeDef::Struct { .. } | TypeDef::Enum { .. })
+                    if self.classify_index_container(&ty).is_none() && !self.is_sequence_type(&ty) =>
+                {
+                    Some(None)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// A `Sequence<T>` is the one unindexable thing worth naming. SEQ41 made

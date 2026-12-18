@@ -1215,6 +1215,25 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// Arithmetic on literals alone whose result doesn't fit its type:
+    /// `const BIG: i8 = 100 + 100` (type.overflow/CT1).
+    #[error("this arithmetic overflows `{ty}`")]
+    ConstantOverflow {
+        value: String,
+        ty: Type,
+        min: String,
+        max: String,
+        span: Span,
+    },
+
+    /// A range pattern written high to low: `5..=1` matches nothing.
+    #[error("`{start}..={end}` matches nothing")]
+    EmptyRangePattern {
+        start: String,
+        end: String,
+        span: Span,
+    },
+
     /// A type's name where a value goes: `let w = Point`.
     #[error("`{name}` is a type, not a value")]
     TypeNameAsValue {
@@ -2122,6 +2141,11 @@ pub enum IndexErrorKind {
     /// A range indexed a Vec or a fixed array. There is no slice type for the
     /// result to have — only a string slices to another string.
     NoSliceType,
+    /// A type with no `[…]` at all: a struct, an enum, a scalar, or a
+    /// nominal type, which inherits nothing from its underlying type
+    /// (type.aliases/T10). Carries the nominal type's underlying type, if
+    /// it is one, so the fix can point at `.value`.
+    NoIndex { underlying: Option<Type> },
 }
 
 /// Where an interface requirement came from — drives the advice.
@@ -2230,6 +2254,7 @@ impl TypeError {
             | ErrorInterfaceMissing { ty, .. }
             | InfiniteType { ty, .. }
             | IntLiteralOutOfRange { ty, .. }
+            | ConstantOverflow { ty, .. }
             | ValueTooLarge { ty, .. }
             | NoSuchField { ty, .. }
             | NoSuchMethod { ty, .. }
@@ -2303,8 +2328,9 @@ impl TypeError {
             IndexTypeMismatch { container, found, kind, .. } => {
                 *container = f(container);
                 *found = f(found);
-                if let IndexErrorKind::ExpectedKey(k) = kind {
-                    *k = f(k);
+                match kind {
+                    IndexErrorKind::ExpectedKey(k) | IndexErrorKind::NoIndex { underlying: Some(k) } => *k = f(k),
+                    _ => {}
                 }
             }
 
@@ -2468,6 +2494,8 @@ impl TypeError {
             | FieldPatternExactType { .. }
             | NameNotBoundByTypePattern { .. }
             | TypeNameAsValue { .. }
+            | ConstantOverflow { .. }
+            | EmptyRangePattern { .. }
             | FormatSpecNeedsNumber { .. }
             | UnknownContext { .. }
             | CyclicTypeAlias { .. }

@@ -28,7 +28,7 @@ use rask_ast::{
 };
 use rask_layout::{StructLayout, EnumLayout};
 use rask_types::Type;
-use self::expr::PatternTest;
+use self::expr::{PatternTest, PlacedElement};
 use rask_ast::ty::{ParamMode, TypeExpr};
 use std::collections::HashMap;
 
@@ -2640,6 +2640,10 @@ pub struct MirLowerer<'a> {
     /// or map, the container too: a link stored into the element is recorded
     /// against it (`emit_link_store`).
     pub(crate) placed_locals: HashMap<LocalId, Option<stmt::ElementHolder>>,
+    /// Elements the enclosing `with` blocks of this function hold open. A
+    /// nested `with` naming one of them again panics like two bindings of one
+    /// `with` do (mem.borrowing/W3).
+    open_with_elements: Vec<PlacedElement>,
     /// A whole value being written over a `with`/`for mutate` binding whose
     /// element holds links: the container the element is lent from and the
     /// release that ends the loan once the store is done (`lower_stmt`).
@@ -4989,9 +4993,11 @@ impl<'a> MirLowerer<'a> {
         // frame doesn't release it before the hook is gone.
         let saved_addressed = std::mem::replace(&mut self.addressed_locals, thunk_addressed);
         let saved_placed = std::mem::take(&mut self.placed_locals);
+        let saved_open_with = std::mem::take(&mut self.open_with_elements);
         let body_result = self.lower_ensure_body(body, else_handler);
         self.addressed_locals = saved_addressed;
         self.placed_locals = saved_placed;
+        self.open_with_elements = saved_open_with;
         thunk_builder = std::mem::replace(&mut self.builder, saved_builder);
         self.locals = saved_locals;
         self.loop_stack = saved_loop_stack;
@@ -5340,6 +5346,7 @@ impl<'a> MirLowerer<'a> {
             guard_views: HashMap::new(),
             matched_var: None,
             placed_locals: HashMap::new(),
+            open_with_elements: Vec::new(),
             assign_loan: None,
             linear_bindings: HashMap::new(),
             lent_captures: std::collections::HashSet::new(),
