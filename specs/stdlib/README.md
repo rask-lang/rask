@@ -212,7 +212,7 @@ loop {
 ### TCP Client
 
 ```rask
-let conn = try net.tcp_connect("example.com:80")
+mut conn = try net.tcp_connect("example.com:80")
 ensure conn.close()
 
 try conn.write_text(request)

@@ -11,7 +11,7 @@ test "closing a listener resets the connections it never accepted" {
         let (tx, rx) = Channel<bool>.buffered(1)
         let (done_tx, done_rx) = Channel<bool>.buffered(1)
         let client = spawn {
-            let conn = net.tcp_connect(addr) catch e => {
+            mut conn = net.tcp_connect(addr) catch e => {
                 let _ = done_tx.send(true)
                 return
             }

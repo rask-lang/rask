@@ -191,6 +191,14 @@ fn param_aliases(f: &MirFunction) -> HashMap<LocalId, usize> {
                     }
                     continue;
                 }
+                // A lend's data pointer is the lent storage, so a call that
+                // writes through the lend writes the parameter.
+                if let MirStmtKind::InterfaceLend { dst, addr: MirOperand::Local(a), .. } = &s.kind {
+                    if let Some(&i) = alias.get(a) {
+                        changed |= alias.insert(*dst, i).is_none();
+                    }
+                    continue;
+                }
                 let MirStmtKind::Assign { dst, rvalue } = &s.kind else { continue };
                 let src = match rvalue {
                     MirRValue::Use(MirOperand::Local(id)) => *id,
@@ -272,15 +280,25 @@ pub(crate) fn params_written_through(fns: &[MirFunction]) -> HashMap<String, std
                     // Every statement that hands arguments to a callee. A
                     // closure or an interface method has no body here to
                     // inspect, so it is an unknown callee.
-                    let (callee, args) = match &s.kind {
-                        MirStmtKind::Call { func, args, .. } => (Some(func.name.as_str()), args),
-                        MirStmtKind::ClosureCall { args, .. }
-                        | MirStmtKind::InterfaceCall { args, .. } => (None, args),
+                    let (callee, args, receiver) = match &s.kind {
+                        MirStmtKind::Call { func, args, .. } => (Some(func.name.as_str()), args, None),
+                        MirStmtKind::ClosureCall { args, .. } => (None, args, None),
+                        // The receiver too: a `mutate self` method writes
+                        // through it, and a lent one is the caller's storage.
+                        MirStmtKind::InterfaceCall { args, interface_object, .. } => {
+                            (None, args, Some(*interface_object))
+                        }
                         _ => continue,
                     };
-                    for (j, arg) in args.iter().enumerate() {
-                        let MirOperand::Local(id) = arg else { continue };
-                        let Some(&i) = alias.get(id) else { continue };
+                    // Positions matter for a known callee; the receiver only
+                    // comes with an unknown one, so it needs none.
+                    let args = args.iter().map(|a| match a {
+                        MirOperand::Local(id) => Some(*id),
+                        _ => None,
+                    });
+                    for (j, id) in args.enumerate().chain(receiver.map(|r| (usize::MAX, Some(r)))) {
+                        let Some(id) = id else { continue };
+                        let Some(&i) = alias.get(&id) else { continue };
                         if !pointer_shaped(&f.params[i].ty) {
                             continue;
                         }
@@ -323,6 +341,9 @@ fn pointer_shaped(ty: &MirType) -> bool {
             | MirType::Buffer
             | MirType::Option(_)
             | MirType::Result { .. }
+            // A fat pointer whose data is the value: a lent one is the
+            // caller's own storage.
+            | MirType::InterfaceObject { .. }
     )
 }
 
@@ -459,8 +480,31 @@ fn try_inline_call(
     // Map callee LocalIds → new caller LocalIds
     let mut local_map: HashMap<LocalId, LocalId> = HashMap::new();
 
-    // Map callee params to argument operands (we'll assign args to new locals)
+    // A `mutate` aggregate is the caller's own storage: the callee's
+    // parameter is the caller's variable, not a copy of it. Bound to a copy,
+    // the drop pass followed the value into the copy (a call given its
+    // address writes there) and never freed the caller's variable: two
+    // `w.flush()` calls inlined into one frame leaked `w`.
+    let caller_ty: HashMap<LocalId, MirType> =
+        caller.locals.iter().chain(caller.params.iter()).map(|l| (l.id, l.ty.clone())).collect();
+    let mut same_storage: std::collections::HashSet<LocalId> = std::collections::HashSet::new();
+    for (i, param) in callee.params.iter().enumerate() {
+        let Some(MirOperand::Local(a)) = args.get(i) else { continue };
+        if callee.param_modes.get(i) == Some(&rask_ast::ty::ParamMode::Mutate)
+            && !matches!(param.ty, MirType::Ptr)
+            && pointer_shaped(&param.ty)
+            && caller_ty.get(a) == Some(&param.ty)
+            && same_storage.insert(*a)
+        {
+            local_map.insert(param.id, *a);
+        }
+    }
+
+    // Map the other callee params to fresh locals the arguments are copied into
     for param in callee.params.iter() {
+        if local_map.contains_key(&param.id) {
+            continue;
+        }
         let new_id = LocalId(next_local);
         next_local += 1;
         local_map.insert(param.id, new_id);
@@ -532,6 +576,9 @@ fn try_inline_call(
     for (i, param) in callee.params.iter().enumerate() {
         if i < args.len() {
             let new_param_local = local_map[&param.id];
+            if matches!(args[i], MirOperand::Local(a) if a == new_param_local) {
+                continue;
+            }
             entry_prefix.push(MirStmt::new(
                 MirStmtKind::Assign {
                     dst: new_param_local,
@@ -878,6 +925,20 @@ fn remap_stmt(
             vtable_name: vtable_name.clone(),
             owns_value: *owns_value,
         },
+        MirStmtKind::InterfaceLend {
+            dst, addr, concrete, concrete_size, concrete_align, concrete_type, interface_name, vtable_name,
+        } => {
+            MirStmtKind::InterfaceLend {
+                dst: local_map.get(dst).copied().unwrap_or(*dst),
+                addr: remap_operand(addr, local_map),
+                concrete: concrete.clone(),
+                concrete_size: *concrete_size,
+                concrete_align: *concrete_align,
+                concrete_type: concrete_type.clone(),
+                interface_name: interface_name.clone(),
+                vtable_name: vtable_name.clone(),
+            }
+        }
         MirStmtKind::InterfaceCall {
             dst,
             interface_object,
@@ -1255,6 +1316,7 @@ mod tests {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
+            task_bound_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
@@ -1329,6 +1391,7 @@ mod tests {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
+            task_bound_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
@@ -1446,6 +1509,7 @@ mod tests {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
+            task_bound_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
@@ -1503,6 +1567,7 @@ mod tests {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
+            task_bound_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
@@ -1609,6 +1674,7 @@ mod tests {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
+            task_bound_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
@@ -1688,6 +1754,7 @@ mod tests {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
+            task_bound_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
@@ -1783,6 +1850,7 @@ mod tests {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
+            task_bound_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),

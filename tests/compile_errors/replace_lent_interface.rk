@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a `mutate` parameter of type `any I` replaced whole
+// Rejects: `s = …` inside a function that took `mutate s: any Src`
+//
+// type.interfaces/TR18: the caller lent its own value, whose concrete type it
+// fixed at the call. A different value of another type wouldn't fit the
+// caller's slot, so the assignment is refused whatever the caller passed
+// (E0325). Methods and field writes through it stay legal; a function that
+// wants a new value returns it. The functions after the error must compile.
+// The same assignment reached through a generic is in
+// replace_lent_interface_generic.rk: it's found once the instance is built,
+// which an earlier error stops.
+
+interface Src {
+    func pull(mutate self) -> i64
+}
+struct Big { items: Vec<i64> }
+Big implements Src {
+    func pull(mutate self) -> i64 {
+        self.items.push(1)
+        return self.items.len().to<i64>()!
+    }
+}
+struct Tiny { k: i64 }
+Tiny implements Src {
+    func pull(mutate self) -> i64 { return self.k }
+}
+
+func swap_out(mutate s: any Src) {
+    // ERROR: cannot replace the lent value [E0325]
+    s = Tiny(k: 99) as any Src
+}
+
+// FIX 1: call its methods
+func pull_twice(mutate s: any Src) -> i64 {
+    s.pull()
+    return s.pull()
+}
+
+// FIX 2: return the new value and let the caller assign it
+func fresh() -> any Src {
+    return Tiny(k: 99) as any Src
+}
+
+func main() {
+    mut b = Big(items: Vec.new())
+    swap_out(mutate b)
+    pull_twice(mutate b)
+    mut owned: any Src = fresh()
+    owned = fresh()
+    owned.pull()
+}

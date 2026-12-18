@@ -292,7 +292,9 @@ impl TypeChecker {
                     });
                 }
             }
-            if param.is_mutate || param.is_take {
+            if param.is_mutate && !param.is_take {
+                self.define_mutate_param(param.name.clone(), ty.clone());
+            } else if param.is_take {
                 self.define_local(param.name.clone(), ty.clone());
             } else {
                 self.define_local_param(param.name.clone(), ty.clone());

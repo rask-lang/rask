@@ -250,21 +250,21 @@ struct BrokenReader {
 }
 
 BrokenReader implements Reader {
-    public func read(self, mutate buf: Vec<u8>) -> usize or io.IoError {
+    public func read(mutate self, mutate buf: Vec<u8>) -> usize or io.IoError {
         return io.IoError.Other(self.why)
     }
 
-    public func read_bytes(self) -> Vec<u8> or io.IoError {
+    public func read_bytes(mutate self) -> Vec<u8> or io.IoError {
         return io.IoError.Other(self.why)
     }
 
     // `Reader` has defaults for these two, but a program's conformance to a
     // stdlib interface doesn't inherit them yet (#1624).
-    public func read_text(self) -> string or io.IoError {
+    public func read_text(mutate self) -> string or io.IoError {
         return io.IoError.Other(self.why)
     }
 
-    public func read_exact(self, mutate buf: Vec<u8>) -> void or io.IoError {
+    public func read_exact(mutate self, mutate buf: Vec<u8>) -> void or io.IoError {
         return io.IoError.Other(self.why)
     }
 }
@@ -272,9 +272,9 @@ BrokenReader implements Reader {
 /// Every item `stream` yields for `text`, as "region/units/revenue" or the
 /// error's description.
 func streamed(text: string) -> string {
-    let source = io.Buffer.from(text.bytes().to_vec())
+    mut source = io.Buffer.from(text.bytes().to_vec())
     mut out: Vec<string> = Vec.new()
-    for item in csv.stream<Sale>(source) {
+    for item in csv.stream<Sale>(mutate source) {
         let s = item catch e => {
             out.push(describe(e))
             continue
@@ -299,10 +299,10 @@ test "std.csv — stream across many reads" {
     for i in 0..1000 {
         b.push("{i},{i}.5,\"ø{i}\nx\"\r\n")
     }
-    let source = io.Buffer.from(b.build().bytes().to_vec())
+    mut source = io.Buffer.from(b.build().bytes().to_vec())
     mut count = 0
     mut last = ""
-    for item in csv.stream<Sale>(source) {
+    for item in csv.stream<Sale>(mutate source) {
         let s = item catch e => {
             panic(e.message())
         }
@@ -315,9 +315,9 @@ test "std.csv — stream across many reads" {
 }
 
 test "std.csv — stream options" {
-    let semi = io.Buffer.from("x;1;2\n'a;b';3;4\n".bytes().to_vec())
+    mut semi = io.Buffer.from("x;1;2\n'a;b';3;4\n".bytes().to_vec())
     mut got: Vec<string> = Vec.new()
-    for item in csv.stream<Sale>(semi, delimiter: ';', quote: '\'', headers: false) {
+    for item in csv.stream<Sale>(mutate semi, delimiter: ';', quote: '\'', headers: false) {
         let s = item catch e => {
             panic(e.message())
         }
@@ -340,7 +340,8 @@ test "std.csv — stream stops at a header or quoting error" {
 test "std.csv — stream reports bytes that aren't UTF-8" {
     let data: Vec<u8> = [114, 101, 103, 105, 111, 110, 10, 255, 10]
     mut errors: Vec<string> = Vec.new()
-    for item in csv.stream<Sale>(io.Buffer.from(data)) {
+    mut source = io.Buffer.from(data)
+    for item in csv.stream<Sale>(mutate source) {
         let _ = item catch e => {
             errors.push(describe(e))
             continue
@@ -352,7 +353,8 @@ test "std.csv — stream reports bytes that aren't UTF-8" {
 
 test "std.csv — Io: a failed read ends the stream" {
     mut errors: Vec<string> = Vec.new()
-    for item in csv.stream<Sale>(BrokenReader(why: "disk gone")) {
+    mut source = BrokenReader(why: "disk gone")
+    for item in csv.stream<Sale>(mutate source) {
         let _ = item catch e => {
             errors.push(e.message())
             continue

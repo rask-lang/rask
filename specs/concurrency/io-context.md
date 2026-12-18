@@ -20,13 +20,13 @@ Stdlib I/O functions discover the active runtime by reading a process-global slo
 ```rask
 // What the programmer writes:
 using Multitasking {
-    let file = try File.open("data.txt")
+    mut file = try File.open("data.txt")
     let data = try file.read_text()
 }
 
 // What the compiler generates (conceptual):
 __runtime_enter(default_config)            // fills RUNTIME_SLOT (panics if already full)
-let file = try File.open("data.txt")      // reads RUNTIME_SLOT at call time
+mut file = try File.open("data.txt")      // reads RUNTIME_SLOT at call time
 let data = try file.read_text()           // same
 __runtime_exit()                            // drains tasks, clears RUNTIME_SLOT
 ```
@@ -120,25 +120,25 @@ func TcpConnection.read(self, buf: Vec<u8>) -> usize or IoError {
 |------|-------------|
 | **IO7: Clean interface signatures** | `Reader` and `Writer` signatures carry no runtime annotation — true for interfaces AND concrete implementations |
 | **IO8: Implementations read the slot directly** | Concrete implementations (File, TcpConnection) read RUNTIME_SLOT when they run |
-| **IO9: Generic I/O stays clean** | `io.copy(reader, writer)` is a plain generic call — no hidden parameter propagation |
+| **IO9: Generic I/O stays clean** | `io.copy(mutate reader, mutate writer)` is a plain generic call — no hidden parameter propagation |
 
 <!-- test: skip -->
 ```rask
 interface Reader {
-    func read(self, buf: Vec<u8>) -> usize or IoError
+    func read(mutate self, mutate buf: Vec<u8>) -> usize or IoError
 }
 
 File implements Reader {
-    func read(self, buf: Vec<u8>) -> usize or IoError {
+    func read(mutate self, mutate buf: Vec<u8>) -> usize or IoError {
         // Reads RUNTIME_SLOT at execution time
     }
 }
 
-func io.copy(reader: any Reader, writer: any Writer) -> usize or IoError {
-    let buf = [0u8; 8192]
+func io.copy(mutate reader: any Reader, mutate writer: any Writer) -> usize or IoError {
+    mut buf = [0u8; 8192]
     mut total = 0
     loop {
-        let n = try reader.read(buf)
+        let n = try reader.read(mutate buf)
         if n == 0 { break }
         try writer.write_bytes(buf[..n])
         total += n
@@ -236,7 +236,7 @@ IDE ghost annotations show where I/O can park a task:
 <!-- test: skip -->
 ```rask
 using Multitasking {
-    let file = try File.open("data.txt")    // ⟨pauses⟩
+    mut file = try File.open("data.txt")    // ⟨pauses⟩
     let data = try file.read_text()          // ⟨pauses⟩
     let parsed = json.decode<Config>(data)   // (no annotation)
     try file.close()                           // ⟨pauses⟩

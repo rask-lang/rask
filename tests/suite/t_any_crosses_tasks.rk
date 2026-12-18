@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.interfaces/TR17: a plain `any I` crosses tasks; the `any` of a
+// `@local` interface may hold a `Local` box and is lent to a joined task.
+
+import async.Handle
+import sync.Shared
+import sync.Local
+
+interface Job {
+    func run(self) -> i64
+}
+
+@local
+interface Widget {
+    func draw(self) -> i64
+}
+
+struct Add {
+    a: i64,
+    b: i64,
+}
+
+Add implements Job {
+    func run(self) -> i64 {
+        return self.a + self.b
+    }
+}
+
+struct Counter {
+    c: Shared<i64, Local>,
+}
+
+Counter implements Widget {
+    func draw(self) -> i64 {
+        with self.c.read() as v {
+            return v + 1
+        }
+    }
+}
+
+func start(take j: any Job) -> Handle<i64> {
+    using Multitasking {
+        return spawn { j.run() }
+    }
+}
+
+test "a plain any goes to a task that leaves" {
+    let h = start(Add(a: 2, b: 3) as any Job)
+    assert h.join()! == 5
+}
+
+test "a local any is lent to a joined task" {
+    let w = Counter(c: Shared.local(41)) as any Widget
+    using Multitasking(workers: 2) {
+        let t = spawn { w.draw() }
+        assert t.join()! == 42
+    }
+    assert w.draw() == 42
+}
+
+func main() {}

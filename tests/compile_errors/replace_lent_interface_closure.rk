@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a generic replaces a lent `any I` from inside a closure
+// Rejects: `reset(mutate s, …)` where `reset<T>` assigns `x = …` in a closure
+// that captures `x`, and `s` is a lent `any Src`
+//
+// type.interfaces/TR18: a closure that captures the parameter writes the
+// caller's storage, so replacing it there is replacing it in the body (E0323).
+
+interface Src {
+    func pull(mutate self) -> i64
+}
+struct Tiny { k: i64 }
+Tiny implements Src {
+    func pull(mutate self) -> i64 { return self.k }
+}
+
+func mk_tiny(k: i64) -> any Src { return Tiny(k: k) as any Src }
+
+func reset<T>(mutate x: T, f: func(i64) -> T) {
+    let c = |k: i64| { x = f(k) }
+    c(77)
+}
+
+func via_closure(mutate s: any Src) {
+    // ERROR: the closure in the instance replaces what this call lends it [E0323]
+    reset(mutate s, mk_tiny)
+}
+
+// FIX: the same generic on a concrete value
+func concrete() {
+    mut t = Tiny(k: 0)
+    reset(mutate t, |k: i64| Tiny(k: k))
+}
+
+func main() {
+    mut t = Tiny(k: 0)
+    via_closure(mutate t)
+    concrete()
+}

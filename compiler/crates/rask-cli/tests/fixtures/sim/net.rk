@@ -9,13 +9,13 @@ test "a server greets a client" {
         let listener = try net.tcp_listen("127.0.0.1:0")
         let addr = listener.local_addr()
         let server = spawn {
-            let conn = listener.accept() catch e => { return }
+            mut conn = listener.accept() catch e => { return }
             let _ = conn.write_text("hello from the server")
             let _ = conn.close()
             let _ = listener.close()
         }
         ensure server.detach()
-        let conn = try net.tcp_connect(addr)
+        mut conn = try net.tcp_connect(addr)
         let text = try conn.read_text()
         try conn.close()
         server.join()!
@@ -29,7 +29,7 @@ test "two clients, arrival order from the seed" {
         let (tx, rx) = Channel<string>.buffered(2)
         let server = spawn {
             for i in 0..2 {
-                let conn = listener.accept() catch e => { return }
+                mut conn = listener.accept() catch e => { return }
                 let text = conn.read_text() catch e => { return }
                 let _ = tx.send(text)
                 let _ = conn.close()
@@ -38,13 +38,13 @@ test "two clients, arrival order from the seed" {
         }
         ensure server.detach()
         let a = spawn {
-            let conn = net.tcp_connect("127.0.0.1:7000") catch e => { return }
+            mut conn = net.tcp_connect("127.0.0.1:7000") catch e => { return }
             let _ = conn.write_text("a")
             let _ = conn.close()
         }
         ensure a.detach()
         let b = spawn {
-            let conn = net.tcp_connect("127.0.0.1:7000") catch e => { return }
+            mut conn = net.tcp_connect("127.0.0.1:7000") catch e => { return }
             let _ = conn.write_text("b")
             let _ = conn.close()
         }

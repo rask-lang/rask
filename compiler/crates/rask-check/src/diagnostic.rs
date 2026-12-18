@@ -1369,6 +1369,15 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("parameters are read-only by default — add `mutate` to indicate the function modifies this value")
             }
 
+            ReplaceLentInterface { name, interface, span } => {
+                Diagnostic::error(format!("cannot replace `mutate` parameter `{}` of type `any {}`", name, interface))
+                    .with_code("E0325")
+                    .with_primary(*span, format!("`{}` is the caller's own value, lent as `any {}`", name, interface))
+                    .with_help("call its methods or write its fields; to hand back a different value, return the new value")
+                    .with_fix(format!("return the new value (`-> any {}`) and let the caller assign it", interface))
+                    .with_why("the caller fixed the concrete type when it lent the value, and a different type wouldn't fit its slot [type.interfaces/TR18]")
+            }
+
             OwnedLoopOverLinear { container, span } => Diagnostic::error(
                 "a `for` over a vector it owns would drop what's left if it exits early",
             )

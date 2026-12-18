@@ -190,6 +190,24 @@ pub enum MirStmtKind {
         /// caller handed it, and the box only borrows it.
         owns_value: bool,
     },
+    /// Lend a value the caller holds as an interface object: the fat
+    /// pointer's data is `addr`, the caller's own storage, so a `mutate`
+    /// callee's writes land there. Nothing is allocated, and nothing is
+    /// released when the object goes: the value stays the caller's.
+    InterfaceLend {
+        dst: LocalId,
+        /// The value's address: a by-address variable itself, or a pointer
+        /// into a variable, field or borrowed element.
+        addr: MirOperand,
+        /// The value's type, size and align, which describe the vtable.
+        /// The size is also what a call given the object may write over.
+        concrete: MirType,
+        concrete_size: u32,
+        concrete_align: u32,
+        concrete_type: String,
+        interface_name: String,
+        vtable_name: String,
+    },
     /// Call a method through an interface object's vtable.
     ///
     /// `takes_receiver` is the interface's own word on the method: it is

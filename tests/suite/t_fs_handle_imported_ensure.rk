@@ -21,7 +21,7 @@ func fresh_dir() -> string {
 test "create_file, write, close under an ensure" {
     let dir = fresh_dir()
     let p = "{dir}/w.txt"
-    let w = create_file(p)!
+    mut w = create_file(p)!
     ensure w.close()
     w.write_text("written")!
     let _ = w.close()
@@ -34,7 +34,7 @@ test "open, read, close under an ensure" {
     let dir = fresh_dir()
     let p = "{dir}/r.txt"
     fs.write_text(p, "prewritten")!
-    let r = open(p)!
+    mut r = open(p)!
     ensure r.close()
     let got = r.read_text()!
     let _ = r.close()

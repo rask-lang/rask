@@ -303,8 +303,8 @@ same C object.
 
 | Rule | Description |
 |------|-------------|
-| **RL1: `@local` stays on its task** | A struct or enum declared `@local` can't be moved to another task, wherever it sits: the value itself, a field, an option or enum payload, a container element or rack node, a channel end that carries it, a closure capture, or inside a locking `Shared`. It is refused exactly where a `Shared<T, Local>` is (`conc.sync/SH7`), for the same reason: it reaches state no lock guards |
-| **RL2: It restricts, it promises nothing** | `@local` needs no `unsafe`. It only removes programs. It goes on any struct or enum, with or without `@resource` |
+| **RL1: `@local` stays on its task** | A struct or enum declared `@local` can't be moved to another task, wherever it sits: the value itself, a field, an option or enum payload, a container element or rack node, a channel end that carries it, a closure capture, or inside a locking `Shared`. It is refused exactly where a `Shared<T, Local>` is (`conc.sync/SH7`), for the same reason: it reaches state no lock guards. An interface may be declared `@local` too: `any I` of it is refused in the same places, and a task-bound value converts only to such an `any` (`type.interfaces/TR17`) |
+| **RL2: It restricts, it promises nothing** | `@local` needs no `unsafe`. It only removes programs. It goes on any struct, enum or interface, with or without `@resource` |
 | **RL3: One task at a time, not one thread** | A task the frame waits for may borrow a `@local` value, as long as the code beside it and every other such task name none (`conc.async/B3`). So no two tasks are ever inside `@local` state together, but the borrowing task runs on another thread while the owner waits |
 
 <!-- test: skip -->

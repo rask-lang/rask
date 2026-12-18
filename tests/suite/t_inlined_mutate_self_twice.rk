@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `mutate self` method inlined twice into one frame, then `take self`.
+//
+// The inliner bound the struct to a fresh copy for each inlined call. When the
+// inlined body passed a field's address on to another call, the drop pass
+// took the copy to be where the value lived from then on, and never freed the
+// caller's variable: `w` and what `take` returned both leaked (2 blocks under
+// RASK_LEAK_CHECK). A `mutate` struct is the caller's own storage, so the
+// inlined body now works on the caller's variable directly.
+
+struct Sink { data: Vec<u8> }
+extend Sink {
+    func put(mutate self, data: Vec<u8>) {
+        for b in data { self.data.push(b) }
+    }
+}
+
+struct Held { inner: Sink, held: Vec<u8> }
+extend Held {
+    func take(take self) -> Sink {
+        self.flush()
+        return self.inner
+    }
+    func flush(mutate self) {
+        if self.held.is_empty() {
+            return
+        }
+        let out = self.held.clone()
+        self.held.clear()
+        self.inner.put(out)
+    }
+}
+
+test "flush then take frees everything" {
+    mut w = Held(inner: Sink(data: Vec.new()), held: Vec.new())
+    w.flush()
+    let inner = w.take()
+    assert inner.data.len() == 0
+}
+
+test "held bytes reach the sink through both flushes" {
+    mut w = Held(inner: Sink(data: Vec.new()), held: Vec.new())
+    w.held.push(7)
+    w.flush()
+    w.held.push(8)
+    let inner = w.take()
+    assert inner.data.len() == 2
+    assert inner.data[1] == 8
+}

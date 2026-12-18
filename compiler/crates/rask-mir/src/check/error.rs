@@ -10,6 +10,17 @@ pub struct OwnershipError {
     pub span: Span,
 }
 
+/// What keeps a value converted to `any I` on its task.
+#[derive(Debug, Clone)]
+pub enum BoxedBound {
+    /// A `Shared` with the `Local` strategy.
+    LocalBox,
+    /// A value whose type is declared `@local`, by that type's name.
+    Marked(String),
+    /// A link.
+    Link,
+}
+
 /// Why a value was moved instead of copied.
 #[derive(Debug, Clone)]
 pub enum MoveReason {
@@ -294,6 +305,16 @@ pub enum OwnershipErrorKind {
         ty: String,
         /// The `@local` type.
         marked: String,
+    },
+
+    /// type.interfaces/TR17: a value that can't cross tasks converted to a
+    /// plain `any I`, which can.
+    TaskBoundBoxed {
+        /// The interface, as the program names it.
+        interface: String,
+        /// The value's type as written.
+        ty: String,
+        why: BoxedBound,
     },
 
     /// conc.async/B4: two arguments a callee may use at the same time conflict.
@@ -722,6 +743,16 @@ pub enum OwnershipErrorKind {
         param: String,
         type_arg: String,
         take_at: Span,
+    },
+
+    /// type.interfaces/TR18 per instantiation: a generic body assigns a whole
+    /// `mutate x: T`, and this call makes `T` an `any I` the caller lent.
+    ReplaceLentInGenericInstance {
+        chain: Vec<String>,
+        param: String,
+        /// `any Src`.
+        ty: String,
+        at: Span,
     },
 
     /// conc.async/S5 per instantiation: a leaving task in a generic body reads

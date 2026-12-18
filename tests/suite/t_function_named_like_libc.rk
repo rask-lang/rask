@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // A program's functions can share a name with C's.
 //
-//     func write(conn: TcpConnection, text: string) -> bool { … }
+//     func write(mutate conn: TcpConnection, text: string) -> bool { … }
 //
 // hung the first socket write natively. Every Rask function was a global
 // symbol under its own name, so the linker resolved the C runtime's call to
@@ -13,7 +13,7 @@ import fs
 import net
 import net.TcpConnection
 
-func write(conn: TcpConnection, text: string) -> bool {
+func write(mutate conn: TcpConnection, text: string) -> bool {
     conn.write_text(text) catch _ => return false
     return true
 }
@@ -38,9 +38,9 @@ func strlen(s: string) -> i64 {
 
 test "a socket write reaches libc, not the program's write" {
     let listener = net.tcp_listen("127.0.0.1:0")!
-    let client = net.tcp_connect(listener.local_addr())!
-    let server = listener.accept()!
-    assert write(client, "ping")
+    mut client = net.tcp_connect(listener.local_addr())!
+    mut server = listener.accept()!
+    assert write(mutate client, "ping")
     client.close()!
     assert server.read_text()! == "ping"
     server.close()!

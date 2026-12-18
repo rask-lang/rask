@@ -107,7 +107,7 @@ extend csv {
     /// as an error and reading carries on, so a caller can skip bad rows. Any
     /// other error ends the sequence: there's no telling where the next record
     /// starts after an unclosed quote or a failed read.
-    public func stream<T: Decode, R: Reader>(source: R, delimiter: char = ',', quote: char = '"', headers: bool = true) -> Sequence<T or CsvError> {
+    public func stream<T: Decode, R: Reader>(mutate source: R, delimiter: char = ',', quote: char = '"', headers: bool = true) -> Sequence<T or CsvError> {
         return |emit| {
             let d = string.from_char(delimiter)
             let q = string.from_char(quote)

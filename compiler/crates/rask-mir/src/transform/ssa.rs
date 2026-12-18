@@ -431,7 +431,7 @@ fn rename_stmt(
                 return Some(orig);
             }
         }
-        MirStmtKind::InterfaceBox { dst, value, .. } => {
+        MirStmtKind::InterfaceBox { dst, value, .. } | MirStmtKind::InterfaceLend { dst, addr: value, .. } => {
             rename_operand(value, version_stack, num_orig_locals);
             let orig = dst.0 as usize;
             if orig < num_orig_locals {
@@ -841,6 +841,7 @@ mod tests {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
+            task_bound_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),
@@ -1066,6 +1067,7 @@ mod tests {
             local_boxes: Default::default(),
             let_locals: Default::default(),
             task_bound: Default::default(),
+            task_bound_boxes: Default::default(),
             source_name: None,
             carrying_tasks: Default::default(),
             try_exits: Default::default(),

@@ -394,14 +394,8 @@ impl<'a> MirLowerer<'a> {
                 first.is_none()
             });
             let Some(checked) = first.and_then(|id| self.ctx.lookup_raw_type(id)).map(std::borrow::Cow::into_owned) else { continue };
-            let Some(reason) = self.ctx.type_defs.task_bound(&checked) else { continue };
-            let bare_link = ty.as_link().is_some() || matches!(ty, MirType::Option(inner) if inner.as_link().is_some());
-            let ty = self.ctx.type_defs.display_type_names(&checked).to_string();
-            let marked = match reason {
-                rask_check::TaskBound::Marked(id) => Some(self.ctx.type_defs.type_name(id)),
-                _ => None,
-            };
-            self.builder.note_task_bound(*outer, crate::TaskBoundVar { reason, ty, bare_link, marked });
+            let Some(var) = self.task_bound_var(&checked, ty) else { continue };
+            self.builder.note_task_bound(*outer, var);
         }
 
         // 2. Generate unique name for the closure function
@@ -646,8 +640,21 @@ impl<'a> MirLowerer<'a> {
             closure_locals.insert(name, (copy, ty));
         }
 
+        // Captures that are the enclosing function's lent `any I`, directly
+        // or through an enclosing closure: replacing one inside this body
+        // replaces the caller's value (TR18).
+        let lent_here: std::collections::HashSet<String> = free_vars
+            .iter()
+            .filter(|(name, outer, ty, _)| {
+                matches!(ty, MirType::InterfaceObject { .. })
+                    && (self.builder.mutate_param(*outer) || self.lent_captures.contains(name))
+            })
+            .map(|(name, ..)| name.clone())
+            .collect();
+
         // Lower the closure body using a temporary lowerer
         {
+            let saved_lent = std::mem::replace(&mut self.lent_captures, lent_here);
             let saved_builder = std::mem::replace(&mut self.builder, closure_builder);
             let saved_locals = std::mem::replace(&mut self.locals, closure_locals);
             let saved_captures = std::mem::replace(&mut self.addressed_locals, addressed_locals);
@@ -705,6 +712,13 @@ impl<'a> MirLowerer<'a> {
             self.inline_return_target = saved_inline;
             self.seq_exits = saved_exits;
             self.linear_bindings = saved_linear;
+            self.lent_captures = saved_lent;
+            // Outside every closure again, the enclosing function owns them.
+            if self.lent_captures.is_empty() {
+                for r in std::mem::take(&mut self.captured_lent_replacements) {
+                    self.builder.note_lent_replacement(r);
+                }
+            }
             self.restore_names(outer_param_names);
 
             let (body_val, _body_ty) = body_result?;

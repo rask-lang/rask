@@ -26,14 +26,14 @@ struct Tally {
 }
 
 Tally implements io.Writer {
-    func write(self, data: Vec<u8>) -> usize or io.IoError {
+    func write(mutate self, data: Vec<u8>) -> usize or io.IoError {
         return self.seen + data.len()
     }
-    func write_bytes(self, data: Vec<u8>) -> void or io.IoError {
+    func write_bytes(mutate self, data: Vec<u8>) -> void or io.IoError {
     }
-    func write_text(self, data: string) -> void or io.IoError {
+    func write_text(mutate self, data: string) -> void or io.IoError {
     }
-    func flush(self) -> void or io.IoError {
+    func flush(mutate self) -> void or io.IoError {
     }
 }
 
@@ -49,32 +49,32 @@ struct Pad {
 }
 
 Pad implements i.Writer {
-    func write(self, data: Vec<u8>) -> usize or io.IoError {
+    func write(mutate self, data: Vec<u8>) -> usize or io.IoError {
         return self.n
     }
-    func write_bytes(self, data: Vec<u8>) -> void or io.IoError {
+    func write_bytes(mutate self, data: Vec<u8>) -> void or io.IoError {
     }
-    func write_text(self, data: string) -> void or io.IoError {
+    func write_text(mutate self, data: string) -> void or io.IoError {
     }
-    func flush(self) -> void or io.IoError {
+    func flush(mutate self) -> void or io.IoError {
     }
 }
 
-func through_any(w: any io.Writer) -> usize {
+func through_any(take w: any io.Writer) -> usize {
     return w.write([1u8, 2u8]) catch _ => 0
 }
 
 // Native lowering spelled `any i.Writer` from its text and found no vtable
 // filed under "i.Writer".
-func through_any_alias(w: any i.Writer) -> usize {
+func through_any_alias(take w: any i.Writer) -> usize {
     return w.write([1u8, 2u8, 3u8]) catch _ => 0
 }
 
-func through_bound<W: io.Writer>(w: W) -> usize {
+func through_bound<W: io.Writer>(take w: W) -> usize {
     return w.write([1u8]) catch _ => 0
 }
 
-func through_alias<W: i.Writer>(w: W) -> usize {
+func through_alias<W: i.Writer>(take w: W) -> usize {
     return w.write([1u8]) catch _ => 0
 }
 

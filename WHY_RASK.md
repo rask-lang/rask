@@ -360,7 +360,7 @@ Importing users from a CSV file. Same task, same structure, different languages.
 **Rask:**
 ```rask
 func import_users(path: string, mutate db: Database) -> i64 or ImportError {
-    let file = fs.open(path)
+    mut file = fs.open(path)
         catch e => return ImportError.FileError(path, e)
     ensure file.close()
 
