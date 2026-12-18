@@ -1260,7 +1260,7 @@ def process_file(path):
 **Rask:**
 ```rask
 func process_file(path: string) -> Data or IoError {
-    let file = try File.open(path)
+    mut file = try File.open(path)
     ensure file.close()
     let content = try file.read_text()
     return transform(content)

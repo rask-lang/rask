@@ -960,6 +960,58 @@ impl<'a> MirLowerer<'a> {
         )
     }
 
+    /// Why a value of this type may not go to another task, for the message.
+    pub(super) fn task_bound_var(&self, checked: &rask_types::Type, ty: &MirType) -> Option<crate::TaskBoundVar> {
+        let reason = self.ctx.type_defs.task_bound(checked)?;
+        let bare_link = ty.as_link().is_some() || matches!(ty, MirType::Option(inner) if inner.as_link().is_some());
+        let marked = match reason {
+            // An interface's mark keeps its `any` here (type.interfaces/TR17).
+            rask_check::TaskBound::Marked(id) => Some(match self.ctx.type_defs.get(id) {
+                Some(rask_types::TypeDef::Interface { name, .. }) => format!("any {name}"),
+                _ => self.ctx.type_defs.type_name(id),
+            }),
+            _ => None,
+        };
+        let ty = self.ctx.type_defs.display_type_names(checked).to_string();
+        Some(crate::TaskBoundVar { reason, ty, bare_link, marked })
+    }
+
+    /// The vtable for viewing `concrete` as `any interface_name`, and the
+    /// concrete type's name. Also where TR17 is judged: every conversion,
+    /// boxed or lent, passes here with its concrete type, once per generic
+    /// instance.
+    fn interface_vtable(
+        &mut self,
+        concrete_mir_ty: &MirType,
+        concrete: Option<&rask_types::Type>,
+        interface_name: &str,
+    ) -> Result<(String, String), LoweringError> {
+        let vtable_name = concrete
+            .and_then(|t| self.ctx.vtables.get(&(t.clone(), interface_name.to_string())))
+            .map(|vt| vt.name.clone())
+            .ok_or_else(|| LoweringError::InvalidConstruct(format!(
+                "no vtable was made for `{}` as `any {}`",
+                concrete.map(|t| self.ctx.type_defs.display_type_names(t).to_string()).unwrap_or_else(|| "?".into()),
+                interface_name,
+            )))?;
+        // A layout names itself; a buffer doesn't say whether it's a string or
+        // bytes, so that name comes from the checker.
+        let concrete_type = self.mir_type_name(concrete_mir_ty)
+            .or_else(|| concrete.and_then(|t| super::MirContext::conformance_prefix(t, self.ctx.type_names)))
+            .unwrap_or_else(|| "unknown".to_string());
+        // A plain `any I` may cross tasks, so what can't cross may not go
+        // into one; a `@local` interface's `any` stays and may hold it
+        // (type.interfaces/TR17).
+        let refused = concrete
+            .filter(|_| !self.ctx.type_defs.interface_is_local(interface_name))
+            .and_then(|t| self.task_bound_var(t, concrete_mir_ty));
+        if let Some(var) = refused {
+            let interface = interface_name.split('#').next().unwrap_or(interface_name).to_string();
+            self.builder.note_task_bound_box(interface, var);
+        }
+        Ok((vtable_name, concrete_type))
+    }
+
     /// Emit a InterfaceBox instruction: heap-allocate `value` and produce an interface object.
     /// Used for both explicit `as any Interface` casts and implicit TR5 coercions.
     /// The vtable is the one monomorphization made for this type and interface.
@@ -971,19 +1023,7 @@ impl<'a> MirLowerer<'a> {
         interface_name: &str,
         owns_value: bool,
     ) -> Result<(MirOperand, MirType), LoweringError> {
-        let vtable_name = concrete
-            .and_then(|t| self.ctx.vtables.get(&(t.clone(), interface_name.to_string())))
-            .map(|vt| vt.name.clone())
-            .ok_or_else(|| LoweringError::InvalidConstruct(format!(
-                "no vtable was made for boxing `{}` as `any {}`",
-                concrete.map(|t| self.ctx.type_defs.display_type_names(t).to_string()).unwrap_or_else(|| "?".into()),
-                interface_name,
-            )))?;
-        // A layout names itself; a buffer doesn't say whether it's a string or
-        // bytes, so that name comes from the checker.
-        let concrete_type = self.mir_type_name(concrete_mir_ty)
-            .or_else(|| concrete.and_then(|t| super::MirContext::conformance_prefix(t, self.ctx.type_names)))
-            .unwrap_or_else(|| "unknown".to_string());
+        let (vtable_name, concrete_type) = self.interface_vtable(concrete_mir_ty, concrete, interface_name)?;
         let concrete_size = (rask_layout::size_of(concrete_mir_ty, self.ctx.target()) as i64) as u32;
         let concrete_align = rask_layout::align_of(concrete_mir_ty, self.ctx.target());
         let interface_obj_ty = MirType::InterfaceObject { interface_name: interface_name.to_string() };
@@ -1384,7 +1424,15 @@ impl<'a> MirLowerer<'a> {
         let agg_mut = sig
             .and_then(|s| s.aggregate_mutate_params.get(param).copied())
             .unwrap_or(false);
-        let (op, mir_ty) = self.lower_call_arg(arg, smut.as_ref(), agg_mut)?;
+        let into_any = (agg_mut || smut.is_some()) && self.ctx.interface_coercions.contains_key(&arg.id);
+        let lowered = match into_any {
+            true => self.lower_mutate_into_any(arg)?,
+            false => None,
+        };
+        let (op, mir_ty) = match lowered {
+            Some(r) => r,
+            None => self.lower_call_arg(arg, smut.as_ref(), agg_mut)?,
+        };
         let declared = sig
             .and_then(|s| s.param_tys.get(param))
             .and_then(|o| o.as_ref())
@@ -1394,6 +1442,61 @@ impl<'a> MirLowerer<'a> {
             Some(dst_ty) => self.coerce_arg(op, mir_ty, &dst_ty, borrowed),
             None => (op, mir_ty),
         })
+    }
+
+    /// `read_two(mutate src)` where the parameter is `any Reader` and `src`
+    /// is a concrete value: lend `src` itself. The object's data pointer is
+    /// `src`'s storage, so the callee's writes are `src`'s and nothing is
+    /// copied in or out.
+    ///
+    /// Boxing a copy and copying it back after the call lost both ways: a
+    /// panic in the callee skipped the copy-back, so the unwind freed what
+    /// the copy and `src` both held (#2340), and a `Vec` element wasn't a
+    /// place the copy-back could name, so `mutate v[0]` boxed what the
+    /// element held without owning it (#2341).
+    ///
+    /// `None` for an argument that names no place, which the ordinary path
+    /// boxes.
+    fn lower_mutate_into_any(&mut self, arg: &Expr) -> Result<Option<TypedOperand>, LoweringError> {
+        let Some(interface_name) = self.ctx.interface_coercions.get(&arg.id).cloned() else {
+            return Ok(None);
+        };
+        if !matches!(&arg.kind, ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. }) {
+            return Ok(None);
+        }
+        let Some(concrete) = self.ctx.lookup_raw_type(arg.id).map(std::borrow::Cow::into_owned) else {
+            return Ok(None);
+        };
+        let concrete_mir = self.ctx.type_to_mir(&concrete);
+        let addr = if concrete_mir.passed_by_address() {
+            if let Some((op, _)) = self.lower_elem_for_mutate(arg) {
+                op
+            } else {
+                match self.place_addr(arg)? {
+                    Some((op, ty)) if ty == concrete_mir => op,
+                    _ => return Ok(None),
+                }
+            }
+        } else {
+            // A scalar, string or container handle: the address of the slot
+            // that holds it, which is what a box's data pointer gives too.
+            self.scalar_mutate_address(arg, &concrete_mir, None)?.0
+        };
+        let (vtable_name, concrete_type) = self.interface_vtable(&concrete_mir, Some(&concrete), &interface_name)?;
+        let obj_ty = MirType::InterfaceObject { interface_name: interface_name.clone() };
+        let dst = self.builder.alloc_temp(obj_ty.clone());
+        let target = self.ctx.target();
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::InterfaceLend {
+            dst,
+            addr,
+            concrete_size: rask_layout::size_of(&concrete_mir, target),
+            concrete_align: rask_layout::align_of(&concrete_mir, target),
+            concrete: concrete_mir,
+            concrete_type,
+            interface_name,
+            vtable_name,
+        }));
+        Ok(Some((MirOperand::Local(dst), obj_ty)))
     }
 
     fn lower_call_arg(

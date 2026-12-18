@@ -69,9 +69,9 @@ test "assigning through a write binding frees the old payload (#1626)" {
 
 // #1627: io.copy between buffered ends leaked two allocations.
 test "io.copy between buffered ends frees both buffers (#1627)" {
-    let src = BufferedReader.new(Buffer.from([1u8, 2, 3]))
-    let dst = BufferedWriter.new(Buffer.new())
-    let n = copy(src, dst) catch e => 99u64
+    mut src = BufferedReader.new(Buffer.from([1u8, 2, 3]))
+    mut dst = BufferedWriter.new(Buffer.new())
+    let n = copy(mutate src, mutate dst) catch e => 99u64
     assert n == 3
 }
 

@@ -61,7 +61,8 @@ pub const RESOURCE_IS_CONSUMED: &str = "rask_resource_is_consumed";
 pub use transform::clone_elision::elide_clones;
 pub use transform::string_append::optimize_string_concat;
 pub use transform::pass::{MirPass, PassManager, PipelineResult};
-pub use function::{BlockId, BorrowedCapture, BorrowingTask, CarryingTask, ChainBinding, FieldDebt, ElementLoss, LossHolder, FreedBy, InstanceOf, PlainTake, DeclaredParam, DropPosition, DroppedPart, FieldMove, HandDrop, InlinedParam, Hold, HoldForm, LinearWrite, Through, LoopItem, MirBlock, Part, View, ViewKind, WithValue, MirFunction, MirLocal, Position, Scope, StmtWindow, TaskBoundVar, Owed, WindowKind};
+pub use function::{BlockId, BorrowedCapture, BorrowingTask, CarryingTask, ChainBinding, FieldDebt, ElementLoss, LossHolder, FreedBy, InstanceOf, LentReplacement, PlainTake, DeclaredParam, DropPosition, DroppedPart, FieldMove, HandDrop, InlinedParam, Hold, HoldForm, LinearWrite, Through, LoopItem, MirBlock, Part, View, ViewKind, WithValue, MirFunction, MirLocal, Position, Scope, StmtWindow, TaskBoundBox, TaskBoundVar, Owed, WindowKind};
+
 pub use transform::inline::InlineRegion;
 pub use operand::{BinOp, FieldAccess, FunctionRef, LocalId, MirConst, MirOperand, MirRValue, NodesGone, UnaryOp};
 pub use rask_ast::expr::ConvertKind;

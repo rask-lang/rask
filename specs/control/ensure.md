@@ -22,7 +22,7 @@ Block-scoped `ensure` statement schedules an expression to run when the enclosin
 <!-- test: parse -->
 ```rask
 func read_file(){
-    let file = try open("data.txt")
+    mut file = try open("data.txt")
     ensure file.close()           // Scheduled, not executed yet
 
     let data = try file.read()       // If this fails...
@@ -95,7 +95,7 @@ func both_at_once() -> void {
 <!-- test: parse -->
 ```rask
 func process() -> void or Error {
-    let file = try open("data.txt")   // file is linear
+    mut file = try open("data.txt")   // file is linear
     ensure file.close()              // EN3: file WILL be consumed
 
     let data = try file.read()        // Safe to use try now
@@ -176,7 +176,7 @@ func process() -> void or Error {
 ```rask
 // When cleanup errors actually matter (rare), don't use ensure:
 func write_important(data: Data) -> void or Error {
-    let file = try create("important.txt")
+    mut file = try create("important.txt")
     try file.write(data)
     try file.close()                 // Explicit: propagate close error
     return
@@ -406,7 +406,7 @@ WHY: Linear resources must be consumed on all paths. try can exit early,
 
 FIX: Use ensure to guarantee cleanup:
 
-  let file = try open("data.txt")
+  mut file = try open("data.txt")
   ensure file.close()         // Now safe
   let data = try file.read()
 ```
@@ -485,10 +485,10 @@ Name choice: "ensure" reads naturally—"ensure this happens before we leave thi
 <!-- test: parse -->
 ```rask
 func copy_file(src: string, dst: string) -> void or Error {
-    let input = try open(src)
+    mut input = try open(src)
     ensure input.close()
 
-    let output = try create(dst)
+    mut output = try create(dst)
     ensure output.close()
 
     let data = try input.read_bytes()

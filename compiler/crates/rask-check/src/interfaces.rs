@@ -1891,6 +1891,7 @@ mod tests {
             is_unsafe: false,
             is_duck: false,
             by_shape: false,
+            local: false,
         });
         let ring = types.register_type(TypeDef::Struct {
             name: "Ring".to_string(),

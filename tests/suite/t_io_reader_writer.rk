@@ -5,6 +5,7 @@
 //
 // Runs with stdin at end of input, like t_io_streams_imported.rk.
 
+import io
 import io.{stdin, stdout, stderr, copy, Buffer, IoError, SeekFrom}
 
 func bytes_of(s: string) -> Vec<u8> {
@@ -24,7 +25,7 @@ func zeros(n: usize) -> Vec<u8> {
 }
 
 test "Buffer.read counts in usize and stops at the end" {
-    let buf = Buffer.from(bytes_of("hello"))
+    mut buf = Buffer.from(bytes_of("hello"))
     mut into = zeros(3)
     let n: usize = buf.read(mutate into)!
     assert n == 3
@@ -37,7 +38,7 @@ test "Buffer.read counts in usize and stops at the end" {
 }
 
 test "Buffer.write reports every byte, and len is usize" {
-    let buf = Buffer.new()
+    mut buf = Buffer.new()
     let n: usize = buf.write(bytes_of("abcd"))!
     assert n == 4
     let len: usize = buf.len()
@@ -46,7 +47,7 @@ test "Buffer.write reports every byte, and len is usize" {
 }
 
 test "Buffer.read_exact fills the whole buffer" {
-    let buf = Buffer.from(bytes_of("0123456789"))
+    mut buf = Buffer.from(bytes_of("0123456789"))
     mut into = zeros(4)
     buf.read_exact(mutate into)!
     assert into[0] == 48u8
@@ -56,7 +57,7 @@ test "Buffer.read_exact fills the whole buffer" {
 }
 
 test "Buffer.read_exact past the end is UnexpectedEof" {
-    let buf = Buffer.from(bytes_of("abc"))
+    mut buf = Buffer.from(bytes_of("abc"))
     mut into = zeros(5)
     match buf.read_exact(mutate into) {
         IoError as e => assert e is IoError.UnexpectedEof
@@ -65,21 +66,21 @@ test "Buffer.read_exact past the end is UnexpectedEof" {
 }
 
 test "Buffer.read_text comes from the interface" {
-    let buf = Buffer.from(bytes_of("héllo"))
+    mut buf = Buffer.from(bytes_of("héllo"))
     assert buf.read_text()! == "héllo"
     let bad: Vec<u8> = [0xffu8, 0xfe]
     assert Buffer.from(bad).read_text() is IoError
 }
 
 test "io.copy moves everything and counts it in u64" {
-    let big = Buffer.new()
+    mut big = Buffer.new()
     for i in 0..20000 {
         let b: Vec<u8> = [(i % 251).wrap<u8>()]
         big.write_bytes(b)!
     }
     let _ = big.seek(SeekFrom.Start(0))
-    let out = Buffer.new()
-    let n: u64 = copy(big, out)!
+    mut out = Buffer.new()
+    let n: u64 = copy(mutate big, mutate out)!
     assert n == 20000
     assert out.len() == 20000
     let all = out.to_bytes()
@@ -123,4 +124,66 @@ test "Stdout and Stderr write in usize and flush" {
     assert m == 0
     err.flush()!
     err.close()
+}
+
+// Reader and Writer take `mutate self`: reading moves a cursor, writing grows
+// the sink. Through `any Reader` / `any Writer` the call has to land on the
+// caller's own value, not a copy, or the cursor never moves.
+func take_two(mutate r: any io.Reader) -> usize {
+    mut buf = zeros(2)
+    return r.read(mutate buf) catch _ => 0
+}
+
+func say(mutate w: any io.Writer, text: string) {
+    w.write_text(text) catch _ => {}
+}
+
+/// A program's own reader, counting its reads in a plain field.
+struct Counted {
+    reads: i64
+}
+
+Counted implements io.Reader {
+    func read(mutate self, mutate buf: Vec<u8>) -> usize or IoError {
+        self.reads += 1
+        return 0
+    }
+
+    func read_bytes(mutate self) -> Vec<u8> or IoError {
+        self.reads += 1
+        return Vec.new()
+    }
+
+    func read_text(mutate self) -> string or IoError {
+        self.reads += 1
+        return ""
+    }
+
+    func read_exact(mutate self, mutate buf: Vec<u8>) -> void or IoError {
+        self.reads += 1
+    }
+}
+
+test "a read through any Reader moves the caller's cursor" {
+    mut src = Buffer.from(bytes_of("abcde"))
+    assert take_two(mutate src) == 2
+    assert take_two(mutate src) == 2
+    assert src.position()! == 4
+    assert src.read_text()! == "e"
+}
+
+test "a write through any Writer lands in the caller's buffer" {
+    mut out = Buffer.new()
+    say(mutate out, "ab")
+    say(mutate out, "cd")
+    assert out.len() == 4
+    let _ = out.seek(SeekFrom.Start(0))
+    assert out.read_text()! == "abcd"
+}
+
+test "a program's reader counts reads made through any Reader" {
+    mut c = Counted(reads: 0)
+    let _ = take_two(mutate c)
+    let _ = take_two(mutate c)
+    assert c.reads == 2
 }

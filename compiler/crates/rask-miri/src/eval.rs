@@ -315,7 +315,8 @@ impl MiriEngine {
             // Interface objects — not in initial scope
             MirStmtKind::InterfaceBox { .. }
             | MirStmtKind::InterfaceCall { .. }
-            | MirStmtKind::InterfaceDrop { .. } => {
+            | MirStmtKind::InterfaceDrop { .. }
+            | MirStmtKind::InterfaceLend { .. } => {
                 return Err(MiriError::UnsupportedOperation(
                     "interface objects are not yet supported in compile-time evaluation".to_string(),
                 ));

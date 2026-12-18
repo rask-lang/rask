@@ -267,7 +267,7 @@ See [types/error-types.md](types/error-types.md).
 
 ```rask
 // File access pattern
-let file = try fs.open(path)
+mut file = try fs.open(path)
 ensure file.close()
 let data = try file.read_text()
 
@@ -555,12 +555,12 @@ for line in lines {
 }
 
 // Resource file — open, use, close
-let file = try fs.open(path)
+mut file = try fs.open(path)
 ensure file.close()
 let data = try file.read_text()
 
 // Buffered I/O
-let reader = BufferedReader.new(file)
+mut reader = BufferedReader.new(file)
 while (try reader.read_line())? as line {
     process(line)
 }
@@ -656,7 +656,7 @@ test "user creation" {
 }
 
 test "file cleanup" {
-    let file = try fs.create_file("/tmp/test.txt")
+    mut file = try fs.create_file("/tmp/test.txt")
     ensure fs.remove_file("/tmp/test.txt")
 
     try file.write_text("hello")

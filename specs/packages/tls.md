@@ -26,7 +26,7 @@ catches the leak.
 ```rask
 import tls
 
-let conn = try tls.connect("example.com:443")
+mut conn = try tls.connect("example.com:443")
 ensure conn.close()
 
 try conn.write_text(request)
@@ -101,13 +101,13 @@ other. Plus:
 struct TlsConnection { }
 
 TlsConnection implements Reader {
-    func read(self, buf: Vec<u8>) -> usize or IoError
-    func read_text(self) -> string or IoError
+    func read(mutate self, mutate buf: Vec<u8>) -> usize or IoError
+    func read_text(mutate self) -> string or IoError
 }
 
 TlsConnection implements Writer {
-    func write(self, data: Vec<u8>) -> usize or IoError
-    func write_text(self, data: string) -> void or IoError
+    func write(mutate self, data: Vec<u8>) -> usize or IoError
+    func write_text(mutate self, data: string) -> void or IoError
 }
 
 extend TlsConnection {

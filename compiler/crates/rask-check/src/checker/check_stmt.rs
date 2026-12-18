@@ -334,6 +334,19 @@ impl TypeChecker {
                                     span: stmt.span,
                                 });
                             }
+                            // `s = Tiny(..)` on `mutate s: any Src`: the caller
+                            // lent a value of its own type, and the new one may
+                            // be another type that doesn't fit its slot.
+                            Some(super::BindingKind::MutateParam) => {
+                                let ty = self.lookup_local(&root).unwrap_or(Type::Error);
+                                if let Type::InterfaceObject { interface_name, .. } = self.ctx.apply(&ty) {
+                                    self.errors.push(TypeError::ReplaceLentInterface {
+                                        name: root.clone(),
+                                        interface: interface_name,
+                                        span: stmt.span,
+                                    });
+                                }
+                            }
                             _ => {}
                         }
                     }

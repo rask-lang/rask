@@ -135,7 +135,7 @@ struct SavedContext {
 **Example:**
 ```rask
 spawn {
-    let file = try File.open("data.txt")
+    mut file = try File.open("data.txt")
     let data = try file.read_bytes()
     process(data)
 }
@@ -1747,7 +1747,7 @@ Resource types (File, TcpConnection, etc.) use `ensure` blocks for cleanup. Thes
 
 ```rask
 spawn {
-    let file = try File.open("data.txt")
+    mut file = try File.open("data.txt")
     ensure { file.close() }  // Registers cleanup hook
 
     // If task cancelled here, ensure still runs
@@ -2015,7 +2015,7 @@ public func async.stats() -> RuntimeStats {
 
 ```rask
 using Multitasking {
-    let file = try File.open("data.txt")  // ⟨pauses⟩ ghost annotation
+    mut file = try File.open("data.txt")  // ⟨pauses⟩ ghost annotation
     let data = try file.read_bytes()        // ⟨pauses⟩
     process(data)                           // (no annotation - CPU work)
 }

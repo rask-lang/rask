@@ -31,7 +31,7 @@ test "the last byte of a file read by the runtime" {
         assert false
         return
     }
-    let f = fs.open(path) catch e => {
+    mut f = fs.open(path) catch e => {
         assert false
         return
     }

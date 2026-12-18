@@ -78,6 +78,17 @@ pub struct InstanceOf {
     /// `take` on a `Shared<T>` where `T` is one of `plain_params`
     /// (conc.sync/SH9): it empties a box other handles may still read.
     pub plain_takes: Vec<PlainTake>,
+    /// `x = v` on a `mutate x: T` where `T` is an `any I` here
+    /// (type.interfaces/TR18): the caller lent a value of its own type.
+    pub lent_replacements: Vec<LentReplacement>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LentReplacement {
+    pub param: String,
+    /// `any Src`.
+    pub ty: String,
+    pub at: rask_ast::Span,
 }
 
 #[derive(Debug, Clone)]
@@ -327,6 +338,16 @@ pub struct TaskBoundVar {
     pub marked: Option<String>,
 }
 
+/// A task-bound value converted to a plain `any I`, which may cross tasks
+/// (type.interfaces/TR17).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TaskBoundBox {
+    pub at: rask_ast::Span,
+    /// The interface, as the program names it.
+    pub interface: String,
+    pub var: TaskBoundVar,
+}
+
 /// A task spawned with copies of its captures: its block outlives the
 /// frame, so nothing it writes to a capture reaches the frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -525,6 +546,8 @@ pub struct MirFunction {
     /// conc.sync/SH7). MIR types erase what a `Vec` holds, so lowering
     /// asks the checker's type.
     pub task_bound: std::collections::BTreeMap<LocalId, TaskBoundVar>,
+    /// Task-bound values converted to an `any I` that may cross tasks.
+    pub task_bound_boxes: Vec<TaskBoundBox>,
     /// The name the program declared: `close` for `Conn_close`. None for
     /// a function lowering made itself. Messages name a callee by it.
     pub source_name: Option<String>,

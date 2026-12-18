@@ -446,7 +446,7 @@ impl TypeChecker {
         // own `any Interface` parameter (a method only knows its parameters
         // once the receiver resolves, inside the solver, so `coerce_arg`
         // queues it), a `catch` handler's value and a `??` default. Without
-        // it `io.copy(src, dst)` and `c.scaled(Sq(…))` passed the bare struct
+        // it `io.copy(mutate src, mutate dst)` and `c.scaled(Sq(…))` passed the bare struct
         // where the fat pointer goes, and the first call through it read a
         // vtable out of the struct.
         for (node, slot, value) in std::mem::take(&mut self.pending_interface_coercions) {
@@ -2459,7 +2459,9 @@ impl TypeChecker {
             // and the binding was reported as un-inferrable (#620).
             self.push_scope();
             for (p, ty) in params.iter().zip(&param_types) {
-                if p.is_mutate || p.is_take {
+                if p.is_mutate && !p.is_take {
+                    self.define_mutate_param(p.name.clone(), ty.clone());
+                } else if p.is_take {
                     self.define_local(p.name.clone(), ty.clone());
                 } else {
                     self.define_local_param(p.name.clone(), ty.clone());
@@ -8477,7 +8479,7 @@ impl TypeChecker {
         self.validate_pending_self_mutations();
         let pending = std::mem::take(&mut self.pending_mutations);
         for pm in pending {
-            if matches!(pm.kind, super::BindingKind::Mut) {
+            if matches!(pm.kind, super::BindingKind::Mut | super::BindingKind::MutateParam) {
                 continue;
             }
             let ty = self.resolve_named(&self.ctx.apply(&pm.ty));
@@ -8541,7 +8543,7 @@ impl TypeChecker {
                 super::BindingKind::Bound(from) => {
                     self.errors.push(TypeError::MutateBoundName { name, from, span })
                 }
-                super::BindingKind::Mut => {}
+                super::BindingKind::Mut | super::BindingKind::MutateParam => {}
             }
         }
     }

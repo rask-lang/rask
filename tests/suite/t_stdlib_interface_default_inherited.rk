@@ -17,7 +17,7 @@ struct Bytes {
 }
 
 Bytes implements io.Reader {
-    func read(self, mutate buf: Vec<u8>) -> usize or io.IoError {
+    func read(mutate self, mutate buf: Vec<u8>) -> usize or io.IoError {
         mut n: usize = 0
         while n < buf.len() && n < self.data.len() {
             buf[n] = self.data[n]
@@ -26,13 +26,13 @@ Bytes implements io.Reader {
         return n
     }
 
-    func read_bytes(self) -> Vec<u8> or io.IoError {
+    func read_bytes(mutate self) -> Vec<u8> or io.IoError {
         return self.data.clone()
     }
 }
 
 test "the defaults come with the conformance" {
-    let b = Bytes(data: [104u8, 105])
+    mut b = Bytes(data: [104u8, 105])
     assert b.read_text()! == "hi"
     mut two: Vec<u8> = [0u8, 0]
     b.read_exact(mutate two)!

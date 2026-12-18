@@ -20,16 +20,10 @@ enum Colour {
     Green,
 }
 
-// ERROR: `@local` goes on a struct or an enum [E0854]
+// ERROR: `@local` goes on a struct, an enum or an interface [E0854]
 @local
 func also() -> i64 {
     return 2
-}
-
-// ERROR: not on an interface either [E0854]
-@local
-interface Shape {
-    func area(self) -> i64
 }
 
 // ERROR: `@tag` names an enum's tag field, not a struct field's [E0854]

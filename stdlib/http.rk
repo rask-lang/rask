@@ -749,7 +749,7 @@ func _send_request_impl(method: Method, url: string, body: string, extra_headers
     let (host, port, path) = try parse_url(url)
     let addr = "{host}:{port}"
 
-    let conn = net.tcp_connect(addr) catch e => {
+    mut conn = net.tcp_connect(addr) catch e => {
         return HttpError.ConnectionFailed("cannot connect to {addr}: {e.message()}")
     }
 

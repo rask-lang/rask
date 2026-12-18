@@ -18,14 +18,14 @@ func fresh_dir() -> string {
 }
 
 func write_through_handle(p: string, text: string) -> void or IoError {
-    let w = try create_file(p)
+    mut w = try create_file(p)
     ensure w.close()
     try w.write_text(text)
     return
 }
 
 func read_through_handle(p: string) -> string or IoError {
-    let r = try open(p)
+    mut r = try open(p)
     ensure r.close()
     return try r.read_text()
 }

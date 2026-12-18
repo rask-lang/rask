@@ -411,6 +411,13 @@ pub enum TypeError {
         name: String,
         span: Span,
     },
+    /// TR18: `s = v` on `mutate s: any I`.
+    #[error("cannot replace `mutate` parameter `{name}` of type `any {interface}`")]
+    ReplaceLentInterface {
+        name: String,
+        interface: String,
+        span: Span,
+    },
     /// A required edge (`Link<T>`, no `?`) — needs batches to build and a delete
     /// policy to destroy, neither of which the prototype has.
     #[error("a required `Link<T>` edge is not supported yet — write `Link<T>?`")]
@@ -2355,6 +2362,7 @@ impl TypeError {
             | GenericError(..)
             | AliasingViolation { .. }
             | MutateReadOnlyParam { .. }
+            | ReplaceLentInterface { .. }
             | MutateConst { .. }
             | StrategyAsContainer { .. }
             | SharedAccessClosure { .. }

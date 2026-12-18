@@ -90,7 +90,7 @@ test "add cases" {
 <!-- test: skip -->
 ```rask
 test "file processing" {
-    let file = try fs.open("test.txt")
+    mut file = try fs.open("test.txt")
     ensure file.close()
     assert file.read() == "expected"
 }

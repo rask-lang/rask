@@ -1960,9 +1960,13 @@ impl Interpreter {
                 // can't leave a stale span for something later (#1110).
                 let outer = self.failed_call_span.take();
                 let generics = self.method_call_generics(expr.id, object.id, &method, &receiver);
-                let mut slots = vec![receiver_place];
+                // A module function (`io.copy(mutate a, mutate b)`) has no
+                // `self`, so its first argument takes the first slot. Lending
+                // the module's own slot there shifted every argument by one.
+                let has_self = !matches!(receiver, Value::Module(_));
+                let mut slots = if has_self { vec![receiver_place] } else { Vec::new() };
                 slots.extend(arg_places.slots);
-                let mut depths = vec![None];
+                let mut depths = if has_self { vec![None] } else { Vec::new() };
                 depths.extend(arg_places.depths);
                 self.lend_places(&method, CallArgPlaces { slots, depths });
                 let result = self.call_method(receiver, &method, arg_vals, generics);

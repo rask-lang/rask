@@ -30,11 +30,11 @@ func serve_one(server: HttpServer, handler: func(Request) -> Response) -> void o
 
 <!-- test: skip -->
 ```rask
-let (src, dst) = try open_pair()
+mut (src, dst) = try open_pair()
 spawn {
     ensure src.close()
     ensure dst.close()
-    try copy(src, dst)
+    try copy(mutate src, mutate dst)
 }.detach()
 
 let h = spawn {
@@ -59,7 +59,7 @@ func main() -> void or Error {
         let listener = try TcpListener.bind("0.0.0.0:8080")
 
         loop {
-            let conn = try listener.accept()
+            mut conn = try listener.accept()
             spawn { handle_connection(conn) }.detach()
         }
     }
@@ -273,7 +273,7 @@ Inference is invisible in source: writing or reading a function's body never inv
 
 ```rask
 func process_file(path: string) -> Data or Error {
-    let file = try File.open(path)
+    mut file = try File.open(path)
     let contents = try file.read_bytes()
     parse(contents)
 }

@@ -45,7 +45,7 @@ func hail(g: any Greeter) -> string {
 // call through it. Lowering named the parameter's interface from its written
 // text, "io.Writer", which no vtable is filed under, so the call couldn't be
 // lowered natively (#1309). It now asks the type table, as the checker does.
-func sink(w: any io.Writer, data: string) -> bool {
+func sink(take w: any io.Writer, data: string) -> bool {
     w.write_text(data) catch _ => { return false }
     return true
 }
@@ -59,29 +59,29 @@ struct Tally {
 }
 
 Tally implements io.Writer {
-    func write(self, data: Vec<u8>) -> usize or io.IoError {
+    func write(mutate self, data: Vec<u8>) -> usize or io.IoError {
         return self.seen + data.len()
     }
-    func flush(self) -> void or io.IoError {
+    func flush(mutate self) -> void or io.IoError {
     }
-    func write_bytes(self, data: Vec<u8>) -> void or io.IoError {
+    func write_bytes(mutate self, data: Vec<u8>) -> void or io.IoError {
     }
-    func write_text(self, data: string) -> void or io.IoError {
+    func write_text(mutate self, data: string) -> void or io.IoError {
         if data.is_empty() {
             return io.IoError.Other("nothing to write")
         }
     }
 }
 
-func send<W: Writer>(w: W, data: string) -> bool {
+func send<W: Writer>(mutate w: W, data: string) -> bool {
     w.write_text(data) catch _ => { return false }
     return true
 }
 
 // And inside a generic argument, which is the other place the old copy of the
 // parse would have stopped.
-func any_writers(ws: Vec<any io.Writer>) -> bool {
-    for w in ws {
+func any_writers(mutate ws: Vec<any io.Writer>) -> bool {
+    for mutate w in ws {
         w.write_text("x") catch _ => { return false }
     }
     return ws.len() > 0
@@ -103,9 +103,9 @@ test "and a bare one still round-trips" {
 }
 
 test "a qualified conformance header satisfies the module's interface" {
-    let t = Tally(seen: 2)
-    assert send(t, "hello")
-    assert !send(t, "")
+    mut t = Tally(seen: 2)
+    assert send(mutate t, "hello")
+    assert !send(mutate t, "")
     let n = t.write([1u8, 2u8, 3u8]) catch _ => 0
     assert n == 5
 }
@@ -117,5 +117,5 @@ test "a call through `any io.Writer`" {
     assert !sink(Tally(seen: 0), "")
     mut ws: Vec<any io.Writer> = Vec.new()
     ws.push(Tally(seen: 0))
-    assert any_writers(ws)
+    assert any_writers(mutate ws)
 }

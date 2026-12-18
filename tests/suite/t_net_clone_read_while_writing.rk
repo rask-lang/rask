@@ -17,8 +17,8 @@ test "a read on one clone doesn't hold up a write on another" {
     using Multitasking {
         // Echoes one line back, upper-cased, then closes.
         let echo = spawn {
-            let conn = listener.accept()!
-            let lines = BufferedReader.new(conn.clone())
+            mut conn = listener.accept()!
+            mut lines = BufferedReader.new(conn.clone())
             let line = lines.read_line()!
             conn.write_text("{line.to_uppercase()}\n")!
             let _ = lines.take().close()
@@ -27,11 +27,11 @@ test "a read on one clone doesn't hold up a write on another" {
         }
         ensure echo.detach()
 
-        let conn = net.tcp_connect(addr)!
+        mut conn = net.tcp_connect(addr)!
         let reading = conn.clone()
         let (got, answer) = Channel<string>.buffered(1)
         let reader = spawn {
-            let lines = BufferedReader.new(reading)
+            mut lines = BufferedReader.new(reading)
             got.send(lines.read_line()!)!
             let _ = lines.take().close()
         }
