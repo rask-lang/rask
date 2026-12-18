@@ -720,6 +720,54 @@ impl TypeChecker {
         }
     }
 
+    /// A type's name where a value goes: `let w = Point`. A type name is a
+    /// receiver (`Point.new()`, `Color.Red`) or a constructor (`Point(x: 1)`),
+    /// never a value of its own, and lowering had nothing to give it
+    /// ("unresolved variable `Point`") (#1726).
+    pub(super) fn check_type_names_as_values(&mut self, decls: &[Decl]) {
+        use rask_ast::expr::{Expr, ExprKind};
+        use rask_resolve::SymbolKind;
+        let mut exprs: Vec<&Expr> = Vec::new();
+        rask_ast::visit::walk_decls(decls, &mut |e| exprs.push(e));
+        let mut named_by_parent = std::collections::HashSet::new();
+        for e in &exprs {
+            match &e.kind {
+                ExprKind::MethodCall { object, .. }
+                | ExprKind::Field { object, .. }
+                | ExprKind::OptionalField { object, .. }
+                | ExprKind::DynamicField { object, .. } => {
+                    named_by_parent.insert(object.id);
+                }
+                ExprKind::Call { func, .. } => {
+                    named_by_parent.insert(func.id);
+                }
+                ExprKind::Spawn { receiver: Some(receiver), .. } => {
+                    named_by_parent.insert(receiver.id);
+                }
+                _ => {}
+            }
+        }
+        for e in exprs {
+            let (ExprKind::Ident(name) | ExprKind::GenericName { name, .. }) = &e.kind else { continue };
+            if named_by_parent.contains(&e.id) {
+                continue;
+            }
+            let Some(sym) = self.resolved.resolutions.get(&e.id).and_then(|id| self.resolved.symbols.get(*id)) else {
+                continue;
+            };
+            if matches!(
+                sym.kind,
+                SymbolKind::Struct { .. }
+                    | SymbolKind::Enum { .. }
+                    | SymbolKind::Interface { .. }
+                    | SymbolKind::TypeAlias { .. }
+                    | SymbolKind::BuiltinType { .. }
+            ) {
+                self.errors.push(TypeError::TypeNameAsValue { name: name.clone(), span: e.span });
+            }
+        }
+    }
+
     fn check_fn_bound_names(&mut self, f: &FnDecl) {
         self.check_param_bound_names(&f.type_params);
     }

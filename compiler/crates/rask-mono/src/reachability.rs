@@ -1838,7 +1838,7 @@ impl<'a> Monomorphizer<'a> {
             ExprKind::Closure { body, .. } | ExprKind::Spawn { body, .. } => {
                 self.visit_expr(body);
             }
-            ExprKind::Cast { expr: inner, ty } => {
+            ExprKind::Cast { expr: inner, .. } => {
                 // TR5: `value as any Interface` boxes `value` — pull in the vtable's methods.
                 if let Some(boxed) = self.typed.and_then(|t| t.interface_casts.get(&expr.id)).cloned() {
                     self.mark_boxed_value(inner.id, &boxed);

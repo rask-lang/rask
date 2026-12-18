@@ -374,7 +374,7 @@ pub struct TypeChecker {
     /// both, so a plain struct was rejected for lacking a `to_string` it was
     /// never going to need, and the suggested fix told the user to add
     /// `Displayable` when they had asked for debug output (#1032).
-    pub(super) debug_fmt_calls: std::collections::HashSet<NodeId>,
+    pub(super) fmt_spec_calls: HashMap<NodeId, rask_ast::fmt_spec::SpecType>,
     /// CALL6: the function each call resolves to, keyed by the call's NodeId.
     /// Free calls record here immediately; method calls record when their
     /// `HasMethod` constraint resolves.
@@ -822,7 +822,7 @@ impl TypeChecker {
             pending_interface_elem_coercions: Vec::new(),
             pending_interface_coercions: Vec::new(),
             try_block_errors: Vec::new(),
-            debug_fmt_calls: std::collections::HashSet::new(),
+            fmt_spec_calls: HashMap::new(),
             call_targets: HashMap::new(),
             operator_targets: HashMap::new(),
             literal_conversions: HashMap::new(),
@@ -1004,6 +1004,7 @@ impl TypeChecker {
         self.check_user_annotations(decls);
         self.check_allow_names(decls);
         self.check_bound_names(decls);
+        self.check_type_names_as_values(decls);
 
         // Global scope for module-level bindings (imports, etc.)
         self.push_scope();

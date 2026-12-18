@@ -5386,11 +5386,7 @@ impl TypeChecker {
         // argument *types*, where a constant 1 and a constant 0 look the same.
         if method == "__fmt" && args.len() == 5 {
             if let ExprKind::Int(code, _) = &args[0].expr.kind {
-                if rask_ast::fmt_spec::SpecType::from_code(*code as i64)
-                    == rask_ast::fmt_spec::SpecType::Debug
-                {
-                    self.debug_fmt_calls.insert(call_id);
-                }
+                self.fmt_spec_calls.insert(call_id, rask_ast::fmt_spec::SpecType::from_code(*code as i64));
             }
         }
 

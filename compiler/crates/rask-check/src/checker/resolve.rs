@@ -964,9 +964,36 @@ impl TypeChecker {
             // `{:debug}` is the free half of the D3 split: developer-facing
             // output for every type, no opt-in. Only `{}` and a bare
             // `to_string()` need Displayable.
-            let is_debug = call_node
-                .map(|n| self.debug_fmt_calls.contains(&n))
-                .unwrap_or(false);
+            let spec = call_node.and_then(|n| self.fmt_spec_calls.get(&n)).copied();
+            let is_debug = spec == Some(rask_ast::fmt_spec::SpecType::Debug);
+            // `{s:x}` printed the string: a digit form needs a number to
+            // write in it (std.fmt/CM3, #1726).
+            if let Some(spec) = spec {
+                use rask_ast::fmt_spec::SpecType;
+                let resolved = self.resolve_named(&ty);
+                let integer = Self::integer_is_signed(&resolved).is_some();
+                let float = matches!(resolved, Type::F32 | Type::F64);
+                let wants = match spec {
+                    SpecType::Hex { .. } | SpecType::Binary | SpecType::Octal if !integer => Some("an integer"),
+                    SpecType::Exp if !integer && !float => Some("a number"),
+                    _ => None,
+                };
+                if let Some(wants) = wants {
+                    return Err(TypeError::FormatSpecNeedsNumber {
+                        spec: match spec {
+                            SpecType::Hex { upper: false } => "x",
+                            SpecType::Hex { upper: true } => "X",
+                            SpecType::Binary => "b",
+                            SpecType::Octal => "o",
+                            _ => "e",
+                        }
+                        .to_string(),
+                        wants,
+                        ty: self.render_type(&ty),
+                        span,
+                    });
+                }
+            }
             if let Some(Callee::Method { body, package, .. }) = call_node.and_then(|n| self.call_targets.get_mut(&n)) {
                 *body = self.types.method_body(&ty, &method, package.as_deref());
             }
@@ -3183,7 +3210,9 @@ impl TypeChecker {
                 Type::Var(id) if !self.ctx.literal_vars.contains_key(&id) => {}
                 // A literal: the payload.
                 Type::Var(_) => {
-                    let _ = self.unify(operand, inner, span);
+                    if self.unify(operand, inner, span).is_err() {
+                        return Err(self.incomparable_with_optional(&self_ty, method, operand, span));
+                    }
                 }
                 // `none` has no payload type of its own, so unless it's tied to
                 // the receiver here it stays `?` forever: the node came out of
@@ -3195,11 +3224,36 @@ impl TypeChecker {
                 }
                 // A typed bare value keeps its own type: lowering makes it
                 // present, and integers compare across widths
-                // (type.operators/ORD4).
-                _ => {}
+                // (type.operators/ORD4). Anything else has to be the payload's
+                // type: `g() == "one"` on an `i32?` type-checked and both
+                // backends answered `false` (#1726).
+                bare => {
+                    let payload = self.resolve_named(&self.ctx.apply(inner));
+                    let numeric = Self::integer_is_signed(&payload).is_some()
+                        || matches!(payload, Type::F32 | Type::F64);
+                    let fits = if matches!(payload, Type::Var(_)) {
+                        true
+                    } else if numeric {
+                        self.reject_incomparable_operand(method, &payload, &bare, span).is_ok()
+                    } else {
+                        self.unify(operand, inner, span).is_ok()
+                    };
+                    if !fits {
+                        return Err(self.incomparable_with_optional(&self_ty, method, operand, span));
+                    }
+                }
             }
         }
         self.unify(ret, &want_ret, span)
+    }
+
+    fn incomparable_with_optional(&self, optional: &Type, method: &str, operand: &Type, span: Span) -> TypeError {
+        TypeError::IncomparableOperands {
+            left: optional.clone(),
+            right: self.ctx.apply(operand),
+            op: Self::operator_spelling(method).to_string(),
+            span,
+        }
     }
 
     /// std.api/SD4: neither wrapper has methods — the operators are the whole

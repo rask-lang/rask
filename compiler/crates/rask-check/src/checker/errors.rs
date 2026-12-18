@@ -1206,6 +1206,22 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// `{s:x}`: a digit form on something that isn't a number.
+    #[error("`{{:{spec}}}` needs {wants}, found {ty}")]
+    FormatSpecNeedsNumber {
+        spec: String,
+        wants: &'static str,
+        ty: String,
+        span: Span,
+    },
+
+    /// A type's name where a value goes: `let w = Point`.
+    #[error("`{name}` is a type, not a value")]
+    TypeNameAsValue {
+        name: String,
+        span: Span,
+    },
+
     #[error("unknown context `{name}` in `using` block")]
     UnknownContext {
         name: String,
@@ -2179,6 +2195,9 @@ impl TypeError {
     pub fn at(self, span: Span) -> Self {
         match self {
             TypeError::GenericError(msg, _) => TypeError::GenericError(msg, span),
+            TypeError::NoSuchInterface { interface_name, known, .. } => {
+                TypeError::NoSuchInterface { interface_name, known, span }
+            }
             TypeError::TypeArgCount { name, params, expected, found, site, .. } => {
                 TypeError::TypeArgCount { name, params, expected, found, site, span }
             }
@@ -2448,6 +2467,8 @@ impl TypeError {
             | UndefinedName { .. }
             | FieldPatternExactType { .. }
             | NameNotBoundByTypePattern { .. }
+            | TypeNameAsValue { .. }
+            | FormatSpecNeedsNumber { .. }
             | UnknownContext { .. }
             | CyclicTypeAlias { .. }
             | CallableFieldNotAMethod { .. }

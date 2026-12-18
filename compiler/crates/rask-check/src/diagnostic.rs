@@ -2939,6 +2939,24 @@ impl ToDiagnostic for crate::TypeError {
             .with_fix(format!("write `{name}: {ty} as {name}`"))
             .with_why("a type pattern binds a name only when it says `as name`"),
 
+            FormatSpecNeedsNumber { spec, wants, ty, span } => Diagnostic::error(format!(
+                "`{{:{spec}}}` needs {wants}, found `{ty}`"
+            ))
+            .with_code("E0429")
+            .with_primary(*span, format!("this is a `{ty}`"))
+            .with_help("drop the spec to print the value as it is, or format a number")
+            .with_why("hex, binary, octal and scientific write a number's digits; other values have none to write [std.fmt/CM3]"),
+
+            TypeNameAsValue { name, span } => Diagnostic::error(format!(
+                "`{name}` is a type, not a value"
+            ))
+            .with_code("E0428")
+            .with_primary(*span, "a type name used as a value")
+            .with_help(format!(
+                "build one with `{name}(…)`, or call one of its functions: `{name}.new()`"
+            ))
+            .with_why("a type's name is a receiver or a constructor; it has no value of its own"),
+
             UnknownContext { name, span } => {
                 Diagnostic::error(format!("unknown context `{}` in `using` block", name))
                     .with_code("E0342")

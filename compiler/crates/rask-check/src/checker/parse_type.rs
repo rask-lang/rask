@@ -140,7 +140,18 @@ pub fn resolve_type_expr(ty: &TypeExpr, types: &TypeTable) -> Result<Type, TypeE
         // holds it by — the same unwrapping `resolve_named` does for
         // `io.Buffer`. Without it, `any io.Writer` named an interface nothing
         // could satisfy.
-        TypeExpr::Any(inner) => Ok(types.interface_object_written(inner)),
+        // `any i64` and `any Point` named a box with no methods to reach, and
+        // nothing stopped either (#1726).
+        TypeExpr::Any(inner) => {
+            if !crate::interfaces::InterfaceChecker::new(types).names_an_interface(inner) {
+                return Err(TypeError::NoSuchInterface {
+                    interface_name: inner.to_string(),
+                    known: Vec::new(),
+                    span: Span::new(0, 0),
+                });
+            }
+            Ok(types.interface_object_written(inner))
+        }
         TypeExpr::Int(n) => Err(TypeError::GenericError(
             format!("`{}` is a value, not a type", n),
             Span::new(0, 0),
@@ -196,6 +207,30 @@ fn resolve_named_expr(
     if !args.is_empty() {
         if let Some(expanded) = types.alias_at(&name, args) {
             return resolve_type_expr(&expanded, types);
+        }
+        // `Ints<string>` on a non-generic alias, or a miscount on a generic
+        // one: the arguments went nowhere and the alias's own target stood
+        // (#1726).
+        if let Some(alias) = types.aliases().get(&name) {
+            return Err(TypeError::TypeArgCount {
+                name,
+                params: alias.params.clone(),
+                expected: alias.params.len(),
+                found: args.len(),
+                site: TypeArgSite::Type,
+                span: Span::new(0, 0),
+            });
+        }
+        // `T<i64>`: a type parameter stands for a whole type.
+        if types.is_type_param_in_scope(&name) {
+            return Err(TypeError::TypeArgCount {
+                name,
+                params: Vec::new(),
+                expected: 0,
+                found: args.len(),
+                site: TypeArgSite::Type,
+                span: Span::new(0, 0),
+            });
         }
         let args = resolve_type_args(args, types)?;
         return resolve_generic(&name, None, args, types);
