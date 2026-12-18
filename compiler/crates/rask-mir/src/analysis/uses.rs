@@ -109,16 +109,14 @@ fn visit_stmt_named<'a>(stmt: &'a MirStmt, f: &mut impl FnMut(Named<'a>)) {
             f(Named::Operand(index));
             f(Named::Operand(value));
         }
-        MirStmtKind::InterfaceBox { value, .. } => f(Named::Operand(value)),
+        MirStmtKind::InterfaceBox { value, .. } | MirStmtKind::InterfaceLend { addr: value, .. } => {
+            f(Named::Operand(value))
+        }
         MirStmtKind::InterfaceCall { interface_object, args, .. } => {
             f(Named::Local(*interface_object));
             args.iter().for_each(|a| f(Named::Operand(a)));
         }
         MirStmtKind::InterfaceDrop { interface_object, .. } => f(Named::Local(*interface_object)),
-        MirStmtKind::InterfaceWriteBack { interface_object, dst_addr, .. } => {
-            f(Named::Local(*interface_object));
-            f(Named::Local(*dst_addr));
-        }
         MirStmtKind::Phi { args, .. } => {
             args.iter().for_each(|(_, o)| f(Named::Operand(o)))
         }
@@ -176,6 +174,7 @@ fn visit_stmt_mentions(stmt: &MirStmt, f: &mut impl FnMut(LocalId)) {
         | MirStmtKind::BindPlace { dst, .. }
         | MirStmtKind::GlobalRef { dst, .. }
         | MirStmtKind::InterfaceBox { dst, .. }
+        | MirStmtKind::InterfaceLend { dst, .. }
         | MirStmtKind::Phi { dst, .. } => f(*dst),
         MirStmtKind::Call { dst, .. }
         | MirStmtKind::ClosureCall { dst, .. }
@@ -197,7 +196,6 @@ fn visit_stmt_mentions(stmt: &MirStmt, f: &mut impl FnMut(LocalId)) {
         | MirStmtKind::UnwindDisarm { .. }
         | MirStmtKind::ArrayStore { .. }
         | MirStmtKind::InterfaceDrop { .. }
-        | MirStmtKind::InterfaceWriteBack { .. }
         | MirStmtKind::RcInc { .. }
         | MirStmtKind::RcDec { .. }
         | MirStmtKind::Drop { .. }
@@ -317,16 +315,14 @@ pub fn visit_stmt_use_locals_mut(
             visit_operand_local_mut(index, f);
             visit_operand_local_mut(value, f);
         }
-        MirStmtKind::InterfaceBox { value, .. } => visit_operand_local_mut(value, f),
+        MirStmtKind::InterfaceBox { value, .. } | MirStmtKind::InterfaceLend { addr: value, .. } => {
+            visit_operand_local_mut(value, f)
+        }
         MirStmtKind::InterfaceCall { interface_object, args, .. } => {
             f(interface_object, UseKind::Value);
             args.iter_mut().for_each(|a| visit_operand_local_mut(a, f));
         }
         MirStmtKind::InterfaceDrop { interface_object, .. } => f(interface_object, UseKind::Value),
-        MirStmtKind::InterfaceWriteBack { interface_object, dst_addr, .. } => {
-            f(interface_object, UseKind::Value);
-            f(dst_addr, UseKind::Value);
-        }
         MirStmtKind::Phi { args, .. } => {
             args.iter_mut().for_each(|(_, o)| visit_operand_local_mut(o, f))
         }
@@ -431,7 +427,8 @@ pub fn stmt_def(stmt: &MirStmt) -> Option<LocalId> {
         | MirStmtKind::BindPlace { dst, .. }
         | MirStmtKind::ResourceRegister { dst, .. }
         | MirStmtKind::GlobalRef { dst, .. }
-        | MirStmtKind::InterfaceBox { dst, .. } => Some(*dst),
+        | MirStmtKind::InterfaceBox { dst, .. }
+        | MirStmtKind::InterfaceLend { dst, .. } => Some(*dst),
         MirStmtKind::Call { dst: Some(d), .. }
         | MirStmtKind::ClosureCall { dst: Some(d), .. }
         | MirStmtKind::InterfaceCall { dst: Some(d), .. } => Some(*d),

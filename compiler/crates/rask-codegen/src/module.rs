@@ -2303,7 +2303,9 @@ fn collect_used_vtables(mir_fn: &MirFunction) -> HashSet<String> {
     let mut vtables = HashSet::new();
     for block in &mir_fn.blocks {
         for stmt in &block.statements {
-            if let rask_mir::MirStmtKind::InterfaceBox { vtable_name, .. } = &stmt.kind {
+            if let rask_mir::MirStmtKind::InterfaceBox { vtable_name, .. }
+            | rask_mir::MirStmtKind::InterfaceLend { vtable_name, .. } = &stmt.kind
+            {
                 vtables.insert(vtable_name.clone());
             }
         }

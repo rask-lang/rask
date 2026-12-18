@@ -304,6 +304,10 @@ struct Frame<'a> {
     /// `copy_of`: `if c { a.items } else { b.items }` is a view of both, and
     /// a write to either while it's read is a read of freed memory.
     other_views: HashMap<LocalId, Vec<LocalId>>,
+    /// An `any I` lent to a call, mapped to the address it lends and the
+    /// value's size. The callee writes through it by vtable, which
+    /// `replaces` can't follow, so the call writes all of it.
+    lends: HashMap<LocalId, (LocalId, u32)>,
 }
 
 impl<'a> Frame<'a> {
@@ -323,9 +327,12 @@ impl<'a> Frame<'a> {
         }
         let once = |l: LocalId| defs.get(&l) == Some(&1);
         let named = |l: LocalId| func.locals.iter().any(|x| x.id == l && x.name.is_some());
-        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashSet::new(), copied_from: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new() };
+        let mut frame = Frame { func, target, places: HashMap::new(), copy_of: HashMap::new(), closure_fn: HashMap::new(), borrowed_captures: HashMap::new(), answer_slots: HashSet::new(), containers: HashMap::new(), place_bound: HashSet::new(), copied_from: HashMap::new(), joined: HashMap::new(), lent_view: HashMap::new(), other_views: HashMap::new(), lends: HashMap::new() };
         for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
             match &stmt.kind {
+                MirStmtKind::InterfaceLend { dst, addr: MirOperand::Local(a), concrete_size, .. } => {
+                    frame.lends.insert(*dst, (*a, *concrete_size));
+                }
                 MirStmtKind::LoadCapture { dst, access: crate::CaptureAccess::Out, .. } => {
                     frame.answer_slots.insert(*dst);
                 }
@@ -598,12 +605,15 @@ impl<'a> Frame<'a> {
                     out.push(self.written(*a, 0, len));
                 }
             }
-            MirStmtKind::Call { .. } | MirStmtKind::ClosureCall { .. } => {
+            MirStmtKind::Call { args, .. } | MirStmtKind::ClosureCall { args, .. } => {
                 out.extend(self.through_call(replaces, stmt).filter(|(_, w, _)| *w == Wrote::Bytes).map(|(r, ..)| r));
+                for a in args.iter().filter_map(uses::operand_local) {
+                    if let Some(&(addr, size)) = self.lends.get(&a) {
+                        out.push(self.written(addr, 0, size));
+                    }
+                }
             }
             MirStmtKind::ZeroAggregate { local } => out.push(Region { root: *local, off: 0, len: u32::MAX }),
-            // The callee wrote the boxed copy; this puts it over the original.
-            MirStmtKind::InterfaceWriteBack { dst_addr, size, .. } => out.push(self.written(*dst_addr, 0, *size)),
             MirStmtKind::Assign { dst, .. } if !self.places.contains_key(dst) => {
                 out.push(Region { root: *dst, off: 0, len: u32::MAX });
             }

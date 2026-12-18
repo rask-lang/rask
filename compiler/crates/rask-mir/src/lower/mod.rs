@@ -5350,6 +5350,7 @@ impl<'a> MirLowerer<'a> {
                     .map(|b| (b.param.clone(), shown(&b.ty)))
                     .collect(),
                 plain_takes: Vec::new(),
+                lent_replacements: Vec::new(),
             });
         }
         // A stdlib method that hands back a view says so in its declaration;
@@ -7546,15 +7547,6 @@ pub(crate) enum ElemWriteback {
         dst: LocalId,
         /// The spill slot the callee wrote through.
         addr: LocalId,
-    },
-    /// A variable handed `mutate` to an `any I` parameter. The box holds a
-    /// copy of it, so the callee's writes land in the box; copy them back.
-    InterfaceCopyBack {
-        /// The box the callee got.
-        interface_object: LocalId,
-        /// The address of the caller's variable or field.
-        dst_addr: LocalId,
-        size: u32,
     },
 }
 

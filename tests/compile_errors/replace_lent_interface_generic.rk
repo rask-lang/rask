@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a generic replaces a `mutate` parameter it was lent as `any I`
+// Rejects: `reset(mutate s, …)` where `reset<T>` assigns `x = y` and `s` is a
+// lent `any Src`
+//
+// type.interfaces/TR18 through a generic: `reset` alone is fine, and so is
+// calling it with a concrete type. With `T = any Src` its `x = y` replaces the
+// caller's value with another type's, so the call is refused at the instance
+// (E0325). Swapping the contents through the methods compiles.
+
+interface Src {
+    func pull(mutate self) -> i64
+}
+struct Tiny { k: i64 }
+Tiny implements Src {
+    func pull(mutate self) -> i64 { return self.k }
+}
+
+func reset<T>(mutate x: T, take y: T) {
+    x = y
+}
+
+func via_generic(mutate s: any Src) {
+    // ERROR: the instance replaces what this call lends it [E0325]
+    reset(mutate s, Tiny(k: 1) as any Src)
+}
+
+// FIX: the same generic on a concrete value
+func concrete() {
+    mut t = Tiny(k: 0)
+    reset(mutate t, Tiny(k: 1))
+}
+
+func main() {
+    mut t = Tiny(k: 0)
+    via_generic(mutate t)
+    concrete()
+}

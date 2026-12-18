@@ -153,6 +153,22 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
+    /// `x = v` where `x` is a `mutate` parameter that is an `any I` here:
+    /// a generic body's `mutate x: T` called with a lent `any I` (TR18).
+    fn note_lent_replacement(&mut self, target: &Expr, at: rask_ast::Span) {
+        let ExprKind::Ident(name) = &target.kind else { return };
+        let Some((id, ty)) = self.locals.get(name).cloned() else { return };
+        if !matches!(ty, MirType::InterfaceObject { .. }) || !self.builder.mutate_param(id) {
+            return;
+        }
+        let shown = self
+            .ctx
+            .lookup_raw_type(target.id)
+            .map(|t| self.ctx.type_defs.display_type_names(&t).to_string())
+            .unwrap_or_else(|| "any".to_string());
+        self.builder.note_lent_replacement(crate::LentReplacement { param: name.clone(), ty: shown, at });
+    }
+
     /// Strip derefs that are borrows through a transparent `Owned`, leaving a
     /// raw-pointer deref alone. `Owned<T>` is `T` to the checker, so `*p` names
     /// the same storage as `p`; treating it as a place of its own left the
@@ -834,6 +850,7 @@ impl<'a> MirLowerer<'a> {
                 // was dropped on the floor — native printed the old value back
                 // with no error at all (#737).
                 let target = self.peel_owned_deref(target);
+                self.note_lent_replacement(target, stmt.span);
                 // `c = if cond { c } else { new }`: on one way in the new value
                 // is the old one, on the other the old one is garbage. Which
                 // way is only known at run time, and the release pass can't

@@ -397,7 +397,7 @@ fn referred_to(f: &MirFunction, input: &BackEnd) -> Vec<String> {
             MirStmtKind::Assign { rvalue: MirRValue::FuncAddr(n), .. } => out.push(n.clone()),
             MirStmtKind::ClosureCreate { func_name, .. } => out.push(func_name.clone()),
             MirStmtKind::EnsureHookRegister { thunk, .. } => out.push(thunk.clone()),
-            MirStmtKind::InterfaceBox { vtable_name, .. } => {
+            MirStmtKind::InterfaceBox { vtable_name, .. } | MirStmtKind::InterfaceLend { vtable_name, .. } => {
                 let vtables = vtables_by_name.get_or_insert_with(|| {
                     input.mono.vtables.values().map(|vt| (vt.name.as_str(), vt)).collect::<HashMap<_, _>>()
                 });
@@ -715,11 +715,40 @@ fn collect_vtables(functions: &[MirFunction], mono: &MonoProgram) -> Vec<rask_co
     for mir_fn in functions {
         for block in &mir_fn.blocks {
             for stmt in &block.statements {
-                let rask_mir::MirStmtKind::InterfaceBox {
-                    value, concrete_type, interface_name, concrete_size, concrete_align, vtable_name, ..
-                } = &stmt.kind else {
-                    continue;
-                };
+                // A lend describes its vtable as fully as a box does: the
+                // first one seen is the one emitted.
+                let (concrete_mir, concrete_type, interface_name, concrete_size, concrete_align, vtable_name) =
+                    match &stmt.kind {
+                        rask_mir::MirStmtKind::InterfaceBox {
+                            value, concrete_type, interface_name, concrete_size, concrete_align, vtable_name, ..
+                        } => (
+                            match value {
+                                rask_mir::MirOperand::Local(id) => mir_fn
+                                    .locals
+                                    .iter()
+                                    .chain(mir_fn.params.iter())
+                                    .find(|l| l.id == *id)
+                                    .map(|l| l.ty.clone()),
+                                _ => None,
+                            },
+                            concrete_type,
+                            interface_name,
+                            *concrete_size,
+                            *concrete_align,
+                            vtable_name,
+                        ),
+                        rask_mir::MirStmtKind::InterfaceLend {
+                            concrete, concrete_type, interface_name, concrete_size, concrete_align, vtable_name, ..
+                        } => (
+                            Some(concrete.clone()),
+                            concrete_type,
+                            interface_name,
+                            *concrete_size,
+                            *concrete_align,
+                            vtable_name,
+                        ),
+                        _ => continue,
+                    };
                 if !seen.insert(vtable_name.clone()) {
                     continue;
                 }
@@ -735,21 +764,12 @@ fn collect_vtables(functions: &[MirFunction], mono: &MonoProgram) -> Vec<rask_co
                             .is_some_and(|p| self_travels_by_value(&p.ty)),
                     })
                     .collect();
-                let concrete_mir = match value {
-                    rask_mir::MirOperand::Local(id) => mir_fn
-                        .locals
-                        .iter()
-                        .chain(mir_fn.params.iter())
-                        .find(|l| l.id == *id)
-                        .map(|l| l.ty.clone()),
-                    _ => None,
-                };
                 vtables.push(rask_codegen::vtable::VTableInfo {
                     data_name: vtable_name.clone(),
                     concrete_type: concrete_type.clone(),
                     interface_name: interface_name.clone(),
-                    concrete_size: *concrete_size,
-                    concrete_align: *concrete_align,
+                    concrete_size,
+                    concrete_align,
                     methods: vt_methods,
                     concrete_mir,
                 });
@@ -1343,6 +1363,12 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         holder: loss.holder,
                         at: loss.at,
                     },
+                    Blamed::Replace(r) => K::ReplaceLentInGenericInstance {
+                        chain,
+                        param: r.param.clone(),
+                        ty: r.ty.clone(),
+                        at: r.at,
+                    },
                     Blamed::Take(take) => K::TakeInGenericInstance {
                         chain,
                         param: take.param.clone(),
@@ -1406,6 +1432,7 @@ enum Blamed<'f> {
     Finding(&'f rask_mir::check::Finding),
     Element(&'f rask_mir::ElementLoss),
     Take(&'f rask_mir::PlainTake),
+    Replace(&'f rask_mir::LentReplacement),
 }
 
 /// A mistake in a copy of a generic body that the caller's choice of types
@@ -1437,6 +1464,9 @@ fn blame_instance<'f, I: Iterator<Item = (usize, Span)>>(
     }
     for take in &inst.plain_takes {
         report(chain(path), Blamed::Take(take), inst);
+    }
+    for r in &inst.lent_replacements {
+        report(chain(path), Blamed::Replace(r), inst);
     }
     for (k, _) in calls(j) {
         if path.contains(&k) {
