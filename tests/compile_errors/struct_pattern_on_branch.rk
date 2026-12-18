@@ -40,6 +40,12 @@ func in_a_match_arm() {
     }
 }
 
+func renamed_field() {
+    if mk(1) is Circle(r as x) {    // ERROR: the fix reads `c.r`, not `c.x` [E0420]
+        println("{x}")
+    }
+}
+
 func the_branch_tested_first() {
     if mk(1) is Circle as c {
         println("{c.r}")

@@ -319,7 +319,6 @@ impl TypeChecker {
         &mut self,
         pattern: &Pattern,
         name: &str,
-        bound: Vec<String>,
         scrutinee_ty: &Type,
         span: Span,
     ) -> Option<Vec<(String, Type)>> {
@@ -344,11 +343,26 @@ impl TypeChecker {
         if !names_branch {
             return None;
         }
+        // The fix reads fields off the bound value, so it names the fields
+        // the pattern took apart, not what it renamed them to: `Circle(r as x)`
+        // reads `c.r`.
+        let fields = match &pattern.kind {
+            PatternKind::Constructor { fields, .. } => fields
+                .iter()
+                .filter_map(|f| match &f.kind {
+                    PatternKind::Ident(n) => Some(n.clone()),
+                    _ => f.as_field_rename().map(|(field, _)| field.to_string()),
+                })
+                .collect(),
+            PatternKind::Struct { fields, .. } => fields.iter().map(|(f, _)| f.clone()).collect(),
+            _ => Vec::new(),
+        };
+        let bound: Vec<String> = pattern.bound_names().into_iter().map(str::to_string).collect();
         self.misshapen_patterns.insert(pattern.id);
         self.errors.push(TypeError::StructPatternOnBranch {
             name: name.to_string(),
             scrutinee: resolved,
-            fields: bound.clone(),
+            fields,
             span: if pattern.span.end > pattern.span.start { pattern.span } else { span },
         });
         Some(bound.into_iter().map(|b| (b, Type::Error)).collect())
@@ -795,8 +809,7 @@ impl TypeChecker {
                 if let Some(bindings) = self.check_struct_shorthand(name, as_type.as_deref(), fields, scrutinee_ty, span) {
                     return bindings;
                 }
-                let bound = pattern.bound_names().into_iter().map(str::to_string).collect();
-                if let Some(bindings) = self.struct_pattern_on_branch(pattern, as_type.as_deref().unwrap_or(name), bound, scrutinee_ty, span) {
+                if let Some(bindings) = self.struct_pattern_on_branch(pattern, as_type.as_deref().unwrap_or(name), scrutinee_ty, span) {
                     return bindings;
                 }
                 self.check_constructor_pattern(pattern.id, name, fields, scrutinee_ty, span)
@@ -812,8 +825,7 @@ impl TypeChecker {
                 // … }` — and then there was no name to look up either, so the
                 // fields went back to fresh variables and `at` had no type
                 // (#1026). The scrutinee says which enum it is; ask it.
-                let bound = pattern.bound_names().into_iter().map(str::to_string).collect();
-                if let Some(bindings) = self.struct_pattern_on_branch(pattern, name, bound, scrutinee_ty, span) {
+                if let Some(bindings) = self.struct_pattern_on_branch(pattern, name, scrutinee_ty, span) {
                     return bindings;
                 }
                 let name = &self.qualify_variant_name(name, scrutinee_ty);
