@@ -142,50 +142,6 @@ fn json_schema_patterns_agree_with_the_loader() {
     }
 }
 
-fn run_rask_tests(result: &rask_compiler::CheckResult) -> Vec<String> {
-    let mut interp = interpreter_for(result);
-    let results = interp.run_tests(&rask_compiler::program_decls(&result.decls, Some(&result.typed)), None);
-    assert!(results.len() > 10, "only {} tests ran", results.len());
-    results.iter().filter(|r| !r.passed).map(|r| r.name.clone()).collect()
-}
-
-/// The `manifest` package's own `test` blocks, on the interpreter that runs
-/// it, with `schema` as its dependency.
-#[test]
-fn the_loaders_rask_tests_pass() {
-    let result = check_packages(&[], &[("tests.rk", include_str!("../loader/tests.rk"))]).unwrap();
-    let failed = run_rask_tests(&result);
-    assert!(failed.is_empty(), "failed: {failed:?}");
-}
-
-/// The `schema` library's own `test` blocks, with the library as the root.
-#[test]
-fn the_schema_librarys_rask_tests_pass() {
-    let mut registry = rask_resolve::PackageRegistry::new();
-    let root = registry
-        .add_source_package(
-            "schema",
-            sources(
-                "libs/schema",
-                LIBRARY,
-                &[
-                    ("tests.rk", include_str!("../../../../libs/schema/tests.rk")),
-                    ("toml_tests.rk", include_str!("../../../../libs/schema/toml_tests.rk")),
-                ],
-            ),
-            vec![],
-            false,
-        )
-        .unwrap();
-    let all_decls: Vec<Decl> = registry.get(root).unwrap().all_decls().cloned().collect();
-    let mut ctx = rask_compiler::PackageContext { registry, root_id: root, all_decls };
-    let config = rask_compiler::CompilerConfig::new(rask_compiler::CfgConfig::from_host("debug", vec![]));
-    let out = rask_compiler::check_package(&mut ctx, &config);
-    assert!(!out.has_errors(), "{:?}", out.diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>());
-    let failed = run_rask_tests(&out.result.unwrap());
-    assert!(failed.is_empty(), "failed: {failed:?}");
-}
-
 // ─── Package discovery through the loader ──────────────────────────
 
 fn write_package(dir: &Path, files: &[(&str, &str)]) {

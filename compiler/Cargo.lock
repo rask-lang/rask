@@ -1651,7 +1651,6 @@ dependencies = [
  "rask-ast",
  "rask-compiler",
  "rask-diagnostics",
- "rask-interp",
  "rask-resolve",
  "regex",
  "serde_json",

@@ -46,6 +46,10 @@ mod comptime_aggregate;
 mod comptime_ast;
 mod comptime_eval;
 #[cfg(not(target_arch = "wasm32"))]
+mod callable;
+#[cfg(not(target_arch = "wasm32"))]
+pub use callable::{Callable, Reach};
+#[cfg(not(target_arch = "wasm32"))]
 mod comptime_miri;
 #[cfg(not(target_arch = "wasm32"))]
 mod comptime_read;

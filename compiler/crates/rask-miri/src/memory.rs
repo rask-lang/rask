@@ -14,6 +14,8 @@ extern "C" {
     fn rask_vec_as_ptr(v: *const c_void) -> i64;
     fn rask_vec_free(v: *mut c_void);
     fn rask_map_entries(m: *const c_void, voff: i64, stride: i64) -> *mut c_void;
+    pub(crate) fn rask_string_from_bytes(out: *mut c_void, data: *const std::ffi::c_char, len: i64);
+    pub(crate) fn rask_string_free(s: *const c_void);
 }
 
 /// The bytes of the string whose 16-byte header is at `header`.

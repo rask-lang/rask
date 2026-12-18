@@ -101,11 +101,55 @@ impl Program {
 /// process, and what it leaves in memory (the program's constants) stays
 /// for the caller to read.
 pub fn call_comptime(program: &'static Program, name: &str, limits: &Limits<'_>) -> Result<(), Stop> {
-    let Some(&idx) = program.by_name.get(name) else {
-        return Err(Stop::Fault(format!("no function `{name}` in the program")));
-    };
-    ct::run(limits, || match exec::call(program, idx, &[]) {
-        Ok(_) => Ok(()),
+    let idx = find(program, name)?;
+    run(program, idx, &[], limits).map(|_| ())
+}
+
+/// Call `name`, a function from strings to a string, with `args`, under
+/// `limits`, in this process. The toolchain runs Rask code this way: the
+/// manifest loader and build scripts.
+pub fn call_strings(program: &'static Program, name: &str, args: &[&str], limits: &Limits<'_>) -> Result<String, Stop> {
+    use cranelift_codegen::ir::ArgumentPurpose;
+    let idx = find(program, name)?;
+    // A string result goes through the caller's memory, the first argument;
+    // a string argument is the address of the caller's header.
+    let sig = &program.funcs[idx].sig;
+    let shaped = sig.returns.is_empty()
+        && sig.params.len() == args.len() + 1
+        && sig.params[0].purpose == ArgumentPurpose::StructReturn;
+    if !shaped {
+        return Err(Stop::Fault(format!("`{name}` doesn't take {} strings and return one", args.len())));
+    }
+    let mut out = [0u64; 2];
+    let mut headers: Vec<[u64; 2]> = vec![[0; 2]; args.len()];
+    for (h, a) in headers.iter_mut().zip(args) {
+        // SAFETY: a 16-byte header the runtime fills from `a`'s bytes.
+        unsafe { memory::rask_string_from_bytes(h.as_mut_ptr() as *mut c_void, a.as_ptr() as *const c_char, a.len() as i64) };
+    }
+    let mut raw = vec![out.as_mut_ptr() as u128];
+    raw.extend(headers.iter_mut().map(|h| h.as_mut_ptr() as u128));
+    let result = run(program, idx, &raw, limits);
+    for h in &headers {
+        // SAFETY: built above; the callee borrowed it.
+        unsafe { memory::rask_string_free(h.as_ptr() as *const c_void) };
+    }
+    result?;
+    // SAFETY: the call returned, so it wrote a live string to `out`, which
+    // is ours to release.
+    let text = String::from_utf8_lossy(unsafe { memory::string_bytes(out.as_ptr() as usize) }).into_owned();
+    unsafe { memory::rask_string_free(out.as_ptr() as *const c_void) };
+    Ok(text)
+}
+
+fn find(program: &'static Program, name: &str) -> Result<usize, Stop> {
+    program.by_name.get(name).copied().ok_or_else(|| Stop::Fault(format!("no function `{name}` in the program")))
+}
+
+/// Interpret function `idx` with `args` under `limits`, a panic or a limit
+/// coming back as a `Stop`.
+fn run(program: &'static Program, idx: usize, args: &[u128], limits: &Limits<'_>) -> Result<Vec<u128>, Stop> {
+    ct::run(limits, || match exec::call(program, idx, args) {
+        Ok(v) => Ok(v),
         Err(Trap::Panic { msg, located }) => {
             // SAFETY: a malloc'd C string, owned here.
             let text = unsafe { std::ffi::CStr::from_ptr(msg) }.to_string_lossy().into_owned();

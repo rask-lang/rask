@@ -433,7 +433,7 @@ fn call(program: &'static rask_miri::Program, name: &str, quota: usize) -> Resul
 /// What compile-time code may do with a C function (ctrl.comptime/CT7). The
 /// runtime's pure parts run; printing does nothing; everything that needs the
 /// running program's world (files, clocks, threads, the OS) stops the run.
-fn allowed(symbol: &str) -> Allowed {
+pub(crate) fn allowed(symbol: &str) -> Allowed {
     const SKIP: &[&str] = &["rask_print", "rask_eprint"];
     const CALL: &[&str] = &[
         // Values and collections.

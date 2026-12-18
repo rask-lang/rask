@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 //! Reads `rask.toml` (struct.manifest).
 //!
-//! The loader is Rask code the toolchain runs on its interpreter, in two
+//! The loader is Rask code the toolchain runs on `rask-miri`, in two
 //! packages: `schema` (`libs/schema/`), the general library for TOML config
 //! files checked against a versioned schema, and `manifest` (`loader/`),
 //! the `rask-package` schema plus the `toolchain_*` entry points. This crate
-//! checks the two once per thread, as a package and its dependency, calls
+//! builds the two once per process, as a package and its dependency, calls
 //! the entry points, and turns the JSON they return into `PackageDecl`.
 
-use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use rask_ast::decl::{ClaimsSourceDecl, Decl, DepDecl, FeatureDecl, FeatureOption, PackageDecl, ProfileDecl};
+use rask_compiler::{Callable, Reach};
 use serde_json::Value;
 
 /// The `schema` library's sources, without its tests.
@@ -30,15 +31,12 @@ const LOADER: &[(&str, &str)] = &[
     ("toolchain.rk", include_str!("../loader/toolchain.rk")),
 ];
 
-/// The loader, checked and ready to run.
-struct Loader {
-    decls: Vec<Decl>,
-    typed: rask_compiler::CheckResult,
-}
+/// The loader's entry points.
+const ENTRIES: &[&str] =
+    &["toolchain_load", "toolchain_migrate", "toolchain_check_history", "toolchain_json_schema", "toolchain_schema_line"];
 
-thread_local! {
-    static CHECKED: OnceCell<Result<Loader, String>> = const { OnceCell::new() };
-}
+/// The loader, built once per process.
+static LOADER_PROGRAM: OnceLock<Result<Callable, String>> = OnceLock::new();
 
 fn sources(dir: &str, files: &[(&str, &str)], extra: &[(&str, &str)]) -> Vec<(PathBuf, String)> {
     files
@@ -84,25 +82,15 @@ fn located(d: &rask_diagnostics::Diagnostic, files: &[(PathBuf, String)]) -> Str
     format!("{}:{}: {}", path.display(), line, d.message)
 }
 
-fn check_loader() -> Result<Loader, String> {
+fn build_loader() -> Result<Callable, String> {
     let result = check_packages(&[], &[])?;
-    Ok(Loader { decls: rask_compiler::program_decls(&result.decls, Some(&result.typed)), typed: result })
-}
-
-fn interpreter_for(result: &rask_compiler::CheckResult) -> rask_interp::Interpreter {
-    let mut interp = rask_interp::Interpreter::new();
-    rask_compiler::prepare_interpreter(&mut interp, result);
-    interp
+    Callable::build(&result, ENTRIES, Reach::Pure).map_err(|e| format!("the manifest loader doesn't build: {e}"))
 }
 
 /// Call `name(args...)` in the loader.
 fn call(name: &str, args: &[&str]) -> Result<String, String> {
-    CHECKED.with(|cell| {
-        let loader = cell.get_or_init(check_loader).as_ref().map_err(|e| e.clone())?;
-        interpreter_for(&loader.typed)
-            .call_string_function(&loader.decls, name, args)
-            .map_err(|d| format!("the manifest loader failed in `{name}`: {d}"))
-    })
+    let loader = LOADER_PROGRAM.get_or_init(build_loader).as_ref().map_err(|e| e.clone())?;
+    loader.call(name, args).map_err(|e| format!("the manifest loader failed in `{name}`: {e}"))
 }
 
 /// `{"ok": x}` or `{"error": "..."}` from the loader.
