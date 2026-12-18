@@ -3941,7 +3941,7 @@ impl ToDiagnostic for crate::TypeError {
                 };
                 let fix = format!("x.to<{n}>()!   // asserts it fits");
                 Diagnostic::error(label.clone())
-                    .with_code("E0817")
+                    .with_code("E0812")
                     .with_primary(*span, label)
                     .with_why(why.replace("{param}", param))
                     .with_help(format!("use an explicit conversion:\n  {fix}"))

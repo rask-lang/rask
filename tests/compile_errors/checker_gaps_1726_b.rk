@@ -29,7 +29,7 @@ func describe(n: i64) -> string {
 
 // `T` could be `u128`.
 func widen<T: Integer>(x: T) -> i128 {
-    // ERROR: `T` could be `u128` [E0817]
+    // ERROR: `T` could be `u128` [E0812]
     return x as i128
 }
 
