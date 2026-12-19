@@ -1,0 +1,1 @@
+field `retries` on `libpkg.Config` is not public

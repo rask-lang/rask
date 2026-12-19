@@ -496,6 +496,7 @@ impl TypeChecker {
     /// declaration. Checking one can ask for another wrapper's pair, so it
     /// drains until nothing is left.
     pub(super) fn check_pending_derived(&mut self) {
+        let outer_derived = std::mem::replace(&mut self.in_derived_body, true);
         while !self.pending_derived.is_empty() {
             let batch = std::mem::take(&mut self.pending_derived);
             for (decl, owner) in batch {
@@ -576,6 +577,7 @@ impl TypeChecker {
                 self.derived_decls.push(decl);
             }
         }
+        self.in_derived_body = outer_derived;
     }
 
     /// Settle the operator `eq` calls on wrappers, now their operand types are

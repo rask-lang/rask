@@ -1735,11 +1735,9 @@ impl TypeChecker {
                     }
                 }
                 if let Type::Named(type_id) = &ty {
-                    let (struct_fields, type_params, private_fields) = match self.types.get(*type_id) {
-                        Some(TypeDef::Struct { fields: sf, type_params: tp, private_fields: pf, .. }) => {
-                            (sf.clone(), tp.clone(), pf.clone())
-                        }
-                        _ => (vec![], vec![], vec![]),
+                    let (struct_fields, type_params) = match self.types.get(*type_id) {
+                        Some(TypeDef::Struct { fields: sf, type_params: tp, .. }) => (sf.clone(), tp.clone()),
+                        _ => (vec![], vec![]),
                     };
                     let is_struct = matches!(self.types.get(*type_id), Some(TypeDef::Struct { .. }));
 
@@ -1757,36 +1755,34 @@ impl TypeChecker {
                         }
                     }
 
-                    // V5: check private fields in struct literal construction
-                    let is_self_type = self.current_self_type.as_ref()
-                        .is_some_and(|st| matches!(st, Type::Named(id) if id == type_id));
-                    if !is_self_type {
-                        // A field a `comptime for` wrote or filled was
-                        // checked against std.encoding/E26 when the loop
-                        // was written out.
-                        for field_init in fields.iter().filter(|f| !reflected.contains(&f.name)) {
-                            if private_fields.contains(&field_init.name) {
-                                self.errors.push(TypeError::PrivateFieldAccess {
-                                    ty: name.clone(),
-                                    field: field_init.name.clone(),
-                                    span: field_init.value.span,
-                                });
-                            }
+                    // V5, S4: every field the literal writes must be one this
+                    // code may name. A field filled from its declared default
+                    // counts too: the struct's table says who may build it,
+                    // not which fields were typed out. A field a `comptime
+                    // for` wrote or filled was checked against
+                    // std.encoding/E26 when the loop was written out.
+                    let inside = self.inside_type();
+                    for field_init in fields.iter().filter(|f| !reflected.contains(&f.name)) {
+                        // A default's expression sits in the declaring file;
+                        // the literal's own position decides.
+                        let at = if field_init.value.span.file_id == expr.span.file_id {
+                            field_init.value.span
+                        } else {
+                            expr.span
+                        };
+                        if let Some(e) = self.field_not_visible(*type_id, &field_init.name, inside, at) {
+                            self.errors.push(e);
                         }
-                        // `..base` writes every field nobody listed, the
-                        // private ones too: `Acct(name: "b", ..a)` built
-                        // an `Acct` outside its extend blocks.
-                        if let Some(base) = spread {
-                            if let Some(private) = private_fields
-                                .iter()
-                                .find(|p| !fields.iter().any(|f| &f.name == *p))
-                            {
-                                self.errors.push(TypeError::PrivateFieldAccess {
-                                    ty: name.clone(),
-                                    field: private.clone(),
-                                    span: base.span,
-                                });
-                            }
+                    }
+                    // `..base` writes every field nobody listed: `Acct(name:
+                    // "b", ..a)` built an `Acct` outside its extend blocks.
+                    if let Some(base) = spread {
+                        if let Some(e) = struct_fields
+                            .iter()
+                            .filter(|(n, _)| !fields.iter().any(|f| &f.name == n))
+                            .find_map(|(n, _)| self.field_not_visible(*type_id, n, inside, base.span))
+                        {
+                            self.errors.push(e);
                         }
                     }
 
@@ -4790,7 +4786,6 @@ impl TypeChecker {
             type_params,
             fields,
             methods,
-            private_fields,
             ..
         }) = self.types.get(type_id)
         else {
@@ -4804,7 +4799,6 @@ impl TypeChecker {
         }
         let field_ty = fields.iter().find(|(f, _)| f == name).map(|(_, t)| t.clone())?;
         let struct_name = struct_name.clone();
-        let is_private = private_fields.contains(&name.to_string());
         let subst: std::collections::HashMap<&str, Type> = type_params
             .iter()
             .map(|p| p.as_str())
@@ -4821,16 +4815,9 @@ impl TypeChecker {
         };
         let ret = *ret;
 
-        let inside_own_extend = matches!(
-            self.current_self_type.as_ref().map(|t| self.resolve_named(t)),
-            Some(Type::Named(id)) | Some(Type::Generic { base: id, .. }) if id == type_id
-        );
-        if is_private && !inside_own_extend {
-            self.errors.push(TypeError::PrivateFieldAccess {
-                ty: struct_name,
-                field: name.to_string(),
-                span,
-            });
+        let inside = self.inside_type();
+        if let Some(e) = self.field_not_visible(type_id, name, inside, span) {
+            self.errors.push(e);
             return Some(Type::Error);
         }
 

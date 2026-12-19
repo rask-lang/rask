@@ -138,6 +138,17 @@ pub(super) enum TypeOwner {
     Program,
 }
 
+impl TypeOwner {
+    /// How an error names it: "package `geo`".
+    pub(super) fn describe(&self) -> String {
+        match self {
+            TypeOwner::Stdlib => "the standard library".to_string(),
+            TypeOwner::Package(p) => format!("package `{p}`"),
+            TypeOwner::Program => "this program".to_string(),
+        }
+    }
+}
+
 /// GT7: one method of one conformance to a generic interface.
 #[derive(Debug, Clone)]
 pub struct ConformanceMethod {
@@ -277,7 +288,7 @@ pub struct TypeTable {
     /// V1, V2, V5: methods a caller may not see from everywhere, by the name
     /// they're filed under. A public method, or one in a conformance block,
     /// has no entry.
-    pub(super) method_access: HashMap<(TypeId, String), super::method_visibility::MethodAccess>,
+    pub(super) method_access: HashMap<(TypeId, String), super::visibility::MethodAccess>,
     /// G1: declared/derived interface conformances (nominal). TypeId → the interfaces
     /// the type conforms to, from `T implements Interface` and auto-derive.
     pub(super) conformances: HashMap<TypeId, std::collections::HashSet<ConformanceKey>>,
@@ -744,7 +755,7 @@ impl TypeTable {
         &mut self,
         id: TypeId,
         method: &str,
-        access: super::method_visibility::MethodAccess,
+        access: super::visibility::MethodAccess,
     ) {
         self.method_access.insert((id, method.to_string()), access);
     }
@@ -754,7 +765,7 @@ impl TypeTable {
         &self,
         id: TypeId,
         method: &str,
-    ) -> Option<&super::method_visibility::MethodAccess> {
+    ) -> Option<&super::visibility::MethodAccess> {
         self.method_access.get(&(id, method.to_string()))
     }
 

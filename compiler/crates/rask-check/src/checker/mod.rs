@@ -31,7 +31,7 @@ mod validate;
 mod derive;
 mod clone_rule;
 mod arg_labels;
-mod method_visibility;
+mod visibility;
 mod reads_as;
 mod temporary;
 mod unreachable;
@@ -285,6 +285,10 @@ pub struct TypeChecker {
     /// Derived bodies written and not yet checked (`derive.rs`), with the
     /// type whose methods they are.
     pub(super) pending_derived: Vec<(Decl, Option<rask_types::TypeId>)>,
+    /// Checking a body the compiler wrote (`check_pending_derived`). It
+    /// works on the type's author's behalf, so visibility doesn't apply, and
+    /// its spans are synthetic: they name no file and so no package.
+    pub(super) in_derived_body: bool,
     /// Derived bodies checked, handed down with the program.
     pub(super) derived_decls: Vec<Decl>,
     /// Types `write_derived_methods` has already written for. Collection runs
@@ -605,7 +609,7 @@ pub struct TypeChecker {
     /// Calls that wrote a named argument, checked once callees are settled.
     pub(super) labeled_calls: Vec<arg_labels::LabeledCall>,
     /// Every method call with where it was written, for the visibility check.
-    pub(super) method_calls: Vec<method_visibility::PlacedCall>,
+    pub(super) method_calls: Vec<visibility::PlacedCall>,
     /// Parameter types a closure literal's slot gives it, keyed by the
     /// closure's node. Set by `infer_expr_expecting` just before the closure
     /// is checked, so an unannotated parameter has its type while the body is
@@ -819,6 +823,7 @@ impl TypeChecker {
             current_impl_type_param_bounds: HashMap::new(),
             current_comptime_params: Vec::new(),
             pending_derived: Vec::new(),
+            in_derived_body: false,
             derived_decls: Vec::new(),
             derived_written: std::collections::HashSet::new(),
             derive_assumed: std::collections::HashSet::new(),

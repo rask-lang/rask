@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A pattern may bind a dependency's public fields and leave the rest to `..`;
+// naming a field without `public` is rejected (#2372).
+
+import libpkg
+import libpkg.Meter
+
+func main() {
+    let m = Meter.new("hits")
+    let Meter(label, ..) = m
+    println("{label}")
+    let Meter(count, ..) = m
+    println("{count}")
+    return
+}

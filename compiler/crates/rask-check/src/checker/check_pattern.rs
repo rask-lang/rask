@@ -914,8 +914,8 @@ impl TypeChecker {
                         span,
                     ));
                     // Check each field pattern
-                    let (struct_fields, private) = match self.types.get(type_id) {
-                        Some(TypeDef::Struct { fields, private_fields, .. }) => {
+                    let struct_fields = match self.types.get(type_id) {
+                        Some(TypeDef::Struct { fields, .. }) => {
                             let fields: Vec<(String, Type)> = if type_params.is_empty() {
                                 fields.clone()
                             } else {
@@ -929,23 +929,17 @@ impl TypeChecker {
                                     .map(|(f, t)| (f.clone(), Self::substitute_type_params(t, &subst)))
                                     .collect()
                             };
-                            (Some(fields), private_fields.clone())
+                            Some(fields)
                         }
-                        _ => (None, Vec::new()),
+                        _ => None,
                     };
-                    // SV4: outside the type's own extend blocks a private
-                    // field is reached by `..`, never by name. `let Acct(bal,
-                    // name) = a` read the private balance anywhere.
-                    let own = matches!(&self.current_self_type, Some(Type::Named(id)) if *id == type_id);
-                    if !own {
-                        for (field_name, _) in fields {
-                            if private.contains(field_name) {
-                                self.errors.push(TypeError::PrivateFieldAccess {
-                                    ty: name.clone(),
-                                    field: field_name.clone(),
-                                    span,
-                                });
-                            }
+                    // SV4: a field this code may not name is reached by
+                    // `..`. `let Acct(bal, name) = a` read the private
+                    // balance anywhere.
+                    let inside = self.inside_type();
+                    for (field_name, _) in fields {
+                        if let Some(e) = self.field_not_visible(type_id, field_name, inside, span) {
+                            self.errors.push(e);
                         }
                     }
                     let mut bindings = vec![];

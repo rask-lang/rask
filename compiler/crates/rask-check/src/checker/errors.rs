@@ -1312,11 +1312,14 @@ pub enum TypeError {
         span: Span,
     },
 
-    /// V5: private field accessed outside extend block
-    #[error("field `{field}` on `{ty}` is private")]
-    PrivateFieldAccess {
+    /// V5, S4: a field reached by name from code that may not see it.
+    /// `declared_by` names the package for a field without `public`; `None`
+    /// is a `private` one.
+    #[error("field `{field}` on `{ty}` is not visible here")]
+    FieldNotVisible {
         ty: String,
         field: String,
+        declared_by: Option<String>,
         span: Span,
     },
 
@@ -2548,7 +2551,7 @@ impl TypeError {
             | CallableFieldNotAMethod { .. }
             | TakeOnCopyType { .. }
             | FieldMethodCollision { .. }
-            | PrivateFieldAccess { .. }
+            | FieldNotVisible { .. }
             | MethodNotVisible { .. }
             | MissingFields { .. }
             | UnionMemberCount { .. }

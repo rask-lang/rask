@@ -2207,7 +2207,7 @@ impl TypeChecker {
     /// conformance block never come here: their visibility is the
     /// conformance's (TV1).
     fn note_method_access(&mut self, type_id: rask_types::TypeId, m: &FnDecl) {
-        use super::method_visibility::MethodAccess;
+        use super::visibility::MethodAccess;
         let access = if m.is_private {
             MethodAccess::Private
         } else if !m.is_pub {
