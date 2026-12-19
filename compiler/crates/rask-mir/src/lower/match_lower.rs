@@ -414,9 +414,8 @@ impl<'a> MirLowerer<'a> {
                 PatternKind::Constructor { .. } | PatternKind::Struct { .. } => {
                     self.pattern_names_variant(&arm.pattern)
                 }
-                PatternKind::Ident(name) => {
+                PatternKind::Ident(_) => {
                     matches!(self.pattern_target(&arm.pattern), Some(rask_types::PatternTarget::Variant { .. }))
-                        || matches!(name.as_str(), "Ok" | "Err" | "Some" | "None")
                 }
                 _ => false,
             })
@@ -721,6 +720,27 @@ impl<'a> MirLowerer<'a> {
         Ok(self.match_result(result_local, result_ty.unwrap_or(MirType::Void)))
     }
 
+    /// Does `pat` match the error side of the `T or E` it tests? The checker
+    /// says so for a type test; a variant is on that side when its enum is
+    /// the error type, or one member of an error union.
+    fn pattern_on_err_side(&self, pat: &Pattern, scrutinee: Option<&rask_types::Type>) -> bool {
+        use rask_types::{PatternTarget, Type};
+        match self.pattern_target(pat) {
+            Some(PatternTarget::Side { err, .. }) => *err,
+            Some(PatternTarget::Variant { enum_id, .. }) => {
+                let names = |t: &Type| matches!(t, Type::Named(id) | Type::Generic { base: id, .. } if id == enum_id);
+                match scrutinee {
+                    Some(Type::Result { err, .. }) => match err.as_ref() {
+                        Type::Union(members) => members.iter().any(names),
+                        other => names(other),
+                    },
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
     /// Read the payloads one row's variant pattern names out of the matched
     /// value, binding plain names and returning the fields that still need a
     /// test (a literal, a nested variant, a type test) for the caller to run.
@@ -769,9 +789,10 @@ impl<'a> MirLowerer<'a> {
                                 None,
                             ))
                     } else {
-                        let ty = match name.as_str() {
-                            "Err" => err_payload_ty.clone(),
-                            _ => ok_payload_ty.clone(),
+                        let ty = if self.pattern_on_err_side(pat, scrutinee_raw.as_ref()) {
+                            err_payload_ty.clone()
+                        } else {
+                            ok_payload_ty.clone()
                         }
                         .unwrap_or_else(|| crate::fallback::unknown_type(
                             "lower/match_lower:ok_err_binding"));

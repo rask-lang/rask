@@ -7678,16 +7678,6 @@ impl<'a> FunctionBuilder<'a> {
         Self::copy_aggregate_at(builder, src_ptr, slot, rask_layout::payload_offset_of(wrapper, target) as i32, rask_layout::size_of(arm, target));
     }
 
-    /// True when `local_ty` is the err side of `ret_ty` (a Result). Drives the
-    /// Ok-vs-Err tag choice when a bare component is returned/assigned into a
-    /// Result — the type identity, not name capitalization, decides (#259).
-    fn is_err_component(ret_ty: &MirType, local_ty: Option<&MirType>) -> bool {
-        match ret_ty {
-            MirType::Result { err, .. } => local_ty == Some(err.as_ref()),
-            _ => false,
-        }
-    }
-
     /// For C functions that return a negative number to fail: negative →
     /// `none`, otherwise `some(value)`. fs_open/fs_create return NULL (0) for
     /// errors instead, and are handled separately.

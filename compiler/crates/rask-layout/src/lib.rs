@@ -664,70 +664,6 @@ fn is_typevar_name(name: &str) -> bool {
     }
 }
 
-/// A written field type as the `Type` layout works with. Public because the
-/// interpreter reads type arguments the same way: one written in a
-/// `reflect.fields<Pair<string>>()` call has to become the `Type` the layout
-/// pass expects (#1104).
-pub fn field_type(ty: &TypeExpr) -> Type {
-    match ty {
-        TypeExpr::Unit => Type::Unit,
-        TypeExpr::NoReturn => Type::Never,
-        TypeExpr::Optional(inner) => Type::option(field_type(inner)),
-        TypeExpr::Result { ok, err } => Type::Result {
-            ok: Box::new(field_type(ok)),
-            err: Box::new(field_type(err)),
-        },
-        // A symbolic length (`[T; SIZE]`) has no value here — there is no const
-        // table in this pass. Keeping it a name keeps its warning rather than
-        // sizing the field at zero (#906).
-        TypeExpr::Array { elem, len } => match len.parse::<usize>() {
-            Ok(len) => Type::Array { elem: Box::new(field_type(elem)), len: len.into() },
-            Err(_) => Type::UnresolvedNamed(ty.to_string()),
-        },
-        TypeExpr::Tuple(elems) => Type::Tuple(elems.iter().map(field_type).collect()),
-        // An error union, `T or A | B`. It fell to the catch-all below and was
-        // sized as a name spelled `A#133|B`, one word, so a struct holding one
-        // got a slot too small for the value MIR stored in it (#1521).
-        TypeExpr::Union(members) => Type::Union(members.iter().map(field_type).collect()),
-        TypeExpr::Func { params, ret } => Type::Fn {
-            params: params
-                .iter()
-                .map(|p| FnParam { mode: p.mode, ty: field_type(&p.ty) })
-                .collect(),
-            ret: Box::new(field_type(ret)),
-        },
-        TypeExpr::RawPtr(inner) => Type::RawPtr(Box::new(field_type(inner))),
-        // A fat pointer. Left as the name "any Shape" it sized right only by a
-        // spelling check, and `any Shape?` became an option of a one-word
-        // name: eight bytes short of the fat pointer stored in it (#1308).
-        // The written name is the interface's symbol by now (#1426), and a
-        // size is all this needs.
-        TypeExpr::Any(interface) => Type::InterfaceObject { interface_name: interface.to_string(), decl: None },
-        // Whatever a field's type is reached *through* says nothing about its
-        // size, so the last segment is the whole question: `time.Duration` and
-        // an aliased import's `h.Response` both size as the type they name.
-        TypeExpr::Named { path, args } => {
-            let name = path.last().map(String::as_str).unwrap_or_default();
-            match (name, args.as_slice()) {
-                (_, []) => primitive_or_named(name),
-                ("Option", [inner]) => Type::option(field_type(inner)),
-                ("Result", [ok, err]) => Type::Result {
-                    ok: Box::new(field_type(ok)),
-                    err: Box::new(field_type(err)),
-                },
-                _ => Type::UnresolvedGeneric {
-                    name: name.to_string(),
-                    args: args
-                        .iter()
-                        .map(|a| GenericArg::Type(Box::new(field_type(a))))
-                        .collect(),
-                },
-            }
-        }
-        _ => Type::UnresolvedNamed(ty.to_string()),
-    }
-}
-
 fn primitive_or_named(name: &str) -> Type {
     match name {
         "bool" => Type::Bool,
@@ -1448,6 +1384,68 @@ mod tests {
 
     fn id_of(name: &str) -> TypeId {
         TypeId(USER_TYPES.iter().position(|n| *n == name).expect("a test type") as u32)
+    }
+
+    /// A test's written field type as the `Type` layout works with. Layout
+    /// itself gets the checker's types; only these tests start from text.
+    fn field_type(ty: &TypeExpr) -> Type {
+        match ty {
+            TypeExpr::Unit => Type::Unit,
+            TypeExpr::NoReturn => Type::Never,
+            TypeExpr::Optional(inner) => Type::option(field_type(inner)),
+            TypeExpr::Result { ok, err } => Type::Result {
+                ok: Box::new(field_type(ok)),
+                err: Box::new(field_type(err)),
+            },
+            // A symbolic length (`[T; SIZE]`) has no value here — there is no const
+            // table in this pass. Keeping it a name keeps its warning rather than
+            // sizing the field at zero (#906).
+            TypeExpr::Array { elem, len } => match len.parse::<usize>() {
+                Ok(len) => Type::Array { elem: Box::new(field_type(elem)), len: len.into() },
+                Err(_) => Type::UnresolvedNamed(ty.to_string()),
+            },
+            TypeExpr::Tuple(elems) => Type::Tuple(elems.iter().map(field_type).collect()),
+            // An error union, `T or A | B`. It fell to the catch-all below and was
+            // sized as a name spelled `A#133|B`, one word, so a struct holding one
+            // got a slot too small for the value MIR stored in it (#1521).
+            TypeExpr::Union(members) => Type::Union(members.iter().map(field_type).collect()),
+            TypeExpr::Func { params, ret } => Type::Fn {
+                params: params
+                    .iter()
+                    .map(|p| FnParam { mode: p.mode, ty: field_type(&p.ty) })
+                    .collect(),
+                ret: Box::new(field_type(ret)),
+            },
+            TypeExpr::RawPtr(inner) => Type::RawPtr(Box::new(field_type(inner))),
+            // A fat pointer. Left as the name "any Shape" it sized right only by a
+            // spelling check, and `any Shape?` became an option of a one-word
+            // name: eight bytes short of the fat pointer stored in it (#1308).
+            // The written name is the interface's symbol by now (#1426), and a
+            // size is all this needs.
+            TypeExpr::Any(interface) => Type::InterfaceObject { interface_name: interface.to_string(), decl: None },
+            // Whatever a field's type is reached *through* says nothing about its
+            // size, so the last segment is the whole question: `time.Duration` and
+            // an aliased import's `h.Response` both size as the type they name.
+            TypeExpr::Named { path, args } => {
+                let name = path.last().map(String::as_str).unwrap_or_default();
+                match (name, args.as_slice()) {
+                    (_, []) => primitive_or_named(name),
+                    ("Option", [inner]) => Type::option(field_type(inner)),
+                    ("Result", [ok, err]) => Type::Result {
+                        ok: Box::new(field_type(ok)),
+                        err: Box::new(field_type(err)),
+                    },
+                    _ => Type::UnresolvedGeneric {
+                        name: name.to_string(),
+                        args: args
+                            .iter()
+                            .map(|a| GenericArg::Type(Box::new(field_type(a))))
+                            .collect(),
+                    },
+                }
+            }
+            _ => Type::UnresolvedNamed(ty.to_string()),
+        }
     }
 
     /// A written type, with the test's user types as ids.
