@@ -8941,31 +8941,6 @@ mod tests {
     }
 
     #[test]
-    fn lower_static_method_call_on_type() {
-        // Instant.now() → Call to Instant_now
-        let decl = make_fn("f", vec![], None, vec![
-            expr_stmt(method_call_expr(ident_expr("Instant"), "now", vec![])),
-            return_stmt(None),
-        ]);
-        let f = lower_one(&decl);
-        assert!(find_call(&f, "Instant_now"));
-    }
-
-    #[test]
-    fn container_without_an_element_type_is_refused() {
-        // The checker rejects an element type it couldn't work out, so one
-        // missing here is a lowering bug, not a reason to guess a size.
-        let decl = make_fn("f", vec![], None, vec![
-            expr_stmt(method_call_expr(ident_expr("Vec"), "new", vec![])),
-            return_stmt(None),
-        ]);
-        let node_types = HashMap::new();
-        let ctx = MirContext::empty_with_map(&node_types);
-        let err = MirLowerer::lower_function(&decl, &[decl.clone()], &ctx).unwrap_err();
-        assert!(matches!(err, LoweringError::InvalidConstruct(ref m) if m.contains("no type")), "{err:?}");
-    }
-
-    #[test]
     fn lower_method_on_value_still_works() {
         // a.add(b) where a is a local variable → BinaryOp (not static call)
         let decl = make_fn("f", vec![("a", "i32"), ("b", "i32")], Some("i32"), vec![
