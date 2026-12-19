@@ -2094,10 +2094,8 @@ impl TypeChecker {
                             rhs,
                             applied,
                             // A bound names the interface, not the conformance, so
-                            // whether the instantiation's is `@builtin` isn't
-                            // known here. No stdlib `@builtin` pair is reachable
-                            // through a bound today; if one becomes so, the
-                            // backends' "is there a body" fallback catches it.
+                            // whether it is `@builtin` is each instance's
+                            // answer (`Instance::operator_target`).
                             builtin: false,
                         },
                     );

@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `T: Add` instantiated with a type whose `add` the compiler answers
+// (`Duration`, `@builtin`) or with a generic nominal type (`Wrapping<u8>`)
+// (#2377).
+import time.Duration
+import num.Wrapping
+
+func gadd<T: Add>(a: T, b: T) -> T {
+    return a + b
+}
+
+type Cents<T: Integer> = T
+
+Cents<T> implements Add where T: Integer {
+    public func add(self, other: Cents<T>) -> Cents<T> {
+        return Cents(self.value + other.value)
+    }
+}
+
+test "a builtin conformance through a bound" {
+    assert gadd(Duration.millis(3), Duration.millis(4)).as_millis() == 7
+}
+
+test "a generic nominal type from the stdlib through a bound" {
+    assert gadd(Wrapping(255u8), Wrapping(1u8)).value == 0u8
+}
+
+test "a generic nominal type of the program's through a bound" {
+    assert gadd(Cents(3i32), Cents(4i32)).value == 7i32
+}
