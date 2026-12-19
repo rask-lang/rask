@@ -1350,6 +1350,12 @@ impl TypeTable {
             .filter(|id| matches!(self.get(*id), Some(TypeDef::Interface { .. })))
     }
 
+    /// The stdlib's type called `name`, whatever the program declares: what
+    /// `reflect.is_vec` compares a type's declaration against.
+    pub fn stdlib_type(&self, name: &str) -> Option<TypeId> {
+        self.stdlib_type_names.get(name).copied()
+    }
+
     pub fn stdlib_interface_ident(&self, name: &str) -> InterfaceIdent {
         self.stdlib_type_names
             .get(name)

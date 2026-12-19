@@ -1875,10 +1875,9 @@ impl<'a> MirLowerer<'a> {
                 object,
                 method,
                 args,
-                type_args,
+                ..
             } => {
-                let type_args = &self.checked_type_args(type_args);
-                let made = self.lower_method_call(expr, object, method, args, type_args)?;
+                let made = self.lower_method_call(expr, object, method, args)?;
                 self.note_ptr_block(object, method, &made.0);
                 Ok(made)
             }
@@ -3024,13 +3023,11 @@ impl<'a> MirLowerer<'a> {
             if func.name().is_some_and(|n| !self.locals.contains_key(n)) {
                 if let Some((module, function)) = self.ctx.module_function(expr.id) {
                     if module == "reflect" {
-                        let written = Some(func.written_type_args().to_vec()).filter(|t| !t.is_empty());
-                        let type_args = self.checked_type_args(&written);
-                        if let Some(done) = self.try_lower_reflect_call(expr.id, &function, &type_args, args)? {
+                        if let Some(done) = self.try_lower_reflect_call(expr.id, &function, args)? {
                             return Ok(done);
                         }
                     }
-                    if let Some(done) = self.lower_expanded_module_call(expr, &module, &function, args, func.written_type_args())? {
+                    if let Some(done) = self.lower_expanded_module_call(expr, &module, &function, args)? {
                         return Ok(done);
                     }
                 }
@@ -6312,7 +6309,6 @@ impl<'a> MirLowerer<'a> {
         object: &Expr,
         method: &str,
         args: &[CallArg],
-        type_args: &Option<Vec<TypeExpr>>,
     ) -> Result<TypedOperand, LoweringError> {
         let method = method.to_string();
         let method = &method;
@@ -6342,7 +6338,7 @@ impl<'a> MirLowerer<'a> {
         // about the receiver stays reachable.
         if let Some(bare) = self.module_qualified_enum_receiver(object, method) {
             let receiver = Expr { id: object.id, span: object.span, kind: ExprKind::Ident(bare) };
-            return self.lower_method_call(expr, &receiver, method, args, type_args);
+            return self.lower_method_call(expr, &receiver, method, args);
         }
 
         // `from.make<T>()` in a generator: a `T` built like a claim's input
@@ -6360,7 +6356,7 @@ impl<'a> MirLowerer<'a> {
             return Ok(result);
         }
 
-        if let Some(r) = self.try_lower_reflect_call(expr.id, method, type_args, args)? {
+        if let Some(r) = self.try_lower_reflect_call(expr.id, method, args)? {
             return Ok(r);
         }
 
@@ -6380,7 +6376,7 @@ impl<'a> MirLowerer<'a> {
             return Ok(r);
         }
 
-        if let Some(r) = self.try_lower_type_name_call(expr, object, method, args, type_args)? {
+        if let Some(r) = self.try_lower_type_name_call(expr, object, method, args)? {
             return Ok(r);
         }
 
@@ -6555,7 +6551,7 @@ impl<'a> MirLowerer<'a> {
         let view = obj_op.clone();
 
         let result = self.lower_regular_method_call(
-            expr, object, method, args, type_args, obj_op, obj_ty, wb_mark,
+            expr, object, method, args, obj_op, obj_ty, wb_mark,
         )?;
         if let Some(array) = write_back {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
@@ -6645,7 +6641,6 @@ impl<'a> MirLowerer<'a> {
         module: &str,
         method: &str,
         args: &[CallArg],
-        type_args: &[TypeExpr],
     ) -> Result<Option<TypedOperand>, LoweringError> {
         // json.encode — expand struct/vec/primitive serialization at MIR level
         // `encode_pretty` differs only in which Rask body
@@ -6719,7 +6714,7 @@ impl<'a> MirLowerer<'a> {
         // json.decode<T> — describe T to the runtime, decode into it
         if module == "json" && method == "decode" && args.len() == 1 {
             let (str_op, _) = self.lower_expr(&args[0].expr)?;
-            let target = self.json_decode_target(expr, type_args)?;
+            let target = self.json_decode_target(expr)?;
             let call_ty = self.ctx.lookup_raw_type(expr.id);
             return self.lower_json_decode(str_op, &target, call_ty.as_deref()).map(Some);
         }
@@ -6732,7 +6727,6 @@ impl<'a> MirLowerer<'a> {
         object: &Expr,
         method: &String,
         args: &[CallArg],
-        type_args: &Option<Vec<TypeExpr>>,
     ) -> Result<Option<TypedOperand>, LoweringError> {
         if let Some(name) = object.name() {
             // IM3: a transparent alias is the target type, so every prefix this
@@ -6897,7 +6891,7 @@ impl<'a> MirLowerer<'a> {
                             }
                         }
 
-                        if let Some(done) = self.lower_expanded_module_call(expr, name, method, args, type_args.as_deref().unwrap_or_default())? {
+                        if let Some(done) = self.lower_expanded_module_call(expr, name, method, args)? {
                             return Ok(Some(done));
                         }
 
@@ -7115,7 +7109,6 @@ impl<'a> MirLowerer<'a> {
         object: &Expr,
         method: &String,
         args: &[CallArg],
-        type_args: &Option<Vec<TypeExpr>>,
         obj_op: MirOperand,
         obj_ty: MirType,
         // Where the caller's element write-backs start — the receiver may
@@ -8157,7 +8150,6 @@ impl<'a> MirLowerer<'a> {
         &mut self,
         call: rask_ast::NodeId,
         method: &str,
-        type_args: &Option<Vec<TypeExpr>>,
         args: &[CallArg],
     ) -> Result<Option<TypedOperand>, LoweringError> {
         use rask_check::reflect::{self, ReflectAnswer};
@@ -8165,88 +8157,26 @@ impl<'a> MirLowerer<'a> {
         if !self.ctx.module_function(call).is_some_and(|(module, _)| module == "reflect") {
             return Ok(None);
         }
-        if let Some(r) = self.try_lower_reflect_table_query(method, type_args, args)? {
-            return Ok(Some(r));
-        }
-        // `fields` as the iterable of a `comptime for` is unrolled in stmt.rs
-        // and never reaches here. Reaching here means it was used as an
-        // ordinary value — `let v = reflect.fields<T>()` — which the
-        // declaration promises and the interpreter delivers. Native used to
-        // refuse it outright (#997); it builds the vector instead now, out of
-        // the same constants the unroller splices.
-        if method == "fields" {
-            let Some(type_name) = type_args.as_ref().and_then(|ta| ta.first()) else {
-                return Err(LoweringError::InvalidConstruct(
-                    "reflect.fields() needs the type it's asking about: \
-                     write `reflect.fields<T>()`"
-                        .into(),
-                ));
-            };
-            let ty = type_name.clone();
-            return self.lower_reflect_fields_value(&ty).map(Some);
-        }
-
-        let Some(type_name) = type_args.as_ref().and_then(|ta| ta.first()) else {
+        let types = self.ctx.call_types(call);
+        let Some(ty) = types.first() else {
             return Err(LoweringError::InvalidConstruct(format!(
                 "reflect.{method}() needs the type it's asking about: \
                  write `reflect.{method}<T>()`"
             )));
         };
-
-        // The layouts answer "is this declared"; the checker's type table answers
-        // the rest. A layout has dropped `@resource` and substituted its field
-        // types by the time it exists, and those are exactly what `is_resource`
-        // and the flatness walk are asking about (#791). The interpreter reads the
-        // same declarations off its AST maps, so the classifier gets the same
-        // input from both sides.
-        struct MirDecls<'a, 'b>(&'a super::MirContext<'b>);
-        impl MirDecls<'_, '_> {
-            fn def(&self, name: &str) -> Option<&rask_types::TypeDef> {
-                self.0.type_defs.get(self.0.type_defs.get_type_id(name)?)
-            }
+        if let Some(r) = self.try_lower_reflect_table_query(method, &types, args)? {
+            return Ok(Some(r));
         }
-        impl reflect::ReflectDecls for MirDecls<'_, '_> {
-            fn declares_struct(&self, name: &str) -> bool {
-                matches!(self.def(name), Some(rask_types::TypeDef::Struct { .. }))
-            }
-            fn declares_enum(&self, name: &str) -> bool {
-                matches!(self.def(name), Some(rask_types::TypeDef::Enum { .. }))
-            }
-            fn is_resource(&self, name: &str) -> bool {
-                matches!(self.def(name), Some(rask_types::TypeDef::Struct { is_resource: true, .. }))
-            }
-            fn member_types(&self, name: &str) -> Option<Vec<TypeExpr>> {
-                let spell = |t: &rask_types::Type| {
-                    self.0.type_defs.resolve_type_names(t).to_type_expr()
-                };
-                match self.def(name)? {
-                    rask_types::TypeDef::Struct { fields, .. } => {
-                        Some(fields.iter().map(|(_, t)| spell(t)).collect())
-                    }
-                    rask_types::TypeDef::Enum { variants, .. } => Some(
-                        variants.iter().flat_map(|(_, payload)| payload.iter().map(&spell)).collect(),
-                    ),
-                    rask_types::TypeDef::Union { fields, .. } => {
-                        Some(fields.iter().map(|(_, t)| spell(t)).collect())
-                    }
-                    rask_types::TypeDef::NominalAlias { underlying, .. } => Some(vec![spell(underlying)]),
-                    rask_types::TypeDef::Interface { .. }
-                    | rask_types::TypeDef::Primitive { .. } => None,
-                }
-            }
-            fn type_params(&self, name: &str) -> Vec<String> {
-                match self.def(name) {
-                    Some(rask_types::TypeDef::Struct { type_params, .. })
-                    | Some(rask_types::TypeDef::Enum { type_params, .. }) => type_params.clone(),
-                    _ => Vec::new(),
-                }
-            }
-            fn type_table(&self) -> &rask_check::TypeTable {
-                self.0.type_defs
-            }
+        // `fields` as the iterable of a `comptime for` is unrolled before
+        // lowering and never reaches here. Reaching here means it was used as
+        // an ordinary value — `let v = reflect.fields<T>()` — which the
+        // declaration promises, so it builds the vector out of the same
+        // constants (#997).
+        if method == "fields" {
+            return self.lower_reflect_fields_value(ty).map(Some);
         }
 
-        let answer = reflect::answer(method, type_name, &MirDecls(self.ctx));
+        let answer = reflect::answer(self.ctx.type_defs, method, ty);
         Ok(Some(match answer {
             ReflectAnswer::Bool(b) => (
                 MirOperand::Constant(crate::operand::MirConst::Bool(b)),
@@ -8262,7 +8192,8 @@ impl<'a> MirLowerer<'a> {
             ),
             ReflectAnswer::Unsupported(why) => {
                 return Err(LoweringError::InvalidConstruct(format!(
-                    "reflect.{method}<{type_name}>() can't be answered: {why}"
+                    "reflect.{method}<{}>() can't be answered: {why}",
+                    reflect::type_label(self.ctx.type_defs, ty).source()
                 )));
             }
             ReflectAnswer::NoSuchMethod => {
@@ -11382,7 +11313,7 @@ impl<'a> MirLowerer<'a> {
     /// shape `Vec.from([…])` takes. The container-drop pass frees it.
     fn lower_reflect_fields_value(
         &mut self,
-        ty: &TypeExpr,
+        ty: &rask_types::Type,
     ) -> Result<TypedOperand, LoweringError> {
         let mut rows = Vec::new();
         for fc in self.reflect_field_consts(ty)? {
@@ -11531,7 +11462,7 @@ impl<'a> MirLowerer<'a> {
     fn try_lower_reflect_table_query(
         &mut self,
         method: &str,
-        type_args: &Option<Vec<TypeExpr>>,
+        tys: &[rask_types::Type],
         args: &[CallArg],
     ) -> Result<Option<TypedOperand>, LoweringError> {
         use rask_check::reflect;
@@ -11541,12 +11472,7 @@ impl<'a> MirLowerer<'a> {
         ) {
             return Ok(None);
         }
-        let written: &[TypeExpr] = type_args.as_deref().unwrap_or_default();
-        let Some(ty) = written.first() else {
-            return Err(LoweringError::InvalidConstruct(format!(
-                "reflect.{method}() needs the type it's asking about: write `reflect.{method}<T>()`"
-            )));
-        };
+        let ty = &tys[0];
         let refused = LoweringError::InvalidConstruct;
         let types = self.ctx.type_defs;
         Ok(Some(match method {
@@ -11595,7 +11521,7 @@ impl<'a> MirLowerer<'a> {
                 self.lower_string_vec(names)
             }
             "implements" => {
-                let Some(iface) = written.get(1) else {
+                let Some(iface) = tys.get(1) else {
                     return Err(LoweringError::InvalidConstruct(
                         "reflect.implements needs the interface too: reflect.implements<T, I>()".into(),
                     ));
@@ -11655,29 +11581,14 @@ impl<'a> MirLowerer<'a> {
     /// Same lookup as `fields`: the instance layout mono emitted for this
     /// instantiation when there is one, else the shared layout with the
     /// arguments substituted back into the payload types (#968).
-    fn lower_reflect_variants_value(&mut self, ty: &TypeExpr) -> Result<TypedOperand, LoweringError> {
-        let checked = rask_check::resolve_type_expr(ty, self.ctx.type_defs).ok();
-        let layout = checked
-            .as_ref()
-            .and_then(|t| self.ctx.enum_of(t))
-            .map(|(_, l)| l.clone())
-            .ok_or_else(|| {
-                LoweringError::InvalidConstruct(format!(
-                    "reflect.variants<{}>(): not an enum type",
-                    ty.source()
-                ))
-            })?;
-        let subst: Vec<(String, TypeExpr)> = match checked {
-            Some(rask_types::Type::Generic { base: id, .. }) => match self.ctx.type_defs.get(id) {
-                Some(rask_types::TypeDef::Enum { type_params, .. })
-                    if type_params.len() == ty.args().len() =>
-                {
-                    type_params.iter().cloned().zip(ty.args().iter().cloned()).collect()
-                }
-                _ => Vec::new(),
-            },
-            _ => Vec::new(),
-        };
+    fn lower_reflect_variants_value(&mut self, ty: &rask_types::Type) -> Result<TypedOperand, LoweringError> {
+        let layout = self.ctx.enum_of(ty).map(|(_, l)| l.clone()).ok_or_else(|| {
+            LoweringError::InvalidConstruct(format!(
+                "reflect.variants<{}>(): not an enum type",
+                rask_check::reflect::type_label(self.ctx.type_defs, ty).source()
+            ))
+        })?;
+        let subst = rask_check::reflect::instance_subst(self.ctx.type_defs, ty);
         let facts = rask_mono::reflect::variant_facts(&layout, self.ctx.type_defs, &subst);
         let mut rows = Vec::with_capacity(facts.len());
         for v in facts {

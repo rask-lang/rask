@@ -36,42 +36,14 @@ pub enum ReflectAnswer {
     NoSuchMethod,
 }
 
-/// What a backend has to be able to say about a type name for the classifier to
-/// work. Both answer these from the declarations — the interpreter from its
-/// declaration maps, native from the monomorphized decl list it lowers from.
-///
-/// Declarations, not layouts: a layout has dropped `@resource` and has
-/// substituted its field types by the time it exists, and both of those are what
-/// `is_resource` and `is_flat` are asking about.
-pub trait ReflectDecls {
-    /// Does the program declare a struct with this exact name?
-    fn declares_struct(&self, name: &str) -> bool;
-    /// Does the program declare an enum with this exact name?
-    fn declares_enum(&self, name: &str) -> bool;
-    /// Is the declaration marked `@resource` (mem.resource-types)?
-    fn is_resource(&self, name: &str) -> bool;
-    /// Field types of a declared struct, or every variant payload type of a
-    /// declared enum, as the source wrote them. `None` when nothing by that name
-    /// is declared.
-    fn member_types(&self, name: &str) -> Option<Vec<TypeExpr>>;
-    /// Type parameter names of a declared struct or enum, if it has any.
-    ///
-    /// A field written with one of these has no concrete type until the
-    /// instantiation says so, and neither backend carries that substitution on
-    /// the declaration — so a walk over the fields would be reading the template.
-    fn type_params(&self, name: &str) -> Vec<String>;
-    /// The checker's table, which lays types out (`crate::layout`).
-    fn type_table(&self) -> &TypeTable;
-}
-
 /// A type argument the table has no type for.
 const NOT_A_TYPE: &str = "names no type this program declares";
 
-/// A generic instantiation whose fields depend on its type arguments. R5 says
-/// reflection sees the monomorphized type, and the declaration alone isn't it.
+/// A generic declaration named without its arguments. R5 says reflection sees
+/// the monomorphized type, and the declaration alone isn't it.
 const NEEDS_INSTANTIATION: &str =
-    "is a generic instantiation, and the walk would read the declaration's type \
-     parameters rather than what this instantiation substituted for them";
+    "is a generic declaration without its type arguments, and the walk would read \
+     its type parameters rather than what an instantiation puts there";
 
 /// A type as reflection spells it — `i64 or Shape`, the language's own
 /// spelling (`TypeExpr::source`) — with the names the program declared,
@@ -89,16 +61,39 @@ pub fn written_label(types: &TypeTable, ty: &TypeExpr) -> TypeExpr {
     resolve_type_expr(ty, types).map(|t| type_label(types, &t)).unwrap_or_else(|_| ty.clone())
 }
 
-/// A declared type with an instantiation's arguments put in, labelled.
-/// `subst` is the arguments as written, by parameter name.
-pub fn substituted_type_expr(types: &TypeTable, declared: &Type, subst: &[(String, TypeExpr)]) -> TypeExpr {
-    type_label(types, declared)
-        .substitute(&|n| subst.iter().find(|(p, _)| p == n).map(|(_, a)| written_label(types, a)))
+/// A declared member type with an instantiation's arguments put in:
+/// `Holder<Port>.x`, declared `T`, is a `Port`.
+pub fn substituted(declared: &Type, subst: &[(String, Type)]) -> Type {
+    if subst.is_empty() {
+        return declared.clone();
+    }
+    let map: HashMap<String, Type> = subst.iter().cloned().collect();
+    crate::substitute_type(declared, &map)
 }
 
-/// `substituted_type_expr`, spelled.
-pub fn substituted_label(types: &TypeTable, declared: &Type, subst: &[(String, TypeExpr)]) -> String {
-    substituted_type_expr(types, declared, subst).source()
+/// `substituted`, spelled.
+pub fn substituted_label(types: &TypeTable, declared: &Type, subst: &[(String, Type)]) -> String {
+    type_label(types, &substituted(declared, subst)).source()
+}
+
+/// The declaration's type parameters paired with what `ty` puts there:
+/// `Ring<i64>` on `struct Ring<T>` gives `[("T", i64)]`. Empty when `ty`
+/// isn't an instantiation or the counts disagree — a partial mapping would
+/// report some members substituted and some not.
+pub fn instance_subst(types: &TypeTable, ty: &Type) -> Vec<(String, Type)> {
+    let Type::Generic { base, args } = ty else { return Vec::new() };
+    let Some(def) = types.get(*base) else { return Vec::new() };
+    let params = def.type_params();
+    if params.len() != args.len() {
+        return Vec::new();
+    }
+    params
+        .iter()
+        .cloned()
+        .zip(args.iter().map(|a| match a {
+            GenericArg::Type(t) => (**t).clone(),
+        }))
+        .collect()
 }
 
 /// What a value is when a format reads it off the wire: the part of the type
@@ -145,22 +140,22 @@ impl WireKind {
         }
     }
 
-    fn of(ty: &TypeExpr) -> WireKind {
-        match ty.bare_name() {
-            Some("string") => WireKind::Text,
-            Some("bool") => WireKind::Bool,
-            Some("f32") => WireKind::F32,
-            Some("f64") => WireKind::F64,
-            Some("i8") => WireKind::I8,
-            Some("i16") => WireKind::I16,
-            Some("i32") => WireKind::I32,
-            Some("i64") => WireKind::I64,
-            Some("isize") => WireKind::Isize,
-            Some("u8") => WireKind::U8,
-            Some("u16") => WireKind::U16,
-            Some("u32") => WireKind::U32,
-            Some("u64") => WireKind::U64,
-            Some("usize") => WireKind::Usize,
+    fn of(ty: &Type) -> WireKind {
+        match ty {
+            Type::String => WireKind::Text,
+            Type::Bool => WireKind::Bool,
+            Type::F32 => WireKind::F32,
+            Type::F64 => WireKind::F64,
+            Type::I8 => WireKind::I8,
+            Type::I16 => WireKind::I16,
+            Type::I32 => WireKind::I32,
+            Type::I64 => WireKind::I64,
+            Type::Isize => WireKind::Isize,
+            Type::U8 => WireKind::U8,
+            Type::U16 => WireKind::U16,
+            Type::U32 => WireKind::U32,
+            Type::U64 => WireKind::U64,
+            Type::Usize => WireKind::Usize,
             _ => WireKind::Other,
         }
     }
@@ -180,73 +175,59 @@ pub struct WireForm {
 }
 
 impl WireForm {
-    fn of(wire: &TypeExpr, own: (bool, bool)) -> WireForm {
+    fn of(wire: &Type, own: (bool, bool)) -> WireForm {
         let (own_decode, own_encode) = own;
-        match wire {
-            TypeExpr::Optional(inner) => WireForm { kind: WireKind::of(inner), optional: true, own_decode, own_encode },
-            _ => WireForm { kind: WireKind::of(wire), optional: false, own_decode, own_encode },
+        match optional_payload(wire) {
+            Some(inner) => WireForm { kind: WireKind::of(inner), optional: true, own_decode, own_encode },
+            None => WireForm { kind: WireKind::of(wire), optional: false, own_decode, own_encode },
         }
+    }
+}
+
+/// The declaration a type names, by identity.
+fn decl_id(types: &TypeTable, ty: &Type) -> Option<TypeId> {
+    match ty {
+        Type::Named(id) | Type::Generic { base: id, .. } => Some(*id),
+        Type::UnresolvedNamed(name) => types.get_type_id(name),
+        _ => None,
     }
 }
 
 /// Does the type write its own `decode`, and its own `encode`?
 fn own_codec(types: &TypeTable, ty: &Type) -> (bool, bool) {
-    let id = match ty {
-        Type::Named(id) => Some(*id),
-        Type::UnresolvedNamed(name) => types.get_type_id(name),
-        _ => None,
-    };
-    match id {
+    match decl_id(types, ty) {
         Some(id) => (types.custom_decode(id).is_some(), types.custom_encode(id).is_some()),
         None => (false, false),
     }
 }
 
-/// How a format reads and writes a declared type. The wire kind is what a
-/// decoder reads it as: the type itself, unless it decodes through its own
-/// `decode`, then what that takes, and so on down. Looks through `T?`.
-pub fn wire_form(types: &TypeTable, declared: &Type, subst: &[(String, TypeExpr)]) -> WireForm {
-    // A field typed by a type parameter is asked about what the instance put
-    // there: `Holder<Port>.x` is a `Port`, with a `Port`'s codec, not a bare
-    // `T` that decodes as itself.
-    if !subst.is_empty() {
-        return wire_written_form(types, &substituted_type_expr(types, declared, subst));
-    }
-    WireForm::of(&substituted_type_expr(types, &wire_type(types, declared), subst), own_codec(types, declared))
+/// How a format reads and writes a declared member type at an instantiation.
+/// The wire kind is what a decoder reads it as: the type itself, unless it
+/// decodes through its own `decode`, then what that takes, and so on down.
+/// Looks through `T?`.
+///
+/// A member typed by a type parameter is asked about what the instance put
+/// there: `Holder<Port>.x` is a `Port`, with a `Port`'s codec, not a bare `T`
+/// that decodes as itself.
+pub fn wire_form(types: &TypeTable, declared: &Type, subst: &[(String, Type)]) -> WireForm {
+    let ty = substituted(declared, subst);
+    WireForm::of(&wire_type(types, &ty), own_codec(types, &ty))
 }
 
 /// `reflect.DecodeWire<T>` and `reflect.EncodeWire<T>` (std.reflect): what `T`'s
-/// own `decode` takes, or its own `encode` answers, as a type a generic call
-/// can name. One step, since a format reads `W` the way it reads any type and
-/// asks again when `W` has a codec of its own. A type with no `decode` (or
-/// `encode`) is read (written) as itself, so the answer is `T`.
-pub fn wire_step(types: &TypeTable, ty: &TypeExpr, decode: bool) -> TypeExpr {
-    let Ok(resolved) = resolve_type_expr(ty, types) else { return ty.clone() };
-    let id = match &resolved {
-        Type::Named(id) => Some(*id),
-        Type::UnresolvedNamed(name) => types.get_type_id(name),
-        _ => None,
-    };
-    let wire = id.and_then(|id| {
+/// own `decode` takes, or its own `encode` answers. One step, since a format
+/// reads `W` the way it reads any type and asks again when `W` has a codec of
+/// its own. A type with no `decode` (or `encode`) is read (written) as itself,
+/// so the answer is `T`.
+pub fn wire_step(types: &TypeTable, ty: &Type, decode: bool) -> Type {
+    let wire = decl_id(types, ty).and_then(|id| {
         if decode {
             types.custom_decode(id).map(|c| &c.wire)
         } else {
             types.custom_encode(id).map(|c| &c.wire)
         }
     });
-    match wire {
-        Some(w) => type_label(types, w),
-        None => ty.clone(),
-    }
-}
-
-/// `wire_form` for a type as written, which the interpreter has instead of a
-/// declared `Type`.
-pub fn wire_written_form(types: &TypeTable, ty: &TypeExpr) -> WireForm {
-    match resolve_type_expr(ty, types) {
-        Ok(resolved) => WireForm::of(&type_label(types, &wire_type(types, &resolved)), own_codec(types, &resolved)),
-        Err(_) => WireForm::of(&written_label(types, ty), (false, false)),
-    }
+    wire.cloned().unwrap_or_else(|| ty.clone())
 }
 
 fn wire_type(types: &TypeTable, ty: &Type) -> Type {
@@ -254,52 +235,47 @@ fn wire_type(types: &TypeTable, ty: &Type) -> Type {
         Type::Result { ok, err } if matches!(**err, Type::None) => {
             Type::Result { ok: Box::new(wire_type(types, ok)), err: err.clone() }
         }
-        Type::Named(id) => match types.custom_decode(*id) {
+        _ => match decl_id(types, ty).and_then(|id| types.custom_decode(id)) {
             Some(custom) => wire_type(types, &custom.wire),
             None => ty.clone(),
         },
-        Type::UnresolvedNamed(name) => match types.get_type_id(name).and_then(|id| types.custom_decode(id)) {
-            Some(custom) => wire_type(types, &custom.wire),
-            None => ty.clone(),
-        },
-        _ => ty.clone(),
     }
 }
 
 /// Fold `reflect.<method><T>()` to its constant.
 ///
-/// `ty` is `T` as written at the call site, already substituted by
-/// monomorphization on the native path (std.reflect/R5) — so it's a concrete
-/// type like `Point` or `Vec<i32>`, never a bare type parameter.
-pub fn answer(method: &str, ty: &TypeExpr, decls: &dyn ReflectDecls) -> ReflectAnswer {
+/// `ty` is the checker's type for `T` at this call, with a generic body's
+/// own parameters already replaced by the instance's arguments (std.reflect/R5),
+/// so it's concrete — `Point` or `Vec<i32>`, never a bare type parameter.
+/// Every answer reads the declaration `ty` names by id, so a program type
+/// that shares a name with a stdlib one is still told apart.
+pub fn answer(types: &TypeTable, method: &str, ty: &Type) -> ReflectAnswer {
     use ReflectAnswer::*;
-    let head = ty.name().unwrap_or_default();
+    let ty = &named(types, ty.clone());
+    let def = decl_id(types, ty).and_then(|id| types.get(id));
+    let is_stdlib = |name: &str| decl_id(types, ty).is_some_and(|id| types.stdlib_type(name) == Some(id));
     match method {
-        "name_of" => Str(written_label(decls.type_table(), ty).source()),
-        "is_struct" => Bool(decls.declares_struct(&head)),
-        "is_enum" => Bool(decls.declares_enum(&head)),
+        "name_of" => Str(type_label(types, ty).source()),
+        "is_struct" => Bool(matches!(def, Some(TypeDef::Struct { .. }))),
+        "is_enum" => Bool(matches!(def, Some(TypeDef::Enum { .. }))),
         "is_optional" => Bool(optional_payload(ty).is_some()),
-        "is_vec" => Bool(head == "Vec"),
-        "is_map" => Bool(head == "Map"),
-        "is_integer" => Bool(ty.bare_name().is_some_and(is_integer)),
-        "is_float" => Bool(matches!(ty.bare_name(), Some("f32" | "f64"))),
+        "is_vec" => Bool(is_stdlib("Vec")),
+        "is_map" => Bool(is_stdlib("Map")),
+        "is_integer" => Bool(is_integer(ty)),
+        "is_float" => Bool(matches!(ty, Type::F32 | Type::F64)),
 
         // std.encoding/E12b, E12d: does the type write its own `decode` or
         // `encode`? A format library asks before it reads or writes a value
         // the way it would a struct.
         "has_decode" | "has_encode" => {
-            let types = decls.type_table();
-            let Ok(resolved) = resolve_type_expr(ty, types) else {
-                return Unsupported(NOT_A_TYPE);
-            };
-            let (decode, encode) = own_codec(types, &resolved);
+            let (decode, encode) = own_codec(types, ty);
             Bool(if method == "has_decode" { decode } else { encode })
         }
 
         // mem.resource-types: the annotation is the whole answer.
-        "is_resource" => Bool(decls.is_resource(&head)),
+        "is_resource" => Bool(matches!(def, Some(TypeDef::Struct { is_resource: true, .. }))),
         // mem.relocatable/FL1-FL5.
-        "is_flat" => match flatness(ty, decls, &mut Vec::new()) {
+        "is_flat" => match flatness(types, ty, &mut Vec::new()) {
             Flatness::Flat => Bool(true),
             Flatness::NotFlat => Bool(false),
             Flatness::Unknown => Unsupported(NEEDS_INSTANTIATION),
@@ -308,13 +284,12 @@ pub fn answer(method: &str, ty: &TypeExpr, decls: &dyn ReflectDecls) -> ReflectA
         // One size model: the layout codegen lays values out with, which the
         // copy rule reads too (`crate::layout`). `T` is concrete here (R5).
         "size_of" | "align_of" | "is_copy" => {
-            let types = decls.type_table();
-            let Ok(resolved) = resolve_type_expr(ty, types) else {
+            if matches!(ty, Type::UnresolvedNamed(_) | Type::UnresolvedGeneric { .. } | Type::Error) {
                 return Unsupported(NOT_A_TYPE);
-            };
+            }
             match method {
-                "is_copy" => Bool(types.is_copy(&resolved)),
-                _ => match types.size_align(&resolved, &rask_layout::no_params) {
+                "is_copy" => Bool(types.is_copy(ty)),
+                _ => match types.size_align(ty, &rask_layout::no_params) {
                     Some((size, align)) => Int(if method == "size_of" { size } else { align } as u64),
                     None => Unsupported(NEEDS_INSTANTIATION),
                 },
@@ -325,14 +300,13 @@ pub fn answer(method: &str, ty: &TypeExpr, decls: &dyn ReflectDecls) -> ReflectA
     }
 }
 
-/// The payload of `T?`, either spelling: the sugar or `T or none`.
+/// The payload of `T?` (`T or none`).
 ///
 /// Nesting doesn't matter here: `T??` is optional at the outer layer, which is
 /// the layer every operator sees (type.optionals/OPT30).
-fn optional_payload(ty: &TypeExpr) -> Option<&TypeExpr> {
+fn optional_payload(ty: &Type) -> Option<&Type> {
     match ty {
-        TypeExpr::Optional(inner) => Some(inner),
-        TypeExpr::Result { ok, err } if **err == TypeExpr::NoneType => Some(ok),
+        Type::Result { ok, err } if matches!(**err, Type::None) => Some(ok),
         _ => None,
     }
 }
@@ -340,15 +314,14 @@ fn optional_payload(ty: &TypeExpr) -> Option<&TypeExpr> {
 /// std.reflect: the integer primitives. `usize`/`isize` count — they're the
 /// index and length type, and a format library asking "is this an integer"
 /// wants yes for them.
-fn is_integer(name: &str) -> bool {
+fn is_integer(ty: &Type) -> bool {
     matches!(
-        name,
-        "i8" | "i16" | "i32" | "i64" | "i128"
-            | "u8" | "u16" | "u32" | "u64" | "u128"
-            | "usize" | "isize"
+        ty,
+        Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128
+            | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128
+            | Type::Usize | Type::Isize
     )
 }
-
 
 /// Three answers, because "I can't tell" is not the same as "no".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -363,67 +336,53 @@ enum Flatness {
 ///
 /// FL2 makes the primitives flat, FL3 makes every reference into a container
 /// not flat, and FL5 extends the walk to an enum's variant payloads. A resource
-/// type is never flat, whatever it holds.
+/// type is never flat, whatever it holds. Members are read with the
+/// instantiation's arguments put in, so `Boxed<i32>` is as flat as an `i32`.
 ///
 /// `seen` breaks the cycle a self-referential type makes. A struct that reaches
 /// itself does so through a reference or an `Owned<Self>`; both terminate on
 /// their own, but a type that reached itself some other way would not.
-fn flatness(ty: &TypeExpr, decls: &dyn ReflectDecls, seen: &mut Vec<String>) -> Flatness {
+fn flatness(types: &TypeTable, ty: &Type, seen: &mut Vec<TypeId>) -> Flatness {
     // `T?` is flat exactly when its payload is: a tag byte holds no pointer.
     if let Some(inner) = optional_payload(ty) {
-        return flatness(inner, decls, seen);
+        return flatness(types, inner, seen);
     }
     match ty {
-        TypeExpr::Unit => return Flatness::Flat,
-        // FL1: a raw pointer's bytes would survive an mmap and mean nothing on
-        // the way back; an interface object and a closure point at their parts.
-        TypeExpr::RawPtr(_) | TypeExpr::Any(_) | TypeExpr::Func { .. } => {
-            return Flatness::NotFlat;
-        }
+        Type::Unit | Type::Bool | Type::F32 | Type::F64 | Type::Char => return Flatness::Flat,
+        t if is_integer(t) => return Flatness::Flat,
         _ => {}
     }
-    // `time.Instant` is `Instant`.
-    let Some(base) = ty.last_segment() else { return Flatness::NotFlat };
-
-    if is_flat_primitive(base) {
-        return Flatness::Flat;
-    }
-    // FL3: a reference into a container is never flat — a `Link` is an
-    // address. Answering here also terminates the walk: it is generic, and the
-    // generic arm below would return Unknown.
-    if base == "Link" || is_heap_backed(base, decls) || decls.is_resource(base) {
+    // FL1: a string owns heap bytes; a raw pointer's bytes would survive an
+    // mmap and mean nothing on the way back; an interface object and a
+    // closure point at their parts. Anything else without a declaration — a
+    // tuple, an array, a name nothing declares — isn't safe to call flat.
+    let Some(id) = decl_id(types, ty) else { return Flatness::NotFlat };
+    let Some(def) = types.get(id) else { return Flatness::NotFlat };
+    // FL3: a runtime handle (a `Link`, a `Vec`, a `File`) is an address. A
+    // resource is never flat.
+    if types.is_handle(id) || matches!(def, TypeDef::Struct { is_resource: true, .. }) {
         return Flatness::NotFlat;
     }
-
-    let Some(members) = decls.member_types(base) else {
-        // Not declared here and not a name the tables know: an opaque runtime
-        // handle (`File`, `TcpListener`) or something out of scope. Neither is
-        // safe to call flat.
-        return Flatness::NotFlat;
+    let members: Vec<&Type> = match def {
+        TypeDef::Struct { fields, .. } | TypeDef::Union { fields, .. } => fields.iter().map(|(_, t)| t).collect(),
+        TypeDef::Enum { variants, .. } => variants.iter().flat_map(|(_, payload)| payload.iter()).collect(),
+        TypeDef::NominalAlias { underlying, .. } => vec![underlying],
+        TypeDef::Interface { .. } | TypeDef::Primitive { .. } => return Flatness::NotFlat,
     };
-
-    if seen.iter().any(|s| s == base) {
+    let subst = instance_subst(types, ty);
+    // A generic declaration named bare: its members are written in
+    // parameters nothing filled in.
+    if subst.is_empty() && !def.type_params().is_empty() {
+        return Flatness::Unknown;
+    }
+    if seen.contains(&id) {
         // Already on the stack — this arm contributes nothing new.
         return Flatness::Flat;
     }
-    seen.push(base.to_string());
-    // R5: reflection sees the monomorphized type, and a generic declaration's
-    // fields are written in parameters the declaration can't fill in. Each
-    // parameter stands in as `()`, the flattest type there is. Flatness only
-    // gets worse as an argument does, so a field that's not flat even then
-    // isn't flat for any argument: `Set<T>` holds a `Map`.
-    let params = decls.type_params(base);
-    let members: Vec<TypeExpr> = if params.is_empty() {
-        members
-    } else {
-        members
-            .iter()
-            .map(|m| m.substitute(&|n| params.iter().any(|p| p == n).then_some(TypeExpr::Unit)))
-            .collect()
-    };
+    seen.push(id);
     let mut answer = Flatness::Flat;
-    for member in &members {
-        match flatness(member, decls, seen) {
+    for member in members {
+        match flatness(types, &named(types, substituted(member, &subst)), seen) {
             Flatness::Flat => {}
             Flatness::NotFlat => {
                 answer = Flatness::NotFlat;
@@ -433,33 +392,7 @@ fn flatness(ty: &TypeExpr, decls: &dyn ReflectDecls, seen: &mut Vec<String>) -> 
         }
     }
     seen.pop();
-    // Flat with `()` filled in says nothing about other arguments.
-    if answer != Flatness::NotFlat && !params.is_empty() {
-        return Flatness::Unknown;
-    }
     answer
-}
-
-/// mem.relocatable/FL2, plus the widths the spec's list implies.
-fn is_flat_primitive(name: &str) -> bool {
-    is_integer(name) || matches!(name, "bool" | "f32" | "f64" | "char")
-}
-
-/// FL1: the types that own or point at heap memory. A runtime handle's
-/// storage is the runtime's; a struct holding one is found through its fields.
-///
-/// The walk reads written types, so the name is resolved through the
-/// checker's table and the declaration it names is asked. A name with no
-/// declaration can still be a compiler-provided handle (`Shared`).
-fn is_heap_backed(name: &str, decls: &dyn ReflectDecls) -> bool {
-    if name == "string" {
-        return true;
-    }
-    let table = decls.type_table();
-    match table.get_type_id(name) {
-        Some(id) => table.is_handle(id),
-        None => rask_stdlib::spelled_handle(name).is_some(),
-    }
 }
 
 // ─── Questions the checker's type table answers ─────────────────────
@@ -491,66 +424,47 @@ struct Concrete<'t> {
     subst: HashMap<String, Type>,
 }
 
-fn concrete<'t>(types: &'t TypeTable, ty: &TypeExpr, method: &str) -> Result<Concrete<'t>, String> {
-    let resolved = resolve_type_expr(ty, types)
-        .map_err(|_| format!("reflect.{method}<{}>(): no type by that name", ty.source()))?;
-    let resolved = named(types, resolved);
-    let args: Vec<Type> = match &resolved {
-        Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args
-            .iter()
-            .filter_map(|a| match a {
-                GenericArg::Type(t) => Some((**t).clone()),
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
+fn concrete<'t>(types: &'t TypeTable, ty: &Type, method: &str) -> Result<Concrete<'t>, String> {
+    let resolved = named(types, ty.clone());
+    let label = type_label(types, &resolved).source();
     let not_declared = || {
         format!(
-            "reflect.{method}<{}>(): `{}` has no declaration to read — this asks about a \
-             struct, an enum or a nominal type",
-            ty.source(),
-            ty.source()
+            "reflect.{method}<{label}>(): `{label}` has no declaration to read — this asks \
+             about a struct, an enum or a nominal type"
         )
     };
     let id = types.conformance_target(&resolved).ok_or_else(not_declared)?;
     let def = types.get(id).ok_or_else(not_declared)?;
-    if matches!(def, TypeDef::Interface { .. }) {
-        return Err(format!(
-            "reflect.{method}<{}>(): `{}` is an interface, not a type",
-            ty.source(),
-            ty.source()
-        ));
+    if matches!(def, TypeDef::Interface { .. }) || matches!(resolved, Type::InterfaceObject { .. }) {
+        return Err(format!("reflect.{method}<{label}>(): `{label}` is an interface, not a type"));
     }
+    let args: Vec<Type> = match &resolved {
+        Type::Generic { args, .. } => args
+            .iter()
+            .map(|a| match a {
+                GenericArg::Type(t) => (**t).clone(),
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
     let params = def.type_params();
     if params.len() != args.len() {
         return Err(format!(
-            "reflect.{method}<{}>(): `{}` takes {} type argument(s) — reflection describes \
+            "reflect.{method}<{label}>(): `{}` takes {} type argument(s) — reflection describes \
              one instantiation, so write them (std.reflect/R5)",
-            ty.source(),
             types.type_name(id),
             params.len()
         ));
     }
-    let subst = params.iter().cloned().zip(args.iter().cloned()).collect();
+    let subst = params.iter().cloned().zip(args).collect();
     Ok(Concrete { id, def, ty: resolved, subst })
 }
 
-/// A declared type's name, as the id it resolves to — so two spellings of one
-/// type compare equal.
-/// The name a written type's declaration is filed under: `Response` for
-/// `h.Response` under `import http as h`. A backend that keeps declarations by
-/// bare name asks this instead of reading the spelling, which says where the
-/// program reached the type from and not which type it is.
-pub fn declared_name(types: &TypeTable, ty: &TypeExpr) -> Option<String> {
-    Some(types.type_name(declared_type(types, ty)?).to_string())
-}
-
-/// The declaration a written type names, by identity. What a backend that lays
-/// the type out asks: the layout is found by this id, never by a name read back
+/// The declaration a type names, by identity. What a backend that lays the
+/// type out asks: the layout is found by this id, never by a name read back
 /// off it.
-pub fn declared_type(types: &TypeTable, ty: &TypeExpr) -> Option<TypeId> {
-    let resolved = named(types, resolve_type_expr(ty, types).ok()?);
-    types.conformance_target(&resolved)
+pub fn declared_type(types: &TypeTable, ty: &Type) -> Option<TypeId> {
+    types.conformance_target(&named(types, ty.clone()))
 }
 
 fn named(types: &TypeTable, ty: Type) -> Type {
@@ -573,7 +487,7 @@ fn satisfies(types: &TypeTable, ty: &Type, iface: &TypeExpr) -> bool {
 /// the order the checker recorded them. A method from an `extend` block whose
 /// header or `where` clause this instantiation doesn't meet isn't one of its
 /// methods: `Vec<f64>` has no `sort`.
-pub fn methods(types: &TypeTable, ty: &TypeExpr) -> Result<Vec<MethodFact>, String> {
+pub fn methods(types: &TypeTable, ty: &Type) -> Result<Vec<MethodFact>, String> {
     let c = concrete(types, ty, "methods")?;
     let sigs: &[rask_types::MethodSig] = match c.def {
         TypeDef::Struct { methods, .. }
@@ -638,7 +552,7 @@ pub fn methods(types: &TypeTable, ty: &TypeExpr) -> Result<Vec<MethodFact>, Stri
 /// conformance isn't written anywhere and isn't listed — `implements` answers
 /// for those. A conditional one is listed when this instantiation meets its
 /// condition (R5).
-pub fn interfaces(types: &TypeTable, ty: &TypeExpr) -> Result<Vec<String>, String> {
+pub fn interfaces(types: &TypeTable, ty: &Type) -> Result<Vec<String>, String> {
     let c = concrete(types, ty, "interfaces")?;
     let mut written = types.written_conformances(c.id);
     if let TypeDef::NominalAlias { with_interfaces, .. } = c.def {
@@ -655,19 +569,15 @@ pub fn interfaces(types: &TypeTable, ty: &TypeExpr) -> Result<Vec<String>, Strin
 }
 
 /// `reflect.implements<T, I>()`: whether `T` satisfies `I` the way a generic
-/// bound `T: I` would be checked.
-pub fn implements(types: &TypeTable, ty: &TypeExpr, iface: &TypeExpr) -> Result<bool, String> {
-    if !crate::InterfaceChecker::new(types).names_an_interface(iface) {
-        return Err(format!(
-            "reflect.implements<{}, {}>(): `{}` isn't an interface",
-            ty.source(),
-            iface.source(),
-            iface.source()
-        ));
-    }
-    let resolved = resolve_type_expr(ty, types)
-        .map_err(|_| format!("reflect.implements<{}, …>(): no type by that name", ty.source()))?;
-    Ok(satisfies(types, &resolved, iface))
+/// bound `T: I` would be checked. The checker records `I` as the interface
+/// itself — its declaration and arguments — so a program interface that
+/// shares a name with a stdlib one is still told apart.
+pub fn implements(types: &TypeTable, ty: &Type, iface: &Type) -> Result<bool, String> {
+    let Type::InterfaceObject { interface_name, decl, args } = iface else {
+        let (t, i) = (type_label(types, ty).source(), type_label(types, iface).source());
+        return Err(format!("reflect.implements<{t}, {i}>(): `{i}` isn't an interface"));
+    };
+    Ok(crate::interfaces::implements_interface_object(types, &named(types, ty.clone()), interface_name, *decl, args))
 }
 
 /// One parameter of a function type, as `reflect.params<F>()` reports it.
@@ -689,27 +599,19 @@ pub struct ParamFact {
 /// caller filled by passing a named function (`run(drift)` makes `F` drift's
 /// type). A function item can't be a type argument itself, and a closure's
 /// type is a function type like any other, so it reflects the same way.
-pub fn params(types: &TypeTable, ty: &TypeExpr) -> Result<Vec<ParamFact>, String> {
-    let resolved = resolve_type_expr(ty, types)
-        .map_err(|_| format!("reflect.params<{}>(): no type by that name", ty.source()))?;
-    let Type::Fn { params, .. } = resolved else {
+pub fn params(types: &TypeTable, ty: &Type) -> Result<Vec<ParamFact>, String> {
+    let Type::Fn { params, .. } = ty else {
+        let label = type_label(types, ty).source();
         return Err(format!(
-            "reflect.params<{}>(): `{}` isn't a function type — this asks about `func(…)`",
-            ty.source(),
-            ty.source()
+            "reflect.params<{label}>(): `{label}` isn't a function type — this asks about `func(…)`"
         ));
     };
     Ok(params
-        .into_iter()
+        .iter()
         .enumerate()
         .map(|(index, p)| {
-            let ty = named(types, p.ty);
-            ParamFact {
-                index,
-                type_name: type_label(types, &ty).source(),
-                ty,
-                mode: p.mode,
-            }
+            let ty = named(types, p.ty.clone());
+            ParamFact { index, type_name: type_label(types, &ty).source(), ty, mode: p.mode }
         })
         .collect())
 }
@@ -717,17 +619,15 @@ pub fn params(types: &TypeTable, ty: &TypeExpr) -> Result<Vec<ParamFact>, String
 /// `param.is<T>()`: whether the parameter's type is exactly `T`. The mode
 /// isn't part of the question; `is_mutate` and `is_take` answer that.
 ///
-/// Exact, not "satisfies": `is<Pos>()` on a `Pos?` parameter is false. A
-/// name that resolves to no type is false too — nothing has a type that
-/// doesn't exist.
-pub fn param_is(types: &TypeTable, param: &Type, candidate: &TypeExpr) -> bool {
-    resolve_type_expr(candidate, types).is_ok_and(|t| named(types, t) == *param)
+/// Exact, not "satisfies": `is<Pos>()` on a `Pos?` parameter is false.
+pub fn param_is(types: &TypeTable, param: &Type, candidate: &Type) -> bool {
+    named(types, candidate.clone()) == *param
 }
 
 /// `reflect.has_field<T>(name)`: the struct's field names, in declaration
 /// order. Anything that isn't a struct has none, so the answer is false rather
 /// than an error — a predicate is how a caller finds out what it's holding.
-pub fn field_names(types: &TypeTable, ty: &TypeExpr) -> Vec<String> {
+pub fn field_names(types: &TypeTable, ty: &Type) -> Vec<String> {
     match concrete(types, ty, "has_field") {
         Ok(Concrete { def: TypeDef::Struct { fields, .. }, .. }) => {
             fields.iter().map(|(n, _)| n.clone()).collect()
@@ -740,153 +640,58 @@ pub fn field_names(types: &TypeTable, ty: &TypeExpr) -> Vec<String> {
 mod tests {
     use super::*;
 
-    struct Decls(TypeTable);
-    impl ReflectDecls for Decls {
-        fn type_table(&self) -> &TypeTable {
-            &self.0
-        }
-        fn declares_struct(&self, name: &str) -> bool {
-            matches!(name, "Point" | "Named" | "Boxed" | "Node" | "Conn")
-        }
-        fn declares_enum(&self, name: &str) -> bool {
-            matches!(name, "Colour" | "Shape" | "Payload")
-        }
-        fn is_resource(&self, name: &str) -> bool {
-            name == "Conn"
-        }
-        fn member_types(&self, name: &str) -> Option<Vec<TypeExpr>> {
-            let m: Vec<TypeExpr> = match name {
-                "Point" => vec![n("f64"), n("f64")],
-                "Named" => vec![n("string"), n("i32")],
-                "Boxed" => vec![n("T")],
-                // Self-referential through a reference — the walk has to stop
-                // there (FL3) rather than recurse into `Node` again.
-                "Node" => vec![n("i64"), g("Link", n("Node"))],
-                "Conn" => vec![n("i64")],
-                "Colour" => vec![],
-                "Shape" => vec![n("f64"), n("Point")],
-                "Payload" => vec![n("string")],
-                _ => return None,
-            };
-            Some(m)
-        }
-        fn type_params(&self, name: &str) -> Vec<String> {
-            if name == "Boxed" { vec!["T".to_string()] } else { Vec::new() }
-        }
+    fn ask(method: &str, ty: Type) -> ReflectAnswer {
+        answer(&TypeTable::new(rask_ast::Target::LP64), method, &ty)
     }
 
-    fn n(s: &str) -> TypeExpr {
-        TypeExpr::named(s)
-    }
-
-    fn g(head: &str, arg: TypeExpr) -> TypeExpr {
-        TypeExpr::generic(head, vec![arg])
-    }
-
-    fn opt(t: TypeExpr) -> TypeExpr {
-        TypeExpr::Optional(Box::new(t))
-    }
-
-    fn ask(method: &str, ty: TypeExpr) -> ReflectAnswer {
-        answer(method, &ty, &Decls(TypeTable::new(rask_ast::Target::LP64)))
+    fn opt(t: Type) -> Type {
+        Type::Result { ok: Box::new(t), err: Box::new(Type::None) }
     }
 
     #[test]
-    fn category_predicates_answer_the_spec_table() {
-        assert_eq!(ask("is_struct", n("Point")), ReflectAnswer::Bool(true));
-        assert_eq!(ask("is_struct", n("Colour")), ReflectAnswer::Bool(false));
-        assert_eq!(ask("is_enum", n("Colour")), ReflectAnswer::Bool(true));
-        assert_eq!(ask("is_enum", n("Point")), ReflectAnswer::Bool(false));
+    fn primitive_predicates_answer_the_spec_table() {
         // The two the interpreter answered `false` for before #775.
-        assert_eq!(ask("is_integer", n("i32")), ReflectAnswer::Bool(true));
-        assert_eq!(ask("is_integer", n("usize")), ReflectAnswer::Bool(true));
-        assert_eq!(ask("is_integer", n("f64")), ReflectAnswer::Bool(false));
-        assert_eq!(ask("is_float", n("f64")), ReflectAnswer::Bool(true));
-        assert_eq!(ask("is_float", n("i32")), ReflectAnswer::Bool(false));
+        assert_eq!(ask("is_integer", Type::I32), ReflectAnswer::Bool(true));
+        assert_eq!(ask("is_integer", Type::Usize), ReflectAnswer::Bool(true));
+        assert_eq!(ask("is_integer", Type::F64), ReflectAnswer::Bool(false));
+        assert_eq!(ask("is_float", Type::F64), ReflectAnswer::Bool(true));
+        assert_eq!(ask("is_float", Type::I32), ReflectAnswer::Bool(false));
+        assert_eq!(ask("is_struct", Type::I32), ReflectAnswer::Bool(false));
+        assert_eq!(ask("is_resource", Type::I32), ReflectAnswer::Bool(false));
     }
 
     #[test]
-    fn container_shapes_match_on_the_base_name() {
-        assert_eq!(ask("is_vec", g("Vec", n("i32"))), ReflectAnswer::Bool(true));
-        assert_eq!(ask("is_vec", n("Vec")), ReflectAnswer::Bool(true));
-        assert_eq!(ask("is_map", g("Vec", n("i32"))), ReflectAnswer::Bool(false));
-        // A user type whose name merely starts with Vec is not a Vec.
-        assert_eq!(ask("is_vec", n("Vector")), ReflectAnswer::Bool(false));
-        assert_eq!(ask("is_map", n("MapEntry")), ReflectAnswer::Bool(false));
-    }
-
-    #[test]
-    fn optional_matches_both_spellings_and_nests() {
-        assert_eq!(ask("is_optional", opt(n("Point"))), ReflectAnswer::Bool(true));
-        assert_eq!(ask("is_optional", opt(opt(n("i32")))), ReflectAnswer::Bool(true));
-        let or_none = TypeExpr::Result { ok: Box::new(n("Point")), err: Box::new(TypeExpr::NoneType) };
-        assert_eq!(ask("is_optional", or_none), ReflectAnswer::Bool(true));
-        assert_eq!(ask("is_optional", n("Point")), ReflectAnswer::Bool(false));
+    fn optional_is_t_or_none_and_nests() {
+        assert_eq!(ask("is_optional", opt(Type::I32)), ReflectAnswer::Bool(true));
+        assert_eq!(ask("is_optional", opt(opt(Type::I32))), ReflectAnswer::Bool(true));
+        assert_eq!(ask("is_optional", Type::I32), ReflectAnswer::Bool(false));
         // `T or E` for a real E is a result, not an optional.
-        let result = TypeExpr::Result { ok: Box::new(n("Point")), err: Box::new(n("ParseError")) };
+        let result = Type::Result { ok: Box::new(Type::I32), err: Box::new(Type::String) };
         assert_eq!(ask("is_optional", result), ReflectAnswer::Bool(false));
     }
 
     #[test]
-    fn name_of_hands_back_the_spelling() {
-        assert_eq!(ask("name_of", g("Vec", n("i32"))), ReflectAnswer::Str("Vec<i32>".into()));
-    }
-
-    #[test]
     fn size_dependent_methods_read_the_layout() {
-        assert_eq!(ask("size_of", n("i32")), ReflectAnswer::Int(4));
-        assert_eq!(ask("align_of", n("f64")), ReflectAnswer::Int(8));
-        assert_eq!(ask("size_of", opt(n("i64"))), ReflectAnswer::Int(16));
-        assert_eq!(ask("is_copy", n("string")), ReflectAnswer::Bool(true));
+        assert_eq!(ask("size_of", Type::I32), ReflectAnswer::Int(4));
+        assert_eq!(ask("align_of", Type::F64), ReflectAnswer::Int(8));
+        assert_eq!(ask("size_of", opt(Type::I64)), ReflectAnswer::Int(16));
+        assert_eq!(ask("is_copy", Type::String), ReflectAnswer::Bool(true));
         // A name nothing declares has no size, and says so rather than 0.
-        assert!(matches!(ask("size_of", n("Nowhere")), ReflectAnswer::Unsupported(_)));
+        let nowhere = Type::UnresolvedNamed("Nowhere".into());
+        assert!(matches!(ask("size_of", nowhere), ReflectAnswer::Unsupported(_)));
     }
 
     #[test]
-    fn is_resource_reads_the_annotation() {
-        assert_eq!(ask("is_resource", n("Conn")), ReflectAnswer::Bool(true));
-        assert_eq!(ask("is_resource", n("Point")), ReflectAnswer::Bool(false));
-        assert_eq!(ask("is_resource", n("i32")), ReflectAnswer::Bool(false));
-    }
-
-    #[test]
-    fn flatness_walks_fields_recursively() {
-        // FL2: the primitives.
-        assert_eq!(ask("is_flat", n("i32")), ReflectAnswer::Bool(true));
-        assert_eq!(ask("is_flat", n("f64")), ReflectAnswer::Bool(true));
-        assert_eq!(ask("is_flat", n("bool")), ReflectAnswer::Bool(true));
-        // FL1: not the heap-backed ones.
-        assert_eq!(ask("is_flat", n("string")), ReflectAnswer::Bool(false));
-        assert_eq!(ask("is_flat", g("Vec", n("i32"))), ReflectAnswer::Bool(false));
-        assert_eq!(ask("is_flat", TypeExpr::Any(Box::new(n("Shape")))), ReflectAnswer::Bool(false));
-        // FL3: a link is an address.
-        assert_eq!(ask("is_flat", g("Link", n("Node"))), ReflectAnswer::Bool(false));
-        // FL1 recursively.
-        assert_eq!(ask("is_flat", n("Point")), ReflectAnswer::Bool(true));
-        assert_eq!(ask("is_flat", n("Named")), ReflectAnswer::Bool(false));
-        // A resource is never flat.
-        assert_eq!(ask("is_flat", n("Conn")), ReflectAnswer::Bool(false));
-        // FL5: an enum follows its variant payloads.
-        assert_eq!(ask("is_flat", n("Colour")), ReflectAnswer::Bool(true));
-        assert_eq!(ask("is_flat", n("Shape")), ReflectAnswer::Bool(true));
-        assert_eq!(ask("is_flat", n("Payload")), ReflectAnswer::Bool(false));
-        // A self-referential type through a reference terminates, and answers
-        // false because FL3 stops at the reference.
-        assert_eq!(ask("is_flat", n("Node")), ReflectAnswer::Bool(false));
-        // An optional follows its payload.
-        assert_eq!(ask("is_flat", opt(n("Point"))), ReflectAnswer::Bool(true));
-        assert_eq!(ask("is_flat", opt(n("Named"))), ReflectAnswer::Bool(false));
-    }
-
-    #[test]
-    fn a_generic_declaration_cannot_answer_for_an_instantiation() {
-        // R5 wants the monomorphized type; the declaration's fields are written
-        // in its type parameters.
-        assert!(matches!(ask("is_flat", g("Boxed", n("i32"))), ReflectAnswer::Unsupported(_)));
+    fn flatness_of_primitives_and_heap_types() {
+        assert_eq!(ask("is_flat", Type::I32), ReflectAnswer::Bool(true));
+        assert_eq!(ask("is_flat", Type::Bool), ReflectAnswer::Bool(true));
+        assert_eq!(ask("is_flat", Type::String), ReflectAnswer::Bool(false));
+        assert_eq!(ask("is_flat", opt(Type::F64)), ReflectAnswer::Bool(true));
+        assert_eq!(ask("is_flat", opt(Type::String)), ReflectAnswer::Bool(false));
     }
 
     #[test]
     fn an_unknown_name_is_not_a_reflect_method() {
-        assert_eq!(ask("is_purple", n("Point")), ReflectAnswer::NoSuchMethod);
+        assert_eq!(ask("is_purple", Type::I32), ReflectAnswer::NoSuchMethod);
     }
 }

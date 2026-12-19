@@ -56,24 +56,14 @@ pub fn field_facts(typed: &TypedProgram, mono: &MonoProgram, ty: &Type) -> Optio
     let types = &typed.types;
     let resolved = ty.clone();
     let layout = rask_layout::struct_for(&resolved, &mono.struct_layouts)?;
-    let (declared, subst) = match &resolved {
+    let declared = match &resolved {
         Type::Named(id) | Type::Generic { base: id, .. } => match types.get(*id) {
-            Some(TypeDef::Struct { fields, type_params, .. }) => {
-                let args: Vec<TypeExpr> = match &resolved {
-                    Type::Generic { args, .. } => args
-                        .iter()
-                        .filter_map(|a| match a {
-                            rask_types::GenericArg::Type(t) => Some(rask_check::reflect::type_label(types, t)),
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                (Some(fields), type_params.iter().cloned().zip(args).collect::<Vec<_>>())
-            }
-            _ => (None, Vec::new()),
+            Some(TypeDef::Struct { fields, .. }) => Some(fields),
+            _ => None,
         },
-        _ => (None, Vec::new()),
+        _ => None,
     };
+    let subst = rask_check::reflect::instance_subst(types, &resolved);
     let mut ordered: Vec<&rask_layout::FieldLayout> = layout.fields.iter().collect();
     ordered.sort_by_key(|fl| fl.decl_index);
     Some(
@@ -441,7 +431,7 @@ struct Expander<'a> {
 /// and a reflect question with one answer (`reflect.name_of<string>()`).
 struct Known<'a> {
     consts: HashMap<String, rask_ast::comptime_if::Fact>,
-    decls: TemplateDecls<'a>,
+    typed: &'a TypedProgram,
 }
 
 impl<'a> Known<'a> {
@@ -450,7 +440,7 @@ impl<'a> Known<'a> {
             DeclKind::Const(c) => Some((c.name.as_str(), &c.init, c.ty.as_ref().and_then(|t| t.bare_name()))),
             _ => None,
         }));
-        Known { consts, decls: TemplateDecls { decls: templates, typed } }
+        Known { consts, typed }
     }
 
     fn fact(&self, e: &Expr) -> Option<rask_ast::comptime_if::Fact> {
@@ -459,8 +449,9 @@ impl<'a> Known<'a> {
         match &e.kind {
             ExprKind::Ident(n) => self.consts.get(n).cloned(),
             ExprKind::MethodCall { .. } | ExprKind::Call { .. } => {
-                let (method, args) = self.decls.typed.reflect_call(e)?;
-                match rask_check::reflect::answer(&method, args.first()?, &self.decls) {
+                let (method, args) = self.typed.reflect_call(e)?;
+                let ty = checked_or_written(self.typed, e.id, args.first()?)?;
+                match rask_check::reflect::answer(&self.typed.types, &method, &ty) {
                     ReflectAnswer::Bool(b) => Some(Fact::Bool(b)),
                     ReflectAnswer::Int(n) => Some(Fact::Int(n as i128, None)),
                     ReflectAnswer::Str(s) => Some(Fact::Str(s)),
@@ -472,46 +463,16 @@ impl<'a> Known<'a> {
     }
 }
 
-/// The program's declarations, as reflection asks about them.
-struct TemplateDecls<'a> {
-    decls: &'a [Decl],
-    typed: &'a TypedProgram,
-}
-
-impl TemplateDecls<'_> {
-    fn named(&self, name: &str) -> Option<&Decl> {
-        self.decls.iter().find(|d| d.name() == Some(name))
-    }
-}
-
-impl rask_check::reflect::ReflectDecls for TemplateDecls<'_> {
-    fn declares_struct(&self, name: &str) -> bool {
-        matches!(self.named(name).map(|d| &d.kind), Some(DeclKind::Struct(_)))
-    }
-    fn declares_enum(&self, name: &str) -> bool {
-        matches!(self.named(name).map(|d| &d.kind), Some(DeclKind::Enum(_)))
-    }
-    fn is_resource(&self, name: &str) -> bool {
-        matches!(self.named(name).map(|d| &d.kind), Some(DeclKind::Struct(s)) if s.attrs.iter().any(|a| a.is("resource")))
-    }
-    fn member_types(&self, name: &str) -> Option<Vec<TypeExpr>> {
-        match self.named(name).map(|d| &d.kind) {
-            Some(DeclKind::Struct(s)) => Some(s.fields.iter().map(|f| f.ty.clone()).collect()),
-            Some(DeclKind::Enum(e)) => {
-                Some(e.variants.iter().flat_map(|v| v.fields.iter().map(|f| f.ty.clone())).collect())
-            }
-            _ => None,
-        }
-    }
-    fn type_params(&self, name: &str) -> Vec<String> {
-        match self.named(name).map(|d| &d.kind) {
-            Some(DeclKind::Struct(s)) => rask_ast::type_params::struct_type_param_names(s),
-            Some(DeclKind::Enum(e)) => rask_ast::type_params::enum_type_param_names(e),
-            _ => Vec::new(),
-        }
-    }
-    fn type_table(&self) -> &rask_check::TypeTable {
-        &self.typed.types
+/// A reflect call's type argument in an expanded copy. The checker's record
+/// for the call, when it names a type outright; else the written argument,
+/// which the expansion has already rewritten to this instance's type
+/// (`T` → `Point`). A generic body checked per instance has no record for
+/// its calls, and a record made in the generic body still says `T`.
+fn checked_or_written(typed: &TypedProgram, call: NodeId, written: &TypeExpr) -> Option<Type> {
+    let recorded = typed.call_type_args.get(&call).and_then(|b| b.first()).map(|b| b.ty.clone());
+    match recorded {
+        Some(t) if !t.has_unsolved_var() && !t.contains(&|t| matches!(t, Type::Error | Type::UnresolvedNamed(_))) => Some(t),
+        _ => rask_check::resolve_type_expr(written, &typed.types).ok(),
     }
 }
 
@@ -655,7 +616,10 @@ impl Rewrite for TypeParams<'_> {
                 _ => return None,
             };
             let [arg] = args else { return None };
-            Some(rask_check::reflect::wire_step(self.types, arg, decode))
+            let ty = rask_check::resolve_type_expr(arg, self.types).ok()?;
+            let wire = rask_check::reflect::wire_step(self.types, &ty, decode);
+            let wire = rask_mono::Monomorphizer::nameable_type(&wire, self.types).unwrap_or(wire);
+            Some(wire.to_type_expr())
         });
     }
 
@@ -782,7 +746,7 @@ impl Unroll<'_, '_> {
         };
         let types = &self.ex.typed.types;
         Some(match method {
-            "params" => rask_check::reflect::params(types, ty).map(|ps| ps.into_iter().map(Item::Param).collect()),
+            "params" => rask_check::reflect::params(types, &checked).map(|ps| ps.into_iter().map(Item::Param).collect()),
             "variants" => variant_facts(types, &checked)
                 .map(|vs| vs.into_iter().map(Item::Variant).collect())
                 .ok_or_else(|| format!("reflect.variants<{}>(): not an enum type", ty.source())),
@@ -990,14 +954,7 @@ fn variant_facts(types: &rask_check::TypeTable, ty: &Type) -> Option<Vec<rask_mo
         _ => return None,
     };
     let layout = types.enum_layout(id, &args)?;
-    let subst: Vec<(String, TypeExpr)> = match types.get(id) {
-        Some(TypeDef::Enum { type_params, .. }) if type_params.len() == args.len() => type_params
-            .iter()
-            .cloned()
-            .zip(args.iter().map(|t| rask_check::reflect::type_label(types, t)))
-            .collect(),
-        _ => Vec::new(),
-    };
+    let subst = rask_check::reflect::instance_subst(types, ty);
     Some(rask_mono::reflect::variant_facts(&layout, types, &subst))
 }
 
@@ -1162,7 +1119,13 @@ impl Rewrite for ItemFacts<'_> {
                         annotation.map(|a| ExprKind::Bool(fact.attrs.iter().any(|attr| attr.is(a))))
                     }
                     ("is", Item::Param(p)) => {
-                        args.first().map(|t| ExprKind::Bool(rask_check::reflect::param_is(self.types, &p.ty, t)))
+                        args.first().map(|t| {
+                            // A name that resolves to no type is false:
+                            // nothing has a type that doesn't exist.
+                            let is = rask_check::resolve_type_expr(t, self.types)
+                                .is_ok_and(|t| rask_check::reflect::param_is(self.types, &p.ty, &t));
+                            ExprKind::Bool(is)
+                        })
                     }
                     _ => None,
                 }

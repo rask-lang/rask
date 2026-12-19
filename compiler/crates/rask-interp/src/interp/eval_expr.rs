@@ -1856,6 +1856,9 @@ impl Interpreter {
                             ));
                         };
                         let candidate = self.resolve_type_param(candidate);
+                        let Ok(candidate) = rask_check::resolve_type_expr(&candidate, &self.types) else {
+                            return Ok(Value::Bool(false));
+                        };
                         return Ok(Value::Bool(rask_check::reflect::param_is(
                             &self.types,
                             &param_ty,

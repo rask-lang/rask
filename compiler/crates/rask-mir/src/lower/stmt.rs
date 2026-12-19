@@ -10,7 +10,6 @@ use crate::{
     FunctionRef, MirOperand, MirRValue, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind,
     MirType,
 };
-use rask_ast::ty::TypeExpr;
 use rask_ast::{
     expr::{Expr, ExprKind, Pattern, PatternKind, UnaryOp},
     stmt::{ForBinding, Stmt, StmtKind, TuplePat},
@@ -2008,44 +2007,22 @@ impl<'a> MirLowerer<'a> {
         result
     }
 
-    /// The declaration's type parameters paired with an instantiation's written
-    /// arguments — `Ring<i64>` on `struct Ring<T>` gives `[("T", i64)]`.
-    ///
-    /// Empty for a type that isn't an instantiation, or when the declaration
-    /// can't be found or takes a different number of parameters. A partial
-    /// mapping would report some fields substituted and some not, which is
-    /// worse than reporting the declared types throughout.
-    fn generic_type_subst(&self, ty: &TypeExpr) -> Vec<(String, TypeExpr)> {
-        use rask_types::TypeDef;
-        let args = ty.args();
-        let Ok(rask_types::Type::Generic { base: id, .. }) = rask_check::resolve_type_expr(ty, self.ctx.type_defs) else {
-            return Vec::new();
-        };
-        let Some(TypeDef::Struct { type_params, .. }) = self.ctx.type_defs.get(id) else {
-            return Vec::new();
-        };
-        if type_params.len() != args.len() {
-            return Vec::new();
-        }
-        type_params.iter().cloned().zip(args.iter().cloned()).collect()
-    }
-
     /// The same field metadata, by type name — shared with the value form in
     /// `expr.rs`, which builds a runtime `Vec<FieldInfo>` out of it.
     pub(super) fn reflect_field_consts(
         &self,
-        ty: &TypeExpr,
+        ty: &rask_types::Type,
     ) -> Result<Vec<super::ReflectFieldConst>, LoweringError> {
         use rask_ast::decl::field_attrs;
 
-        // The written type resolves to a checked one, and the layout is the
-        // one that type is laid out by: an instantiation's own when mono made
-        // one, else the declaration's (#968). The shared layout records a
-        // field's declared type, `Vec<T>` where the instantiation says
-        // `Vec<i64>`, so the arguments are substituted back in below.
-        let checked = rask_check::resolve_type_expr(ty, self.ctx.type_defs).ok();
-        let found = checked.as_ref().and_then(|t| self.ctx.struct_of(t));
-        let type_subst = self.generic_type_subst(ty);
+        // The layout is the one the type is laid out by: an instantiation's
+        // own when mono made one, else the declaration's (#968). The shared
+        // layout records a field's declared type, `Vec<T>` where the
+        // instantiation says `Vec<i64>`, so the arguments are substituted back
+        // in below.
+        let checked = Some(ty);
+        let found = self.ctx.struct_of(ty);
+        let type_subst = rask_check::reflect::instance_subst(self.ctx.type_defs, ty);
 
         let Some((_, layout)) = found else {
             // The uninstantiated generic template gets lowered too (alongside
@@ -2053,14 +2030,14 @@ impl<'a> MirLowerer<'a> {
             // It's never actually run — type.generics/G2 treats an
             // uninstantiated generic body as a template, not code that has to
             // fully resolve — so one of its own parameters unrolls to nothing
-            // instead of hard-erroring the whole compile. A real typo or a
-            // non-struct type still errors.
-            if ty.bare_name().is_some_and(|n| self.ctx.is_own_type_param(n)) {
+            // instead of hard-erroring the whole compile. A non-struct type
+            // still errors.
+            if matches!(ty, rask_types::Type::UnresolvedNamed(n) if self.ctx.is_own_type_param(n)) {
                 return Ok(Vec::new());
             }
             return Err(LoweringError::InvalidConstruct(format!(
                 "reflect.fields<{}>(): not a struct type",
-                ty.source()
+                rask_check::reflect::type_label(self.ctx.type_defs, ty).source()
             )));
         };
 
@@ -2071,7 +2048,7 @@ impl<'a> MirLowerer<'a> {
         // instance keeps when its arguments fit it, `Holder<f64>` — holds a
         // word where the declaration says `T`, and the name read off it was
         // `i64`.
-        let declared_fields = match &checked {
+        let declared_fields = match checked {
             Some(rask_types::Type::Named(id) | rask_types::Type::Generic { base: id, .. }) => {
                 match self.ctx.type_defs.get(*id) {
                     Some(rask_types::TypeDef::Struct { fields, .. }) => Some(fields),
@@ -2142,15 +2119,11 @@ impl<'a> MirLowerer<'a> {
                     {
                         return None;
                     }
-                    let (written, args) = match &fact.kind {
-                        ExprKind::MethodCall { type_args, args, .. } => (type_args.clone(), args),
-                        ExprKind::Call { func, args } => {
-                            (Some(func.written_type_args().to_vec()).filter(|t| !t.is_empty()), args)
-                        }
+                    let args = match &fact.kind {
+                        ExprKind::MethodCall { args, .. } | ExprKind::Call { args, .. } => args,
                         _ => return None,
                     };
-                    let type_args = self.checked_type_args(&written);
-                    self.try_lower_reflect_call(fact.id, &method, &type_args, args).ok()??
+                    self.try_lower_reflect_call(fact.id, &method, args).ok()??
                 }
                 _ => return None,
             };
