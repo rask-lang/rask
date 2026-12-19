@@ -373,6 +373,14 @@ static void owned_crossing(char *elem, int32_t entry, RaskOwnedOp op) {
                 && rask_handle_releases[index] == (void (*)(void *))rask_rack_free) {
                 if (op == OWNED_SEVER) rask_rack_sever((RaskRack *)*slot);
                 else rask_rack_refuse_crossing((RaskRack *)*slot);
+            } else if (index >= 0 && index < rask_handle_release_count
+                       && (rask_handle_releases[index] == (void (*)(void *))rask_mutex_drop
+                           || rask_handle_releases[index] == (void (*)(void *))rask_shared_drop_i64)) {
+                // A locking box goes over as a clone: both tasks reach one
+                // payload, so nothing in it is cut, but a closure in it is
+                // refused like one in plain sight (#2352).
+                rask_box_refuse_crossing((int64_t)(intptr_t)*slot,
+                                         rask_handle_releases[index] == (void (*)(void *))rask_mutex_drop);
             }
             break;
         }
@@ -534,6 +542,27 @@ void rask_owned_sever(char *value, int64_t count, const int32_t *entries) {
 
 void rask_owned_refuse_crossing(char *value, const int32_t *entries, int64_t count) {
     owned_walk(value, entries, count, OWNED_REFUSE);
+}
+
+// Whether a value with this element map may hold a closure anywhere: one in
+// plain sight, or something the crossing walk looks inside (a container, an
+// `any I` box, a `Heap` block, a handle). Lets that walk skip a rack's nodes or
+// a box's payload, and the lock it would take, when they hold only plain data
+// and strings. A guard's or heap entry's extra words read as strings here,
+// which errs on the side of walking.
+int rask_owned_may_hold_closure(const int32_t *entries, int64_t count) {
+    if (!entries) return 0;
+    for (int64_t i = 0; i < count; i++) {
+        switch ((uint32_t)entries[i] >> RASK_OWNED_KIND_SHIFT) {
+            case RASK_OWNED_VEC: case RASK_OWNED_MAP: case RASK_OWNED_CLOSURE:
+            case RASK_OWNED_TRAITBOX: case RASK_OWNED_HEAP: case RASK_OWNED_SELF:
+            case RASK_OWNED_HANDLE:
+                return 1;
+            default:
+                break;
+        }
+    }
+    return 0;
 }
 
 // ─── Copying what a copied container holds (#2084) ─────────

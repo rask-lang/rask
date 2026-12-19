@@ -24,6 +24,9 @@ pub struct Parser {
     /// literal fields, array/tuple elements. A diverging `??`/`catch` right
     /// side there needs parens (ER45a).
     in_comma_list: bool,
+    /// Set inside a `comptime for` written as an argument, whose body is
+    /// `(f.name): value` entries (std.encoding/E26).
+    field_entries: bool,
     /// Collected errors during parsing
     errors: Vec<ParseError>,
     /// Counter for generating unique NodeIds
@@ -62,7 +65,7 @@ impl Parser {
 
     /// Create a parser with a custom starting NodeId and file index.
     pub fn new_with_file_id(tokens: Vec<Token>, start_id: u32, file_id: u16) -> Self {
-        Self { tokens, pos: 0, pending_gt: false, allow_brace_expr: true, in_comma_list: false, errors: Vec::new(), next_node_id: start_id, pending_decls: Vec::new(), doc_buffer: Vec::new(), file_id, allow_keyword_fn_names: false, loop_labels: Vec::new(), in_message_template: false, in_format_template: false }
+        Self { tokens, pos: 0, pending_gt: false, allow_brace_expr: true, in_comma_list: false, field_entries: false, errors: Vec::new(), next_node_id: start_id, pending_decls: Vec::new(), doc_buffer: Vec::new(), file_id, allow_keyword_fn_names: false, loop_labels: Vec::new(), in_message_template: false, in_format_template: false }
     }
 
     /// Let top-level `func` declarations use keyword names. Only stub files
@@ -3229,6 +3232,7 @@ impl Parser {
                 StmtKind::Expr(expr)
             }
             _ => {
+                let bare = !self.check(&TokenKind::LParen);
                 let expr = self.parse_expr()?;
 
                 if self.match_token(&TokenKind::Eq) {
@@ -3248,6 +3252,17 @@ impl Parser {
                     };
                     self.expect_terminator()?;
                     StmtKind::Assign { target: expr, value, op: Some(op) }
+                } else if self.field_entries && self.match_token(&TokenKind::Colon) {
+                    // `(f.name): value` names the field by what `f.name`
+                    // holds; a bare `x: value` names the field `x`.
+                    let name = match expr.kind {
+                        ExprKind::Ident(n) if bare => Expr { kind: ExprKind::String(n), ..expr },
+                        kind => Expr { kind, ..expr },
+                    };
+                    let value = self.parse_expr()?;
+                    self.match_token(&TokenKind::Comma);
+                    self.expect_terminator()?;
+                    StmtKind::NamedArg { name, value }
                 } else {
                     self.expect_terminator()?;
                     StmtKind::Expr(expr)
@@ -5111,6 +5126,22 @@ impl Parser {
                 args.push(CallArg { name: None, mode: ArgMode::Spread, expr });
                 self.list_continues(close)?;
                 break;
+            }
+            // `comptime for f in reflect.fields<T>() { (f.name): value }`:
+            // fields written out once per item (std.encoding/E26).
+            if self.check(&TokenKind::Comptime) && matches!(self.peek(1), TokenKind::For) {
+                let start = self.current().span.start;
+                let outer = std::mem::replace(&mut self.field_entries, true);
+                let kind = self.parse_comptime_stmt();
+                self.field_entries = outer;
+                let kind = kind?;
+                let end = self.tokens[self.pos - 1].span.end;
+                let span = self.span(start, end);
+                let stmt = Stmt { id: self.next_id(), kind, span };
+                let expr = Expr { id: self.next_id(), kind: ExprKind::Block(vec![stmt]), span };
+                args.push(CallArg { name: None, mode: ArgMode::ComptimeFor, expr });
+                if !self.list_continues(close)? { break; }
+                continue;
             }
             // Capture named argument labels (name: expr)
             let arg_name = self.take_label();

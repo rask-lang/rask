@@ -521,15 +521,17 @@ impl<'a> MirLowerer<'a> {
 
         // The checker's parameter list for this closure, for a parameter that
         // was neither annotated nor pinned by the callee's signature.
-        let checked_param_types: Vec<rask_types::Type> = closure_id
+        // Its modes too: a parameter with no mode written is `take` when the
+        // slot it filled takes (mem.closures/CP4), and only the checker knows.
+        let checked_fn_params: Vec<rask_types::FnParam> = closure_id
             .and_then(|id| self.ctx.lookup_raw_type(id))
             .and_then(|ty| match &*ty {
-                rask_types::Type::Fn { params, .. } => Some(
-                    params.iter().map(|p| p.ty.clone()).collect()
-                ),
+                rask_types::Type::Fn { params, .. } => Some(params.clone()),
                 _ => None,
             })
             .unwrap_or_default();
+        let checked_param_types: Vec<rask_types::Type> =
+            checked_fn_params.iter().map(|p| p.ty.clone()).collect();
         let checked_params: Vec<MirType> = checked_param_types.iter()
             .map(|t| self.ctx.type_to_mir(t))
             .collect();
@@ -554,15 +556,17 @@ impl<'a> MirLowerer<'a> {
             // A `mutate` parameter takes the caller's address the way a
             // declared function's does, so one function type means one calling
             // convention whichever kind of function is behind the value.
-            let mode = rask_ast::ty::ParamMode::from_flags(param.is_take, param.is_mutate);
+            let mode = checked_fn_params.get(i).map(|p| p.mode)
+                .unwrap_or_else(|| rask_ast::ty::ParamMode::from_flags(param.is_take, param.is_mutate));
+            let takes = mode == rask_ast::ty::ParamMode::Take;
             let (scalar_mutate, _) = super::mutate_param_passing(mode, &param.name, &param_ty);
             let local_ty = if scalar_mutate.is_some() { MirType::Ptr } else { param_ty.clone() };
             let param_id = closure_builder.add_param(param.name.clone(), local_ty.clone(), mode);
             let checked = checked_param_types.get(i).cloned();
-            if param.is_take && self.ctx.take_gets_own_copy(&param_ty, checked.as_ref()) {
+            if takes && self.ctx.take_gets_own_copy(&param_ty, checked.as_ref()) {
                 own_copies.push((param.name.clone(), param_id, param_ty.clone()));
             }
-            if let Some(t) = checked.as_ref().filter(|t| param.is_take && self.part_owes(t)) {
+            if let Some(t) = checked.as_ref().filter(|t| takes && self.part_owes(t)) {
                 taken_linear.push((param.name.clone(), t.clone()));
             }
             closure_builder.declare_param(crate::DeclaredParam {
@@ -578,7 +582,7 @@ impl<'a> MirLowerer<'a> {
                 moves_here: None,
             });
             closure_locals.insert(param.name.clone(), (param_id, local_ty));
-            if param.is_mutate {
+            if mode == rask_ast::ty::ParamMode::Mutate {
                 self.meta_mut(&param.name).assigns_through = true;
             }
             self.meta_mut(&param.name).scalar_through_ptr = scalar_mutate;

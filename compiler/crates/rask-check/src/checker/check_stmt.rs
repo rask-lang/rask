@@ -322,10 +322,8 @@ impl TypeChecker {
                                 });
                             }
                             Some(super::BindingKind::Param) => {
-                                self.errors.push(TypeError::MutateReadOnlyParam {
-                                    name: root.clone(),
-                                    span: stmt.span,
-                                });
+                                let declared = self.lookup_local(&root).unwrap_or(Type::Error);
+                                self.refuse_param_write(root.clone(), stmt.span, &declared);
                             }
                             Some(super::BindingKind::Bound(from)) => {
                                 self.errors.push(TypeError::MutateBoundName {
@@ -650,6 +648,16 @@ impl TypeChecker {
                 for s in body {
                     self.check_stmt(s);
                 }
+            }
+            // One field of a struct literal's `comptime for` (std.encoding/E26).
+            // Which field is known only once the loop unrolls, so the value is
+            // checked against it on the recheck after template expansion.
+            StmtKind::NamedArg { name, value } => {
+                let name_ty = self.infer_expr(name);
+                if let Err(e) = self.unify(&name_ty, &Type::String, name.span) {
+                    self.errors.push(e);
+                }
+                self.infer_expr(value);
             }
             StmtKind::ComptimeFor { binding, iter, body, .. } => {
                 // CT48–CT54: comptime for loop type checking
@@ -1263,6 +1271,10 @@ impl TypeChecker {
                 bodies.push(body);
             }
             SK::Break { value, .. } => exprs.extend(value.iter()),
+            SK::NamedArg { name, value } => {
+                exprs.push(name);
+                exprs.push(value);
+            }
             // A nested `ensure` reports against its own region on its own pass.
             SK::Ensure { .. } => {}
             // Nothing to walk: no sub-expression, no body.

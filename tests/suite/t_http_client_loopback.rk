@@ -16,11 +16,8 @@ import http
 import http.{post, put, delete, request}
 import http.{HttpClient, Request, Response, Method, HttpError}
 import net
-import net.TcpConnection
 import io.IoError
 import async.Channel
-import time
-import time.Duration
 
 /// What the echo server answers: method, url, body, and one header.
 func describe(req: Request) -> string {
@@ -43,37 +40,28 @@ func reply(req: Request) -> Response {
     return Response.new(status, describe(req))
 }
 
-/// Listen on `addr` and answer `n` requests with `describe`, then close.
-/// A connection that sends no request (`wait_until_up`'s probe) is skipped.
-func answer(addr: string, n: i64) -> void or HttpError {
-    mut server = try http.listen(addr)
-    ensure server.close()
+/// Answer `n` requests with `describe`, then close.
+func answer(take server: http.HttpServer, n: i64) -> void or HttpError {
+    mut s = server
+    ensure s.close()
     mut answered = 0
     while answered < n {
-        let (req, responder) = server.accept() catch _ => continue
+        let (req, responder) = s.accept() catch _ => continue
         try responder.respond(reply(req))
         answered += 1
     }
     return
 }
 
-/// The listener comes up inside a task; connect until it's there.
-func wait_until_up(addr: string) -> bool {
-    for _ in 0..500 {
-        if net.tcp_connect(addr) is TcpConnection as c {
-            let _ = c.close()
-            return true
-        }
-        time.sleep(Duration.millis(5))!
-    }
-    return false
-}
-
-/// A server task answering `n` requests, and its address once it's up.
+/// A server task answering `n` requests, and its address. The listener is
+/// bound here and handed to the task, so it is up before any client connects.
+/// Probing for a free port and binding it later let two test processes, run
+/// side by side, end up talking to one server.
 func start_server(n: i64) -> string {
-    let addr = free_addr()
-    spawn { answer(addr, n) }.detach()
-    assert wait_until_up(addr)
+    let server = http.listen("127.0.0.1:0")!
+    ensure server.close()
+    let addr = server.local_addr()
+    spawn { answer(server, n) }.detach()
     return addr
 }
 
@@ -176,22 +164,16 @@ func hello(req: Request) -> Response {
 test "a cancelled serve returns, so the block that started it can end" {
     let (tx, rx) = Channel<bool>.buffered(1)
     using Multitasking {
-        let addr = free_addr()
+        let listening = http.listen("127.0.0.1:0")!
+        ensure listening.close()
+        let addr = listening.local_addr()
         let server = spawn {
-            let result = http.serve(addr, hello)
+            let result = listening.serve(hello)
             tx.send(result is HttpError.Io(IoError.Cancelled))!
         }
         ensure server.cancel()
-        assert wait_until_up(addr)
         assert http.get("http://{addr}/x")!.body == "hello /x"
     }
     // The block ended, so serve returned; this says it returned the cancel.
     assert rx.receive()!
-}
-
-func free_addr() -> string {
-    mut l = net.tcp_listen("127.0.0.1:0")!
-    let addr = l.local_addr()
-    let _ = l.close()
-    return addr
 }

@@ -743,6 +743,7 @@ impl TypeChecker {
                 Self::expr_returns_a_value(iter) || Self::body_returns_a_value(body)
             }
             SK::Ensure { body, .. } => Self::body_returns_a_value(body),
+            SK::NamedArg { value, .. } => Self::expr_returns_a_value(value),
         }
     }
 

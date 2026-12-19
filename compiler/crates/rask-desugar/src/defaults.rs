@@ -201,6 +201,10 @@ impl DefaultDesugarer {
     fn desugar_stmt(&mut self, stmt: &mut Stmt) {
         match &mut stmt.kind {
             StmtKind::Expr(e) => self.desugar_expr(e),
+            StmtKind::NamedArg { name, value } => {
+                self.desugar_expr(name);
+                self.desugar_expr(value);
+            }
             StmtKind::Mut { init, .. } | StmtKind::Let { init, .. } => self.desugar_expr(init),
             StmtKind::MutTuple { init, .. }
             | StmtKind::LetTuple { init, .. } => {
@@ -326,13 +330,16 @@ impl DefaultDesugarer {
                 if let Some(s) = start { self.desugar_expr(s); }
                 if let Some(e) = end { self.desugar_expr(e); }
             }
-            ExprKind::StructLit { name, fields, spread, .. } => {
+            ExprKind::StructLit { name, fields, spread, comptime_fields, .. } => {
                 for f in fields.iter_mut() { self.desugar_expr(&mut f.value); }
                 if let Some(s) = spread { self.desugar_expr(s); }
+                for s in comptime_fields.iter_mut() { self.desugar_stmt(s); }
                 // FD2/FD5: fill omitted fields from declared defaults. A spread
                 // (`..base`) already covers every unlisted field, so defaults
                 // only fire when there is no spread.
-                if spread.is_none() {
+                // A `comptime for` writes its fields once it unrolls; template
+                // expansion fills the defaults then (std.encoding/E26).
+                if spread.is_none() && comptime_fields.is_empty() {
                     self.fill_struct_defaults(name, fields);
                 }
             }
@@ -515,6 +522,7 @@ mod tests {
                 type_args: vec![],
                 fields: vec![FieldInit { name: "host".to_string(), value: str_expr("x") }],
                 spread: None,
+                comptime_fields: vec![],
             },
             span: sp(),
         };
@@ -576,6 +584,7 @@ mod tests {
                 type_args: vec![],
                 fields: vec![],
                 spread: Some(Box::new(Expr { id: NodeId(0), kind: ExprKind::Ident("base".to_string()), span: sp() })),
+                comptime_fields: vec![],
             },
             span: sp(),
         };

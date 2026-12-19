@@ -1493,6 +1493,10 @@ impl<'a> Monomorphizer<'a> {
                 self.visit_expr(target);
                 self.visit_expr(value);
             }
+            StmtKind::NamedArg { name, value } => {
+                self.visit_expr(name);
+                self.visit_expr(value);
+            }
             StmtKind::Return(Some(e)) => self.visit_expr(e),
             StmtKind::Return(None) => {}
             StmtKind::While { cond, body, .. } => {

@@ -329,6 +329,15 @@ void rask_access_pop(int64_t handle) {
     }
 }
 
+// Whether this task holds the access `handle` names: a lock it took, a
+// staged copy it is working on.
+int rask_access_held(int64_t handle) {
+    for (HeldAccess *h = tl_held_access; h; h = h->next) {
+        if (h->handle == handle) return 1;
+    }
+    return 0;
+}
+
 // Down to the handler's floor: a handler nested inside a frame that holds a
 // lock (a task run in place, rask_panic_catch) must leave that lock held, since the
 // frame is still running and still inside its `with`.
