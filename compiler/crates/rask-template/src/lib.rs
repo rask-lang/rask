@@ -730,9 +730,10 @@ impl Rewrite for Unroll<'_, '_> {
     /// written out, each `name: value` entry becoming a field, then the
     /// declared defaults for the fields no loop wrote (std.encoding/E26).
     /// Defaults are filled here, not in desugaring: in a generic function the
-    /// literal's type is only known per instance.
+    /// literal's type is only known per instance. With `..base` the spread
+    /// fills the rest instead.
     fn expr(&mut self, e: &mut Expr) {
-        let ExprKind::StructLit { name, fields, comptime_fields, .. } = &mut e.kind else { return };
+        let ExprKind::StructLit { name, fields, comptime_fields, spread, .. } = &mut e.kind else { return };
         if comptime_fields.is_empty() {
             return;
         }
@@ -747,6 +748,9 @@ impl Rewrite for Unroll<'_, '_> {
         }
         self.field_entries(written, fields);
         comptime_fields.clear();
+        if spread.is_some() {
+            return;
+        }
         let base = name.rsplit('.').next().unwrap_or(name);
         let Some(DeclKind::Struct(s)) = self.ex.known.decls.named(base).map(|d| &d.kind) else { return };
         for f in &s.fields {

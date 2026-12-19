@@ -617,6 +617,9 @@ pub struct TypeChecker {
     /// which the closure's `Fn` type carries until it meets the slot; a `take`
     /// slot makes the parameter `take` there (mem.closures/CP4).
     pub(super) open_closure_params: HashMap<rask_types::TypeVarId, (NodeId, usize)>,
+    /// Closure literals written directly as a call argument, the only ones
+    /// whose parameters stay open for the slot.
+    pub(super) slot_closures: HashSet<NodeId>,
     /// The closure parameters a `take` slot settled that way, applied to the
     /// closure's recorded type when checking ends.
     pub(super) closure_params_taken: HashSet<(NodeId, usize)>,
@@ -929,6 +932,7 @@ impl TypeChecker {
             method_calls: Vec::new(),
             closure_param_expectations: HashMap::new(),
             open_closure_params: HashMap::new(),
+            slot_closures: HashSet::new(),
             closure_params_taken: HashSet::new(),
             open_param_writes: Vec::new(),
             closure_return_expectations: HashMap::new(),

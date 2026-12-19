@@ -601,6 +601,11 @@ impl TypeChecker {
         // no operand or argument inherits it: `out.push(if b { "1" } else
         // { "0" })` as a statement once typed its argument `void`.
         let is_stmt = std::mem::take(&mut self.in_stmt_expr);
+        if let ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } = &expr.kind {
+            self.slot_closures.extend(args.iter()
+                .filter(|a| matches!(a.expr.kind, ExprKind::Closure { .. }))
+                .map(|a| a.expr.id));
+        }
         let ty = self.infer_expr_kind(expr, reach, is_stmt);
         self.node_types.insert(expr.id, ty.clone());
         self.note_node_origin(expr);
@@ -2455,16 +2460,6 @@ impl TypeChecker {
         }
     }
 
-    /// A closure bound to a name fills no slot, so its unmarked parameters
-    /// stay borrowed (mem.closures/CP1). Left open, a later `take` slot it was
-    /// passed to flipped the closure's own type but not the binding's, and the
-    /// call handed over a borrowed element that both sides then freed.
-    pub(super) fn settle_bound_closure_modes(&mut self, init: &Expr) {
-        if matches!(init.kind, ExprKind::Closure { .. }) {
-            self.open_closure_params.retain(|_, (closure, _)| *closure != init.id);
-        }
-    }
-
     fn infer_closure_expr(&mut self, expr: &Expr) -> Type {
         let ExprKind::Closure { params, ret_ty: declared_ret, body, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {
@@ -2507,8 +2502,15 @@ impl TypeChecker {
                     }
                 })
                 .collect();
+            // Only a closure written straight into a call's argument list
+            // fills a slot (mem.closures/CP1); anywhere else its unmarked
+            // parameters are borrowed now. Left open, a `take` slot the
+            // closure later reached through a variable flipped the closure's
+            // own type but not the variable's, and a call through the
+            // variable lent a value the body then freed.
+            let in_slot = self.slot_closures.contains(&expr.id);
             for (i, (p, ty)) in params.iter().zip(&param_types).enumerate() {
-                if let (Type::Var(id), ParamMode::Borrow, None) = (ty, modes[i], &expected_params) {
+                if let (Type::Var(id), ParamMode::Borrow, None, true) = (ty, modes[i], &expected_params, in_slot) {
                     if p.ty.is_none() {
                         self.open_closure_params.insert(*id, (expr.id, i));
                     }

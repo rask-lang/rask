@@ -47,6 +47,18 @@ test "a loop writes the fields it picks, a default fills the rest" {
     assert p.label == "origin"
 }
 
+test "with ..base the base fills what the loop skips, not the defaults" {
+    let base = Pt(x: 1, y: 50, label: "base")
+    let p = Pt(comptime for f in reflect.fields<Pt>() {
+        comptime if f.name == "x" {
+            (f.name): 7
+        }
+    }, ..base)
+    assert p.x == 7
+    assert p.y == 50
+    assert p.label == "base"
+}
+
 test "a loop entry wins over the field's default" {
     let p = Pt(comptime for f in reflect.fields<Pt>() {
         comptime if f.type_name == "string" {
