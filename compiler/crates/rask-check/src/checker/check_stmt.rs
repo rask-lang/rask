@@ -169,7 +169,9 @@ impl TypeChecker {
                         (self.infer_expr(init), None)
                     }
                 } else {
-                    (self.infer_expr(init), None)
+                    let init_ty = self.infer_expr(init);
+                    self.settle_bound_closure_modes(init);
+                    (init_ty, None)
                 };
                 let binding_ty = if let Some(declared) = declared_ty {
                     // ER11/optionals: at binding position, only the optional
@@ -219,7 +221,9 @@ impl TypeChecker {
                         (self.infer_expr(init), None)
                     }
                 } else {
-                    (self.infer_expr(init), None)
+                    let init_ty = self.infer_expr(init);
+                    self.settle_bound_closure_modes(init);
+                    (init_ty, None)
                 };
                 // type.enums/PM8: a capital never binds, so `let Dot = s` on a
                 // `Shape` is the pattern `Dot`, which a `Circle` gets past.

@@ -894,7 +894,15 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_primary(self.span, label)
                     .with_secondary(*declared_at, format!("`{}` is declared as a {}", name, how))
                     .with_fix(if *of_closure {
-                        format!("take it: `|take {}: …|` — then the caller can see it goes", name)
+                        // An unmarked parameter already takes when the slot
+                        // the closure fills takes it (mem.closures/CP1), so a
+                        // borrowed one here sits in a slot that lends: `take`
+                        // wouldn't fit it. Only a closure bound to a name
+                        // picks its own modes.
+                        format!(
+                            "hand over a copy: `{n}.clone()` — the slot this closure fills lends `{n}`. A closure bound with `let` can take it instead: `|take {n}: …|`",
+                            n = name
+                        )
                     } else {
                         format!("take it: `take {}: …` in the signature — then the caller can see it goes", name)
                     })

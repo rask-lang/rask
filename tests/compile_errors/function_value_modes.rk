@@ -31,7 +31,8 @@ func modes_differ() {
     // ERROR: `count` only borrows; a `take` slot would leak what it hands over [E0912]
     let h: func(take Vec<i64>) -> u64 = count
 
-    // ERROR: a closure can't declare `take`, so it can't fill a `take` slot [E0912]
+    // A closure written in a `take` slot takes its unmarked parameter
+    // (mem.closures/CP1), so this one fits.
     let c: func(take Vec<i64>) -> u64 = |p: Vec<i64>| p.len()
 
     // ERROR: a borrowing closure in a `mutate` slot [E0912]

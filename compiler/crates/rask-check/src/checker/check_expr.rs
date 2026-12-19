@@ -2437,6 +2437,16 @@ impl TypeChecker {
         }
     }
 
+    /// A closure bound to a name fills no slot, so its unmarked parameters
+    /// stay borrowed (mem.closures/CP1). Left open, a later `take` slot it was
+    /// passed to flipped the closure's own type but not the binding's, and the
+    /// call handed over a borrowed element that both sides then freed.
+    pub(super) fn settle_bound_closure_modes(&mut self, init: &Expr) {
+        if matches!(init.kind, ExprKind::Closure { .. }) {
+            self.open_closure_params.retain(|_, (closure, _)| *closure != init.id);
+        }
+    }
+
     fn infer_closure_expr(&mut self, expr: &Expr) -> Type {
         let ExprKind::Closure { params, ret_ty: declared_ret, body, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
         let ty = {

@@ -27,7 +27,8 @@ func main() {
     // ERROR: returning the element as the new accumulator [E0872]
     let d = rows.take_all().fold([0].to_vec(), |acc, r| { return r })
 
-    // ERROR: `reduce` hands both in as borrows [E0872]
+    // `reduce` hands both items over, so returning one is fine
+    // (mem.closures/CP1).
     let e = rows.take_all().reduce(|x, y| { return x })!
 
     // A copy is the closure's to hand out.
