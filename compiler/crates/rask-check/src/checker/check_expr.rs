@@ -295,7 +295,7 @@ impl TypeChecker {
                 if let Type::Fn { params: want_params, ret: want_ret } = want {
                     if want_params.len() == params.len() {
                         self.closure_param_expectations
-                            .insert(expr.id, want_params.into_iter().map(|p| p.ty).collect());
+                            .insert(expr.id, want_params);
                         if matches!(self.ctx.apply(&want_ret), Type::Result { .. }) {
                             self.closure_return_expectations.insert(expr.id, *want_ret);
                         }
@@ -2449,13 +2449,29 @@ impl TypeChecker {
             // A slot type still naming a generic parameter (`func(T)` before
             // substitution) says nothing the body can use yet.
             let expected_params = self.closure_param_expectations.remove(&expr.id);
+            // A parameter with no mode written takes the slot's `take`: the
+            // slot says the closure gets the value, and `|a, b| a` handed a
+            // `func(take T, take T) -> T` means to keep one (mem.closures/CP4).
+            // `mutate` stays written, so a closure that writes through its
+            // argument says so where it's defined.
+            let modes: Vec<ParamMode> = params
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let written = ParamMode::from_flags(p.is_take, p.is_mutate);
+                    let slot_takes = expected_params.as_ref()
+                        .and_then(|e| e.get(i))
+                        .is_some_and(|w| w.mode == ParamMode::Take);
+                    if written == ParamMode::Borrow && slot_takes { ParamMode::Take } else { written }
+                })
+                .collect();
             let param_types: Vec<_> = params
                 .iter()
                 .enumerate()
                 .map(|(i, p)| {
                     match &p.ty {
                         Some(t) => self.resolve_written(t, p.name_span).unwrap_or(Type::Error),
-                        None => match expected_params.as_ref().map(|e| &e[i]) {
+                        None => match expected_params.as_ref().map(|e| &e[i].ty) {
                             Some(want) if !want.contains(&|t| matches!(t,
                                 Type::UnresolvedNamed(_) | Type::Error)) => want.clone(),
                             _ => self.ctx.fresh_var(),
@@ -2463,6 +2479,13 @@ impl TypeChecker {
                     }
                 })
                 .collect();
+            for (i, (p, ty)) in params.iter().zip(&param_types).enumerate() {
+                if let (Type::Var(id), ParamMode::Borrow, None) = (ty, modes[i], &expected_params) {
+                    if p.ty.is_none() {
+                        self.open_closure_params.insert(*id, (expr.id, i));
+                    }
+                }
+            }
 
             // ESAD Phase 2: Check for aliasing violations in closure body
             self.check_closure_aliasing(params, body);
@@ -2475,10 +2498,10 @@ impl TypeChecker {
             // `r.id`, so the element type of the collected Vec stayed open
             // and the binding was reported as un-inferrable (#620).
             self.push_scope();
-            for (p, ty) in params.iter().zip(&param_types) {
-                if p.is_mutate && !p.is_take {
+            for ((p, ty), mode) in params.iter().zip(&param_types).zip(&modes) {
+                if *mode == ParamMode::Mutate {
                     self.define_mutate_param(p.name.clone(), ty.clone());
-                } else if p.is_take {
+                } else if *mode == ParamMode::Take {
                     self.define_local(p.name.clone(), ty.clone());
                 } else {
                     self.define_local_param(p.name.clone(), ty.clone());
@@ -2631,10 +2654,10 @@ impl TypeChecker {
             };
 
             Type::Fn {
-                params: params
-                    .iter()
+                params: modes
+                    .into_iter()
                     .zip(param_types)
-                    .map(|(p, ty)| FnParam { mode: ParamMode::from_flags(p.is_take, p.is_mutate), ty })
+                    .map(|(mode, ty)| FnParam { mode, ty })
                     .collect(),
                 ret: Box::new(ret_ty),
             }
@@ -4246,7 +4269,8 @@ impl TypeChecker {
                 self.errors.push(TypeError::MutateWithBinding { name: arg_name.clone(), span: arg.span });
             }
             Some(super::BindingKind::Param) => {
-                self.errors.push(TypeError::MutateReadOnlyParam { name: arg_name.clone(), span: arg.span });
+                let declared = self.lookup_local(arg_name).unwrap_or(Type::Error);
+                self.refuse_param_write(arg_name.clone(), arg.span, &declared);
             }
             Some(super::BindingKind::Bound(from)) => {
                 self.errors.push(TypeError::MutateBoundName { name: arg_name.clone(), from, span: arg.span });
@@ -5167,10 +5191,8 @@ impl TypeChecker {
                         });
                     }
                     Some(super::BindingKind::Param) => {
-                        self.errors.push(TypeError::MutateReadOnlyParam {
-                            name: var_name.to_string(),
-                            span: object.span,
-                        });
+                        let declared = self.lookup_local(var_name).unwrap_or(Type::Error);
+                        self.refuse_param_write(var_name.to_string(), object.span, &declared);
                     }
                     Some(super::BindingKind::Bound(from)) => {
                         self.errors.push(TypeError::MutateBoundName {
@@ -8597,9 +8619,7 @@ impl TypeChecker {
                 super::BindingKind::WithRead => {
                     self.errors.push(TypeError::MutateWithBinding { name, span })
                 }
-                super::BindingKind::Param => {
-                    self.errors.push(TypeError::MutateReadOnlyParam { name, span })
-                }
+                super::BindingKind::Param => self.refuse_param_write(name, span, &pm.ty),
                 super::BindingKind::Bound(from) => {
                     self.errors.push(TypeError::MutateBoundName { name, from, span })
                 }
@@ -8688,9 +8708,7 @@ impl TypeChecker {
                 super::BindingKind::WithRead => {
                     self.errors.push(TypeError::MutateWithBinding { name, span })
                 }
-                super::BindingKind::Param => {
-                    self.errors.push(TypeError::MutateReadOnlyParam { name, span })
-                }
+                super::BindingKind::Param => self.refuse_param_write(name, span, &pm.ty),
                 super::BindingKind::Bound(from) => {
                     self.errors.push(TypeError::MutateBoundName { name, from, span })
                 }

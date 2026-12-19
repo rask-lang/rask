@@ -768,18 +768,28 @@ impl<'a> MirLowerer<'a> {
     /// borrowed element escapes (#2153).
     fn record_inlined_params(&mut self, closure: &Expr, locals: &[LocalId], result: LocalId) {
         let ExprKind::Closure { params, .. } = &closure.kind else { return };
-        let checked = self.ctx.lookup_raw_type(closure.id);
-        let checked_modes: &[rask_types::FnParam] = match checked.as_deref() {
-            Some(rask_types::Type::Fn { params, .. }) => params,
-            _ => &[],
-        };
         for (i, (&local, param)) in locals.iter().zip(params).enumerate() {
-            let mode = checked_modes
-                .get(i)
-                .map(|p| p.mode)
-                .unwrap_or_else(|| rask_ast::ty::ParamMode::from_flags(param.is_take, param.is_mutate));
+            let mode = self.inlined_param_mode(closure, i);
             self.builder.inline_param(crate::InlinedParam { local, at: param.name_span, mode, result });
         }
+    }
+
+    /// The mode the closure's checked type gives parameter `i`: a `take`
+    /// the slot asked for counts though nothing was written.
+    fn inlined_param_mode(&self, closure: &Expr, i: usize) -> rask_ast::ty::ParamMode {
+        let ExprKind::Closure { params, .. } = &closure.kind else {
+            return rask_ast::ty::ParamMode::Borrow;
+        };
+        let checked = self.ctx.lookup_raw_type(closure.id);
+        if let Some(rask_types::Type::Fn { params: fn_params, .. }) = checked.as_deref() {
+            if let Some(p) = fn_params.get(i) {
+                return p.mode;
+            }
+        }
+        params
+            .get(i)
+            .map(|p| rask_ast::ty::ParamMode::from_flags(p.is_take, p.is_mutate))
+            .unwrap_or(rask_ast::ty::ParamMode::Borrow)
     }
 
     /// Call `closure` with `args`: inline a closure written in place, binding
@@ -2160,10 +2170,19 @@ impl<'a> MirLowerer<'a> {
             rvalue: MirRValue::Use(MirOperand::Local(held)),
         }));
         self.locals.insert(acc_name.clone(), (acc_param, final_ty.clone()));
+        // A `take` element is the closure's to keep or drop, so it leaves the
+        // storage first. Handed over where it sits, returning it put the one
+        // value in both the accumulator and the source, and both freed it.
+        let elem_taken = self.inlined_param_mode(closure, 1) == rask_ast::ty::ParamMode::Take;
+        let elem_op = if elem_taken {
+            self.owned_item(chain, &setup, final_op, &final_ty)
+        } else {
+            final_op
+        };
         let elem_param = self.builder.alloc_local(elem_name.clone(), final_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: elem_param,
-            rvalue: MirRValue::Use(final_op),
+            rvalue: MirRValue::Use(elem_op),
         }));
         self.locals.insert(elem_name.clone(), (elem_param, final_ty.clone()));
         self.record_inlined_params(closure, &[acc_param, elem_param], next);

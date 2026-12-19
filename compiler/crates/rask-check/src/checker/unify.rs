@@ -2377,20 +2377,50 @@ impl TypeChecker {
                 // FT1: a parameter's mode is part of the function type. A
                 // `take` function in a borrowing slot would let the caller go
                 // on using what the callee consumed; a borrowing one in a
-                // `take` slot would leak what it was handed.
-                if let Some(index) = p1.iter().zip(p2.iter()).position(|(a, b)| a.mode != b.mode) {
-                    return Err(TypeError::FnParamModeMismatch {
-                        expected: t1,
-                        found: t2,
-                        index,
-                        span,
-                    });
+                // `take` slot would leak what it was handed. Neither happens
+                // to a value that copies: the caller keeps its own copy and
+                // there is nothing to release, so borrowed and `take` are the
+                // same there (FT3). Types first, so the copy question is asked
+                // of `i64` and not of the variable `fold`'s `U` started as.
+                if let Some(index) = p1.iter().zip(p2.iter()).position(|(a, b)| a.mode != b.mode
+                    && (a.mode == ParamMode::Mutate || b.mode == ParamMode::Mutate))
+                {
+                    return Err(TypeError::FnParamModeMismatch { expected: t1, found: t2, index, span });
+                }
+                // A closure parameter checked before its slot was known takes
+                // the slot's `take` now (mem.closures/CP4). Its variable may
+                // have been joined to a sibling's since (`return a` in one arm
+                // and `return b` in the other), so the parameters still sharing
+                // its unsolved variable go with it. This runs before the slot's
+                // types are unified in: once solved, every open parameter of
+                // that type would look the same.
+                let mut taken_late = vec![false; p1.len()];
+                for (i, (a, b)) in p1.iter().zip(p2.iter()).enumerate() {
+                    let open = match (a.mode, b.mode, &a.ty, &b.ty) {
+                        (ParamMode::Take, ParamMode::Borrow, _, Type::Var(id))
+                        | (ParamMode::Borrow, ParamMode::Take, Type::Var(id), _) => *id,
+                        _ => continue,
+                    };
+                    let root = self.ctx.apply(&Type::Var(open));
+                    let found: Vec<(rask_ast::NodeId, usize)> = self.open_closure_params.iter()
+                        .filter(|(v, _)| **v == open
+                            || (matches!(root, Type::Var(_)) && self.ctx.apply(&Type::Var(**v)) == root))
+                        .map(|(_, at)| *at)
+                        .collect();
+                    taken_late[i] = !found.is_empty();
+                    self.closure_params_taken.extend(found);
                 }
                 let mut progress = false;
                 for (param1, param2) in p1.iter().zip(p2.iter()) {
                     if self.unify(&param1.ty, &param2.ty, span)? {
                         progress = true;
                     }
+                }
+                if let Some(index) = p1.iter().zip(p2.iter()).enumerate().position(|(i, (a, b))| a.mode != b.mode && !taken_late[i] && {
+                    let ty = self.ctx.apply(&a.ty);
+                    matches!(ty, Type::Var(_)) || !self.types.is_copy_in_scope(&ty)
+                }) {
+                    return Err(TypeError::FnParamModeMismatch { expected: t1, found: t2, index, span });
                 }
                 if self.unify(r1, r2, span)? {
                     progress = true;

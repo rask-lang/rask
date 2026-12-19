@@ -8,7 +8,7 @@ use rask_ast::NodeId;
 use rask_ast::ty::TypeExpr;
 use rask_resolve::{ResolvedProgram, SymbolId};
 
-use rask_types::Type;
+use rask_types::{FnParam, Type};
 
 mod type_defs;
 pub(crate) mod type_table;
@@ -604,7 +604,19 @@ pub struct TypeChecker {
     /// closure's node. Set by `infer_expr_expecting` just before the closure
     /// is checked, so an unannotated parameter has its type while the body is
     /// checked rather than only after.
-    pub(super) closure_param_expectations: HashMap<NodeId, Vec<Type>>,
+    pub(super) closure_param_expectations: HashMap<NodeId, Vec<FnParam>>,
+    /// A closure parameter with neither a mode nor a type written, checked
+    /// before its slot was known (`v.take_all().reduce(|a, b| …)`: the method
+    /// resolves after its arguments). Keyed by the parameter's type variable,
+    /// which the closure's `Fn` type carries until it meets the slot; a `take`
+    /// slot makes the parameter `take` there (mem.closures/CP4).
+    pub(super) open_closure_params: HashMap<rask_types::TypeVarId, (NodeId, usize)>,
+    /// The closure parameters a `take` slot settled that way, applied to the
+    /// closure's recorded type when checking ends.
+    pub(super) closure_params_taken: HashSet<(NodeId, usize)>,
+    /// Writes to an open closure parameter, held until checking ends: one
+    /// a `take` slot claims may be written, one left borrowed may not.
+    pub(super) open_param_writes: Vec<((NodeId, usize), TypeError)>,
     /// The return type a closure literal's slot gives it, when that is a
     /// `T or E`. The body is checked against it the way a function body is
     /// checked against its declared return: a bare `return`, or a body of
@@ -909,6 +921,9 @@ impl TypeChecker {
             labeled_calls: Vec::new(),
             method_calls: Vec::new(),
             closure_param_expectations: HashMap::new(),
+            open_closure_params: HashMap::new(),
+            closure_params_taken: HashSet::new(),
+            open_param_writes: Vec::new(),
             closure_return_expectations: HashMap::new(),
             task_bodies: HashSet::new(),
             pending_container_sites: Vec::new(),
@@ -1188,6 +1203,20 @@ impl TypeChecker {
         // `RASK_TRACE_OPEN_NODES=1` counts and shapes them, which is how you
         // find the inference gaps behind them rather than assuming.
         self.type_hoisted_args();
+        for &(closure, index) in &self.closure_params_taken {
+            if let Some(Type::Fn { params, .. }) = self.node_types.get_mut(&closure) {
+                if let Some(p) = params.get_mut(index) {
+                    p.mode = rask_ast::ty::ParamMode::Take;
+                }
+            }
+        }
+        // A write to an open parameter is an error only if no `take` slot
+        // claimed it: a taken parameter is the closure's own.
+        for (param, err) in std::mem::take(&mut self.open_param_writes) {
+            if !self.closure_params_taken.contains(&param) {
+                self.errors.push(err);
+            }
+        }
         // A call that never comes back is `!` to everything after the
         // checker. Unification leaves its own type open (`!` fits any slot),
         // so `if c { 1 } else { std.exit(2) }` typed the exit call `i64`, and

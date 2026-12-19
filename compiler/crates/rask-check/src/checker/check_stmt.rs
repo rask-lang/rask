@@ -322,10 +322,8 @@ impl TypeChecker {
                                 });
                             }
                             Some(super::BindingKind::Param) => {
-                                self.errors.push(TypeError::MutateReadOnlyParam {
-                                    name: root.clone(),
-                                    span: stmt.span,
-                                });
+                                let declared = self.lookup_local(&root).unwrap_or(Type::Error);
+                                self.refuse_param_write(root.clone(), stmt.span, &declared);
                             }
                             Some(super::BindingKind::Bound(from)) => {
                                 self.errors.push(TypeError::MutateBoundName {
