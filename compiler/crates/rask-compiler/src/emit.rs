@@ -1312,10 +1312,13 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 Finding::UndeclaredDelete { param, how, at } => {
                     use rask_mir::check::UnnamedDelete as D;
                     let operation = match how {
-                        D::Delete => "`delete` here".to_string(),
-                        D::Clear => "`clear` here".to_string(),
-                        D::Consumed(link) => format!("handing `{link}` to something that consumes it"),
-                        D::Forwarded(rack) => format!("handing `{rack}` to a `deleting` parameter"),
+                        D::Delete => "`delete` here chooses which nodes die".to_string(),
+                        D::Clear => "`clear` here chooses which nodes die".to_string(),
+                        D::Consumed(link) => format!("handing `{link}` to something that consumes it chooses which nodes die"),
+                        D::Forwarded(rack) => format!("handing `{rack}` to a `deleting` parameter chooses which nodes die"),
+                        D::Replaced(param) => format!("overwriting the rack in `{param}` frees every node in it"),
+                        D::Freed(rack) => format!("freeing `{rack}`, the caller's rack, frees every node in it"),
+                        D::Sent(rack) => format!("sending `{rack}`, the caller's rack, away cuts every link into it"),
                     };
                     (K::UndeclaredDelete { param, operation }, at)
                 }

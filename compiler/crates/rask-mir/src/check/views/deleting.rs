@@ -46,21 +46,64 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let links = Links::of(frame);
     let identified = |l: LocalId| links.origin(l).is_some();
     let is_rack = |l: LocalId| matches!(ty(l), Some(MirType::Container(ContainerKind::Rack(_))));
+    let holds_rack = |l: LocalId| ty(l).is_some_and(|t| program.edges.holds_rack(t));
+    // A rack moved out of a parameter's field (`let old = h.r`) is still
+    // the caller's rack: the caller's links point into it. Freeing it or
+    // sending it away deletes their nodes.
+    let taken: HashMap<LocalId, String> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::Call { dst: Some(d), func: f, args } if f.name == crate::runtime_ops::FIELD_TAKE && holds_rack(*d) => {
+                Some((*d, undeclared(uses::operand_local(args.first()?)?)?))
+            }
+            _ => None,
+        })
+        .collect();
+    let taken_from = |l: LocalId| taken.get(&links.root(l)).cloned();
     let mut found = Vec::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
-        let MirStmtKind::Call { func: f, args, .. } = &stmt.kind else { continue };
-        let arg = |i: usize| args.get(i).and_then(uses::operand_local);
         let mut report = |param: String, how: UnnamedDelete| {
             let finding = Finding::UndeclaredDelete { param, how, at: stmt.span };
             if !found.contains(&finding) {
                 found.push(finding);
             }
         };
-        // A rack that leaves for another task was the caller's to give: it
-        // came by `take` or the body made it, so no parameter has to say
-        // `deleting` for it.
+        match &stmt.kind {
+            // `h.r = Rack.new()` frees the rack it replaces.
+            MirStmtKind::ReleaseSlot { addr, ty: slot, .. } if program.edges.holds_rack(slot) => {
+                if let Some(param) = undeclared(*addr) {
+                    report(param.clone(), UnnamedDelete::Replaced(param));
+                }
+                continue;
+            }
+            MirStmtKind::Drop { local } => {
+                if let Some(param) = taken_from(*local) {
+                    let name = frame.name_of(*local).unwrap_or_else(|| param.clone());
+                    report(param, UnnamedDelete::Freed(name));
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let MirStmtKind::Call { func: f, args, .. } = &stmt.kind else { continue };
+        let arg = |i: usize| args.get(i).and_then(uses::operand_local);
+        let taken_arg = |i: usize| arg(i).and_then(|l| Some((l, taken_from(l)?)));
+        let named = |l: LocalId, param: &String| frame.name_of(l).unwrap_or_else(|| param.clone());
+        // A rack that leaves for another task was the caller's to give when
+        // it came by `take` or the body made it; one taken out of a
+        // parameter's field was not.
         if matches!(f.nodes_gone, Some(crate::NodesGone::Left(_))) {
+            for (l, param) in (0..args.len()).filter_map(taken_arg) {
+                report(param.clone(), UnnamedDelete::Sent(named(l, &param)));
+            }
             continue;
+        }
+        for (i, (l, param)) in (0..args.len()).filter_map(|i| Some((i, taken_arg(i)?))) {
+            if f.shape.is_none() && keeps_arg(modes, f, i) && program.rack_flow.frees(&f.name, i) == Some(true) {
+                report(param.clone(), UnnamedDelete::Freed(named(l, &param)));
+            }
         }
         if f.nodes_gone.is_some() || f.shape.is_some_and(|s| s.empties()) {
             if let Some(param) = arg(0).filter(|&r| f.nodes_gone.is_some() || is_rack(r)).and_then(undeclared) {

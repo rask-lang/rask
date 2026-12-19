@@ -3161,19 +3161,6 @@ impl<'a> MirLowerer<'a> {
     }
 
     fn lower_tuple_destructure(&mut self, names: &[String], init: &Expr) -> Result<(), LoweringError> {
-        // Channel.buffered()/unbuffered() returns a raw channel pointer in
-        // codegen, not a (Sender, Receiver) tuple. Emit channel_tx/channel_rx
-        // calls to extract the handles instead of field extraction.
-        let is_channel_create = match &init.kind {
-            ExprKind::MethodCall { object, method, .. } => {
-                if let Some(type_name) = object.name() {
-                    let base = type_name;
-                    base == "Channel" && (method == "buffered" || method == "unbuffered")
-                } else { false }
-            }
-            _ => false,
-        };
-
         // `let (a, b) = t` on a tuple that isn't Copy takes each part out of
         // `t`'s own slot below, so `t` itself is read in place. Read as a move
         // (a `mutate` parameter's or an addressed variable's), the whole
@@ -3201,8 +3188,7 @@ impl<'a> MirLowerer<'a> {
             }
             None => self.lower_expr(init)?,
         };
-        // Extract tuple element types from type checker for type prefix tracking.
-        // e.g. Channel<T>.buffered() → (Sender<T>, Receiver<T>)
+        // The checker's element types, for what each name owes.
         let tuple_elems: Option<Vec<rask_types::Type>> =
             self.ctx.lookup_raw_type(init.id).and_then(|ty| {
                 if let rask_types::Type::Tuple(elems) = &*ty {
@@ -3237,7 +3223,13 @@ impl<'a> MirLowerer<'a> {
         // parts as `let vv = val.1` does. So does a name holding a view
         // (`let e = v[0]`, `if v.get(0)? as e`): the element is the
         // collection's.
-        let takes_parts = matches!(&init.kind, ExprKind::Ident(n) if self.locals.get(n).is_some_and(|(l, _)| !self.builder.reads_elsewhere(*l)))
+        // A tuple a call just handed back is this frame's as much as a named
+        // one, and nobody else will read it: each name takes its part too.
+        // Read as field copies, every name stood for the same temporary, and
+        // a task borrowing `rx` clashed with `tx` used beside it (#2319).
+        let fresh = matches!(&init.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) && !borrowed;
+        let takes_parts = (fresh
+            || matches!(&init.kind, ExprKind::Ident(n) if self.locals.get(n).is_some_and(|(l, _)| !self.builder.reads_elsewhere(*l))))
             && matches!(&init_mir_ty, MirType::Tuple(_))
             && matches!(&init_op, MirOperand::Local(l) if !self.builder.reads_elsewhere(*l))
             && tuple_elems.as_ref().is_some_and(|_| {
@@ -3251,32 +3243,21 @@ impl<'a> MirLowerer<'a> {
         };
         // The tuple's own slot: reading `t` made a copy of its bytes, and a
         // take through the copy would zero the copy, not `t`.
-        let tuple_slot = match &init.kind {
-            ExprKind::Ident(name) if takes_parts => self.locals.get(name).map(|(l, _)| *l),
+        let tuple_slot = match (&init.kind, &init_op) {
+            (ExprKind::Ident(name), _) if takes_parts => self.locals.get(name).map(|(l, _)| *l),
+            (_, MirOperand::Local(l)) if takes_parts => Some(*l),
             _ => None,
         };
 
         for (i, name) in names.iter().enumerate() {
-            let elem_ty = if is_channel_create {
-                super::channel_half_ty(if i == 0 { "rask_channel_get_tx" } else { "rask_channel_get_rx" })
-            } else {
-                mir_elem_types.as_ref()
-                    .and_then(|elems| elems.get(i).cloned())
-                    .or_else(|| self.lookup_expr_type(init))
-                    .unwrap_or_else(|| crate::fallback::unknown_type("lower/stmt:1285"))
-            };
+            let elem_ty = mir_elem_types.as_ref()
+                .and_then(|elems| elems.get(i).cloned())
+                .or_else(|| self.lookup_expr_type(init))
+                .unwrap_or_else(|| crate::fallback::unknown_type("lower/stmt:1285"));
             let local_id = self.builder.alloc_local(name.clone(), elem_ty.clone());
             self.locals.insert(name.clone(), (local_id, elem_ty.clone()));
 
-            if is_channel_create && names.len() == 2 {
-                // Extract tx (index 0) or rx (index 1) from the raw channel ptr.
-                let extract_fn = if i == 0 { "rask_channel_get_tx" } else { "rask_channel_get_rx" };
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-                    dst: Some(local_id),
-                    func: super::channel_half(extract_fn),
-                    args: vec![init_op.clone()],
-                }));
-            } else if let (true, Some(&offset), Some(base)) =
+            if let (true, Some(&offset), Some(base)) =
                 (takes_parts, part_offsets.get(i), tuple_slot)
             {
                 let part_is_copy = tuple_elems
@@ -3286,11 +3267,17 @@ impl<'a> MirLowerer<'a> {
                 if part_is_copy {
                     let rvalue = self.tuple_part(init_op.clone(), mir_elem_types.as_deref().unwrap_or(&[]), i);
                     self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst: local_id, rvalue }));
-                    if let Some(elem) = tuple_elems.as_ref().and_then(|e| e.get(i)) {
-                        self.retain_bound_copy(local_id, elem);
+                    if !fresh {
+                        if let Some(elem) = tuple_elems.as_ref().and_then(|e| e.get(i)) {
+                            self.retain_bound_copy(local_id, elem);
+                        }
                     }
-                } else if let ExprKind::Ident(tuple) = &init.kind {
-                    self.take_part(local_id, base, offset, vec![i as u32], &elem_ty, format!("{tuple}.{i}"), init.span);
+                } else {
+                    let path = match &init.kind {
+                        ExprKind::Ident(tuple) => format!("{tuple}.{i}"),
+                        _ => name.clone(),
+                    };
+                    self.take_part(local_id, base, offset, vec![i as u32], &elem_ty, path, init.span);
                 }
             } else {
                 let rvalue = self.tuple_part(init_op.clone(), mir_elem_types.as_deref().unwrap_or(&[]), i);
@@ -3318,7 +3305,7 @@ impl<'a> MirLowerer<'a> {
         }
         // `let (req, responder) = try server.accept()`: each name holding
         // a resource owes its consume, as if bound on its own.
-        if let (false, Some(elems)) = (is_channel_create, &tuple_elems) {
+        if let Some(elems) = &tuple_elems {
             let bound: Vec<(String, rask_types::Type)> = names
                 .iter()
                 .zip(elems)

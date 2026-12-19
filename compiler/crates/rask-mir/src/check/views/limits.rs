@@ -318,8 +318,13 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
                         }
                         // A Copy argument hands the callee a copy of its own,
                         // which nothing the call answers can point back at:
-                        // `make(k)` with `k: i64` is limited to nothing.
-                        if let Some(r) = root(*a).filter(|r| link || func.moving_locals.contains_key(r)) {
+                        // `make(k)` with `k: i64` is limited to nothing. A
+                        // `mutate` argument hands it the variable itself,
+                        // whatever its type: `counter(mutate v)` answers a
+                        // closure pointing at `v` (#2343).
+                        let lent_itself = callee.shape.is_none()
+                            && modes.get(&callee.name).is_some_and(|m| m.get(j) == Some(&ParamMode::Mutate));
+                        if let Some(r) = root(*a).filter(|r| link || lent_itself || func.moving_locals.contains_key(r)) {
                             from.insert((r, link, None));
                         }
                     }
@@ -453,7 +458,12 @@ pub(super) fn check(frame: &Frame, modes: &Modes) -> Vec<Finding> {
             step(&mut state.limits, &stmt.kind);
             carry(&mut state, &stmt.kind);
         }
-        let MirTerminatorKind::Return { value: Some(MirOperand::Local(v)) } = &b.terminator.kind else { continue };
+        // A function with an `ensure` returns through its cleanup chain.
+        let (MirTerminatorKind::Return { value: Some(MirOperand::Local(v)) }
+        | MirTerminatorKind::CleanupReturn { value: Some(MirOperand::Local(v)), .. }) = &b.terminator.kind
+        else {
+            continue;
+        };
         let leaves_with = carried(&state.carries, *v);
         for (limit, link, via) in of(&state.limits, *v) {
             let value = via.filter(|_| link).or_else(|| root(*v)).filter(|r| *r != limit);

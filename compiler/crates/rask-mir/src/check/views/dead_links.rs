@@ -19,7 +19,7 @@
 //! println("{b.name}")     // E0328: `b` names a deleted node
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::deleting::Links;
 use super::graph::Edges;
@@ -58,17 +58,49 @@ type State = HashMap<LocalId, Death>;
 pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Finding> {
     let func = frame.func;
     let is_link = |l: LocalId| func.local_ty(l).is_some_and(|t| t.as_link().is_some());
-    let links: Vec<LocalId> = func.locals.iter().map(|l| l.id).filter(|&l| is_link(l)).collect();
-    if links.is_empty() || func.blocks.is_empty() {
+    // A tuple or array holding a required link (`let t = (a, 5)`) holds a
+    // local link: the rack can't null it, so it dies as the link does.
+    let held_nodes = |l: LocalId| func.local_ty(l).map(|t| program.edges.required_links(t)).unwrap_or_default();
+    let is_holder = |l: LocalId| !held_nodes(l).is_empty();
+    let nodes_of = |l: LocalId| match func.local_ty(l).and_then(|t| t.as_link()) {
+        Some(node) => vec![node],
+        None => held_nodes(l),
+    };
+    if func.blocks.is_empty() || !func.locals.iter().any(|l| is_link(l.id) || is_holder(l.id)) {
         return Vec::new();
     }
     let known = Links::of(frame);
+    // A holder built here dies with the links stored into it. One whose
+    // links came some other way (a call's result, a parameter, a holder
+    // stored inside it) is a link this body can't vouch for.
+    let parts = holder_parts(frame, &known, &is_link, &is_holder);
+    let links: Vec<LocalId> = func
+        .locals
+        .iter()
+        .map(|l| l.id)
+        .filter(|&l| is_link(l) || (is_holder(l) && !parts.contains_key(&l)))
+        .collect();
     let rack = |l: LocalId| match func.local_ty(l) {
         Some(MirType::Container(ContainerKind::Rack(node))) => Some(*node),
         _ => None,
     };
     let is_rack = |l: LocalId| rack(l).is_some();
-    let holds_rack = |l: LocalId| func.local_ty(l).is_some_and(|t| program.edges.holds_rack(t));
+    // An `any I` box's type doesn't say what it holds, but one built here
+    // from a value holding racks holds them (#2317).
+    let boxed_racks: HashSet<LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::InterfaceBox { dst, value, .. } => uses::operand_local(value)
+                .filter(|&v| func.local_ty(v).is_some_and(|t| program.edges.holds_rack(t)))
+                .map(|_| *dst),
+            _ => None,
+        })
+        .collect();
+    let holds_rack = |l: LocalId| {
+        func.local_ty(l).is_some_and(|t| program.edges.holds_rack(t)) || boxed_racks.contains(&known.root(l))
+    };
 
     // A delete naming `victim` kills the links with its origin and revokes
     // those this body can't vouch for.
@@ -92,7 +124,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     let of_nodes = |nodes: Option<&[crate::StructLayoutId]>, how: LinkLoss| match nodes {
         Some(ns) => links
             .iter()
-            .filter(|&&l| func.local_ty(l).and_then(|t| t.as_link()).is_some_and(|sid| ns.contains(&sid)))
+            .filter(|&&l| nodes_of(l).iter().any(|n| ns.contains(n)))
             .map(|&l| (l, how))
             .collect::<Vec<_>>(),
         None => every(how),
@@ -142,8 +174,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
             .iter()
             .copied()
             .filter(|&l| {
-                let node = func.local_ty(l).and_then(|t| t.as_link());
-                if !nodes.is_empty() && !nodes.contains(&None) && !node.is_some_and(|n| nodes.contains(&Some(n))) {
+                if !nodes.is_empty() && !nodes.contains(&None) && !nodes_of(l).iter().any(|&n| nodes.contains(&Some(n))) {
                     return false;
                 }
                 if known.rack_home(l) == Some(gone) {
@@ -217,15 +248,44 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
     };
 
-    let run = |bi: usize, state: &mut State, report: &mut dyn FnMut(LocalId, Span, Death)| {
+    // A holder built here dies with the first of its links a statement kills.
+    let kills = |stmt: &MirStmt| -> Vec<(LocalId, LinkLoss)> {
+        let mut killed = kills(stmt);
+        for (&h, ps) in &parts {
+            if let Some(&(_, how)) = killed.iter().find(|(l, _)| ps.contains(l)) {
+                killed.push((h, how));
+            }
+        }
+        killed
+    };
+
+    // A dead holder is read when a link comes out of it, or when it goes,
+    // whole, where that may happen. Copying it copies its death; releasing
+    // it or reading its other parts follows no link.
+    let read_through = |stmt: &MirStmt, h: LocalId| -> Option<Option<u32>> {
+        match &stmt.kind {
+            MirStmtKind::Assign { dst, rvalue: MirRValue::Field { base: MirOperand::Local(b), field_index, .. } } if *b == h => {
+                (is_link(*dst) || is_holder(*dst)).then_some(Some(*field_index))
+            }
+            MirStmtKind::Assign { dst, rvalue: MirRValue::ArrayIndex { base: MirOperand::Local(b), .. } } if *b == h => {
+                (is_link(*dst) || is_holder(*dst)).then_some(None)
+            }
+            MirStmtKind::Call { func: f, .. } if !f.runtime => Some(None),
+            MirStmtKind::ClosureCall { .. } | MirStmtKind::InterfaceCall { .. } => Some(None),
+            _ => None,
+        }
+    };
+
+    let run = |bi: usize, state: &mut State, report: &mut dyn FnMut(LocalId, Span, Death, Option<u32>)| {
         let block = &func.blocks[bi];
         for stmt in &block.statements {
             // A closure holding a dead link may be released or copied;
             // only calling it, or handing it on, follows the link.
             let copied = match &stmt.kind {
-                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(s)) } => {
-                    state.get(s).filter(|d| matches!(d.through, Some(Through::Captured { .. }))).map(|&d| (*dst, d))
-                }
+                MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(s)) } => state
+                    .get(s)
+                    .filter(|d| matches!(d.through, Some(Through::Captured { .. })) || is_holder(*s))
+                    .map(|&d| (*dst, d)),
                 _ => None,
             };
             let releases = matches!(
@@ -237,7 +297,13 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
                     if d.through.is_some() && (copied.is_some() || releases) {
                         continue;
                     }
-                    report(l, stmt.span, d);
+                    if is_holder(l) {
+                        if let Some(part) = read_through(stmt, l) {
+                            report(l, stmt.span, d, part);
+                        }
+                        continue;
+                    }
+                    report(l, stmt.span, d, None);
                 }
             }
             if let Some(d) = uses::stmt_def(stmt) {
@@ -271,7 +337,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         }
         for l in uses::terminator_uses(&block.terminator) {
             if let Some(&d) = state.get(&l) {
-                report(l, block.terminator.span, d);
+                report(l, block.terminator.span, d, None);
             }
         }
     };
@@ -283,7 +349,7 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     while let Some(b) = work.pop() {
         let bi = index[&b];
         let mut state = entry[bi].clone().unwrap_or_default();
-        run(bi, &mut state, &mut |_, _, _| {});
+        run(bi, &mut state, &mut |_, _, _, _| {});
         for s in cfg::successors(&func.blocks[bi].terminator) {
             let Some(&si) = index.get(&s) else { continue };
             let changed = match &mut entry[si] {
@@ -304,10 +370,14 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
     for (bi, e) in entry.iter().enumerate() {
         let Some(e) = e else { continue };
         let mut state = e.clone();
-        run(bi, &mut state, &mut |l, used, d| {
+        run(bi, &mut state, &mut |l, used, d, part| {
             // Only a variable the program named; a temporary copied out of
             // one is read through that name first.
             let Some(name) = frame.name_of(l) else { return };
+            let name = match (part, func.local_ty(l)) {
+                (Some(i), Some(MirType::Tuple(_))) => format!("{name}.{i}"),
+                _ => name,
+            };
             if reported.contains(&(l, d.at)) {
                 return;
             }
@@ -335,6 +405,55 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         });
     }
     found
+}
+
+/// The links stored into each holder built here (`zero_aggregate`, then
+/// stores), by every local that is a copy of it. A holder missing here got
+/// its links some other way.
+fn holder_parts(
+    frame: &Frame,
+    known: &Links,
+    is_link: &dyn Fn(LocalId) -> bool,
+    is_holder: &dyn Fn(LocalId) -> bool,
+) -> HashMap<LocalId, Vec<LocalId>> {
+    let func = frame.func;
+    let stmts = || func.blocks.iter().flat_map(|b| &b.statements);
+    let mut built: HashMap<LocalId, Option<Vec<LocalId>>> = stmts()
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::ZeroAggregate { local } if is_holder(*local) => Some((known.root(*local), Some(Vec::new()))),
+            _ => None,
+        })
+        .collect();
+    for s in stmts() {
+        let (into, value) = match &s.kind {
+            MirStmtKind::Store { addr, value, .. } => (known.root(frame.place(*addr).root), value),
+            MirStmtKind::ArrayStore { base, value, .. } => (known.root(frame.place(*base).root), value),
+            _ => {
+                // Defined other than by copying: its links aren't the ones stored.
+                if let Some(d) = uses::stmt_def(s) {
+                    let copy = matches!(&s.kind, MirStmtKind::Assign { rvalue: MirRValue::Use(MirOperand::Local(_)), .. })
+                        && frame.copied_from.contains_key(&d);
+                    if !copy {
+                        if let Some(entry) = built.get_mut(&d) {
+                            *entry = None;
+                        }
+                    }
+                }
+                continue;
+            }
+        };
+        let Some(entry @ Some(_)) = built.get_mut(&into) else { continue };
+        match uses::operand_local(value) {
+            Some(v) if is_link(v) => entry.iter_mut().for_each(|parts| parts.push(v)),
+            Some(v) if is_holder(v) => *entry = None,
+            _ => {}
+        }
+    }
+    func.locals
+        .iter()
+        .filter(|l| is_holder(l.id))
+        .filter_map(|l| Some((l.id, built.get(&known.root(l.id))?.clone()?)))
+        .collect()
 }
 
 /// What a statement deletes.

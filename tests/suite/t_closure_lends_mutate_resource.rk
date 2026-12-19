@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure returned from a function borrows a `mutate` resource parameter:
+// the caller still owns it and closes it (mem.closures/CM3, #2343).
+import sequence.Sequence
+
+@resource
+struct Conn {
+    public reads: i64
+}
+
+extend Conn {
+    public func read(mutate self) -> i64 {
+        self.reads += 1
+        return self.reads
+    }
+
+    public func close(take self) -> i64 {
+        return self.reads
+    }
+}
+
+func reader(mutate c: Conn) -> func() -> i64 {
+    return || c.read()
+}
+
+func lines(mutate c: Conn) -> Sequence<i64> {
+    return |emit| {
+        if !emit(c.read()) {
+            return
+        }
+        emit(c.read())
+        return
+    }
+}
+
+test "a returned closure reads through the caller's resource" {
+    mut c = Conn(reads: 0)
+    ensure c.close()
+    let r = reader(mutate c)
+    assert r() == 1
+    assert r() == 2
+    assert c.reads == 2
+}
+
+test "a sequence over a mutate resource, closed by an ensure" {
+    mut c = Conn(reads: 10)
+    ensure c.close()
+    mut total = 0
+    for n in lines(mutate c) {
+        total += n
+    }
+    assert total == 23
+}

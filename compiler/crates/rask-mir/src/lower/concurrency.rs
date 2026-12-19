@@ -709,7 +709,7 @@ impl<'a> MirLowerer<'a> {
                     let leaves = self
                         .ctx
                         .lookup_raw_type(value.id)
-                        .filter(|t| self.ctx.type_defs.holds_rack(t))
+                        .filter(|t| self.carries_nodes(t))
                         .map(|t| self.left_nodes(&[&t]));
                     let (value, value_ty) = self.lower_expr(value)?;
                     // The runtime copies the element out of a buffer, at the
@@ -735,6 +735,25 @@ impl<'a> MirLowerer<'a> {
                 SelectArmKind::Default => default_arm = Some(i),
             }
         }
+
+        // A send arm that didn't fire still owns its payload: the select
+        // took it from the caller, and nothing else will release it. The
+        // checker moves a value into one arm only, so each buffer holds a
+        // value of its own.
+        let unsent: Vec<(usize, crate::LocalId)> = probes
+            .iter()
+            .filter_map(|p| match p {
+                Probe::Send { buf, arm, .. } => Some((*arm, *buf)),
+                Probe::Recv { .. } => None,
+            })
+            .collect();
+        let drop_unsent = |this: &mut Self, fired: Option<usize>| {
+            for &(arm, buf) in &unsent {
+                if Some(arm) != fired {
+                    this.builder.push_stmt(MirStmt::dummy(MirStmtKind::Drop { local: buf }));
+                }
+            }
+        };
 
         let merge_block = self.builder.create_block();
         let poll_block = self.builder.create_block();
@@ -971,6 +990,7 @@ impl<'a> MirLowerer<'a> {
             };
             for (block, variant) in [(all_closed, "Closed"), (cancelled_block, "Cancelled")] {
                 self.builder.switch_to_block(block);
+                drop_unsent(self, None);
                 self.store_select_err(result_local, sel_ty, variant)?;
                 self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
                     target: merge_block,
@@ -981,6 +1001,7 @@ impl<'a> MirLowerer<'a> {
         // Arm bodies. A receive arm binds its value from the probe's buffer.
         for (i, arm) in arms.iter().enumerate() {
             self.builder.switch_to_block(arm_blocks[i]);
+            drop_unsent(self, Some(i));
             if let Some(Probe::Recv { buf, elem, binding, .. }) =
                 probes.iter().find(|p| matches!(p, Probe::Recv { arm, .. } if *arm == i))
             {

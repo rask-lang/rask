@@ -21,7 +21,31 @@ func returns_a_borrowed_result() -> func(i64) -> i64 {
     return make(v)
 }
 
+func counter(mutate v: Vec<i64>) -> func() -> i64 {
+    return || {
+        v.push(1)
+        return v.len().wrap<i64>()
+    }
+}
+
+// ERROR: a `mutate` argument limits the result the same way [E0862]
+func returns_a_mutated_result() -> func() -> i64 {
+    mut v: Vec<i64> = Vec.new()
+    return counter(mutate v)
+}
+
+// ERROR: a return through an `ensure` is checked too [E0862]
+func returns_past_an_ensure() -> func() -> i64 {
+    mut v: Vec<i64> = Vec.new()
+    ensure v.clear()
+    return counter(mutate v)
+}
+
 func main() {
     let f = returns_a_borrowed_result()
     println("{f(1)}")
+    let g = returns_a_mutated_result()
+    println("{g()}")
+    let h = returns_past_an_ensure()
+    println("{h()}")
 }

@@ -349,7 +349,8 @@ void rask_owned_retain(char *elem, int32_t entry) {
         // copies element bytes and a box's element is a pointer, so without
         // this the second release would free one block twice. Copying the value
         // instead would mean copying whatever it holds, and Rask doesn't deep
-        // clone implicitly — so `boxes.clone()` shares its boxes.
+        // clone implicitly — so `boxes.skip(1).to_vec()` shares its boxes.
+        // `boxes.clone()` is refused by the checker (E0965, #2318).
         default:
             break;
     }

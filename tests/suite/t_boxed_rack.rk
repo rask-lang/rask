@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A rack inside an `any I` box goes where the box goes; links into other
+// racks are untouched (#2317).
+import memory.Rack
+import async.{Channel}
+
+struct Conn { public fd: i64, public name: string }
+
+struct Other { public x: i64 }
+
+struct World { public conns: Rack<Conn> }
+
+interface Sized {
+    func size(self) -> i64
+}
+
+World implements Sized {}
+
+extend World {
+    public func size(self) -> i64 {
+        return self.conns.len().to<i64>()!
+    }
+}
+
+test "a box used in place keeps its rack's links alive" {
+    mut w = World(conns: Rack.new())
+    let c = w.conns.insert(Conn(fd: 7, name: "seven-seven-seven-seven"))
+    let b: any Sized = w
+    assert b.size() == 1
+    assert c.fd == 7
+    assert c.name == "seven-seven-seven-seven"
+}
+
+test "sending a box leaves links into an unrelated rack alive" {
+    mut w = World(conns: Rack.new())
+    w.conns.insert(Conn(fd: 7, name: "seven-seven-seven-seven"))
+    mut o: Rack<Other> = Rack.new()
+    let k = o.insert(Other(x: 5))
+    let b: any Sized = w
+    mut got_size = 0
+    using Multitasking {
+        let (tx, rx) = Channel<any Sized>.buffered(1)
+        tx.send(b) catch _ => {}
+        let h = spawn { let got = rx.receive() catch _ => return 0; return got.size() }
+        got_size = h.join() catch _ => -1
+    }
+    assert got_size == 1
+    assert k.x == 5
+}

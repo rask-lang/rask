@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A channel pair is an ordinary `(Sender<T>, Receiver<T>)` tuple: a generic
+// function can hand one back, `.0`/`.1` read it, and a task can borrow one
+// end while the code beside it uses the other (#2319).
+import async.{Channel, Sender, Receiver}
+
+func make_chan<T>() -> (Sender<T>, Receiver<T>) {
+    return Channel<T>.buffered(4)
+}
+
+struct Pipe {
+    tx: Sender<i64>
+    rx: Receiver<i64>
+}
+
+test "a generic function returns a channel pair" {
+    using Multitasking {
+        let (tx, rx) = make_chan<i64>()
+        tx.send(5)!
+        assert rx.receive()! == 5
+    }
+}
+
+test "a pair kept whole is read by field" {
+    using Multitasking {
+        let p = make_chan<string>()
+        p.0.send("hi")!
+        assert p.1.receive()! == "hi"
+        let _unused = Channel<i64>.unbuffered()
+    }
+}
+
+test "the ends of a pair move into a struct" {
+    using Multitasking {
+        let (tx, rx) = Channel<i64>.buffered(2)
+        let pipe = Pipe(tx: tx, rx: rx)
+        pipe.tx.send(9)!
+        assert pipe.rx.receive()! == 9
+    }
+}
+
+func two() -> (Vec<i64>, Vec<i64>) {
+    return (Vec.new(), Vec.new())
+}
+
+
+func eat(take v: Vec<i64>) -> i64 {
+    return v.len().to<i64>()!
+}
+
+test "a task borrows one part of a returned tuple while the other is handed on" {
+    using Multitasking {
+        let (a, b) = two()
+        let w = spawn {
+            return b.len()
+        }
+        let n = eat(a)
+        assert w.join()! == 0
+        assert n == 0
+    }
+}
