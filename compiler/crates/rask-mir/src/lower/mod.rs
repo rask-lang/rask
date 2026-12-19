@@ -13,6 +13,7 @@ mod match_lower;
 mod result_path;
 mod runtime_args;
 mod stmt;
+pub(crate) use stmt::{is_runtime_handle, mutate_param_by_pointer};
 
 use crate::FieldAccess;
 use crate::operand::Mint;
