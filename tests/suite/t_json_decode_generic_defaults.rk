@@ -12,6 +12,11 @@ struct Outer<T> {
     kids: Vec<Pair<T>>
 }
 
+struct Wrapped<T> {
+    value: T
+    label: string = "none"
+}
+
 struct Plain {
     name: string
     n: i64 = 3
@@ -27,6 +32,17 @@ test "an instance decoded directly" {
     let p = try json.decode<Pair<f64>>("\{\"value\":1.5\}")
     assert p.count == 7
     assert p.value == 1.5
+}
+
+// `Pair<i64>` lays out like `Pair<T>` and shares its layout, which carries
+// the declaration's key; the defaults are filed under the instance's.
+test "an instance that shares its declaration's layout" {
+    let p = try json.decode<Pair<i64>>("\{\"value\":5\}")
+    assert p.count == 7
+    assert p.value == 5
+    let w = try json.decode<Wrapped<i64>>("\{\"value\":2\}")
+    assert w.label == "none"
+    assert w.value == 2
 }
 
 test "a plain struct still fills its default" {

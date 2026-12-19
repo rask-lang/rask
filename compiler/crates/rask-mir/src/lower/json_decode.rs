@@ -355,7 +355,10 @@ impl<'a> MirLowerer<'a> {
             self.emit_enum_shape(index, mir, purpose)
         } else {
             match self.struct_layout_of(ty) {
-                Some(layout) => self.emit_struct_shape(&layout, mir, purpose),
+                Some(layout) => {
+                    let layout = self.struct_layout_at(ty, layout);
+                    self.emit_struct_shape(&layout, mir, purpose)
+                }
                 None => None,
             }
         };
@@ -875,6 +878,29 @@ impl<'a> MirLowerer<'a> {
         match args.get(index)? {
             GenericArg::Type(t) => Some(t.as_ref().clone()),
         }
+    }
+
+    /// `layout` read as the instance `ty` names. An instance that lays out
+    /// like its declaration shares the declaration's layout, whose fields
+    /// say `T` and whose key names no arguments; the decoder needs the
+    /// fields at these arguments, and the instance's own field defaults,
+    /// which mono files under the instance's key (#2375).
+    fn struct_layout_at(&self, ty: &Type, mut layout: StructLayout) -> StructLayout {
+        let Type::Generic { base, args } = ty else { return layout };
+        let args: Vec<Type> = args.iter().map(|GenericArg::Type(t)| t.as_ref().clone()).collect();
+        let instance = rask_layout::LayoutKey::instance(*base, args);
+        if layout.key.as_ref() == Some(&instance) {
+            return layout;
+        }
+        if let Some(def) = self.ctx.type_defs.get(*base) {
+            let subst: std::collections::HashMap<&str, &Type> =
+                def.type_params().iter().map(String::as_str).zip(instance.args.iter()).collect();
+            for field in &mut layout.fields {
+                field.ty = rask_layout::substitute_inside(&field.ty, &subst);
+            }
+        }
+        layout.key = Some(instance);
+        layout
     }
 
     pub(super) fn struct_layout_of(&self, ty: &Type) -> Option<StructLayout> {
