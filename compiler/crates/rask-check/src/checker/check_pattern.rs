@@ -67,6 +67,7 @@ pub(super) fn normalize_type(ty: &Type, types: &TypeTable) -> Type {
             ret: Box::new(normalize_type(ret, types)),
         },
         Type::Union(variants) => Type::Union(variants.iter().map(|v| normalize_type(v, types)).collect()),
+        t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| normalize_type(a, types)),
         _ => ty.clone(),
     }
 }

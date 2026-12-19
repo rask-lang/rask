@@ -215,6 +215,10 @@ pub enum Type {
         /// and the stdlib's are two interfaces with one name (#1426). `None`
         /// for one the compiler provides without a declaration.
         decl: Option<TypeId>,
+        /// A generic interface's arguments: `any Render<Html>` and
+        /// `any Render<Text>` are two types, each boxing a different
+        /// conformance. Empty for an interface without parameters.
+        args: Vec<Type>,
     },
     /// Never type (for return, panic, etc.)
     Never,
@@ -248,6 +252,31 @@ impl Type {
 }
 
 impl Type {
+    /// `any I<args>` rebuilt with each argument mapped; `None` when `f`
+    /// refuses one. Any other type comes back as it is.
+    pub fn try_map_interface_args(&self, mut f: impl FnMut(&Type) -> Option<Type>) -> Option<Type> {
+        match self {
+            Type::InterfaceObject { interface_name, decl, args } => Some(Type::InterfaceObject {
+                interface_name: interface_name.clone(),
+                decl: *decl,
+                args: args.iter().map(&mut f).collect::<Option<_>>()?,
+            }),
+            other => Some(other.clone()),
+        }
+    }
+
+    /// `any I<args>` rebuilt with each argument mapped.
+    pub fn map_interface_args(&self, mut f: impl FnMut(&Type) -> Type) -> Type {
+        match self {
+            Type::InterfaceObject { interface_name, decl, args } => Type::InterfaceObject {
+                interface_name: interface_name.clone(),
+                decl: *decl,
+                args: args.iter().map(&mut f).collect(),
+            },
+            other => other.clone(),
+        }
+    }
+
     /// `T`, if this is a `Heap<T>`.
     ///
     /// HP5 says `Heap<T>` behaves as `T` wherever one is expected. Every place
@@ -499,9 +528,10 @@ impl Type {
             },
             Type::Union(members) => TypeExpr::Union(members.iter().map(Type::to_type_expr).collect()),
             Type::RawPtr(inner) => TypeExpr::RawPtr(Box::new(inner.to_type_expr())),
-            Type::InterfaceObject { interface_name, .. } => {
-                TypeExpr::Any(Box::new(TypeExpr::named(interface_name.clone())))
-            }
+            Type::InterfaceObject { interface_name, args, .. } => TypeExpr::Any(Box::new(TypeExpr::Named {
+                path: vec![interface_name.clone()],
+                args: args.iter().map(Type::to_type_expr).collect(),
+            })),
             Type::Never => TypeExpr::NoReturn,
             other => TypeExpr::named(other.to_string()),
         }
@@ -584,7 +614,14 @@ impl fmt::Display for Type {
             Type::RawPtr(inner) if matches!(**inner, Type::Result { .. }) => write!(f, "*({})", inner),
             Type::RawPtr(inner) => write!(f, "*{}", inner),
             Type::SimdVector { elem, lanes } => write!(f, "{}x{}", elem, lanes),
-            Type::InterfaceObject { interface_name, .. } => write!(f, "any {}", interface_name),
+            Type::InterfaceObject { interface_name, args, .. } => {
+                write!(f, "any {}", interface_name)?;
+                if !args.is_empty() {
+                    let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+                    write!(f, "<{}>", args.join(", "))?;
+                }
+                Ok(())
+            }
             Type::Assoc { base, name } => write!(f, "{}.{}", base, name),
             Type::Var(_) => write!(f, "_"),
             Type::Never => write!(f, "noreturn"),

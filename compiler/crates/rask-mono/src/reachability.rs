@@ -548,7 +548,7 @@ impl<'a> Monomorphizer<'a> {
             // No body is left empty, and codegen reports the slot by name.
             let Some(qualified) = typed
                 .types
-                .method_body(ty, &method, boxed.package.as_deref())
+                .boxed_method_body(ty, &method, boxed)
                 .and_then(|decl| self.symbols.by_decl.get(&decl).cloned())
             else {
                 slots.push(crate::VTableSlot { method, symbol: String::new() });

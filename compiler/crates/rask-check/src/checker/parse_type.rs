@@ -150,7 +150,12 @@ pub fn resolve_type_expr(ty: &TypeExpr, types: &TypeTable) -> Result<Type, TypeE
                     span: Span::new(0, 0),
                 });
             }
-            Ok(types.interface_object_written(inner))
+            let written_args = inner
+                .args()
+                .iter()
+                .map(|a| resolve_type_expr(a, types))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(types.interface_object_written(inner, written_args))
         }
         TypeExpr::Int(n) => Err(TypeError::GenericError(
             format!("`{}` is a value, not a type", n),

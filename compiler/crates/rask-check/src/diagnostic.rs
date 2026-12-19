@@ -2556,12 +2556,12 @@ impl ToDiagnostic for crate::TypeError {
                     Ctx::CopyBound => d
                         .with_fix("pass a type that copies (numbers, `bool`, `char`, `string`, an enum without payloads, or a type declared `@copies`), or have the function `take` its argument instead of requiring `Copy`")
                         .with_why("a struct or an enum with payloads copies only when it is declared `@copies`, and a tuple or array never does; `T: Copy` is what lets a function keep a copy of a value it only borrowed [mem.value/VS5]"),
-                    Ctx::InterfaceObjectCast => d
+                    Ctx::Boxing => d
                         .with_fix(format!(
                             "implement the interface before boxing:\n    {} implements {} {{ … }}",
                             ty, interface_name
                         ))
-                        .with_why("`as any Interface` builds a vtable from the concrete type's methods, so every method the interface declares has to be there [type.generics/G7]"),
+                        .with_why("a value boxed as `any Interface` carries a vtable built from its own type's methods, so its type has to implement the interface [type.generics/G7]"),
                 }
             }
 

@@ -2194,9 +2194,10 @@ pub enum IndexErrorKind {
 /// Where an interface requirement came from — drives the advice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InterfaceBoundContext {
-    /// `value as any Interface` — the box needs a vtable, so the concrete type has
-    /// to have the methods.
-    InterfaceObjectCast,
+    /// A value boxed as `any Interface`, by `as` or by filling a slot of that
+    /// type. The box needs a vtable, so the concrete type has to have the
+    /// methods.
+    Boxing,
     /// `f<T: Interface>(…)` at a call site — the type argument doesn't qualify.
     GenericBound,
     /// The same, for a type argument nobody can declare a conformance on — a

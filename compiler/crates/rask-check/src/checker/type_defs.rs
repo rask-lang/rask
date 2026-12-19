@@ -536,7 +536,7 @@ impl TypedProgram {
                 let Type::InterfaceObject { decl, .. } = self.0.interface_object(&name) else { return };
                 let symbol = self.0.interface_symbol(&name, decl);
                 if symbol != name {
-                    **inner = rask_ast::ty::TypeExpr::named(symbol);
+                    **inner = rask_ast::ty::TypeExpr::Named { path: vec![symbol], args: inner.args().to_vec() };
                 }
             }
         }
@@ -563,6 +563,11 @@ pub struct ErasedError {
 pub struct BoxedAs {
     pub interface: String,
     pub package: Option<String>,
+    /// The interface's declaration and arguments. A type conforming to
+    /// `Render<Html>` and `Render<Text>` has two `render` bodies; a box of
+    /// `any Render<Text>` takes the one whose `F` is `Text` (#1759).
+    pub decl: Option<TypeId>,
+    pub args: Vec<Type>,
 }
 
 /// Where an `extend` block's method is filed under a name of its own, and the

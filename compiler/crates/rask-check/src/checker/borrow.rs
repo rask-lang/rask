@@ -416,7 +416,7 @@ impl TypeChecker {
         }
 
         // `any Interface` values: the interface's own declared self mode is known.
-        if let Type::InterfaceObject { interface_name, decl } = &resolved {
+        if let Type::InterfaceObject { interface_name, decl, .. } = &resolved {
             let methods = crate::interfaces::InterfaceChecker::new(&self.types).interface_object_methods(interface_name, *decl);
             return Some(
                 methods

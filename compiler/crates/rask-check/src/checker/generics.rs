@@ -216,6 +216,7 @@ impl TypeChecker {
             Type::RawPtr(inner) => {
                 Type::RawPtr(Box::new(Self::substitute_type_params(inner, subst)))
             }
+            t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| Self::substitute_type_params(a, subst)),
             Type::Tuple(elems) => {
                 Type::Tuple(elems.iter().map(|e| Self::substitute_type_params(e, subst)).collect())
             }
@@ -278,6 +279,7 @@ impl TypeChecker {
                 err: Box::new(Self::map_projections(err, f)),
             },
             Type::RawPtr(inner) => Type::RawPtr(Box::new(Self::map_projections(inner, f))),
+            t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| Self::map_projections(a, f)),
             Type::Array { elem, len } => Type::Array { elem: Box::new(Self::map_projections(elem, f)), len: len.map(|t| Self::map_projections(t, f)), },
             Type::Tuple(elems) => Type::Tuple(elems.iter().map(|e| Self::map_projections(e, f)).collect()),
             Type::Union(elems) => Type::Union(elems.iter().map(|e| Self::map_projections(e, f)).collect()),
@@ -537,6 +539,7 @@ impl TypeChecker {
                 len: len.map(|t| self.freshen_free_type_params(t, seen)),
             },
             Type::RawPtr(inner) => Type::RawPtr(Box::new(self.freshen_free_type_params(inner, seen))),
+            t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| self.freshen_free_type_params(a, seen)),
             Type::UnresolvedGeneric { name, args } => Type::UnresolvedGeneric {
                 name: name.clone(),
                 args: args.iter().map(|a| self.freshen_generic_arg(a, seen)).collect(),

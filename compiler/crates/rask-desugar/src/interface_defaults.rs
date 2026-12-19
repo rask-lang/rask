@@ -78,23 +78,35 @@ pub(crate) fn inject(decls: &mut [Decl], stdlib: &[Decl]) -> Injected {
         stdlib_interfaces.get(bare).map(|i| (i, stdlib_params.get(bare), true))
     };
 
-    // Every method name each type already has, from anywhere: its own
-    // declaration and every `extend` block on it. A default is only inherited
-    // where the type says nothing — and "says nothing" has to mean across the
-    // whole type, not just the block that names the interface.
-    let mut owned: HashMap<String, HashSet<String>> = HashMap::new();
+    // Every method each type already has, and where: its own declaration or
+    // an `extend` block (`None`, which covers every conformance), or the block
+    // conforming to an interface (`Some(header)`). A default is inherited only
+    // where the type says nothing, across the whole type, not just the block
+    // naming the interface. One exception: `Render<Html>` and `Render<Text>`
+    // are two conformances, each with its own `render` and so its own copy of
+    // a default (type.generics/GT7, #1759).
+    let mut owned: HashMap<(String, String), Vec<Option<TypeExpr>>> = HashMap::new();
     for decl in decls.iter() {
-        let (ty, methods) = match &decl.kind {
-            DeclKind::Struct(s) => (s.name.to_string(), &s.methods),
-            DeclKind::Enum(e) => (e.name.to_string(), &e.methods),
-            DeclKind::Impl(i) => (i.target_ty.name().unwrap_or_default(), &i.methods),
+        let (ty, methods, header) = match &decl.kind {
+            DeclKind::Struct(s) => (s.name.to_string(), &s.methods, None),
+            DeclKind::Enum(e) => (e.name.to_string(), &e.methods, None),
+            DeclKind::Impl(i) => (i.target_ty.name().unwrap_or_default(), &i.methods, i.interface.clone()),
             _ => continue,
         };
-        let entry = owned.entry(ty).or_default();
         for m in methods {
-            entry.insert(m.name.clone());
+            owned.entry((ty.clone(), m.name.clone())).or_default().push(header.clone());
         }
     }
+    // Taken unless every block that has it conforms to the same interface as
+    // `header` at other arguments.
+    let taken = |owned: &HashMap<(String, String), Vec<Option<TypeExpr>>>, ty: &str, method: &str, header: &Option<TypeExpr>| {
+        owned.get(&(ty.to_string(), method.to_string())).is_some_and(|sites| {
+            sites.iter().any(|site| match (site, header) {
+                (Some(site), Some(header)) => site.name() != header.name() || site.args() == header.args(),
+                _ => true,
+            })
+        })
+    };
 
     let mut injected = Injected::new();
     for (decl_index, decl) in decls.iter_mut().enumerate() {
@@ -135,11 +147,10 @@ pub(crate) fn inject(decls: &mut [Decl], stdlib: &[Decl]) -> Injected {
         for (interface_name, from_stdlib, bindings) in &claimed {
             let Some(((_, defaults), _, _)) = find(interface_name, *from_stdlib) else { continue };
             for method in defaults {
-                let taken = owned.get(&target).is_some_and(|s| s.contains(&method.name));
-                if taken {
+                if taken(&owned, &target, &method.name, &block.interface) {
                     continue;
                 }
-                owned.entry(target.clone()).or_default().insert(method.name.clone());
+                owned.entry((target.clone(), method.name.clone())).or_default().push(block.interface.clone());
                 injected
                     .entry(decl_index)
                     .or_default()

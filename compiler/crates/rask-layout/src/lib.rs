@@ -3,8 +3,7 @@
 //! Memory layout: sizes, alignments and field offsets. The one size model;
 //! the checker's copy rule, monomorphization and the backends all read it.
 
-use rask_ast::ty::TypeExpr;
-use rask_types::{ArrayLen, FnParam, GenericArg, Type, TypeDef, TypeId};
+use rask_types::{ArrayLen, GenericArg, Type, TypeDef, TypeId};
 use std::collections::HashMap;
 
 mod shape;
@@ -90,6 +89,7 @@ pub fn settle(ty: &Type, unsolved: Unsolved, is_param: IsParam) -> Option<Type> 
         Type::Array { elem, len } => Type::Array { elem: Box::new(go(elem)?), len: len.map_opt(|t| go(t))? },
         Type::Result { ok, err } => Type::Result { ok: Box::new(go(ok)?), err: Box::new(go(err)?) },
         Type::RawPtr(inner) => Type::RawPtr(Box::new(go(inner)?)),
+        t @ Type::InterfaceObject { .. } => t.try_map_interface_args(|a| go(a))?,
         Type::SimdVector { elem, lanes } => Type::SimdVector { elem: Box::new(go(elem)?), lanes: *lanes },
         other => other.clone(),
     })
@@ -761,6 +761,7 @@ pub fn substitute_inside(ty: &Type, subst: &std::collections::HashMap<&str, &Typ
         Type::Tuple(elems) => Type::Tuple(elems.iter().map(go).collect()),
         Type::Union(members) => Type::Union(members.iter().map(go).collect()),
         Type::Array { elem, len } => Type::Array { elem: Box::new(go(elem)), len: len.map(go) },
+        t @ Type::InterfaceObject { .. } => t.map_interface_args(go),
         _ => ty.clone(),
     }
 }
@@ -1344,8 +1345,20 @@ fn type_arg_key(
         // interface and the stdlib's can share a name (#1426). Without a key
         // `Wrap<any Shape>` got no instance and its 16-byte object went into
         // the shared layout's one-word slot (#1993).
-        Type::InterfaceObject { decl: Some(id), .. } => format!("any_{}", type_names.get(id)?),
-        Type::InterfaceObject { decl: None, interface_name } => format!("any_{}", interface_name),
+        // Its arguments too: a `Wrap<any Render<Html>>` method boxing a value
+        // takes the `Html` conformance's vtable, so it can't share an instance
+        // with `Wrap<any Render<Text>>` (#1759).
+        Type::InterfaceObject { decl, interface_name, args } => {
+            let mut key = match decl {
+                Some(id) => format!("any_{}", type_names.get(id)?),
+                None => format!("any_{}", interface_name),
+            };
+            for arg in args {
+                key.push('$');
+                key.push_str(&type_arg_key(arg, type_names)?);
+            }
+            key
+        }
         _ => return None,
     })
 }
@@ -1378,6 +1391,8 @@ pub fn held_type(spec: &rask_ast::binary::FieldSpec) -> Type {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rask_ast::ty::TypeExpr;
+    use rask_types::FnParam;
     /// The user types these tests declare, each with a fixed id, as the
     /// checker would hand them over.
     const USER_TYPES: &[&str] = &["Wide", "Color", "Inner", "Small", "Medium", "Large", "Big"];
@@ -1422,7 +1437,7 @@ mod tests {
             // name: eight bytes short of the fat pointer stored in it (#1308).
             // The written name is the interface's symbol by now (#1426), and a
             // size is all this needs.
-            TypeExpr::Any(interface) => Type::InterfaceObject { interface_name: interface.to_string(), decl: None },
+            TypeExpr::Any(interface) => Type::InterfaceObject { interface_name: interface.to_string(), decl: None, args: Vec::new() },
             // Whatever a field's type is reached *through* says nothing about its
             // size, so the last segment is the whole question: `time.Duration` and
             // an aliased import's `h.Response` both size as the type they name.
