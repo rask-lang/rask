@@ -63,6 +63,11 @@ pub enum ExprKind {
     /// A name with its type arguments written out: the callee of
     /// `make<i32>(x)`, the receiver of `Vec<i64>.new()`.
     GenericName { name: String, type_args: Vec<crate::ty::TypeExpr> },
+    /// A type named by its declaration rather than by spelling: what a
+    /// template copy writes for a type parameter used as an expression, the
+    /// receiver of `T.zero()`. Always a `TypeExpr::Declared`, so a program
+    /// type and a stdlib type of the same name stay apart.
+    Type(crate::ty::TypeExpr),
     /// Binary operation
     Binary {
         op: BinOp,
@@ -192,6 +197,9 @@ pub enum ExprKind {
         /// `(f.name): value` entry each (std.encoding/E26). Template
         /// expansion unrolls them into `fields`; nothing after it sees one.
         comptime_fields: Vec<super::stmt::Stmt>,
+        /// The declaration a template copy's `T(…)` builds, by type-table
+        /// id; `name` is then only for messages. `None` when the name says.
+        declared: Option<u32>,
     },
     /// Array/list literal ([1, 2, 3])
     Array(Vec<Expr>),
@@ -839,6 +847,7 @@ pub fn expr_kind_name(kind: &ExprKind) -> &'static str {
         ExprKind::None { .. } => "None",
         ExprKind::Ident { .. } => "Ident",
         ExprKind::GenericName { .. } => "GenericName",
+        ExprKind::Type(_) => "Type",
         ExprKind::Binary { .. } => "Binary",
         ExprKind::Unary { .. } => "Unary",
         ExprKind::Call { .. } => "Call",

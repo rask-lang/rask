@@ -150,7 +150,8 @@ pub fn visit_expr<'a>(expr: &'a Expr, v: &mut impl Visit<'a>) {
         | ExprKind::Bool(_)
         | ExprKind::None
         | ExprKind::Ident(_)
-        | ExprKind::GenericName { .. } => {}
+        | ExprKind::GenericName { .. }
+        | ExprKind::Type(_) => {}
 
         ExprKind::StringInterp(segments) => {
             for seg in segments {

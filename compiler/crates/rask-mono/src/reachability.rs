@@ -1891,7 +1891,8 @@ impl<'a> Monomorphizer<'a> {
             | ExprKind::EmbedFile { .. }
             | ExprKind::Char(_)
             | ExprKind::Bool(_)
-            | ExprKind::None => {}
+            | ExprKind::None
+            | ExprKind::Type(_) => {}
 
             // A bare name that resolves to a function is a reference to it —
             // `http.serve(addr, handle)` passes the handler this way.

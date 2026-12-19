@@ -302,6 +302,7 @@ pub fn rewrite_expr(expr: &mut Expr, r: &mut impl Rewrite) {
                 r.ty(t);
             }
         }
+        ExprKind::Type(t) => r.ty(t),
 
         ExprKind::StringInterp(segments) => {
             for seg in segments {

@@ -1831,6 +1831,9 @@ impl<'a> MirLowerer<'a> {
             ExprKind::None => self.lower_none(expr),
             // Variable reference (or bare enum variant like None)
             ExprKind::Ident(name) | ExprKind::GenericName { name, .. } => self.lower_ident(expr, name),
+            ExprKind::Type(t) => Err(LoweringError::InvalidConstruct(format!(
+                "the type `{t}` is not a value; only a call on it is"
+            ))),
 
             ExprKind::Binary { op, left, right } => self.lower_binary(*op, left, right),
 
@@ -6733,7 +6736,14 @@ impl<'a> MirLowerer<'a> {
         method: &String,
         args: &[CallArg],
     ) -> Result<Option<TypedOperand>, LoweringError> {
-        if let Some(name) = object.name() {
+        // A template copy names its type by declaration (#2369). The checker
+        // resolved the call against that declaration; the name is only the
+        // fallback spelling of the callee.
+        let (name, declared) = match &object.kind {
+            ExprKind::Type(rask_ast::ty::TypeExpr::Declared { name, .. }) => (Some(name.as_str()), true),
+            _ => (object.name(), false),
+        };
+        if let Some(name) = name {
             // IM3: a transparent alias is the target type, so every prefix this
             // function mangles has to be the target's name. `import time.Duration
             // as Span` reached codegen as `Span_from_millis`, which no function
@@ -6751,7 +6761,7 @@ impl<'a> MirLowerer<'a> {
                 .type_defs
                 .alias_target_name(name);
             let name = match &aliased {
-                _ if self.locals.contains_key(name) => name,
+                _ if declared || self.locals.contains_key(name) => name,
                 Some(target) => target.as_str(),
                 None => self.ctx.type_defs.module_named(name).unwrap_or(name),
             };
@@ -6937,7 +6947,8 @@ impl<'a> MirLowerer<'a> {
                         // module const was read as a type and `CT.to_string()`
                         // compiled to a call to a function named `CT_to_string`
                         // that doesn't exist (#403).
-                        let is_known_type = self.ctx.names_a_type(object.id)
+                        let is_known_type = declared
+                            || self.ctx.names_a_type(object.id)
                             || (!self.name_holds_a_value(name) && is_type_constructor_name(name));
 
                         // CH3: char.from_u32(n) → char?. Reuse the Convert→Option

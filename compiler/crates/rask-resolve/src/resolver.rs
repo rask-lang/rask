@@ -2798,6 +2798,8 @@ impl Resolver {
                     self.check_type_annotation(arg, expr.span);
                 }
             }
+            // Named by declaration: nothing to look up.
+            ExprKind::Type(_) => {}
             ExprKind::Binary { op: BinOp::And | BinOp::Or, .. }
             | ExprKind::Unary { op: UnaryOp::Not, .. }
             | ExprKind::IsPattern { .. }
@@ -3049,15 +3051,19 @@ impl Resolver {
                     self.resolve_expr(e);
                 }
             }
-            ExprKind::StructLit { name, type_args, fields, spread, comptime_fields } => {
-                self.note_use(name, expr.span);
+            ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared } => {
+                if declared.is_none() {
+                    self.note_use(name, expr.span);
+                }
                 for arg in type_args {
                     self.check_type_annotation(arg, expr.span);
                 }
                 for s in comptime_fields {
                     self.resolve_stmt(s);
                 }
-                if !comptime_fields.is_empty() && self.is_type_param(name) {
+                if declared.is_some() {
+                    // A template copy's `T(…)`: named by declaration.
+                } else if !comptime_fields.is_empty() && self.is_type_param(name) {
                     // `T(comptime for …)` in a generic: the type is named
                     // once template expansion substitutes it.
                 } else if let Some(sym_id) = self.scopes.lookup(name) {

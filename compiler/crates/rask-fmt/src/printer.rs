@@ -1885,6 +1885,9 @@ impl<'a> Printer<'a> {
             ExprKind::Ident(name) => {
                 self.emit(name);
             }
+            ExprKind::Type(t) => {
+                self.emit(&t.source());
+            }
             ExprKind::Binary { op, left, right } => {
                 let prec = op.binding_power();
                 let need_parens = parent_prec.map_or(false, |pp| prec < pp);
@@ -2696,6 +2699,7 @@ impl<'a> Printer<'a> {
                 | ExprKind::None
                 | ExprKind::Ident(_)
                 | ExprKind::GenericName { .. }
+                | ExprKind::Type(_)
                 | ExprKind::Call { .. }
                 | ExprKind::MethodCall { .. }
                 | ExprKind::Field { .. }

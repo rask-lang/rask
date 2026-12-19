@@ -448,6 +448,7 @@ impl TypeChecker {
             fields: inits,
             spread: None,
             comptime_fields: Vec::new(),
+            declared: None,
         });
         body.push(self.ret(lit));
         body

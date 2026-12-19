@@ -628,6 +628,9 @@ impl Rewrite for TypeParams<'_> {
         });
     }
 
+    /// `T.make()` and `T(…)` name the instance's type by declaration where
+    /// it has one, so a program type and a stdlib type of the same name
+    /// stay apart.
     fn expr(&mut self, e: &mut Expr) {
         match &mut e.kind {
             ExprKind::Ident(n) => {
@@ -635,11 +638,20 @@ impl Rewrite for TypeParams<'_> {
                     e.kind = name_expr(t);
                 }
             }
-            ExprKind::StructLit { name, type_args, .. } => {
+            ExprKind::StructLit { name, type_args, declared, .. } => {
                 if let Some(t) = self.written.get(name.as_str()) {
-                    if let Some(base) = expr_name(t) {
-                        *name = base;
-                        *type_args = t.args().to_vec();
+                    match t {
+                        TypeExpr::Declared { id, name: n, args } => {
+                            *name = n.clone();
+                            *type_args = args.clone();
+                            *declared = Some(*id);
+                        }
+                        _ => {
+                            if let Some(n) = t.name() {
+                                *name = n;
+                                *type_args = t.args().to_vec();
+                            }
+                        }
                     }
                 }
             }
@@ -648,20 +660,13 @@ impl Rewrite for TypeParams<'_> {
     }
 }
 
-/// The name an expression in the copy calls the type by (`T.make()`,
-/// `T(…)`). Workaround: an expression names a type only by spelling, so a
-/// program type shadowing a stdlib one of the same name is found instead of
-/// it here, unlike in type positions (#2369).
-fn expr_name(t: &TypeExpr) -> Option<String> {
-    match t {
-        TypeExpr::Declared { name, .. } => Some(name.clone()),
-        _ => t.name(),
-    }
-}
-
-/// A type as the expression naming it: `Meters`, or `Wrap<i64>`.
+/// A type as the expression naming it: a declared type by its id, else
+/// `Meters` or `Wrap<i64>` by spelling.
 fn name_expr(t: &TypeExpr) -> ExprKind {
-    let name = expr_name(t).unwrap_or_else(|| t.source());
+    if let TypeExpr::Declared { .. } = t {
+        return ExprKind::Type(t.clone());
+    }
+    let name = t.name().unwrap_or_else(|| t.source());
     if t.args().is_empty() {
         ExprKind::Ident(name)
     } else {
