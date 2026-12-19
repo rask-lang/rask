@@ -2425,14 +2425,23 @@ impl TypeChecker {
     }
 
     fn interface_method_signatures(&mut self, t: &InterfaceDecl) -> Vec<MethodSig> {
-        t.methods
+        // The interface's own parameters are in scope, so `rhs: Rhs` in `Add`
+        // stays the parameter each conformance substitutes, even where the
+        // program declares a type named `Rhs`.
+        let header = self.types.push_type_params(
+            t.type_params.iter().filter(|p| !p.is_comptime).map(|p| p.name.clone()),
+        );
+        let sigs = t
+            .methods
             .iter()
             .map(|m| {
                 let mut sig = self.method_signature(m, &[], &[], &[]);
                 receiver_as_written(m, &mut sig);
                 sig
             })
-            .collect()
+            .collect();
+        self.types.pop_type_params(header);
+        sigs
     }
 
     pub(super) fn register_interface(&mut self, t: &InterfaceDecl) {

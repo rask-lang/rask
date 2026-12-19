@@ -2009,13 +2009,20 @@ impl TypeChecker {
                 .collect()
         };
         // The interface's own parameters, as the bound applies them: through
-        // `T: Render<Html>`, `render` takes an `Html`.
+        // `T: Render<Html>`, `render` takes an `Html`, and through `T: Add`,
+        // `add` takes the default `Rhs = Self`, a `T`. Left unsubstituted, a
+        // later step read `Rhs` as whatever the program declared by that name.
         let declaring: Vec<(MethodSig, TypeExpr)> = declaring
             .into_iter()
             .map(|(mut m, tr)| {
-                let bound_args = self.types.interface_param_bindings(&tr, &param);
-                if !bound_args.is_empty() {
-                    let subst: HashMap<&str, Type> = bound_args.iter().map(|(n, t)| (n.as_str(), t.clone())).collect();
+                let meanings = crate::interfaces::InterfaceChecker::new(&self.types)
+                    .conformance_substitution(&receiver, &tr);
+                let subst: HashMap<&str, Type> = meanings
+                    .iter()
+                    .filter(|(n, _)| !n.starts_with("Self."))
+                    .map(|(n, t)| (n.as_str(), t.clone()))
+                    .collect();
+                if !subst.is_empty() {
                     for (p, _) in &mut m.params {
                         *p = Self::substitute_type_params(p, &subst);
                     }

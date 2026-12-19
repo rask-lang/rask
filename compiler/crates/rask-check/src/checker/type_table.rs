@@ -1089,24 +1089,6 @@ impl TypeTable {
         Some(key.applied.args().to_vec())
     }
 
-    /// GT7: what a generic interface's own parameters stand for in a
-    /// reference to it: `F = Html` for `Render<Html>`. Empty for the
-    /// operators and for an interface with no parameters.
-    pub fn interface_param_bindings(&self, interface: &TypeExpr, self_name: &str) -> Vec<(String, Type)> {
-        let Some(args) = self.generic_conformance_args(interface, self_name) else { return Vec::new() };
-        let id = match self.written_interface_ident(interface) {
-            InterfaceIdent::Builtin(name) => self.stdlib_interface_ident(&name),
-            declared => declared,
-        };
-        let InterfaceIdent::Declared(id) = id else { return Vec::new() };
-        let Some(TypeDef::Interface { type_params, .. }) = self.get(id) else { return Vec::new() };
-        type_params
-            .iter()
-            .zip(&args)
-            .filter_map(|(p, a)| Some((p.name.clone(), super::resolve_type_expr(a, self).ok()?)))
-            .collect()
-    }
-
     /// GT7: the filed method a call through a bound reaches. `recv` is the
     /// concrete receiver and `bound_args` the bound's interface arguments,
     /// concrete too: `Report` and `[Html]` for `T: Render<Html>`. `None` when
