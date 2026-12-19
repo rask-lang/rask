@@ -565,6 +565,9 @@ impl TypeChecker {
         {
             self.solve_constraints();
         }
+        // A pattern's errors point at the pattern; the caller's span (the
+        // whole `match`) only stands in for one the compiler wrote.
+        let span = if pattern.span.end > pattern.span.start { pattern.span } else { span };
         match &pattern.kind {
             PatternKind::Wildcard => vec![],
 
@@ -1232,28 +1235,18 @@ impl TypeChecker {
         };
         let declared = is_enum && variants.iter().any(|v| v == variant);
         // The qualifier, when it resolves, has to be the scrutinee's enum:
-        // `Size.Big` names `Size` even when `Color` happens to have a `Big`.
-        // One that doesn't resolve (a module path) is left to the variant
-        // lookup. A stdlib module's body is checked under the program's
-        // names, so its own `Color` and a program's `Color` can't be told
-        // apart here; the qualifier passes if either one is the scrutinee's
-        // enum. That leaves a program's `Color.Red` against a
-        // `terminal.Color` unreported (#1726).
-        let qualifier_id = |q: &str| {
-            let program = self.types.get_type_id(q);
-            if program == Some(type_id) {
-                program
-            } else {
-                self.types.resolve_name_as_declared_by(type_id, q)
-            }
-        };
-        let qualifier_matches = match name.rsplit_once('.') {
-            Some((qualifier, _)) => match qualifier_id(qualifier) {
-                Some(id) => id == type_id,
-                None => true,
-            },
-            None => true,
-        };
+        // `Size.Big` names `Size` even when `Color` happens to have a `Big`,
+        // and a program's `Color.Red` isn't a `terminal.Color.Red`. It
+        // resolves where the pattern was written: a stdlib body is checked
+        // under the stdlib's names. One that doesn't resolve (a module path)
+        // is left to the variant lookup.
+        let qualifier = name.rsplit_once('.').and_then(|(q, _)| self.types.get_type_id(q));
+        let qualifier_matches = qualifier.is_none_or(|id| id == type_id);
+        // The qualifier is another type that prints like the scrutinee's:
+        // the program's `Color` against the stdlib's.
+        let namesake = qualifier.is_some_and(|id| {
+            id != type_id && self.types.written_name(&self.types.type_name(id)) == self.types.written_name(&self.types.type_name(type_id))
+        });
         // A struct read by a bare name is a destructure, not a variant.
         if !is_enum && !name.contains('.') {
             return false;
@@ -1265,6 +1258,7 @@ impl TypeChecker {
             pattern: name.to_string(),
             scrutinee: self.ctx.apply(scrutinee),
             variants,
+            namesake,
             span,
         });
         true
@@ -1611,6 +1605,7 @@ impl TypeChecker {
                 pattern: name.to_string(),
                 scrutinee: settled,
                 variants: Vec::new(),
+                namesake: false,
                 span,
             });
             Some(Type::Error)

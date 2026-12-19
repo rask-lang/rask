@@ -3690,10 +3690,19 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix("drop one of them")
                     .with_why("each field takes exactly one value; with two, one of them is never stored")
             }
-            PatternVariantMismatch { pattern, scrutinee, variants, span } => {
+            PatternVariantMismatch { pattern, scrutinee, variants, namesake, span } => {
                 let diag = Diagnostic::error(format!("pattern `{}` can't match a `{}`", pattern, scrutinee))
                     .with_code("E0954")
                     .with_why("a pattern is checked against the type of the value it matches; one naming another type's variant, or a variant that doesn't exist, would never match");
+                if *namesake {
+                    return diag
+                        .with_primary(*span, format!("this names a different type that is also called `{}`", scrutinee))
+                        .with_fix(format!(
+                            "two types are called `{}` here (usually the program's own and the standard \
+                             library's); rename the program's so they stop sharing a name",
+                            scrutinee
+                        ));
+                }
                 if scrutinee.is_option() {
                     diag.with_primary(*span, format!("`{}` is an optional, not an enum", scrutinee))
                         .with_fix("bind the payload with `if x? as v { … }`, or test for it with `x?`")

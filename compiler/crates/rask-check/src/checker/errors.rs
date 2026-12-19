@@ -1768,6 +1768,8 @@ pub enum TypeError {
         pattern: String,
         scrutinee: Type,
         variants: Vec<String>,
+        /// The pattern's qualifier is another type of the scrutinee's name.
+        namesake: bool,
         span: Span,
     },
 

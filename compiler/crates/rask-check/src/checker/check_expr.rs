@@ -6893,6 +6893,7 @@ impl TypeChecker {
             pattern: name,
             scrutinee: ty,
             variants,
+            namesake: false,
             span,
         });
     }

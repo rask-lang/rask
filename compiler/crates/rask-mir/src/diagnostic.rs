@@ -955,6 +955,35 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_help(help)
             }
 
+            // A move at or after the use can only reach it round a loop: the
+            // first pass is fine, the second finds the value gone. Capturing
+            // in a closure or `spawn` is a use like any other.
+            UseAfterMaybeMove { name, moved_at, .. }
+                if moved_at.file_id == self.span.file_id && moved_at.start >= self.span.start =>
+            {
+                let label = if moved_at.start == self.span.start {
+                    "moved here on one pass, then used here on the next".to_string()
+                } else {
+                    "used here on the next pass".to_string()
+                };
+                let mut d = Diagnostic::error(format!("use of maybe-moved value: `{}`", name))
+                    .with_code("E0813")
+                    .with_primary(self.span, label)
+                    .with_note(format!(
+                        "the loop moves `{}` on one pass, so the pass after it finds nothing there",
+                        name
+                    ))
+                    .with_help(format!(
+                        "give each pass its own copy: `let mine = {}.clone()` inside the loop, \
+                         then use `mine`",
+                        name
+                    ));
+                if moved_at.start != self.span.start {
+                    d = d.with_secondary(*moved_at, "moved here, later in the loop");
+                }
+                d
+            }
+
             UseAfterMaybeMove { name, moved_at, reason } => {
                 use crate::check::error::MoveReason;
                 let note = match reason {
