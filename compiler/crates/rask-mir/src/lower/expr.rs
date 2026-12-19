@@ -1109,27 +1109,35 @@ impl<'a> MirLowerer<'a> {
 
     /// Resolve a numeric field name on a tuple type.
     /// Returns (field_index, element_type, byte_offset, field_size).
-    /// `channel_tx` or `channel_rx` when `object.field` names one half of a
-    /// channel pair, otherwise `None`.
-    ///
-    /// The checker types `Channel<T>.buffered(n)` as `(Sender<T>, Receiver<T>)`.
-    /// MIR doesn't: what it carries is the channel, in one word, and each half
-    /// is a handle a call builds on demand.
-    fn channel_half_extractor(&self, object: &Expr, field: &str) -> Option<&'static str> {
-        let which = match field {
-            "0" => "rask_channel_get_tx",
-            "1" => "rask_channel_get_rx",
-            _ => return None,
-        };
-        let rask_types::Type::Tuple(elems) = &*self.ctx.lookup_raw_type(object.id)? else {
-            return None;
-        };
-        if elems.len() != 2 {
-            return None;
+    /// `(Sender<T>, Receiver<T>)` from the channel the runtime's constructor
+    /// returned: one handle of each kind, built from it, in an ordinary tuple.
+    /// From there it is a tuple like any other: returned from a generic
+    /// function, read with `.0`, destructured or dropped whole (#2319). Each
+    /// handle holds one of the channel's two counts, so the channel goes with
+    /// the last of them and nothing else owns it.
+    fn channel_pair(&mut self, chan: LocalId) -> TypedOperand {
+        let halves = ["rask_channel_get_tx", "rask_channel_get_rx"];
+        let elem_types: Vec<MirType> = halves.iter().map(|h| super::channel_half_ty(h)).collect();
+        let tuple_ty = MirType::Tuple(elem_types.clone());
+        let pair = self.builder.alloc_temp(tuple_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ZeroAggregate { local: pair }));
+        let offsets = rask_layout::tuple_offsets(&elem_types, self.ctx.target());
+        for ((half, ty), offset) in halves.into_iter().zip(&elem_types).zip(offsets) {
+            let end = self.builder.alloc_temp(ty.clone());
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(end),
+                func: super::channel_half(half),
+                args: vec![MirOperand::Local(chan)],
+            }));
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
+                addr: pair,
+                offset,
+                value: MirOperand::Local(end),
+                store_size: rask_layout::size_of(ty, self.ctx.target()),
+                field: None,
+            }));
         }
-        let is_sender = matches!(&elems[0], rask_types::Type::Generic { base, .. }
-            if self.ctx.type_defs.lang(rask_types::LangItem::Sender) == Some(*base));
-        is_sender.then_some(which)
+        (MirOperand::Local(pair), tuple_ty)
     }
 
     pub(super) fn resolve_tuple_field(
@@ -3930,30 +3938,6 @@ impl<'a> MirLowerer<'a> {
             // discarded statement's value does.
             if matches!(object.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
                 self.note_unnamed_linear(object, &obj_op);
-            }
-
-            // `let ch = Channel<T>.buffered(n)` then `ch.0`/`ch.1`. The
-            // checker types that as `(Sender<T>, Receiver<T>)` but MIR
-            // carries the channel itself in one word, so a tuple field read
-            // would load from inside the channel. The destructuring form
-            // (`let (tx, rx) = …`) has always gone through these two calls;
-            // this is the same value reached the other way.
-            //
-            // It used to work by accident: the constructor returned a
-            // 16-byte heap pair of the two handles, so `.0` and `.1` landed
-            // on them — and nothing could free that pair, because either
-            // accessor might be the last to read it. Making each accessor
-            // build its own handle is what removed it, and this is the read
-            // that has to come along.
-            if let Some(extract) = self.channel_half_extractor(object, field) {
-                let ty = super::channel_half_ty(extract);
-                let dst = self.builder.alloc_temp(ty.clone());
-                self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
-                    dst: Some(dst),
-                    func: super::channel_half(extract),
-                    args: vec![obj_op],
-                }));
-                return Ok((MirOperand::Local(dst), ty));
             }
 
             // Resolve field index, type, and byte offset from struct layout.
@@ -7081,18 +7065,11 @@ impl<'a> MirLowerer<'a> {
                             let ret_ty = self
                                 .sig_ret_ty(&func_name)
                                 .unwrap_or_else(|| self.call_ret_ty(&func_name, expr.id));
-                            // Channel.buffered()/unbuffered() C runtime returns a
-                            // single i64 (raw channel pair pointer), not a tuple.
-                            // Override the Tuple return type from stubs to I64 so the
-                            // codegen allocates a register, not a stack slot. The
-                            // tuple destructure emits channel_tx/channel_rx calls.
-                            let ret_ty = if base_name == "Channel"
-                                && (method == "buffered" || method == "unbuffered")
-                            {
-                                MirType::I64
-                            } else {
-                                ret_ty
-                            };
+                            // The runtime's constructor hands back the channel
+                            // itself in one word; the pair is built from it below.
+                            let channel_pair = base_name == "Channel"
+                                && (method == "buffered" || method == "unbuffered");
+                            let ret_ty = if channel_pair { MirType::I64 } else { ret_ty };
                             // A generic body checked at its own type parameters
                             // calls `GBox$T_swallow`, which no lowered function
                             // carries, so its modes come from the checker (#2194).
@@ -7114,6 +7091,9 @@ impl<'a> MirLowerer<'a> {
                             }));
                             self.flush_elem_writebacks(wb_mark);
 
+                            if channel_pair {
+                                return Ok(Some(self.channel_pair(result_local)));
+                            }
                             return Ok(Some((MirOperand::Local(result_local), ret_ty)));
                         }
             }
