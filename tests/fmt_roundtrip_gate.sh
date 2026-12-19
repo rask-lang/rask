@@ -59,7 +59,10 @@ roundtrip_one() {
         echo skip > "$TMP/r/$s"
         return 0
     fi
-    out="$TMP/f/$s"
+    # The copy keeps the file's name: `@embed_file("t_embed_file.rk")` reads
+    # a path relative to the file being compiled, and finds the copy itself.
+    mkdir -p "$TMP/f/$s"
+    out="$TMP/f/$s/$(basename "$f")"
     # A file that doesn't parse is reported by fmt itself and has nothing to
     # round-trip.
     if ! "$RASK" fmt "$f" > "$out" 2>/dev/null; then
