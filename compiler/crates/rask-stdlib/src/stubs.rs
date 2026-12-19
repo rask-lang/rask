@@ -983,7 +983,8 @@ impl StubRegistry {
     }
 
     /// The stdlib declarations desugaring needs from outside the program:
-    /// every struct and enum, and every `extend` block declaring a `message`.
+    /// every struct, enum and interface, and every `extend` block declaring a
+    /// `message`.
     ///
     /// Telling `Point(x: 1)` from a call needs to know `Point` is a struct —
     /// the stdlib's `SourceLoc` as much as a program's own — and a struct
@@ -1004,6 +1005,9 @@ impl StubRegistry {
                     let keep = match &decl.kind {
                         DeclKind::Impl(i) => i.methods.iter().any(|m| m.name == "message"),
                         DeclKind::Enum(_) | DeclKind::Struct(_) => true,
+                        // A program type conforming to one inherits its
+                        // defaults (type.generics/TD2).
+                        DeclKind::Interface(_) => true,
                         _ => false,
                     };
                     if keep {

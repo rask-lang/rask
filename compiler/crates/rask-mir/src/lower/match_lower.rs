@@ -2464,7 +2464,7 @@ impl<'a> MirLowerer<'a> {
             .map(|t| rask_check::TypeTable::substitute_generic_field(t, &subst))
             .collect();
         let names = table
-            .struct_variant_fields(&format!("{}.{}", table.type_name(id), bare))
+            .struct_variant_fields(id, bare)
             .map(|fields| fields.into_iter().map(|(n, _)| n).collect());
         Some((names, payload))
     }

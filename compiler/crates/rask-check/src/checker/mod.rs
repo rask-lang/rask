@@ -674,12 +674,12 @@ pub struct TypeChecker {
     /// for a box cycle once every declaration is registered, since the cycle
     /// can close through a type declared later. (Owner, field, type, span).
     pub(super) pending_shared_fields: Vec<(String, String, Type, rask_ast::Span)>,
-    /// Bare names in patterns read as a type test (`r is ParseError`), by the
-    /// span `check_pattern` was handed. See `TypedProgram::type_test_patterns`.
-    pub(super) type_test_patterns: std::collections::HashSet<(rask_ast::Span, String)>,
+    /// Bare names in patterns read as a type test (`r is ParseError`), by
+    /// pattern. See `TypedProgram::type_test_patterns`.
+    pub(super) type_test_patterns: HashMap<NodeId, String>,
     /// Bare `Pair(a, b)` patterns that matched a struct. See
     /// `TypedProgram::struct_shorthand_patterns`.
-    pub(super) struct_shorthand_patterns: std::collections::HashSet<(rask_ast::Span, String)>,
+    pub(super) struct_shorthand_patterns: std::collections::HashSet<NodeId>,
     /// Calls whose labels or defaults moved their arguments: call → where each
     /// parameter's argument comes from (`arg_labels`).
     pub(super) arg_places: HashMap<NodeId, Vec<arg_labels::Placement>>,
@@ -912,7 +912,7 @@ impl TypeChecker {
             pending_noreturn_bodies: Vec::new(),
             pending_shared_fields: Vec::new(),
 
-            type_test_patterns: std::collections::HashSet::new(),
+            type_test_patterns: HashMap::new(),
             struct_shorthand_patterns: std::collections::HashSet::new(),
             arg_places: HashMap::new(),
             call_modes: HashMap::new(),

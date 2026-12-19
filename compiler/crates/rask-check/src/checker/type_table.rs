@@ -933,12 +933,10 @@ impl TypeTable {
         variant_decls.get(at).map(|d| d.field_names.as_slice())
     }
 
-    /// The `(field name, type)` pairs of a struct-shaped enum variant named
-    /// `Enum.Variant`, in declaration order. `None` for anything else — a plain
+    /// The `(field name, type)` pairs of a struct-shaped variant of
+    /// `enum_id`, in declaration order. `None` for anything else — a plain
     /// struct, a tuple variant, an unknown name.
-    pub fn struct_variant_fields(&self, qualified: &str) -> Option<Vec<(String, Type)>> {
-        let (enum_name, variant) = qualified.rsplit_once('.')?;
-        let enum_id = self.get_type_id(enum_name)?;
+    pub fn struct_variant_fields(&self, enum_id: TypeId, variant: &str) -> Option<Vec<(String, Type)>> {
         let names = self.variant_field_names(enum_id, variant)?.to_vec();
         let TypeDef::Enum { variants, .. } = self.get(enum_id)? else { return None };
         let (_, types) = variants.iter().find(|(v, _)| v == variant)?;

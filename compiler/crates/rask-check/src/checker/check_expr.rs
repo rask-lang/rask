@@ -6612,7 +6612,7 @@ impl TypeChecker {
         let (named, binding) = match &pattern.kind {
             PatternKind::TypePat { ty: TypeExpr::NoneType, binding } => (Some(Type::None), binding.clone()),
             PatternKind::TypePat { ty, binding } => (resolve_type_expr(ty, &self.types).ok(), binding.clone()),
-            PatternKind::Ident(name) if self.type_test_patterns.contains(&(span, name.clone())) => {
+            PatternKind::Ident(name) if self.type_test_patterns.contains_key(&pattern.id) => {
                 (self.pattern_type_name(name), None)
             }
             _ => (None, None),

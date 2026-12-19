@@ -1253,7 +1253,7 @@ mod tests {
             else_binding_types: std::collections::HashMap::new(),
             unsafe_ops: Vec::new(),
             span_types: std::collections::HashMap::new(),
-            type_test_patterns: std::collections::HashSet::new(),
+            type_test_patterns: std::collections::HashMap::new(),
             struct_shorthand_patterns: std::collections::HashSet::new(),
             arg_places: std::collections::HashMap::new(),
             call_modes: std::collections::HashMap::new(),

@@ -142,7 +142,7 @@ fn desugar_inner_from(
     // that doesn't write its own. Before anything else walks the tree, so the
     // copies get desugared with everything else — and so `scan_error_message_types`
     // sees a `message()` an interface supplied by default.
-    for (index, positions) in interface_defaults::inject(decls) {
+    for (index, positions) in interface_defaults::inject(decls, stdlib) {
         injected.entry(index).or_default().extend(positions);
     }
     ordering_operators::inject(decls, &mut injected);

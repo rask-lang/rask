@@ -2867,7 +2867,12 @@ impl TypeChecker {
         owner_patterns: &[TypeExpr],
     ) -> MethodSig {
         let outer = self.types.push_type_params(signature_type_param_names(m));
+        // A stdlib interface's default copied into a program type reads its
+        // types the way the stdlib wrote them: `IoError` is io's (#1624).
+        let outer_mode = self.types.stdlib_mode;
+        self.types.stdlib_mode |= rask_stdlib::is_stdlib_span(m.span);
         let sig = self.method_signature_scoped(m, owner_params, owner_patterns);
+        self.types.stdlib_mode = outer_mode;
         self.types.pop_type_params(outer);
         sig
     }

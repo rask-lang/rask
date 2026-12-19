@@ -123,6 +123,10 @@ pub struct Resolver {
     package_exports: HashMap<PackageId, HashMap<String, SymbolId>>,
     /// When true, declarations can shadow builtin names without E0209.
     stdlib_mode: bool,
+    /// The stdlib's top-level names, the scope a stdlib body resolves in.
+    /// Kept for an interface default copied into a program type: its body is
+    /// the stdlib's code, written against the stdlib's names (#1624).
+    stdlib_globals: HashMap<String, SymbolId>,
     /// Symbols defined during stdlib_mode — imports may override these.
     stdlib_symbols: HashSet<SymbolId>,
     /// The stdlib's own structs and enums by name, so `io.IoError` names the
@@ -194,6 +198,7 @@ impl Resolver {
             type_param_map: HashMap::new(),
             package_exports: HashMap::new(),
             stdlib_mode: false,
+            stdlib_globals: HashMap::new(),
             stdlib_symbols: HashSet::new(),
             stdlib_types: HashMap::new(),
             stub_functions: HashMap::new(),
@@ -640,13 +645,15 @@ impl Resolver {
         resolver.collect_declarations(stdlib);
         resolver.check_annotations(stdlib);
         resolver.stdlib_mode = false;
-        let stdlib_globals = resolver.scopes.globals();
+        resolver.stdlib_globals = resolver.scopes.globals();
         resolver.collect_declarations(decls);
         resolver.note_root_globals();
         resolver.check_annotations(decls);
 
         resolver.stdlib_mode = true;
+        let stdlib_globals = std::mem::take(&mut resolver.stdlib_globals);
         resolver.scopes.set_stdlib_view(Some(&stdlib_globals));
+        resolver.stdlib_globals = stdlib_globals;
         resolver.resolve_bodies(stdlib);
         resolver.scopes.set_stdlib_view(None);
         resolver.stdlib_mode = false;
@@ -1954,6 +1961,20 @@ impl Resolver {
         outer_type_params: &[TypeParam],
         fn_sym: Option<SymbolId>,
     ) {
+        // A stdlib interface's default, copied into a program type's `extend`
+        // block (`Bytes implements io.Reader` inherits `read_text`). Its body
+        // says `IoError` and calls io.rk's private helpers, so it resolves the
+        // way the stdlib's own bodies do.
+        if !self.stdlib_mode && rask_stdlib::stubs::is_stdlib_span(fn_decl.span) {
+            let globals = std::mem::take(&mut self.stdlib_globals);
+            self.stdlib_mode = true;
+            self.scopes.set_stdlib_view(Some(&globals));
+            self.resolve_function_body(fn_decl, outer_type_params, fn_sym);
+            self.scopes.set_stdlib_view(None);
+            self.stdlib_mode = false;
+            self.stdlib_globals = globals;
+            return;
+        }
         let scope_kind = if let Some(sym_id) = fn_sym {
             ScopeKind::Function(sym_id)
         } else {
