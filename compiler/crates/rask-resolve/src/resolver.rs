@@ -2285,7 +2285,7 @@ impl Resolver {
 
     fn resolve_stmt(&mut self, stmt: &Stmt) {
         match &stmt.kind {
-            StmtKind::Expr(expr) => {
+            StmtKind::Expr(expr) | StmtKind::ComptimeIf(expr) => {
                 self.resolve_expr(expr);
             }
             StmtKind::Mut { name, name_span, ty, init } => {

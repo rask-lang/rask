@@ -7174,7 +7174,7 @@ impl<'a> MirLowerer<'a> {
     ) {
         use rask_ast::stmt::{ForBinding, StmtKind};
         match &stmt.kind {
-            StmtKind::Expr(e) => self.walk_free_vars(e, bound, seen, free),
+            StmtKind::Expr(e) | StmtKind::ComptimeIf(e) => self.walk_free_vars(e, bound, seen, free),
             StmtKind::Mut { init, .. } | StmtKind::Let { init, .. } => {
                 self.walk_free_vars(init, bound, seen, free);
             }

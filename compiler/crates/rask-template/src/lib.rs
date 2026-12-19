@@ -798,7 +798,7 @@ impl Unroll<'_, '_> {
                         .to_string(),
                     span: stmt.span,
                 }),
-                StmtKind::Comptime(_) | StmtKind::Expr(Expr { kind: ExprKind::Comptime { .. }, .. }) => {
+                StmtKind::ComptimeIf(_) | StmtKind::Expr(Expr { kind: ExprKind::Comptime { .. }, .. }) => {
                     self.ex.errors.push(ExpandError {
                         message: "this `comptime if` can't be decided while writing the literal out: \
                                   its condition has to be a fact about the item, like `f.type_name == \"i64\"`"
@@ -1300,13 +1300,7 @@ fn decide_comptime_ifs(stmts: &mut [Stmt], known: &Known) {
     impl Rewrite for Decide<'_, '_> {
         fn body(&mut self, b: &mut Vec<Stmt>) {
             for stmt in b.iter_mut() {
-                // `comptime if` as a statement, or as an expression statement.
-                let body = match &stmt.kind {
-                    StmtKind::Comptime(body) => body,
-                    StmtKind::Expr(Expr { kind: ExprKind::Comptime { body }, .. }) => body,
-                    _ => continue,
-                };
-                let Some((cond, then_branch, else_branch)) = rask_ast::comptime_if::parts(body) else { continue };
+                let Some((cond, then_branch, else_branch)) = rask_ast::comptime_if::parts(stmt) else { continue };
                 let known = self.0;
                 let Some(chosen) = rask_ast::comptime_if::choose(cond, then_branch, else_branch, &mut |e| known.fact(e)) else {
                     continue;
@@ -1335,7 +1329,7 @@ struct DecideValue<'a, 'b>(&'a Known<'b>);
 impl Rewrite for DecideValue<'_, '_> {
     fn expr(&mut self, e: &mut Expr) {
         let ExprKind::Comptime { body } = &e.kind else { return };
-        let Some((cond, then_branch, else_branch)) = rask_ast::comptime_if::parts(body) else { return };
+        let Some((cond, then_branch, else_branch)) = rask_ast::comptime_if::parts_in(body) else { return };
         let known = self.0;
         let Some(chosen) = rask_ast::comptime_if::choose(cond, then_branch, else_branch, &mut |x| known.fact(x)) else {
             return;

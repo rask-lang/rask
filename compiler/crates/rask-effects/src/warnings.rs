@@ -205,7 +205,7 @@ impl<'a> WarnContext<'a> {
 
     fn check_stmt(&mut self, stmt: &Stmt, warnings: &mut Vec<EffectWarning>) {
         match &stmt.kind {
-            StmtKind::Expr(e) => self.check_expr(e, warnings),
+            StmtKind::Expr(e) | StmtKind::ComptimeIf(e) => self.check_expr(e, warnings),
             StmtKind::NamedArg { name, value } => {
                 self.check_expr(name, warnings);
                 self.check_expr(value, warnings);

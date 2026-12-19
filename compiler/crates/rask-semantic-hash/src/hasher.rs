@@ -595,6 +595,10 @@ impl Hasher {
                 self.hash_expr(iter);
                 self.hash_stmts(body);
             }
+            StmtKind::ComptimeIf(e) => {
+                self.feed_tag(38);
+                self.hash_expr(e);
+            }
             StmtKind::NamedArg { name, value } => {
                 self.feed_tag(37);
                 self.hash_expr(name);

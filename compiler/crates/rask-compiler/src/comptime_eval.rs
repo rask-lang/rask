@@ -106,7 +106,8 @@ pub(crate) fn has_comptime(decls: &[Decl], typed: &TypedProgram) -> bool {
 /// A compile-time position: a value, or a `comptime` statement.
 pub(crate) enum Target<'a> {
     Value(&'a Expr),
-    Stmt(&'a rask_ast::stmt::Stmt, &'a [rask_ast::stmt::Stmt]),
+    /// A `comptime if` or a `comptime { … }` block.
+    Stmt(&'a rask_ast::stmt::Stmt),
 }
 
 /// Every compile-time position outside a module const's initializer: a
@@ -138,8 +139,8 @@ pub(crate) fn targets<'a>(
         }
         fn stmt(&mut self, s: &'a rask_ast::stmt::Stmt) -> bool {
             match &s.kind {
-                rask_ast::stmt::StmtKind::Comptime(body) => {
-                    self.found.push(Target::Stmt(s, body));
+                rask_ast::stmt::StmtKind::Comptime(_) | rask_ast::stmt::StmtKind::ComptimeIf(_) => {
+                    self.found.push(Target::Stmt(s));
                     false
                 }
                 rask_ast::stmt::StmtKind::ComptimeFor { .. } => false,

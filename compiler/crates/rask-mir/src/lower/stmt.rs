@@ -1930,45 +1930,51 @@ impl<'a> MirLowerer<'a> {
                 Ok(())
             }
 
-            // Comptime (compile-time evaluated)
-            StmtKind::Comptime(stmts) => {
+            StmtKind::ComptimeIf(if_expr) => {
                 // A condition the comptime interpreter can't see, because the
                 // fact lives in lowering: `field.has<A>()` inside an unrolled
-                // `comptime for` (type.annotations/AN6). Asked first — the
+                // `comptime for` (type.annotations/AN6). Asked first: the
                 // interpreter would only fail on it.
-                if let Some(taken) = self.try_eval_comptime_if_locally(stmts) {
+                if let Some(taken) = self.try_eval_comptime_if_locally(stmt) {
                     for s in taken {
                         self.lower_stmt(s)?;
                     }
                     return Ok(());
                 }
-                // Settled by the fold: a `comptime if` keeps one branch, a
-                // block of statements already ran.
                 match self.ctx.folded.statements.get(&stmt.id) {
                     Some(super::FoldedStmt::Branch(first)) => {
-                        let taken = rask_ast::comptime_if::parts(stmts)
+                        let taken = rask_ast::comptime_if::parts(stmt)
                             .and_then(|(_, then_branch, else_branch)| {
                                 rask_ast::comptime_if::branch(*first, then_branch, else_branch)
                             })
                             .ok_or_else(|| {
-                            LoweringError::InvalidConstruct("a settled `comptime if` has no branch to keep".to_string())
-                        })?;
+                                LoweringError::InvalidConstruct(
+                                    "a settled `comptime if` has no branch to keep".to_string(),
+                                )
+                            })?;
                         for s in taken {
                             self.lower_stmt(s)?;
                         }
                         Ok(())
                     }
-                    Some(super::FoldedStmt::Ran) => Ok(()),
-                    // Running while compiling: a `comptime if` is an `if`, a
-                    // block is its statements.
-                    None if self.ctx.comptime_inline => self.lower_block(stmts).map(|_| ()),
-                    None => Err(LoweringError::InvalidConstruct(
-                        "a `comptime` statement reached lowering unsettled: its condition depends on \
+                    // Running while compiling: a `comptime if` is an `if`.
+                    _ if self.ctx.comptime_inline => self.lower_expr(if_expr).map(|_| ()),
+                    _ => Err(LoweringError::InvalidConstruct(
+                        "a `comptime if` reached lowering unsettled: its condition depends on \
                          something only an unrolled `comptime for` knows, and that isn't known here"
                             .to_string(),
                     )),
                 }
             }
+
+            // A `comptime { … }` block runs while compiling; the fold ran it.
+            StmtKind::Comptime(stmts) => match self.ctx.folded.statements.get(&stmt.id) {
+                Some(super::FoldedStmt::Ran) => Ok(()),
+                None if self.ctx.comptime_inline => self.lower_block(stmts).map(|_| ()),
+                _ => Err(LoweringError::InvalidConstruct(
+                    "a `comptime` block reached lowering without having run".to_string(),
+                )),
+            },
 
             // Every `comptime for` is written out before lowering, as a
             // plain body per instance (`rask-template`, ctrl.comptime/CT50).
@@ -2123,9 +2129,9 @@ impl<'a> MirLowerer<'a> {
     ///
     /// Returns the taken branch's statements, or `None` when the condition
     /// isn't one of these — the caller then tries the comptime interpreter.
-    fn try_eval_comptime_if_locally<'b>(&mut self, stmts: &'b [Stmt]) -> Option<&'b [Stmt]> {
+    pub(super) fn try_eval_comptime_if_locally<'b>(&mut self, stmt: &'b Stmt) -> Option<&'b [Stmt]> {
         use rask_ast::comptime_if;
-        let (cond, then_branch, else_branch) = comptime_if::parts(stmts)?;
+        let (cond, then_branch, else_branch) = comptime_if::parts(stmt)?;
         comptime_if::choose(cond, then_branch, else_branch, &mut |fact| {
             let answer = match &fact.kind {
                 // A module const with a literal value.

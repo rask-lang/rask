@@ -3788,7 +3788,11 @@ impl Parser {
         let body = if self.check(&TokenKind::LBrace) {
             self.parse_block_body()?
         } else {
-            vec![self.parse_stmt()?]
+            let stmt = self.parse_stmt()?;
+            if let StmtKind::Expr(e @ Expr { kind: ExprKind::If { .. }, .. }) = stmt.kind {
+                return Ok(StmtKind::ComptimeIf(e));
+            }
+            vec![stmt]
         };
         Ok(StmtKind::Comptime(body))
     }
@@ -4450,8 +4454,16 @@ impl Parser {
                 let body = if self.check(&TokenKind::LBrace) {
                     self.parse_block_body()?
                 } else {
+                    // `comptime if` decides its branch at compile time and keeps
+                    // the branch as runtime code; any other expression runs whole.
                     let expr = self.parse_expr()?;
-                    vec![Stmt { id: self.next_id(), kind: StmtKind::Expr(expr.clone()), span: expr.span }]
+                    let span = expr.span.clone();
+                    let kind = if matches!(expr.kind, ExprKind::If { .. }) {
+                        StmtKind::ComptimeIf(expr)
+                    } else {
+                        StmtKind::Expr(expr)
+                    };
+                    vec![Stmt { id: self.next_id(), kind, span }]
                 };
                 let end = body.last().map(|s| s.span.end).unwrap_or(start);
                 Ok(Expr { id: self.next_id(), kind: ExprKind::Comptime { body }, span: self.span(start, end) })

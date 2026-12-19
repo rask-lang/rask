@@ -128,9 +128,11 @@ struct ApplyCfg<'a> {
 impl ApplyCfg<'_> {
     /// The branch a folded `comptime` body takes, noting what it took and
     /// dropped.
-    fn fold(&mut self, body: &mut Vec<Stmt>, span: rask_ast::Span) -> Option<Vec<Stmt>> {
-        fold_cfg(body, self.cfg);
-        let (taken, mut dropped) = taken_branch(body)?;
+    /// The taken branch of a `comptime if` whose condition is constant once
+    /// `cfg` is folded in.
+    fn fold(&mut self, if_expr: &mut Expr, span: rask_ast::Span) -> Option<Vec<Stmt>> {
+        fold_cfg(if_expr, self.cfg);
+        let (taken, mut dropped) = taken_branch(if_expr)?;
         self.folds.taken.push(span);
         if let Some(dropped) = &mut dropped {
             let at = dropped.span;
@@ -145,13 +147,17 @@ impl rask_ast::rewrite::Rewrite for ApplyCfg<'_> {
         let mut i = 0;
         while i < stmts.len() {
             let span = stmts[i].span;
-            if let StmtKind::Comptime(body) = &mut stmts[i].kind {
-                if let Some(taken) = self.fold(body, span) {
-                    // The taken branch is ordinary code in the enclosing
-                    // scope; the walk continues into it from here.
-                    stmts.splice(i..=i, taken);
-                    continue;
+            match &mut stmts[i].kind {
+                StmtKind::ComptimeIf(if_expr) => {
+                    if let Some(taken) = self.fold(if_expr, span) {
+                        // The taken branch is ordinary code in the enclosing
+                        // scope; the walk continues into it from here.
+                        stmts.splice(i..=i, taken);
+                        continue;
+                    }
                 }
+                StmtKind::Comptime(body) => fold_cfg_body(body, self.cfg),
+                _ => {}
             }
             i += 1;
         }
@@ -160,8 +166,12 @@ impl rask_ast::rewrite::Rewrite for ApplyCfg<'_> {
     fn expr(&mut self, expr: &mut Expr) {
         let span = expr.span;
         if let ExprKind::Comptime { body } = &mut expr.kind {
-            if let Some(taken) = self.fold(body, span) {
-                expr.kind = ExprKind::Block(taken);
+            if let [Stmt { kind: StmtKind::ComptimeIf(if_expr), .. }] = body.as_mut_slice() {
+                if let Some(taken) = self.fold(if_expr, span) {
+                    expr.kind = ExprKind::Block(taken);
+                }
+            } else {
+                fold_cfg_body(body, self.cfg);
             }
         }
     }
@@ -205,17 +215,26 @@ impl rask_ast::rewrite::Rewrite for Names<'_> {
     }
 }
 
-/// Replace every `cfg` read in a `comptime` body with its literal.
-fn fold_cfg(body: &mut Vec<Stmt>, cfg: &CfgConfig) {
-    struct Fold<'a>(&'a CfgConfig);
-    impl rask_ast::rewrite::Rewrite for Fold<'_> {
-        fn expr(&mut self, e: &mut Expr) {
-            if let Some(lit) = cfg_literal(e, self.0) {
-                e.kind = lit;
-            }
+/// Replace every `cfg` read in a `comptime` block with its literal.
+fn fold_cfg_body(body: &mut Vec<Stmt>, cfg: &CfgConfig) {
+    for stmt in body {
+        rask_ast::rewrite::rewrite_stmt(stmt, &mut FoldCfg(cfg));
+    }
+}
+
+/// Replace every `cfg` read in a `comptime if` with its literal.
+fn fold_cfg(if_expr: &mut Expr, cfg: &CfgConfig) {
+    rask_ast::rewrite::rewrite_expr(if_expr, &mut FoldCfg(cfg));
+}
+
+struct FoldCfg<'a>(&'a CfgConfig);
+
+impl rask_ast::rewrite::Rewrite for FoldCfg<'_> {
+    fn expr(&mut self, e: &mut Expr) {
+        if let Some(lit) = cfg_literal(e, self.0) {
+            e.kind = lit;
         }
     }
-    rask_ast::rewrite::rewrite_body(body, &mut Fold(cfg));
 }
 
 /// The literal a `cfg` read stands for, if this expression is one.
@@ -251,9 +270,7 @@ fn is_cfg(expr: &Expr) -> bool {
 /// The statements a `comptime if` takes, and the branch it drops, when its
 /// condition is a constant once `cfg` has been folded in. `None` leaves it to
 /// comptime evaluation.
-fn taken_branch(stmts: &[Stmt]) -> Option<(Vec<Stmt>, Option<Expr>)> {
-    let [stmt] = stmts else { return None };
-    let StmtKind::Expr(inner) = &stmt.kind else { return None };
+fn taken_branch(inner: &Expr) -> Option<(Vec<Stmt>, Option<Expr>)> {
     let ExprKind::If { cond, then_branch, else_branch, .. } = &inner.kind else { return None };
     let then_branch = Some(then_branch.as_ref());
     let else_branch = else_branch.as_deref();

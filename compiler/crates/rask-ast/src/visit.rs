@@ -338,6 +338,7 @@ pub fn visit_stmt<'a>(stmt: &'a Stmt, v: &mut impl Visit<'a>) {
     }
     match &stmt.kind {
         StmtKind::Expr(e)
+        | StmtKind::ComptimeIf(e)
         | StmtKind::Mut { init: e, .. }
         | StmtKind::MutTuple { init: e, .. }
         | StmtKind::Let { init: e, .. }

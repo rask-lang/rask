@@ -433,7 +433,7 @@ fn chain_has(expr: &Expr, adapter: &str) -> bool {
 fn tail_values<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
     match &e.kind {
         ExprKind::Block(stmts) => {
-            if let Some(Stmt { kind: StmtKind::Expr(v), .. }) = stmts.last() {
+            if let Some(Stmt { kind: StmtKind::Expr(v) | StmtKind::ComptimeIf(v), .. }) = stmts.last() {
                 tail_values(v, out);
             }
         }

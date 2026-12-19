@@ -76,7 +76,7 @@ impl TypeChecker {
 
     fn check_block_tail(&mut self, body: &[Stmt], expected: Option<&Type>, as_stmt: bool) -> Type {
         let value_stmt_idx = match body.last() {
-            Some(last) if matches!(last.kind, StmtKind::Expr(_)) => Some(body.len() - 1),
+            Some(last) if matches!(last.kind, StmtKind::Expr(_) | StmtKind::ComptimeIf(_)) => Some(body.len() - 1),
             _ => None,
         };
         for (i, stmt) in body.iter().enumerate() {
@@ -88,7 +88,10 @@ impl TypeChecker {
         }
         match body.last() {
             Some(last) => match &last.kind {
-                StmtKind::Expr(e) => {
+                StmtKind::Expr(e) | StmtKind::ComptimeIf(e) => {
+                    if matches!(last.kind, StmtKind::ComptimeIf(_)) && !self.comptime_for_bindings.is_empty() {
+                        self.check_unrolled_comptime_if(last);
+                    }
                     let ty = match expected {
                         Some(want) => self.infer_expr_expecting(e, want),
                         None if as_stmt => self.infer_stmt_expr(e),
@@ -9092,7 +9095,7 @@ fn body_returns_a_value(body: &Expr) -> bool {
     fn in_stmt(stmt: &Stmt) -> bool {
         match &stmt.kind {
             StmtKind::Return(Some(_)) => true,
-            StmtKind::Expr(e) => in_expr(e),
+            StmtKind::Expr(e) | StmtKind::ComptimeIf(e) => in_expr(e),
             StmtKind::Let { init, .. } => in_expr(init),
             StmtKind::While { body, .. }
             | StmtKind::WhileLet { body, .. }

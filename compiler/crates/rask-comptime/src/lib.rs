@@ -1931,7 +1931,7 @@ impl ComptimeInterpreter {
 
     fn eval_stmt(&mut self, stmt: &Stmt) -> ComptimeResult<ControlFlow> {
         match &stmt.kind {
-            StmtKind::Expr(e) => self.eval_expr_cf(e),
+            StmtKind::Expr(e) | StmtKind::ComptimeIf(e) => self.eval_expr_cf(e),
 
             StmtKind::Mut { name, ty, init, .. } | StmtKind::Let { name, ty, init, .. } => {
                 let value = self.eval_expr(init)?;

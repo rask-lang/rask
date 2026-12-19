@@ -148,7 +148,7 @@ pub(crate) fn fold_on_ast(
             Target::Value(e) => {
                 fold.fold(e, DEFAULT_BRANCH_QUOTA, None);
             }
-            Target::Stmt(stmt, body) => fold.settle(stmt, body),
+            Target::Stmt(stmt) => fold.settle(stmt),
         }
     }
 
@@ -267,10 +267,10 @@ impl Fold<'_, '_> {
     /// Settle a `comptime` statement. A `comptime if` keeps the branch its
     /// condition picks; a block of statements runs, and an `assert` in it
     /// that fails is a compile error.
-    fn settle(&mut self, stmt: &rask_ast::stmt::Stmt, body: &[rask_ast::stmt::Stmt]) {
+    fn settle(&mut self, stmt: &rask_ast::stmt::Stmt) {
         self.interp.reset_branch_count();
         self.interp.set_quota(DEFAULT_BRANCH_QUOTA);
-        if let Some((cond, _, _)) = rask_ast::comptime_if::parts(body) {
+        if let Some((cond, _, _)) = rask_ast::comptime_if::parts(stmt) {
             match self.interp.eval_expr(cond) {
                 Ok(ComptimeValue::Bool(b)) => {
                     self.folded.statements.insert(stmt.id, FoldedStmt::Branch(b));
@@ -287,6 +287,7 @@ impl Fold<'_, '_> {
             }
             return;
         }
+        let rask_ast::stmt::StmtKind::Comptime(body) = &stmt.kind else { return };
         match self.interp.eval_test_block(body) {
             Ok(()) => {
                 self.folded.statements.insert(stmt.id, FoldedStmt::Ran);

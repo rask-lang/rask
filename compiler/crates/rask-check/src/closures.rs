@@ -481,7 +481,7 @@ impl Escapes<'_, '_, '_> {
                 self.expr(value, named);
                 self.mark(value, named);
             }
-            StmtKind::Expr(e) => self.expr(e, named),
+            StmtKind::Expr(e) | StmtKind::ComptimeIf(e) => self.expr(e, named),
             StmtKind::LetTuple { init, .. } | StmtKind::MutTuple { init, .. } => self.expr(init, named),
             StmtKind::LetPattern { init, else_branch, .. } => {
                 self.expr(init, named);

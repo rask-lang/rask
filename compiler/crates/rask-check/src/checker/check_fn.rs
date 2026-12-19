@@ -720,6 +720,7 @@ impl TypeChecker {
             SK::Return(Some(_)) => true,
             SK::Return(None) | SK::Continue(_) | SK::Discard { .. } => false,
             SK::Expr(e)
+            | SK::ComptimeIf(e)
             | SK::Let { init: e, .. }
             | SK::Mut { init: e, .. }
             | SK::LetTuple { init: e, .. }

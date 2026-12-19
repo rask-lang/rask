@@ -192,6 +192,11 @@ pub enum StmtKind {
     },
     /// Comptime block (compile-time evaluated)
     Comptime(Vec<Stmt>),
+    /// `comptime if c { … } else { … }`: the `if` expression. The condition
+    /// is decided while compiling; the chosen branch is ordinary runtime code
+    /// (control.comptime/CT56–CT57). Its own node, since `comptime { if … }`
+    /// is a block that runs the whole `if` while compiling.
+    ComptimeIf(Expr),
     /// Comptime for loop — unrolled at compile/monomorphization time (CT48–CT54)
     ComptimeFor {
         binding: ForBinding,

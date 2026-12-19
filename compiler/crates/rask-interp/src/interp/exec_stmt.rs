@@ -38,7 +38,7 @@ impl Interpreter {
 
     fn exec_stmt_kind(&mut self, stmt: &Stmt) -> Result<Value, RuntimeDiagnostic> {
         match &stmt.kind {
-            StmtKind::Expr(expr) => self.eval_expr(expr),
+            StmtKind::Expr(expr) | StmtKind::ComptimeIf(expr) => self.eval_expr(expr),
 
             StmtKind::Let { name, init, ty, .. } => {
                 let mut value = self.eval_owned(init)?;
