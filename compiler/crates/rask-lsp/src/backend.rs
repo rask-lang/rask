@@ -317,7 +317,6 @@ fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOutput {
         rask_check::typecheck(
             resolved,
             &mut parse_result.decls,
-            &stdlib_decls,
             &desugared.operator_calls,
             cfg.target(),
         );

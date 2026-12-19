@@ -968,18 +968,14 @@ impl TypeChecker {
     /// different types on either side: a program `struct Headers` shadows the
     /// stdlib's, and the stdlib's own body still has to mean its own (#515).
     /// The resolver sequences its two sets the same way.
+    ///
+    /// The stdlib's types and signatures are already collected
+    /// (`typecheck`); `stdlib_bodies` are only checked.
     pub fn check_lenient_with_stdlib(
         mut self,
-        stdlib_decls: &[Decl],
+        stdlib_bodies: &[Decl],
         decls: &[Decl],
     ) -> (TypedProgram, Vec<TypeError>) {
-        // Stdlib types register first so a program declaration of the same name
-        // shadows rather than overwrites.
-        if !stdlib_decls.is_empty() {
-            self.types.stdlib_mode = true;
-            self.collect_type_declarations(stdlib_decls);
-            self.types.stdlib_mode = false;
-        }
         self.collect_import_aliases();
         self.c_namespaces = decls
             .iter()
@@ -1015,9 +1011,9 @@ impl TypeChecker {
         // Global scope for module-level bindings (imports, etc.)
         self.push_scope();
 
-        if !stdlib_decls.is_empty() {
+        if !stdlib_bodies.is_empty() {
             self.types.stdlib_mode = true;
-            for decl in stdlib_decls {
+            for decl in stdlib_bodies {
                 self.check_decl(decl);
             }
             self.types.stdlib_mode = false;
@@ -1759,9 +1755,8 @@ fn strip_module_from_patterns(resolved: &ResolvedProgram, decls: &mut [Decl]) {
 /// Type-check a program. Always returns the (partial) TypedProgram, with
 /// the errors.
 ///
-/// `stdlib_decls` are the stdlib's types and signatures
-/// (`StubRegistry::typecheck_decls`); the stdlib's bodies are checked along
-/// with the program. Takes the declarations mutably to add the ones the
+/// The stdlib comes along: its types and signatures are collected once from
+/// `StubRegistry::checked_decls`, and its bodies are checked with the program. Takes the declarations mutably to add the ones the
 /// checker wrote (`TypedProgram::attach_derived`): every caller goes on to
 /// read every body.
 ///
@@ -1771,13 +1766,16 @@ fn strip_module_from_patterns(resolved: &ResolvedProgram, decls: &mut [Decl]) {
 pub fn typecheck(
     resolved: ResolvedProgram,
     decls: &mut Vec<Decl>,
-    stdlib_decls: &[Decl],
     operator_calls: &std::collections::HashSet<NodeId>,
     target: rask_ast::Target,
 ) -> (TypedProgram, Vec<TypeError>) {
     let resolved = drop_module_qualifiers(resolved, decls);
     let mut checker = TypeChecker::new(resolved, target);
     checker.operator_calls = operator_calls.clone();
+    // Stdlib types register first so a program declaration of the same name
+    // shadows rather than overwrites.
+    let stdlib_decls = rask_stdlib::StubRegistry::checked_decls();
+    let stdlib_decls = &stdlib_decls[..];
     checker.types.stdlib_mode = true;
     checker.collect_type_declarations(stdlib_decls);
     checker.types.stdlib_mode = false;
@@ -1786,9 +1784,9 @@ pub fn typecheck(
     // with it. Without that, everything downstream sees them as untyped and
     // lowering has to guess what a call inside them refers to (#425).
     //
-    // Bodies only: the types were registered from the stub set above, and
-    // re-declaring them here would mint a second TypeId per name — which is
-    // how `JsonValue` ended up not unifying with itself.
+    // Bodies only: everything was collected above, and collecting again
+    // would mint a second TypeId per name (`JsonValue` not unifying with
+    // itself) and list each method twice (#1553).
     // The stdlib's own operators go in the same set: its bodies are checked
     // here too, and `path / "x"` in path.rk is an operator like any other.
     let stdlib = rask_stdlib::StubRegistry::compilable();

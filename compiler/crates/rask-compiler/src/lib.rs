@@ -751,7 +751,6 @@ fn check_loaded_scoped(
         rask_check::typecheck(
             resolved,
             &mut parse_result.decls,
-            &stdlib_decls,
             &rounds.operator_calls,
             config.cfg.target(),
         );
@@ -1395,7 +1394,6 @@ fn check_package_scoped(
             rask_check::typecheck(
                 resolved,
                 &mut pkg_ctx.all_decls,
-                &stdlib_decls,
                 &rounds.operator_calls,
                 config.cfg.target(),
             );
