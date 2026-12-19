@@ -163,9 +163,23 @@ static uint32_t draw_char(void) {
     return ALPHABET[draw(ALPHABET_LEN)];
 }
 
+// Elements one input's lists, maps and strings hold between them, at most.
+// One in four stopping each list keeps a flat one short, but a type that
+// holds itself through two of them (`Alpha` a `Vec<Beta>`, `Beta` a
+// `Map<string, Alpha>`) has about nine children per level and grows until
+// the depth limit or the sampled bytes run out. Such an input took thousands
+// of nodes to build, and read every byte, so no shorter byte string could
+// count as a smaller input and shrinking crawled one byte per round (#2383).
+#define MAX_ELEMENTS 64
+
+static int64_t elements_left;
+
 // Whether a list, map or string takes another element: one in four stops it.
 static int another(int depth) {
-    return depth < MAX_DEPTH && draw(4) != 0;
+    if (depth >= MAX_DEPTH || elements_left <= 0) return 0;
+    if (draw(4) == 0) return 0;
+    elements_left--;
+    return 1;
 }
 
 static void fill(void *dst, RaskJsonShape *shape, int depth);
@@ -544,6 +558,7 @@ static int run_input(void (*fn)(void), uint64_t sim_seed, int64_t budget, char *
     over_budget = 0;
     input_refused = 0;
     body_done = 0;
+    elements_left = MAX_ELEMENTS;
 #ifdef RASK_SIM
     if (!rask_sim_reseed(sim_seed)) {
         *msg = strdup("a task the previous input started was still running when this one began; "

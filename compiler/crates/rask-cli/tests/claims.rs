@@ -167,6 +167,13 @@ fn results_wide_integers_and_maps_keyed_by_numbers_are_built_and_shrunk() {
     ] {
         assert!(run.stderr.contains(want), "missing `{want}` in:\n{}", run.stderr);
     }
+    // Two map entries break it; the shrunk input holds no more than that.
+    let alpha = run
+        .stderr
+        .lines()
+        .find(|l| l.contains("counterexample: a = Alpha("))
+        .unwrap_or_else(|| panic!("no Alpha counterexample in:\n{}", run.stderr));
+    assert!(alpha.matches("Beta(").count() <= 2, "{alpha}");
 }
 
 // std.encoding/E12b: a claim's inputs go through a type's own `decode`. The
