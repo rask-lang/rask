@@ -739,6 +739,9 @@ impl TypeChecker {
             ExprKind::None => Type::option(self.ctx.fresh_var()),
 
             ExprKind::Ident { .. } | ExprKind::GenericName { .. } => return self.infer_ident_expr(expr),
+            // A type a template copy names by declaration: the receiver of
+            // `T.zero()`, typed like a type's name is.
+            ExprKind::Type(t) => self.resolve_written(t, expr.span).unwrap_or(Type::Error),
 
             // `&&` carries its left side's bindings to its right side and, when
             // the whole chain is a condition, on to the branch it guards. `||`
@@ -1617,7 +1620,7 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_struct_lit_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, reflected } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared, reflected } = &expr.kind else { unreachable!("dispatched on this variant") };
         // `T(comptime for f in reflect.fields<T>() { (f.name): v })`: the
         // fields the loops write are known once template expansion unrolls
         // them, and the recheck after it checks the literal in full. Until
@@ -1672,19 +1675,26 @@ impl TypeChecker {
                 });
                 return Type::Error;
             }
+            // A template copy's `T(…)` names its declaration by id: a program
+            // type and a stdlib type of the same name stay apart (#2369).
+            let declared = declared.map(rask_types::TypeId);
             let explicit_args: Option<Vec<GenericArg>> = if type_args.is_empty() {
                 None
             } else {
-                match self.resolve_written(&TypeExpr::generic(base_name, type_args.clone()), expr.span) {
+                let written = match declared {
+                    Some(id) => TypeExpr::Declared { id: id.0, name: base_name.to_string(), args: type_args.clone() },
+                    None => TypeExpr::generic(base_name, type_args.clone()),
+                };
+                match self.resolve_written(&written, expr.span) {
                     Some(Type::Generic { args, .. }) => Some(args),
                     _ => None,
                 }
             };
             // The module's own type, even where the program declares one
             // of the same name (#1470).
-            let module_type = name
-                .split_once('.')
-                .and_then(|(module, member)| self.types.module_type_id(module, member));
+            let module_type = declared.or_else(|| {
+                name.split_once('.').and_then(|(module, member)| self.types.module_type_id(module, member))
+            });
             if let Some(ty) = module_type.map(Type::Named).or_else(|| self.types.lookup(base_name)) {
                 // A runtime handle (`Vec`, `Map`, `File`) has no fields:
                 // its storage is the runtime's, so a literal builds
@@ -3753,6 +3763,19 @@ impl TypeChecker {
                 };
             }
 
+            // `Named("x")` on an interface: there's nothing to build.
+            let names_an_interface = callee.map_or(true, |sym| {
+                matches!(
+                    self.resolved.symbols.get(sym).map(|s| &s.kind),
+                    None | Some(SymbolKind::Interface { .. }) | Some(SymbolKind::BuiltinType { .. })
+                )
+            }) && self.types.get_type_id(name).is_some_and(|id| matches!(self.types.get(id), Some(TypeDef::Interface { .. })));
+            if names_an_interface {
+                self.errors.push(TypeError::InterfaceCalled { name: name.to_string(), span });
+                for arg in args { self.infer_expr(&arg.expr); }
+                return Type::Error;
+            }
+
             // Nominal type constructor: UserId(42)
             if let Some(type_id) = self.types.get_type_id(name) {
                 if let Some(TypeDef::NominalAlias { underlying, type_params, .. }) = self.types.get(type_id) {
@@ -5006,67 +5029,16 @@ impl TypeChecker {
                 && (Self::resolved_by_name(base_name)
                     || rask_stdlib::StubRegistry::load().get_type(base_name).is_some())
             {
-                // A stdlib type declared in Rask (`Set<T>`, `StringBuilder`)
-                // is a receiver like a program type's, pinned here, where the
-                // code was written. Left as a bare name, the method resolved
-                // later, outside the stdlib's scope, and a stdlib template
-                // copied into a program that declares its own `StringBuilder`
-                // called the program's (#2145). The types `resolve_method`
-                // answers by name keep the bare spelling it matches on.
-                let declared = self
-                    .types
-                    .get_type_id(base_name)
-                    .filter(|_| !Self::resolved_by_name(base_name))
-                    .map(|id| {
-                        self.static_receiver(id, base_name, type_args, object.span)
-                            .unwrap_or(Type::Named(id))
-                    });
-                let obj_ty = if let Some(receiver) = declared {
-                    receiver
-                } else if type_args.is_empty() {
-                    Type::UnresolvedNamed(base_name.to_string())
-                } else {
-                    // `Vec<i64, i64>.new()` writes a type, so it's counted
-                    // like one.
-                    self.resolve_written(&TypeExpr::generic(base_name, type_args.to_vec()), object.span);
-                    Type::UnresolvedGeneric {
-                        name: base_name.to_string(),
-                        args: type_args
-                            .iter()
-                            .map(|a| GenericArg::Type(Box::new(self.resolve_type_name(a))))
-                            .collect(),
-                    }
-                };
-                // The slot picks an array literal's shape (std.collections/C9).
-                // The method resolves through a deferred constraint, but a
-                // stdlib type's static method has its declaration right here in
-                // the stub registry. `sim.require(faults: [Fault.IoError])`
-                // typed the literal as `[Fault; 1]` and failed against
-                // `Vec<Fault>`.
-                let slots = if !type_args.is_empty() {
-                    Vec::new()
-                } else {
-                    let base = base_name.to_string();
-                    self.stub_static_param_types(&base, method)
-                };
-                let arg_types: Vec<_> = args
-                    .iter()
-                    .enumerate()
-                    .map(|(i, a)| match (&a.expr.kind, slots.get(i).cloned().flatten()) {
-                        (ExprKind::Array(_), Some(want)) => self.infer_expr_expecting(&a.expr, &want),
-                        _ => self.infer_expr(&a.expr),
-                    })
-                    .collect();
-                let ret_ty = self.ctx.fresh_var();
-                self.ctx.add_constraint(TypeConstraint::HasMethod {
-                    ty: obj_ty,
-                    method: method.to_string(),
-                    args: arg_types,
-                    ret: ret_ty.clone(),
-                    span,
-                    call_node: Some(call_id),
-                });
-                return Some(ret_ty);
+                let base_name = base_name.to_string();
+                return Some(self.static_call_on_stdlib_type(call_id, &base_name, type_args, object.span, method, args, span));
+            }
+        }
+
+        // A template copy's `Vec<T>.new()` names `Vec` by declaration; its
+        // methods resolve by name all the same (#2369).
+        if let ExprKind::Type(TypeExpr::Declared { name, args: type_args, .. }) = &object.kind {
+            if Self::resolved_by_name(name) {
+                return Some(self.static_call_on_stdlib_type(call_id, name, type_args, object.span, method, args, span));
             }
         }
 
@@ -5170,6 +5142,81 @@ impl TypeChecker {
         None
     }
 
+    /// `Vec.new()`, `StringBuilder.new()`: a static call on a stdlib type,
+    /// pinned where the code was written.
+    fn static_call_on_stdlib_type(
+        &mut self,
+        call_id: NodeId,
+        base_name: &str,
+        type_args: &[TypeExpr],
+        object_span: Span,
+        method: &str,
+        args: &[CallArg],
+        span: Span,
+    ) -> Type {
+        // A stdlib type declared in Rask (`Set<T>`, `StringBuilder`)
+        // is a receiver like a program type's, pinned here, where the
+        // code was written. Left as a bare name, the method resolved
+        // later, outside the stdlib's scope, and a stdlib template
+        // copied into a program that declares its own `StringBuilder`
+        // called the program's (#2145). The types `resolve_method`
+        // answers by name keep the bare spelling it matches on.
+        let declared = self
+            .types
+            .get_type_id(base_name)
+            .filter(|_| !Self::resolved_by_name(base_name))
+            .map(|id| {
+                self.static_receiver(id, base_name, type_args, object_span)
+                    .unwrap_or(Type::Named(id))
+            });
+        let obj_ty = if let Some(receiver) = declared {
+            receiver
+        } else if type_args.is_empty() {
+            Type::UnresolvedNamed(base_name.to_string())
+        } else {
+            // `Vec<i64, i64>.new()` writes a type, so it's counted
+            // like one.
+            self.resolve_written(&TypeExpr::generic(base_name, type_args.to_vec()), object_span);
+            Type::UnresolvedGeneric {
+                name: base_name.to_string(),
+                args: type_args
+                    .iter()
+                    .map(|a| GenericArg::Type(Box::new(self.resolve_type_name(a))))
+                    .collect(),
+            }
+        };
+        // The slot picks an array literal's shape (std.collections/C9).
+        // The method resolves through a deferred constraint, but a
+        // stdlib type's static method has its declaration right here in
+        // the stub registry. `sim.require(faults: [Fault.IoError])`
+        // typed the literal as `[Fault; 1]` and failed against
+        // `Vec<Fault>`.
+        let slots = if !type_args.is_empty() {
+            Vec::new()
+        } else {
+            let base = base_name.to_string();
+            self.stub_static_param_types(&base, method)
+        };
+        let arg_types: Vec<_> = args
+            .iter()
+            .enumerate()
+            .map(|(i, a)| match (&a.expr.kind, slots.get(i).cloned().flatten()) {
+                (ExprKind::Array(_), Some(want)) => self.infer_expr_expecting(&a.expr, &want),
+                _ => self.infer_expr(&a.expr),
+            })
+            .collect();
+        let ret_ty = self.ctx.fresh_var();
+        self.ctx.add_constraint(TypeConstraint::HasMethod {
+            ty: obj_ty,
+            method: method.to_string(),
+            args: arg_types,
+            ret: ret_ty.clone(),
+            span,
+            call_node: Some(call_id),
+        });
+        ret_ty
+    }
+
     pub(super) fn check_method_call(
         &mut self,
         call_id: NodeId,
@@ -5190,11 +5237,15 @@ impl TypeChecker {
         // but names a namespace, not a value.
         let on_value = Self::root_ident_name(object).is_some_and(|root| {
             self.lookup_local(&root).is_some() && self.types.module_named(&root).is_none()
-        }) || !matches!(object.kind, ExprKind::Ident(_) | ExprKind::GenericName { .. } | ExprKind::Field { .. });
-        let on_type = matches!(object.kind, ExprKind::Ident(_) | ExprKind::GenericName { .. })
-            && object.name().is_some_and(|n| {
-                self.lookup_local(n).is_none() && self.types.get_type_id(n).is_some()
-            });
+        }) || !matches!(
+            object.kind,
+            ExprKind::Ident(_) | ExprKind::GenericName { .. } | ExprKind::Field { .. } | ExprKind::Type(_)
+        );
+        let on_type = matches!(object.kind, ExprKind::Type(_))
+            || matches!(object.kind, ExprKind::Ident(_) | ExprKind::GenericName { .. })
+                && object.name().is_some_and(|n| {
+                    self.lookup_local(n).is_none() && self.types.get_type_id(n).is_some()
+                });
         self.note_method_call(call_id, span, on_value, on_type);
 
         if let Some(ret) = self.check_method_call_on_a_name(call_id, object, method, args, type_args, span) {
@@ -6336,6 +6387,7 @@ impl TypeChecker {
     fn path_type_id(&self, e: &Expr) -> Option<rask_types::TypeId> {
         match &e.kind {
             ExprKind::Ident(n) => self.types.get_type_id(n),
+            ExprKind::Type(TypeExpr::Declared { id, .. }) => Some(rask_types::TypeId(*id)),
             ExprKind::Field { object, field, .. } => {
                 if let Some(id) = self.module_member_type(object, field) {
                     return Some(id);
@@ -7735,7 +7787,7 @@ impl TypeChecker {
         // argument is later checked against.
         let mut subst = Self::build_type_param_subst(type_params, type_args);
         let header: Vec<(String, Type)> =
-            self.build_owner_pattern_subst(&sig.owner_patterns, type_args).into_iter().collect();
+            self.build_owner_pattern_subst(&sig.owner_patterns, &sig.header_params, type_args).into_iter().collect();
         for (name, bound) in &header {
             subst.insert(name.as_str(), bound.clone());
         }

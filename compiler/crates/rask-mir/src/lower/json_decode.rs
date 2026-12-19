@@ -283,6 +283,14 @@ impl<'a> MirLowerer<'a> {
             }
         }
 
+        // A nominal type is its underlying type's bytes, and is read as that
+        // type (`type Ids = u64` from `5`).
+        if let Type::Named(id) = ty {
+            if let Some(underlying) = self.ctx.type_defs.get_nominal_underlying(*id).cloned() {
+                return self.emit_shape_for(&underlying, purpose);
+            }
+        }
+
         // `T?`: its size and where its payload sits.
         if let Type::Result { ok, err } = ty {
             if **err == Type::None {

@@ -2295,7 +2295,7 @@ impl TypeTable {
         };
         let params = self.get(base).map(|d| d.type_params().to_vec()).unwrap_or_default();
         bound.iter().all(|(leaf, actual)| {
-            rask_ast::type_params::is_type_param_name(leaf)
+            sig.header_params.iter().any(|p| p == leaf)
                 || params.iter().any(|p| p == leaf)
                 || super::parse_type::resolve_type_expr(&TypeExpr::named(leaf), self)
                     .is_ok_and(|t| self.resolve_type_names(&t) == self.resolve_type_names(actual))

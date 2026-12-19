@@ -41,21 +41,6 @@ impl<'a> MirLowerer<'a> {
         ))
     }
 
-    /// The element type of `m.keys()` / `m.values()` — the map's key or value
-    /// type. Nothing downstream of the call knows it otherwise.
-    fn map_projection_elem_type(&self, iter_expr: &Expr) -> Option<MirType> {
-        let ExprKind::MethodCall { object, method, .. } = &iter_expr.kind else {
-            return None;
-        };
-        let index = match method.as_str() {
-            "keys" => 0,
-            "values" => 1,
-            _ => return None,
-        };
-        let pair = self.map_entry_pair_types(object);
-        pair.get(index).cloned().filter(|t| !matches!(t, MirType::I64))
-    }
-
     /// The MIR types of a map's (key, value) pair, for iterating its entries.
     /// Falls back to two words when the checker didn't resolve `Map<K, V>`.
     fn map_entry_pair_types(&self, iter_expr: &Expr) -> Vec<MirType> {
@@ -3645,24 +3630,7 @@ impl<'a> MirLowerer<'a> {
             MirType::Link(node)
         } else {
             self.extract_iterator_elem_type(iter_expr)
-                // `m.keys()` / `m.values()` hand back a Vec of the map's own key
-                // or value type; nothing else in the chain says what that is.
-                .or_else(|| self.map_projection_elem_type(iter_expr))
-                .filter(|t| !matches!(binding, ForBinding::Tuple(_))
-                    || matches!(t, MirType::Tuple(_)))
-                // Destructuring needs the element's real shape: a `Vec<(string,
-                // string)>` element is 32 bytes, and typed as a word the second
-                // field was read 8 bytes in instead of 16.
-                .or_else(|| matches!(binding, ForBinding::Tuple(_))
-                    .then(|| self.vec_tuple_elem_type(iter_expr))
-                    .flatten())
-                // The element type tracked against the binding itself. Every
-                // step above reads the checker's record, and an instantiated
-                // copy has fresh node ids, so inside a generic stdlib method
-                // none of them answer. This one comes off the declared type
-                // string, which mono *did* substitute (#1046).
-                .or_else(|| self.vec_elem_of_expr(iter_expr))
-                // Last: the source collection's own declared element type.
+                // A comptime-built global records what it holds beside its bytes.
                 .or_else(|| self.collection_elem_of_expr(iter_expr))
                 .unwrap_or_else(|| crate::fallback::unknown_type("lower/stmt:for_loop_elem"))
         };

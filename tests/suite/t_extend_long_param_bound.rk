@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An `extend` block's type parameter keeps the bound its struct declares,
+// whatever its name is. `extend Holder<Inner>` on `struct Holder<Inner: Named>`
+// read `Inner` as a concrete type, because only one-letter names counted as
+// parameters, so `self.inner.name()` found no method (#2322).
+
+interface Named {
+    func name(self) -> string
+}
+
+struct Tag {
+    s: string
+}
+
+Tag implements Named {
+    func name(self) -> string {
+        return self.s
+    }
+}
+
+struct Holder<Inner: Named> {
+    inner: Inner
+}
+
+extend Holder<Inner> {
+    func get(self) -> string {
+        return self.inner.name()
+    }
+}
+
+struct Pair<Left: Named, Right: Named> {
+    left: Left
+    right: Right
+}
+
+extend Pair<Left, Right> {
+    func both(self) -> string {
+        return "{self.left.name()}+{self.right.name()}"
+    }
+}
+
+test "a long parameter name keeps its bound" {
+    let h = Holder(inner: Tag(s: "b"))
+    assert h.get() == "b"
+}
+
+test "two long parameter names" {
+    let p = Pair(left: Tag(s: "l"), right: Tag(s: "r"))
+    assert p.both() == "l+r"
+}

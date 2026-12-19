@@ -65,10 +65,6 @@ void *rask_realloc_aligned(void *ptr, int64_t old_size, int64_t new_size, int64_
 // `entries`/`count` say what the environment owns (NULL when nothing).
 void *rask_closure_alloc(int64_t block_size, const int32_t *entries, int64_t count,
                          int64_t flags, int64_t env_align);
-// Closure flags. Codegen passes the same bits (`task_bound` on ClosureCreate;
-// a stack closure's header has HEAP clear).
-#define RASK_CLOSURE_TASK_BOUND 1
-#define RASK_CLOSURE_HEAP 2
 // Whether a heap closure captured a link or a `Local` box.
 int   rask_closure_task_bound(const void *ptr);
 RASK_PANICS void rask_closure_refuse_crossing(void *closure_base);

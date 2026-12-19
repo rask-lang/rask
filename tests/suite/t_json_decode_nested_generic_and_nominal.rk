@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `json.decode` builds every type its target holds, at the target's type
+// arguments, and reads a nominal type as its underlying type.
+//
+// `Outer<string> { kids: Vec<Pair<T>> }` decoded its `Pair<string>`s through
+// `Pair`'s shared layout, where `value` is an eight-byte integer, because no
+// expression named `Pair<string>` and so it got no layout of its own (#2366).
+// A field of `type Ids = u64` was an internal compiler error (#2368).
+import json
+
+struct Pair<T> {
+    value: T
+}
+
+struct Outer<T> {
+    kids: Vec<Pair<T>>
+}
+
+enum Slot<T> {
+    Full(Pair<T>)
+    Empty
+}
+
+type Ids = u64 implements Equal
+
+struct Rec {
+    id: Ids
+    more: Vec<Ids>
+}
+
+test "a generic struct held inside another" {
+    let e = try json.decode<Outer<string>>("\{\"kids\":[\{\"value\":\"s\"\}]\}")
+    assert json.encode(e) == "\{\"kids\":[\{\"value\":\"s\"\}]\}"
+    let f = try json.decode<Outer<f64>>("\{\"kids\":[\{\"value\":2.5\}]\}")
+    assert f.kids[0].value == 2.5
+}
+
+test "a generic enum's payload" {
+    let s = try json.decode<Vec<Slot<string>>>("[\{\"Full\":\{\"value\":\"x\"\}\},\"Empty\"]")
+    assert json.encode(s) == "[\{\"Full\":\{\"value\":\"x\"\}\},\"Empty\"]"
+}
+
+test "a nominal type" {
+    let r = try json.decode<Rec>("\{\"id\":5,\"more\":[1,2]\}")
+    assert json.encode(r) == "\{\"id\":5,\"more\":[1,2]\}"
+    let n = try json.decode<Ids>("9")
+    assert n == Ids(9)
+}

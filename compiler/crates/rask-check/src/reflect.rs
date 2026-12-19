@@ -18,7 +18,6 @@ use std::collections::HashMap;
 use rask_ast::ty::TypeExpr;
 
 use crate::checker::{resolve_type_expr, TypeTable};
-use rask_ast::type_params::is_type_param_name;
 use rask_types::TypeDef;
 use rask_types::{GenericArg, Type, TypeId};
 
@@ -514,7 +513,7 @@ pub fn methods(types: &TypeTable, ty: &Type) -> Result<Vec<MethodFact>, String> 
             // Vec<u8>` "binds" `u8` to whatever a `Vec<f64>` holds. A concrete
             // leaf has to *be* the argument.
             let fits = bound.iter().all(|(leaf, actual)| {
-                is_type_param_name(leaf)
+                sig.header_params.iter().any(|p| p == leaf)
                     || c.def.type_params().iter().any(|p| p == leaf)
                     || resolve_type_expr(&TypeExpr::named(leaf), types)
                         .is_ok_and(|t| named(types, t) == named(types, actual.clone()))

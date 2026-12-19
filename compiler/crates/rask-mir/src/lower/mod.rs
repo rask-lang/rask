@@ -1093,6 +1093,14 @@ impl<'a> MirContext<'a> {
         })
     }
 
+    /// `name` is a type parameter this instance binds: the `T` of `T.make(0)`
+    /// inside `fresh<T: Make>`.
+    pub fn binds_type_param(&self, name: &str) -> bool {
+        self.node_types.instance.as_ref().is_some_and(|(inst, _)| {
+            inst.type_args.iter().any(|b| b.param == name && !matches!(b.ty, Type::Len(_)))
+        })
+    }
+
     /// The module and function a call runs when the checker bound it to a
     /// module's function: `json.encode(v)`, or `encode(v)` after
     /// `import json.encode`. Both spellings file the same target.
@@ -2355,6 +2363,11 @@ impl<'a> MirContext<'a> {
     pub fn names_a_module(&self, node: NodeId) -> bool {
         use rask_resolve::SymbolKind as K;
         matches!(self.symbol_at(node).map(|s| &s.kind), Some(K::BuiltinModule { .. } | K::ExternalPackage { .. }))
+    }
+
+    /// The name at `node` is a stdlib module: `fs` in `fs.exists(p)`.
+    pub fn names_a_stdlib_module(&self, node: NodeId) -> bool {
+        matches!(self.symbol_at(node).map(|s| &s.kind), Some(rask_resolve::SymbolKind::BuiltinModule { .. }))
     }
 
     /// The name at `node` is a type: `Point`, `Vec`, or `io.IoError` as a whole.
@@ -5798,85 +5811,17 @@ impl<'a> MirLowerer<'a> {
         self.ctx.lookup_node_type(expr.id)
     }
 
-    /// Element type of a `Vec<T>`, in either the pre-resolve
-    /// (`UnresolvedGeneric`) or resolved (`Generic`) spelling.
-    fn vec_elem_raw_type<'t>(&self, ty: &'t Type) -> Option<&'t Type> {
-        let args = match ty {
-            Type::UnresolvedGeneric { name, args } if name == "Vec" => args,
-            // `type_names` stores the declaration name with its parameter list
-            // attached ("Vec<T>"), not the bare "Vec" — an exact match here
-            // never fired, so a `Vec<any Interface>` field (which resolves to this
-            // form through the checker's `HasField` constraint) lost its
-            // interface-object element type and segfaulted iterating natively.
-            Type::Generic { base, args }
-                if self
-                    .ctx
-                    .type_names
-                    .get(base)
-                    .is_some_and(|n| n == "Vec") => args,
-            _ => return None,
-        };
-        match args.first()? {
-            rask_types::GenericArg::Type(t) => Some(t),
-        }
-    }
-
-    /// Extract the element type from an iterator type using raw type info.
-    /// For Range<i32>, returns I32. Falls back to AST heuristics after mono.
+    /// What a `for` over `expr` binds each turn, from the checker's type of
+    /// `expr`: a range's bound type, an array's element, or what a `Vec`,
+    /// `Sequence` or map projection (`m.keys()` is a `Sequence<K>`) holds.
     fn extract_iterator_elem_type(&self, expr: &Expr) -> Option<MirType> {
-        // Try type checker info first (works pre-mono)
-        if let Some(ty) = self.ctx.lookup_raw_type(expr.id) {
-            match &*ty {
-                Type::Generic { base, args } if self.ctx.type_defs.lang(rask_types::LangItem::Range) == Some(*base) => {
-                    return args.first().map(|rask_types::GenericArg::Type(t)| self.ctx.type_to_mir(t));
-                }
-                Type::Array { elem, .. } => return Some(self.ctx.type_to_mir(elem)),
-                // Vec<any Interface> yields fat-pointer elements. Only the interface-object
-                // case is taken from the checker here: concrete element types are
-                // already covered by the tracked elem_type below, but an interface object
-                // carries a vtable half that nothing downstream can recover once the
-                // binding has been typed as a plain scalar.
-                _ => {
-                    if let Some(Type::InterfaceObject { interface_name, decl, .. }) = self.vec_elem_raw_type(&ty) {
-                        return Some(MirType::InterfaceObject {
-                            interface_name: self.ctx.type_defs.interface_symbol(interface_name, *decl),
-                        });
-                    }
-                }
+        let ty = self.ctx.lookup_raw_type(expr.id)?;
+        match &*ty {
+            Type::Generic { base, args } if self.ctx.type_defs.lang(rask_types::LangItem::Range) == Some(*base) => {
+                args.first().map(|rask_types::GenericArg::Type(t)| self.ctx.type_to_mir(t))
             }
+            _ => self.collection_elem_of_checker_type(&ty),
         }
-
-        // After mono, node IDs are fresh — use AST structure heuristics.
-        // Functions known to return Vec<string>:
-        if let ExprKind::MethodCall { object, method, .. } = &expr.kind {
-            // String methods that produce iterators
-            match method.as_str() {
-                "split" | "split_whitespace" | "lines" | "graphemes" => return Some(MirType::Buffer),
-                "chars" => return Some(MirType::Char),
-                "bytes" => return Some(MirType::U8),
-                _ => {}
-            }
-            if let Some(name) = object.name() {
-                match (name, method.as_str()) {
-                    ("fs", "read_lines") => return Some(MirType::Buffer),
-                    ("fs", "read_bytes") => return Some(MirType::U8),
-                    _ => {}
-                }
-            }
-        }
-
-        // Iterating the result of a call: take the element type off the callee's
-        // declared `Vec<T>`. Needed wherever the checker's node types are out of
-        // reach — inside a closure body, `for spec in seed_specs()` typed its
-        // binding i64 and sent the wrong bytes down a channel (#463).
-        if let Some(elem) = self.callee_sig(expr.id).and_then(|s| s.ret_vec_elem.clone()) {
-            return Some(elem);
-        }
-
-        // Iterating a `Vec<T>` field — the struct declaration knows T even when
-        // nothing else here does, because the Vec was filled somewhere else
-        // (returned from a call, decoded from JSON).
-        self.vec_elem_of_expr(expr)
     }
 
     /// The success payload of an Option/Result being bound, from the checker if
@@ -7123,7 +7068,7 @@ impl<'a> MirLowerer<'a> {
             // Literals — no free variables
             ExprKind::Int(..) | ExprKind::Float(..) | ExprKind::String(..)
             | ExprKind::StringInterp(..) | ExprKind::Bytes(..) | ExprKind::EmbedFile { .. }
-            | ExprKind::Char(..) | ExprKind::Bool(..) | ExprKind::None | ExprKind::GenericName { .. } => {}
+            | ExprKind::Char(..) | ExprKind::Bool(..) | ExprKind::None | ExprKind::GenericName { .. } | ExprKind::Type(_) => {}
         }
     }
 
@@ -7330,16 +7275,6 @@ fn lower_unaryop(op: UnaryOp) -> crate::operand::UnaryOp {
         UnaryOp::Ref | UnaryOp::Deref | UnaryOp::Heap => unreachable!(),
     }
 }
-/// Detect identifiers that name types or stdlib modules rather than values.
-///
-/// Uppercase-initial names are user-defined types (structs, enums, interfaces).
-/// Lowercase names are checked against stdlib stub registrations.
-fn is_type_constructor_name(name: &str) -> bool {
-    name.chars().next().map(|c| c.is_uppercase()).unwrap_or(false)
-        || rask_stdlib::mir_metadata::stdlib_type_names().contains(name)
-        || rask_stdlib::mir_metadata::stdlib_module_names().contains(name)
-}
-
 /// Return type for a known stdlib function, resolving a named error type
 /// against the program's layouts.
 ///
@@ -9003,31 +8938,6 @@ mod tests {
         let f = lower_with_ctx(&decl, &[decl.clone()], &ctx);
 
         assert_eq!(count_stores(&f), 3); // tag + 2 fields
-    }
-
-    #[test]
-    fn lower_static_method_call_on_type() {
-        // Instant.now() → Call to Instant_now
-        let decl = make_fn("f", vec![], None, vec![
-            expr_stmt(method_call_expr(ident_expr("Instant"), "now", vec![])),
-            return_stmt(None),
-        ]);
-        let f = lower_one(&decl);
-        assert!(find_call(&f, "Instant_now"));
-    }
-
-    #[test]
-    fn container_without_an_element_type_is_refused() {
-        // The checker rejects an element type it couldn't work out, so one
-        // missing here is a lowering bug, not a reason to guess a size.
-        let decl = make_fn("f", vec![], None, vec![
-            expr_stmt(method_call_expr(ident_expr("Vec"), "new", vec![])),
-            return_stmt(None),
-        ]);
-        let node_types = HashMap::new();
-        let ctx = MirContext::empty_with_map(&node_types);
-        let err = MirLowerer::lower_function(&decl, &[decl.clone()], &ctx).unwrap_err();
-        assert!(matches!(err, LoweringError::InvalidConstruct(ref m) if m.contains("no type")), "{err:?}");
     }
 
     #[test]

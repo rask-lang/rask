@@ -709,6 +709,10 @@ impl Hasher {
                 self.feed_str(name);
                 self.feed_types(type_args);
             }
+            ExprKind::Type(t) => {
+                self.feed_tag(107);
+                self.feed_type(t);
+            }
             ExprKind::Ident(name) => {
                 self.feed_tag(46);
                 // H4: Normalize local variable references
@@ -859,9 +863,13 @@ impl Hasher {
                 }
                 self.feed_bool(*inclusive);
             }
-            ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, .. } => {
+            ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared, .. } => {
                 self.feed_tag(64);
                 self.feed_str(name);
+                self.feed_bool(declared.is_some());
+                if let Some(id) = declared {
+                    self.feed_u32(*id);
+                }
                 self.feed_types(type_args);
                 self.feed_u32(fields.len() as u32);
                 for fi in fields {
