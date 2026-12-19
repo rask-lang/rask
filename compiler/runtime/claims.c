@@ -216,6 +216,9 @@ static void fill_container_elems(RaskJsonShape *shape, int depth, void *containe
 }
 
 static void fill(void *dst, RaskJsonShape *shape, int depth) {
+    // A type inside itself sits behind a Vec, Map or `T?`, and those stop
+    // growing with depth, so following the reference ends.
+    if (shape && shape->kind == RASK_JSHAPE_REF) shape = shape->elem;
     if (!shape) return;
     switch (shape->kind) {
     case RASK_JSHAPE_BOOL:

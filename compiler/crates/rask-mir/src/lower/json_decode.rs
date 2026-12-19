@@ -343,19 +343,31 @@ impl<'a> MirLowerer<'a> {
             ]));
         }
 
-        if let MirType::Enum(id) = self.ctx.type_to_mir(ty) {
-            return self.emit_enum_shape(id.id as usize, purpose);
+        // A type inside its own shape (`kids: Vec<Tree>`) points back at the
+        // shape being built rather than building it again forever.
+        let mir = self.ctx.type_to_mir(ty);
+        if let Some(&(_, building)) = self.json_shapes_building.iter().find(|(t, _)| *t == mir) {
+            return Some(self.emit_shape_call("rask_json_shape_ref", vec![MirOperand::Local(building)]));
         }
-
-        let layout = self.struct_layout_of(ty)?;
-        self.emit_struct_shape(&layout, purpose)
+        let depth = self.json_shapes_building.len();
+        let shape = if let MirType::Enum(id) = &mir {
+            let index = id.id as usize;
+            self.emit_enum_shape(index, mir, purpose)
+        } else {
+            match self.struct_layout_of(ty) {
+                Some(layout) => self.emit_struct_shape(&layout, mir, purpose),
+                None => None,
+            }
+        };
+        self.json_shapes_building.truncate(depth);
+        shape
     }
 
     /// An enum's shape: where its tag sits, and per variant its wire name and
     /// payload, tagged the way `lower_json_encode_enum` writes it
     /// (std.encoding/E22–E25). A lone unnamed payload is `bare`: the JSON
     /// value is the payload itself, not an object of fields (E23).
-    fn emit_enum_shape(&mut self, index: usize, purpose: ShapeFor) -> Option<crate::LocalId> {
+    fn emit_enum_shape(&mut self, index: usize, mir: MirType, purpose: ShapeFor) -> Option<crate::LocalId> {
         let int = |v: i64| MirOperand::Constant(MirConst::Int(v));
         let layout = self.ctx.enum_layouts.get(index)?.clone();
         let shape = self.emit_shape_call("json_shape_enum", vec![
@@ -363,6 +375,7 @@ impl<'a> MirLowerer<'a> {
             int(layout.tag_offset as i64),
             int(layout.tag_bytes() as i64),
         ]);
+        self.json_shapes_building.push((mir, shape));
         if let Some(tag) = field_attrs::tag_field(&layout.attrs) {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: None,
@@ -398,10 +411,11 @@ impl<'a> MirLowerer<'a> {
         Some(shape)
     }
 
-    fn emit_struct_shape(&mut self, layout: &StructLayout, purpose: ShapeFor) -> Option<crate::LocalId> {
+    fn emit_struct_shape(&mut self, layout: &StructLayout, mir: MirType, purpose: ShapeFor) -> Option<crate::LocalId> {
         let shape = self.emit_shape_call("rask_json_shape_struct", vec![MirOperand::Constant(
             MirConst::Int(layout.size as i64),
         )]);
+        self.json_shapes_building.push((mir, shape));
         for field in &layout.fields {
             // A `private` or `@no_serialize` field isn't in the wire form at
             // all (E13, E19): the decoder never looks for it, even when the

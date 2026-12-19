@@ -385,15 +385,9 @@ impl<'a> MirLowerer<'a> {
             }
         }
 
-        if let Some(layout) = self.struct_layout_of(ty) {
-            let (text, _) = self.lower_json_encode_struct(MirOperand::Local(value), layout)?;
-            self.emit_json_raw(sink, text);
-            return Ok(());
-        }
-
-        // E22: an enum is its variant's name, or an object keyed by it.
-        if let Some(layout) = self.ctx.enum_of(ty).map(|(_, l)| l.clone()) {
-            let (text, _) = self.lower_json_encode_enum(MirOperand::Local(value), &layout)?;
+        // A struct is an object of its fields; an enum is its variant's name,
+        // or an object keyed by it (E22).
+        if let Some(text) = self.json_encode_aggregate(value, &self.ctx.type_to_mir(ty))? {
             self.emit_json_raw(sink, text);
             return Ok(());
         }
@@ -412,6 +406,78 @@ impl<'a> MirLowerer<'a> {
         Ok(())
     }
 
+    /// The JSON text of a struct or enum value; `None` for any other type.
+    ///
+    /// Written inline, unless the type holds itself (`Tree { kids: Vec<Tree> }`):
+    /// meeting it again inside its own encoder, the encoder becomes a function
+    /// of its own that calls itself where the value does. Inlined all the way
+    /// down, the compiler never stopped writing it (#2371).
+    fn json_encode_aggregate(
+        &mut self,
+        value: crate::LocalId,
+        mir: &MirType,
+    ) -> Result<Option<MirOperand>, LoweringError> {
+        if !matches!(mir, MirType::Struct(_) | MirType::Enum(_)) {
+            return Ok(None);
+        }
+        let known = self.json_encoders.iter().find(|(t, _)| t == mir).map(|(_, f)| f.clone());
+        let encoder = match known {
+            Some(name) => Some(name),
+            None if self.json_encoding.contains(mir) => Some(self.json_encoder_function(mir)?),
+            None => None,
+        };
+        if let Some(name) = encoder {
+            let text = self.builder.alloc_temp(MirType::Buffer);
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
+                dst: Some(text),
+                func: FunctionRef::internal(name),
+                args: vec![MirOperand::Local(value)],
+            }));
+            return Ok(Some(MirOperand::Local(text)));
+        }
+        self.json_encoding.push(mir.clone());
+        let text = self.json_encode_aggregate_inline(MirOperand::Local(value), mir);
+        self.json_encoding.pop();
+        text
+    }
+
+    fn json_encode_aggregate_inline(
+        &mut self,
+        value: MirOperand,
+        mir: &MirType,
+    ) -> Result<Option<MirOperand>, LoweringError> {
+        match mir {
+            MirType::Struct(id) => match self.ctx.struct_layouts.get(id.id as usize).cloned() {
+                Some(layout) => Ok(Some(self.lower_json_encode_struct(value, layout)?.0)),
+                None => Ok(None),
+            },
+            MirType::Enum(id) => match self.ctx.enum_layouts.get(id.id as usize).cloned() {
+                Some(layout) => Ok(Some(self.lower_json_encode_enum(value, &layout)?.0)),
+                None => Ok(None),
+            },
+            _ => Ok(None),
+        }
+    }
+
+    /// `func(value: borrow T) -> string`, writing `T`'s JSON text. Registered
+    /// before its body is lowered, so the body's own `T`s call it.
+    fn json_encoder_function(&mut self, mir: &MirType) -> Result<String, LoweringError> {
+        let name = format!("{}__json_encode_{}", self.parent_name, self.closure_counter);
+        self.closure_counter += 1;
+        self.json_encoders.push((mir.clone(), name.clone()));
+        let mut wb = crate::builder::BlockBuilder::new(name.clone(), MirType::Buffer);
+        let param = wb.add_param("__value".to_string(), mir.clone(), rask_ast::ty::ParamMode::Borrow);
+        let saved = std::mem::replace(&mut self.builder, wb);
+        let text = self.json_encode_aggregate_inline(MirOperand::Local(param), mir);
+        let mut wb = std::mem::replace(&mut self.builder, saved);
+        let text = text?.ok_or_else(|| {
+            LoweringError::InvalidConstruct(format!("json.encode: no layout for {mir:?}"))
+        })?;
+        wb.terminate(MirTerminator::dummy(MirTerminatorKind::Return { value: Some(text) }));
+        self.synthesized_functions.push(wb.finish());
+        Ok(name)
+    }
+
     /// `emit_json_value` for a value whose checked type isn't known.
     fn emit_json_value_by_mir(
         &mut self,
@@ -419,22 +485,9 @@ impl<'a> MirLowerer<'a> {
         value: crate::LocalId,
     ) -> Result<(), LoweringError> {
         let mir = self.builder.local_type(value);
-        match &mir {
-            Some(MirType::Struct(crate::types::StructLayoutId { id, .. })) => {
-                if let Some(layout) = self.ctx.struct_layouts.get(*id as usize).cloned() {
-                    let (text, _) = self.lower_json_encode_struct(MirOperand::Local(value), layout)?;
-                    self.emit_json_raw(sink, text);
-                    return Ok(());
-                }
-            }
-            Some(MirType::Enum(crate::types::EnumLayoutId { id, .. })) => {
-                if let Some(layout) = self.ctx.enum_layouts.get(*id as usize).cloned() {
-                    let (text, _) = self.lower_json_encode_enum(MirOperand::Local(value), &layout)?;
-                    self.emit_json_raw(sink, text);
-                    return Ok(());
-                }
-            }
-            _ => {}
+        if let Some(text) = mir.as_ref().map(|m| self.json_encode_aggregate(value, m)).transpose()?.flatten() {
+            self.emit_json_raw(sink, text);
+            return Ok(());
         }
         let scalar = match mir {
             Some(MirType::Buffer) => JsonScalar::String,

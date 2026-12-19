@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A type that holds itself through a Vec or a Map encodes and decodes.
+//
+// Both overflowed the compiler's stack. The encoder wrote each struct inline at
+// every place it appears, so `kids: Vec<Tree>` inside `Tree` expanded forever;
+// a type met again while it is being written now gets one encoder function that
+// calls itself. The decoder's shape had the same problem: it is built as a tree
+// of nodes, and `Tree` needed itself as a child. The inner one is now a pointer
+// back to the shape being built, which a decode follows and a free doesn't.
+//
+// Spec: std.encoding — any struct or enum of encodable fields encodes.
+
+import json
+
+struct Tree {
+    kids: Vec<Tree>
+    v: i64
+}
+
+struct Dir {
+    subs: Map<string, Dir>
+    size: i64
+}
+
+enum Expr {
+    Num(i64)
+    Add(Vec<Expr>)
+}
+
+func sum(e: Expr) -> i64 {
+    match e {
+        Expr.Num(n) => {
+            return n
+        }
+        Expr.Add(parts) => {
+            mut total = 0
+            for p in parts {
+                total += sum(p)
+            }
+            return total
+        }
+    }
+}
+
+test "a struct holding a Vec of itself round-trips" {
+    let text = "\{\"kids\":[\{\"kids\":[],\"v\":2\},\{\"kids\":[\{\"kids\":[],\"v\":4\}],\"v\":3\}],\"v\":1\}"
+    let t = try json.decode<Tree>(text)
+    assert t.v == 1
+    assert t.kids.len() == 2
+    assert t.kids[1].kids[0].v == 4
+    assert json.encode(t) == text
+}
+
+test "a struct holding a Map of itself round-trips" {
+    let text = "\{\"subs\":\{\"a\":\{\"subs\":\{\},\"size\":2\}\},\"size\":1\}"
+    let d = try json.decode<Dir>(text)
+    assert d.subs["a"].size == 2
+    assert json.encode(d) == text
+}
+
+test "a recursive enum round-trips" {
+    let e = Expr.Add([Expr.Num(1), Expr.Add([Expr.Num(2), Expr.Num(3)])])
+    let text = json.encode(e)
+    let back = try json.decode<Expr>(text)
+    assert sum(back) == 6
+    assert json.encode(back) == text
+}
+
+test "a bad value deep inside reports where" {
+    let r = json.decode<Tree>("\{\"kids\":[\{\"kids\":[\{\"kids\":[],\"v\":\"x\"\}],\"v\":2\}],\"v\":1\}")
+    let msg = match r {
+        Tree as t => "decoded"
+        json.JsonError as e => e.message()
+    }
+    assert msg.contains("kids[0].kids[0].v")
+}

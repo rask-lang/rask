@@ -2630,6 +2630,14 @@ pub struct MirLowerer<'a> {
     synthesized_functions: Vec<MirFunction>,
     /// Counter for generating unique closure function names
     closure_counter: u32,
+    /// The structs and enums whose json encoder is being written inline right
+    /// now, and those written as a function of their own because they hold
+    /// themselves (`Tree { kids: Vec<Tree> }`), with that function's name.
+    /// Types whose decode shape is being built, with the shape's local: a
+    /// type met again inside its own shape points back at it (#2371).
+    json_shapes_building: Vec<(MirType, crate::LocalId)>,
+    json_encoding: Vec<MirType>,
+    json_encoders: Vec<(MirType, String)>,
     /// Whether the task block just lowered boxes its result.
     ///
     /// Written by `lower_closure_expecting` and read by `lower_spawn`, right
@@ -5340,6 +5348,9 @@ impl<'a> MirLowerer<'a> {
             ctx,
             synthesized_functions: Vec::new(),
             closure_counter: 0,
+            json_encoding: Vec::new(),
+            json_shapes_building: Vec::new(),
+            json_encoders: Vec::new(),
             spawn_result_boxed: false,
             task_sources: Vec::new(),
             c_callback: false,
