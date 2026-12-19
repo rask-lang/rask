@@ -90,6 +90,9 @@ pub enum ExprKind {
     Field {
         object: Box<Expr>,
         field: String,
+        /// Written out from comptime field access (`v.(f.name)`), which reads
+        /// any non-private field, even another package's (encoding.md).
+        reflected: bool,
     },
     /// Dynamic field access: value.(expr) — comptime field name
     DynamicField {

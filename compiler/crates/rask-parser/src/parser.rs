@@ -4184,7 +4184,7 @@ impl Parser {
     fn name_path(expr: &Expr) -> Option<Vec<String>> {
         match &expr.kind {
             ExprKind::Ident(name) => Some(vec![name.clone()]),
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 let mut path = Self::name_path(object)?;
                 path.push(field.clone());
                 Some(path)
@@ -4956,7 +4956,7 @@ impl Parser {
                     let field = n.to_string();
                     self.advance();
                     let end = self.tokens[self.pos - 1].span.end;
-                    return Ok(Expr { id: self.next_id(), kind: ExprKind::Field { object: Box::new(lhs), field }, span: self.span(start, end) });
+                    return Ok(Expr { id: self.next_id(), kind: ExprKind::Field { object: Box::new(lhs), field, reflected: false }, span: self.span(start, end) });
                 }
 
                 let field = self.expect_ident_or_keyword()?;
@@ -5017,7 +5017,7 @@ impl Parser {
                     ).with_hint("Generic type arguments must be followed by ()"))
                 } else {
                     let end = self.tokens[self.pos - 1].span.end;
-                    Ok(Expr { id: self.next_id(), kind: ExprKind::Field { object: Box::new(lhs), field }, span: self.span(start, end) })
+                    Ok(Expr { id: self.next_id(), kind: ExprKind::Field { object: Box::new(lhs), field, reflected: false }, span: self.span(start, end) })
                 }
             }
 
@@ -5623,7 +5623,7 @@ impl Parser {
                     let end = self.tokens[self.pos - 1].span.end;
                     expr = Expr {
                         id: self.next_id(),
-                        kind: ExprKind::Field { object: Box::new(expr), field },
+                        kind: ExprKind::Field { object: Box::new(expr), field, reflected: false },
                         span: self.span(start, end),
                     };
                     continue;
@@ -5650,7 +5650,7 @@ impl Parser {
                     let end = self.tokens[self.pos - 1].span.end;
                     expr = Expr {
                         id: self.next_id(),
-                        kind: ExprKind::Field { object: Box::new(expr), field },
+                        kind: ExprKind::Field { object: Box::new(expr), field, reflected: false },
                         span: self.span(start, end),
                     };
                 }

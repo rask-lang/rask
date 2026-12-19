@@ -3256,7 +3256,7 @@ impl<'a> MirLowerer<'a> {
                 }
                 _ => None,
             },
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 let base = self.struct_layout_of_expr(object)?;
                 let f = base.fields.iter().find(|f| f.name == *field)?;
                 self.ctx.struct_of(&f.ty).map(|(_, l)| l.clone())
@@ -3717,7 +3717,7 @@ impl<'a> MirLowerer<'a> {
         if let Some(elem) = self.checked_type_of(expr).and_then(|ty| self.collection_elem_of_checker_type(&ty)) {
             return Some(elem);
         }
-        if let ExprKind::Field { object, field } = &expr.kind {
+        if let ExprKind::Field { object, field, .. } = &expr.kind {
             if let Some(layout) = self.struct_layout_of_expr(object) {
                 if let Some(f) = layout.fields.iter().find(|f| f.name == *field) {
                     if let Some(elem) = self.collection_elem_of_checker_type(&f.ty.clone()) {
@@ -3764,7 +3764,7 @@ impl<'a> MirLowerer<'a> {
                 .and_then(|t| self.collection_elem_of_checker_type(&t)),
             // A `Vec<T>` field: the struct's declaration is the answer when the
             // checker didn't type the field node.
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 let layout = self.struct_layout_of_expr(object)?;
                 let f = layout.fields.iter().find(|f| f.name == *field)?;
                 self.vec_elem_of_checker_type(&f.ty.clone())
@@ -3806,7 +3806,7 @@ impl<'a> MirLowerer<'a> {
         }
 
         match &receiver.kind {
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 let base_ty = match &object.kind {
                     ExprKind::Ident(name) => self.locals.get(name).map(|(_, t)| t.clone()),
                     _ => None,

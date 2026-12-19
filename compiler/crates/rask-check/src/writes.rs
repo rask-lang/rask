@@ -409,7 +409,7 @@ impl<'t> Writes<'t> {
     pub(crate) fn place_of(&self, e: &Expr, elements: bool) -> Option<(String, Path)> {
         match &e.kind {
             ExprKind::Ident(name) => Some((name.clone(), Vec::new())),
-            ExprKind::Field { object, field } | ExprKind::OptionalField { object, field } => {
+            ExprKind::Field { object, field, .. } | ExprKind::OptionalField { object, field } => {
                 let (root, mut path) = self.place_of(object, elements)?;
                 path.push(field.clone());
                 Some((root, path))

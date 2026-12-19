@@ -1111,7 +1111,7 @@ impl TypeChecker {
     pub(super) fn sync_source_text(e: &Expr) -> Option<String> {
         match &e.kind {
             ExprKind::Ident(name) => Some(name.clone()),
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 Some(format!("{}.{}", Self::sync_source_text(object)?, field))
             }
             _ => None,

@@ -2906,7 +2906,7 @@ impl Resolver {
                     self.resolve_expr(&arg.expr);
                 }
             }
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 if let Some(name) = object.name() {
                     self.note_use(name, object.span);
                     // Check for qualified access on external packages
@@ -4402,6 +4402,7 @@ mod tests {
                     span: Span::new(0, 7),
                 }),
                 field: "NotFound".to_string(),
+                reflected: false,
             },
             span: Span::new(0, 16),
         };

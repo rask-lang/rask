@@ -762,7 +762,10 @@ impl TypeChecker {
 
             ExprKind::MethodCall { .. } => return self.infer_method_call_expr(expr),
 
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, reflected } => {
+                if *reflected {
+                    self.reflected_reads.insert(expr.span);
+                }
                 let named = self
                     .module_named_by(object)
                     .and_then(|module| self.module_function_value(expr.id, module, field, expr.span));
@@ -4217,7 +4220,7 @@ impl TypeChecker {
     fn argument_text(expr: &Expr) -> Option<String> {
         match &expr.kind {
             ExprKind::Ident(name) => Some(name.clone()),
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 Some(format!("{}.{}", Self::argument_text(object)?, field))
             }
             _ => None,
@@ -4556,7 +4559,7 @@ impl TypeChecker {
     pub(super) fn access_path(expr: &Expr) -> Option<Vec<String>> {
         match &expr.kind {
             ExprKind::Ident(name) => Some(vec![name.clone()]),
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 let mut path = Self::access_path(object)?;
                 path.push(field.clone());
                 Some(path)
@@ -6333,7 +6336,7 @@ impl TypeChecker {
     fn path_type_id(&self, e: &Expr) -> Option<rask_types::TypeId> {
         match &e.kind {
             ExprKind::Ident(n) => self.types.get_type_id(n),
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 if let Some(id) = self.module_member_type(object, field) {
                     return Some(id);
                 }
@@ -7849,7 +7852,7 @@ impl TypeChecker {
         let mut written: Vec<(String, rask_ast::Span)> = Vec::new();
         for stmt in body {
             let StmtKind::Assign { target, .. } = &stmt.kind else { continue };
-            let ExprKind::Field { object: base, field } = &target.kind else { continue };
+            let ExprKind::Field { object: base, field, .. } = &target.kind else { continue };
             if !matches!(&base.kind, ExprKind::Ident(n) if *n == binding.name) {
                 continue;
             }
@@ -7910,7 +7913,7 @@ impl TypeChecker {
     fn source_text_for(e: &Expr) -> Option<String> {
         match &e.kind {
             ExprKind::Ident(name) => Some(name.clone()),
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 Some(format!("{}.{}", Self::source_text_for(object)?, field))
             }
             _ => None,

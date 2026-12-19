@@ -240,7 +240,7 @@ impl rask_ast::rewrite::Rewrite for FoldCfg<'_> {
 /// The literal a `cfg` read stands for, if this expression is one.
 fn cfg_literal(expr: &Expr, cfg: &CfgConfig) -> Option<ExprKind> {
     match &expr.kind {
-        ExprKind::Field { object, field } if is_cfg(object) => match field.as_str() {
+        ExprKind::Field { object, field, .. } if is_cfg(object) => match field.as_str() {
             "os" => Some(ExprKind::String(cfg.os.clone())),
             "arch" => Some(ExprKind::String(cfg.arch.clone())),
             "env" => Some(ExprKind::String(cfg.env.clone())),
@@ -251,7 +251,7 @@ fn cfg_literal(expr: &Expr, cfg: &CfgConfig) -> Option<ExprKind> {
         // CT16: `cfg.features` is a set, and asking it about one name is the
         // only thing a program does with it.
         ExprKind::MethodCall { object, method, args, .. } if method == "contains" => {
-            let ExprKind::Field { object: base, field } = &object.kind else { return None };
+            let ExprKind::Field { object: base, field, .. } = &object.kind else { return None };
             if field != "features" || !is_cfg(base) {
                 return None;
             }

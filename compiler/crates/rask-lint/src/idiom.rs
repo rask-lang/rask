@@ -414,7 +414,7 @@ fn expr_text(e: &Expr) -> Option<String> {
     match &e.kind {
         ExprKind::Ident(n) => Some(n.clone()),
         ExprKind::Int(v, _) => Some(v.to_string()),
-        ExprKind::Field { object, field } => Some(format!("{}.{}", expr_text(object)?, field)),
+        ExprKind::Field { object, field, .. } => Some(format!("{}.{}", expr_text(object)?, field)),
         ExprKind::Binary { op, left, right } => Some(format!(
             "{} {} {}",
             expr_text(left)?,

@@ -21,5 +21,6 @@ extend Session {
 func main() {
     let s: Session = libpkg.fill<Session>()
     println("{s.name} {s.count} {s.cache} {s.hash_of()}")
+    libpkg.show(s)
     return
 }

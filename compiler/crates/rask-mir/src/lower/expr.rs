@@ -1892,7 +1892,7 @@ impl<'a> MirLowerer<'a> {
                 self.note_moving_part(expr, &read.0);
                 Ok(read)
             }
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 let read = self.lower_field(expr, object, field)?;
                 self.note_field_view(expr, &read.0);
                 self.note_moving_part(expr, &read.0);
@@ -2204,7 +2204,7 @@ impl<'a> MirLowerer<'a> {
             let synthetic = Expr {
                 id: expr.id,
                 span: expr.span,
-                kind: ExprKind::Field { object: Box::new(object.clone()), field: name },
+                kind: ExprKind::Field { object: Box::new(object.clone()), field: name, reflected: false },
             };
             self.lower_expr(&synthetic)
         }
@@ -3520,7 +3520,7 @@ impl<'a> MirLowerer<'a> {
     /// the frame owns what came back and frees it, where a plain read would
     /// be a view of a slot that is about to hold something else.
     pub(super) fn lower_field_move_out(&mut self, expr: &Expr, refilled: bool) -> Result<TypedOperand, LoweringError> {
-        let ExprKind::Field { object, field } = &expr.kind else {
+        let ExprKind::Field { object, field, .. } = &expr.kind else {
             unreachable!("lower_field_move_out is only called on a field read");
         };
         // The field's own slot: on a local, its offset from the local; behind
@@ -3623,7 +3623,7 @@ impl<'a> MirLowerer<'a> {
     pub(super) fn place_text(expr: &Expr) -> String {
         match &expr.kind {
             ExprKind::Ident(n) => n.to_string(),
-            ExprKind::Field { object, field } => format!("{}.{field}", Self::place_text(object)),
+            ExprKind::Field { object, field, .. } => format!("{}.{field}", Self::place_text(object)),
             ExprKind::OptionalField { object, field } => format!("{}?.{field}", Self::place_text(object)),
             ExprKind::Index { object, index } => {
                 let i = match &index.kind {
@@ -3663,7 +3663,7 @@ impl<'a> MirLowerer<'a> {
         // `o.h` is there.
         let mut base = expr;
         let mut fields = Vec::new();
-        while let ExprKind::Field { object, field } | ExprKind::OptionalField { object, field } = &base.kind {
+        while let ExprKind::Field { object, field, .. } | ExprKind::OptionalField { object, field } = &base.kind {
             fields.push(field.as_str());
             base = object;
         }
@@ -3909,6 +3909,7 @@ impl<'a> MirLowerer<'a> {
                     kind: ExprKind::Field {
                         object: Box::new(g),
                         field: field.to_string(),
+                        reflected: false,
                     },
                 });
             }
@@ -8292,7 +8293,7 @@ impl<'a> MirLowerer<'a> {
     /// `Level.Low.label()`, a method on the *value* `Level.Low` (#400), and a
     /// local that happens to be called `io` never get here.
     fn module_qualified_enum_receiver(&self, object: &Expr, method: &str) -> Option<String> {
-        let ExprKind::Field { object: head, field: type_name } = &object.kind else { return None };
+        let ExprKind::Field { object: head, field: type_name, .. } = &object.kind else { return None };
         if !self.ctx.names_a_module(head.id) {
             return None;
         }
@@ -8313,7 +8314,7 @@ impl<'a> MirLowerer<'a> {
         // The resolver bound the qualifier to a module and the whole to a
         // type; a local, a module const, an enum value (`Level.Low.label()`,
         // #400) or a scalar constant (`f64.INFINITY.neg()`) is none of those.
-        if let ExprKind::Field { object: inner_obj, field: type_name } = &object.kind {
+        if let ExprKind::Field { object: inner_obj, field: type_name, .. } = &object.kind {
             if self.ctx.names_a_module(inner_obj.id) && self.ctx.names_a_type(object.id) {
                 let func_name = format!("{}_{}", type_name, method);
                 let mut arg_operands = Vec::new();
@@ -8419,7 +8420,7 @@ impl<'a> MirLowerer<'a> {
                 }));
                 Ok((offset(self, p, MirOperand::Local(bytes)), ty))
             }
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 let (base, base_ty) = match pointee(self, object) {
                     Some(ty) => (self.lower_expr(object)?.0, ty),
                     None => self.pointer_place_address(object)?,

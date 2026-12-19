@@ -3096,11 +3096,12 @@ impl ToDiagnostic for crate::TypeError {
             FieldNotVisible { ty, field, declared_by: None, span } => {
                 Diagnostic::error(format!("field `{}` on `{}` is private", field, ty))
                     .with_code("E0396")
-                    .with_primary(*span, format!("reached from outside `{}`'s own methods", ty))
+                    .with_primary(*span, format!("reached from outside the methods `{}`'s own package gives it", ty))
                     .with_fix("use a method of the type, or `..` in a pattern")
                     .with_why(
-                        "`private` keeps a field to the type's own `extend` blocks, so the \
-                         type can hold its invariants [type.structs/S4]",
+                        "`private` keeps a field to the type's own `extend` blocks, in the \
+                         package that declared it, so the type can hold its invariants \
+                         [type.structs/S4]",
                     )
             }
 

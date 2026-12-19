@@ -132,7 +132,7 @@ impl<'a> MirLowerer<'a> {
                     _ => None,
                 }
             }
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 let (base, off, oty, _) = self.lower_place_chain(object)?;
                 let (foff, fty, fsize) = self.field_offset_ty_size(&oty, field)?;
                 Some((base, off + foff, fty, fsize))
@@ -314,7 +314,7 @@ impl<'a> MirLowerer<'a> {
     pub(crate) fn peel_field_path(expr: &Expr) -> (&Expr, Vec<&str>) {
         let mut fields = Vec::new();
         let mut base = expr;
-        while let ExprKind::Field { object, field } = &base.kind {
+        while let ExprKind::Field { object, field, .. } = &base.kind {
             fields.push(field.as_str());
             base = object;
         }
@@ -347,7 +347,7 @@ impl<'a> MirLowerer<'a> {
     pub(crate) fn held_name(expr: &Expr) -> String {
         match &expr.kind {
             ExprKind::Index { object, .. } => Self::held_name(object),
-            ExprKind::Field { object, field } => format!("{}.{field}", Self::held_name(object)),
+            ExprKind::Field { object, field, .. } => format!("{}.{field}", Self::held_name(object)),
             // A walk over what a call returned: the loop holds the result.
             ExprKind::Call { func, .. } => format!("{}()", Self::held_name(func)),
             ExprKind::MethodCall { object, method, .. } => format!("{}.{method}()", Self::held_name(object)),
@@ -1356,7 +1356,7 @@ impl<'a> MirLowerer<'a> {
                         }
                     }
                     // Field assignment: obj.field = value → Store at field offset
-                    ExprKind::Field { object, field } => {
+                    ExprKind::Field { object, field, .. } => {
                         // `box.write().field = v`. The receiver is a lock chain,
                         // so lowering it as an ordinary expression takes the
                         // lock and gives it straight back — the store then
@@ -2351,7 +2351,7 @@ impl<'a> MirLowerer<'a> {
                     _ => None,
                 })
             }
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 let Some((base, base_ty)) = self.place_addr(object)? else { return Ok(None) };
                 let Some((foff, fty, _)) = self.field_offset_ty_size(&base_ty, field) else { return Ok(None) };
                 let at = self.offset_address(base, MirOperand::Constant(MirConst::Int(foff as i64)));
@@ -2649,7 +2649,7 @@ impl<'a> MirLowerer<'a> {
     pub(super) fn holder_place(&self, expr: &Expr) -> Option<(String, String)> {
         match &expr.kind {
             ExprKind::Ident(name) => self.locals.contains_key(name).then(|| (name.clone(), name.clone())),
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 let (place, root) = self.holder_place(object)?;
                 Some(match &object.kind {
                     ExprKind::Unary { op: UnaryOp::Deref, .. } => (format!("({place}).{field}"), root),
@@ -4925,7 +4925,7 @@ impl MirLowerer<'_> {
 fn same_place(a: &Expr, b: &Expr) -> bool {
     match (&a.kind, &b.kind) {
         (ExprKind::Ident(x), ExprKind::Ident(y)) => x == y,
-        (ExprKind::Field { object: oa, field: fa }, ExprKind::Field { object: ob, field: fb }) => {
+        (ExprKind::Field { object: oa, field: fa, .. }, ExprKind::Field { object: ob, field: fb, .. }) => {
             fa == fb && same_place(oa, ob)
         }
         _ => false,

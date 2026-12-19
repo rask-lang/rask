@@ -151,9 +151,11 @@ impl TypeChecker {
     /// Why the code at `span` may not name `field` of struct `type_id`, when
     /// it may not. `inside` is the type whose methods that code sits in.
     ///
-    /// A `private` field is for the type's own methods. A field without
-    /// `public` is for the package that declared the type, the way a method
-    /// without `public` is.
+    /// A `private` field is for the type's own methods, in the package that
+    /// declared it: another package may extend the type but not reach its
+    /// private fields. A field without `public` is for the declaring package,
+    /// the way a method without `public` is, except to `v.(f.name)`, which
+    /// reads any non-private field (encoding.md).
     pub(super) fn field_not_visible(
         &self,
         type_id: TypeId,
@@ -169,16 +171,17 @@ impl TypeChecker {
             return None;
         };
         let at = fields.iter().position(|(f, _)| f == field)?;
+        let owner = self.types.declared_by(type_id);
         let declared_by = if private_fields.iter().any(|p| p == field) {
-            if inside == Some(type_id) {
+            // The type's own extend blocks, not one another package wrote.
+            if inside == Some(type_id) && owner == self.owner_of_span(span) {
                 return None;
             }
             None
         } else {
-            if field_decls.get(at).is_none_or(|d| d.is_public) {
+            if field_decls.get(at).is_none_or(|d| d.is_public) || self.reflected_reads.contains(&span) {
                 return None;
             }
-            let owner = self.types.declared_by(type_id);
             if owner == self.owner_of_span(span) {
                 return None;
             }

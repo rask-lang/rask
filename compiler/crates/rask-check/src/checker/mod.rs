@@ -289,6 +289,10 @@ pub struct TypeChecker {
     /// works on the type's author's behalf, so visibility doesn't apply, and
     /// its spans are synthetic: they name no file and so no package.
     pub(super) in_derived_body: bool,
+    /// Spans of field reads written out from `v.(f.name)`. These may read
+    /// another package's non-public fields; `private` still applies
+    /// (encoding.md).
+    pub(super) reflected_reads: std::collections::HashSet<rask_ast::Span>,
     /// Derived bodies checked, handed down with the program.
     pub(super) derived_decls: Vec<Decl>,
     /// Types `write_derived_methods` has already written for. Collection runs
@@ -824,6 +828,7 @@ impl TypeChecker {
             current_comptime_params: Vec::new(),
             pending_derived: Vec::new(),
             in_derived_body: false,
+            reflected_reads: std::collections::HashSet::new(),
             derived_decls: Vec::new(),
             derived_written: std::collections::HashSet::new(),
             derive_assumed: std::collections::HashSet::new(),

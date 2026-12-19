@@ -936,7 +936,7 @@ impl TypeChecker {
     fn self_place_type(&self, e: &Expr, self_ty: &Type) -> Option<Type> {
         let ty = match &e.kind {
             ExprKind::Ident(n) if n == "self" => return Some(self_ty.clone()),
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 let base = self.self_place_type(object, self_ty)?;
                 let id = match base {
                     Type::Named(id) | Type::Generic { base: id, .. } => id,

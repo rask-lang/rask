@@ -1990,7 +1990,7 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Field { .. } => {
                 let mut names = Vec::new();
                 let mut cur = scrutinee;
-                while let ExprKind::Field { object, field } = &cur.kind {
+                while let ExprKind::Field { object, field, .. } = &cur.kind {
                     names.push(field.as_str());
                     cur = object;
                 }
@@ -2294,7 +2294,7 @@ impl<'a> MirLowerer<'a> {
     pub(super) fn place_written(expr: &Expr) -> Option<String> {
         match &expr.kind {
             ExprKind::Ident(name) => Some(name.clone()),
-            ExprKind::Field { object, field } => Some(format!("{}.{field}", Self::place_written(object)?)),
+            ExprKind::Field { object, field, .. } => Some(format!("{}.{field}", Self::place_written(object)?)),
             _ => None,
         }
     }

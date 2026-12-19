@@ -562,7 +562,7 @@ impl Interpreter {
             {
                 Ok(Located::Value(self.eval_expr(expr)?))
             }
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 let located = self.locate(object)?;
                 // `t.1` where `t` is a place: a place of its own, so
                 // `mutate t.1` writes `t` (#1819).
@@ -1079,7 +1079,7 @@ impl Interpreter {
     /// it, which is what `Level.Low.label()` is: a method on the *value*
     /// `Level.Low`, not a variant of a type called `Low`.
     fn module_qualified_enum_receiver(&self, object: &Expr, method: &str) -> Option<String> {
-        let ExprKind::Field { object: head, field: type_name } = &object.kind else { return None };
+        let ExprKind::Field { object: head, field: type_name, .. } = &object.kind else { return None };
         let Some(head_name) = head.name() else { return None };
         if let Some(Value::Struct(ref s)) = self.env.get(head_name) {
             if s.lock().unwrap().fields.contains_key(type_name.as_str()) {
@@ -2358,7 +2358,7 @@ impl Interpreter {
                 Ok(built)
             }
 
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 // type.primitives/NT1 — `i32.MAX`, `u8.MIN`, `f64.EPSILON`, …
                 // The interpreter had no answer for these at all; only MIR did.
                 if let Some(type_name) = object.name() {

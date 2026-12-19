@@ -302,7 +302,7 @@ impl Rewrite for Leftover<'_> {
     fn expr(&mut self, e: &mut Expr) {
         let (object, name) = match &e.kind {
             ExprKind::MethodCall { object, method, .. } => (object, method),
-            ExprKind::Field { object, field } => (object, field),
+            ExprKind::Field { object, field, .. } => (object, field),
             _ => return,
         };
         if let ExprKind::Ident(alias) = &object.kind {

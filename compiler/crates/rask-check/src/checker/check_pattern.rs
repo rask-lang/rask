@@ -527,7 +527,7 @@ impl TypeChecker {
         }
         match &init.kind {
             ExprKind::Ident(name) => self.const_values.get(name).cloned(),
-            ExprKind::Field { object, field } => match &object.kind {
+            ExprKind::Field { object, field, .. } => match &object.kind {
                 ExprKind::Ident(ty) => self.types.target().numeric_constant(ty, field),
                 _ => None,
             },

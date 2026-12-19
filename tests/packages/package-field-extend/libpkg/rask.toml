@@ -1,0 +1,7 @@
+schema = "rask-package@1"
+
+[package]
+name = "libpkg"
+version = "0.1.0"
+description = "A type with a private field only its own methods may name"
+license = "MIT OR Apache-2.0"
