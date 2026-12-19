@@ -1045,16 +1045,18 @@ impl<'a> MirLowerer<'a> {
         self.store_wrapper_payload(result, &result_ty, val, ty);
     }
 
-    /// Element type behind a `Receiver<T>` expression, defaulting to a word.
+    /// Element type behind a `Receiver<T>` expression.
     fn channel_elem_type(&self, channel: &Expr) -> MirType {
-        let args = match self.ctx.lookup_raw_type(channel.id).as_deref() {
-            Some(rask_types::Type::UnresolvedGeneric { args, .. }) => args.clone(),
-            Some(rask_types::Type::Generic { args, .. }) => args.clone(),
-            _ => return MirType::I64,
-        };
-        match args.first() {
-            Some(rask_types::GenericArg::Type(t)) => self.ctx.type_to_mir(t),
-            _ => MirType::I64,
+        match self.ctx.lookup_raw_type(channel.id).as_deref() {
+            Some(rask_types::Type::Generic { args, .. } | rask_types::Type::UnresolvedGeneric { args, .. }) => {
+                match args.first() {
+                    Some(rask_types::GenericArg::Type(t)) if !matches!(**t, rask_types::Type::Var(_)) => {
+                        self.ctx.type_to_mir(t)
+                    }
+                    _ => crate::fallback::unknown_type("lower/concurrency:channel_elem"),
+                }
+            }
+            _ => crate::fallback::unknown_type("lower/concurrency:channel_elem"),
         }
     }
 }
