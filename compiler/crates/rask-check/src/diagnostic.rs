@@ -380,11 +380,27 @@ impl ToDiagnostic for crate::TypeError {
                 };
                 let n = index + 1;
                 let help = match (mode_at(expected), mode_at(found)) {
-                    (Some(ParamMode::Take), _) => format!(
-                        "a `{expected}` hands parameter {n} over, and this function only lends \
-                         it, so nothing would free it. Declare that parameter `take` \
-                         (`|take p: T|` in a closure), or make the slot `{found}`"
-                    ),
+                    (Some(ParamMode::Take), _) => {
+                        // A closure written in the slot takes what the slot
+                        // hands over and can lend it on, so wrapping a
+                        // borrowing function is the fix that needs no edit
+                        // to the function (mem.closures/CP1).
+                        let arity = match expected {
+                            crate::Type::Fn { params, .. } => params.len(),
+                            _ => 0,
+                        };
+                        let names: Vec<String> = (0..arity)
+                            .map(|i| ["a", "b", "c", "d", "e"].get(i).map_or(format!("p{i}"), |s| s.to_string()))
+                            .collect();
+                        let names = names.join(", ");
+                        format!(
+                            "a `{expected}` hands parameter {n} over, and this function only lends \
+                             it, so nothing would free it. Wrap the function in a closure written \
+                             right there, `|{names}| f({names})`: its parameters take what the slot \
+                             hands over and lend it to `f`. Or declare that parameter `take` \
+                             (`|take p: T|` in a closure bound with `let`)"
+                        )
+                    }
                     (_, Some(ParamMode::Take)) => format!(
                         "this function takes ownership of parameter {n}. Through a `{expected}` \
                          the caller would go on using what it gave away; write the slot as \

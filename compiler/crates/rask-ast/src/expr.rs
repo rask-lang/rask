@@ -188,6 +188,10 @@ pub enum ExprKind {
         type_args: Vec<crate::ty::TypeExpr>,
         fields: Vec<FieldInit>,
         spread: Option<Box<Expr>>,
+        /// `comptime for` loops whose bodies write more fields, one
+        /// `(f.name): value` entry each (std.encoding/E26). Template
+        /// expansion unrolls them into `fields`; nothing after it sees one.
+        comptime_fields: Vec<super::stmt::Stmt>,
     },
     /// Array/list literal ([1, 2, 3])
     Array(Vec<Expr>),
@@ -335,6 +339,11 @@ pub enum ArgMode {
     /// `..base` — the rest of the fields come from `base`. Only building a
     /// value takes one: `Point(x: 1, ..p)` (type.structs).
     Spread,
+    /// `comptime for f in reflect.fields<T>() { (f.name): value }`: fields,
+    /// one per iteration (std.encoding/E26). The argument's expression is a
+    /// block holding the `comptime for`. Only building a value takes one, and
+    /// desugaring moves it to the struct literal's `comptime_fields`.
+    ComptimeFor,
 }
 
 /// A function call argument with optional name label and mode annotation.

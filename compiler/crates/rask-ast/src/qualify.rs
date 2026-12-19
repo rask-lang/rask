@@ -320,6 +320,7 @@ fn bound_by_statements(decl: &Decl, out: &mut HashSet<String>) {
                     }
                 }
                 StmtKind::Expr(_)
+                | StmtKind::NamedArg { .. }
                 | StmtKind::Assign { .. }
                 | StmtKind::Return(_)
                 | StmtKind::Break { .. }

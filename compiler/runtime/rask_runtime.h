@@ -338,6 +338,10 @@ RASK_PANICS void rask_owned_sever(char *value, int64_t count, const int32_t *ent
 // captured what may not cross (conc.sync/SH7). A channel runs it before it
 // takes the value, so the panic never leaves its lock held.
 void rask_owned_refuse_crossing(char *value, const int32_t *entries, int64_t count);
+int  rask_owned_may_hold_closure(const int32_t *entries, int64_t count);
+// Walks a `Mutex` (`is_mutex`) or `Readers` box's payload under its lock for a
+// closure that may not cross (#2352).
+void rask_box_refuse_crossing(int64_t box, int is_mutex);
 void rask_closure_crossing(void *ptr, int sever);
 
 // A container a clone just made, whose contents still need references of their
@@ -1862,6 +1866,7 @@ void  rask_ensure_stack_set(void *head);
 typedef void (*RaskReleaseFn)(int64_t handle);
 
 void rask_access_push(RaskReleaseFn fn, int64_t handle);
+int  rask_access_held(int64_t handle);
 void rask_access_pop(int64_t handle);
 void rask_access_release_all(void);
 

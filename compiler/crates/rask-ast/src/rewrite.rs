@@ -224,6 +224,10 @@ pub fn rewrite_stmt(stmt: &mut Stmt, r: &mut impl Rewrite) {
     }
     match &mut stmt.kind {
         StmtKind::Expr(e) => rewrite_expr(e, r),
+        StmtKind::NamedArg { name, value } => {
+            rewrite_expr(name, r);
+            rewrite_expr(value, r);
+        }
 
         StmtKind::Mut { ty, init, .. } | StmtKind::Let { ty, init, .. } => {
             if let Some(t) = ty {
@@ -415,7 +419,7 @@ pub fn rewrite_expr(expr: &mut Expr, r: &mut impl Rewrite) {
             }
         }
 
-        ExprKind::StructLit { type_args, fields, spread, .. } => {
+        ExprKind::StructLit { type_args, fields, spread, comptime_fields, .. } => {
             for t in type_args {
                 r.ty(t);
             }
@@ -425,6 +429,7 @@ pub fn rewrite_expr(expr: &mut Expr, r: &mut impl Rewrite) {
             if let Some(e) = spread {
                 rewrite_expr(e, r);
             }
+            rewrite_body(comptime_fields, r);
         }
 
         ExprKind::Array(elems) | ExprKind::Tuple(elems) => {

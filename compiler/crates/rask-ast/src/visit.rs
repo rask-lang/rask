@@ -253,13 +253,14 @@ pub fn visit_expr<'a>(expr: &'a Expr, v: &mut impl Visit<'a>) {
             }
         }
 
-        ExprKind::StructLit { fields, spread, .. } => {
+        ExprKind::StructLit { fields, spread, comptime_fields, .. } => {
             for field in fields {
                 visit_expr(&field.value, v);
             }
             if let Some(e) = spread {
                 visit_expr(e, v);
             }
+            visit_body(comptime_fields, v);
         }
 
         ExprKind::Array(elems) | ExprKind::Tuple(elems) => {
@@ -342,6 +343,10 @@ pub fn visit_stmt<'a>(stmt: &'a Stmt, v: &mut impl Visit<'a>) {
         | StmtKind::MutTuple { init: e, .. }
         | StmtKind::Let { init: e, .. }
         | StmtKind::LetTuple { init: e, .. } => visit_expr(e, v),
+        StmtKind::NamedArg { name, value } => {
+            visit_expr(name, v);
+            visit_expr(value, v);
+        }
         StmtKind::LetPattern { init, else_branch, .. } => {
             visit_expr(init, v);
             if let Some(e) = else_branch {

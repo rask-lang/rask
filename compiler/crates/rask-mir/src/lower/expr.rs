@@ -1931,6 +1931,11 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Tuple(elems) => self.lower_tuple(expr, elems),
 
             // Struct literal
+            ExprKind::StructLit { comptime_fields, .. } if !comptime_fields.is_empty() => {
+                Err(LoweringError::InvalidConstruct(
+                    "internal: a struct literal's `comptime for` reached lowering without being written out".to_string(),
+                ))
+            }
             ExprKind::StructLit { name, fields, spread, .. } => {
                 self.lower_struct_lit(expr, name, fields, spread.as_deref())
             }

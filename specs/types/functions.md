@@ -12,6 +12,7 @@
 |------|-------------|
 | **FT1: The mode is part of the type** | Each parameter of a function type is borrowed, `mutate` or `take`, written before its type: `func(take Vec<i64>) -> Vec<i64>`, `func(mutate Counter)`. Two function types are equal only when every parameter has the same type *and* the same mode. A named function's value has its declared modes. A call through a function value applies them exactly as a direct call does: a `take` argument moves and the caller's name is gone, a `mutate` argument needs a mutable place and the `mutate` marker (`mem.parameters/PM4`) |
 | **FT2: Closures declare modes too** | A closure's parameter is borrowed, `mutate` or `take` (`mem.closures/CP1`, `CP2`, `CP4`), so `\|x: T\|` fills `func(T)`, `\|mutate x: T\|` fills `func(mutate T)` and `\|take x: T\|` fills `func(take T)`. A `deleting` parameter is `mutate` in a function type |
+| **FT3: Borrowed and `take` agree on what copies** | Where the parameter's type copies, a borrowed parameter and a `take` one are the same to a function type: the caller keeps its own copy either way and there is nothing to release. So `xs.fold(0, larger)` passes `func larger(a: i64, b: i64)` where `fold` asks for `func(take i64, i64)`. `mutate` always has to match |
 
 <!-- test: compile-fail: typecheck -->
 ```rask

@@ -524,6 +524,10 @@ fn classify_body(stmts: &[Stmt], effects: &mut Effects, callees: &mut HashSet<St
 fn classify_stmt(stmt: &Stmt, effects: &mut Effects, callees: &mut HashSet<String>, t: &Cx) {
     match &stmt.kind {
         StmtKind::Expr(e) => classify_expr(e, effects, callees, t),
+        StmtKind::NamedArg { name, value } => {
+            classify_expr(name, effects, callees, t);
+            classify_expr(value, effects, callees, t);
+        }
         StmtKind::Mut { init, .. } | StmtKind::Let { init, .. } => {
             classify_expr(init, effects, callees, t);
         }
@@ -869,6 +873,7 @@ fn rt_scan_stmts(stmts: &[Stmt], held: Runtimes, rs: &mut ReachScan<'_>) -> Runt
 fn rt_scan_stmt(stmt: &Stmt, held: Runtimes, rs: &mut ReachScan<'_>) -> Runtimes {
     match &stmt.kind {
         StmtKind::Expr(e) => rt_scan_expr(e, held, rs),
+        StmtKind::NamedArg { name, value } => rt_scan_expr(name, held, rs) | rt_scan_expr(value, held, rs),
         StmtKind::Mut { init, .. } | StmtKind::Let { init, .. } => rt_scan_expr(init, held, rs),
         StmtKind::MutTuple { init, .. }
         | StmtKind::LetTuple { init, .. } => rt_scan_expr(init, held, rs),

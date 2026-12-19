@@ -296,7 +296,7 @@ impl TypeChecker {
                 if let Type::Fn { params: want_params, ret: want_ret } = want {
                     if want_params.len() == params.len() {
                         self.closure_param_expectations
-                            .insert(expr.id, want_params.into_iter().map(|p| p.ty).collect());
+                            .insert(expr.id, want_params);
                         if matches!(self.ctx.apply(&want_ret), Type::Result { .. }) {
                             self.closure_return_expectations.insert(expr.id, *want_ret);
                         }
@@ -680,6 +680,11 @@ impl TypeChecker {
         // no operand or argument inherits it: `out.push(if b { "1" } else
         // { "0" })` as a statement once typed its argument `void`.
         let is_stmt = std::mem::take(&mut self.in_stmt_expr);
+        if let ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } = &expr.kind {
+            self.slot_closures.extend(args.iter()
+                .filter(|a| matches!(a.expr.kind, ExprKind::Closure { .. }))
+                .map(|a| a.expr.id));
+        }
         let ty = self.infer_expr_kind(expr, reach, is_stmt);
         self.node_types.insert(expr.id, ty.clone());
         self.note_node_origin(expr);
@@ -1606,7 +1611,25 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_struct_lit_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::StructLit { name, type_args, fields, spread } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::StructLit { name, type_args, fields, spread, comptime_fields } = &expr.kind else { unreachable!("dispatched on this variant") };
+        // `T(comptime for f in reflect.fields<T>() { (f.name): v })`: the
+        // fields the loops write are known once template expansion unrolls
+        // them, and the recheck after it checks the literal in full. Until
+        // then, the loops and values are checked on their own.
+        if !comptime_fields.is_empty() {
+            self.push_scope();
+            for s in comptime_fields {
+                self.check_stmt(s);
+            }
+            self.pop_scope();
+            if type_args.is_empty() && self.types.is_type_param_in_scope(name) {
+                for f in fields {
+                    self.infer_expr(&f.value);
+                }
+                let ty = self.resolve_written(&TypeExpr::named(name.clone()), expr.span).unwrap_or(Type::Error);
+                return self.settle_expr_kind(expr, ty);
+            }
+        }
         let ty = {
             let built = {
             // `Point(x: 1, x: 2)`: the last one won, silently.
@@ -1765,7 +1788,7 @@ impl TypeChecker {
                     // filled in fields with declared defaults, so anything still
                     // missing is a defaultless field. A spread (`..base`) supplies
                     // all unlisted fields, so it satisfies the rest.
-                    if spread.is_none() {
+                    if spread.is_none() && comptime_fields.is_empty() {
                         let missing: Vec<String> = struct_fields.iter()
                             .filter(|(n, _)| !fields.iter().any(|fi| &fi.name == n))
                             .map(|(n, _)| n.clone())
@@ -2529,13 +2552,29 @@ impl TypeChecker {
             // A slot type still naming a generic parameter (`func(T)` before
             // substitution) says nothing the body can use yet.
             let expected_params = self.closure_param_expectations.remove(&expr.id);
+            // A parameter with no mode written takes the slot's `take`: the
+            // slot says the closure gets the value, and `|a, b| a` handed a
+            // `func(take T, take T) -> T` means to keep one (mem.closures/CP4).
+            // `mutate` stays written, so a closure that writes through its
+            // argument says so where it's defined.
+            let modes: Vec<ParamMode> = params
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let written = ParamMode::from_flags(p.is_take, p.is_mutate);
+                    let slot_takes = expected_params.as_ref()
+                        .and_then(|e| e.get(i))
+                        .is_some_and(|w| w.mode == ParamMode::Take);
+                    if written == ParamMode::Borrow && slot_takes { ParamMode::Take } else { written }
+                })
+                .collect();
             let param_types: Vec<_> = params
                 .iter()
                 .enumerate()
                 .map(|(i, p)| {
                     match &p.ty {
                         Some(t) => self.resolve_written(t, p.name_span).unwrap_or(Type::Error),
-                        None => match expected_params.as_ref().map(|e| &e[i]) {
+                        None => match expected_params.as_ref().map(|e| &e[i].ty) {
                             Some(want) if !want.contains(&|t| matches!(t,
                                 Type::UnresolvedNamed(_) | Type::Error)) => want.clone(),
                             _ => self.ctx.fresh_var(),
@@ -2543,6 +2582,20 @@ impl TypeChecker {
                     }
                 })
                 .collect();
+            // Only a closure written straight into a call's argument list
+            // fills a slot (mem.closures/CP1); anywhere else its unmarked
+            // parameters are borrowed now. Left open, a `take` slot the
+            // closure later reached through a variable flipped the closure's
+            // own type but not the variable's, and a call through the
+            // variable lent a value the body then freed.
+            let in_slot = self.slot_closures.contains(&expr.id);
+            for (i, (p, ty)) in params.iter().zip(&param_types).enumerate() {
+                if let (Type::Var(id), ParamMode::Borrow, None, true) = (ty, modes[i], &expected_params, in_slot) {
+                    if p.ty.is_none() {
+                        self.open_closure_params.insert(*id, (expr.id, i));
+                    }
+                }
+            }
 
             // ESAD Phase 2: Check for aliasing violations in closure body
             self.check_closure_aliasing(params, body);
@@ -2555,10 +2608,10 @@ impl TypeChecker {
             // `r.id`, so the element type of the collected Vec stayed open
             // and the binding was reported as un-inferrable (#620).
             self.push_scope();
-            for (p, ty) in params.iter().zip(&param_types) {
-                if p.is_mutate && !p.is_take {
+            for ((p, ty), mode) in params.iter().zip(&param_types).zip(&modes) {
+                if *mode == ParamMode::Mutate {
                     self.define_mutate_param(p.name.clone(), ty.clone());
-                } else if p.is_take {
+                } else if *mode == ParamMode::Take {
                     self.define_local(p.name.clone(), ty.clone());
                 } else {
                     self.define_local_param(p.name.clone(), ty.clone());
@@ -2711,10 +2764,10 @@ impl TypeChecker {
             };
 
             Type::Fn {
-                params: params
-                    .iter()
+                params: modes
+                    .into_iter()
                     .zip(param_types)
-                    .map(|(p, ty)| FnParam { mode: ParamMode::from_flags(p.is_take, p.is_mutate), ty })
+                    .map(|(mode, ty)| FnParam { mode, ty })
                     .collect(),
                 ret: Box::new(ret_ty),
             }
@@ -4011,7 +4064,10 @@ impl TypeChecker {
                         mode: match a.mode {
                             // A spread never reaches here: desugar makes it a
                             // struct literal's base or reports it.
-                            rask_ast::expr::ArgMode::Default | rask_ast::expr::ArgMode::Spread => ParamMode::Borrow,
+                            // Nor does a `comptime for`: it only builds struct literals.
+                            rask_ast::expr::ArgMode::Default
+                            | rask_ast::expr::ArgMode::Spread
+                            | rask_ast::expr::ArgMode::ComptimeFor => ParamMode::Borrow,
                             rask_ast::expr::ArgMode::Mutate | rask_ast::expr::ArgMode::Deleting => {
                                 ParamMode::Mutate
                             }
@@ -4136,6 +4192,7 @@ impl TypeChecker {
                     ArgMode::Mutate => "mutate ",
                     ArgMode::Deleting => "deleting ",
                     ArgMode::Spread => "..",
+                    ArgMode::ComptimeFor => "",
                 };
                 let label = a.name.as_ref().map(|n| format!("{}: ", n)).unwrap_or_default();
                 let text = match &a.expr.kind {
@@ -4314,7 +4371,8 @@ impl TypeChecker {
                 self.errors.push(TypeError::MutateWithBinding { name: arg_name.clone(), span: arg.span });
             }
             Some(super::BindingKind::Param) => {
-                self.errors.push(TypeError::MutateReadOnlyParam { name: arg_name.clone(), span: arg.span });
+                let declared = self.lookup_local(arg_name).unwrap_or(Type::Error);
+                self.refuse_param_write(arg_name.clone(), arg.span, &declared);
             }
             Some(super::BindingKind::Bound(from)) => {
                 self.errors.push(TypeError::MutateBoundName { name: arg_name.clone(), from, span: arg.span });
@@ -5235,10 +5293,8 @@ impl TypeChecker {
                         });
                     }
                     Some(super::BindingKind::Param) => {
-                        self.errors.push(TypeError::MutateReadOnlyParam {
-                            name: var_name.to_string(),
-                            span: object.span,
-                        });
+                        let declared = self.lookup_local(var_name).unwrap_or(Type::Error);
+                        self.refuse_param_write(var_name.to_string(), object.span, &declared);
                     }
                     Some(super::BindingKind::Bound(from)) => {
                         self.errors.push(TypeError::MutateBoundName {
@@ -8104,6 +8160,20 @@ impl TypeChecker {
         }
     }
 
+    pub(super) fn validate_pending_fn_modes(&mut self) {
+        for (ty, expected, found, index, span, params) in std::mem::take(&mut self.pending_fn_modes) {
+            let ty = self.ctx.apply(&ty);
+            let mark = self.types.push_implied_type_params(params);
+            let copies = !matches!(ty, Type::Var(_)) && self.types.is_copy_in_scope(&ty);
+            self.types.pop_type_params(mark);
+            if !copies {
+                let expected = self.ctx.apply(&expected);
+                let found = self.ctx.apply(&found);
+                self.errors.push(TypeError::FnParamModeMismatch { expected, found, index, span });
+            }
+        }
+    }
+
     pub(super) fn validate_pending_range_bounds(&mut self) {
         for (elem, span) in std::mem::take(&mut self.pending_range_bounds) {
             let ty = self.resolve_named(&self.ctx.apply(&elem));
@@ -8669,9 +8739,7 @@ impl TypeChecker {
                 super::BindingKind::WithRead => {
                     self.errors.push(TypeError::MutateWithBinding { name, span })
                 }
-                super::BindingKind::Param => {
-                    self.errors.push(TypeError::MutateReadOnlyParam { name, span })
-                }
+                super::BindingKind::Param => self.refuse_param_write(name, span, &pm.ty),
                 super::BindingKind::Bound(from) => {
                     self.errors.push(TypeError::MutateBoundName { name, from, span })
                 }
@@ -8760,9 +8828,7 @@ impl TypeChecker {
                 super::BindingKind::WithRead => {
                     self.errors.push(TypeError::MutateWithBinding { name, span })
                 }
-                super::BindingKind::Param => {
-                    self.errors.push(TypeError::MutateReadOnlyParam { name, span })
-                }
+                super::BindingKind::Param => self.refuse_param_write(name, span, &pm.ty),
                 super::BindingKind::Bound(from) => {
                     self.errors.push(TypeError::MutateBoundName { name, from, span })
                 }

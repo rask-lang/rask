@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // A closure that captured a task-bound value can't reach another task hidden
-// inside something else: a Vec, a struct field or a channel message (#2221).
+// inside something else: a Vec, a struct field, a channel message (#2221) or a
+// locking `Shared` box (#2352).
 // Its type doesn't say what it captured, so each is refused at run time, as the
 // task starts or as the channel takes it (conc.sync/SH7, mem.resources/RL1).
 // A closure that captured nothing task-bound crosses the same ways.
 
 import async.{Handle, JoinError}
+import sync.{Shared, Mutex, Local}
 
 @local
 struct Cursor { row: i64 }
@@ -25,6 +27,24 @@ func sum_in_task(take fs: Vec<func() -> i64>) -> Handle<i64> {
         mut s = 0
         for f in fs { s += f() }
         return s
+    }
+}
+
+func by_box(b: Shared<i64, Local>) -> func() -> i64 {
+    return || with b.write() as x { x += 1; x }
+}
+
+func run_boxed(take s: Shared<Job, Mutex>) -> Handle<i64> {
+    return spawn { return with s.write() as j { (j.run)() } }
+}
+
+func sum_boxed(take s: Shared<Vec<func() -> i64>>) -> Handle<i64> {
+    return spawn {
+        mut t = 0
+        with s.read() as fs {
+            for f in fs { t += f() }
+        }
+        return t
     }
 }
 
@@ -81,5 +101,41 @@ test "sent over a channel" {
             return f()
         }
         assert h.join()! == 7
+    }
+}
+
+test "inside a Mutex or Readers box a task captures" {
+    using Multitasking {
+        let r = spawn {
+            let b = Shared.local(41)
+            let h = run_boxed(Shared.mutex(Job(run: by_box(b))))
+            let n = h.join()!
+            return n + with b.read() as x { x }
+        }.join()
+        assert refused(r)
+
+        let r2 = spawn {
+            mut fs: Vec<func() -> i64> = Vec.new()
+            fs.push(plain(1))
+            fs.push(make(Cursor(row: 2)))
+            return sum_boxed(Shared.new(fs)).join()!
+        }.join()
+        assert refused(r2)
+
+        assert run_boxed(Shared.mutex(Job(run: plain(5)))).join()! == 5
+        mut ok: Vec<func() -> i64> = Vec.new()
+        ok.push(plain(1))
+        ok.push(plain(2))
+        assert sum_boxed(Shared.new(ok)).join()! == 3
+
+        // The box is read under its lock; one this task holds is read as is.
+        let s = Shared.mutex(Job(run: plain(8)))
+        mut (tx, rx) = Channel<Shared<Job, Mutex>>.buffered(1)
+        with s.write() as j {
+            j.run = plain(9)
+            tx.send(s.clone())!
+        }
+        let got = rx.receive()!
+        assert with got.write() as j { (j.run)() } == 9
     }
 }

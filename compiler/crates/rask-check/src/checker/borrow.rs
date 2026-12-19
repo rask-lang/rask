@@ -153,6 +153,21 @@ impl TypeChecker {
     }
 
     /// Look up the binding kind for a local.
+    /// Refuse a write to the read-only parameter `name`. An open closure
+    /// parameter's verdict waits for its slot (see `open_param_writes`).
+    /// `declared` is the binding's type as its scope holds it, unsolved.
+    pub(super) fn refuse_param_write(&mut self, name: String, span: Span, declared: &Type) {
+        let err = TypeError::MutateReadOnlyParam { name, span };
+        let open = match declared {
+            Type::Var(id) => self.open_closure_params.get(id).copied(),
+            _ => None,
+        };
+        match open {
+            Some(param) => self.open_param_writes.push((param, err)),
+            None => self.errors.push(err),
+        }
+    }
+
     pub(super) fn lookup_binding_kind(&self, name: &str) -> Option<super::BindingKind> {
         for scope in self.local_types.iter().rev() {
             if let Some((_, kind)) = scope.get(name) {

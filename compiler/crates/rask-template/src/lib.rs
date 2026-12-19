@@ -431,6 +431,7 @@ struct Expander<'a> {
 /// and a reflect question with one answer (`reflect.name_of<string>()`).
 struct Known<'a> {
     consts: HashMap<String, rask_ast::comptime_if::Fact>,
+    decls: &'a [Decl],
     typed: &'a TypedProgram,
 }
 
@@ -440,7 +441,7 @@ impl<'a> Known<'a> {
             DeclKind::Const(c) => Some((c.name.as_str(), &c.init, c.ty.as_ref().and_then(|t| t.bare_name()))),
             _ => None,
         }));
-        Known { consts, typed }
+        Known { consts, decls: templates, typed }
     }
 
     fn fact(&self, e: &Expr) -> Option<rask_ast::comptime_if::Fact> {
@@ -448,6 +449,9 @@ impl<'a> Known<'a> {
         use rask_check::reflect::ReflectAnswer;
         match &e.kind {
             ExprKind::Ident(n) => self.consts.get(n).cloned(),
+            ExprKind::Field { object, field } if object.name().is_some() || matches!(object.kind, ExprKind::Field { .. }) => {
+                self.variant(e, field)
+            }
             ExprKind::MethodCall { .. } | ExprKind::Call { .. } => {
                 let (method, args) = self.typed.reflect_call(e)?;
                 let ty = checked_or_written(self.typed, e.id, args.first()?)?;
@@ -460,6 +464,18 @@ impl<'a> Known<'a> {
             }
             _ => None,
         }
+    }
+}
+
+impl Known<'_> {
+    /// `WireKind.I64`, or a reflect fact written out as one: a payload-less
+    /// variant of the enum the checker typed the path as.
+    fn variant(&self, e: &Expr, field: &str) -> Option<rask_ast::comptime_if::Fact> {
+        let typed = self.typed;
+        let Some(Type::Named(id)) = typed.node_types.get(&e.id) else { return None };
+        let TypeDef::Enum { name, variants, .. } = typed.types.get(*id)? else { return None };
+        let (_, payload) = variants.iter().find(|(v, _)| v == field)?;
+        payload.is_empty().then(|| rask_ast::comptime_if::Fact::Variant { ty: name.clone(), variant: field.to_string() })
     }
 }
 
@@ -666,9 +682,97 @@ impl Rewrite for Unroll<'_, '_> {
         }
         *b = out;
     }
+
+    /// `T(comptime for f in reflect.fields<T>() { (f.name): v })`: the loops
+    /// written out, each `name: value` entry becoming a field, then the
+    /// declared defaults for the fields no loop wrote (std.encoding/E26).
+    /// Defaults are filled here, not in desugaring: in a generic function the
+    /// literal's type is only known per instance. With `..base` the spread
+    /// fills the rest instead.
+    fn expr(&mut self, e: &mut Expr) {
+        let ExprKind::StructLit { name, fields, comptime_fields, spread, .. } = &mut e.kind else { return };
+        if comptime_fields.is_empty() {
+            return;
+        }
+        let mut written = Vec::new();
+        for stmt in comptime_fields.iter() {
+            match self.unrolled(stmt) {
+                Some(stmts) => written.extend(stmts),
+                // A type this declaration can't know yet: the literal
+                // stays as written, for the instance that does.
+                None => return,
+            }
+        }
+        self.field_entries(written, fields);
+        comptime_fields.clear();
+        if spread.is_some() {
+            return;
+        }
+        let base = name.rsplit('.').next().unwrap_or(name);
+        let Some(DeclKind::Struct(s)) = self.ex.known.decls.iter().find(|d| d.name() == Some(base)).map(|d| &d.kind) else { return };
+        for f in &s.fields {
+            let Some(default) = &f.default else { continue };
+            if fields.iter().any(|w| w.name == f.name) {
+                continue;
+            }
+            // As desugaring fills one: a `comptime` block, so the constant
+            // folds where it lands.
+            let span = default.span;
+            let block = Stmt { id: NodeId(0), kind: StmtKind::Expr(default.clone()), span };
+            let mut value = Expr { id: NodeId(0), kind: ExprKind::Comptime { body: vec![block] }, span };
+            let mut fresh = Fresh { next: &mut *self.ex.next_id, copied_from: &mut self.ex.copied_from };
+            rewrite::rewrite_expr(&mut value, &mut fresh);
+            fields.push(rask_ast::expr::FieldInit { name: f.name.clone(), value });
+        }
+    }
 }
 
 impl Unroll<'_, '_> {
+    /// The fields a written-out `comptime for` in a struct literal gives.
+    fn field_entries(&mut self, stmts: Vec<Stmt>, out: &mut Vec<rask_ast::expr::FieldInit>) {
+        for stmt in stmts {
+            match stmt.kind {
+                StmtKind::NamedArg { name: Expr { kind: ExprKind::String(name), .. }, value } => {
+                    out.push(rask_ast::expr::FieldInit { name, value });
+                }
+                StmtKind::NamedArg { name, .. } => self.ex.errors.push(ExpandError {
+                    message: "a field's name in a `comptime for` has to be known while compiling: \
+                              write a string literal or `(f.name)`"
+                        .to_string(),
+                    span: name.span,
+                }),
+                StmtKind::Expr(Expr { kind: ExprKind::Block(inner), .. }) => self.field_entries(inner, out),
+                StmtKind::ComptimeFor { .. } => match self.unrolled(&stmt) {
+                    Some(inner) => self.field_entries(inner, out),
+                    None => self.ex.errors.push(ExpandError {
+                        message: "this `comptime for` runs over a type not known here".to_string(),
+                        span: stmt.span,
+                    }),
+                },
+                StmtKind::Loop { .. } => self.ex.errors.push(ExpandError {
+                    message: "`break` and `continue` can't skip a field in a struct literal's `comptime for`: \
+                              wrap the entry in `comptime if` instead"
+                        .to_string(),
+                    span: stmt.span,
+                }),
+                StmtKind::Comptime(_) | StmtKind::Expr(Expr { kind: ExprKind::Comptime { .. }, .. }) => {
+                    self.ex.errors.push(ExpandError {
+                        message: "this `comptime if` can't be decided while writing the literal out: \
+                                  its condition has to be a fact about the item, like `f.type_name == \"i64\"`"
+                            .to_string(),
+                        span: stmt.span,
+                    })
+                }
+                _ => self.ex.errors.push(ExpandError {
+                    message: "a struct literal's `comptime for` holds `name: value` entries and \
+                              `comptime if`s around them, nothing else"
+                        .to_string(),
+                    span: stmt.span,
+                }),
+            }
+        }
+    }
+
     /// The statements a `comptime for` stands for, or `None` for any other
     /// statement.
     fn unrolled(&mut self, stmt: &Stmt) -> Option<Vec<Stmt>> {

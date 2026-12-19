@@ -301,9 +301,15 @@ impl Construct<'_> {
     fn struct_literal(&mut self, name: String, type_args: Vec<TypeExpr>, args: &[CallArg], declared: &[Field]) -> ExprKind {
         let mut fields = Vec::new();
         let mut spread = None;
+        let mut comptime_fields = Vec::new();
         for (i, arg) in args.iter().enumerate() {
             match (arg.mode, &arg.name) {
                 (ArgMode::Spread, _) => spread = Some(Box::new(arg.expr.clone())),
+                (ArgMode::ComptimeFor, _) => {
+                    if let ExprKind::Block(stmts) = &arg.expr.kind {
+                        comptime_fields.extend(stmts.iter().cloned());
+                    }
+                }
                 (ArgMode::Mutate | ArgMode::Deleting, _) => self.error(
                     format!("`{}(…)` builds a value, so a field takes no `mutate` or `deleting`", name),
                     "a field's value",
@@ -340,7 +346,7 @@ impl Construct<'_> {
                 },
             }
         }
-        ExprKind::StructLit { name, type_args, fields, spread }
+        ExprKind::StructLit { name, type_args, fields, spread, comptime_fields }
     }
 
     /// After reporting a value with no field name, carry on as if it filled
@@ -372,9 +378,20 @@ impl Rewrite for Construct<'_> {
             _ => {}
         }
         let labelled = |args: &[CallArg]| args.iter().any(|a| a.name.is_some() || a.mode == ArgMode::Spread);
+        // `T(comptime for …)` in a template builds whatever `T` turns out to
+        // be. A single capital letter is always a type parameter (PC1, PC3).
+        let unrolls = |args: &[CallArg]| args.iter().any(|a| a.mode == ArgMode::ComptimeFor);
         let built = match &e.kind {
             ExprKind::Call { func, args } => callee_path(func).and_then(|(path, type_args)| {
-                let fields = self.shapes.built_fields(&path, labelled(args), false)?;
+                let fields = match self.shapes.built_fields(&path, labelled(args), false) {
+                    Some(fields) => fields,
+                    None if unrolls(args)
+                        && matches!(path.as_slice(), [n] if rask_ast::type_params::is_type_param_name(n)) =>
+                    {
+                        Vec::new()
+                    }
+                    None => return None,
+                };
                 Some((path.join("."), type_args, args.clone(), fields))
             }),
             ExprKind::MethodCall { object, method, type_args: None, args } => {
@@ -390,16 +407,23 @@ impl Rewrite for Construct<'_> {
             e.kind = self.struct_literal(name, type_args, &args, &fields);
             return;
         }
-        // A `..base` anywhere else has nothing to fill.
-        let stray = match &e.kind {
+        // A `..base` or a `comptime for` anywhere else has nothing to fill.
+        let stray = |mode: ArgMode| match &e.kind {
             ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => {
-                args.iter().find(|a| a.mode == ArgMode::Spread).map(|a| a.expr.span)
+                args.iter().find(|a| a.mode == mode).map(|a| a.expr.span)
             }
             _ => None,
         };
-        if let Some(span) = stray {
+        if let Some(span) = stray(ArgMode::Spread) {
             self.error(
                 "`..base` builds a value from another one, like `Point(x: 1, ..p)`; a function has no fields for it to fill".to_string(),
+                "not building a value",
+                span,
+            );
+        }
+        if let Some(span) = stray(ArgMode::ComptimeFor) {
+            self.error(
+                "a `comptime for` in parentheses writes a struct's fields, like `T(comptime for f in reflect.fields<T>() { (f.name): v })`; a function has no fields for it to fill".to_string(),
                 "not building a value",
                 span,
             );

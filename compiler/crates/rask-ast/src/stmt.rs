@@ -198,6 +198,13 @@ pub enum StmtKind {
         iter: Expr,
         body: Vec<Stmt>,
     },
+    /// `(f.name): value` in the body of a `comptime for` written in an
+    /// argument list: one named argument per iteration (std.encoding/E26).
+    /// Unrolling turns each into an ordinary named argument.
+    NamedArg {
+        name: Expr,
+        value: Expr,
+    },
     /// Discard statement — explicitly drop a value and invalidate its binding (D1–D3)
     Discard {
         name: String,

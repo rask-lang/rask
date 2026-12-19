@@ -124,6 +124,9 @@ pub enum Fact {
     Int(i128, Option<(i128, i128)>),
     Float(f64),
     Str(String),
+    /// A payload-less enum variant, by its enum's checked name:
+    /// `f.wire_kind == WireKind.I64`. Only `==` compares two.
+    Variant { ty: String, variant: String },
 }
 
 impl Fact {
@@ -272,6 +275,11 @@ fn value(expr: &Expr, fact: &mut impl FnMut(&Expr) -> Option<Fact>) -> Option<Fa
                 (Fact::Float(a), Fact::Float(b)) => a.partial_cmp(b)?,
                 (Fact::Str(a), Fact::Str(b)) => a.cmp(b),
                 (Fact::Bool(a), Fact::Bool(b)) if method == "eq" => a.cmp(b),
+                (Fact::Variant { ty: ta, variant: a }, Fact::Variant { ty: tb, variant: b })
+                    if method == "eq" && ta == tb =>
+                {
+                    a.cmp(b)
+                }
                 _ => return None,
             };
             Some(Fact::Bool(match method.as_str() {

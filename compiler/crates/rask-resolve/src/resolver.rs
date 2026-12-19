@@ -2562,6 +2562,10 @@ impl Resolver {
                 }
                 self.scopes.pop();
             }
+            StmtKind::NamedArg { name, value } => {
+                self.resolve_expr(name);
+                self.resolve_expr(value);
+            }
             // An unknown name is the checker's to report.
             StmtKind::Discard { name, .. } => {
                 if let Some(sym_id) = self.scopes.lookup(name) {
@@ -3045,12 +3049,18 @@ impl Resolver {
                     self.resolve_expr(e);
                 }
             }
-            ExprKind::StructLit { name, type_args, fields, spread } => {
+            ExprKind::StructLit { name, type_args, fields, spread, comptime_fields } => {
                 self.note_use(name, expr.span);
                 for arg in type_args {
                     self.check_type_annotation(arg, expr.span);
                 }
-                if let Some(sym_id) = self.scopes.lookup(name) {
+                for s in comptime_fields {
+                    self.resolve_stmt(s);
+                }
+                if !comptime_fields.is_empty() && self.is_type_param(name) {
+                    // `T(comptime for …)` in a generic: the type is named
+                    // once template expansion substitutes it.
+                } else if let Some(sym_id) = self.scopes.lookup(name) {
                     self.resolutions.insert(expr.id, sym_id);
                 } else if name.contains('.') {
                     // Qualified name: Enum.Variant or pkg.Struct

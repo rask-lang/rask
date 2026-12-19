@@ -2142,6 +2142,12 @@ impl ComptimeInterpreter {
                 self.eval_block(body)
             }
 
+            // Only appears inside a struct literal's `comptime for`, which
+            // template expansion writes out before comptime runs.
+            StmtKind::NamedArg { .. } => Err(ComptimeError::Panic(
+                "internal: a struct literal's `comptime for` entry reached comptime evaluation".into(),
+            )),
+
             StmtKind::ComptimeFor { binding, iter, body } => {
                 // CT48: Evaluate the iterable and unroll
                 let iter_val = self.eval_expr(iter)?;

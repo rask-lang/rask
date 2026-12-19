@@ -629,6 +629,31 @@ void rask_mutex_take(int64_t mutex, int64_t out) {
     rask_free(m);
 }
 
+// A locking box leaving for another task as a clone of this one (#2352): a
+// closure in its payload that captured a link, a `Local` box or a `@local`
+// value would be called from there. The payload is read under the box's lock,
+// since other tasks may already hold clones, except where this task holds the
+// lock itself. The lock goes on the held-access list, so a refusal's panic
+// releases it.
+void rask_box_refuse_crossing(int64_t box, int is_mutex) {
+    if (!box) return;
+    const RaskElemStrs *payload = is_mutex ? &((RaskMutex *)(intptr_t)box)->payload
+                                           : &((RaskShared *)(intptr_t)box)->payload;
+    if (!rask_owned_may_hold_closure(payload->offsets, payload->count)) return;
+    if (rask_access_held(box)) {
+        void *data = is_mutex ? ((RaskMutex *)(intptr_t)box)->data : ((RaskShared *)(intptr_t)box)->data;
+        rask_owned_refuse_crossing((char *)data, payload->offsets, payload->count);
+    } else if (is_mutex) {
+        char *data = (char *)(intptr_t)rask_mutex_acquire(box);
+        rask_owned_refuse_crossing(data, payload->offsets, payload->count);
+        rask_mutex_release(box);
+    } else {
+        char *data = (char *)(intptr_t)rask_shared_read_acquire(box);
+        rask_owned_refuse_crossing(data, payload->offsets, payload->count);
+        rask_shared_release(box);
+    }
+}
+
 // The three releases a box header points at.
 static void mutex_release(void *box) { rask_mutex_free((RaskMutex *)box); }
 static void shared_release(void *box) { rask_shared_free((RaskShared *)box); }

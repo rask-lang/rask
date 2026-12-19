@@ -641,6 +641,10 @@ impl Desugarer {
         self.bind_compound_place_once(stmt);
         match &mut stmt.kind {
             StmtKind::Expr(e) => self.desugar_expr(e),
+            StmtKind::NamedArg { name, value } => {
+                self.desugar_expr(name);
+                self.desugar_expr(value);
+            }
             StmtKind::Mut { init, .. } => self.desugar_expr(init),
             StmtKind::Let { init, .. } => self.desugar_expr(init),
             StmtKind::MutTuple { init, .. } => self.desugar_expr(init),
@@ -940,12 +944,15 @@ impl Desugarer {
                     self.desugar_expr(e);
                 }
             }
-            ExprKind::StructLit { fields, spread, .. } => {
+            ExprKind::StructLit { fields, spread, comptime_fields, .. } => {
                 for field in fields {
                     self.desugar_expr(&mut field.value);
                 }
                 if let Some(s) = spread {
                     self.desugar_expr(s);
+                }
+                for s in comptime_fields {
+                    self.desugar_stmt(s);
                 }
             }
             ExprKind::Array(elems) => {
