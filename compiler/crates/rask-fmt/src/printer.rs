@@ -1390,6 +1390,10 @@ impl<'a> Printer<'a> {
             StmtKind::Expr(expr) => {
                 self.format_expr(expr);
             }
+            StmtKind::ComptimeIf(expr) => {
+                self.emit("comptime ");
+                self.format_expr(expr);
+            }
             StmtKind::NamedArg { name, value } => {
                 match &name.kind {
                     ExprKind::String(n) if is_identifier(n) => self.emit(n),
@@ -2410,15 +2414,21 @@ impl<'a> Printer<'a> {
                     self.format_unbraced_body(body);
                 }
             }
-            ExprKind::Comptime { body } => {
-                self.emit("comptime {");
-                self.emit_newline();
-                self.indent += 1;
-                self.format_stmts(body);
-                self.indent -= 1;
-                self.emit_indent();
-                self.emit("}");
-            }
+            ExprKind::Comptime { body } => match body.as_slice() {
+                [Stmt { kind: StmtKind::ComptimeIf(e), .. }] => {
+                    self.emit("comptime ");
+                    self.format_expr(e);
+                }
+                _ => {
+                    self.emit("comptime {");
+                    self.emit_newline();
+                    self.indent += 1;
+                    self.format_stmts(body);
+                    self.indent -= 1;
+                    self.emit_indent();
+                    self.emit("}");
+                }
+            },
             ExprKind::Assert { condition, message } => {
                 self.emit("assert ");
                 self.format_expr(condition);

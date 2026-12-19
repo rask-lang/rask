@@ -76,7 +76,7 @@ impl TypeChecker {
 
     fn check_block_tail(&mut self, body: &[Stmt], expected: Option<&Type>, as_stmt: bool) -> Type {
         let value_stmt_idx = match body.last() {
-            Some(last) if matches!(last.kind, StmtKind::Expr(_)) => Some(body.len() - 1),
+            Some(last) if matches!(last.kind, StmtKind::Expr(_) | StmtKind::ComptimeIf(_)) => Some(body.len() - 1),
             _ => None,
         };
         for (i, stmt) in body.iter().enumerate() {
@@ -88,7 +88,10 @@ impl TypeChecker {
         }
         match body.last() {
             Some(last) => match &last.kind {
-                StmtKind::Expr(e) => {
+                StmtKind::Expr(e) | StmtKind::ComptimeIf(e) => {
+                    if matches!(last.kind, StmtKind::ComptimeIf(_)) && !self.comptime_for_bindings.is_empty() {
+                        self.check_unrolled_comptime_if(last);
+                    }
                     let ty = match expected {
                         Some(want) => self.infer_expr_expecting(e, want),
                         None if as_stmt => self.infer_stmt_expr(e),
@@ -1611,7 +1614,7 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_struct_lit_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::StructLit { name, type_args, fields, spread, comptime_fields } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, reflected } = &expr.kind else { unreachable!("dispatched on this variant") };
         // `T(comptime for f in reflect.fields<T>() { (f.name): v })`: the
         // fields the loops write are known once template expansion unrolls
         // them, and the recheck after it checks the literal in full. Until
@@ -1758,7 +1761,10 @@ impl TypeChecker {
                     let is_self_type = self.current_self_type.as_ref()
                         .is_some_and(|st| matches!(st, Type::Named(id) if id == type_id));
                     if !is_self_type {
-                        for field_init in fields.iter() {
+                        // A field a `comptime for` wrote or filled was
+                        // checked against std.encoding/E26 when the loop
+                        // was written out.
+                        for field_init in fields.iter().filter(|f| !reflected.contains(&f.name)) {
                             if private_fields.contains(&field_init.name) {
                                 self.errors.push(TypeError::PrivateFieldAccess {
                                     ty: name.clone(),
@@ -9164,7 +9170,7 @@ fn body_returns_a_value(body: &Expr) -> bool {
     fn in_stmt(stmt: &Stmt) -> bool {
         match &stmt.kind {
             StmtKind::Return(Some(_)) => true,
-            StmtKind::Expr(e) => in_expr(e),
+            StmtKind::Expr(e) | StmtKind::ComptimeIf(e) => in_expr(e),
             StmtKind::Let { init, .. } => in_expr(init),
             StmtKind::While { body, .. }
             | StmtKind::WhileLet { body, .. }

@@ -202,7 +202,7 @@ impl DefaultDesugarer {
 
     fn desugar_stmt(&mut self, stmt: &mut Stmt) {
         match &mut stmt.kind {
-            StmtKind::Expr(e) => self.desugar_expr(e),
+            StmtKind::Expr(e) | StmtKind::ComptimeIf(e) => self.desugar_expr(e),
             StmtKind::NamedArg { name, value } => {
                 self.desugar_expr(name);
                 self.desugar_expr(value);
@@ -525,6 +525,7 @@ mod tests {
                 fields: vec![FieldInit { name: "host".to_string(), value: str_expr("x") }],
                 spread: None,
                 comptime_fields: vec![],
+                reflected: vec![],
             },
             span: sp(),
         };
@@ -587,6 +588,7 @@ mod tests {
                 fields: vec![],
                 spread: Some(Box::new(Expr { id: NodeId(0), kind: ExprKind::Ident("base".to_string()), span: sp() })),
                 comptime_fields: vec![],
+                reflected: vec![],
             },
             span: sp(),
         };

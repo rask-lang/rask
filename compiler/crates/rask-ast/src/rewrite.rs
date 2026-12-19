@@ -223,7 +223,7 @@ pub fn rewrite_stmt(stmt: &mut Stmt, r: &mut impl Rewrite) {
         return;
     }
     match &mut stmt.kind {
-        StmtKind::Expr(e) => rewrite_expr(e, r),
+        StmtKind::Expr(e) | StmtKind::ComptimeIf(e) => rewrite_expr(e, r),
         StmtKind::NamedArg { name, value } => {
             rewrite_expr(name, r);
             rewrite_expr(value, r);

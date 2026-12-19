@@ -29,7 +29,7 @@ impl TypeChecker {
     /// `reflect` answers. A local of the function holds a run-time value:
     /// the interpreter used to read it anyway and native failed in lowering
     /// with a message about the loop (#1881).
-    fn check_unrolled_comptime_if(&mut self, body: &[Stmt]) {
+    pub(super) fn check_unrolled_comptime_if(&mut self, stmt: &Stmt) {
         struct Names<'a>(Vec<&'a Expr>);
         impl<'a> rask_ast::visit::Visit<'a> for Names<'a> {
             fn expr(&mut self, e: &'a Expr) -> bool {
@@ -40,7 +40,7 @@ impl TypeChecker {
                 !matches!(e.kind, ExprKind::Closure { .. })
             }
         }
-        let Some((cond, _, mut rest)) = rask_ast::comptime_if::parts(body) else { return };
+        let Some((cond, _, mut rest)) = rask_ast::comptime_if::parts(stmt) else { return };
         let mut names = Names(Vec::new());
         rask_ast::visit::visit_expr(cond, &mut names);
         while let Some(ExprKind::If { cond, else_branch, .. }) = rest.map(|e| &e.kind) {
@@ -641,10 +641,15 @@ impl TypeChecker {
                 }
                 self.ensure_floor = outer_floor;
             }
-            StmtKind::Comptime(body) => {
+            StmtKind::ComptimeIf(expr) => {
                 if !self.comptime_for_bindings.is_empty() {
-                    self.check_unrolled_comptime_if(body);
+                    self.check_unrolled_comptime_if(stmt);
                 }
+                self.infer_stmt_expr(expr);
+                self.check_bare_sync_access(expr);
+                self.clear_expression_borrows();
+            }
+            StmtKind::Comptime(body) => {
                 for s in body {
                     self.check_stmt(s);
                 }
@@ -1247,7 +1252,7 @@ impl TypeChecker {
                 exprs.push(init);
                 exprs.extend(else_branch.as_deref());
             }
-            SK::Expr(e) => exprs.push(e),
+            SK::Expr(e) | SK::ComptimeIf(e) => exprs.push(e),
             SK::Return(Some(e)) => exprs.push(e),
             SK::Assign { target, value, .. } => {
                 exprs.push(target);

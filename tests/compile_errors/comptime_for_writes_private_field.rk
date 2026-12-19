@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a struct literal's `comptime for` writing a private field
+// (std.encoding/E26). The loop writes only the fields encoding covers, so a
+// private field takes its default instead.
+import std.reflect
+
+struct Session {
+    name: string
+    private hash: string = "unset"
+}
+
+func fill<T>() -> T {
+    return T(comptime for f in reflect.fields<T>() {
+        // ERROR: a `comptime for` can't write `Session.hash` [E0969]
+        (f.name): "x"
+    })
+}
+
+func main() {
+    let s: Session = fill<Session>()
+    println(s.name)
+}

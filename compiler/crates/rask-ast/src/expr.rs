@@ -192,6 +192,13 @@ pub enum ExprKind {
         /// `(f.name): value` entry each (std.encoding/E26). Template
         /// expansion unrolls them into `fields`; nothing after it sees one.
         comptime_fields: Vec<super::stmt::Stmt>,
+        /// The fields in `fields` that template expansion wrote out of
+        /// `comptime_fields`, or filled with their defaults beside them.
+        /// They follow std.encoding/E26 rather than the visibility a
+        /// hand-written field has: the loop may write only fields the wire
+        /// form covers, from any package, and a `private` field takes its
+        /// default. Empty until expansion.
+        reflected: Vec<String>,
     },
     /// Array/list literal ([1, 2, 3])
     Array(Vec<Expr>),

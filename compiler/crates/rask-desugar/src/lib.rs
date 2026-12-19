@@ -640,7 +640,7 @@ impl Desugarer {
         }
         self.bind_compound_place_once(stmt);
         match &mut stmt.kind {
-            StmtKind::Expr(e) => self.desugar_expr(e),
+            StmtKind::Expr(e) | StmtKind::ComptimeIf(e) => self.desugar_expr(e),
             StmtKind::NamedArg { name, value } => {
                 self.desugar_expr(name);
                 self.desugar_expr(value);

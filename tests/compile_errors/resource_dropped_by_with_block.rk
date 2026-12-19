@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `with` block used as a statement throws its value away, so a handle made
+// as its last expression is never joined (#2357). Binding it, `let h = with …`,
+// compiles.
+import sync.{Shared}
+import async.Handle
+
+struct Job { n: i64 }
+
+func go(n: i64) -> Handle<i64> {
+    return spawn { return n }
+}
+
+func main() {
+    using Multitasking {
+        let s = Shared.mutex(Job(n: 1))
+        with s.write() as x {
+            x.n += 1
+            // ERROR: is dropped as soon as it's made [E0840]
+            go(x.n)
+        }
+    }
+}

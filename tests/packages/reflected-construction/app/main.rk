@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import libpkg
+
+// `count` is visible only inside this package, `cache` is out of the wire
+// form, and `hash` is private. The library's loop writes `name` and `count`;
+// `cache` and `hash` take their defaults.
+struct Session {
+    public name: string
+    count: i64
+    @no_serialize
+    cache: i64 = 7
+    private hash: string = "unset"
+}
+
+extend Session {
+    func hash_of(self) -> string {
+        return self.hash
+    }
+}
+
+func main() {
+    let s: Session = libpkg.fill<Session>()
+    println("{s.name} {s.count} {s.cache} {s.hash_of()}")
+    return
+}

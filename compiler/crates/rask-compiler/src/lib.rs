@@ -1313,7 +1313,7 @@ fn check_package_scoped(
         let resolved = match rask_resolve::resolve(rask_resolve::ResolveInput {
             decls: &pkg_ctx.all_decls,
             stdlib: &stdlib_bodies,
-            package: Some(rask_resolve::PackageBuild { registry: &pkg_ctx.registry, id: pkg_ctx.root_id, written_uses: &written_uses }),
+            package: Some(rask_resolve::PackageBuild { registry: &pkg_ctx.registry, id: pkg_ctx.root_id, written_uses: &written_uses, instances: &rounds.copy_ids() }),
         }) {
             Ok(r) => r,
             Err(errors) => {

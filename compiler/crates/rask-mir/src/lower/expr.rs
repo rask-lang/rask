@@ -2697,6 +2697,28 @@ impl<'a> MirLowerer<'a> {
         ))
     }
 
+    /// A `comptime if` giving its block's value: the kept branch's value, or,
+    /// running while compiling, the `if`'s.
+    fn lower_comptime_if_value(&mut self, stmt: &Stmt, if_expr: &Expr) -> Result<TypedOperand, LoweringError> {
+        if let Some(taken) = self.try_eval_comptime_if_locally(stmt) {
+            return self.lower_block(taken);
+        }
+        if let Some(super::FoldedStmt::Branch(first)) = self.ctx.folded.statements.get(&stmt.id) {
+            let taken = rask_ast::comptime_if::parts(stmt)
+                .and_then(|(_, then_branch, else_branch)| rask_ast::comptime_if::branch(*first, then_branch, else_branch))
+                .ok_or_else(|| LoweringError::InvalidConstruct("a settled `comptime if` has no branch to keep".to_string()))?;
+            return self.lower_block(taken);
+        }
+        if self.ctx.comptime_inline {
+            return self.lower_expr(if_expr);
+        }
+        Err(LoweringError::InvalidConstruct(
+            "a `comptime if` reached lowering unsettled: its condition depends on \
+             something only an unrolled `comptime for` knows, and that isn't known here"
+                .to_string(),
+        ))
+    }
+
     fn lower_ident(&mut self, expr: &Expr, name: &str) -> Result<TypedOperand, LoweringError> {
             // A `comptime N` parameter: the number this instance was made for.
             // It shadows a module const of the same name, not a local.
@@ -12228,6 +12250,10 @@ impl<'a> MirLowerer<'a> {
                     self.note_unnamed_linear(e, &val);
                     last_val = val;
                     last_ty = ty;
+                    continue;
+                }
+                if let StmtKind::ComptimeIf(e) = &stmt.kind {
+                    (last_val, last_ty) = self.lower_comptime_if_value(stmt, e)?;
                     continue;
                 }
             }

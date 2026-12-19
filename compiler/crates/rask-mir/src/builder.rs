@@ -314,6 +314,16 @@ impl BlockBuilder {
         self.function.field_debts.iter().any(|d| d.owner == local && d.shown == shown)
     }
 
+    /// Copying an unnamed temp `from` into `to` hands its debt on: `to` is
+    /// now what has to be consumed. A named local keeps its own debt, which
+    /// the copy pays by moving it, as any `let b = a` does.
+    pub fn pass_unnamed_linear(&mut self, from: LocalId, to: LocalId) {
+        if self.function.linear_locals.get(&from).is_some_and(|o| o.discarded.is_some()) {
+            let owed = self.function.linear_locals.remove(&from).expect("checked above");
+            self.function.linear_locals.insert(to, owed);
+        }
+    }
+
     pub fn is_linear(&self, local: LocalId) -> bool {
         self.function.linear_locals.contains_key(&local)
     }

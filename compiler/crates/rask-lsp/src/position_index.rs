@@ -108,7 +108,7 @@ fn visit_decl(decl: &Decl, index: &mut PositionIndex) {
 
 fn visit_stmt(stmt: &Stmt, index: &mut PositionIndex) {
     match &stmt.kind {
-        StmtKind::Expr(e) | StmtKind::Return(Some(e)) => {
+        StmtKind::Expr(e) | StmtKind::ComptimeIf(e) | StmtKind::Return(Some(e)) => {
             visit_expr(e, index);
         }
         StmtKind::Break { value: Some(value), .. } => {

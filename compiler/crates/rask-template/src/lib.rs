@@ -196,6 +196,11 @@ impl Rounds {
         self.templates.iter().chain(&self.copies).cloned().collect()
     }
 
+    /// Every copy of a program template, by declaration id.
+    pub fn copy_ids(&self) -> HashSet<NodeId> {
+        self.copies.iter().map(|d| d.id).collect()
+    }
+
     /// Copies of stdlib templates, resolved with the stdlib's bodies and
     /// checked and compiled with the program.
     pub fn library_copies(&self) -> &[Decl] {
@@ -693,12 +698,18 @@ impl Rewrite for Unroll<'_, '_> {
 
     /// `T(comptime for f in reflect.fields<T>() { (f.name): v })`: the loops
     /// written out, each `name: value` entry becoming a field, then the
-    /// declared defaults for the fields no loop wrote (std.encoding/E26).
+    /// defaults for the fields no loop wrote (std.encoding/E26).
     /// Defaults are filled here, not in desugaring: in a generic function the
     /// literal's type is only known per instance. With `..base` the spread
     /// fills the rest instead.
+    ///
+    /// The loop writes what the wire form covers and nothing else, whichever
+    /// package it sits in: a decoder in a library builds a caller's type, and
+    /// a `private` field there takes its default, as decoding gives it
+    /// (E13a). So a loop that writes an excluded field is an error, and so is
+    /// an excluded field with no default to take.
     fn expr(&mut self, e: &mut Expr) {
-        let ExprKind::StructLit { name, fields, comptime_fields, spread, .. } = &mut e.kind else { return };
+        let ExprKind::StructLit { name, fields, comptime_fields, spread, reflected, .. } = &mut e.kind else { return };
         if comptime_fields.is_empty() {
             return;
         }
@@ -711,18 +722,54 @@ impl Rewrite for Unroll<'_, '_> {
                 None => return,
             }
         }
+        let by_hand = fields.len();
         self.field_entries(written, fields);
         comptime_fields.clear();
+        reflected.extend(fields[by_hand..].iter().map(|f| f.name.clone()));
+        let base = name.rsplit('.').next().unwrap_or(name);
+        let Some(DeclKind::Struct(s)) = self.ex.known.decls.iter().find(|d| d.name() == Some(base)).map(|d| &d.kind) else { return };
+        for w in &fields[by_hand..] {
+            let Some(f) = s.fields.iter().find(|f| f.name == w.name) else { continue };
+            if !f.serialized() {
+                self.ex.errors.push(ExpandError {
+                    message: format!(
+                        "a `comptime for` can't write `{base}.{}`: it's {}, and a construction written by a \
+                         `comptime for` writes only the fields encoding covers. Wrap the entry in \
+                         `comptime if f.serialized {{ … }}`; the field then takes its default",
+                        f.name,
+                        excluded_as(f),
+                    ),
+                    span: w.value.span,
+                });
+            }
+        }
         if spread.is_some() {
             return;
         }
-        let base = name.rsplit('.').next().unwrap_or(name);
-        let Some(DeclKind::Struct(s)) = self.ex.known.decls.iter().find(|d| d.name() == Some(base)).map(|d| &d.kind) else { return };
         for f in &s.fields {
-            let Some(default) = &f.default else { continue };
             if fields.iter().any(|w| w.name == f.name) {
                 continue;
             }
+            // An excluded field takes what decoding would give it: its
+            // `@default(…)`, else its declared default (E13a).
+            let default = if f.serialized() { f.default.as_ref() } else { rask_ast::decl::field_attrs::decode_default(f) };
+            let Some(default) = default else {
+                if !f.serialized() {
+                    self.ex.errors.push(ExpandError {
+                        message: format!(
+                            "`{base}` can't be built by a `comptime for`: its field `{}` is {}, so the loop \
+                             may not write it, and it has no default to take. Give it one \
+                             (`{}: {} = …`) or `@default(…)`",
+                            f.name,
+                            excluded_as(f),
+                            f.name,
+                            f.ty,
+                        ),
+                        span: e.span,
+                    });
+                }
+                continue;
+            };
             // As desugaring fills one: a `comptime` block, so the constant
             // folds where it lands.
             let span = default.span;
@@ -731,8 +778,14 @@ impl Rewrite for Unroll<'_, '_> {
             let mut fresh = Fresh { next: &mut *self.ex.next_id, copied_from: &mut self.ex.copied_from };
             rewrite::rewrite_expr(&mut value, &mut fresh);
             fields.push(rask_ast::expr::FieldInit { name: f.name.clone(), value });
+            reflected.push(f.name.clone());
         }
     }
+}
+
+/// Why a field is out of the wire form, as an error says it.
+fn excluded_as(f: &rask_ast::decl::Field) -> &'static str {
+    if f.visibility == rask_ast::decl::FieldVisibility::Private { "private" } else { "`@no_serialize`" }
 }
 
 impl Unroll<'_, '_> {
@@ -763,7 +816,7 @@ impl Unroll<'_, '_> {
                         .to_string(),
                     span: stmt.span,
                 }),
-                StmtKind::Comptime(_) | StmtKind::Expr(Expr { kind: ExprKind::Comptime { .. }, .. }) => {
+                StmtKind::ComptimeIf(_) | StmtKind::Expr(Expr { kind: ExprKind::Comptime { .. }, .. }) => {
                     self.ex.errors.push(ExpandError {
                         message: "this `comptime if` can't be decided while writing the literal out: \
                                   its condition has to be a fact about the item, like `f.type_name == \"i64\"`"
@@ -1264,13 +1317,7 @@ fn decide_comptime_ifs(stmts: &mut [Stmt], known: &Known) {
     impl Rewrite for Decide<'_, '_> {
         fn body(&mut self, b: &mut Vec<Stmt>) {
             for stmt in b.iter_mut() {
-                // `comptime if` as a statement, or as an expression statement.
-                let body = match &stmt.kind {
-                    StmtKind::Comptime(body) => body,
-                    StmtKind::Expr(Expr { kind: ExprKind::Comptime { body }, .. }) => body,
-                    _ => continue,
-                };
-                let Some((cond, then_branch, else_branch)) = rask_ast::comptime_if::parts(body) else { continue };
+                let Some((cond, then_branch, else_branch)) = rask_ast::comptime_if::parts(stmt) else { continue };
                 let known = self.0;
                 let Some(chosen) = rask_ast::comptime_if::choose(cond, then_branch, else_branch, &mut |e| known.fact(e)) else {
                     continue;
@@ -1299,7 +1346,7 @@ struct DecideValue<'a, 'b>(&'a Known<'b>);
 impl Rewrite for DecideValue<'_, '_> {
     fn expr(&mut self, e: &mut Expr) {
         let ExprKind::Comptime { body } = &e.kind else { return };
-        let Some((cond, then_branch, else_branch)) = rask_ast::comptime_if::parts(body) else { return };
+        let Some((cond, then_branch, else_branch)) = rask_ast::comptime_if::parts_in(body) else { return };
         let known = self.0;
         let Some(chosen) = rask_ast::comptime_if::choose(cond, then_branch, else_branch, &mut |x| known.fact(x)) else {
             return;

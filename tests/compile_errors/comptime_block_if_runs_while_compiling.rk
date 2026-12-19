@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: an `assert` that fails inside an `if` in a `comptime { … }` block
+//
+// Spec: ctrl.comptime (CT2, CT56)
+//
+// `comptime { if … }` runs the whole `if` while compiling, so its failing
+// `assert` stops the build. The parser used to read it as `comptime if`,
+// which keeps the chosen branch as run-time code, and the assert only
+// failed once the program ran (#2359).
+
+func main() {
+    // ERROR: can't compute this at compile time: checked while compiling [E0383]
+    comptime {
+        if 2 > 1 {
+            assert 1 + 1 == 3, "checked while compiling"
+        }
+    }
+    println("ran")
+}
