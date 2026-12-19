@@ -516,10 +516,7 @@ impl Expander<'_> {
         let types = &self.typed.types;
         type_args
             .iter()
-            .map(|b| {
-                let named = rask_mono::Monomorphizer::nameable_type(&b.ty, types).unwrap_or_else(|| b.ty.clone());
-                (b.param.clone(), named.to_type_expr())
-            })
+            .map(|b| (b.param.clone(), types.written(&b.ty)))
             .collect()
     }
 
@@ -577,14 +574,7 @@ impl Expander<'_> {
     fn expand(&mut self, template: &Decl, name: &str, type_args: &[TypeBinding]) -> Decl {
         let mut decl = template.clone();
         let DeclKind::Fn(f) = &mut decl.kind else { unreachable!("templates are functions") };
-        let types = &self.typed.types;
-        let written: HashMap<String, TypeExpr> = type_args
-            .iter()
-            .map(|b| {
-                let named = rask_mono::Monomorphizer::nameable_type(&b.ty, types).unwrap_or_else(|| b.ty.clone());
-                (b.param.clone(), named.to_type_expr())
-            })
-            .collect();
+        let written = self.written(type_args);
         let concrete: HashMap<String, Type> = type_args.iter().map(|b| (b.param.clone(), b.ty.clone())).collect();
         f.name = name.to_string();
         f.type_params.clear();
@@ -618,8 +608,7 @@ impl Rewrite for TypeParams<'_> {
             let [arg] = args else { return None };
             let ty = rask_check::resolve_type_expr(arg, self.types).ok()?;
             let wire = rask_check::reflect::wire_step(self.types, &ty, decode);
-            let wire = rask_mono::Monomorphizer::nameable_type(&wire, self.types).unwrap_or(wire);
-            Some(wire.to_type_expr())
+            Some(self.types.written(&wire))
         });
     }
 
@@ -645,7 +634,10 @@ impl Rewrite for TypeParams<'_> {
 
 /// A type as the expression naming it: `Meters`, or `Wrap<i64>`.
 fn name_expr(t: &TypeExpr) -> ExprKind {
-    let name = t.name().unwrap_or_else(|| t.source());
+    let name = match t {
+        TypeExpr::Declared { name, .. } => name.clone(),
+        _ => t.name().unwrap_or_else(|| t.source()),
+    };
     if t.args().is_empty() {
         ExprKind::Ident(name)
     } else {

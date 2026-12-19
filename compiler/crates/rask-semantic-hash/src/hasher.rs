@@ -130,6 +130,12 @@ impl Hasher {
             TypeExpr::Unit => self.feed_tag(7),
             TypeExpr::NoneType => self.feed_tag(8),
             TypeExpr::NoReturn => self.feed_tag(17),
+            // The declaration, not its name: two same-named types differ.
+            TypeExpr::Declared { id, args, .. } => {
+                self.feed_tag(18);
+                self.feed_u32(*id);
+                self.feed_types(args);
+            }
             TypeExpr::Array { elem, len } => {
                 self.feed_tag(9);
                 self.feed_type(elem);

@@ -2379,6 +2379,7 @@ impl TypeError {
                 }
             }
 
+            EmbedFileNeedsType { found: Some(ty), .. } => *ty = f(ty),
             InvalidCast { src_ty, dst_ty, .. } => {
                 *src_ty = f(src_ty);
                 *dst_ty = f(dst_ty);
@@ -2592,7 +2593,7 @@ impl TypeError {
             | InvalidConvert { .. }
             | TypeParamCast { .. }
             | EmbedFileUnreadable { .. }
-            | EmbedFileNeedsType { .. }
+            | EmbedFileNeedsType { found: None, .. }
             | EmbedFileNotUtf8 { .. }
             | ArrayRepeatCount { .. }
             | AtomicOrderDoesNotFit { .. }

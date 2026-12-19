@@ -724,7 +724,7 @@ impl TypeChecker {
                     arg_tys
                         .iter()
                         .find(|(p, _)| p == n)
-                        .map(|(_, t)| self.types.resolve_type_names(t).to_type_expr())
+                        .map(|(_, t)| self.types.written(t))
                 });
                 match self.types.project(&base_ty, &applied, &assoc) {
                     Some(t) => {

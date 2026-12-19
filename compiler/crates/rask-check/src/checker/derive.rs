@@ -1276,7 +1276,7 @@ impl TypeChecker {
     }
 
     fn written(&self, ty: &Type) -> TypeExpr {
-        self.types.resolve_type_names(ty).to_type_expr()
+        self.types.written(ty)
     }
 
     fn expr(&mut self, kind: ExprKind) -> Expr {

@@ -902,8 +902,7 @@ impl<'a> Monomorphizer<'a> {
         let mut out = HashMap::new();
         let (Some(typed), DeclKind::Fn(f)) = (self.typed, &original.kind) else { return out };
         let types = &typed.types;
-        let spelled = |ty: &Type| Self::nameable_type(ty, types).unwrap_or_else(|| ty.clone());
-        let arg_of = |name: &str| bindings.iter().find(|b| b.param == name).map(|b| spelled(&b.ty).to_type_expr());
+        let arg_of = |name: &str| bindings.iter().find(|b| b.param == name).map(|b| types.written(&b.ty));
         for tp in &f.type_params {
             let Some(binding) = bindings.iter().find(|b| b.param == tp.name) else { continue };
             let bounds = tp.bound_types();

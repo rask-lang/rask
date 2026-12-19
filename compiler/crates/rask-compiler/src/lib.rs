@@ -1545,7 +1545,7 @@ pub(crate) fn write_back_inferred_params(decls: &mut [Decl], typed: &TypedProgra
         };
         for p in f.params.iter_mut().filter(|p| p.ty.is_none()) {
             if let Some((_, ty)) = solved.iter().find(|(n, _)| *n == p.name) {
-                p.ty = Some(typed.types.resolve_type_names(ty).to_type_expr());
+                p.ty = Some(typed.types.written(ty));
             }
         }
     }

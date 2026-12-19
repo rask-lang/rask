@@ -129,6 +129,13 @@ pub fn resolve_type_expr(ty: &TypeExpr, types: &TypeTable) -> Result<Type, TypeE
             Span::new(0, 0),
         )),
         TypeExpr::RawPtr(inner) => Ok(Type::RawPtr(Box::new(resolve_type_expr(inner, types)?))),
+        // Already resolved once: the id is the declaration, whatever its name
+        // finds from here.
+        TypeExpr::Declared { id, args, .. } if args.is_empty() => Ok(Type::Named(TypeId(*id))),
+        TypeExpr::Declared { id, args, .. } => {
+            let id = TypeId(*id);
+            resolve_generic(&types.type_name(id), Some(id), resolve_type_args(args, types)?, types)
+        }
         TypeExpr::Func { params, ret } => Ok(Type::Fn {
             params: params
                 .iter()

@@ -976,6 +976,9 @@ impl TypeTable {
     /// `Writer` for `io.Writer` and for `i.Writer` under `import io as i`: the
     /// reference without the module it was written through.
     fn written_member_name(&self, written: &TypeExpr) -> String {
+        if let TypeExpr::Declared { id, .. } = written {
+            return self.type_name(rask_types::TypeId(*id));
+        }
         if let TypeExpr::Named { path, .. } = written {
             if let [module, rest @ ..] = path.as_slice() {
                 if !rest.is_empty() && self.module_named(module).is_some() {
@@ -1014,6 +1017,9 @@ impl TypeTable {
 
     pub fn interface_decl(&self, written: &TypeExpr) -> Option<TypeId> {
         let is_interface = |id: &TypeId| matches!(self.get(*id), Some(TypeDef::Interface { .. }));
+        if let TypeExpr::Declared { id, .. } = written {
+            return Some(TypeId(*id)).filter(is_interface);
+        }
         if let Some(id) = self.module_interface(written) {
             return Some(id);
         }
@@ -1184,7 +1190,11 @@ impl TypeTable {
     /// names what the author typed.
     /// `args` are the written arguments, already resolved.
     pub fn interface_object_written(&self, written: &TypeExpr, mut args: Vec<Type>) -> Type {
-        let (interface_name, decl) = match self.module_interface(written) {
+        let pinned = match written {
+            TypeExpr::Declared { id, .. } => Some(TypeId(*id)),
+            _ => self.module_interface(written),
+        };
+        let (interface_name, decl) = match pinned {
             Some(id) => (self.type_name(id), Some(id)),
             None => {
                 let name = self.interface_name_written(written);
@@ -3430,6 +3440,13 @@ impl TypeTable {
             Some(TypeDef::NominalAlias { name, .. }) => Some(name.clone()),
             _ => None,
         }
+    }
+
+    /// A checked type written back out as source that the checker reads
+    /// again: each declared type and interface by its id, so the copy means
+    /// the same declaration the original did (`TypeExpr::Declared`).
+    pub fn written(&self, ty: &Type) -> TypeExpr {
+        ty.to_type_expr(&|id| self.type_name(id))
     }
 
     pub fn resolve_type_names(&self, ty: &Type) -> Type {
