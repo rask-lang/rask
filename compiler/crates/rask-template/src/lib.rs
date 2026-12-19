@@ -637,7 +637,7 @@ impl Rewrite for TypeParams<'_> {
             }
             ExprKind::StructLit { name, type_args, .. } => {
                 if let Some(t) = self.written.get(name.as_str()) {
-                    if let Some(base) = t.name() {
+                    if let Some(base) = expr_name(t) {
                         *name = base;
                         *type_args = t.args().to_vec();
                     }
@@ -648,12 +648,20 @@ impl Rewrite for TypeParams<'_> {
     }
 }
 
+/// The name an expression in the copy calls the type by (`T.make()`,
+/// `T(…)`). Workaround: an expression names a type only by spelling, so a
+/// program type shadowing a stdlib one of the same name is found instead of
+/// it here, unlike in type positions (#2369).
+fn expr_name(t: &TypeExpr) -> Option<String> {
+    match t {
+        TypeExpr::Declared { name, .. } => Some(name.clone()),
+        _ => t.name(),
+    }
+}
+
 /// A type as the expression naming it: `Meters`, or `Wrap<i64>`.
 fn name_expr(t: &TypeExpr) -> ExprKind {
-    let name = match t {
-        TypeExpr::Declared { name, .. } => name.clone(),
-        _ => t.name().unwrap_or_else(|| t.source()),
-    };
+    let name = expr_name(t).unwrap_or_else(|| t.source());
     if t.args().is_empty() {
         ExprKind::Ident(name)
     } else {
