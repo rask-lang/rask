@@ -473,7 +473,7 @@ func decode_struct<T: Decode>(parser: mutate JsonParser) -> T or JsonError {
         fields.insert(key, try parser.read_value())
     }
 
-    return T {
+    return T(
         comptime for field in reflect.fields<T>() {
             comptime if field.serialized {
                 (field.name): comptime if field.has_default {
@@ -489,7 +489,7 @@ func decode_struct<T: Decode>(parser: mutate JsonParser) -> T or JsonError {
                 },
             }
         }
-    }
+    )
 }
 ```
 
@@ -544,10 +544,30 @@ func write<T>(v: T) -> string {
 
 ### Struct Literal Construction
 
+A struct is built with a call, so the loop that writes its fields goes inside the parentheses. This one fills any struct from text cells, picking the parse by `wire_kind`:
+
+```rask
+func from_cells<T>(cells: Map<string, string>) -> T or ParseError {
+    return T(comptime for f in reflect.fields<T>() {
+        comptime if f.serialized {
+            comptime if f.wire_kind == WireKind.I64 {
+                (f.name): try (cells.get(f.name) ?? "0").parse<i64>()
+            } else if f.wire_kind == WireKind.Text {
+                (f.name): cells.get(f.name) ?? ""
+            }
+        }
+    })
+}
+```
+
+A field the loop doesn't write, like a `@no_serialize` one, takes its declared default. One with neither an entry nor a default is E27.
+
+The loop body holds entries and `comptime if`s around them, nothing else. A value that needs a `let` first puts it in a block: `(f.name): { let raw = cells.get(f.name) ?? "0"; try raw.parse<i64>() }`. The body is a list of fields, not code that runs in order, so a `let` has nowhere to go.
+
 | Rule | Description |
 |------|-------------|
-| **E26: Comptime for in struct literal** | `comptime for` inside `T { ... }` produces field initializers. Each iteration must produce exactly one `(field.name): value` pair |
-| **E27: All fields required** | The compiler verifies every non-skipped field is initialized. Missing fields are a compile error |
+| **E26: Comptime for in struct literal** | `comptime for` inside a construction call, `T(comptime for f in reflect.fields<T>() { (f.name): value })`, writes the fields. Each entry is `name: value`, with the name a bare field name or `(expr)` known while compiling; a `comptime if` around entries picks which are written, and the body holds nothing else. Plain `name: value` arguments can sit beside the loop; a field written twice is an error. A field no entry wrote takes its declared default. `break` and `continue` can't skip a field: use `comptime if`. Visibility is the same as writing the literal by hand |
+| **E27: All fields required** | A field with no entry and no declared default is a compile error |
 
 ## Error Messages
 

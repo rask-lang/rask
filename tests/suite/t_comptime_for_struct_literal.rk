@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A struct built by a `comptime for` inside its construction call
+// (std.encoding/E26, #1964): one `name: value` entry per field the loop
+// writes, `comptime if` picking which, declared defaults for the rest.
+import std.reflect
+import reflect.WireKind
+import string.ParseError
+
+struct Pt {
+    x: i64
+    y: i64
+    label: string = "origin"
+}
+
+struct Req {
+    path: string
+    hits: i64
+    on: bool = true
+    @no_serialize
+    seen: i64 = 9
+}
+
+// Reads every wire field from text cells; a field off the wire (`seen`)
+// is never written, so its default fills it in.
+func from_cells<T>(cells: Map<string, string>) -> T or ParseError {
+    return T(comptime for f in reflect.fields<T>() {
+        comptime if f.serialized {
+            comptime if f.wire_kind == WireKind.I64 {
+                (f.name): try (cells.get(f.name) ?? "0").parse<i64>()
+            } else if f.wire_kind == WireKind.Bool {
+                (f.name): cells.get(f.name) == "true"
+            } else if f.wire_kind == WireKind.Text {
+                (f.name): cells.get(f.name) ?? ""
+            }
+        }
+    })
+}
+
+test "a loop writes the fields it picks, a default fills the rest" {
+    let p = Pt(comptime for f in reflect.fields<Pt>() {
+        comptime if f.type_name == "i64" {
+            (f.name): 7
+        }
+    })
+    assert p.x == 7
+    assert p.y == 7
+    assert p.label == "origin"
+}
+
+test "a loop entry wins over the field's default" {
+    let p = Pt(comptime for f in reflect.fields<Pt>() {
+        comptime if f.type_name == "string" {
+            (f.name): "named"
+        } else {
+            (f.name): 5
+        }
+    })
+    assert p.x == 5
+    assert p.y == 5
+    assert p.label == "named"
+}
+
+test "a bare name in an entry names that field" {
+    let p = Pt(comptime for f in reflect.fields<Pt>() {
+        comptime if f.name == "x" {
+            x: 1
+        } else if f.name == "y" {
+            y: 2
+        }
+    })
+    assert p.x + p.y == 3
+}
+
+test "a template builds whatever type it's given, defaults included" {
+    mut cells: Map<string, string> = Map.new()
+    cells.insert("path", "/x")
+    cells.insert("hits", "3")
+    cells.insert("on", "false")
+    cells.insert("seen", "1")
+    let r: Req = try from_cells(cells)
+    assert r.path == "/x"
+    assert r.hits == 3
+    assert !r.on
+    assert r.seen == 9
+    let p: Pt = try from_cells(cells)
+    assert p.x == 0 && p.y == 0
+    assert p.label == ""
+}

@@ -475,6 +475,12 @@ impl Escapes<'_, '_, '_> {
                 self.expr(e, named);
                 self.mark(e, named);
             }
+            // A field of the struct literal being built: the value lands in it.
+            StmtKind::NamedArg { name, value } => {
+                self.expr(name, named);
+                self.expr(value, named);
+                self.mark(value, named);
+            }
             StmtKind::Expr(e) => self.expr(e, named),
             StmtKind::LetTuple { init, .. } | StmtKind::MutTuple { init, .. } => self.expr(init, named),
             StmtKind::LetPattern { init, else_branch, .. } => {

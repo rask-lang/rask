@@ -261,6 +261,12 @@ pub struct TypeChecker {
     /// was written: `Buf<N>` inside `Buf`'s own methods has no size, and read
     /// after the scope closed, `N` looked like a length nobody had settled.
     pub(super) pending_value_sizes: Vec<(Type, rask_ast::Span, Vec<String>)>,
+    /// Function types whose parameter modes differ where the parameter's
+    /// type was still open (an unsuffixed literal's): borrowed and `take`
+    /// match once it settles to a type that copies (type.functions/FT3).
+    /// Parameter type, expected, found, parameter index, span, type params
+    /// in scope.
+    pub(super) pending_fn_modes: Vec<(Type, Type, Type, usize, rask_ast::Span, Vec<String>)>,
     /// Current Self type (inside extend blocks).
     pub(super) current_self_type: Option<Type>,
     /// Interface bounds on the current function's type params (name → interface names).
@@ -804,6 +810,7 @@ impl TypeChecker {
             pending_loop_ranges: Vec::new(),
             inferred_receiver: None,
             pending_value_sizes: Vec::new(),
+            pending_fn_modes: Vec::new(),
             current_self_type: None,
             current_type_param_bounds: HashMap::new(),
             current_impl_type_param_bounds: HashMap::new(),
@@ -1160,6 +1167,7 @@ impl TypeChecker {
         self.validate_pending_casts();
         self.validate_pending_range_bounds();
         self.validate_pending_value_sizes();
+        self.validate_pending_fn_modes();
         self.settle_transmutes();
 
         // SEQ45: after literal defaults, so the message names `Sequence<i32>`

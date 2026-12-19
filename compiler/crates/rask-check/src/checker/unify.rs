@@ -2416,11 +2416,18 @@ impl TypeChecker {
                         progress = true;
                     }
                 }
-                if let Some(index) = p1.iter().zip(p2.iter()).enumerate().position(|(i, (a, b))| a.mode != b.mode && !taken_late[i] && {
+                for (index, (a, b)) in p1.iter().zip(p2.iter()).enumerate() {
+                    if a.mode == b.mode || taken_late[index] {
+                        continue;
+                    }
                     let ty = self.ctx.apply(&a.ty);
-                    matches!(ty, Type::Var(_)) || !self.types.is_copy_in_scope(&ty)
-                }) {
-                    return Err(TypeError::FnParamModeMismatch { expected: t1, found: t2, index, span });
+                    if matches!(ty, Type::Var(_)) {
+                        // An unsuffixed literal's type settles later; asked then.
+                        let params = self.types.type_params_in_scope();
+                        self.pending_fn_modes.push((ty, t1.clone(), t2.clone(), index, span, params));
+                    } else if !self.types.is_copy_in_scope(&ty) {
+                        return Err(TypeError::FnParamModeMismatch { expected: t1, found: t2, index, span });
+                    }
                 }
                 if self.unify(r1, r2, span)? {
                     progress = true;

@@ -1390,6 +1390,18 @@ impl<'a> Printer<'a> {
             StmtKind::Expr(expr) => {
                 self.format_expr(expr);
             }
+            StmtKind::NamedArg { name, value } => {
+                match &name.kind {
+                    ExprKind::String(n) if is_identifier(n) => self.emit(n),
+                    _ => {
+                        self.emit("(");
+                        self.format_expr(name);
+                        self.emit(")");
+                    }
+                }
+                self.emit(": ");
+                self.format_expr(value);
+            }
             StmtKind::Mut { name, name_span: _, ty, init } => {
                 self.emit("mut ");
                 self.emit(name);
@@ -1694,6 +1706,16 @@ impl<'a> Printer<'a> {
             ArgMode::Deleting => self.emit("deleting "),
             ArgMode::Spread => self.emit(".."),
             ArgMode::Default => {}
+            // The block holds the `comptime for` as written; it has no braces
+            // of its own in the source.
+            ArgMode::ComptimeFor => {
+                if let ExprKind::Block(stmts) = &arg.expr.kind {
+                    if let [stmt] = stmts.as_slice() {
+                        self.format_stmt_inner(stmt);
+                        return;
+                    }
+                }
+            }
         }
         self.format_expr(&arg.expr);
     }
@@ -2161,7 +2183,7 @@ impl<'a> Printer<'a> {
                     self.emit(")");
                 }
             }
-            ExprKind::StructLit { name, type_args, fields, spread } => {
+            ExprKind::StructLit { name, type_args, fields, spread, .. } => {
                 // A dotted name with arguments is a variant naming its enum's
                 // instantiation: the arguments go on the enum, `Slot<i64>.Pair`.
                 match name.rsplit_once('.') {
@@ -2928,4 +2950,10 @@ fn ends_in_or(ty: &TypeExpr) -> bool {
         TypeExpr::Func { ret, .. } => ends_in_or(ret),
         _ => false,
     }
+}
+
+/// A name that can stand bare where a field is named.
+fn is_identifier(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(|c| c.is_alphabetic() || c == '_') && chars.all(|c| c.is_alphanumeric() || c == '_')
 }

@@ -1975,6 +1975,9 @@ impl<'a> MirLowerer<'a> {
             StmtKind::ComptimeFor { .. } => Err(LoweringError::InvalidConstruct(
                 "internal: a `comptime for` reached lowering without being written out".to_string(),
             )),
+            StmtKind::NamedArg { .. } => Err(LoweringError::InvalidConstruct(
+                "internal: a `comptime for` field entry reached lowering without being written out".to_string(),
+            )),
         }
     }
 

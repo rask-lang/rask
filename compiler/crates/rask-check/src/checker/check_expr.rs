@@ -1526,7 +1526,25 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_struct_lit_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::StructLit { name, type_args, fields, spread } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::StructLit { name, type_args, fields, spread, comptime_fields } = &expr.kind else { unreachable!("dispatched on this variant") };
+        // `T(comptime for f in reflect.fields<T>() { (f.name): v })`: the
+        // fields the loops write are known once template expansion unrolls
+        // them, and the recheck after it checks the literal in full. Until
+        // then, the loops and values are checked on their own.
+        if !comptime_fields.is_empty() {
+            self.push_scope();
+            for s in comptime_fields {
+                self.check_stmt(s);
+            }
+            self.pop_scope();
+            if type_args.is_empty() && self.types.is_type_param_in_scope(name) {
+                for f in fields {
+                    self.infer_expr(&f.value);
+                }
+                let ty = self.resolve_written(&TypeExpr::named(name.clone()), expr.span).unwrap_or(Type::Error);
+                return self.settle_expr_kind(expr, ty);
+            }
+        }
         let ty = {
             let built = {
             // `Point(x: 1, x: 2)`: the last one won, silently.
@@ -1685,7 +1703,7 @@ impl TypeChecker {
                     // filled in fields with declared defaults, so anything still
                     // missing is a defaultless field. A spread (`..base`) supplies
                     // all unlisted fields, so it satisfies the rest.
-                    if spread.is_none() {
+                    if spread.is_none() && comptime_fields.is_empty() {
                         let missing: Vec<String> = struct_fields.iter()
                             .filter(|(n, _)| !fields.iter().any(|fi| &fi.name == n))
                             .map(|(n, _)| n.clone())
@@ -3976,7 +3994,10 @@ impl TypeChecker {
                         mode: match a.mode {
                             // A spread never reaches here: desugar makes it a
                             // struct literal's base or reports it.
-                            rask_ast::expr::ArgMode::Default | rask_ast::expr::ArgMode::Spread => ParamMode::Borrow,
+                            // Nor does a `comptime for`: it only builds struct literals.
+                            rask_ast::expr::ArgMode::Default
+                            | rask_ast::expr::ArgMode::Spread
+                            | rask_ast::expr::ArgMode::ComptimeFor => ParamMode::Borrow,
                             rask_ast::expr::ArgMode::Mutate | rask_ast::expr::ArgMode::Deleting => {
                                 ParamMode::Mutate
                             }
@@ -4101,6 +4122,7 @@ impl TypeChecker {
                     ArgMode::Mutate => "mutate ",
                     ArgMode::Deleting => "deleting ",
                     ArgMode::Spread => "..",
+                    ArgMode::ComptimeFor => "",
                 };
                 let label = a.name.as_ref().map(|n| format!("{}: ", n)).unwrap_or_default();
                 let text = match &a.expr.kind {
@@ -8060,6 +8082,20 @@ impl TypeChecker {
             self.types.pop_type_params(mark);
             if let Some(bytes) = too_large {
                 self.errors.push(TypeError::ValueTooLarge { ty, bytes, span });
+            }
+        }
+    }
+
+    pub(super) fn validate_pending_fn_modes(&mut self) {
+        for (ty, expected, found, index, span, params) in std::mem::take(&mut self.pending_fn_modes) {
+            let ty = self.ctx.apply(&ty);
+            let mark = self.types.push_implied_type_params(params);
+            let copies = !matches!(ty, Type::Var(_)) && self.types.is_copy_in_scope(&ty);
+            self.types.pop_type_params(mark);
+            if !copies {
+                let expected = self.ctx.apply(&expected);
+                let found = self.ctx.apply(&found);
+                self.errors.push(TypeError::FnParamModeMismatch { expected, found, index, span });
             }
         }
     }

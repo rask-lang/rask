@@ -7238,6 +7238,10 @@ impl<'a> MirLowerer<'a> {
                 self.walk_free_vars(iter, bound, seen, free);
                 self.walk_free_vars_block(body, bound, seen, free);
             }
+            StmtKind::NamedArg { name, value } => {
+                self.walk_free_vars(name, bound, seen, free);
+                self.walk_free_vars(value, bound, seen, free);
+            }
             StmtKind::Discard { .. } => {}
         }
     }
