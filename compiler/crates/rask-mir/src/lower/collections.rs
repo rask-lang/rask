@@ -351,6 +351,14 @@ impl<'a> MirLowerer<'a> {
             return Ok(());
         }
 
+        // A nominal type is written as its underlying type (`type Big = f64`
+        // as a number with its fraction), as the decoder reads it.
+        if let Type::Named(id) = ty {
+            if let Some(underlying) = self.ctx.type_defs.get_nominal_underlying(*id).cloned() {
+                return self.emit_json_value(sink, value, Some(&underlying));
+            }
+        }
+
         if let Some(elem) = self.collection_arg(ty, "Vec", 0) {
             let elem_mir = self.ctx.type_to_mir(&elem);
             let (text, _) =
