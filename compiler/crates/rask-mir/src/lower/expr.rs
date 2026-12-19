@@ -7801,7 +7801,7 @@ impl<'a> MirLowerer<'a> {
         // hand the rack out instead, and its nodes live on in it.
         let frees = func.shape.is_some_and(|s| s.drops_elements() && !s.moves_out())
             && self.ctx.lookup_raw_type(object.id).is_some_and(|ty| {
-                !self.ctx.type_defs.is_rack(&ty) && self.ctx.type_defs.holds_rack(&ty)
+                !self.ctx.type_defs.is_rack(&ty) && self.carries_nodes(&ty)
             });
         func.nodes_gone = frees.then_some(crate::NodesGone::Freed);
         // A rack handed to another task leaves no link to its nodes on this
@@ -7814,7 +7814,7 @@ impl<'a> MirLowerer<'a> {
                 .filter(|&i| func.gives(i))
                 .filter_map(|i| if i == 0 { Some(object) } else { args.get(i - 1).map(|a| &a.expr) })
                 .filter_map(|e| self.ctx.lookup_raw_type(e.id))
-                .filter(|checked| self.ctx.type_defs.holds_rack(checked))
+                .filter(|checked| self.carries_nodes(checked))
                 .collect::<Vec<_>>();
             if !leaving.is_empty() {
                 func.nodes_gone = Some(self.left_nodes(&leaving.iter().map(|t| &**t).collect::<Vec<_>>()));

@@ -19,7 +19,7 @@
 //! println("{b.name}")     // E0328: `b` names a deleted node
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::deleting::Links;
 use super::graph::Edges;
@@ -85,7 +85,22 @@ pub(super) fn check(frame: &Frame, program: &Program, modes: &Modes) -> Vec<Find
         _ => None,
     };
     let is_rack = |l: LocalId| rack(l).is_some();
-    let holds_rack = |l: LocalId| func.local_ty(l).is_some_and(|t| program.edges.holds_rack(t));
+    // An `any I` box's type doesn't say what it holds, but one built here
+    // from a value holding racks holds them (#2317).
+    let boxed_racks: HashSet<LocalId> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|s| match &s.kind {
+            MirStmtKind::InterfaceBox { dst, value, .. } => uses::operand_local(value)
+                .filter(|&v| func.local_ty(v).is_some_and(|t| program.edges.holds_rack(t)))
+                .map(|_| *dst),
+            _ => None,
+        })
+        .collect();
+    let holds_rack = |l: LocalId| {
+        func.local_ty(l).is_some_and(|t| program.edges.holds_rack(t)) || boxed_racks.contains(&known.root(l))
+    };
 
     // A delete naming `victim` kills the links with its origin and revokes
     // those this body can't vouch for.

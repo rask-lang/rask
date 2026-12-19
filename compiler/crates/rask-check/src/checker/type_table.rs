@@ -2697,14 +2697,36 @@ impl TypeTable {
     /// The node types of every rack a value of this type holds by value,
     /// however deep: `World { conns: Rack<Conn> }` gives `[Conn]`. A link
     /// owns nothing, so a rack it points into isn't held.
-    pub fn rack_nodes(&self, ty: &Type) -> Vec<Type> {
+    ///
+    /// An `any I` box may hold any type declared to implement `I`, so it
+    /// holds the racks of each (#2317). `None` when one of those is generic:
+    /// what its parameters were where it was boxed isn't known here.
+    pub fn rack_nodes(&self, ty: &Type) -> Option<Vec<Type>> {
         let mut out = Vec::new();
-        self.rack_nodes_in(ty, &mut Vec::new(), &mut out);
-        out
+        let mut known = true;
+        self.rack_nodes_in(ty, &mut Vec::new(), &mut out, &mut known);
+        known.then_some(out)
     }
 
-    fn rack_nodes_in(&self, ty: &Type, seen: &mut Vec<TypeId>, out: &mut Vec<Type>) {
-        let generic = |base: &str, args: &[GenericArg], seen: &mut Vec<TypeId>, out: &mut Vec<Type>| {
+    /// The types declared to implement the interface an `any I` boxes, in
+    /// declaration order.
+    fn boxable_types(&self, decl: Option<TypeId>, name: &str) -> Vec<TypeId> {
+        let iface = match decl {
+            Some(id) => InterfaceIdent::Declared(id),
+            None => InterfaceIdent::Builtin(name.to_string()),
+        };
+        let mut ids: Vec<TypeId> = self
+            .conformances
+            .keys()
+            .copied()
+            .filter(|&id| self.declares_conformance_to(id, iface.clone(), &TypeExpr::named(name)))
+            .collect();
+        ids.sort_by_key(|id| id.0);
+        ids
+    }
+
+    fn rack_nodes_in(&self, ty: &Type, seen: &mut Vec<TypeId>, out: &mut Vec<Type>, known: &mut bool) {
+        let generic = |base: &str, args: &[GenericArg], seen: &mut Vec<TypeId>, out: &mut Vec<Type>, known: &mut bool| {
             if base == "Link" {
                 return;
             }
@@ -2712,41 +2734,53 @@ impl TypeTable {
                 if base == "Rack" {
                     out.push((**t).clone());
                 }
-                self.rack_nodes_in(t, seen, out);
+                self.rack_nodes_in(t, seen, out, known);
             }
         };
         match ty {
-            Type::Named(id) => self.def_rack_nodes(*id, seen, out),
+            Type::Named(id) => self.def_rack_nodes(*id, seen, out, known),
             Type::UnresolvedNamed(name) => {
                 if let Some(&id) = self.type_names.get(name) {
-                    self.def_rack_nodes(id, seen, out);
+                    self.def_rack_nodes(id, seen, out, known);
                 }
             }
             Type::Generic { base, args } => {
-                generic(self.type_name(*base).as_str(), args, seen, out);
-                self.def_rack_nodes(*base, seen, out);
+                generic(self.type_name(*base).as_str(), args, seen, out, known);
+                self.def_rack_nodes(*base, seen, out, known);
             }
             Type::UnresolvedGeneric { name, args } => {
-                generic(name, args, seen, out);
+                generic(name, args, seen, out, known);
                 if let Some(&id) = self.type_names.get(name) {
-                    self.def_rack_nodes(id, seen, out);
+                    self.def_rack_nodes(id, seen, out, known);
                 }
             }
             Type::Tuple(elems) | Type::Union(elems) => {
                 for t in elems {
-                    self.rack_nodes_in(t, seen, out);
+                    self.rack_nodes_in(t, seen, out, known);
                 }
             }
-            Type::Array { elem, .. } => self.rack_nodes_in(elem, seen, out),
+            Type::Array { elem, .. } => self.rack_nodes_in(elem, seen, out, known),
+            Type::InterfaceObject { interface_name, decl, .. } => {
+                for id in self.boxable_types(*decl, interface_name) {
+                    let generic = match self.types.get(id.0 as usize) {
+                        Some(TypeDef::Struct { type_params, .. } | TypeDef::Enum { type_params, .. }) => !type_params.is_empty(),
+                        _ => false,
+                    };
+                    if generic {
+                        *known = false;
+                    }
+                    self.def_rack_nodes(id, seen, out, known);
+                }
+            }
             Type::Result { ok, err } => {
-                self.rack_nodes_in(ok, seen, out);
-                self.rack_nodes_in(err, seen, out);
+                self.rack_nodes_in(ok, seen, out, known);
+                self.rack_nodes_in(err, seen, out, known);
             }
             _ => {}
         }
     }
 
-    fn def_rack_nodes(&self, id: TypeId, seen: &mut Vec<TypeId>, out: &mut Vec<Type>) {
+    fn def_rack_nodes(&self, id: TypeId, seen: &mut Vec<TypeId>, out: &mut Vec<Type>, known: &mut bool) {
         if seen.contains(&id) {
             return;
         }
@@ -2754,13 +2788,13 @@ impl TypeTable {
         match self.types.get(id.0 as usize) {
             Some(TypeDef::Struct { fields, .. }) => {
                 for (_, t) in fields {
-                    self.rack_nodes_in(t, seen, out);
+                    self.rack_nodes_in(t, seen, out, known);
                 }
             }
             Some(TypeDef::Enum { variants, .. }) => {
                 for (_, payload) in variants {
                     for t in payload {
-                        self.rack_nodes_in(t, seen, out);
+                        self.rack_nodes_in(t, seen, out, known);
                     }
                 }
             }

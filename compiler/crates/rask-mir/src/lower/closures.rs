@@ -1300,17 +1300,29 @@ impl<'a> MirLowerer<'a> {
         Ok(())
     }
 
+    /// Can a value of this type take rack nodes with it: does it hold a rack,
+    /// or an `any I` box of a type that may?
+    pub(super) fn carries_nodes(&self, checked: &rask_types::Type) -> bool {
+        self.ctx.type_defs.rack_nodes(checked).is_none_or(|nodes| !nodes.is_empty())
+    }
+
     /// The nodes that leave this task with values of these types: those of
     /// every rack they hold.
     pub(super) fn left_nodes(&self, checked: &[&rask_types::Type]) -> crate::NodesGone {
         let layouts = checked
             .iter()
-            .flat_map(|t| self.ctx.type_defs.rack_nodes(t))
-            .map(|node| match self.ctx.type_to_mir(&node) {
-                MirType::Struct(sid) => Some(sid),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>();
+            .map(|t| self.ctx.type_defs.rack_nodes(t))
+            .collect::<Option<Vec<_>>>()
+            .and_then(|nodes| {
+                nodes
+                    .into_iter()
+                    .flatten()
+                    .map(|node| match self.ctx.type_to_mir(&node) {
+                        MirType::Struct(sid) => Some(sid),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()
+            });
         crate::NodesGone::Left(layouts)
     }
 

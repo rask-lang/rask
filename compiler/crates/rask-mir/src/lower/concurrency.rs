@@ -709,7 +709,7 @@ impl<'a> MirLowerer<'a> {
                     let leaves = self
                         .ctx
                         .lookup_raw_type(value.id)
-                        .filter(|t| self.ctx.type_defs.holds_rack(t))
+                        .filter(|t| self.carries_nodes(t))
                         .map(|t| self.left_nodes(&[&t]));
                     let (value, value_ty) = self.lower_expr(value)?;
                     // The runtime copies the element out of a buffer, at the
