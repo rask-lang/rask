@@ -132,7 +132,7 @@ pub struct Monomorphizer<'a> {
     /// The key `hash`/`eq` each map-building call needs (`note_map_key_fns`).
     pub map_key_fns: HashMap<NodeId, crate::MapKeyFns>,
     /// The field defaults each decoded struct calls (`note_decode_defaults`).
-    pub decode_defaults: HashMap<(String, String), String>,
+    pub decode_defaults: HashMap<(rask_layout::LayoutKey, String), String>,
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
     pub claim_generators: HashMap<String, String>,
     /// Type -> how it decodes through its own `decode` (`queue_decode_defaults`).
@@ -1243,7 +1243,7 @@ impl<'a> Monomorphizer<'a> {
                     );
                     if self.method_table.contains_key(&method) {
                         self.enqueue(method.clone(), Vec::new());
-                        self.decode_defaults.insert((name.clone(), field.clone()), method);
+                        self.decode_defaults.insert((rask_layout::LayoutKey::of(*id), field.clone()), method);
                     }
                     self.queue_decode_defaults(field_ty, seen);
                 }
@@ -1271,7 +1271,22 @@ impl<'a> Monomorphizer<'a> {
                 let arg_tys: Vec<Type> = args.iter().map(|rask_types::GenericArg::Type(t)| t.as_ref().clone()).collect();
                 let subst: HashMap<String, Type> = params.iter().cloned().zip(arg_tys.iter().cloned()).collect();
                 let held: Vec<Type> = match def {
-                    rask_types::TypeDef::Struct { fields, .. } => fields.iter().map(|(_, t)| t.clone()).collect(),
+                    rask_types::TypeDef::Struct { name, fields, .. } => {
+                        // Each field default at these arguments: the instance's
+                        // own, which the decoder calls for this layout.
+                        let bindings: Vec<TypeBinding> =
+                            params.iter().zip(&arg_tys).map(|(p, t)| TypeBinding::new(p.clone(), t.clone())).collect();
+                        for (field, _) in fields {
+                            let method = format!("{name}_{}", rask_ast::decl::field_attrs::decode_default_method(field));
+                            if self.method_table.contains_key(&method) {
+                                let instance = mangle_name(&method, &bindings, Some(&typed.types));
+                                self.enqueue(method, bindings.clone());
+                                let key = rask_layout::LayoutKey { id: *base, args: arg_tys.clone() };
+                                self.decode_defaults.insert((key, field.clone()), instance);
+                            }
+                        }
+                        fields.iter().map(|(_, t)| t.clone()).collect()
+                    }
                     rask_types::TypeDef::Enum { variants, .. } => variants.iter().flat_map(|(_, p)| p.iter().cloned()).collect(),
                     _ => return,
                 };

@@ -82,7 +82,7 @@ pub struct MonoProgram {
     pub map_key_fns: HashMap<NodeId, MapKeyFns>,
     /// (struct, field) → the method a `json.decode` calls for that field's
     /// default when the input leaves it out (std.encoding/E20).
-    pub decode_defaults: HashMap<(String, String), String>,
+    pub decode_defaults: HashMap<(rask_layout::LayoutKey, String), String>,
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
     pub claim_generators: HashMap<String, String>,
     /// Type -> how it decodes through its own `decode` (std.encoding/E12b).

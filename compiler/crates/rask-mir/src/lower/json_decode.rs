@@ -409,7 +409,7 @@ impl<'a> MirLowerer<'a> {
             // A claim's input is what a decode could build, so a field the
             // wire form leaves out takes its default for a claim too.
             let skipped = !field.serialized;
-            let fill = self.decode_default_fill(&layout.name, field);
+            let fill = layout.key.as_ref().and_then(|key| self.decode_default_fill(key, field));
             let (field_shape, flags) = if skipped {
                 // E13a rejects a decode of a type with nothing to fill this.
                 fill.as_ref()?;
@@ -445,14 +445,10 @@ impl<'a> MirLowerer<'a> {
     /// Status.Closed` decoded as `Open` (#1528).
     fn decode_default_fill(
         &mut self,
-        struct_name: &str,
+        key: &rask_layout::LayoutKey,
         field: &rask_layout::FieldLayout,
     ) -> Option<MirOperand> {
-        let method = self
-            .ctx
-            .decode_defaults
-            .get(&(struct_name.to_string(), field.name.clone()))?
-            .clone();
+        let method = self.ctx.decode_defaults.get(&(key.clone(), field.name.clone()))?.clone();
         let name = format!("{}__decode_fill_{}", self.parent_name, self.closure_counter);
         self.closure_counter += 1;
         let field_ty = self.ctx.type_to_mir(&field.ty);

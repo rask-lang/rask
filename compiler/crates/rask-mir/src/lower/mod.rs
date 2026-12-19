@@ -500,7 +500,7 @@ mod empty {
     empty_of!(node_names, HashMap<NodeId, String>);
     empty_of!(nominal_map, HashMap<String, Type>);
     empty_of!(map_key_fns, HashMap<NodeId, rask_mono::MapKeyFns>);
-    empty_of!(decode_defaults, HashMap<(String, String), String>);
+    empty_of!(decode_defaults, HashMap<(rask_layout::LayoutKey, String), String>);
     empty_of!(claim_generators, HashMap<String, String>);
     empty_of!(custom_decodes, HashMap<String, rask_mono::CustomDecodeFn>);
     empty_of!(custom_encodes, HashMap<String, String>);
@@ -885,7 +885,7 @@ pub struct MirContext<'a> {
     /// A map-building call → the `hash`/`eq` its keys go through (#1391).
     pub map_key_fns: CallMap<'a, rask_mono::MapKeyFns>,
     /// (struct, field) → the method that builds that field's decode default.
-    pub decode_defaults: &'a HashMap<(String, String), String>,
+    pub decode_defaults: &'a HashMap<(rask_layout::LayoutKey, String), String>,
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
     pub claim_generators: &'a HashMap<String, String>,
     pub custom_decodes: &'a HashMap<String, rask_mono::CustomDecodeFn>,
