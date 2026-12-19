@@ -408,6 +408,12 @@ pub enum UnnamedDelete {
     Consumed(String),
     /// The rack handed to a `deleting` parameter.
     Forwarded(String),
+    /// A rack in this parameter overwritten, which frees it.
+    Replaced(String),
+    /// A rack taken out of a parameter's field, freed under this name.
+    Freed(String),
+    /// A rack taken out of a parameter's field, sent to another task.
+    Sent(String),
 }
 
 /// How what a raw pointer points into went away (mem.unsafe/PT3).
