@@ -193,8 +193,8 @@ Measured on the built compiler. Calling your own C library takes two lines:
 import c "mylib.h"                              // 1. in the source
 ```
 ```rask
-func build(ctx: BuildContext) {
-    ctx.compile_c(["mylib.c"], ["-O2"])!         // 2. in build.rk
+func build(ctx: BuildContext) -> void or Error {
+    try ctx.compile_c(CompileOptions(sources: ["mylib.c"], flags: ["-O2"]))   // 2. in build.rk
 }
 ```
 

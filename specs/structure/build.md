@@ -251,7 +251,36 @@ struct BuildContext {
     public gen_dir: Path
     public out_dir: Path
 }
+
+struct ProfileInfo {
+    public name: string
+    public release: bool
+}
+
+struct Target {
+    public arch: string
+    public os: string
+    public env: string
+    public triple: string
+}
+
+struct CompileOptions {
+    public sources: Vec<string>
+    public include: Vec<string> = []
+    public flags: Vec<string> = []
+}
+
+struct RustCrateOptions {
+    public path: string
+    public cbindgen: bool = false
+}
 ```
+
+`arch`, `os` and `env` are spelled as `cfg.arch`, `cfg.os` and `cfg.env` are (`env` is `gnu`, `musl`, `msvc` or `unknown`); `triple` is the full one, for tools that want it. `features` holds the names this build enabled, defaults included. `ProfileInfo` is the profile's name and whether it is the release build, which is all the compiler goes by until `[profiles.*]` settings are applied (#1933).
+
+`CompileOptions.sources` are relative to the package; a `*` in the last part matches any run of characters (`"vendor/zlib/*.c"`), and a pattern that matches nothing is an error. Each `include` becomes a `-I`.
+
+`RustCrateOptions.path` is the crate's directory, relative to the package. The crate has `crate-type = ["staticlib"]` and exports `extern "C"` functions. `compile_rust` runs cargo in `out_dir` (`--release` for the release profile, `--target <triple>` when cross-compiling), links the one static library it produces, and declares the crate's `Cargo.toml` and `src/**/*.rs` as build inputs. With `cbindgen: true` it also runs `cbindgen` to write `<lib>.h` into `out_dir`.
 
 ### Methods
 
@@ -260,19 +289,21 @@ struct BuildContext {
 | `write_source(name, code)` | Write `.rk` file to `.rk-gen/` (auto-included in compilation) |
 | `write_file(name, data)` | Write arbitrary file to `out_dir` |
 | `declare_dependency(path)` | Mark file as build input (triggers rebuild on change) |
-| `compile_c(opts)` | Compile C sources to object files |
-| `compile_rust(opts)` | Compile Rust crate via cargo (C ABI, cbindgen) |
+| `compile_c(opts: CompileOptions)` | Compile C sources to object files |
+| `compile_rust(opts: RustCrateOptions)` | Compile Rust crate via cargo (C ABI, cbindgen) |
 | `link_library(name)` | Link with system library (`-l`) |
 | `link_search_path(path)` | Add library search path (`-L`) |
 | `pkg_config(name)` | Use pkg-config for flags |
-| `step(name, inputs, body)` | Declare an incremental build step (ST1-ST6) |
+| `step(name, inputs, body, tool = "")` | Declare an incremental build step (ST1-ST6, TV1) |
 | `exec(program, args)` | Run external command, error on non-zero exit |
 | `exec_output(program, args)` | Run command, capture stdout as string |
-| `tool_version(program, flag)` | Record tool version for cache invalidation (TV1) |
+| `tool_version(program, flag)` | Record tool version for cache invalidation (TV2) |
 | `env(name) -> string?` | Read environment variable |
 | `warning(msg)` | Emit build warning |
-| `is_cross_compiling() -> bool` | `target != host` |
+| `is_cross_compiling() -> bool` | `target.triple != host.triple` |
 | `find_program(name) -> Path?` | Search PATH for executable |
+
+The build script's result is cached on `build.rk`, its declared dependencies, and the profile, target and features, since the script can read all of them.
 
 ### Incremental Steps
 
@@ -287,20 +318,22 @@ struct BuildContext {
 
 ```rask
 func build(ctx: BuildContext) -> void or Error {
-    try ctx.step("codegen", inputs: ["schema.json"], || {
+    try ctx.step("codegen", ["schema.json"], || {
         let schema = try fs.read_text("schema.json")
         try ctx.write_source("types.rk", generate_types(schema))
     })
 
-    try ctx.step("protobuf", inputs: ["api.proto"], || {
+    try ctx.step("protobuf", ["api.proto"], || {
         try ctx.exec("protoc", ["--rask_out=.rk-gen/", "api.proto"])
-    })
+    }, tool: "protoc")
 }
 ```
 
+`tool` comes after the body because it has a default, and once a call names an argument the rest are named too, so a closure can't follow `tool:`.
+
 | Rule | Description |
 |------|-------------|
-| **TV1: Tool fingerprint** | When `tool` is specified, step also hashes the tool binary's version/path |
+| **TV1: Tool fingerprint** | When `tool` is specified (a program name, looked up on `PATH`), the step also hashes the program's path and its `--version` output. A tool that isn't on `PATH` is an error |
 | **TV2: Version command** | `ctx.tool_version("protoc", "--version")` — records version string in cache |
 
 ## Build Script Sandbox
@@ -742,6 +775,7 @@ func build(ctx: BuildContext) -> void or Error {
         path: "vendor/fast-hash"
         cbindgen: true
     ))
+    return
 }
 ```
 
@@ -796,9 +830,9 @@ And `build.rk`, because this package generates code:
 
 ```rask
 func build(ctx: BuildContext) -> void or Error {
-    try ctx.step("protobuf", inputs: ["api.proto"], || {
+    try ctx.step("protobuf", ["api.proto"], || {
         try ctx.exec("protoc", ["--rask_out=.rk-gen/", "api.proto"])
-    })
+    }, tool: "protoc")
 }
 ```
 
@@ -809,7 +843,7 @@ func build(ctx: BuildContext) -> void or Error {
 | Manifest in `rask.toml` (PK1-PK4) | Implemented (`struct.manifest`) |
 | `rask build` end-to-end pipeline | Implemented |
 | Output directories (OD1-OD5) | Implemented |
-| Build scripts (BL1-BL3): `BuildContext` written in Rask (`stdlib/build.rk`), run on rask-miri | Implemented |
+| Build scripts (BL1-BL3): `BuildContext` written in Rask (`stdlib/build.rk`), run on rask-miri, with `Target`, `ProfileInfo`, `features`, `compile_c(opts)`, `compile_rust(opts)` and `step(..., tool:)` | Implemented. `compile_rust`'s `cbindgen` isn't covered by a test |
 | Build script caching (LC1-LC2) | Implemented |
 | Compilation caching (XC1-XC5) | Implemented |
 | Parallel dependency checking (PP1-PP3) | Not implemented |

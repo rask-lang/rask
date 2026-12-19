@@ -481,7 +481,8 @@ pub fn check_loaded(
 }
 
 /// What a build script has in scope without writing it (struct.build/BL4).
-const BUILD_SCRIPT_PRELUDE: &str = "import build.{BuildContext, BuildError}";
+const BUILD_SCRIPT_PRELUDE: &str =
+    "import build.{BuildContext, BuildError, ProfileInfo, Target, CompileOptions, RustCrateOptions}";
 
 /// Check a package's `build.rk` on its own, as the separate unit it is
 /// (struct.build/BL1): the package's code may need what the script
@@ -515,9 +516,16 @@ pub fn check_build_script(path: &Path, source: &str, config: &CompilerConfig) ->
 /// script's record out (`BuildContext.run_script`).
 pub const BUILD_SCRIPT_ENTRY: &str = "rask_build_main";
 
+/// What the driver's arguments are, in order: the package (name, version,
+/// directory), the profile (name), the enabled features (comma-joined), the
+/// target and then the host (arch, os, env, triple each), and the three
+/// directories (generated source, output, step cache).
 const BUILD_SCRIPT_DRIVER: &str = "\
-func rask_build_main(package_name: string, package_version: string, package_dir: string, profile: string, target: string, host: string, gen_dir: string, out_dir: string, step_dir: string) -> string {
-    return BuildContext.run_script(build, package_name, package_version, package_dir, profile, target, host, gen_dir, out_dir, step_dir)
+func rask_build_main(package_name: string, package_version: string, package_dir: string, profile: string, features: string, target_arch: string, target_os: string, target_env: string, target_triple: string, host_arch: string, host_os: string, host_env: string, host_triple: string, gen_dir: string, out_dir: string, step_dir: string) -> string {
+    let info = ProfileInfo(name: profile, release: profile == \"release\")
+    let target = Target(arch: target_arch, os: target_os, env: target_env, triple: target_triple)
+    let host = Target(arch: host_arch, os: host_os, env: host_env, triple: host_triple)
+    return BuildContext.run_script(build, package_name, package_version, package_dir, info, target, host, features, gen_dir, out_dir, step_dir)
 }
 ";
 
