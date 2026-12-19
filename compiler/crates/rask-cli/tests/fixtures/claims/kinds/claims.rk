@@ -45,3 +45,10 @@ claim small_optional(x: u8?) {
 claim nodes_are_small(n: kinds.Node) {
     assert kinds.count(n) < 4
 }
+
+// Types that hold each other through a `Vec` and a `Map`: sampled inputs once
+// grew to every byte drawn, and shrinking took minutes to reach a value
+// bigger than the one it started from (#2383).
+claim alphas_are_small(a: kinds.Alpha) {
+    assert kinds.entries(a) < 2
+}
