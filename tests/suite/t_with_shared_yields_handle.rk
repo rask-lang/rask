@@ -25,3 +25,16 @@ test "a handle made inside a with block reaches the let" {
         assert h.join()! == 2
     }
 }
+
+// A block ending in a named handle moves it out like any `let b = a`; only
+// an unnamed one needs its debt handed to the copy.
+test "a named handle at the end of a with block reaches the let" {
+    using Multitasking {
+        let s = Shared.mutex(Job(n: 1))
+        let h = with s.write() as x {
+            let k = go(x.n)
+            k
+        }
+        assert h.join()! == 1
+    }
+}

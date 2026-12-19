@@ -312,9 +312,10 @@ impl<'a> MirLowerer<'a> {
             let out = self.builder.alloc_temp(ty.clone());
             // A block ending in a fresh linear value (`go(x.n)` making a
             // `Handle`) owes it; the parked copy is what the caller gets, so
-            // the debt goes with it (#2357).
+            // the debt goes with it (#2357). A named one (`k`) moves into
+            // the copy like any other assignment.
             if let MirOperand::Local(l) = op {
-                self.builder.pass_linear(l, out);
+                self.builder.pass_unnamed_linear(l, out);
             }
             // Spanned at the block's last statement, so a discarded value is
             // reported where it was made.
