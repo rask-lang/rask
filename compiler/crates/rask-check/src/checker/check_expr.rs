@@ -3758,6 +3758,19 @@ impl TypeChecker {
                 };
             }
 
+            // `Named("x")` on an interface: there's nothing to build.
+            let names_an_interface = callee.map_or(true, |sym| {
+                matches!(
+                    self.resolved.symbols.get(sym).map(|s| &s.kind),
+                    None | Some(SymbolKind::Interface { .. }) | Some(SymbolKind::BuiltinType { .. })
+                )
+            }) && self.types.get_type_id(name).is_some_and(|id| matches!(self.types.get(id), Some(TypeDef::Interface { .. })));
+            if names_an_interface {
+                self.errors.push(TypeError::InterfaceCalled { name: name.to_string(), span });
+                for arg in args { self.infer_expr(&arg.expr); }
+                return Type::Error;
+            }
+
             // Nominal type constructor: UserId(42)
             if let Some(type_id) = self.types.get_type_id(name) {
                 if let Some(TypeDef::NominalAlias { underlying, type_params, .. }) = self.types.get(type_id) {

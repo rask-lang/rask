@@ -2314,6 +2314,19 @@ impl ToDiagnostic for crate::TypeError {
                 .with_why("`Error` is the interface every error type implements, and `any Error` is the erased form holding one. Neither has variants of its own — the variants belong to the concrete error enum")
             }
 
+            InterfaceCalled { name, span } => {
+                let fix = if name == "Error" {
+                    "declare the error you mean and return that: `enum TooBig { Over(i32) }`, then `return TooBig.Over(n)`".to_string()
+                } else {
+                    format!("build a type that implements `{name}` and use that: `Thing implements {name} {{ … }}`, then `Thing(…)`")
+                };
+                Diagnostic::error(format!("`{name}` is an interface, so it can't be built"))
+                    .with_code("E0867")
+                    .with_primary(*span, "an interface isn't a constructor")
+                    .with_fix(fix)
+                    .with_why("an interface lists methods a type has; it has no fields and no constructor of its own. A value of an interface type is always a value of some type that implements it")
+            }
+
             InterfaceObjectGenericMethod { interface_name, method, span } => {
                 Diagnostic::error(format!("generic method `{}` — cannot be called through `any {}`", method, interface_name))
                     .with_code("E0852")

@@ -883,6 +883,15 @@ pub enum TypeError {
         member: String,
         span: Span,
     },
+    /// `Named("x")` with `Named` an interface. An interface has no fields
+    /// and no constructor, so there's nothing to build. The checker let it
+    /// through and MIR lowering gave up (`Error("too big")`), or the binding
+    /// came out with no type (#2360).
+    #[error("`{name}` is an interface, so it can't be built")]
+    InterfaceCalled {
+        name: String,
+        span: Span,
+    },
     /// `match n { 1 => …, 2 => … }` on an integer, with nothing to catch the
     /// rest. No list of arms exhausts an integer, a float, a string or a char,
     /// and nothing said so: native produced no value and carried on, the
@@ -2511,6 +2520,7 @@ impl TypeError {
             | InterfaceObjectSelfReturn { .. }
             | InterfaceObjectGenericMethod { .. }
             | ErrorInterfaceMember { .. }
+            | InterfaceCalled { .. }
             | MatchNeedsWildcard { .. }
             | BreakValueFromStatementLoop { .. }
             | ComptimeFieldNameNotString { .. }
