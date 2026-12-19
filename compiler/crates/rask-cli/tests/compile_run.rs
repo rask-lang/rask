@@ -5453,6 +5453,7 @@ const PANIC_MESSAGES: &[(&str, &str)] = &[
     // dropped the string at parse and printed neither it nor the error's own
     // `message()` (#1257).
     ("force_with_message.rk", "could not reach the service"),
+    ("force_with_interpolated_message.rk", "PORT for billing must be a number, got 'eighty'"),
     ("explicit.rk", "hand written"),
     ("not_implemented.rk", "not yet implemented"),
     ("unreachable_reached.rk", "entered unreachable code"),

@@ -1513,6 +1513,17 @@ void rask_rack_sever(RaskRack *r) {
     }
 }
 
+// What the nodes hold, searched for a closure that may not cross before the
+// rack leaves (conc.sync/SH7). Nothing is cut.
+void rask_rack_refuse_crossing(RaskRack *r) {
+    if (!r) return;
+    for (int64_t i = 0; i < r->high_water; i++) {
+        if (i < r->dir_cap && r->directory[i]) {
+            rask_owned_refuse_crossing((char *)r->directory[i], r->owned, r->owned_count);
+        }
+    }
+}
+
 void rask_rack_clear(RaskRack *r) {
     if (!r) return;
     // Walk the high-water mark rather than the free list: a `clear` has to null

@@ -143,7 +143,7 @@ impl Interpreter {
     pub(super) fn force(
         &mut self,
         val: &Value,
-        message: Option<&str>,
+        message: Option<&Expr>,
         bang: rask_ast::Span,
     ) -> Result<Value, RuntimeDiagnostic> {
         match val {
@@ -153,10 +153,8 @@ impl Interpreter {
                 "Some" => Ok(fields.first().cloned().unwrap_or(Value::Unit)),
                 "None" => {
                     if let Some(msg) = message {
-                        Err(RuntimeDiagnostic::new(
-                            RuntimeError::Panic(msg.to_string()),
-                            bang
-                        ))
+                        let text = format!("{}", self.eval_expr(msg)?);
+                        Err(RuntimeDiagnostic::new(RuntimeError::Panic(text), bang))
                     } else {
                         Err(RuntimeDiagnostic::new(RuntimeError::ForcedAbsent, bang))
                     }
@@ -164,10 +162,8 @@ impl Interpreter {
                 "Ok" => Ok(fields.first().cloned().unwrap_or(Value::Unit)),
                 "Err" => {
                     if let Some(msg) = message {
-                        Err(RuntimeDiagnostic::new(
-                            RuntimeError::Panic(msg.to_string()),
-                            bang
-                        ))
+                        let text = format!("{}", self.eval_expr(msg)?);
+                        Err(RuntimeDiagnostic::new(RuntimeError::Panic(text), bang))
                     } else {
                         // ER15: `!` panics *using* the error's message.
                         // The payload is right here, and every error

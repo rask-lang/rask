@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `fence` and `compiler_fence` from `sync` (#2091). The spec listed them and
+// the runtime had them, but nothing declared them, so the spec's own example
+// was "undefined: fence".
+//
+// A fence's order reaches C as the enum's tag. A test can't watch a CPU
+// reorder; this holds that each order compiles and runs on both backends, and
+// that the release-fence / acquire-fence pairing from the spec hands a value
+// from one task to another.
+
+import sync.{Atomic, MemoryOrder, fence, compiler_fence}
+
+const DATA: Atomic<i64> = Atomic<i64>.new(0)
+const READY: Atomic<bool> = Atomic<bool>.new(false)
+
+test "every order is a fence" {
+    fence(MemoryOrder.Acquire)
+    fence(MemoryOrder.Release)
+    fence(MemoryOrder.AcqRel)
+    fence(MemoryOrder.SeqCst)
+    compiler_fence(MemoryOrder.SeqCst)
+    let order = MemoryOrder.Release
+    fence(order)
+    compiler_fence(order)
+}
+
+test "a release fence publishes what an acquire fence reads" {
+    using Multitasking {
+        let writer = spawn {
+            DATA.store(42, order: MemoryOrder.Relaxed)
+            fence(MemoryOrder.Release)
+            READY.store(true, order: MemoryOrder.Relaxed)
+        }
+        ensure writer.detach()
+        while !READY.load(order: MemoryOrder.Relaxed) {}
+        fence(MemoryOrder.Acquire)
+        assert DATA.load(order: MemoryOrder.Relaxed) == 42
+        writer.join()!
+    }
+}

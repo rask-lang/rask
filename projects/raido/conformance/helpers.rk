@@ -212,9 +212,9 @@ struct Xoshiro {
 
 func splitmix(z: u64) -> u64 {
     mut r = z
-    r = (r ^ r >> 30).wrapping_mul(0xBF58476D1CE4E5B9)
-    r = (r ^ r >> 27).wrapping_mul(0x94D049BB133111EB)
-    return r ^ r >> 31
+    r = (r ^ (r >> 30)).wrapping_mul(0xBF58476D1CE4E5B9)
+    r = (r ^ (r >> 27)).wrapping_mul(0x94D049BB133111EB)
+    return r ^ (r >> 31)
 }
 
 func seeded(seed: i64) -> Xoshiro {
@@ -228,15 +228,15 @@ func seeded(seed: i64) -> Xoshiro {
 
 func rotl32(x: u64, k: u64) -> u64 {
     let low: u64 = 0xFFFFFFFF
-    return (x << k | x >> 32 - k) & low
+    return ((x << k) | (x >> (32 - k))) & low
 }
 
 extend Xoshiro {
     // xoshiro128++: one 32-bit output
     func next(mutate self) -> u64 {
         let low: u64 = 0xFFFFFFFF
-        let result = rotl32(self.s0 + self.s3 & low, 7) + self.s0 & low
-        let t = self.s1 << 9 & low
+        let result = (rotl32((self.s0 + self.s3) & low, 7) + self.s0) & low
+        let t = (self.s1 << 9) & low
         self.s2 = self.s2 ^ self.s0
         self.s3 = self.s3 ^ self.s1
         self.s1 = self.s1 ^ self.s2
@@ -252,7 +252,7 @@ extend Xoshiro {
         loop {
             let a = self.next()
             let b = self.next()
-            let x = a << 32 | b
+            let x = (a << 32) | b
             // lim = 2^64 - rem; with rem == 0 nothing is rejected
             if rem == 0 || x < 0u64.wrapping_sub(rem) {
                 return x % n

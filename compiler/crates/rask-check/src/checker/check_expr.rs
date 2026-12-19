@@ -2370,7 +2370,14 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_unwrap_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::Unwrap { expr: inner, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::Unwrap { expr: inner, message, .. } = &expr.kind else { unreachable!("dispatched on this variant") };
+        if let Some(msg) = message {
+            // ER15: the message is built on the way to the panic; a `try`
+            // there would turn the force into an early return.
+            Self::scan_expr_for_try(msg, &|span| TypeError::TryInUnwrapMessage { span }, &mut self.errors);
+            let msg_ty = self.infer_expr(msg);
+            self.ctx.add_constraint(TypeConstraint::Equal(Type::String, msg_ty, msg.span));
+        }
         let ty = {
             let inner_ty = self.infer_expr(inner);
             let resolved = self.settle_number(&inner_ty);
@@ -6526,6 +6533,9 @@ impl TypeChecker {
     /// => … }` through the checker, to stop at runtime with "no matching arm"
     /// (#1402).
     fn check_match_exhaustiveness(&mut self, scrutinee_ty: &Type, arms: &[MatchArm], span: Span) {
+        if arms.iter().any(|a| self.misshapen_patterns.contains(&a.pattern.id)) {
+            return;
+        }
         let guarded = arms.iter().any(|a| a.guard.is_some());
         let unguarded: Vec<&Pattern> = arms.iter().filter(|a| a.guard.is_none()).map(|a| &a.pattern).collect();
         if let Some(gap) = self.exhaustiveness_gap(scrutinee_ty, &unguarded, guarded, span) {

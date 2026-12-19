@@ -414,12 +414,16 @@ void rask_closure_free(void *ptr) {
     }
 }
 
-// Every rack the environment holds, cut loose from this task (mem.racks/RK24).
-void rask_closure_sever_racks(void *ptr) {
+// What the environment holds, walked as it leaves for another task: with
+// `sever`, every rack in it is cut loose (mem.racks/RK24); either way a
+// closure in it that captured what may not cross is refused.
+void rask_closure_crossing(void *ptr, int sever) {
     if (!ptr) return;
     int64_t *base = closure_header(ptr);
     const int32_t *entries = (const int32_t *)(intptr_t)base[1];
-    if (entries) rask_owned_sever_all((char *)ptr + 8, entries, base[2]);
+    if (!entries) return;
+    if (sever) rask_owned_sever_all((char *)ptr + 8, entries, base[2]);
+    else rask_owned_refuse_crossing((char *)ptr + 8, entries, base[2]);
 }
 
 // A second closure with an environment of its own (mem.closures/CV2). Always a

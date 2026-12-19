@@ -1020,9 +1020,10 @@ impl TypeChecker {
                 arms.iter().any(|arm| Self::expr_writes_self(&arm.body))
             }
             ExprKind::Try { expr, .. } => Self::expr_writes_self(expr),
-            ExprKind::Unwrap { expr, .. } | ExprKind::IsPresent { expr, .. } => {
-                Self::expr_writes_self(expr)
+            ExprKind::Unwrap { expr, message, .. } => {
+                Self::expr_writes_self(expr) || message.as_ref().is_some_and(|m| Self::expr_writes_self(m))
             }
+            ExprKind::IsPresent { expr, .. } => Self::expr_writes_self(expr),
             ExprKind::Unsafe { body } | ExprKind::Comptime { body } => {
                 body.iter().any(|s| Self::stmt_writes_self(s))
             }

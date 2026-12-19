@@ -4053,10 +4053,25 @@ impl Parser {
                 }
 
                 let op_tok = self.current_kind().clone();
+                let op_span = self.current().span;
                 let op = self.parse_binop()?;
                 self.skip_newlines();
+                let rhs_start = self.current().span.start;
                 let rhs = self.parse_expr_bp(r_bp)?;
                 let end = rhs.span.end;
+                // P5: there is no paren node, but a parenthesized operand's
+                // span starts after its `(`, so an operand that starts where
+                // its side of the operator does was written bare.
+                let bare = |e: &Expr, at: usize| match &e.kind {
+                    ExprKind::Binary { op, .. } if e.span.start == at => Some(*op),
+                    _ => None,
+                };
+                if let Some(inner) = bare(&lhs, start).filter(|i| op.mixes_with(*i)) {
+                    return Err(mixed_operators(op_span, inner, op, true));
+                }
+                if let Some(inner) = bare(&rhs, rhs_start).filter(|i| op.mixes_with(*i)) {
+                    return Err(mixed_operators(op_span, inner, op, false));
+                }
                 lhs = Expr {
                     id: self.next_id(),
                     kind: ExprKind::Binary { op, left: Box::new(lhs), right: Box::new(rhs) },
@@ -4128,17 +4143,7 @@ impl Parser {
             TokenKind::String(s, positions) => {
                 self.advance();
                 let str_span = self.span(start, self.tokens[self.pos - 1].span.end);
-                // `}` alone matters too: it closes nothing. An `@message`
-                // template is read even without braces, since a raw one is an
-                // error either way.
-                if s.contains('{') || s.contains('}') || self.in_message_template {
-                    match self.parse_string_interpolation(&s, &positions, str_span) {
-                        Some(segments) => Ok(Expr { id: self.next_id(), kind: ExprKind::StringInterp(segments), span: str_span }),
-                        None => Ok(Expr { id: self.next_id(), kind: ExprKind::String(s), span: str_span }),
-                    }
-                } else {
-                    Ok(Expr { id: self.next_id(), kind: ExprKind::String(s), span: str_span })
-                }
+                Ok(self.string_literal(&s, &positions, str_span))
             }
             TokenKind::Bytes(b) => {
                 self.advance();
@@ -5002,7 +5007,7 @@ impl Parser {
                     let msg_token = self.advance().clone();
                     end = msg_token.span.end;
                     if let TokenKind::String(s, positions) = &msg_token.kind {
-                        Some(self.fixed_text(s, positions, msg_token.span, "an unwrap message"))
+                        Some(Box::new(self.string_literal(s, positions, msg_token.span)))
                     } else {
                         None
                     }
@@ -5973,8 +5978,8 @@ impl Parser {
         }
     }
 
-    /// The text of a string literal that can't interpolate: a pattern, or an
-    /// unwrap message. Braces read as they do in any other string, so `"\\{"`
+    /// The text of a string literal that can't interpolate: a pattern, a test
+    /// name. Braces read as they do in any other string, so `"\\{"`
     /// is one brace here too, and a hole is an error rather than text.
     fn fixed_text(&mut self, s: &str, positions: &StrPositions, span: Span, what: &str) -> String {
         if !s.contains('{') && !s.contains('}') {
@@ -6006,6 +6011,22 @@ impl Parser {
             }
         }
         text
+    }
+
+    /// A string literal as an expression: plain text, or segments when it
+    /// interpolates.
+    fn string_literal(&mut self, s: &str, positions: &StrPositions, str_span: Span) -> Expr {
+        // `}` alone matters too: it closes nothing. An `@message` template is
+        // read even without braces, since a raw one is an error either way.
+        let kind = if s.contains('{') || s.contains('}') || self.in_message_template {
+            match self.parse_string_interpolation(s, positions, str_span) {
+                Some(segments) => ExprKind::StringInterp(segments),
+                None => ExprKind::String(s.to_string()),
+            }
+        } else {
+            ExprKind::String(s.to_string())
+        };
+        Expr { id: self.next_id(), kind, span: str_span }
     }
 
     /// `format`'s template, parsed as any string is but with `{}` and `{0}`
@@ -6501,6 +6522,28 @@ fn starts_an_expression(kind: &TokenKind) -> bool {
             | TokenKind::Break
             | TokenKind::Continue
     )
+}
+
+/// P5: `outer` has `inner` as a bare operand, on its left or its right, and
+/// one of the two is bitwise. The message shows both groupings, so the fix is
+/// one copy.
+fn mixed_operators(span: Span, inner: BinOp, outer: BinOp, inner_on_left: bool) -> ParseError {
+    let (i, o) = (inner.symbol(), outer.symbol());
+    let (written, other) = if inner_on_left {
+        (format!("(a {i} b) {o} c"), format!("a {i} (b {o} c)"))
+    } else {
+        (format!("a {o} (b {i} c)"), format!("(a {o} b) {i} c"))
+    };
+    ParseError {
+        span,
+        message: format!("`{i}` and `{o}` together need parentheses"),
+        hint: Some(format!("this reads as `{written}`; write that, or `{other}` if you meant it")),
+        why: Some(
+            "where bitwise operators rank against arithmetic and each other differs between \
+             languages, so Rask makes the grouping visible [type.operators/P5]"
+                .to_string(),
+        ),
+    }
 }
 
 /// The six operators P2 refuses to chain: ordering and equality.

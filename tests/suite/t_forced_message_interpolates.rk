@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `x! "msg {v}"` interpolates like any other string (#2110). It used to be
+// fixed text, and a hole in it was a compile error.
+//
+// `rask test` can't assert on a panic; the message itself is pinned by
+// `force_with_interpolated_message.rk` in compile_run.rs. This file holds the
+// success path: the message is only built when the `!` fails, so a message
+// that would panic to build never runs here.
+
+func explode() -> string {
+    panic("built a message nobody asked for")
+}
+
+func lookup(m: Map<string, i64>, key: string) -> i64 {
+    return m.get(key)! "no {key} in a map of {m.len()}"
+}
+
+test "a present value passes through, message unbuilt" {
+    mut m = Map<string, i64>.new()
+    m.insert("a", 1)
+    assert lookup(m, "a") == 1
+    let n: i64? = 5
+    assert (n! "never {explode()}") == 5
+}
+
+test "a closure captures what only its message reads" {
+    let service = "billing"
+    let parse = |text: string| -> i64 { return text.parse<i64>()! "{service}: '{text}'" }
+    assert parse("42") == 42
+}

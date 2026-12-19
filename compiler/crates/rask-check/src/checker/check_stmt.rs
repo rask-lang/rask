@@ -608,7 +608,7 @@ impl TypeChecker {
                 // ER4/ER3: cleanup has no caller to propagate to. Report the
                 // `try` itself, then keep checking — the rest of the body is
                 // still worth type-checking.
-                Self::report_try_in_ensure(body, "inside an `ensure` body", &mut self.errors);
+                Self::report_try_in(body, &|span| TypeError::TryInEnsure { region: "inside an `ensure` body", span }, &mut self.errors);
                 let mut body_ty = None;
                 let outer_floor = self.ensure_floor.replace(self.loop_forms.len());
                 for s in body {
@@ -618,7 +618,7 @@ impl TypeChecker {
                     }
                 }
                 if let Some((name, handler)) = else_handler {
-                    Self::report_try_in_ensure(handler, "in an `ensure` error handler", &mut self.errors);
+                    Self::report_try_in(handler, &|span| TypeError::TryInEnsure { region: "in an `ensure` error handler", span }, &mut self.errors);
                     self.ensure_floor = Some(self.loop_forms.len());
                     // ER2: the handler binds the error branch of whatever the
                     // body's last expression produced. That type is still a
@@ -1212,21 +1212,23 @@ impl TypeChecker {
         }
     }
 
-    /// ER4/ER3: report every `try` that would run in the `ensure`'s own frame.
+    /// Report every `try` that would run in this frame, as `report` words it.
+    /// Used where `try` has nowhere to propagate to: an `ensure` (ER3/ER4)
+    /// and an unwrap message (ER15).
     ///
     /// A closure or `spawn` body nested in here is its own frame with its own
     /// caller, so the walk stops at those. Everything else recurses.
-    fn report_try_in_ensure(
+    pub(super) fn report_try_in(
         body: &[Stmt],
-        region: &'static str,
+        report: &dyn Fn(Span) -> TypeError,
         errors: &mut Vec<TypeError>,
     ) {
         for stmt in body {
-            Self::scan_stmt_for_try(stmt, region, errors);
+            Self::scan_stmt_for_try(stmt, report, errors);
         }
     }
 
-    fn scan_stmt_for_try(stmt: &Stmt, region: &'static str, errors: &mut Vec<TypeError>) {
+    fn scan_stmt_for_try(stmt: &Stmt, report: &dyn Fn(Span) -> TypeError, errors: &mut Vec<TypeError>) {
         use rask_ast::stmt::StmtKind as SK;
         let mut exprs: Vec<&Expr> = Vec::new();
         let mut bodies: Vec<&Vec<Stmt>> = Vec::new();
@@ -1267,22 +1269,22 @@ impl TypeChecker {
             SK::Return(None) | SK::Continue(_) | SK::Discard { .. } => {}
         }
         for e in exprs {
-            Self::scan_expr_for_try(e, region, errors);
+            Self::scan_expr_for_try(e, report, errors);
         }
         for b in bodies {
             for s in b {
-                Self::scan_stmt_for_try(s, region, errors);
+                Self::scan_stmt_for_try(s, report, errors);
             }
         }
     }
 
-    fn scan_expr_for_try(expr: &Expr, region: &'static str, errors: &mut Vec<TypeError>) {
+    pub(super) fn scan_expr_for_try(expr: &Expr, report: &dyn Fn(Span) -> TypeError, errors: &mut Vec<TypeError>) {
         use rask_ast::expr::ExprKind as EK;
         let mut kids: Vec<&Expr> = Vec::new();
         let mut bodies: Vec<&Vec<Stmt>> = Vec::new();
         match &expr.kind {
             EK::Try { .. } => {
-                errors.push(TypeError::TryInEnsure { region, span: expr.span });
+                errors.push(report(expr.span));
                 return;
             }
             // Own frame, own caller — `try` there is the callee's business.
@@ -1302,8 +1304,11 @@ impl TypeChecker {
                 kids.extend(args.iter().map(|a| &a.expr));
             }
             EK::Field { object, .. } | EK::OptionalField { object, .. } => kids.push(object),
+            EK::Unwrap { expr: inner, message, .. } => {
+                kids.push(inner);
+                kids.extend(message.iter().map(|m| m.as_ref()));
+            }
             EK::IsPresent { expr: inner, .. }
-            | EK::Unwrap { expr: inner, .. }
             | EK::Cast { expr: inner, .. }
             | EK::Convert { expr: inner, .. }
             | EK::IsPattern { expr: inner, .. } => kids.push(inner),
@@ -1376,11 +1381,11 @@ impl TypeChecker {
             _ => {}
         }
         for k in kids {
-            Self::scan_expr_for_try(k, region, errors);
+            Self::scan_expr_for_try(k, report, errors);
         }
         for b in bodies {
             for s in b {
-                Self::scan_stmt_for_try(s, region, errors);
+                Self::scan_stmt_for_try(s, report, errors);
             }
         }
     }

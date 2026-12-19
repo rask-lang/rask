@@ -112,15 +112,15 @@ test "compound shift assignment" {
     assert x == 4
 }
 
-// --- precedence (P1) ---
-// Bitwise: & (prec 8) > ^ (prec 7) > | (prec 6)
-// All below comparison (prec 9) and above logical && (prec 5)
+// --- mixing (P5) ---
+// Two different bitwise operators side by side need parentheses; one operator
+// repeated chains, and a comparison takes the whole bitwise expression.
 
-test "bitwise precedence" {
-    // & binds tighter than |
-    assert (1 | 2 & 3) == (1 | (2 & 3))
-    // ^ between & and |
-    assert (1 | 2 ^ 3 & 3) == (1 | (2 ^ (3 & 3)))
+test "bitwise chains and parentheses" {
+    assert (1 | 2 | 4) == 7
+    assert (1 | (2 & 3)) == 3
+    assert ((1 | 2) & 3) == 3
+    assert 6 & 3 == 2
 }
 
 // --- hex and binary literals (L2) ---

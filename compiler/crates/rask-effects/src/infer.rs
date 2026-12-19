@@ -659,7 +659,13 @@ fn classify_expr(expr: &Expr, effects: &mut Effects, callees: &mut HashSet<Strin
         ExprKind::IsPresent { expr: e, .. } => {
             classify_expr(e, effects, callees, t);
         }
-        ExprKind::Unwrap { expr: e, .. } | ExprKind::Cast { expr: e, .. } | ExprKind::Convert { expr: e, .. } => {
+        ExprKind::Unwrap { expr: e, message, .. } => {
+            classify_expr(e, effects, callees, t);
+            if let Some(m) = message {
+                classify_expr(m, effects, callees, t);
+            }
+        }
+        ExprKind::Cast { expr: e, .. } | ExprKind::Convert { expr: e, .. } => {
             classify_expr(e, effects, callees, t);
         }
         ExprKind::NullCoalesce { value, default } => {
@@ -988,7 +994,14 @@ fn rt_scan_expr(expr: &Expr, held: Runtimes, rs: &mut ReachScan<'_>) -> Runtimes
             r
         }
         ExprKind::IsPattern { expr, .. } | ExprKind::IsPresent { expr, .. }
-        | ExprKind::Unwrap { expr, .. } | ExprKind::Cast { expr, .. } | ExprKind::Convert { expr, .. } => rt_scan_expr(expr, held, rs),
+        | ExprKind::Cast { expr, .. } | ExprKind::Convert { expr, .. } => rt_scan_expr(expr, held, rs),
+        ExprKind::Unwrap { expr, message, .. } => {
+            let mut r = rt_scan_expr(expr, held, rs);
+            if let Some(m) = message {
+                r |= rt_scan_expr(m, held, rs);
+            }
+            r
+        }
         ExprKind::Match { scrutinee, arms } => {
             let mut r = rt_scan_expr(scrutinee, held, rs);
             for arm in arms {

@@ -8103,6 +8103,11 @@ impl<'a> FunctionBuilder<'a> {
         let call_adapt = match arg_adapt {
             ArgAdapt::None => CallAdapt::None,
 
+            ArgAdapt::EnumTags(mask) => {
+                Self::enum_tags(builder, mask, args, mir_args, ctx);
+                CallAdapt::None
+            }
+
             ArgAdapt::ShareIntoDst => {
                 let Some((dst_ss, _)) = dst.and_then(|id| ctx.stack_slot_map.get(id)) else {
                     return CallAdapt::None;
@@ -8246,6 +8251,25 @@ impl<'a> FunctionBuilder<'a> {
             RetAdapt::BoxPayloadPtr => CallAdapt::BoxPayloadPtr,
             RetAdapt::Status => CallAdapt::Status,
             RetAdapt::AtomicBits => CallAdapt::AtomicBits,
+        }
+    }
+
+    /// The arguments `EnumTags` marks, as their tags. Which ones is the
+    /// declaration's say: an argument whose value happens to be an enum can
+    /// be something else to the callee (`claims.fill` takes the input's
+    /// address as an `i64`).
+    fn enum_tags(
+        builder: &mut ClifFunctionBuilder,
+        mask: u8,
+        args: &mut [Value],
+        mir_args: &[MirOperand],
+        ctx: &CodegenCtx,
+    ) {
+        for i in (0..args.len()).filter(|&i| i < 8 && mask & (1 << i) != 0) {
+            let ty = mir_args.get(i).and_then(|op| Self::operand_mir_type(op, ctx.locals));
+            if let Some(MirType::Enum(id)) = ty {
+                args[i] = Self::load_enum_tag(builder, ctx, args[i], id.id as usize);
+            }
         }
     }
 

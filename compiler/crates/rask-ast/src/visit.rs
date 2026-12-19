@@ -225,10 +225,15 @@ pub fn visit_expr<'a>(expr: &'a Expr, v: &mut impl Visit<'a>) {
         ExprKind::Try { expr: inner }
         | ExprKind::Take { place: inner }
         | ExprKind::IsPresent { expr: inner, .. }
-        | ExprKind::Unwrap { expr: inner, .. }
         | ExprKind::Cast { expr: inner, .. }
         | ExprKind::Convert { expr: inner, .. } => visit_expr(inner, v),
 
+        ExprKind::Unwrap { expr: inner, message, .. } => {
+            visit_expr(inner, v);
+            if let Some(m) = message {
+                visit_expr(m, v);
+            }
+        }
         ExprKind::Catch { value, clause } => {
             visit_expr(value, v);
             visit_expr(&clause.body, v);
