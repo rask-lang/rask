@@ -7791,7 +7791,7 @@ impl TypeChecker {
         // argument is later checked against.
         let mut subst = Self::build_type_param_subst(type_params, type_args);
         let header: Vec<(String, Type)> =
-            self.build_owner_pattern_subst(&sig.owner_patterns, type_args).into_iter().collect();
+            self.build_owner_pattern_subst(&sig.owner_patterns, &sig.header_params, type_args).into_iter().collect();
         for (name, bound) in &header {
             subst.insert(name.as_str(), bound.clone());
         }
