@@ -6941,13 +6941,14 @@ impl<'a> MirLowerer<'a> {
                             }
                         }
 
-                        // Static method on a type or a stdlib module function:
-                        // `Vec.new()`, `string.new()`, `fs.exists(p)`. The
-                        // resolver says which a name is; its spelling doesn't
-                        // (#2364).
+                        // Static method on a type, a type parameter or a stdlib
+                        // module function: `Vec.new()`, `T.make(0)`,
+                        // `fs.exists(p)`. The resolver and the instance say
+                        // which a name is; its spelling doesn't (#2364).
                         let is_known_type = declared
                             || self.ctx.names_a_type(object.id)
-                            || self.ctx.names_a_stdlib_module(object.id);
+                            || self.ctx.names_a_stdlib_module(object.id)
+                            || (!self.locals.contains_key(name) && self.ctx.binds_type_param(name));
 
                         // CH3: char.from_u32(n) → char?. Reuse the Convert→Option
                         // codegen path (same as `try convert`) with a Char target.

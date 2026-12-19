@@ -1093,6 +1093,14 @@ impl<'a> MirContext<'a> {
         })
     }
 
+    /// `name` is a type parameter this instance binds: the `T` of `T.make(0)`
+    /// inside `fresh<T: Make>`.
+    pub fn binds_type_param(&self, name: &str) -> bool {
+        self.node_types.instance.as_ref().is_some_and(|(inst, _)| {
+            inst.type_args.iter().any(|b| b.param == name && !matches!(b.ty, Type::Len(_)))
+        })
+    }
+
     /// The module and function a call runs when the checker bound it to a
     /// module's function: `json.encode(v)`, or `encode(v)` after
     /// `import json.encode`. Both spellings file the same target.
