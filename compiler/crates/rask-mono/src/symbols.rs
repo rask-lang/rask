@@ -279,9 +279,12 @@ impl Symbols {
         }
 
         let templates = owner.template.args();
-        let Some(bound) = rask_check::bind_header_patterns(types, &templates, &actuals) else {
+        let Some(mut bound) = rask_check::bind_header_patterns(types, &templates, &actuals) else {
             return Vec::new();
         };
+        // A concrete word in the header (`i64` in `Pair<i64, Item>`) matches
+        // and binds nothing.
+        bound.retain(|(name, _)| owner.params.contains(name));
         if bound.len() != owner.params.len() {
             return Vec::new();
         }

@@ -8039,7 +8039,7 @@ impl TypeChecker {
 
     pub(super) fn validate_pending_shared_takes(&mut self) {
         let pending = std::mem::take(&mut self.pending_shared_takes);
-        for (payload, node, span) in pending {
+        for (payload, node, span, params) in pending {
             let payload = self.ctx.apply(&payload);
             if matches!(payload, Type::Var(_) | Type::Error) || self.types.is_linear_value(&payload) {
                 continue;
@@ -8047,7 +8047,7 @@ impl TypeChecker {
             // A type parameter is asked per instance: the body can't know,
             // each caller's `T` can.
             if let Type::UnresolvedNamed(n) = &payload {
-                if rask_ast::type_params::is_type_param_name(n) {
+                if params.contains(n) {
                     if let Some(node) = node {
                         self.generic_shared_takes.insert(node, n.clone());
                     }

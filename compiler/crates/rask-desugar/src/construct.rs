@@ -273,7 +273,9 @@ pub fn resolve_constructions(decls: &mut [Decl], stdlib: &[Decl]) -> Vec<Desugar
     let shapes = Shapes::collect(decls, stdlib);
     let mut errors = Vec::new();
     for decl in decls.iter_mut() {
-        let mut pass = Construct { shapes: &shapes, errors: &mut errors, at: decl.span, placed: HashSet::new() };
+        let type_params = decl_type_params(decl);
+        let mut pass =
+            Construct { shapes: &shapes, errors: &mut errors, at: decl.span, placed: HashSet::new(), type_params };
         rewrite::rewrite_decl(decl, &mut pass);
     }
     errors
@@ -288,6 +290,37 @@ struct Construct<'a> {
     /// `is` test's, a destructuring `let`'s — by address, so the walk that
     /// reaches them afterwards leaves them be.
     placed: HashSet<*const Pattern>,
+    /// Every type parameter the declaration declares, its own and its
+    /// functions': what `T(comptime for …)` may build.
+    type_params: Vec<String>,
+}
+
+/// The type parameters declared anywhere in `decl`: a function's, a type's
+/// and its methods', an `extend` header's words and its methods'. A header
+/// word that is a concrete type is harmless here, since only a name with no
+/// shape of its own is looked up.
+fn decl_type_params(decl: &Decl) -> Vec<String> {
+    use rask_ast::type_params::{enum_type_param_names, signature_type_param_names, struct_type_param_names};
+    let of_methods = |methods: &[rask_ast::decl::FnDecl]| -> Vec<String> {
+        methods.iter().flat_map(signature_type_param_names).collect()
+    };
+    match &decl.kind {
+        DeclKind::Fn(f) => signature_type_param_names(f),
+        DeclKind::Struct(s) => [struct_type_param_names(s), of_methods(&s.methods)].concat(),
+        DeclKind::Enum(e) => [enum_type_param_names(e), of_methods(&e.methods)].concat(),
+        DeclKind::Impl(i) => {
+            let mut names = Vec::new();
+            i.target_ty.walk_paths(&mut |path| {
+                if let [name] = path {
+                    names.push(name.clone());
+                }
+            });
+            names.extend(i.where_bounds.iter().map(|p| p.name.clone()));
+            names.extend(of_methods(&i.methods));
+            names
+        }
+        _ => Vec::new(),
+    }
 }
 
 impl Construct<'_> {
@@ -379,14 +412,14 @@ impl Rewrite for Construct<'_> {
         }
         let labelled = |args: &[CallArg]| args.iter().any(|a| a.name.is_some() || a.mode == ArgMode::Spread);
         // `T(comptime for …)` in a template builds whatever `T` turns out to
-        // be. A single capital letter is always a type parameter (PC1, PC3).
+        // be.
         let unrolls = |args: &[CallArg]| args.iter().any(|a| a.mode == ArgMode::ComptimeFor);
         let built = match &e.kind {
             ExprKind::Call { func, args } => callee_path(func).and_then(|(path, type_args)| {
                 let fields = match self.shapes.built_fields(&path, labelled(args), false) {
                     Some(fields) => fields,
                     None if unrolls(args)
-                        && matches!(path.as_slice(), [n] if rask_ast::type_params::is_type_param_name(n)) =>
+                        && matches!(path.as_slice(), [n] if self.type_params.contains(n)) =>
                     {
                         Vec::new()
                     }

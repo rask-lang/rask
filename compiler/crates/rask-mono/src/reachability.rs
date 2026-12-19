@@ -181,11 +181,18 @@ use crate::symbols::MethodOwner;
 
 /// The owner an `extend` header writes: `extend One<A, B>` gives `One` with
 /// `["A", "B"]`, and `extend Wrap<Wrap<U>>` gives `Wrap` with `["U"]`, the
-/// names a call binds. `None` when the header carries no arguments.
-fn header_owner(target: &TypeExpr) -> Option<MethodOwner> {
+/// names a call binds. `None` when the header binds nothing.
+///
+/// Only the words the resolver found to be the block's parameters
+/// (`header_params`) bind: in `extend Pair<i64, Item>`, `i64` is the type it
+/// says, not a parameter.
+fn header_owner(target: &TypeExpr, header_params: Option<&[String]>) -> Option<MethodOwner> {
     let mut params: Vec<String> = Vec::new();
     for arg in target.args() {
         rask_check::header_pattern_names(&arg, &mut params);
+    }
+    if let Some(declared) = header_params {
+        params.retain(|p| declared.contains(p));
     }
     if params.is_empty() || target.name().is_none() {
         return None;
@@ -258,7 +265,11 @@ fn register_method(
     // `Wrapper_get` returning a word served `Wrapper<f64>` (which read the
     // double's bits as an integer) and `Wrapper<string>` (which segfaulted on a
     // 16-byte value in an 8-byte return slot) alike (#916).
-    let owner = header_owner(target).or_else(|| {
+    let header_params = match &parent_decl.kind {
+        DeclKind::Impl(i) => i.header_params.as_deref(),
+        _ => None,
+    };
+    let owner = header_owner(target, header_params).or_else(|| {
         owner_params
             .get(&type_name)
             .filter(|params| !params.is_empty())
@@ -1019,6 +1030,14 @@ impl<'a> Monomorphizer<'a> {
             Type::Array { elem, len } => Some(Type::Array {
                 elem: Box::new(Self::nameable_type(elem, types)?),
                 len: len.map_opt(|t| Self::nameable_type(t, types))?,
+            }),
+            // `Wrap<any Shape>` is an instance of its own: the object is two
+            // words where the shared layout's slot is one. Without a name its
+            // methods ran the shared body, whose `self` is a `Wrap<T>`.
+            Type::InterfaceObject { decl, interface_name, args } => Some(Type::InterfaceObject {
+                decl: *decl,
+                interface_name: interface_name.clone(),
+                args: args.iter().map(|a| Self::nameable_type(a, types)).collect::<Option<_>>()?,
             }),
             Type::None | Type::Unit => Some(ty.clone()),
             _ => None,

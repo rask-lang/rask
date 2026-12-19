@@ -2576,7 +2576,7 @@ impl Parser {
         }
 
         self.expect(&TokenKind::RBrace)?;
-        Ok(DeclKind::Impl(ImplDecl { interface, target_ty, methods, is_unsafe, is_pub, where_bounds, assoc_bindings, doc }))
+        Ok(DeclKind::Impl(ImplDecl { interface, target_ty, methods, is_unsafe, is_pub, where_bounds, assoc_bindings, doc, header_params: None }))
     }
 
     /// AT2: `type Out = Meters` inside a `T implements I` block.

@@ -1215,8 +1215,12 @@ impl TypeChecker {
                         // `Render<T>` and `Render<Html>` on `Boxed<T>` meet at
                         // `Boxed<Html>`.
                         let mut bound = std::collections::HashMap::new();
+                        let params: Vec<String> = header_type_params(i, &self.types)
+                            .into_iter()
+                            .chain(a.type_params.iter().chain(&b.type_params).map(|(n, _)| n.clone()))
+                            .collect();
                         let same_args = a.params.len() == b.params.len()
-                            && a.params.iter().zip(&b.params).all(|((x, _), (y, _))| self.could_coincide(x, y, &mut bound));
+                            && a.params.iter().zip(&b.params).all(|((x, _), (y, _))| self.could_coincide(x, y, &params, &mut bound));
                         if same_args {
                             clash = Some(a.name.clone());
                             break;
@@ -1753,7 +1757,7 @@ impl TypeChecker {
             .get(type_id)
             .map(|d| d.type_params().to_vec())
             .filter(|p| !p.is_empty())
-            .unwrap_or_else(|| Self::target_type_params(&i.target_ty));
+            .unwrap_or_else(|| header_type_params(i, &self.types));
 
         // What the block's header says each of those parameters is, as written.
         // `extend Sequence<(K, V)>` on a `Sequence<T>` gives `["(K, V)"]`: one
@@ -2760,22 +2764,8 @@ impl TypeChecker {
         union_id
     }
 
-    /// The type parameter names in a target type spelling: `Ring<T>` → `["T"]`.
-    ///
-    /// An `extend` block names its receiver as a string, so this is the only
-    /// place the owner's parameters can be read back out.
     fn named_all(names: &[String]) -> Vec<TypeExpr> {
         names.iter().map(TypeExpr::named).collect()
-    }
-
-    pub(super) fn target_type_params(target_ty: &TypeExpr) -> Vec<String> {
-        target_ty
-            .args()
-            .iter()
-            .filter_map(TypeExpr::bare_name)
-            .filter(|s| is_type_param_name(s))
-            .map(str::to_string)
-            .collect()
     }
 
     /// `owner_params` are the receiver type's own parameters — `T` in
@@ -4084,14 +4074,15 @@ impl TypeChecker {
 }
 
 /// The type parameters an `extend` or conformance block brings into scope for
-/// its header and every method in it.
+/// its header and every method in it: what the resolver decided
+/// (`ImplDecl::header_params`).
 ///
-/// A header word is a parameter when it names no type, or when it's the name
-/// the target's declaration gives that position: `extend Holder<Output>` on a
-/// `struct Holder<Output>` is the parameter, not `os.Output` (#1487). A header
-/// that leaves the arguments off (`extend Wrapper` on a `Wrapper<T>`) has the
-/// declaration's names, and a `where` clause can only bound a parameter.
+/// A block the resolver never saw has the declaration's names where the
+/// header repeats them or leaves them off, and its `where` bounds.
 pub fn header_type_params(i: &ImplDecl, types: &crate::TypeTable) -> Vec<String> {
+    if let Some(params) = &i.header_params {
+        return params.clone();
+    }
     let declared: Vec<String> = i
         .target_ty
         .name()
@@ -4100,31 +4091,19 @@ pub fn header_type_params(i: &ImplDecl, types: &crate::TypeTable) -> Vec<String>
         .map(|d| d.type_params().to_vec())
         .unwrap_or_default();
     let args = i.target_ty.args();
-    let mut out: Vec<String> = if args.is_empty() { declared.clone() } else { Vec::new() };
-    let mut add = |name: &str| {
-        if !out.iter().any(|o| o == name) {
-            out.push(name.to_string());
-        }
+    let mut out: Vec<String> = if args.is_empty() {
+        declared
+    } else {
+        args.iter()
+            .zip(&declared)
+            .filter(|(arg, d)| arg.bare_name() == Some(d.as_str()))
+            .map(|(_, d)| d.clone())
+            .collect()
     };
-    for (pos, arg) in args.iter().enumerate() {
-        if let Some(word) = arg.bare_name() {
-            if declared.get(pos).is_some_and(|d| d == word) {
-                add(word);
-                continue;
-            }
-        }
-        arg.walk_paths(&mut |path| {
-            if let [word] = path {
-                if word.starts_with(|c: char| c.is_ascii_uppercase())
-                    && types.get_type_id(word).is_none()
-                {
-                    add(word);
-                }
-            }
-        });
-    }
     for tp in &i.where_bounds {
-        add(&tp.name);
+        if !out.contains(&tp.name) {
+            out.push(tp.name.clone());
+        }
     }
     out
 }

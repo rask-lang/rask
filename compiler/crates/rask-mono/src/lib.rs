@@ -1440,6 +1440,7 @@ mod tests {
                     is_pub: false,
                     where_bounds: vec![],
                     assoc_bindings: Vec::new(),
+                    header_params: None,
                 }),
                 span: sp(),
             },
