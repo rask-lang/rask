@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: `@embed_file` with no type to say text or bytes, into a slot that's
+// neither, of a file outside the package or missing, and of a file that isn't
+// UTF-8 into a `string`
+//
+// Spec: ctrl.comptime (CT40–CT44)
+
+func main() {
+    // ERROR: needs a `string` or `Vec<u8>` slot [E0803]
+    let _a = @embed_file("embed_file.rk")
+    // ERROR: needs a `string` or `Vec<u8>` slot [E0803]
+    let _b: i64 = @embed_file("embed_file.rk")
+    // ERROR: can't embed [E0801]
+    let _c: Vec<u8> = @embed_file("../suite/../../README.md")
+    // ERROR: can't embed [E0801]
+    let _d: Vec<u8> = @embed_file("/etc/hostname")
+    // ERROR: can't embed [E0801]
+    let _e: string = @embed_file("no_such_file.txt")
+    // ERROR: isn't UTF-8 [E0804]
+    let _f: string = @embed_file("embed_file_not_utf8.bin")
+}

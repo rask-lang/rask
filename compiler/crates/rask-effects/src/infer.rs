@@ -744,7 +744,7 @@ fn classify_expr(expr: &Expr, effects: &mut Effects, callees: &mut HashSet<Strin
         ExprKind::Int(_, _)
         | ExprKind::Float(_, _)
         | ExprKind::String(_)
-        | ExprKind::Bytes(_)
+        | ExprKind::Bytes(_) | ExprKind::EmbedFile { .. }
         | ExprKind::StringInterp(_)
         | ExprKind::Char(_)
         | ExprKind::Bool(_)
@@ -1070,7 +1070,7 @@ fn rt_scan_expr(expr: &Expr, held: Runtimes, rs: &mut ReachScan<'_>) -> Runtimes
             r
         }
         ExprKind::Int(_, _) | ExprKind::Float(_, _) | ExprKind::String(_)
-        | ExprKind::StringInterp(_) | ExprKind::Bytes(_) | ExprKind::Char(_) | ExprKind::Bool(_) | ExprKind::None | ExprKind::Ident(_)
+        | ExprKind::StringInterp(_) | ExprKind::Bytes(_) | ExprKind::EmbedFile { .. } | ExprKind::Char(_) | ExprKind::Bool(_) | ExprKind::None | ExprKind::Ident(_)
         | ExprKind::GenericName { .. } => Runtimes::NONE,
     }
 }

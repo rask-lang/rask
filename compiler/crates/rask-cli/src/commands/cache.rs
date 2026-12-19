@@ -225,14 +225,16 @@ pub struct BuildScriptCache {
     pub objects: Vec<String>,
 }
 
-/// Hash build.rk content + content of declared dependency files.
+/// Hash build.rk content, the profile/target/features it can read (`context`),
+/// and the content of declared dependency files.
 ///
 /// The compiler's identity counts here too: a build script is compiled Rask, so
 /// a new compiler can make the same `build.rk` behave differently.
-pub fn hash_build_inputs(build_rk_content: &str, dep_paths: &[PathBuf]) -> u64 {
+pub fn hash_build_inputs(build_rk_content: &str, context: &str, dep_paths: &[PathBuf]) -> u64 {
     let mut hasher = DefaultHasher::new();
     compiler_fingerprint().hash(&mut hasher);
     build_rk_content.hash(&mut hasher);
+    context.hash(&mut hasher);
     // Sort dep paths for deterministic ordering
     let mut sorted: Vec<_> = dep_paths.to_vec();
     sorted.sort();
@@ -382,6 +384,6 @@ mod tests {
         // this hash isn't just the content hash.
         let mut content_only = DefaultHasher::new();
         "build".hash(&mut content_only);
-        assert_ne!(hash_build_inputs("build", &[]), content_only.finish());
+        assert_ne!(hash_build_inputs("build", "", &[]), content_only.finish());
     }
 }

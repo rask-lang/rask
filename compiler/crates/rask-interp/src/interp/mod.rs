@@ -1064,11 +1064,7 @@ impl Interpreter {
     /// `ty` with the parameters `frame` binds written in, projections
     /// (`T.Out`) included.
     pub(crate) fn fill_type_params(&self, ty: &TypeExpr, frame: Option<&HashMap<String, rask_types::Type>>) -> TypeExpr {
-        let spell = |bound: &rask_types::Type| {
-            rask_mono::Monomorphizer::nameable_type(bound, &self.types)
-                .unwrap_or_else(|| self.types.resolve_type_names(bound))
-                .to_type_expr()
-        };
+        let spell = |bound: &rask_types::Type| self.types.written(bound);
         let ty = match frame {
             Some(f) if f.keys().any(|k| k.contains('.')) => {
                 ty.substitute_projections(&|head, tail| f.get(&format!("{head}.{tail}")).map(spell))

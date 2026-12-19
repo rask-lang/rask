@@ -130,6 +130,12 @@ impl Hasher {
             TypeExpr::Unit => self.feed_tag(7),
             TypeExpr::NoneType => self.feed_tag(8),
             TypeExpr::NoReturn => self.feed_tag(17),
+            // The declaration, not its name: two same-named types differ.
+            TypeExpr::Declared { id, args, .. } => {
+                self.feed_tag(18);
+                self.feed_u32(*id);
+                self.feed_types(args);
+            }
             TypeExpr::Array { elem, len } => {
                 self.feed_tag(9);
                 self.feed_type(elem);
@@ -633,6 +639,17 @@ impl Hasher {
             ExprKind::Bytes(b) => {
                 self.feed_tag(105);
                 self.feed_str(&rask_ast::token::bytes_literal(b));
+            }
+            // The file's contents, not just its name: editing the embedded
+            // file has to rebuild what embeds it.
+            ExprKind::EmbedFile { path, contents } => {
+                self.feed_tag(106);
+                self.feed_str(path);
+                match contents {
+                    Some(Ok(bytes)) => self.feed_str(&rask_ast::token::bytes_literal(bytes)),
+                    Some(Err(why)) => self.feed_str(why),
+                    None => {}
+                }
             }
             ExprKind::StringInterp(segments) => {
                 self.feed_tag(99);

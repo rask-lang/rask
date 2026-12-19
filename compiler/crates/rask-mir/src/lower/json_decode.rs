@@ -884,24 +884,17 @@ impl<'a> MirLowerer<'a> {
     ///
     /// The checker's type for the call is the better source — it has already
     /// resolved `T` against the binding it flows into, so `const u: User = try
-    /// json.decode(body)` works without the turbofish. The written type
-    /// argument is the fallback for when inference left a variable behind.
-    pub(super) fn json_decode_target(
-        &self,
-        expr: &rask_ast::expr::Expr,
-        type_args: &[rask_ast::ty::TypeExpr],
-    ) -> Result<Type, LoweringError> {
+    /// json.decode(body)` works without the turbofish. The type argument the
+    /// checker recorded for the call is the fallback for when inference left
+    /// a variable behind.
+    pub(super) fn json_decode_target(&self, expr: &rask_ast::expr::Expr) -> Result<Type, LoweringError> {
         if let Some(Type::Result { ok, .. }) = self.ctx.lookup_raw_type(expr.id).as_deref() {
             if !matches!(**ok, Type::Var(_)) {
                 return Ok((**ok).clone());
             }
         }
-        if let Some(written) = type_args.first() {
-            return rask_check::resolve_type_expr(written, self.ctx.type_defs).map_err(|_| {
-                LoweringError::InvalidConstruct(format!(
-                    "internal compiler error: json.decode's type argument `{written}` names no type"
-                ))
-            });
+        if let Some(ty) = self.ctx.call_types(expr.id).into_iter().next() {
+            return Ok(ty);
         }
         Err(LoweringError::InvalidConstruct(
             "json.decode needs to know what to build — write it as \

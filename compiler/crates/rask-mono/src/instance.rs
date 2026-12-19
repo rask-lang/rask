@@ -258,6 +258,7 @@ pub(crate) fn concretize(ty: &Type, type_args: &[Type], bindings: &HashMap<&str,
             len: len.map_opt(|t| concretize(t, type_args, bindings))?,
         }),
         Type::RawPtr(inner) => Some(Type::RawPtr(Box::new(concretize(inner, type_args, bindings)?))),
+        t @ Type::InterfaceObject { .. } => t.try_map_interface_args(|a| concretize(a, type_args, bindings)),
         Type::Result { ok, err } => Some(Type::Result {
             ok: Box::new(concretize(ok, type_args, bindings)?),
             err: Box::new(concretize(err, type_args, bindings)?),

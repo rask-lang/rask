@@ -933,12 +933,10 @@ impl TypeTable {
         variant_decls.get(at).map(|d| d.field_names.as_slice())
     }
 
-    /// The `(field name, type)` pairs of a struct-shaped enum variant named
-    /// `Enum.Variant`, in declaration order. `None` for anything else — a plain
+    /// The `(field name, type)` pairs of a struct-shaped variant of
+    /// `enum_id`, in declaration order. `None` for anything else — a plain
     /// struct, a tuple variant, an unknown name.
-    pub fn struct_variant_fields(&self, qualified: &str) -> Option<Vec<(String, Type)>> {
-        let (enum_name, variant) = qualified.rsplit_once('.')?;
-        let enum_id = self.get_type_id(enum_name)?;
+    pub fn struct_variant_fields(&self, enum_id: TypeId, variant: &str) -> Option<Vec<(String, Type)>> {
         let names = self.variant_field_names(enum_id, variant)?.to_vec();
         let TypeDef::Enum { variants, .. } = self.get(enum_id)? else { return None };
         let (_, types) = variants.iter().find(|(v, _)| v == variant)?;
@@ -978,6 +976,9 @@ impl TypeTable {
     /// `Writer` for `io.Writer` and for `i.Writer` under `import io as i`: the
     /// reference without the module it was written through.
     fn written_member_name(&self, written: &TypeExpr) -> String {
+        if let TypeExpr::Declared { id, .. } = written {
+            return self.type_name(rask_types::TypeId(*id));
+        }
         if let TypeExpr::Named { path, .. } = written {
             if let [module, rest @ ..] = path.as_slice() {
                 if !rest.is_empty() && self.module_named(module).is_some() {
@@ -1016,6 +1017,9 @@ impl TypeTable {
 
     pub fn interface_decl(&self, written: &TypeExpr) -> Option<TypeId> {
         let is_interface = |id: &TypeId| matches!(self.get(*id), Some(TypeDef::Interface { .. }));
+        if let TypeExpr::Declared { id, .. } = written {
+            return Some(TypeId(*id)).filter(is_interface);
+        }
         if let Some(id) = self.module_interface(written) {
             return Some(id);
         }
@@ -1169,10 +1173,11 @@ impl TypeTable {
     /// `any name`, as the code being checked means it: the interface it
     /// declares or imports under that name, or one the compiler provides.
     pub fn interface_object(&self, name: &str) -> Type {
-        let decl = self
-            .get_type_id(name)
-            .filter(|id| matches!(self.get(*id), Some(TypeDef::Interface { .. })));
-        Type::InterfaceObject { interface_name: name.to_string(), decl }
+        Type::InterfaceObject { interface_name: name.to_string(), decl: self.interface_named(name), args: Vec::new() }
+    }
+
+    fn interface_named(&self, name: &str) -> Option<TypeId> {
+        self.get_type_id(name).filter(|id| matches!(self.get(*id), Some(TypeDef::Interface { .. })))
     }
 
     /// `any I` for the interface reference as written. A module-qualified
@@ -1183,11 +1188,30 @@ impl TypeTable {
     /// module prefix into the key. Anything the table doesn't know keeps the
     /// spelling it was written with, so "no interface named `io.Writer`" still
     /// names what the author typed.
-    pub fn interface_object_written(&self, written: &TypeExpr) -> Type {
-        if let Some(id) = self.module_interface(written) {
-            return Type::InterfaceObject { interface_name: self.type_name(id), decl: Some(id) };
+    /// `args` are the written arguments, already resolved.
+    pub fn interface_object_written(&self, written: &TypeExpr, mut args: Vec<Type>) -> Type {
+        let pinned = match written {
+            TypeExpr::Declared { id, .. } => Some(TypeId(*id)),
+            _ => self.module_interface(written),
+        };
+        let (interface_name, decl) = match pinned {
+            Some(id) => (self.type_name(id), Some(id)),
+            None => {
+                let name = self.interface_name_written(written);
+                let decl = self.interface_named(&name);
+                (name, decl)
+            }
+        };
+        // GT4: an argument left off is the parameter's default. Without it
+        // `any Render` with `F = Html` kept `F` open, and `render(5)` was
+        // accepted and crashed (#1759).
+        if let Some(TypeDef::Interface { type_params, .. }) = decl.and_then(|id| self.get(id)) {
+            for p in type_params.iter().skip(args.len()) {
+                let Some(t) = p.default.as_ref().and_then(|d| super::parse_type::resolve_type_expr(d, self).ok()) else { break };
+                args.push(t);
+            }
         }
-        self.interface_object(&self.interface_name_written(written))
+        Type::InterfaceObject { interface_name, decl, args }
     }
 
     fn interface_name_written(&self, written: &TypeExpr) -> String {
@@ -1233,13 +1257,14 @@ impl TypeTable {
                 .collect()
         };
         match ty {
-            Type::InterfaceObject { interface_name, decl: None } => {
+            Type::InterfaceObject { interface_name, decl: None, args } => {
+                let args = args.iter().map(|a| self.as_stdlib_reads(a)).collect();
                 let decl = self
                     .stdlib_type_names
                     .get(interface_name)
                     .copied()
                     .filter(|id| matches!(self.get(*id), Some(TypeDef::Interface { .. })));
-                Type::InterfaceObject { interface_name: interface_name.clone(), decl }
+                Type::InterfaceObject { interface_name: interface_name.clone(), decl, args }
             }
             Type::Result { ok, err } => Type::Result {
                 ok: Box::new(self.as_stdlib_reads(ok)),
@@ -1333,6 +1358,12 @@ impl TypeTable {
             .get(name)
             .copied()
             .filter(|id| matches!(self.get(*id), Some(TypeDef::Interface { .. })))
+    }
+
+    /// The stdlib's type called `name`, whatever the program declares: what
+    /// `reflect.is_vec` compares a type's declaration against.
+    pub fn stdlib_type(&self, name: &str) -> Option<TypeId> {
+        self.stdlib_type_names.get(name).copied()
     }
 
     pub fn stdlib_interface_ident(&self, name: &str) -> InterfaceIdent {
@@ -1569,6 +1600,80 @@ impl TypeTable {
         own.or_else(|| self.inherited_body(id, method))
     }
 
+    /// `method_body` for a box: where `recv` conforms to a generic interface
+    /// more than once, the body whose parameters are the interface's at the
+    /// box's arguments. `Report` implementing `Render<Html>` and
+    /// `Render<Text>` has two `render`s, and a box of `any Render<Text>`
+    /// runs the one taking `Text` (#1759).
+    pub fn boxed_method_body(&self, recv: &Type, method: &str, boxed: &super::type_defs::BoxedAs) -> Option<NodeId> {
+        let fallback = || self.method_body(recv, method, boxed.package.as_deref());
+        let Some(interface) = boxed.decl.filter(|_| !boxed.args.is_empty()) else { return fallback() };
+        let iface_params = self.interface_arg_map(interface, &boxed.args);
+        let checker = crate::interfaces::InterfaceChecker::new(self);
+        let Some(required) = checker
+            .interface_object_methods(&self.type_name(interface), Some(interface))
+            .into_iter()
+            .find(|m| m.name == method)
+        else {
+            return fallback();
+        };
+        let required: Vec<Type> = required
+            .params
+            .iter()
+            .map(|(t, _)| crate::interfaces::substitute_type(t, &iface_params))
+            .collect();
+        let Some(id) = self.conformance_target(recv) else { return fallback() };
+        let methods: &[MethodSig] = match self.get(id) {
+            Some(
+                TypeDef::Struct { methods, .. }
+                | TypeDef::Enum { methods, .. }
+                | TypeDef::NominalAlias { methods, .. }
+                | TypeDef::Primitive { methods, .. },
+            ) => methods,
+            _ => return fallback(),
+        };
+        let own = self.own_arg_map(recv, id);
+        let filed = self.filed_methods.get(&(id, method.to_string()));
+        methods
+            .iter()
+            .filter(|m| m.decl.is_some())
+            .filter(|m| m.name == method || filed.is_some_and(|f| f.contains(&m.name)))
+            .find(|m| {
+                m.params.len() == required.len()
+                    && m.params
+                        .iter()
+                        .zip(&required)
+                        .all(|((t, _), r)| crate::interfaces::substitute_type(t, &own) == *r)
+            })
+            .and_then(|m| m.decl)
+            .or_else(fallback)
+    }
+
+    /// An interface's parameters mapped to the arguments an `any I<args>`
+    /// gave: `F` to `Html` for `any Render<Html>`.
+    pub fn interface_arg_map(&self, interface: TypeId, args: &[Type]) -> HashMap<String, Type> {
+        match self.get(interface) {
+            Some(TypeDef::Interface { type_params, .. }) => {
+                type_params.iter().map(|p| p.name.clone()).zip(args.iter().cloned()).collect()
+            }
+            _ => HashMap::new(),
+        }
+    }
+
+    /// `recv`'s own type parameters mapped to its arguments: `T` to `i32`
+    /// for a `Boxed<i32>`.
+    fn own_arg_map(&self, recv: &Type, type_id: TypeId) -> HashMap<String, Type> {
+        let params = self.get(type_id).map(|d| d.type_params()).unwrap_or(&[]);
+        match recv {
+            Type::Generic { args, .. } if args.len() == params.len() => params
+                .iter()
+                .zip(args)
+                .map(|(p, GenericArg::Type(t))| (p.clone(), (**t).clone()))
+                .collect(),
+            _ => HashMap::new(),
+        }
+    }
+
     /// The method named `name` on `recv` whose block's header the receiver
     /// fits. Two blocks with different headers can each declare `name`; the
     /// later one is filed under a name of its own, and a call picks by header
@@ -1773,6 +1878,58 @@ impl TypeTable {
     pub fn declares_conformance(&self, type_id: TypeId, interface: &TypeExpr) -> bool {
         let iface = self.written_interface_ident(interface);
         self.declares_conformance_to(type_id, iface, interface)
+    }
+
+    /// `declares_conformance` for one instantiation. `Boxed<T> implements
+    /// Render<T>` is filed as `Render<T>`, so `Boxed<i32>` asked about
+    /// `Render<i32>` has to put its own `i32` in for the conformance's `T`
+    /// before the two compare; the plain lookup never did, and every bound
+    /// like `T: Render<U>` failed for a generic type (#1759).
+    pub fn declares_conformance_at(&self, ty: &Type, type_id: TypeId, interface: &TypeExpr) -> bool {
+        if self.declares_conformance(type_id, interface) {
+            return true;
+        }
+        if interface.args().is_empty() {
+            return false;
+        }
+        let iface = self.written_interface_ident(interface);
+        let asked = self.applied_key_for(iface.clone(), interface, &self.type_name(type_id));
+        let Some(asked) = self.conformance_args(&asked, &HashMap::new()) else { return false };
+        self.declares_conformance_with_args(ty, type_id, &iface, &asked)
+    }
+
+    /// Does `ty` declare conformance to `iface` at exactly these arguments?
+    /// Its own type arguments are put in for the conformance's parameters
+    /// first, so `Boxed<i32>` declares `Render<i32>` through `Boxed<T>
+    /// implements Render<T>`.
+    pub fn declares_conformance_with_args(
+        &self,
+        ty: &Type,
+        type_id: TypeId,
+        iface: &InterfaceIdent,
+        asked: &[Type],
+    ) -> bool {
+        let map = self.own_arg_map(ty, type_id);
+        let Some(set) = self.conformances.get(&type_id) else { return false };
+        set.iter()
+            .filter(|k| k.iface == *iface)
+            .any(|k| self.conformance_args(k, &map).is_some_and(|declared| declared == asked))
+    }
+
+    /// A conformance key's arguments as types, with `map` put in for the
+    /// conforming type's parameters. A parameter is looked up in `map` before
+    /// it is resolved, so a type elsewhere with the same name can't capture it.
+    fn conformance_args(&self, key: &ConformanceKey, map: &HashMap<String, Type>) -> Option<Vec<Type>> {
+        key.applied
+            .args()
+            .iter()
+            .map(|a| match a.bare_name().and_then(|n| map.get(n)) {
+                Some(t) => Some(t.clone()),
+                None => super::resolve_type_expr(a, self)
+                    .ok()
+                    .map(|t| crate::interfaces::substitute_type(&t, map)),
+            })
+            .collect()
     }
 
     /// Is `ty` the type `id`, instantiated or not, under whichever spelling the
@@ -3285,6 +3442,13 @@ impl TypeTable {
         }
     }
 
+    /// A checked type written back out as source that the checker reads
+    /// again: each declared type and interface by its id, so the copy means
+    /// the same declaration the original did (`TypeExpr::Declared`).
+    pub fn written(&self, ty: &Type) -> TypeExpr {
+        ty.to_type_expr(&|id| self.type_name(id))
+    }
+
     pub fn resolve_type_names(&self, ty: &Type) -> Type {
         self.named(ty, false)
     }
@@ -3350,6 +3514,7 @@ impl TypeTable {
                 name: name.clone(),
             },
             Type::RawPtr(inner) => Type::RawPtr(Box::new(self.named(inner, written))),
+            t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| self.named(a, written)),
             Type::SimdVector { elem, lanes } => Type::SimdVector {
                 elem: Box::new(self.named(elem, written)),
                 lanes: *lanes,

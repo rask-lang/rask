@@ -292,6 +292,7 @@ pub fn rewrite_expr(expr: &mut Expr, r: &mut impl Rewrite) {
         | ExprKind::Float(..)
         | ExprKind::String(_)
         | ExprKind::Bytes(_)
+        | ExprKind::EmbedFile { .. }
         | ExprKind::Char(_)
         | ExprKind::Bool(_)
         | ExprKind::None

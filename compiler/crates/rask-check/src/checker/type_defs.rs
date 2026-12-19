@@ -536,7 +536,7 @@ impl TypedProgram {
                 let Type::InterfaceObject { decl, .. } = self.0.interface_object(&name) else { return };
                 let symbol = self.0.interface_symbol(&name, decl);
                 if symbol != name {
-                    **inner = rask_ast::ty::TypeExpr::named(symbol);
+                    **inner = rask_ast::ty::TypeExpr::Named { path: vec![symbol], args: inner.args().to_vec() };
                 }
             }
         }
@@ -563,6 +563,11 @@ pub struct ErasedError {
 pub struct BoxedAs {
     pub interface: String,
     pub package: Option<String>,
+    /// The interface's declaration and arguments. A type conforming to
+    /// `Render<Html>` and `Render<Text>` has two `render` bodies; a box of
+    /// `any Render<Text>` takes the one whose `F` is `Text` (#1759).
+    pub decl: Option<TypeId>,
+    pub args: Vec<Type>,
 }
 
 /// Where an `extend` block's method is filed under a name of its own, and the
@@ -860,18 +865,18 @@ pub struct TypedProgram {
     /// types mention its parameters.
     pub fn_sigs: HashMap<NodeId, rask_types::FnSignature>,
     /// Bare names in a pattern that the checker read as a type test rather
-    /// than as a variant or a binding — `r is ParseError` — keyed by the span
-    /// of the statement or expression the pattern sits in.
+    /// than as a variant or a binding — `r is ParseError` — by pattern, with
+    /// the name.
     ///
     /// A bare `ParseError` can be any of the three, and only the scrutinee's
     /// type says which. Renaming a type has to rename the first kind and leave
     /// `AppError`'s `ParseError` variant alone (`attach_derived`).
-    pub type_test_patterns: std::collections::HashSet<(rask_ast::Span, String)>,
-    /// Bare `Pair(a, b)` patterns that matched a struct, keyed like
-    /// `type_test_patterns`. Some enum also has a `Pair` variant, so the
-    /// desugarer left the pattern as written; `attach_derived` makes each one
-    /// the struct pattern `Pair(a: a, b: b)`.
-    pub struct_shorthand_patterns: std::collections::HashSet<(rask_ast::Span, String)>,
+    pub type_test_patterns: HashMap<NodeId, String>,
+    /// Bare `Pair(a, b)` patterns that matched a struct, by pattern. Some
+    /// enum also has a `Pair` variant, so the desugarer left the pattern as
+    /// written; `attach_derived` makes each one the struct pattern
+    /// `Pair(a: a, b: b)`.
+    pub struct_shorthand_patterns: std::collections::HashSet<NodeId>,
     /// Calls whose labels or defaults moved their arguments: call → where each
     /// parameter's argument comes from. The checker placed them where it knew
     /// the callee; `attach_derived` writes them into the call.
@@ -941,62 +946,31 @@ pub struct TypedProgram {
 /// that struct's pattern. Spans are the ones `check_pattern` was handed.
 fn struct_shorthands(
     decls: &mut [rask_ast::decl::Decl],
-    found: &std::collections::HashSet<(rask_ast::Span, String)>,
+    found: &std::collections::HashSet<NodeId>,
 ) {
-    use rask_ast::expr::{Expr, ExprKind, Pattern, PatternKind};
-    use rask_ast::stmt::{Stmt, StmtKind};
+    use rask_ast::expr::{Pattern, PatternKind};
 
-    struct Shorthands<'a>(&'a std::collections::HashSet<(rask_ast::Span, String)>);
-
-    impl Shorthands<'_> {
-        fn convert(&self, p: &mut Pattern, span: rask_ast::Span) {
-            match &mut p.kind {
-                PatternKind::Constructor { name, fields, as_type } if self.0.contains(&(span, name.clone())) => {
-                    let fields = fields
-                        .iter()
-                        .filter_map(|f| match (&f.kind, f.as_field_rename()) {
-                            (PatternKind::Ident(n), _) => Some((n.clone(), f.clone())),
-                            (_, Some((field, b))) => Some((
-                                field.to_string(),
-                                Pattern::new(f.id, PatternKind::Ident(b.to_string()), f.span),
-                            )),
-                            _ => None,
-                        })
-                        .collect();
-                    let name = as_type.clone().unwrap_or_else(|| name.clone());
-                    p.kind = PatternKind::Struct { name, fields, rest: false };
-                }
-                PatternKind::Constructor { fields, .. } | PatternKind::Tuple(fields) | PatternKind::Or(fields) => {
-                    fields.iter_mut().for_each(|f| self.convert(f, span))
-                }
-                PatternKind::Struct { fields, .. } => fields.iter_mut().for_each(|(_, f)| self.convert(f, span)),
-                PatternKind::Wildcard
-                | PatternKind::Ident(_)
-                | PatternKind::Literal(_)
-                | PatternKind::Range { .. }
-                | PatternKind::TypePat { .. } => {}
-            }
-        }
-    }
+    struct Shorthands<'a>(&'a std::collections::HashSet<NodeId>);
 
     impl rask_ast::rewrite::Rewrite for Shorthands<'_> {
-        fn expr(&mut self, e: &mut Expr) {
-            let span = e.span;
-            match &mut e.kind {
-                ExprKind::Match { arms, .. } => arms.iter_mut().for_each(|a| self.convert(&mut a.pattern, span)),
-                ExprKind::IfLet { pattern, .. }
-                | ExprKind::IsPattern { pattern, .. } => self.convert(pattern, span),
-                _ => {}
+        fn pattern(&mut self, p: &mut Pattern) {
+            if !self.0.contains(&p.id) {
+                return;
             }
-        }
-
-        fn body(&mut self, b: &mut Vec<Stmt>) {
-            for stmt in b {
-                if let StmtKind::LetPattern { pattern, .. } = &mut stmt.kind {
-                    let span = stmt.span;
-                    self.convert(pattern, span);
-                }
-            }
+            let PatternKind::Constructor { name, fields, as_type } = &p.kind else { return };
+            let fields = fields
+                .iter()
+                .filter_map(|f| match (&f.kind, f.as_field_rename()) {
+                    (PatternKind::Ident(n), _) => Some((n.clone(), f.clone())),
+                    (_, Some((field, b))) => Some((
+                        field.to_string(),
+                        Pattern::new(f.id, PatternKind::Ident(b.to_string()), f.span),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            let name = as_type.clone().unwrap_or_else(|| name.clone());
+            p.kind = PatternKind::Struct { name, fields, rest: false };
         }
     }
 
@@ -1006,10 +980,9 @@ fn struct_shorthands(
 fn rename_types(
     decls: &mut [rask_ast::decl::Decl],
     map: &HashMap<String, String>,
-    type_tests: &std::collections::HashSet<(rask_ast::Span, String)>,
+    type_tests: &HashMap<NodeId, String>,
 ) {
     use rask_ast::expr::{Expr, ExprKind, Pattern, PatternKind};
-    use rask_ast::stmt::{Stmt, StmtKind};
 
     if map.is_empty() {
         return;
@@ -1017,36 +990,8 @@ fn rename_types(
 
     struct Types<'a> {
         map: &'a HashMap<String, String>,
-        type_tests: &'a std::collections::HashSet<(rask_ast::Span, String)>,
+        type_tests: &'a HashMap<NodeId, String>,
         locals: std::collections::HashSet<String>,
-    }
-
-    impl Types<'_> {
-        /// The bare type tests in one pattern, checked under `span`.
-        fn type_tests_in(&self, p: &mut Pattern, span: rask_ast::Span) {
-            match &mut p.kind {
-                PatternKind::Ident(name) => {
-                    if self.type_tests.contains(&(span, name.clone())) {
-                        if let Some(to) = self.map.get(name.as_str()) {
-                            *name = to.clone();
-                        }
-                    }
-                }
-                PatternKind::Constructor { fields, .. } => {
-                    fields.iter_mut().for_each(|f| self.type_tests_in(f, span))
-                }
-                PatternKind::Struct { fields, .. } => {
-                    fields.iter_mut().for_each(|(_, f)| self.type_tests_in(f, span))
-                }
-                PatternKind::Tuple(parts) | PatternKind::Or(parts) => {
-                    parts.iter_mut().for_each(|f| self.type_tests_in(f, span))
-                }
-                PatternKind::Wildcard
-                | PatternKind::Literal(_)
-                | PatternKind::Range { .. }
-                | PatternKind::TypePat { .. } => {}
-            }
-        }
     }
 
     impl rask_ast::rewrite::Rewrite for Types<'_> {
@@ -1072,29 +1017,24 @@ fn rename_types(
                 ExprKind::StructLit { name, .. } => {
                     rask_ast::qualify::rename_path_head(name, |n| self.map.get(n).cloned())
                 }
-                ExprKind::Match { arms, .. } => {
-                    for arm in arms {
-                        self.type_tests_in(&mut arm.pattern, span);
-                    }
-                }
-                ExprKind::IfLet { pattern, .. }
-                | ExprKind::IsPattern { pattern, .. } => self.type_tests_in(pattern, span),
                 _ => {}
             }
         }
 
-        fn body(&mut self, b: &mut Vec<Stmt>) {
-            for stmt in b {
-                if let StmtKind::LetPattern { pattern, .. } = &mut stmt.kind {
-                    let span = stmt.span;
-                    self.type_tests_in(pattern, span);
+        fn pattern(&mut self, p: &mut Pattern) {
+            // A bare name the checker read as a type test names the type; in
+            // the stdlib's own bodies it names the stdlib's.
+            if let PatternKind::Ident(name) = &mut p.kind {
+                if !name.contains('.') {
+                    if self.type_tests.contains_key(&p.id) && !rask_stdlib::is_stdlib_span(p.span) {
+                        if let Some(to) = self.map.get(name.as_str()) {
+                            *name = to.clone();
+                        }
+                    }
+                    return;
                 }
             }
-        }
-
-        fn pattern(&mut self, p: &mut Pattern) {
-            // `ParseError.Plain` and `ParseError { .. }` name the type; a bare
-            // name is handled with its span above.
+            // `ParseError.Plain` and `ParseError { .. }` name the type.
             let name = match &mut p.kind {
                 PatternKind::Ident(name) | PatternKind::Constructor { name, .. } if name.contains('.') => name,
                 PatternKind::Struct { name, .. } => name,
@@ -1107,7 +1047,7 @@ fn rename_types(
     for decl in decls.iter_mut() {
         // A bare type test reads as a binding to a syntactic walk; it isn't one.
         let mut locals = rask_ast::qualify::names_bound_in(decl);
-        locals.retain(|n| !type_tests.iter().any(|(_, t)| t == n));
+        locals.retain(|n| !type_tests.values().any(|t| t == n));
         rask_ast::rewrite::rewrite_decl(decl, &mut Types { map, type_tests, locals });
         rask_ast::qualify::rename_declaration(decl, map);
     }

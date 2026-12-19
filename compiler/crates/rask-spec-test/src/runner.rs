@@ -225,13 +225,11 @@ fn check_front_end(code: &str) -> Result<(), (FailStage, String)> {
         Err(errors) => return Err((FailStage::Resolve, format!("{:?}", errors))),
     };
 
-    let stdlib_decls = rask_stdlib::StubRegistry::typecheck_decls();
     let cfg = rask_compiler::CfgConfig::from_host("debug", vec![]);
     let (typed, type_errors) =
         rask_check::typecheck(
             resolved,
             &mut parse_result.decls,
-            &stdlib_decls,
             &desugared.operator_calls,
             cfg.target(),
         );

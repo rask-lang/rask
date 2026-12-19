@@ -1116,6 +1116,17 @@ impl<'a> MirContext<'a> {
         self.symbols.method_call(&callee, own_args, self.type_defs)
     }
 
+    /// The type arguments the checker recorded for `call`, in the callee's
+    /// parameter order and as this instance reads them: `reflect.fields<T>()`
+    /// in an instance at `T = Point` gives `[Point]`.
+    pub fn call_types(&self, call: NodeId) -> Vec<Type> {
+        let bindings = match &self.node_types.instance {
+            Some((inst, _)) => inst.call_type_args(call),
+            None => self.typed.and_then(|t| t.call_type_args.get(&call).cloned()),
+        };
+        bindings.unwrap_or_default().into_iter().map(|b| b.ty).collect()
+    }
+
     /// What a call written as `f(…)` runs, at this instance: a function by
     /// its declaration, or a module's function imported bare (`sleep(d)`
     /// after `import time.sleep`), or a native module function by its runtime
@@ -2085,7 +2096,7 @@ impl<'a> MirContext<'a> {
             Type::String | Type::Bytes => MirType::Buffer,
             Type::Never => MirType::Void,
             Type::Len(_) => unreachable!("a length is a type argument, never a value's type"),
-            Type::InterfaceObject { interface_name, decl } => MirType::InterfaceObject {
+            Type::InterfaceObject { interface_name, decl, .. } => MirType::InterfaceObject {
                 interface_name: self.type_defs.interface_symbol(interface_name, *decl),
             },
             // Named types — look up in struct/enum layouts by name
@@ -2835,28 +2846,6 @@ impl<'a> MirLowerer<'a> {
     /// function value, a builtin, and a call the checker has no target for.
     fn callee_sig(&self, call: rask_ast::NodeId) -> Option<&FuncSig> {
         self.signature(&self.ctx.call_symbol(call)?)
-    }
-
-    /// A type the body writes, as the instance being lowered reads it: its
-    /// own type parameters (and their `T.Out` projections) replaced by what
-    /// they stand for. Every instance shares the body's written types, so this
-    /// is where `reflect.fields<T>()` becomes `reflect.fields<Point>()`.
-    pub(crate) fn written_in_instance(&self, ty: &TypeExpr) -> TypeExpr {
-        let Some((bindings, projections)) = self.ctx.instance_args else { return ty.clone() };
-        let render = |t: &Type| self.ctx.type_defs.resolve_type_names(t).to_type_expr();
-        let projected = if projections.is_empty() {
-            ty.clone()
-        } else {
-            ty.substitute_projections(&|head, tail| {
-                projections.get(&(head.to_string(), tail.to_string())).map(render)
-            })
-        };
-        projected.substitute(&|name| bindings.iter().find(|b| b.param == name).map(|b| render(&b.ty)))
-    }
-
-    /// `written_in_instance` over a call's written type arguments.
-    pub(crate) fn checked_type_args(&self, written: &Option<Vec<TypeExpr>>) -> Option<Vec<TypeExpr>> {
-        written.as_ref().map(|w| w.iter().map(|t| self.written_in_instance(t)).collect())
     }
 
     /// The checker's type for `node`, as MIR. `what` names the node for the
@@ -5848,7 +5837,7 @@ impl<'a> MirLowerer<'a> {
                 // carries a vtable half that nothing downstream can recover once the
                 // binding has been typed as a plain scalar.
                 _ => {
-                    if let Some(Type::InterfaceObject { interface_name, decl }) = self.vec_elem_raw_type(&ty) {
+                    if let Some(Type::InterfaceObject { interface_name, decl, .. }) = self.vec_elem_raw_type(&ty) {
                         return Some(MirType::InterfaceObject {
                             interface_name: self.ctx.type_defs.interface_symbol(interface_name, *decl),
                         });
@@ -7133,7 +7122,7 @@ impl<'a> MirLowerer<'a> {
             }
             // Literals — no free variables
             ExprKind::Int(..) | ExprKind::Float(..) | ExprKind::String(..)
-            | ExprKind::StringInterp(..) | ExprKind::Bytes(..)
+            | ExprKind::StringInterp(..) | ExprKind::Bytes(..) | ExprKind::EmbedFile { .. }
             | ExprKind::Char(..) | ExprKind::Bool(..) | ExprKind::None | ExprKind::GenericName { .. } => {}
         }
     }

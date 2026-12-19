@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A BufferedReader is plain data, so it moves into a task like any value
+// (#1893: its buffer used to be a task-local Shared, refused by E0346).
+import io.{Buffer, BufferedReader}
+
+func bytes_of(s: string) -> Vec<u8> {
+    mut out: Vec<u8> = Vec.new()
+    for b in s.bytes() {
+        out.push(b)
+    }
+    return out
+}
+
+func count_lines(take lines: BufferedReader<Buffer>) -> i32 {
+    mut n = 0
+    for line in lines.lines() {
+        let _ = line!
+        n += 1
+    }
+    return n
+}
+
+test "a BufferedReader built outside a task moves into it" {
+    let lines = BufferedReader.new(Buffer.from(bytes_of("a\nb\nc\n")))
+    using Multitasking {
+        let reader = spawn { count_lines(lines) }
+        assert reader.join()! == 3
+    }
+}

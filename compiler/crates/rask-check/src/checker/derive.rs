@@ -549,13 +549,20 @@ impl TypeChecker {
                         if !named.args().is_empty() {
                             name_self(&mut imp);
                         }
+                        // A stdlib type's bodies name its variants the way
+                        // the stdlib does: `Color.Red` in `terminal.Color`'s
+                        // `eq` is the stdlib's `Color`, whatever the program
+                        // calls `Color`.
                         let outer = self.current_self_type.replace(Type::Named(id));
+                        let outer_mode = self.types.stdlib_mode;
+                        self.types.stdlib_mode = matches!(self.types.declared_by(id), TypeOwner::Stdlib);
                         let params = super::declarations::header_type_params(&imp, &self.types);
                         self.with_type_params(params, |this| {
                             for m in &imp.methods {
                                 this.check_fn(m);
                             }
                         });
+                        self.types.stdlib_mode = outer_mode;
                         self.current_self_type = outer;
                         name_self(&mut imp);
                         Decl { id: decl.id, kind: DeclKind::Impl(imp), span: decl.span }
@@ -1271,7 +1278,7 @@ impl TypeChecker {
     }
 
     fn written(&self, ty: &Type) -> TypeExpr {
-        self.types.resolve_type_names(ty).to_type_expr()
+        self.types.written(ty)
     }
 
     fn expr(&mut self, kind: ExprKind) -> Expr {

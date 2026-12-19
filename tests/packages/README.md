@@ -25,12 +25,15 @@ links and then prints the wrong number.
 | `method-export/` | calling a method on an exported struct | #1124 |
 | `vec-return/` | a function returning `Vec<T>` | #1125 |
 | `enum-export/` | `import libpkg.SomeEnum` | #1126 |
+| `build-script-context/` | `build.rk` reads `ctx.target`, `ctx.profile`, `ctx.features`, then `compile_c(CompileOptions(...))` with a glob, an include directory and flags, and a `step` with a `tool` | green |
+| `build-script-rust/` | `build.rk` calls `compile_rust` on a staticlib crate and links it (needs `cargo`) | green |
 | `named-args/` | named arguments in declaration order on a library function and method | green |
 | `named-args-any-order/` | a library function called with its labels in a different order than declared, through the namespace and through an import | green |
 | `package-method/` | a dependency's method without `public`, rejected with E0413 | green (#1417) |
 | `default-features/` | `default: true` features reaching `cfg.features`, and a dependency's own `comptime if` | green (#1420) |
 | `variant-named-like-type/` | a variant spelled like the library's own struct, matched as `Circle(r)` on the enum and on the struct | green (#2119) |
 | `reflected-construction/` | a library's `T(comptime for …)` building the app's type: package-visible fields written from outside the package, `private` and `@no_serialize` ones left to their defaults | green |
+| `embed-file/` | `@embed_file` in the app and in a dependency, each relative to its own package root | green (#1890) |
 
 Five of the six are the same root: `check_package` flattens a dependency's public
 declarations into the root's and renames each through `prefix_decl`, which renames

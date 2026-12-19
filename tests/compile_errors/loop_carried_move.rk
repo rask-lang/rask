@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A value moved inside a loop is gone on the next pass. Capturing it in a
+// spawned closure is a use like any other, so each pass needs its own copy
+// (#1726).
+
+func main() {
+    using Multitasking {
+        let (tx, rx) = Channel<i64>.buffered(4)
+        for i in 0..3 {
+            spawn { try tx.send(i) }.detach()   // ERROR: moved on one pass, used on the next [E0813]
+        }
+        println("{rx.receive()!}")
+    }
+}
