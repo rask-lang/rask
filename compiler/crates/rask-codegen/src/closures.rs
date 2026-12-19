@@ -15,6 +15,9 @@
 //! - `heap: true`  → rask_alloc (escaping closures: returned, stored, spawned)
 //! - `heap: false` → stack slot (non-escaping: used locally via ClosureCall)
 
+use rask_mono::runtime_abi::{
+    RASK_CLOSURE_ALIGN_SHIFT, RASK_CLOSURE_HEADER_WORDS, RASK_CLOSURE_TASK_BOUND,
+};
 use cranelift::prelude::*;
 use cranelift_codegen::ir::{FuncRef, InstBuilder, MemFlags, StackSlotData, StackSlotKind};
 use cranelift_frontend::FunctionBuilder;
@@ -85,11 +88,12 @@ impl ClosureEnvLayout {
     }
 }
 
-/// Header words in front of every closure value: block size, the owned-entry
-/// list, its length, and flags (`rask_closure_alloc` in alloc.c).
-pub const CLOSURE_HEADER_BYTES: i64 = 32;
-const CLOSURE_HEAP: i64 = 2;
-const CLOSURE_ALIGN_SHIFT: i64 = 8;
+/// The header in front of every closure value (`RASK_CLOSURE_HEADER_WORDS`).
+const CLOSURE_HEADER_BYTES: i64 = RASK_CLOSURE_HEADER_WORDS * 8;
+
+fn closure_flags(task_bound: bool) -> i64 {
+    if task_bound { RASK_CLOSURE_TASK_BOUND } else { 0 }
+}
 
 /// Heap-allocate a closure: `[header | func_ptr | captures...]`.
 ///
@@ -112,7 +116,7 @@ pub fn allocate_closure_heap(
     let total_size = 8 + layout.size as i64;
 
     let size_val = builder.ins().iconst(types::I64, total_size);
-    let flags = builder.ins().iconst(types::I64, task_bound as i64);
+    let flags = builder.ins().iconst(types::I64, closure_flags(task_bound));
     let align = builder.ins().iconst(types::I64, i64::from(layout.align));
     let call_inst = builder.ins().call(alloc_func, &[size_val, entries, count, flags, align]);
     let closure_ptr = builder.inst_results(call_inst)[0];
@@ -162,9 +166,8 @@ pub fn allocate_closure_stack(
     let log2 = i64::from(layout.align.max(1).trailing_zeros());
     let flags = builder.ins().iconst(
         types::I64,
-        (task_bound as i64) | (log2 << CLOSURE_ALIGN_SHIFT),
+        closure_flags(task_bound) | (log2 << RASK_CLOSURE_ALIGN_SHIFT),
     );
-    debug_assert_eq!((task_bound as i64) & CLOSURE_HEAP, 0);
     let header = -(CLOSURE_HEADER_BYTES as i32);
     builder.ins().store(MemFlags::new(), block, closure_ptr, header);
     builder.ins().store(MemFlags::new(), entries, closure_ptr, header + 8);
