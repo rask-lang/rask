@@ -137,6 +137,11 @@ pub struct Monomorphizer<'a> {
     pub claim_generators: HashMap<String, String>,
     /// Type -> how it decodes through its own `decode` (`queue_decode_defaults`).
     pub custom_decodes: HashMap<String, crate::CustomDecodeFn>,
+    /// Each generic instance a decode builds (`queue_decode_defaults`). The
+    /// decoder fills `Outer<string>`'s `kids: Vec<Pair<T>>` with
+    /// `Pair<string>`s that no expression names, so nothing else would give
+    /// that instance a layout.
+    pub decoded_instances: Vec<(rask_types::TypeId, Vec<Type>)>,
     /// Type -> its `__encode_json` (`queue_custom_encodes`).
     pub custom_encodes: HashMap<String, String>,
     /// Node ids handed out to instantiated copies. Starts above every id the
@@ -424,6 +429,7 @@ impl<'a> Monomorphizer<'a> {
             decode_defaults: HashMap::new(),
             claim_generators: HashMap::new(),
             custom_decodes: HashMap::new(),
+            decoded_instances: Vec::new(),
             custom_encodes: HashMap::new(),
             in_test_body: false,
             records: crate::InstanceCalls::default(),
@@ -1161,11 +1167,11 @@ impl<'a> Monomorphizer<'a> {
         self.queue_decode_defaults(&ok, &mut HashSet::new());
     }
 
-    fn queue_decode_defaults(&mut self, ty: &Type, seen: &mut HashSet<rask_types::TypeId>) {
+    fn queue_decode_defaults(&mut self, ty: &Type, seen: &mut HashSet<Type>) {
         let Some(typed) = self.typed else { return };
         match ty {
             Type::Named(id) => {
-                if !seen.insert(*id) {
+                if !seen.insert(ty.clone()) {
                     return;
                 }
                 // A type that builds itself is built by its `generate`, and
@@ -1203,6 +1209,12 @@ impl<'a> Monomorphizer<'a> {
                         }
                         return;
                     }
+                    // A nominal type is built as its underlying type.
+                    Some(rask_types::TypeDef::NominalAlias { underlying, .. }) => {
+                        let underlying = underlying.clone();
+                        self.queue_decode_defaults(&underlying, seen);
+                        return;
+                    }
                     _ => return,
                 };
                 for (field, field_ty) in fields {
@@ -1223,11 +1235,35 @@ impl<'a> Monomorphizer<'a> {
                     self.queue_decode_defaults(&Type::Named(id), seen);
                 }
             }
-            Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
-                for arg in args {
-                    if let rask_types::GenericArg::Type(t) = arg {
-                        self.queue_decode_defaults(t, seen);
-                    }
+            Type::Generic { base, args } => {
+                if !seen.insert(ty.clone()) {
+                    return;
+                }
+                for rask_types::GenericArg::Type(t) in args {
+                    self.queue_decode_defaults(t, seen);
+                }
+                // A program's generic struct or enum: its fields at these
+                // arguments are built too.
+                let Some(def) = typed.types.get(*base) else { return };
+                let params = def.type_params();
+                if params.is_empty() || params.len() != args.len() || typed.types.declared_by_stdlib(*base) {
+                    return;
+                }
+                let arg_tys: Vec<Type> = args.iter().map(|rask_types::GenericArg::Type(t)| t.as_ref().clone()).collect();
+                let subst: HashMap<String, Type> = params.iter().cloned().zip(arg_tys.iter().cloned()).collect();
+                let held: Vec<Type> = match def {
+                    rask_types::TypeDef::Struct { fields, .. } => fields.iter().map(|(_, t)| t.clone()).collect(),
+                    rask_types::TypeDef::Enum { variants, .. } => variants.iter().flat_map(|(_, p)| p.iter().cloned()).collect(),
+                    _ => return,
+                };
+                self.decoded_instances.push((*base, arg_tys));
+                for t in held {
+                    self.queue_decode_defaults(&rask_check::substitute_type(&t, &subst), seen);
+                }
+            }
+            Type::UnresolvedGeneric { args, .. } => {
+                for rask_types::GenericArg::Type(t) in args {
+                    self.queue_decode_defaults(t, seen);
                 }
             }
             // A claim builds either side of a `T or E`.

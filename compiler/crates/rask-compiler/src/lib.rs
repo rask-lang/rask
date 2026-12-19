@@ -1390,13 +1390,18 @@ fn check_package_scoped(
         pkg_ctx.all_decls.extend(rounds.library_copies().iter().cloned());
 
         // --- Typecheck (lenient — always returns TypedProgram + errors) ---
-        let (typed, type_errors) =
+        let (mut typed, type_errors) =
             rask_check::typecheck(
                 resolved,
                 &mut pkg_ctx.all_decls,
                 &rounds.operator_calls,
                 config.cfg.target(),
             );
+        // The names a dependency's types were declared with, before a
+        // template copy spells one for reflection (`Cat`, not `Cat_libpkg`).
+        typed.types.record_declared_names(
+            exports.values().flat_map(|m| m.iter().map(|(declared, merged)| (merged.clone(), declared.clone()))),
+        );
         diags.extend(written.type_diagnostics(&type_errors));
         if diags[round_start..].iter().any(|d| matches!(d.severity, Severity::Error)) {
             break typed;
@@ -1446,9 +1451,6 @@ fn check_package_scoped(
         return PipelineOutput::fail_with_sources(diags, source_files);
     }
 
-    typed.types.record_declared_names(
-        exports.values().flat_map(|m| m.iter().map(|(declared, merged)| (merged.clone(), declared.clone()))),
-    );
     PipelineOutput::ok_with_sources(
         CheckResult {
             typed,

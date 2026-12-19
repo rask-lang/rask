@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Reflection names a dependency's type the way it was declared (#2367).
+//
+// A dependency's `Cat` is filed as `Cat_libpkg` when the packages merge. The
+// names it was declared with were recorded only after templates had been
+// written out, so `f.type_name` in a `comptime for` copy said `Cat_libpkg`
+// while `reflect.name_of` said `Cat`.
+import std.reflect
+import libpkg
+
+struct Holder<T> {
+    item: T
+    many: Vec<T>
+}
+
+func fields<T>() -> string {
+    mut out = ""
+    comptime for f in reflect.fields<T>() {
+        out = "{out}{f.name}:{f.type_name} "
+    }
+    return out
+}
+
+func main() {
+    println(fields<Holder<libpkg.Cat>>())
+    println(fields<Holder<libpkg.Pet>>())
+    println(reflect.name_of<libpkg.Cat>())
+}
