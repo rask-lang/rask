@@ -114,6 +114,21 @@ runtime_constants! {
     /// clone above all, record its own edges (#1972).
     RASK_OWNED_ELEM_LINK = 10;
 
+    /// A closure value is a function pointer with its environment after it,
+    /// and these words in front: block size, owned-entry list, its length,
+    /// flags (`rask_closure_alloc` in alloc.c). Codegen writes the same
+    /// header for a closure on the stack.
+    RASK_CLOSURE_HEADER_WORDS = 4;
+    /// Flag bits: it captured a link or a `Local` box, which `spawn` refuses
+    /// (#1356); and the block is a heap one, clear for a stack closure.
+    RASK_CLOSURE_TASK_BOUND = 1;
+    RASK_CLOSURE_HEAP = 2;
+    /// Where the flags word keeps the environment's alignment, as a power of
+    /// two, and the lead padding an over-aligned heap environment slid the
+    /// header up by.
+    RASK_CLOSURE_ALIGN_SHIFT = 8;
+    RASK_CLOSURE_LEAD_SHIFT = 32;
+
     /// Word indexes into a vtable (`rask_mir::vtable_layout`): the concrete
     /// value's size and alignment, which size an interface box's block, and
     /// what the value owns, as an owned-entry list and its length (null and 0

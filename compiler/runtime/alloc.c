@@ -360,38 +360,34 @@ void *rask_realloc_aligned(void *ptr, int64_t old_size, int64_t new_size, int64_
 // padding an over-aligned heap environment slid the header up by. A stack
 // closure has no lead: the frame placed it aligned.
 
-#define CLOSURE_HEADER_WORDS 4
-#define CLOSURE_LEAD_SHIFT 32
-#define CLOSURE_ALIGN_SHIFT 8
-
 static int64_t *closure_header(const void *ptr) {
-    return ((int64_t *)ptr) - CLOSURE_HEADER_WORDS;
+    return ((int64_t *)ptr) - RASK_CLOSURE_HEADER_WORDS;
 }
 
 static int64_t *closure_block_start(int64_t *base) {
-    return (int64_t *)((char *)base - (int64_t)((uint64_t)base[3] >> CLOSURE_LEAD_SHIFT));
+    return (int64_t *)((char *)base - (int64_t)((uint64_t)base[3] >> RASK_CLOSURE_LEAD_SHIFT));
 }
 
 void *rask_closure_alloc(int64_t block_size, const int32_t *entries, int64_t count,
                          int64_t flags, int64_t env_align) {
     // The environment starts one word past the closure value.
-    int64_t env_at = (CLOSURE_HEADER_WORDS + 1) * 8;
+    int64_t env_at = (RASK_CLOSURE_HEADER_WORDS + 1) * 8;
     int64_t lead = 0;
     if (env_align > 8) {
         lead = ((env_at + env_align - 1) & ~(env_align - 1)) - env_at;
     }
     int64_t log2 = 0;
     while ((INT64_C(1) << log2) < env_align) log2++;
-    int64_t total = lead + block_size + CLOSURE_HEADER_WORDS * 8;
+    int64_t total = lead + block_size + RASK_CLOSURE_HEADER_WORDS * 8;
     char *start = (char *)rask_alloc_aligned(total, env_align);
     int64_t *base = (int64_t *)(start + lead);
     base[0] = total;
     base[1] = (int64_t)(intptr_t)entries;
     base[2] = entries ? count : 0;
-    base[3] = (int64_t)(((uint64_t)lead << CLOSURE_LEAD_SHIFT)
-                        | (uint64_t)(log2 << CLOSURE_ALIGN_SHIFT)
+    base[3] = (int64_t)(((uint64_t)lead << RASK_CLOSURE_LEAD_SHIFT)
+                        | (uint64_t)(log2 << RASK_CLOSURE_ALIGN_SHIFT)
                         | (uint32_t)(flags | RASK_CLOSURE_HEAP));
-    return (void *)(base + CLOSURE_HEADER_WORDS);
+    return (void *)(base + RASK_CLOSURE_HEADER_WORDS);
 }
 
 int rask_closure_task_bound(const void *ptr) {
@@ -432,9 +428,9 @@ void *rask_closure_clone(const void *ptr) {
     if (!ptr) return NULL;
     int64_t *base = closure_header(ptr);
     uint64_t flags = (uint64_t)base[3];
-    int64_t lead = (int64_t)(flags >> CLOSURE_LEAD_SHIFT);
-    int64_t align = INT64_C(1) << ((flags >> CLOSURE_ALIGN_SHIFT) & 0xff);
-    int64_t block_size = base[0] - lead - CLOSURE_HEADER_WORDS * 8;
+    int64_t lead = (int64_t)(flags >> RASK_CLOSURE_LEAD_SHIFT);
+    int64_t align = INT64_C(1) << ((flags >> RASK_CLOSURE_ALIGN_SHIFT) & 0xff);
+    int64_t block_size = base[0] - lead - RASK_CLOSURE_HEADER_WORDS * 8;
     const int32_t *entries = (const int32_t *)(intptr_t)base[1];
     void *copy = rask_closure_alloc(block_size, entries, base[2],
                                     (int64_t)(flags & RASK_CLOSURE_TASK_BOUND), align);

@@ -691,7 +691,7 @@ impl<'a> MirLowerer<'a> {
             match &arm.kind {
                 SelectArmKind::Recv { channel, binding } => {
                     let (rx, _) = self.lower_expr(channel)?;
-                    let elem = self.channel_elem_type(channel);
+                    let elem = self.channel_elem_type(channel)?;
                     // One-element array so the buffer is a real stack slot the
                     // runtime can write into; a scalar local would spill to a
                     // fresh slot per `Ref` and lose the value.
@@ -703,7 +703,7 @@ impl<'a> MirLowerer<'a> {
                 }
                 SelectArmKind::Send { channel, value } => {
                     let (tx, _) = self.lower_expr(channel)?;
-                    let elem = self.channel_elem_type(channel);
+                    let elem = self.channel_elem_type(channel)?;
                     // The channel cuts a rack in it as it takes it (RK24);
                     // the caller's local links into it die at the probe.
                     let leaves = self
@@ -1058,16 +1058,16 @@ impl<'a> MirLowerer<'a> {
         self.store_wrapper_payload(result, &result_ty, val, ty);
     }
 
-    /// Element type behind a `Receiver<T>` expression, defaulting to a word.
-    fn channel_elem_type(&self, channel: &Expr) -> MirType {
-        let args = match self.ctx.lookup_raw_type(channel.id).as_deref() {
-            Some(rask_types::Type::UnresolvedGeneric { args, .. }) => args.clone(),
-            Some(rask_types::Type::Generic { args, .. }) => args.clone(),
-            _ => return MirType::I64,
-        };
-        match args.first() {
-            Some(rask_types::GenericArg::Type(t)) => self.ctx.type_to_mir(t),
-            _ => MirType::I64,
+    /// Element type behind a channel expression, from its checked
+    /// `Receiver<T>` or `Sender<T>`.
+    fn channel_elem_type(&self, channel: &Expr) -> Result<MirType, LoweringError> {
+        let ty = self.ctx.lookup_raw_type(channel.id);
+        match ty.as_deref() {
+            Some(rask_types::Type::Generic { args, .. } | rask_types::Type::UnresolvedGeneric { args, .. }) => match args.first() {
+                Some(rask_types::GenericArg::Type(t)) if !matches!(**t, rask_types::Type::Var(_)) => Ok(self.ctx.type_to_mir(t)),
+                _ => Err(LoweringError::no_checked_type("channel's element")),
+            },
+            _ => Err(LoweringError::no_checked_type("channel")),
         }
     }
 }

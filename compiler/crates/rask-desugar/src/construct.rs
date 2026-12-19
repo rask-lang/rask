@@ -346,7 +346,7 @@ impl Construct<'_> {
                 },
             }
         }
-        ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, reflected: Vec::new() }
+        ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared: None, reflected: Vec::new() }
     }
 
     /// After reporting a value with no field name, carry on as if it filled

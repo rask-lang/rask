@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A `comptime for` copy of a generic function builds and calls its type
+// argument by declaration, not by spelling (#2369).
+//
+// `T(…)` and `T.make()` in the copy used to be written back as the type's
+// name and looked up again. `blank<fs.DirEntry>()` beside the program's own
+// `DirEntry` built the program's: "no field `name` on type `DirEntry`".
+import std.reflect
+import fs
+
+struct DirEntry {
+    count: i64
+}
+
+interface Make {
+    func make() -> Self
+}
+
+struct Point {
+    x: i64
+    y: i64
+}
+
+Point implements Make {
+    func make() -> Point {
+        return Point(x: 1, y: 2)
+    }
+}
+
+type Money = i64 implements Numeric
+
+func blank<T>() -> T {
+    return T(comptime for f in reflect.fields<T>() { (f.name): "" })
+}
+
+func made<T: Make>() -> string {
+    let v = T.make()
+    mut out = ""
+    comptime for f in reflect.fields<T>() {
+        out = "{out}{f.name}={v.(f.name)} "
+    }
+    return out
+}
+
+func zeros<T: Numeric>() -> usize {
+    mut items = Vec<T>.new()
+    comptime for f in reflect.fields<Point>() {
+        items.push(T.zero())
+    }
+    return items.len()
+}
+
+test "a stdlib type beside a program type of the same name" {
+    let e: fs.DirEntry = blank<fs.DirEntry>()
+    assert "[{e.name}][{e.path}]" == "[][]"
+    assert DirEntry(count: 1).count == 1
+}
+
+test "a static method through an interface bound" {
+    assert made<Point>() == "x=1 y=2 "
+}
+
+test "a generic stdlib type and a newtype's static method" {
+    assert zeros<Money>() == 2
+    assert zeros<i64>() == 2
+}

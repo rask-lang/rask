@@ -472,6 +472,7 @@ impl TypeChecker {
     pub(super) fn build_owner_pattern_subst(
         &self,
         patterns: &[TypeExpr],
+        params: &[String],
         args: &[GenericArg],
     ) -> HashMap<String, Type> {
         let mut subst = HashMap::new();
@@ -482,7 +483,7 @@ impl TypeChecker {
                 subst.extend(
                     bound
                         .into_iter()
-                        .filter(|(name, _)| rask_ast::type_params::is_type_param_name(name)),
+                        .filter(|(name, _)| params.iter().any(|p| p == name)),
                 );
             }
         }
@@ -671,14 +672,14 @@ impl TypeChecker {
 /// The parameter names an extend header's target argument introduces:
 /// `["K", "V"]` for `(K, V)`, `["T"]` for `T`, `["U"]` for `Sequence<U>`, and
 /// nothing for a concrete spelling like `i64`.
-pub(super) fn pattern_names(pattern: &TypeExpr) -> Vec<String> {
+pub(super) fn pattern_names(pattern: &TypeExpr, params: &[String]) -> Vec<String> {
     match pattern {
-        TypeExpr::Tuple(parts) => parts.iter().flat_map(pattern_names).collect(),
+        TypeExpr::Tuple(parts) => parts.iter().flat_map(|p| pattern_names(p, params)).collect(),
         TypeExpr::Named { args, .. } if !args.is_empty() => {
-            args.iter().flat_map(pattern_names).collect()
+            args.iter().flat_map(|p| pattern_names(p, params)).collect()
         }
         _ => match pattern.bare_name() {
-            Some(n) if rask_ast::type_params::is_type_param_name(n) => vec![n.to_string()],
+            Some(n) if params.iter().any(|p| p == n) => vec![n.to_string()],
             _ => Vec::new(),
         },
     }

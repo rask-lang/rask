@@ -1716,7 +1716,7 @@ impl TypeChecker {
                 // of the declaration `subst` borrows from.
                 let header_bound: Vec<(String, Type)> = found
                     .map(|m| {
-                        self.build_owner_pattern_subst(&m.owner_patterns, generic_args)
+                        self.build_owner_pattern_subst(&m.owner_patterns, &m.header_params, generic_args)
                             .into_iter()
                             .collect()
                     })
@@ -3721,7 +3721,7 @@ impl TypeChecker {
     fn header_has_shape(sig: &MethodSig) -> bool {
         sig.owner_patterns.iter().any(|p| match p {
             TypeExpr::Named { path, args } if args.is_empty() && path.len() == 1 => {
-                !rask_ast::type_params::is_type_param_name(&path[0])
+                !sig.header_params.iter().any(|p| *p == path[0])
             }
             _ => true,
         })

@@ -390,7 +390,7 @@ impl DefaultDesugarer {
             // Terminals
             ExprKind::Int(_, _) | ExprKind::Float(_, _) | ExprKind::String(_)
             | ExprKind::StringInterp(_) | ExprKind::Bytes(_) | ExprKind::EmbedFile { .. } | ExprKind::Char(_) | ExprKind::Bool(_)
-            | ExprKind::Ident(_) | ExprKind::GenericName { .. } | ExprKind::None => {}
+            | ExprKind::Ident(_) | ExprKind::GenericName { .. } | ExprKind::Type(_) | ExprKind::None => {}
         }
     }
 
@@ -525,6 +525,7 @@ mod tests {
                 fields: vec![FieldInit { name: "host".to_string(), value: str_expr("x") }],
                 spread: None,
                 comptime_fields: vec![],
+                declared: None,
                 reflected: vec![],
             },
             span: sp(),
@@ -588,6 +589,7 @@ mod tests {
                 fields: vec![],
                 spread: Some(Box::new(Expr { id: NodeId(0), kind: ExprKind::Ident("base".to_string()), span: sp() })),
                 comptime_fields: vec![],
+                declared: None,
                 reflected: vec![],
             },
             span: sp(),

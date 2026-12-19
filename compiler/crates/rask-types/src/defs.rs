@@ -355,6 +355,11 @@ pub struct MethodSig {
     /// Empty for a method with no generic receiver, and for the derived and
     /// interface-supplied signatures, which have no header to read.
     pub owner_patterns: Vec<rask_ast::ty::TypeExpr>,
+    /// Which words in `owner_patterns` are the block's type parameters, as
+    /// the block declares them: `["Inner"]` for `extend Holder<Inner>` on a
+    /// `struct Holder<Inner>`, nothing for `extend Holder<i64>`. A leaf not
+    /// listed is a concrete type the receiver's argument has to be.
+    pub header_params: Vec<String>,
     /// The block's `where` clause, as (receiver parameter, bounds). It covers
     /// every method in the block (type.generics/CC3), so a call on a receiver
     /// whose argument doesn't meet it is an error: `sort` lives in

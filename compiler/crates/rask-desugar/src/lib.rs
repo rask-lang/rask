@@ -1029,7 +1029,7 @@ impl Desugarer {
             | ExprKind::Float(_, _)
             | ExprKind::Char(_)
             | ExprKind::Bool(_)
-            | ExprKind::Ident(_) | ExprKind::GenericName { .. }
+            | ExprKind::Ident(_) | ExprKind::GenericName { .. } | ExprKind::Type(_)
             | ExprKind::None
             | ExprKind::Bytes(_)
             | ExprKind::EmbedFile { .. }

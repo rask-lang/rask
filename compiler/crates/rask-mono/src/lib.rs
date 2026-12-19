@@ -994,6 +994,7 @@ pub fn monomorphize(
             }
         }
     }
+    reached.extend(mono.decoded_instances.iter().cloned());
     held_inline_instances(&program.types, &mut reached);
 
     // Declared and instance layouts in one dependency order, the declared ones

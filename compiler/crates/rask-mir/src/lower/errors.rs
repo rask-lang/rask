@@ -551,8 +551,8 @@ impl<'a> MirLowerer<'a> {
                 loop {
                     match &expr.kind {
                         ExprKind::MethodCall { object, .. } => {
-                            if let Some(mod_name) = object.name() {
-                                if super::is_type_constructor_name(mod_name) {
+                            if object.name().is_some() {
+                                if self.ctx.names_a_type(object.id) || self.ctx.names_a_module(object.id) {
                                     let ret = self.declared_call_ret(expr)?;
                                     return match ret {
                                         MirType::Result { ok, .. } => Some(*ok),
