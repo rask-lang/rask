@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `reduce` with a function value instead of a closure written in place. It
+// used to reach codegen as a call to `Vec_reduce`, which nothing emits.
+
+struct Word {
+    text: string
+    marks: Vec<i64>
+}
+
+func word(text: string) -> Word {
+    return Word(text: text, marks: Vec.from([1, 2]))
+}
+
+/// Keeps the longer word; the other one is dropped here.
+func longer(take a: Word, take b: Word) -> Word {
+    if b.text.len() > a.text.len() {
+        return b
+    }
+    return a
+}
+
+test "a closure held in a variable reduces numbers" {
+    let v = Vec.from([1, 2, 3])
+    let add = |a, b| a + b
+    assert v.reduce(add)! == 6
+    assert v.filter(|x| x > 1).reduce(add)! == 5
+}
+
+test "a named function that takes its arguments reduces owned values" {
+    mut words = Vec.from([word("ab"), word("abcd"), word("abc")])
+    let best = words.take_all().reduce(longer)!
+    assert best.text == "abcd"
+    assert best.marks.len() == 2
+    assert words.len() == 0
+}
+
+test "a closure variable that joins strings" {
+    let words = Vec.from(["a", "b", "c"])
+    let join = |a, b| "{a}{b}"
+    assert words.reduce(join)! == "abc"
+}
+
+test "an empty source reduces to none" {
+    let v: Vec<i64> = Vec.new()
+    let add = |a, b| a + b
+    assert v.reduce(add) is none
+}
