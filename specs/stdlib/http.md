@@ -223,13 +223,20 @@ func main() -> void or Error {
 
 | Rule | Description |
 |------|-------------|
-| **S4: serve** | `http.serve(addr, handler)` — one-line server for simple cases. Spawns a green task per request, each with its own `.clone()` of `handler` (`mem.closures/CV2`), so a handler that writes what it carried is an error at the call (`conc.async/B4`): state shared across requests is a `Shared<T>`. The clone copies what the handler carried, so large read-only state goes in a `Shared` too, which clones as a reference. Requires `using Multitasking`. A failed `listen` is returned as is; a failed `accept` drops that connection and serving goes on, except a cancel (`conc.async/CN3`), which ends `serve` with `HttpError.Io(IoError.Cancelled)` after closing the listener |
+| **S4: serve** | `http.serve(addr, handler)` — one-line server for simple cases, the same as `http.listen(addr)` then `server.serve(handler)`. The method form serves a server already bound, so one that listened on port `0` can read `local_addr()` before serving; binding again from the address alone leaves a gap where another process can take the port. Spawns a green task per request, each with its own `.clone()` of `handler` (`mem.closures/CV2`), so a handler that writes what it carried is an error at the call (`conc.async/B4`): state shared across requests is a `Shared<T>`. The clone copies what the handler carried, so large read-only state goes in a `Shared` too, which clones as a reference. Requires `using Multitasking`. A failed `listen` is returned as is; a failed `accept` drops that connection and serving goes on, except a cancel (`conc.async/CN3`), which ends `serve` with `HttpError.Io(IoError.Cancelled)` after closing the listener |
 
 <!-- surface -->
 ```rask
 extend http {
     func serve(
         addr: string
+        take handler: func(Request) -> Response
+    ) -> void or HttpError
+}
+
+extend HttpServer {
+    func serve(
+        take self
         take handler: func(Request) -> Response
     ) -> void or HttpError
 }
