@@ -454,7 +454,7 @@ impl<'a> Known<'a> {
         use rask_check::reflect::ReflectAnswer;
         match &e.kind {
             ExprKind::Ident(n) => self.consts.get(n).cloned(),
-            ExprKind::Field { object, field } if object.name().is_some() || matches!(object.kind, ExprKind::Field { .. }) => {
+            ExprKind::Field { object, field, .. } if object.name().is_some() || matches!(object.kind, ExprKind::Field { .. }) => {
                 self.variant(e, field)
             }
             ExprKind::MethodCall { .. } | ExprKind::Call { .. } => {
@@ -1062,7 +1062,7 @@ impl Rewrite for PayloadLoops<'_, '_, '_> {
                 out.push(stmt);
                 continue;
             };
-            let over_payload = matches!(&iter.kind, ExprKind::Field { object, field }
+            let over_payload = matches!(&iter.kind, ExprKind::Field { object, field, .. }
                 if field == "fields" && matches!(&object.kind, ExprKind::Ident(n) if n == self.variant));
             if !over_payload {
                 out.push(stmt);
@@ -1080,8 +1080,8 @@ impl Rewrite for PayloadLoops<'_, '_, '_> {
 fn wire_kind_expr(kind: rask_check::reflect::WireKind, at: &Expr) -> ExprKind {
     let node = |kind: ExprKind| Box::new(Expr { id: at.id, kind, span: at.span });
     let module = node(ExprKind::Ident("reflect".to_string()));
-    let ty = node(ExprKind::Field { object: module, field: "WireKind".to_string() });
-    ExprKind::Field { object: ty, field: kind.variant().to_string() }
+    let ty = node(ExprKind::Field { object: module, field: "WireKind".to_string(), reflected: false });
+    ExprKind::Field { object: ty, field: kind.variant().to_string(), reflected: false }
 }
 
 /// A payload field as a field of the variant: it has no visibility or wire
@@ -1256,12 +1256,12 @@ impl Rewrite for ItemFacts<'_> {
             },
             // `v.(f.name)` is `v.p`.
             ExprKind::DynamicField { object, field_expr } => match (&field_expr.kind, self.it) {
-                (ExprKind::Field { object: item, field }, Item::Field(fact, _)) if self.is_item(item) && field == "name" => {
-                    Some(ExprKind::Field { object: object.clone(), field: fact.name.clone() })
+                (ExprKind::Field { object: item, field, .. }, Item::Field(fact, _)) if self.is_item(item) && field == "name" => {
+                    Some(ExprKind::Field { object: object.clone(), field: fact.name.clone(), reflected: true })
                 }
                 _ => None,
             },
-            ExprKind::Field { object, field } if self.is_item(object) => self.property(field, e),
+            ExprKind::Field { object, field, .. } if self.is_item(object) => self.property(field, e),
             // The item alone, as a value: there isn't one at run time.
             ExprKind::Ident(_) if self.report && !matches!(self.it, Item::Value(_)) && self.is_item(e) => {
                 self.errors.push(ExpandError {
@@ -1273,7 +1273,7 @@ impl Rewrite for ItemFacts<'_> {
                 });
                 None
             }
-            ExprKind::Field { object, field } => self.annotation_read(object, field),
+            ExprKind::Field { object, field, .. } => self.annotation_read(object, field),
             ExprKind::MethodCall { object, method, type_args: Some(args), .. } if self.is_item(object) => {
                 match (method.as_str(), self.it) {
                     ("has", Item::Field(fact, _)) => {

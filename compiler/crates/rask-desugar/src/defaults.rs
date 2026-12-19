@@ -135,9 +135,10 @@ fn clone_expr_kind(
         ExprKind::Bool(b) => ExprKind::Bool(*b),
         ExprKind::None => ExprKind::None,
         ExprKind::Ident(n) => ExprKind::Ident(n.clone()),
-        ExprKind::Field { object, field } => ExprKind::Field {
+        ExprKind::Field { object, field, .. } => ExprKind::Field {
             object: Box::new(clone_expr_with_fresh_ids(object, fresh_id)),
             field: field.clone(),
+            reflected: false,
         },
         ExprKind::Unary { op, operand } => ExprKind::Unary {
             op: *op,
@@ -483,6 +484,7 @@ mod tests {
                     span: sp(),
                 }),
                 field: "Red".to_string(),
+                reflected: false,
             },
             span: sp(),
         }));

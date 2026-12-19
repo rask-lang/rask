@@ -475,7 +475,7 @@ impl Rewrite for ReferenceQualifier<'_> {
                     None => None,
                 }
             }
-            ExprKind::Field { object, field } => match package_binding(object) {
+            ExprKind::Field { object, field, .. } => match package_binding(object) {
                 Some(pkg) => self.resolve(pkg, field).map(|q| ExprKind::Ident(q.clone())),
                 None => None,
             },

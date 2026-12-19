@@ -3106,13 +3106,32 @@ impl ToDiagnostic for crate::TypeError {
                     )
             }
 
-            PrivateFieldAccess { ty, field, span } => {
+            FieldNotVisible { ty, field, declared_by: None, span } => {
                 Diagnostic::error(format!("field `{}` on `{}` is private", field, ty))
                     .with_code("E0396")
-                    .with_primary(*span, "private field")
-                    .with_help("private fields can only be accessed inside extend blocks for this type")
-                    .with_fix("use a public method to access this field")
-                    .with_why("private fields restrict access to the type's own extend blocks (V5)")
+                    .with_primary(*span, format!("reached from outside the methods `{}`'s own package gives it", ty))
+                    .with_fix("use a method of the type, or `..` in a pattern")
+                    .with_why(
+                        "`private` keeps a field to the type's own `extend` blocks, in the \
+                         package that declared it, so the type can hold its invariants \
+                         [type.structs/S4]",
+                    )
+            }
+
+            FieldNotVisible { ty, field, declared_by: Some(owner), span } => {
+                Diagnostic::error(format!("field `{}` on `{}` is not public", field, ty))
+                    .with_code("E0396")
+                    .with_primary(*span, format!("internal to {}", owner))
+                    .with_fix(format!(
+                        "use a public method of `{}`, or mark the field `public` where it is declared",
+                        ty
+                    ))
+                    .with_why(
+                        "a field declared without `public` belongs to the package that declared \
+                         it. Building, reading or matching on it from another package would let \
+                         that package depend on a layout its author never promised \
+                         [type.structs/S4]",
+                    )
             }
 
             PrimitiveTypeCalled { target, from, conversion, value, span } => {

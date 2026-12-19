@@ -233,7 +233,7 @@ fn callee_path(e: &Expr) -> Option<(Vec<String>, Vec<TypeExpr>)> {
         ExprKind::GenericName { name, type_args } => {
             Some((name.split('.').map(str::to_string).collect(), type_args.clone()))
         }
-        ExprKind::Field { object, field } => {
+        ExprKind::Field { object, field, .. } => {
             let (mut path, args) = callee_path(object)?;
             path.push(field.clone());
             Some((path, args))

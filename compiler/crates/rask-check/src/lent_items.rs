@@ -493,7 +493,7 @@ fn flatten_stmts<'s>(body: &'s [Stmt], out: &mut Vec<&'s Stmt>) {
 fn render_place(expr: &Expr) -> Option<String> {
     match &expr.kind {
         ExprKind::Ident(n) => Some(n.clone()),
-        ExprKind::Field { object, field } => Some(format!("{}.{}", render_place(object)?, field)),
+        ExprKind::Field { object, field, .. } => Some(format!("{}.{}", render_place(object)?, field)),
         ExprKind::Index { object, .. } => Some(format!("{}[…]", render_place(object)?)),
         _ => None,
     }
@@ -503,7 +503,7 @@ fn render_place(expr: &Expr) -> Option<String> {
 fn place_text(expr: &Expr) -> Option<String> {
     match &expr.kind {
         ExprKind::Ident(name) => Some(name.clone()),
-        ExprKind::Field { object, field } => Some(format!("{}.{}", place_text(object)?, field)),
+        ExprKind::Field { object, field, .. } => Some(format!("{}.{}", place_text(object)?, field)),
         _ => None,
     }
 }

@@ -243,19 +243,9 @@ impl TypeChecker {
                 Ok(false)
             }
             Type::Named(type_id) => {
-                // V5: check private field access
-                if let Some(TypeDef::Struct { private_fields, name, .. }) = self.types.get(*type_id) {
-                    if private_fields.contains(&field) {
-                        let is_self = self_type.as_ref()
-                            .is_some_and(|st| matches!(st, Type::Named(id) if *id == *type_id));
-                        if !is_self {
-                            return Err(TypeError::PrivateFieldAccess {
-                                ty: name.clone(),
-                                field,
-                                span,
-                            });
-                        }
-                    }
+                let inside = self.self_type_id(self_type.as_ref());
+                if let Some(e) = self.field_not_visible(*type_id, &field, inside, span) {
+                    return Err(e);
                 }
 
                 // A generic enum written without type arguments —
@@ -353,6 +343,10 @@ impl TypeChecker {
                 }
             }
             Type::Generic { base, args } => {
+                let inside = self.self_type_id(self_type.as_ref());
+                if let Some(e) = self.field_not_visible(*base, &field, inside, span) {
+                    return Err(e);
+                }
                 let result = self.types.get(*base).and_then(|def| {
                     match def {
                         TypeDef::Struct { type_params, fields, .. } => {

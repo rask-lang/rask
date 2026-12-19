@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A literal writes every field, the defaulted ones too, so a type with a
+// field this package may not name can't be built here by literal (#2372).
+// The package's own constructor is the way in.
+
+import libpkg
+import libpkg.Config
+
+func main() {
+    let ok = libpkg.default_config()
+    println("{ok.name}")
+    let c = Config(name: "mine")
+    println("{c.name}")
+    return
+}

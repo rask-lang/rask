@@ -15,3 +15,14 @@ public func fill<T>() -> T {
         }
     })
 }
+
+// Reads every field the wire form covers, the way an encoder does. `count`
+// is package-visible in the caller's package and still readable here
+// (std.encoding: only `private` limits `v.(f.name)`).
+public func show<T>(v: T) {
+    comptime for f in reflect.fields<T>() {
+        comptime if f.serialized {
+            println("read {f.name}={v.(f.name)}")
+        }
+    }
+}

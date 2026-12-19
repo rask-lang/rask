@@ -435,7 +435,7 @@ impl Interpreter {
             ExprKind::Field { .. } => {
                 let mut field_chain = Vec::new();
                 let mut current = target;
-                while let ExprKind::Field { object, field: f } = &current.kind {
+                while let ExprKind::Field { object, field: f, .. } = &current.kind {
                     field_chain.push(f.clone());
                     current = object;
                 }

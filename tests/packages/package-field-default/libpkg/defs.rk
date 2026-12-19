@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+public struct Config {
+    public name: string
+    retries: i64 = 3
+}
+
+// Inside the package a literal may leave the field to its default.
+public func default_config() -> Config {
+    return Config(name: "default")
+}

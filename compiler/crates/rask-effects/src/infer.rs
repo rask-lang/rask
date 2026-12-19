@@ -1148,6 +1148,7 @@ mod tests {
                     kind: ExprKind::Field {
                         object: Box::new(ident(obj)),
                         field: field.into(),
+                        reflected: false,
                     },
                     span: sp(),
                 }),

@@ -1971,7 +1971,7 @@ impl<'a> Printer<'a> {
                 self.format_postfix_receiver(object);
                 self.format_method_link(expr);
             }
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 self.format_postfix_receiver(object);
                 self.emit(".");
                 self.emit(field);

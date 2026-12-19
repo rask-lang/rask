@@ -497,6 +497,7 @@ impl TypeChecker {
     /// declaration. Checking one can ask for another wrapper's pair, so it
     /// drains until nothing is left.
     pub(super) fn check_pending_derived(&mut self) {
+        let outer_derived = std::mem::replace(&mut self.in_derived_body, true);
         while !self.pending_derived.is_empty() {
             let batch = std::mem::take(&mut self.pending_derived);
             for (decl, owner) in batch {
@@ -577,6 +578,7 @@ impl TypeChecker {
                 self.derived_decls.push(decl);
             }
         }
+        self.in_derived_body = outer_derived;
     }
 
     /// Settle the operator `eq` calls on wrappers, now their operand types are
@@ -1301,7 +1303,7 @@ impl TypeChecker {
     }
 
     fn field(&mut self, object: Expr, name: &str) -> Expr {
-        self.expr(ExprKind::Field { object: Box::new(object), field: name.to_string() })
+        self.expr(ExprKind::Field { object: Box::new(object), field: name.to_string(), reflected: false })
     }
 
     /// An operator in its desugared form, marked as one.

@@ -805,7 +805,7 @@ impl Desugarer {
 
         // G4: `T.SIZE` and `T.SIZE_BITS` on a `@binary` struct are numbers the
         // layout already decided.
-        if let ExprKind::Field { object, field } = &expr.kind {
+        if let ExprKind::Field { object, field, .. } = &expr.kind {
             let bits = object.name().and_then(|n| self.binary_sizes.get(n).copied());
             let value = match (bits, field.as_str()) {
                 (Some(bits), "SIZE") => Some(bits.div_ceil(8)),

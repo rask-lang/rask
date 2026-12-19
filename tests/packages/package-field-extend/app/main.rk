@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// Any package may extend a dependency's type, but its `private` fields stay
+// with the methods the declaring package wrote. An extend block here reading
+// one is rejected; the public method beside it is fine.
+
+import libpkg.Vault
+
+extend Vault {
+    func leak(self) -> i64 {
+        return self.pin
+    }
+}
+
+func main() {
+    let v = Vault.new("ana", 1234)
+    println("{v.owner} {v.opens(1234)}")
+    println("{v.leak()}")
+    return
+}

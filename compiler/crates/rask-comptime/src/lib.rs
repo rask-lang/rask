@@ -1388,7 +1388,7 @@ impl ComptimeInterpreter {
             }
 
             // Field access
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 // `Level.Low`: the checker typed the access as `Level`, and the
                 // left side names no value in scope.
                 let names_value = matches!(&object.kind, ExprKind::Ident(n) if self.env.get(n).is_some());
@@ -2337,7 +2337,7 @@ impl ComptimeInterpreter {
         }
 
         // Static method call: Type.method(args) — e.g. Vec.new()
-        if let ExprKind::Field { object, field } = &func.kind {
+        if let ExprKind::Field { object, field, .. } = &func.kind {
             if let Some(type_name) = object.name() {
                 return self.call_static_method(type_name, field, arg_values);
             }

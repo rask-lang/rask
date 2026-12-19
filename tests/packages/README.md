@@ -30,9 +30,13 @@ links and then prints the wrong number.
 | `named-args/` | named arguments in declaration order on a library function and method | green |
 | `named-args-any-order/` | a library function called with its labels in a different order than declared, through the namespace and through an import | green |
 | `package-method/` | a dependency's method without `public`, rejected with E0413 | green (#1417) |
+| `package-field/` | reading and writing a dependency's field without `public`, rejected with E0396 | green (#2372) |
+| `package-field-default/` | a literal of a dependency's type whose non-public field has a default, rejected with E0396 | green (#2372) |
+| `package-field-pattern/` | a pattern naming a dependency's non-public field, rejected with E0396; `..` is fine | green (#2372) |
+| `package-field-extend/` | the app's own `extend` block on a dependency's type reading its `private` field, rejected with E0396 | green (#2372) |
 | `default-features/` | `default: true` features reaching `cfg.features`, and a dependency's own `comptime if` | green (#1420) |
 | `variant-named-like-type/` | a variant spelled like the library's own struct, matched as `Circle(r)` on the enum and on the struct | green (#2119) |
-| `reflected-construction/` | a library's `T(comptime for …)` building the app's type: package-visible fields written from outside the package, `private` and `@no_serialize` ones left to their defaults | green |
+| `reflected-construction/` | a library's `T(comptime for …)` building the app's type: package-visible fields written from outside the package, `private` and `@no_serialize` ones left to their defaults; then a library generic reading them back with `v.(f.name)`, package-visible ones included | green |
 | `embed-file/` | `@embed_file` in the app and in a dependency, each relative to its own package root | green (#1890) |
 
 Five of the six are the same root: `check_package` flattens a dependency's public

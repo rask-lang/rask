@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+public struct Meter {
+    public label: string
+    count: i64
+}
+
+extend Meter {
+    public func new(label: string) -> Meter {
+        return Meter(label: label, count: 0)
+    }
+
+    public func count_of(self) -> i64 {
+        return self.count
+    }
+}
+
+// The package itself names the field freely, outside the extend block too.
+public func bumped(m: Meter) -> i64 {
+    let Meter(count, ..) = m
+    return m.count + count
+}
