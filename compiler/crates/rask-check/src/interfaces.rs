@@ -308,7 +308,7 @@ impl<'a> InterfaceChecker<'a> {
             return None;
         }
         let id = self.user_type_id(ty)?;
-        if self.types.declares_conformance(id, interface) {
+        if self.types.declares_conformance_at(ty, id, interface) {
             return None;
         }
         let required = self.interface_methods(interface).ok()?;
@@ -532,7 +532,7 @@ impl<'a> InterfaceChecker<'a> {
         // matching shape without the declaration is rejected — the flip.
         if self.is_nominal_user_interface(interface) {
             if let Some(type_id) = self.user_type_id(ty) {
-                if !self.types.declares_conformance(type_id, interface) {
+                if !self.types.declares_conformance_at(ty, type_id, interface) {
                     return Err(InterfaceError::NotSatisfied {
                         ty: self.type_name(ty),
                         interface_name: interface_name.clone(),
@@ -1420,6 +1420,7 @@ impl<'a> InterfaceChecker<'a> {
             },
             Type::Tuple(elems) => Type::Tuple(elems.iter().map(|e| self.normalize(e)).collect()),
             Type::RawPtr(inner) => Type::RawPtr(Box::new(self.normalize(inner))),
+            t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| self.normalize(a)),
             Type::Array { elem, len } => Type::Array {
                 elem: Box::new(self.normalize(elem)),
                 len: len.map(|t| self.normalize(t)),
@@ -1778,12 +1779,26 @@ fn object_compatible_methods_seen(
 /// interface object names, which decides when the name alone wouldn't: a
 /// stdlib `Buffer` implements the stdlib's `Writer`, and a program declaring
 /// its own `Writer` hasn't changed that (#1426).
+///
+/// `args` are the object's own: `any Render<Html>` takes a type declaring
+/// `Render<Html>`, and one declaring only `Render<Text>` doesn't fill it
+/// (#1759).
 pub fn implements_interface_object(
     types: &TypeTable,
     ty: &Type,
     interface_name: &str,
     decl: Option<TypeId>,
+    args: &[Type],
 ) -> bool {
+    if let (false, Some(id)) = (args.is_empty(), decl) {
+        let target = match ty {
+            Type::Named(t) | Type::Generic { base: t, .. } => Some(*t),
+            _ => None,
+        };
+        return target.is_some_and(|t| {
+            types.declares_conformance_with_args(ty, t, &crate::checker::type_table::InterfaceIdent::Declared(id), args)
+        });
+    }
     // Where the name means this declaration anyway, the full check by name
     // applies — it also holds a conformance header to the methods it promises.
     if let Some(id) = decl.filter(|id| types.get_type_id(interface_name) != Some(*id)) {
@@ -2086,6 +2101,7 @@ pub fn substitute_type(ty: &Type, map: &HashMap<String, Type>) -> Type {
             ret: Box::new(substitute_type(ret, map)),
         },
         Type::RawPtr(inner) => Type::RawPtr(Box::new(substitute_type(inner, map))),
+        t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| substitute_type(a, map)),
         _ => ty.clone(),
     }
 }

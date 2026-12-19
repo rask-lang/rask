@@ -1780,8 +1780,12 @@ impl TypeChecker {
                 }
             }
             // Interface object: look up method in interface definition
-            Type::InterfaceObject { ref interface_name, decl } => {
+            Type::InterfaceObject { ref interface_name, decl, args: ref interface_args } => {
                 let interface_name = interface_name.clone();
+                // `any Render<Html>`: the interface's `F` is `Html` in every
+                // signature the object offers (#1759).
+                let interface_params: HashMap<String, Type> =
+                    decl.map(|id| self.types.interface_arg_map(id, &interface_args)).unwrap_or_default();
                 let checker = crate::interfaces::InterfaceChecker::new(&self.types);
                 // TR3: reject generic methods — they can't be monomorphized
                 // into a single vtable slot, so they have no dynamic entry.
@@ -1802,6 +1806,12 @@ impl TypeChecker {
                 let interface_methods = checker.interface_object_methods(&interface_name, *decl);
 
                 if let Some(method_sig) = interface_methods.iter().find(|m| m.name == method) {
+                    let mut method_sig = method_sig.clone();
+                    for (param, _) in &mut method_sig.params {
+                        *param = crate::interfaces::substitute_type(param, &interface_params);
+                    }
+                    method_sig.ret = crate::interfaces::substitute_type(&method_sig.ret, &interface_params);
+                    let method_sig = &method_sig;
                     // TR2: reject methods returning Self
                     if matches!(&method_sig.ret, Type::UnresolvedNamed(n) if n == "Self") {
                         return Err(TypeError::InterfaceObjectSelfReturn {
@@ -2174,6 +2184,7 @@ impl TypeChecker {
                 len: len.map(|t| Self::substitute_self_placeholder(t, receiver)),
             },
             Type::RawPtr(elem) => Type::RawPtr(Box::new(Self::substitute_self_placeholder(elem, receiver))),
+            t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| Self::substitute_self_placeholder(a, receiver)),
             Type::Tuple(elems) => Type::Tuple(
                 elems.iter().map(|e| Self::substitute_self_placeholder(e, receiver)).collect(),
             ),

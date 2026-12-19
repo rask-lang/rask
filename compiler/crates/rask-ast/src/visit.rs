@@ -145,6 +145,7 @@ pub fn visit_expr<'a>(expr: &'a Expr, v: &mut impl Visit<'a>) {
         | ExprKind::Float(..)
         | ExprKind::String(_)
         | ExprKind::Bytes(_)
+        | ExprKind::EmbedFile { .. }
         | ExprKind::Char(_)
         | ExprKind::Bool(_)
         | ExprKind::None

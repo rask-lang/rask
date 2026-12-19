@@ -1,0 +1,12 @@
+schema = "rask-package@1"
+
+[package]
+name = "app"
+version = "0.1.0"
+description = "A build script reads the target, profile and features and compiles C with options"
+license = "MIT OR Apache-2.0"
+
+[features.logging]
+default = true
+
+[features.fast]

@@ -177,8 +177,8 @@ impl Walk<'_> {
         if members(err).iter().all(|m| wanted.contains(m)) {
             return true;
         }
-        if let Type::InterfaceObject { interface_name, decl } = &target {
-            return crate::interfaces::implements_interface_object(types, err, interface_name, *decl);
+        if let Type::InterfaceObject { interface_name, decl, args } = &target {
+            return crate::interfaces::implements_interface_object(types, err, interface_name, *decl, &args);
         }
         types.error_wrap_variants(err, &target).len() == 1
     }

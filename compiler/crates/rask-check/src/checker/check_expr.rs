@@ -127,6 +127,7 @@ impl TypeChecker {
             }
         }
         match &expr.kind {
+            ExprKind::EmbedFile { .. } => return self.check_embed_file(expr, Some(expected)),
             // `comptime { [1, 2] }` in a `Vec<i64>` slot is the literal in that
             // slot: the block's value is what's being asked for. A field's
             // default is spliced in as one, so a `Vec` default written as a
@@ -336,6 +337,51 @@ impl TypeChecker {
         Some(elem)
     }
 
+    /// `@embed_file("path")`: the file's bytes as the `string` or `Vec<u8>`
+    /// the slot asks for (ctrl.comptime/CT40–CT44). Nothing else says which,
+    /// so a slot that's neither, or no slot, is an error.
+    fn check_embed_file(&mut self, expr: &Expr, expected: Option<&Type>) -> Type {
+        let ExprKind::EmbedFile { path, contents } = &expr.kind else { unreachable!() };
+        let span = expr.span;
+        let bytes = match contents {
+            Some(Ok(bytes)) => Some(bytes),
+            Some(Err(reason)) => {
+                self.errors.push(TypeError::EmbedFileUnreadable { path: path.clone(), reason: reason.clone(), span });
+                None
+            }
+            None => {
+                self.errors.push(TypeError::EmbedFileUnreadable {
+                    path: path.clone(),
+                    reason: "this program was given as text, with no file to find it beside".to_string(),
+                    span,
+                });
+                None
+            }
+        };
+        let expected = expected.map(|t| self.ctx.apply(t)).filter(|t| !matches!(t, Type::Var(_)));
+        let ty = match &expected {
+            Some(Type::String) => {
+                if let Some(Err(e)) = bytes.map(|b| std::str::from_utf8(b)) {
+                    self.errors.push(TypeError::EmbedFileNotUtf8 { path: path.clone(), offset: e.valid_up_to(), span });
+                }
+                Type::String
+            }
+            Some(t) if self.collection_elem_type(t).is_some_and(|e| e == Type::U8)
+                && !matches!(t, Type::Array { .. }) =>
+            {
+                t.clone()
+            }
+            Some(Type::Error) => Type::Error,
+            other => {
+                self.errors.push(TypeError::EmbedFileNeedsType { found: other.clone(), span });
+                Type::Error
+            }
+        };
+        self.node_types.insert(expr.id, ty.clone());
+        self.note_node_origin(expr);
+        ty
+    }
+
     /// The element variable of a `Vec` destination whose element type hasn't
     /// been decided yet. `collection_elem_type` covers the decided case.
     fn open_vec_elem(&self, expected: &Type) -> Option<Type> {
@@ -456,8 +502,8 @@ impl TypeChecker {
         for (node, is_any_cast, recv_ty, arg_ty, package) in pending {
             let applied = self.ctx.apply(&arg_ty);
             for elem in Self::interface_object_type_args(&self.ctx.apply(&recv_ty)) {
-                let Type::InterfaceObject { ref interface_name, decl } = elem else { continue };
-                if crate::interfaces::implements_interface_object(&self.types, &applied, interface_name, decl) {
+                let Type::InterfaceObject { ref interface_name, decl, ref args } = elem else { continue };
+                if crate::interfaces::implements_interface_object(&self.types, &applied, interface_name, decl, &args) {
                     self.note_interface_coercion_node(node, is_any_cast, &elem, &arg_ty, package.clone());
                 }
             }
@@ -496,7 +542,7 @@ impl TypeChecker {
             }
             return;
         }
-        let Type::InterfaceObject { interface_name, decl } = &expected else { return };
+        let Type::InterfaceObject { interface_name, decl, args } = &expected else { return };
         if is_any_cast {
             return;
         }
@@ -529,12 +575,45 @@ impl TypeChecker {
             Type::Var(_) | Type::UnresolvedNamed(_) | Type::UnresolvedGeneric { .. }
         );
         if !undecided
-            && !crate::interfaces::implements_interface_object(&self.types, &resolved, interface_name, *decl)
+            && !crate::interfaces::implements_interface_object(&self.types, &resolved, interface_name, *decl, &args)
         {
             return;
         }
         let interface = self.types.interface_symbol(interface_name, *decl);
-        self.interface_coercions.insert(node, super::type_defs::BoxedAs { interface, package });
+        let boxed = super::type_defs::BoxedAs { interface, package, decl: *decl, args: args.clone() };
+        self.interface_coercions.insert(node, boxed);
+    }
+
+    /// A `found` that can't be boxed as `any interface<args>`: it doesn't
+    /// implement it. Named with its arguments, since `Report` can implement
+    /// `Render<Html>` and not `Render<Text>` (#1759).
+    pub(super) fn not_boxable(&self, found: &Type, interface_name: &str, args: &[Type], span: Span) -> TypeError {
+        let ty = self.types.display_type(found);
+        let namesake = self
+            .types
+            .conformance_target(found)
+            .is_some_and(|id| self.types.conforms_to_namesake(id, interface_name));
+        let undeclared = if args.is_empty() {
+            crate::interfaces::InterfaceChecker::new(&self.types).undeclared_conformance(found, &TypeExpr::named(interface_name))
+        } else {
+            // No conformance at these arguments, and so no method taking them.
+            Some(false)
+        };
+        let interface_name = if args.is_empty() {
+            interface_name.to_string()
+        } else {
+            let args: Vec<String> = args.iter().map(|a| self.types.display_type(a)).collect();
+            format!("{}<{}>", interface_name, args.join(", "))
+        };
+        TypeError::InterfaceNotSatisfied {
+            ty,
+            interface_name,
+            context: super::InterfaceBoundContext::Boxing,
+            missing: None,
+            namesake,
+            undeclared,
+            span,
+        }
     }
 
     /// True when the literal's own spelling doesn't pin a type, so the slot it
@@ -650,6 +729,7 @@ impl TypeChecker {
             ExprKind::Float { .. } => return self.infer_float_expr(expr),
             ExprKind::String(_) | ExprKind::StringInterp(_) => Type::String,
             ExprKind::Bytes(_) => Type::Bytes,
+            ExprKind::EmbedFile { .. } => return self.check_embed_file(expr, None),
             ExprKind::Char(_) => Type::Char,
             ExprKind::Bool(_) => Type::Bool,
             // OPT3: `none` is `T?` with inner type inferred from context.
@@ -2748,31 +2828,17 @@ impl TypeChecker {
             let target = self.resolve_written(ty, expr.span).unwrap_or(Type::Error);
 
             // Validate interface satisfaction for `as any Interface` casts
-            if let Type::InterfaceObject { ref interface_name, decl } = target {
+            if let Type::InterfaceObject { ref interface_name, decl, ref args } = target {
                 let boxed = super::type_defs::BoxedAs {
                     interface: self.types.interface_symbol(interface_name, decl),
+                    decl: decl,
+                    args: args.clone(),
                     package: self.boxing_package(expr.span),
                 };
                 self.interface_casts.insert(expr.id, boxed);
                 if !matches!(inner_ty, Type::Var(_) | Type::Error) {
-                    if !crate::interfaces::implements_interface_object(&self.types, &inner_ty, interface_name, decl) {
-                        let ty_desc = match &inner_ty {
-                            Type::Named(id) => self.types.type_name(*id),
-                            other => format!("{}", other),
-                        };
-                        let namesake = self.types.conformance_target(&inner_ty)
-                            .is_some_and(|id| self.types.conforms_to_namesake(id, interface_name));
-                        let undeclared = crate::interfaces::InterfaceChecker::new(&self.types)
-                            .undeclared_conformance(&inner_ty, &TypeExpr::named(interface_name));
-                        self.errors.push(TypeError::InterfaceNotSatisfied {
-                            ty: ty_desc,
-                            interface_name: interface_name.clone(),
-                            context: super::InterfaceBoundContext::InterfaceObjectCast,
-                            missing: None,
-                            namesake,
-                            undeclared,
-                            span: expr.span,
-                        });
+                    if !crate::interfaces::implements_interface_object(&self.types, &inner_ty, interface_name, decl, &args) {
+                        self.errors.push(self.not_boxable(&inner_ty, interface_name, args, expr.span));
                     }
                 }
             } else if is_scalar_ty(&target) || matches!(self.ctx.apply(&inner_ty), Type::Var(_)) {
@@ -3948,7 +4014,7 @@ impl TypeChecker {
                 let ret = *ret.clone();
                 for (param, arg) in params.clone().iter().map(|p| &p.ty).zip(args.iter()) {
                     // TR5: record implicit interface coercion for MIR boxing
-                    if let Type::InterfaceObject { ref interface_name, decl } = param {
+                    if let Type::InterfaceObject { ref interface_name, decl, ref args } = param {
                         let is_explicit_cast = matches!(
                             &arg.expr.kind,
                             ExprKind::Cast { ty: TypeExpr::Any(_), .. }
@@ -3958,6 +4024,8 @@ impl TypeChecker {
                             if !matches!(arg_ty, Type::InterfaceObject { .. } | Type::Error) {
                                 let boxed = super::type_defs::BoxedAs {
                                     interface: self.types.interface_symbol(interface_name, *decl),
+                                    decl: *decl,
+                                    args: args.clone(),
                                     package: self.boxing_package(arg.expr.span),
                                 };
                                 self.interface_coercions.insert(arg.expr.id, boxed);
@@ -5369,8 +5437,8 @@ impl TypeChecker {
                 // Only an argument that satisfies the interface can be the element.
                 // Without this a `Map<string, any Shape>`'s key was flagged too,
                 // and codegen went looking for `string_area`.
-                let Type::InterfaceObject { ref interface_name, decl } = elem else { continue };
-                if crate::interfaces::implements_interface_object(&self.types, &applied, interface_name, decl) {
+                let Type::InterfaceObject { ref interface_name, decl, ref args } = elem else { continue };
+                if crate::interfaces::implements_interface_object(&self.types, &applied, interface_name, decl, &args) {
                     self.note_interface_coercion(&arg.expr, &elem, arg_ty);
                 }
             }
@@ -5771,7 +5839,8 @@ impl TypeChecker {
             .map(|(i, ty)| {
                 if Some(i) == interface_slot {
                     self.check_interface_named(ty, span);
-                    self.types.interface_object_written(ty)
+                    let args = ty.args().iter().map(|a| self.resolve_type_arg(a, span)).collect();
+                    self.types.interface_object_written(ty, args)
                 } else {
                     self.resolve_type_arg(ty, span)
                 }
@@ -5919,8 +5988,8 @@ impl TypeChecker {
         // ER32: leaving into `any I` boxes the error, which is a coercion
         // with a direction; unification would refuse it.
         let boxes = match (self.resolve_named(&self.ctx.apply(target)), self.resolve_named(&self.ctx.apply(src))) {
-            (Type::InterfaceObject { interface_name, decl }, error @ (Type::Named(_) | Type::Generic { .. })) => {
-                crate::interfaces::implements_interface_object(&self.types, &error, &interface_name, decl)
+            (Type::InterfaceObject { interface_name, decl, args }, error @ (Type::Named(_) | Type::Generic { .. })) => {
+                crate::interfaces::implements_interface_object(&self.types, &error, &interface_name, decl, &args)
             }
             _ => false,
         };
@@ -5931,11 +6000,13 @@ impl TypeChecker {
             return;
         }
         // ER32: a concrete error leaving into `any I` is boxed there.
-        if let Type::InterfaceObject { interface_name, decl } = self.ctx.apply(target) {
+        if let Type::InterfaceObject { interface_name, decl, args } = self.ctx.apply(target) {
             let error = self.ctx.apply(src);
             if !matches!(error, Type::InterfaceObject { .. }) {
                 let boxed = super::type_defs::BoxedAs {
                     interface: self.types.interface_symbol(&interface_name, decl),
+                    decl: decl,
+                    args: args.clone(),
                     package: self.boxing_package(span),
                 };
                 self.erased_try_errors.insert(node, super::type_defs::ErasedError { error, boxed });
@@ -6631,7 +6702,7 @@ impl TypeChecker {
         let (named, binding) = match &pattern.kind {
             PatternKind::TypePat { ty: TypeExpr::NoneType, binding } => (Some(Type::None), binding.clone()),
             PatternKind::TypePat { ty, binding } => (resolve_type_expr(ty, &self.types).ok(), binding.clone()),
-            PatternKind::Ident(name) if self.type_test_patterns.contains(&(span, name.clone())) => {
+            PatternKind::Ident(name) if self.type_test_patterns.contains_key(&pattern.id) => {
                 (self.pattern_type_name(name), None)
             }
             _ => (None, None),
@@ -6912,6 +6983,7 @@ impl TypeChecker {
             pattern: name,
             scrutinee: ty,
             variants,
+            namesake: false,
             span,
         });
     }

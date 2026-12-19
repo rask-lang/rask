@@ -546,14 +546,14 @@ impl TypeChecker {
                     let target = self.ctx.apply(&target);
                     if let Some(inner) = target.as_option().cloned() {
                         let _ = self.unify(&value, &inner, span);
-                    } else if let Type::InterfaceObject { interface_name, decl } = self.resolve_named(&target) {
+                    } else if let Type::InterfaceObject { interface_name, decl, args } = self.resolve_named(&target) {
                         // A bare literal is a number all the same: it takes
                         // its default type and is boxed as that, as `5 as
                         // i64` would be (#2284).
                         if let Type::Var(id) = self.ctx.apply(&value) {
                             if let Some(&kind) = self.ctx.literal_vars.get(&id) {
                                 let ty = self.ctx.literal_default(id, kind);
-                                if crate::interfaces::implements_interface_object(&self.types, &ty, &interface_name, decl) {
+                                if crate::interfaces::implements_interface_object(&self.types, &ty, &interface_name, decl, &args) {
                                     self.ctx.bind_var(id, ty);
                                     continue;
                                 }
@@ -724,7 +724,7 @@ impl TypeChecker {
                     arg_tys
                         .iter()
                         .find(|(p, _)| p == n)
-                        .map(|(_, t)| self.types.resolve_type_names(t).to_type_expr())
+                        .map(|(_, t)| self.types.written(t))
                 });
                 match self.types.project(&base_ty, &applied, &assoc) {
                     Some(t) => {
@@ -1980,9 +1980,9 @@ impl TypeChecker {
                         // already that `any Interface`: no type implements an
                         // interface object, so `return pick()` with
                         // `pick() -> any Error` was sent to the success side.
-                        Type::InterfaceObject { interface_name, decl } => {
+                        Type::InterfaceObject { interface_name, decl, args } => {
                             resolved_ret == resolved_err
-                                || crate::interfaces::implements_interface_object(&self.types, &resolved_ret, interface_name, *decl)
+                                || crate::interfaces::implements_interface_object(&self.types, &resolved_ret, interface_name, *decl, &args)
                         }
                         other => self.error_member_for(std::slice::from_ref(other), &resolved_ret, span),
                     };
@@ -2000,12 +2000,14 @@ impl TypeChecker {
                         if let (CoercionSite::Return, Some(node)) = (site, value_node) {
                             self.err_returns.insert(node);
                         }
-                        if let (Type::InterfaceObject { interface_name, decl }, Some(node)) =
+                        if let (Type::InterfaceObject { interface_name, decl, args }, Some(node)) =
                             (&resolved_err, value_node)
                         {
                             if !matches!(resolved_ret, Type::InterfaceObject { .. }) {
                                 let boxed = super::type_defs::BoxedAs {
                                     interface: self.types.interface_symbol(interface_name, *decl),
+                                    decl: *decl,
+                                    args: args.clone(),
                                     package: self.boxing_package(span),
                                 };
                                 self.interface_coercions.insert(node, boxed);
@@ -2079,7 +2081,7 @@ impl TypeChecker {
                 span,
             });
             Ok(false)
-        } else if let Type::InterfaceObject { interface_name, decl } = self.resolve_named(&resolved_expected) {
+        } else if let Type::InterfaceObject { interface_name, decl, args } = self.resolve_named(&resolved_expected) {
             // Boxing into `any I` (TR5) has a direction, and this is the
             // only place that knows it: the value goes into the interface,
             // never the reverse. Plain unification has no direction, so it
@@ -2087,9 +2089,19 @@ impl TypeChecker {
             // what keeps `let b: Btn = w` with `w: any Widget` out (#1723).
             let found = self.resolve_named(&self.ctx.apply(&ret_ty));
             if !matches!(found, Type::InterfaceObject { .. } | Type::Error)
-                && crate::interfaces::implements_interface_object(&self.types, &found, &interface_name, decl)
+                && crate::interfaces::implements_interface_object(&self.types, &found, &interface_name, decl, &args)
             {
                 return Ok(false);
+            }
+            // A settled value that doesn't implement the interface: say that,
+            // rather than "mismatched types", which read as a layout problem
+            // inside some other type.
+            if !matches!(
+                found,
+                Type::InterfaceObject { .. } | Type::Error | Type::Var(_) | Type::UnresolvedNamed(_) | Type::UnresolvedGeneric { .. }
+            ) && !found.has_unsolved_var()
+            {
+                return Err(self.not_boxable(&found, &interface_name, &args, span));
             }
             self.unify(&expected, &ret_ty, span)
         } else {
@@ -2510,6 +2522,20 @@ impl TypeChecker {
             }
 
             (Type::RawPtr(inner1), Type::RawPtr(inner2)) => self.unify(inner1, inner2, span),
+
+            // `any Render<?T>` against `any Render<Html>`: the same interface
+            // at arguments that unify. Different interfaces fall through to
+            // the mismatch.
+            (
+                Type::InterfaceObject { interface_name: n1, decl: d1, args: a1 },
+                Type::InterfaceObject { interface_name: n2, decl: d2, args: a2 },
+            ) if n1 == n2 && d1 == d2 && a1.len() == a2.len() && a1 != a2 => {
+                let mut progress = false;
+                for (x, y) in a1.iter().zip(a2) {
+                    progress |= self.unify(x, y, span)?;
+                }
+                Ok(progress)
+            }
 
             // Union types: exact match element-wise, or subset widening for try propagation (ER31).
             (Type::Union(types1), Type::Union(types2)) => {

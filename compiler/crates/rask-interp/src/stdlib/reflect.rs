@@ -10,50 +10,6 @@ use rask_check::reflect;
 use crate::interp::{Interpreter, RuntimeError};
 use crate::value::{StructData, Value};
 
-/// The interpreter's answer to "does the program declare this name" — its
-/// declaration maps, which is all the shared classifier asks for.
-struct InterpDecls<'a>(&'a Interpreter);
-
-impl reflect::ReflectDecls for InterpDecls<'_> {
-    fn declares_struct(&self, name: &str) -> bool {
-        self.0.struct_decls.contains_key(name)
-    }
-
-    fn declares_enum(&self, name: &str) -> bool {
-        self.0.enums.contains_key(name)
-    }
-
-    fn is_resource(&self, name: &str) -> bool {
-        self.0.struct_decls.get(name)
-            .is_some_and(|d| d.attrs.iter().any(|a| a.is("resource")))
-    }
-
-    fn member_types(&self, name: &str) -> Option<Vec<TypeExpr>> {
-        if let Some(s) = self.0.struct_decls.get(name) {
-            return Some(s.fields.iter().map(|f| f.ty.clone()).collect());
-        }
-        if let Some(e) = self.0.enums.get(name) {
-            return Some(
-                e.variants.iter()
-                    .flat_map(|v| v.fields.iter().map(|f| f.ty.clone()))
-                    .collect(),
-            );
-        }
-        // A nominal newtype is whatever it wraps (type.aliases/T11).
-        self.0.nominal_targets.get(name).map(|t| vec![t.clone()])
-    }
-
-    fn type_table(&self) -> &rask_check::TypeTable {
-        &self.0.types
-    }
-
-    fn type_params(&self, name: &str) -> Vec<String> {
-        let params = self.0.struct_decls.get(name).map(|s| &s.type_params)
-            .or_else(|| self.0.enums.get(name).map(|e| &e.type_params));
-        params.map(|p| p.iter().map(|t| t.name.clone()).collect()).unwrap_or_default()
-    }
-}
-
 impl Interpreter {
     /// `reflect.<method><T>()`, with `T` already resolved in the running body.
     ///
@@ -69,9 +25,15 @@ impl Interpreter {
         // The type-table questions are answered in rask-types, from the same
         // table native reads.
         let refused = |why: String| RuntimeError::TypeError(why);
+        // The written argument, already resolved in the running body, as the
+        // checker's type. The playground has no per-call records to read.
+        let written = ty;
+        let ty = &rask_check::resolve_type_expr(written, &self.types).map_err(|_| {
+            refused(format!("reflect.{method}<{}>(): no type by that name", written.source()))
+        })?;
         match method {
-            "fields" => return self.reflect_fields(ty),
-            "variants" => return self.reflect_variants(ty),
+            "fields" => return self.reflect_fields(written, ty),
+            "variants" => return self.reflect_variants(written, ty),
             "methods" => {
                 let facts = reflect::methods(&self.types, ty).map_err(refused)?;
                 return Ok(Value::vec(facts.into_iter().map(method_info).collect()));
@@ -99,7 +61,14 @@ impl Interpreter {
                         "reflect.implements needs the interface too: reflect.implements<T, I>()".into(),
                     ));
                 };
-                return reflect::implements(&self.types, ty, iface).map(Value::Bool).map_err(refused);
+                let iface_args = iface
+                    .args()
+                    .iter()
+                    .map(|a| rask_check::resolve_type_expr(a, &self.types))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| refused(format!("reflect.implements: `{}` names no type", iface.source())))?;
+                let iface = self.types.interface_object_written(iface, iface_args);
+                return reflect::implements(&self.types, ty, &iface).map(Value::Bool).map_err(refused);
             }
             _ => {}
         }
@@ -107,13 +76,12 @@ impl Interpreter {
         // The rules are in rask-types so native folds the same answers — each
         // backend deriving its own is how `is_integer<i32>()` came back `false`
         // here while native couldn't lower the call at all (#775).
-        let decls = InterpDecls(self);
-        match reflect::answer(method, ty, &decls) {
+        match reflect::answer(&self.types, method, ty) {
             reflect::ReflectAnswer::Bool(b) => Ok(Value::Bool(b)),
             reflect::ReflectAnswer::Int(n) => Ok(Value::int(n as i64)),
             reflect::ReflectAnswer::Str(s) => Ok(Value::String(Arc::new(Mutex::new(s)))),
             reflect::ReflectAnswer::Unsupported(why) => Err(RuntimeError::TypeError(format!(
-                "reflect.{method}<{}>() can't be answered: {why}", ty.source()
+                "reflect.{method}<{}>() can't be answered: {why}", written.source()
             ))),
             reflect::ReflectAnswer::NoSuchMethod => Err(RuntimeError::NoSuchMethod {
                 ty: "reflect".to_string(),
@@ -131,21 +99,14 @@ impl Interpreter {
     fn struct_layout_of(
         &self,
         id: rask_types::TypeId,
-        ty: &TypeExpr,
+        subst: &[(String, rask_types::Type)],
         params: &[String],
     ) -> Option<rask_layout::StructLayout> {
-        let args = ty.args();
-        if args.len() != params.len() {
+        if subst.len() != params.len() {
             return None;
         }
-        let type_args = self.checked_type_args(args)?;
+        let type_args: Vec<rask_types::Type> = subst.iter().map(|(_, t)| t.clone()).collect();
         self.types.struct_layout(id, &type_args)
-    }
-
-    /// Written type arguments as the checker's types, which is what layout
-    /// sizes. `None` when one doesn't resolve.
-    fn checked_type_args(&self, args: &[TypeExpr]) -> Option<Vec<rask_types::Type>> {
-        args.iter().map(|a| rask_check::resolve_type_expr(a, &self.types).ok()).collect()
     }
 
     /// reflect.fields<T>() → []FieldInfo
@@ -154,24 +115,25 @@ impl Interpreter {
     /// the declaration is found under the base name and the type arguments are
     /// substituted into the field types — otherwise every generic struct
     /// answered "not a struct type" (#968).
-    fn reflect_fields(&self, ty: &TypeExpr) -> Result<Value, RuntimeError> {
+    fn reflect_fields(&self, written: &TypeExpr, ty: &rask_types::Type) -> Result<Value, RuntimeError> {
         let id = reflect::declared_type(&self.types, ty);
         let decl = id
             .and_then(|id| self.struct_decls.get(&self.types.type_name(id)))
             .ok_or_else(|| {
                 RuntimeError::TypeError(format!(
                     "reflect.fields<{}>(): not a struct type",
-                    ty.source()
+                    written.source()
                 ))
             })?;
         let params: Vec<String> = decl.type_params.iter().map(|p| p.name.clone()).collect();
-        let args = ty.args();
-        let substitute = |field_ty: &TypeExpr| {
-            field_ty.substitute(&|name| {
-                params.iter().position(|p| p == name).and_then(|i| args.get(i)).cloned()
-            })
+        let subst = reflect::instance_subst(&self.types, ty);
+        let declared = |name: &str| match id.and_then(|id| self.types.get(id)) {
+            Some(rask_types::TypeDef::Struct { fields, .. }) => {
+                fields.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone())
+            }
+            _ => None,
         };
-        let layout = id.and_then(|id| self.struct_layout_of(id, ty, &params));
+        let layout = id.and_then(|id| self.struct_layout_of(id, &subst, &params));
 
         let field_infos: Vec<Value> = decl
             .fields
@@ -183,13 +145,16 @@ impl Interpreter {
                     "name".to_string(),
                     Value::String(Arc::new(Mutex::new(f.name.clone()))),
                 );
+                // The checker declared every field it saw; a missing one
+                // reads as an unknown type rather than a guessed name.
+                let field_ty = declared(&f.name).unwrap_or(rask_types::Type::Error);
                 fields.insert(
                     "type_name".to_string(),
                     Value::String(Arc::new(Mutex::new(
-                        reflect::written_label(&self.types, &substitute(&f.ty)).source(),
+                        reflect::substituted_label(&self.types, &field_ty, &subst),
                     ))),
                 );
-                let wire = reflect::wire_written_form(&self.types, &substitute(&f.ty));
+                let wire = reflect::wire_form(&self.types, &field_ty, &subst);
                 fields.insert("wire_kind".to_string(), wire_kind_value(wire.kind));
                 fields.insert("wire_optional".to_string(), Value::Bool(wire.optional));
                 fields.insert("has_decode".to_string(), Value::Bool(wire.own_decode));
@@ -246,23 +211,16 @@ impl Interpreter {
     /// reflect.variants<T>() → []VariantInfo, from the enum's layout — the one
     /// mono computes, with this instantiation's arguments, so the offsets are
     /// the ones native reports.
-    fn reflect_variants(&self, ty: &TypeExpr) -> Result<Value, RuntimeError> {
+    fn reflect_variants(&self, written: &TypeExpr, ty: &rask_types::Type) -> Result<Value, RuntimeError> {
         let not_enum = || {
-            RuntimeError::TypeError(format!("reflect.variants<{}>(): not an enum type", ty.source()))
+            RuntimeError::TypeError(format!("reflect.variants<{}>(): not an enum type", written.source()))
         };
         // `enums` rather than `type_decls`: it holds the stdlib's enums too,
         // `Ordering` among them.
         let id = reflect::declared_type(&self.types, ty).ok_or_else(not_enum)?;
-        let type_args = self.checked_type_args(ty.args()).ok_or_else(not_enum)?;
+        let subst = reflect::instance_subst(&self.types, ty);
+        let type_args: Vec<rask_types::Type> = subst.iter().map(|(_, t)| t.clone()).collect();
         let layout = self.types.enum_layout(id, &type_args).ok_or_else(not_enum)?;
-        // The declaration's parameters against this instantiation's
-        // arguments, for a payload declared as `T`.
-        let subst: Vec<(String, TypeExpr)> = match self.types.get(id) {
-            Some(rask_types::TypeDef::Enum { type_params, .. }) if type_params.len() == ty.args().len() => {
-                type_params.iter().cloned().zip(ty.args().iter().cloned()).collect()
-            }
-            _ => Vec::new(),
-        };
         let facts = rask_mono::reflect::variant_facts(&layout, &self.types, &subst);
         Ok(Value::vec(facts.into_iter().map(variant_info).collect()))
     }

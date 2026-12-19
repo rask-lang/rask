@@ -548,7 +548,7 @@ impl<'a> Monomorphizer<'a> {
             // No body is left empty, and codegen reports the slot by name.
             let Some(qualified) = typed
                 .types
-                .method_body(ty, &method, boxed.package.as_deref())
+                .boxed_method_body(ty, &method, boxed)
                 .and_then(|decl| self.symbols.by_decl.get(&decl).cloned())
             else {
                 slots.push(crate::VTableSlot { method, symbol: String::new() });
@@ -902,8 +902,7 @@ impl<'a> Monomorphizer<'a> {
         let mut out = HashMap::new();
         let (Some(typed), DeclKind::Fn(f)) = (self.typed, &original.kind) else { return out };
         let types = &typed.types;
-        let spelled = |ty: &Type| Self::nameable_type(ty, types).unwrap_or_else(|| ty.clone());
-        let arg_of = |name: &str| bindings.iter().find(|b| b.param == name).map(|b| spelled(&b.ty).to_type_expr());
+        let arg_of = |name: &str| bindings.iter().find(|b| b.param == name).map(|b| types.written(&b.ty));
         for tp in &f.type_params {
             let Some(binding) = bindings.iter().find(|b| b.param == tp.name) else { continue };
             let bounds = tp.bound_types();
@@ -1889,6 +1888,7 @@ impl<'a> Monomorphizer<'a> {
             ExprKind::Int(..)
             | ExprKind::Float(..)
             | ExprKind::String(_) | ExprKind::StringInterp(_) | ExprKind::Bytes(_)
+            | ExprKind::EmbedFile { .. }
             | ExprKind::Char(_)
             | ExprKind::Bool(_)
             | ExprKind::None => {}

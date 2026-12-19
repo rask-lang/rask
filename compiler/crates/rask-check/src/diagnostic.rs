@@ -2572,12 +2572,12 @@ impl ToDiagnostic for crate::TypeError {
                     Ctx::CopyBound => d
                         .with_fix("pass a type that copies (numbers, `bool`, `char`, `string`, an enum without payloads, or a type declared `@copies`), or have the function `take` its argument instead of requiring `Copy`")
                         .with_why("a struct or an enum with payloads copies only when it is declared `@copies`, and a tuple or array never does; `T: Copy` is what lets a function keep a copy of a value it only borrowed [mem.value/VS5]"),
-                    Ctx::InterfaceObjectCast => d
+                    Ctx::Boxing => d
                         .with_fix(format!(
                             "implement the interface before boxing:\n    {} implements {} {{ … }}",
                             ty, interface_name
                         ))
-                        .with_why("`as any Interface` builds a vtable from the concrete type's methods, so every method the interface declares has to be there [type.generics/G7]"),
+                        .with_why("a value boxed as `any Interface` carries a vtable built from its own type's methods, so its type has to implement the interface [type.generics/G7]"),
                 }
             }
 
@@ -3729,10 +3729,19 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix("drop one of them")
                     .with_why("each field takes exactly one value; with two, one of them is never stored")
             }
-            PatternVariantMismatch { pattern, scrutinee, variants, span } => {
+            PatternVariantMismatch { pattern, scrutinee, variants, namesake, span } => {
                 let diag = Diagnostic::error(format!("pattern `{}` can't match a `{}`", pattern, scrutinee))
                     .with_code("E0954")
                     .with_why("a pattern is checked against the type of the value it matches; one naming another type's variant, or a variant that doesn't exist, would never match");
+                if *namesake {
+                    return diag
+                        .with_primary(*span, format!("this names a different type that is also called `{}`", scrutinee))
+                        .with_fix(format!(
+                            "two types are called `{}` here (usually the program's own and the standard \
+                             library's); rename the program's so they stop sharing a name",
+                            scrutinee
+                        ));
+                }
                 if scrutinee.is_option() {
                     diag.with_primary(*span, format!("`{}` is an optional, not an enum", scrutinee))
                         .with_fix("bind the payload with `if x? as v { … }`, or test for it with `x?`")
@@ -3964,6 +3973,38 @@ impl ToDiagnostic for crate::TypeError {
                          reinterpretation, which is unsafe [type.primitives/CV1–CV4, \
                          mem.unsafe]",
                     )
+            }
+            EmbedFileUnreadable { path, reason, span } => {
+                Diagnostic::error(format!("can't embed `{path}`"))
+                    .with_code("E0801")
+                    .with_primary(*span, reason.clone())
+                    .with_why(
+                        "`@embed_file` reads the file while compiling; its path is relative to the \
+                         package root and stays inside it, and the file is at most 16 MB \
+                         [ctrl.comptime/CT41, CT44]",
+                    )
+            }
+            EmbedFileNeedsType { found, span } => {
+                let label = match found {
+                    Some(ty) => format!("this goes into `{ty}`, which is neither"),
+                    None => "nothing here says whether it's text or bytes".to_string(),
+                };
+                let fix = "let data: string = @embed_file(\"…\")".to_string();
+                Diagnostic::error("`@embed_file` needs a `string` or `Vec<u8>` slot")
+                    .with_code("E0803")
+                    .with_primary(*span, label)
+                    .with_why(
+                        "the file is text or bytes, and only the type of the place it goes says \
+                         which [ctrl.comptime/CT42]",
+                    )
+                    .with_help(format!("give it a type:\n  {fix}\nor `Vec<u8>` for the raw bytes"))
+            }
+            EmbedFileNotUtf8 { path, offset, span } => {
+                Diagnostic::error(format!("`{path}` isn't UTF-8, so it can't be a `string`"))
+                    .with_code("E0804")
+                    .with_primary(*span, format!("invalid UTF-8 at byte {offset}"))
+                    .with_why("a `string` holds UTF-8 text [ctrl.comptime/CT42]")
+                    .with_help("embed it as bytes: give the slot the type `Vec<u8>`")
             }
             TypeParamCast { param, could_be, target_name: n, span } => {
                 let (label, why) = match could_be {

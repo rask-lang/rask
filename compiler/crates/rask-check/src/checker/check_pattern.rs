@@ -67,6 +67,7 @@ pub(super) fn normalize_type(ty: &Type, types: &TypeTable) -> Type {
             ret: Box::new(normalize_type(ret, types)),
         },
         Type::Union(variants) => Type::Union(variants.iter().map(|v| normalize_type(v, types)).collect()),
+        t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| normalize_type(a, types)),
         _ => ty.clone(),
     }
 }
@@ -207,9 +208,9 @@ impl TypeChecker {
     /// scrutinee's own enum, which is the only thing that can say which enum a
     /// bare `Completed { at }` belongs to; on a `T or E` or `T?`, in the one
     /// branch enum that has it.
-    fn qualify_variant_name(&mut self, name: &str, scrutinee_ty: &Type) -> String {
+    fn qualify_variant_name(&mut self, name: &str, scrutinee_ty: &Type) -> (String, Option<rask_types::TypeId>) {
         if name.contains('.') {
-            return name.to_string();
+            return (name.to_string(), None);
         }
         let resolved = normalize_type(&self.ctx.apply(scrutinee_ty), &self.types);
         let id = match resolved {
@@ -217,19 +218,19 @@ impl TypeChecker {
             Type::Generic { base, .. } => base,
             Type::Result { .. } => {
                 return match self.branch_variants(name, &resolved).as_slice() {
-                    [(qualified, _)] => qualified.clone(),
-                    _ => name.to_string(),
+                    [(qualified, _, id)] => (qualified.clone(), Some(*id)),
+                    _ => (name.to_string(), None),
                 };
             }
-            _ => return name.to_string(),
+            _ => return (name.to_string(), None),
         };
         let Some(TypeDef::Enum { variants, .. }) = self.types.get(id) else {
-            return name.to_string();
+            return (name.to_string(), None);
         };
         if !variants.iter().any(|(v, _)| v == name) {
-            return name.to_string();
+            return (name.to_string(), None);
         }
-        format!("{}.{}", self.types.type_name(id), name)
+        (format!("{}.{}", self.types.type_name(id), name), Some(id))
     }
 
     /// `Pair(a, b)` on a `Pair` value, where some enum also has a `Pair`
@@ -238,6 +239,7 @@ impl TypeChecker {
     /// to say. `None` when the value isn't that struct.
     fn check_struct_shorthand(
         &mut self,
+        pattern: rask_ast::NodeId,
         name: &str,
         as_type: Option<&str>,
         fields: &[Pattern],
@@ -304,7 +306,7 @@ impl TypeChecker {
                 }),
             }
         }
-        self.struct_shorthand_patterns.insert((span, name.to_string()));
+        self.struct_shorthand_patterns.insert(pattern);
         Some(bindings)
     }
 
@@ -408,7 +410,7 @@ impl TypeChecker {
     /// with how many payload fields it carries. `None` when the scrutinee
     /// isn't known to be that enum: a bare name is then a binding, and a
     /// qualified one is checked as a constructor.
-    pub(super) fn variant_of_scrutinee(&mut self, name: &str, scrutinee_ty: &Type) -> Option<(String, usize)> {
+    pub(super) fn variant_of_scrutinee(&mut self, name: &str, scrutinee_ty: &Type) -> Option<(String, usize, rask_types::TypeId)> {
         // A box is what it holds to a pattern (mem.heap/HP5), the same as in
         // `check_constructor_pattern`: `List.Cons` against a `Heap<List>`.
         // An optional is what it holds here too: `Shape.Circle` on a
@@ -432,25 +434,25 @@ impl TypeChecker {
         if name.contains('.') {
             // A written qualifier has to name the scrutinee's own enum.
             let (enum_id, _) = self.enum_id_from_pattern_name(name)?;
-            return (enum_id == id).then(|| (name.to_string(), arity));
+            return (enum_id == id).then(|| (name.to_string(), arity, id));
         }
         // A bare name is looked up in the scrutinee's enum itself. Going
         // through the enum's name found a program's own `IoError` in place of
         // `io.IoError`, and the variant turned into a catch-all binding.
-        Some((format!("{}.{}", self.types.type_name(id), variant), arity))
+        Some((format!("{}.{}", self.types.type_name(id), variant), arity, id))
     }
 
     /// Each branch enum of a two-branch value that has a variant `name`, as
     /// the qualified variant and its payload count.
-    fn branch_variants(&mut self, name: &str, resolved: &Type) -> Vec<(String, usize)> {
-        let mut found: Vec<(String, usize)> = Vec::new();
+    fn branch_variants(&mut self, name: &str, resolved: &Type) -> Vec<(String, usize, rask_types::TypeId)> {
+        let mut found: Vec<(String, usize, rask_types::TypeId)> = Vec::new();
         for leaf in two_branch_leaves(&self.ctx, &self.types, resolved) {
             let (Type::Named(id) | Type::Generic { base: id, .. }) = leaf else { continue };
             let Some(TypeDef::Enum { variants, .. }) = self.types.get(id) else { continue };
             let Some((_, payload)) = variants.iter().find(|(v, _)| v == name) else { continue };
             let qualified = format!("{}.{name}", self.types.type_name(id));
-            if !found.iter().any(|(q, _)| *q == qualified) {
-                found.push((qualified, payload.len()));
+            if !found.iter().any(|(q, _, _)| *q == qualified) {
+                found.push((qualified, payload.len(), id));
             }
         }
         found
@@ -564,7 +566,7 @@ impl TypeChecker {
             Type::Result { .. } => self
                 .branch_variants(name, resolved)
                 .into_iter()
-                .map(|(q, _)| {
+                .map(|(q, _, _)| {
                     let (enum_name, variant) = q.rsplit_once('.').unwrap_or((q.as_str(), name));
                     format!("{}.{variant}", self.types.written_name(enum_name))
                 })
@@ -625,6 +627,9 @@ impl TypeChecker {
         {
             self.solve_constraints();
         }
+        // A pattern's errors point at the pattern; the caller's span (the
+        // whole `match`) only stands in for one the compiler wrote.
+        let span = if pattern.span.end > pattern.span.start { pattern.span } else { span };
         match &pattern.kind {
             PatternKind::Wildcard => vec![],
 
@@ -637,11 +642,11 @@ impl TypeChecker {
                 // with a payload failed "expected 1 argument, found 0", and
                 // the bare one bound a variable named after the variant
                 // (#1401).
-                if let Some((qualified, arity)) = self.variant_of_scrutinee(name, scrutinee_ty) {
+                if let Some((qualified, arity, enum_id)) = self.variant_of_scrutinee(name, scrutinee_ty) {
                     // Stand-ins for the payload a tag test doesn't name; never
                     // stored, so they need no id of their own.
                     let fields = vec![Pattern::new(rask_ast::NodeId::DUMMY, PatternKind::Wildcard, Span::new(0, 0)); arity];
-                    return self.check_constructor_pattern(pattern.id, &qualified, &fields, scrutinee_ty, span);
+                    return self.check_constructor_pattern(pattern.id, &qualified, Some(enum_id), &fields, scrutinee_ty, span);
                 }
                 // `u8.MAX` is a number and compares like one (type.enums/PM9).
                 if let Some(const_ty) = name
@@ -653,7 +658,7 @@ impl TypeChecker {
                 }
                 // Qualified enum variant (e.g., "Status.Active") — match, don't bind
                 if name.contains('.') {
-                    return self.check_constructor_pattern(pattern.id, name, &[], scrutinee_ty, span);
+                    return self.check_constructor_pattern(pattern.id, name, None, &[], scrutinee_ty, span);
                 }
                 // OPT2/ER2: reject `Ok`/`Err`/`Some`/`None` when the scrutinee
                 // is Result/Option. Allow them as user-enum variant names
@@ -680,10 +685,10 @@ impl TypeChecker {
                     let applied = self.ctx.apply(scrutinee_ty);
                     if matches!(applied, Type::Result { .. }) && !self.names_branch_type(name, &applied) {
                         let found = self.branch_variants(name, &applied);
-                        if let [(qualified, arity)] = found.as_slice() {
+                        if let [(qualified, arity, enum_id)] = found.as_slice() {
                             let fields = vec![Pattern::new(rask_ast::NodeId::DUMMY, PatternKind::Wildcard, Span::new(0, 0)); *arity];
-                            let qualified = qualified.clone();
-                            return self.check_constructor_pattern(pattern.id, &qualified, &fields, scrutinee_ty, span);
+                            let (qualified, enum_id) = (qualified.clone(), *enum_id);
+                            return self.check_constructor_pattern(pattern.id, &qualified, Some(enum_id), &fields, scrutinee_ty, span);
                         }
                     }
                 }
@@ -696,7 +701,7 @@ impl TypeChecker {
                 let resolved = self.ctx.apply(scrutinee_ty);
                 if let Type::Result { .. } = &resolved {
                     if let Some(candidate) = self.pattern_type_name(name) {
-                        self.type_test_patterns.insert((span, name.clone()));
+                        self.type_test_patterns.insert(pattern.id, name.clone());
                         let candidate = normalize_type(&candidate, &self.types);
                         self.pending_pattern_sides.push((pattern.id, scrutinee_ty.clone(), candidate.clone()));
                         if self.names_branch_type(name, &resolved) {
@@ -732,10 +737,11 @@ impl TypeChecker {
                 // A variant of the scrutinee's own enum is a variant test, even
                 // when a type shares its name.
                 if !matches!(resolved, Type::Error)
-                    && !self.qualify_variant_name(name, scrutinee_ty).contains('.')
+                    && self.qualify_variant_name(name, scrutinee_ty).1.is_none()
+                    && !name.contains('.')
                 {
                     if let Some(candidate) = self.pattern_type_name(name) {
-                        self.type_test_patterns.insert((span, name.clone()));
+                        self.type_test_patterns.insert(pattern.id, name.clone());
                         if matches!(resolved, Type::Var(_)) {
                             self.ctx.add_constraint(TypeConstraint::TypePatternMatches {
                                 scrutinee: scrutinee_ty.clone(),
@@ -806,13 +812,13 @@ impl TypeChecker {
                         return vec![];
                     }
                 }
-                if let Some(bindings) = self.check_struct_shorthand(name, as_type.as_deref(), fields, scrutinee_ty, span) {
+                if let Some(bindings) = self.check_struct_shorthand(pattern.id, name, as_type.as_deref(), fields, scrutinee_ty, span) {
                     return bindings;
                 }
                 if let Some(bindings) = self.struct_pattern_on_branch(pattern, as_type.as_deref().unwrap_or(name), scrutinee_ty, span) {
                     return bindings;
                 }
-                self.check_constructor_pattern(pattern.id, name, fields, scrutinee_ty, span)
+                self.check_constructor_pattern(pattern.id, name, None, fields, scrutinee_ty, span)
             }
 
             PatternKind::Struct { name, fields, .. } => {
@@ -828,17 +834,22 @@ impl TypeChecker {
                 if let Some(bindings) = self.struct_pattern_on_branch(pattern, name, scrutinee_ty, span) {
                     return bindings;
                 }
-                let name = &self.qualify_variant_name(name, scrutinee_ty);
-                if let Some(variant_fields) = self.types.struct_variant_fields(name) {
-                    if let Some((enum_id, _)) = self.enum_id_from_pattern_name(name) {
-                        let variant = name.rsplit('.').next().unwrap_or(name).to_string();
+                let (qualified, known) = self.qualify_variant_name(name, scrutinee_ty);
+                let named = self.named_enum(&qualified, known);
+                let variant = qualified.rsplit('.').next().unwrap_or(&qualified).to_string();
+                let variant_fields = named
+                    .as_ref()
+                    .and_then(|(enum_id, _)| self.types.struct_variant_fields(*enum_id, &variant));
+                if let Some(variant_fields) = variant_fields {
+                    let name = &qualified;
+                    if let Some((enum_id, _)) = &named {
                         self.pattern_targets
-                            .insert(pattern.id, rask_types::PatternTarget::Variant { enum_id, variant });
+                            .insert(pattern.id, rask_types::PatternTarget::Variant { enum_id: *enum_id, variant });
                     }
                     // A generic enum's fields are written in its parameters;
                     // `Slot.Pair { left, right }` on a `Slot<i64>` binds `i64`s,
                     // not `T`s (#1473).
-                    let subst_args = self.enum_id_from_pattern_name(name).map(|(id, params)| {
+                    let subst_args = named.map(|(id, params)| {
                         let args = self.pattern_enum_args(id, params.len(), scrutinee_ty);
                         (params, args)
                     });
@@ -1257,8 +1268,24 @@ impl TypeChecker {
         &self,
         name: &str,
     ) -> Option<(rask_types::TypeId, Vec<String>)> {
+        self.named_enum(name, None)
+    }
+
+    /// The enum a qualified pattern names: `known` when the checker wrote the
+    /// qualifier itself from the scrutinee's type, otherwise the written
+    /// qualifier looked up where the pattern was written. A qualifier the
+    /// checker spelled can't be looked up again: the stdlib's `IoError`
+    /// prints the same as a program's own, and the lookup finds the program's.
+    fn named_enum(
+        &self,
+        name: &str,
+        known: Option<rask_types::TypeId>,
+    ) -> Option<(rask_types::TypeId, Vec<String>)> {
         let (enum_name, variant) = name.rsplit_once('.')?;
-        let id = self.types.get_type_id(enum_name)?;
+        let id = match known {
+            Some(id) => id,
+            None => self.types.get_type_id(enum_name)?,
+        };
         let TypeDef::Enum { variants, type_params, .. } = self.types.get(id)? else {
             return None;
         };
@@ -1271,6 +1298,7 @@ impl TypeChecker {
     /// Report a pattern that names a variant `scrutinee` can't be. `type_id`
     /// is the type the pattern is read against: the scrutinee's own, or the
     /// enum the pattern names when the scrutinee is still open or a `T or E`.
+    /// `named` is the enum the checker already qualified the name with.
     ///
     /// Unchecked, `Size.Big` against a `Color` and `Color.Blue` both fell
     /// through to binding fresh variables, and exhaustiveness counted the
@@ -1279,6 +1307,7 @@ impl TypeChecker {
     fn reject_foreign_variant(
         &mut self,
         name: &str,
+        named: Option<rask_types::TypeId>,
         type_id: rask_types::TypeId,
         scrutinee: &Type,
         span: Span,
@@ -1298,28 +1327,18 @@ impl TypeChecker {
         };
         let declared = is_enum && variants.iter().any(|v| v == variant);
         // The qualifier, when it resolves, has to be the scrutinee's enum:
-        // `Size.Big` names `Size` even when `Color` happens to have a `Big`.
-        // One that doesn't resolve (a module path) is left to the variant
-        // lookup. A stdlib module's body is checked under the program's
-        // names, so its own `Color` and a program's `Color` can't be told
-        // apart here; the qualifier passes if either one is the scrutinee's
-        // enum. That leaves a program's `Color.Red` against a
-        // `terminal.Color` unreported (#1726).
-        let qualifier_id = |q: &str| {
-            let program = self.types.get_type_id(q);
-            if program == Some(type_id) {
-                program
-            } else {
-                self.types.resolve_name_as_declared_by(type_id, q)
-            }
-        };
-        let qualifier_matches = match name.rsplit_once('.') {
-            Some((qualifier, _)) => match qualifier_id(qualifier) {
-                Some(id) => id == type_id,
-                None => true,
-            },
-            None => true,
-        };
+        // `Size.Big` names `Size` even when `Color` happens to have a `Big`,
+        // and a program's `Color.Red` isn't a `terminal.Color.Red`. It
+        // resolves where the pattern was written: a stdlib body is checked
+        // under the stdlib's names. One that doesn't resolve (a module path)
+        // is left to the variant lookup.
+        let qualifier = named.or_else(|| name.rsplit_once('.').and_then(|(q, _)| self.types.get_type_id(q)));
+        let qualifier_matches = qualifier.is_none_or(|id| id == type_id);
+        // The qualifier is another type that prints like the scrutinee's:
+        // the program's `Color` against the stdlib's.
+        let namesake = qualifier.is_some_and(|id| {
+            id != type_id && self.types.written_name(&self.types.type_name(id)) == self.types.written_name(&self.types.type_name(type_id))
+        });
         // A struct read by a bare name is a destructure, not a variant.
         if !is_enum && !name.contains('.') {
             return false;
@@ -1331,6 +1350,7 @@ impl TypeChecker {
             pattern: name.to_string(),
             scrutinee: self.ctx.apply(scrutinee),
             variants,
+            namesake,
             span,
         });
         true
@@ -1368,6 +1388,7 @@ impl TypeChecker {
         &mut self,
         pat_id: rask_ast::NodeId,
         name: &str,
+        enum_id: Option<rask_types::TypeId>,
         fields: &[Pattern],
         scrutinee_ty: &Type,
         span: Span,
@@ -1494,13 +1515,13 @@ impl TypeChecker {
         // enum's (#2114).
         if let Some(inner) = resolved_scrutinee.as_option() {
             let inner = self.ctx.apply(inner);
-            let qualified = self.qualify_variant_name(name, &inner);
-            let holds = match (self.enum_id_from_pattern_name(&qualified), normalize_type(&inner, &self.types)) {
+            let (qualified, inner_enum) = self.qualify_variant_name(name, &inner);
+            let holds = match (self.named_enum(&qualified, inner_enum), normalize_type(&inner, &self.types)) {
                 (Some((id, _)), Type::Named(b) | Type::Generic { base: b, .. }) => id == b,
                 _ => false,
             };
             if holds {
-                return self.check_constructor_pattern(pat_id, &qualified, fields, &inner, span);
+                return self.check_constructor_pattern(pat_id, &qualified, inner_enum, fields, &inner, span);
             }
         }
 
@@ -1514,9 +1535,9 @@ impl TypeChecker {
             && !self.names_branch_type(name, &resolved_scrutinee)
         {
             let found = self.branch_variants(name, &resolved_scrutinee);
-            if let [(qualified, _)] = found.as_slice() {
-                let qualified = qualified.clone();
-                return self.check_constructor_pattern(pat_id, &qualified, fields, scrutinee_ty, span);
+            if let [(qualified, _, branch_enum)] = found.as_slice() {
+                let (qualified, branch_enum) = (qualified.clone(), *branch_enum);
+                return self.check_constructor_pattern(pat_id, &qualified, Some(branch_enum), fields, scrutinee_ty, span);
             }
             if found.is_empty() && self.pattern_type_name(name).is_some() {
                 self.errors.push(TypeError::TypePatternNotResult {
@@ -1552,7 +1573,7 @@ impl TypeChecker {
         // of the scrutinee's branches, a member of a union error side
         // included. Filed whether or not it binds a payload.
         if matches!(resolved_scrutinee, Type::Result { .. }) {
-            if let Some((id, _)) = self.enum_id_from_pattern_name(name) {
+            if let Some((id, _)) = self.named_enum(name, enum_id) {
                 let leaves = two_branch_leaves(&mut self.ctx, &self.types, &resolved_scrutinee);
                 let is_branch = leaves
                     .iter()
@@ -1584,7 +1605,7 @@ impl TypeChecker {
             // The scrutinee is *not* pinned to that enum. It may well be a
             // `void or GrowError<i32>` and the arm matching only its error side,
             // and saying the whole thing is a `GrowError` rejects the match.
-            Type::Var(_) => match self.enum_id_from_pattern_name(name) {
+            Type::Var(_) => match self.named_enum(name, enum_id) {
                 Some((id, params)) => (
                     Some(id),
                     params.iter().map(|_| self.ctx.fresh_var()).collect(),
@@ -1596,7 +1617,7 @@ impl TypeChecker {
             // to the fresh-variable path, and native couldn't resolve a method
             // call on `m`. A bare `r is MyErr.Worse` binds nothing and is a
             // tag test, whatever the variant carries.
-            Type::Result { .. } if !fields.is_empty() => match self.enum_id_from_pattern_name(name) {
+            Type::Result { .. } if !fields.is_empty() => match self.named_enum(name, enum_id) {
                 Some((id, params)) => {
                     let leaves = two_branch_leaves(&mut self.ctx, &self.types, &resolved_scrutinee);
                     let args = leaves.iter().find_map(|leaf| match leaf {
@@ -1619,7 +1640,7 @@ impl TypeChecker {
         };
 
         if let Some(type_id) = base_id {
-            if self.reject_foreign_variant(name, type_id, &resolved_scrutinee, span) {
+            if self.reject_foreign_variant(name, enum_id, type_id, &resolved_scrutinee, span) {
                 return vec![];
             }
             let found = self.types.get(type_id).and_then(|def| {
@@ -1668,7 +1689,7 @@ impl TypeChecker {
         // to bind `x` to a variable nothing solved, and the backends disagreed
         // on whether the test held.
         let settled = self.settle_number(&resolved_scrutinee);
-        let payload_ty = if self.enum_id_from_pattern_name(name).is_none()
+        let payload_ty = if self.named_enum(name, enum_id).is_none()
             && !settled.contains(&|t| {
                 matches!(t, Type::Var(_) | Type::Error | Type::UnresolvedNamed(_) | Type::UnresolvedGeneric { .. })
             })
@@ -1677,6 +1698,7 @@ impl TypeChecker {
                 pattern: name.to_string(),
                 scrutinee: settled,
                 variants: Vec::new(),
+                namesake: false,
                 span,
             });
             Some(Type::Error)

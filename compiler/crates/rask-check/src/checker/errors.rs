@@ -1781,6 +1781,8 @@ pub enum TypeError {
         pattern: String,
         scrutinee: Type,
         variants: Vec<String>,
+        /// The pattern's qualifier is another type of the scrutinee's name.
+        namesake: bool,
         span: Span,
     },
 
@@ -1912,6 +1914,20 @@ pub enum TypeError {
         target_name: String,
         span: Span,
     },
+
+    /// ctrl.comptime/CT40–CT44: the file `@embed_file` names couldn't be read:
+    /// missing, outside the package, or over the size limit.
+    #[error("can't embed `{path}`: {reason}")]
+    EmbedFileUnreadable { path: String, reason: String, span: Span },
+
+    /// `@embed_file` is a `string` or a `Vec<u8>`, and only the slot it fills
+    /// says which. `found` is the slot's type when it has one of its own.
+    #[error("`@embed_file` needs a `string` or `Vec<u8>` slot")]
+    EmbedFileNeedsType { found: Option<Type>, span: Span },
+
+    /// `@embed_file` into a `string` of a file that isn't UTF-8.
+    #[error("`{path}` isn't UTF-8, so it can't be a `string`")]
+    EmbedFileNotUtf8 { path: String, offset: usize, span: Span },
 
     /// type.primitives CV5–CV10: a conversion form applied to the wrong
     /// source/target kind (e.g. `floor` on an integer).
@@ -2178,9 +2194,10 @@ pub enum IndexErrorKind {
 /// Where an interface requirement came from — drives the advice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InterfaceBoundContext {
-    /// `value as any Interface` — the box needs a vtable, so the concrete type has
-    /// to have the methods.
-    InterfaceObjectCast,
+    /// A value boxed as `any Interface`, by `as` or by filling a slot of that
+    /// type. The box needs a vtable, so the concrete type has to have the
+    /// methods.
+    Boxing,
     /// `f<T: Interface>(…)` at a call site — the type argument doesn't qualify.
     GenericBound,
     /// The same, for a type argument nobody can declare a conformance on — a
@@ -2362,6 +2379,7 @@ impl TypeError {
                 }
             }
 
+            EmbedFileNeedsType { found: Some(ty), .. } => *ty = f(ty),
             InvalidCast { src_ty, dst_ty, .. } => {
                 *src_ty = f(src_ty);
                 *dst_ty = f(dst_ty);
@@ -2574,6 +2592,9 @@ impl TypeError {
             | LegacyWrapperPattern { .. }
             | InvalidConvert { .. }
             | TypeParamCast { .. }
+            | EmbedFileUnreadable { .. }
+            | EmbedFileNeedsType { found: None, .. }
+            | EmbedFileNotUtf8 { .. }
             | ArrayRepeatCount { .. }
             | AtomicOrderDoesNotFit { .. }
             | FieldGivenTwice { .. }

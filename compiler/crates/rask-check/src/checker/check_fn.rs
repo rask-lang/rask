@@ -94,7 +94,12 @@ impl TypeChecker {
             .collect();
         let outer = self.types.push_type_params(declared);
         let _ = self.types.push_implied_type_params(implied);
+        // A stdlib interface's default copied into a program type is the
+        // stdlib's code, written against the stdlib's names (#1624).
+        let outer_mode = self.types.stdlib_mode;
+        self.types.stdlib_mode |= rask_stdlib::is_stdlib_span(f.span);
         self.check_fn_scoped(f);
+        self.types.stdlib_mode = outer_mode;
         self.types.pop_type_params(outer);
     }
 

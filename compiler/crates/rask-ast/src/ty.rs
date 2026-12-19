@@ -43,6 +43,13 @@ pub enum TypeExpr {
     RawPtr(Box<TypeExpr>),
     /// `any Interface`
     Any(Box<TypeExpr>),
+    /// A type or interface the checker already resolved, named by its
+    /// declaration's id in the type table. Never parsed: a pass that writes
+    /// checked code back out as source (a template copy) puts it where a
+    /// name would go, so the copy names that declaration even when the
+    /// spelling would find another one (`time.Duration` beside a program's
+    /// own `Duration`) or none (`Pair<any Shape>`). `name` is for messages.
+    Declared { id: u32, name: String, args: Vec<TypeExpr> },
 }
 
 /// How a parameter is passed: lent, lent for writing, or handed over.
@@ -142,7 +149,7 @@ impl TypeExpr {
     /// A named type's arguments; empty for anything else.
     pub fn args(&self) -> &[TypeExpr] {
         match self {
-            TypeExpr::Named { args, .. } => args,
+            TypeExpr::Named { args, .. } | TypeExpr::Declared { args, .. } => args,
             _ => &[],
         }
     }
@@ -199,6 +206,9 @@ impl TypeExpr {
             }
             TypeExpr::RawPtr(inner) => TypeExpr::RawPtr(sub_box(inner)),
             TypeExpr::Any(inner) => TypeExpr::Any(sub_box(inner)),
+            TypeExpr::Declared { id, name, args } => {
+                TypeExpr::Declared { id: *id, name: name.clone(), args: args.iter().map(sub).collect() }
+            }
         }
     }
 
@@ -221,6 +231,7 @@ impl TypeExpr {
                 }
                 args.iter_mut().for_each(|a| a.replace_projections(f));
             }
+            TypeExpr::Declared { args, .. } => args.iter_mut().for_each(|a| a.replace_projections(f)),
             TypeExpr::Int(_) | TypeExpr::Unit | TypeExpr::NoneType | TypeExpr::NoReturn => {}
             TypeExpr::Optional(inner) | TypeExpr::RawPtr(inner) | TypeExpr::Any(inner) => {
                 inner.replace_projections(f)
@@ -250,6 +261,7 @@ impl TypeExpr {
                 }
                 args.iter_mut().for_each(|a| a.rename(f));
             }
+            TypeExpr::Declared { args, .. } => args.iter_mut().for_each(|a| a.rename(f)),
             TypeExpr::Int(_) | TypeExpr::Unit | TypeExpr::NoneType | TypeExpr::NoReturn => {}
             TypeExpr::Optional(inner) | TypeExpr::RawPtr(inner) | TypeExpr::Any(inner) => {
                 inner.rename(f)
@@ -274,6 +286,7 @@ impl TypeExpr {
             TypeExpr::Named { path, args } => {
                 f(&path.join(".")) || args.iter().any(|a| a.mentions(f))
             }
+            TypeExpr::Declared { args, .. } => args.iter().any(|a| a.mentions(f)),
             TypeExpr::Int(_) | TypeExpr::Unit | TypeExpr::NoneType | TypeExpr::NoReturn => false,
             TypeExpr::Optional(inner) | TypeExpr::RawPtr(inner) | TypeExpr::Any(inner) => {
                 inner.mentions(f)
@@ -296,6 +309,9 @@ impl TypeExpr {
                 path: f(path).unwrap_or_else(|| path.clone()),
                 args: args.iter().map(sub).collect(),
             },
+            TypeExpr::Declared { id, name, args } => {
+                TypeExpr::Declared { id: *id, name: name.clone(), args: args.iter().map(sub).collect() }
+            }
             TypeExpr::Int(_) | TypeExpr::Unit | TypeExpr::NoneType | TypeExpr::NoReturn => self.clone(),
             TypeExpr::Optional(inner) => TypeExpr::Optional(sub_box(inner)),
             TypeExpr::RawPtr(inner) => TypeExpr::RawPtr(sub_box(inner)),
@@ -327,6 +343,9 @@ impl TypeExpr {
                     None => TypeExpr::Named { path: path.clone(), args },
                 }
             }
+            TypeExpr::Declared { id, name, args } => {
+                TypeExpr::Declared { id: *id, name: name.clone(), args: args.iter().map(sub).collect() }
+            }
             TypeExpr::Int(_) | TypeExpr::Unit | TypeExpr::NoneType | TypeExpr::NoReturn => self.clone(),
             TypeExpr::Optional(inner) => TypeExpr::Optional(sub_box(inner)),
             TypeExpr::RawPtr(inner) => TypeExpr::RawPtr(sub_box(inner)),
@@ -352,6 +371,7 @@ impl TypeExpr {
                 f(path);
                 args.iter().for_each(|a| a.walk_paths(f));
             }
+            TypeExpr::Declared { args, .. } => args.iter().for_each(|a| a.walk_paths(f)),
             TypeExpr::Int(_) | TypeExpr::Unit | TypeExpr::NoneType | TypeExpr::NoReturn => {}
             TypeExpr::Optional(inner) | TypeExpr::RawPtr(inner) | TypeExpr::Any(inner) => {
                 inner.walk_paths(f)
@@ -379,7 +399,9 @@ impl TypeExpr {
                 }
                 elem.walk_array_lengths(f);
             }
-            TypeExpr::Named { args, .. } => args.iter().for_each(|a| a.walk_array_lengths(f)),
+            TypeExpr::Named { args, .. } | TypeExpr::Declared { args, .. } => {
+                args.iter().for_each(|a| a.walk_array_lengths(f))
+            }
             TypeExpr::Int(_) | TypeExpr::Unit | TypeExpr::NoneType | TypeExpr::NoReturn => {}
             TypeExpr::Optional(inner) | TypeExpr::RawPtr(inner) | TypeExpr::Any(inner) => {
                 inner.walk_array_lengths(f)
@@ -408,6 +430,7 @@ impl TypeExpr {
                     a.walk_names(f);
                 }
             }
+            TypeExpr::Declared { args, .. } => args.iter().for_each(|a| a.walk_names(f)),
             TypeExpr::Int(_) | TypeExpr::Unit | TypeExpr::NoneType | TypeExpr::NoReturn => {}
             TypeExpr::Optional(inner) | TypeExpr::RawPtr(inner) | TypeExpr::Any(inner) => {
                 inner.walk_names(f)
@@ -492,6 +515,8 @@ impl TypeExpr {
             }
             TypeExpr::RawPtr(inner) => format!("*{}", inner.source()),
             TypeExpr::Any(inner) => format!("any {}", inner.source()),
+            TypeExpr::Declared { name, args, .. } if args.is_empty() => name.clone(),
+            TypeExpr::Declared { name, args, .. } => format!("{}<{}>", name, list(args, ", ")),
         }
     }
 }
@@ -548,6 +573,15 @@ impl fmt::Display for TypeExpr {
             }
             TypeExpr::RawPtr(inner) => write!(f, "*{}", inner),
             TypeExpr::Any(inner) => write!(f, "any {}", inner),
+            TypeExpr::Declared { name, args, .. } => {
+                f.write_str(name)?;
+                if !args.is_empty() {
+                    f.write_str("<")?;
+                    join(f, args, ", ")?;
+                    f.write_str(">")?;
+                }
+                Ok(())
+            }
         }
     }
 }

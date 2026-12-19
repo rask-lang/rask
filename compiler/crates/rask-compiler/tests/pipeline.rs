@@ -1161,3 +1161,37 @@ fn an_unused_group_member_points_at_the_member() {
     assert_eq!(&src[at.start..at.end], "Instant");
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn stdlib_methods_are_registered_once() {
+    // #1553: the checker collected the stdlib twice, so every bodied stdlib
+    // method was listed twice and a diagnostic offered
+    // "`ensure file.close()` or `ensure file.close()`".
+    let path = tmp_rk(r#"
+        func main() {
+            println("hi")
+        }
+    "#);
+    let output = check_file(path.to_str().unwrap(), &default_config());
+    let result = output.result.expect("expected success");
+    let mut twice = Vec::new();
+    for def in result.typed.types.iter() {
+        let methods = match def {
+            rask_types::TypeDef::Struct { methods, .. }
+            | rask_types::TypeDef::Enum { methods, .. }
+            | rask_types::TypeDef::NominalAlias { methods, .. }
+            | rask_types::TypeDef::Primitive { methods, .. } => methods,
+            _ => continue,
+        };
+        for (i, m) in methods.iter().enumerate() {
+            let again = methods[..i].iter().any(|n| {
+                n.name == m.name && n.self_param == m.self_param && n.params == m.params
+            });
+            if again {
+                twice.push(format!("{}.{}", def.name(), m.name));
+            }
+        }
+    }
+    assert!(twice.is_empty(), "methods registered twice: {twice:?}");
+    let _ = std::fs::remove_file(&path);
+}
