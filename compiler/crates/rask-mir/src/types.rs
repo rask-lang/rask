@@ -370,6 +370,11 @@ impl MirType {
             // the element's address: `[f(3), f(1)]` segfaulted on `v[0]`
             // (#1846).
             MirType::Result { .. } | MirType::Union(_) => true,
+            // `any Shape` is data pointer plus vtable, 16 bytes in the slot.
+            // The store copied both words in but the read took the slot's
+            // first word as the object's address, so `shapes[1].area()`
+            // called through the data pointer as if it were the pair (#1567).
+            MirType::InterfaceObject { .. } => true,
             _ => false,
         }
     }
