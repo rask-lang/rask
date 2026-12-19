@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+interface Named {
+    func name(self) -> string
+}
+
+struct Tag {
+    s: string
+}
+
+Tag implements Named {
+    func name(self) -> string {
+        return self.s
+    }
+}
+
+struct Holder<Inner: Named> {
+    item: Inner
+}
+
+extend Holder<Duration> {
+    func label(self) -> string {
+        return "[{self.item.name()}]"
+    }
+}
+
+extend Holder<Path> {
+    func twice(self) -> string {
+        return "{self.item.name()}{self.item.name()}"
+    }
+}
+
+test "a header word that names no type in scope renames the parameter" {
+    let h = Holder(item: Tag(s: "a"))
+    assert h.label() == "[a]"
+    assert h.twice() == "aa"
+}

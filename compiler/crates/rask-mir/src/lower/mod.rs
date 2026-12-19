@@ -500,7 +500,7 @@ mod empty {
     empty_of!(node_names, HashMap<NodeId, String>);
     empty_of!(nominal_map, HashMap<String, Type>);
     empty_of!(map_key_fns, HashMap<NodeId, rask_mono::MapKeyFns>);
-    empty_of!(decode_defaults, HashMap<(String, String), String>);
+    empty_of!(decode_defaults, HashMap<(rask_layout::LayoutKey, String), String>);
     empty_of!(claim_generators, HashMap<String, String>);
     empty_of!(custom_decodes, HashMap<String, rask_mono::CustomDecodeFn>);
     empty_of!(custom_encodes, HashMap<String, String>);
@@ -885,7 +885,7 @@ pub struct MirContext<'a> {
     /// A map-building call → the `hash`/`eq` its keys go through (#1391).
     pub map_key_fns: CallMap<'a, rask_mono::MapKeyFns>,
     /// (struct, field) → the method that builds that field's decode default.
-    pub decode_defaults: &'a HashMap<(String, String), String>,
+    pub decode_defaults: &'a HashMap<(rask_layout::LayoutKey, String), String>,
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
     pub claim_generators: &'a HashMap<String, String>,
     pub custom_decodes: &'a HashMap<String, rask_mono::CustomDecodeFn>,
@@ -2276,15 +2276,11 @@ impl<'a> MirContext<'a> {
     /// lowered, its owner's included: one its instance binds, or one it
     /// declares. Read from the declarations, never the spelling, so `Output`
     /// in `map_all<Item, Output>` counts as surely as `T` (#1566).
-    ///
-    /// An instance binds every word of its `extend` header, so
-    /// `extend Sequence<StringSlice>` binds `StringSlice` too. A word that
-    /// names a declared type is that type, as `rask_check::header_type_params`
-    /// rules for the checker.
+    /// An instance binds only the header words resolve ruled parameters, so
+    /// `extend Sequence<StringSlice>` binds nothing for `StringSlice`.
     pub(crate) fn is_own_type_param(&self, name: &str) -> bool {
-        self.instance_args.is_some_and(|(bindings, _)| {
-            bindings.iter().any(|b| b.param == name) && self.type_defs.get_type_id(name).is_none()
-        }) || self.type_params.iter().chain(self.owner_bounds).any(|p| p.name == name)
+        self.instance_args.is_some_and(|(bindings, _)| bindings.iter().any(|b| b.param == name))
+            || self.type_params.iter().chain(self.owner_bounds).any(|p| p.name == name)
     }
 
     /// Whether `ty` still mentions one of this function's own type
@@ -2634,6 +2630,14 @@ pub struct MirLowerer<'a> {
     synthesized_functions: Vec<MirFunction>,
     /// Counter for generating unique closure function names
     closure_counter: u32,
+    /// The structs and enums whose json encoder is being written inline right
+    /// now, and those written as a function of their own because they hold
+    /// themselves (`Tree { kids: Vec<Tree> }`), with that function's name.
+    /// Types whose decode shape is being built, with the shape's local: a
+    /// type met again inside its own shape points back at it (#2371).
+    json_shapes_building: Vec<(MirType, crate::LocalId)>,
+    json_encoding: Vec<MirType>,
+    json_encoders: Vec<(MirType, String)>,
     /// Whether the task block just lowered boxes its result.
     ///
     /// Written by `lower_closure_expecting` and read by `lower_spawn`, right
@@ -5344,6 +5348,9 @@ impl<'a> MirLowerer<'a> {
             ctx,
             synthesized_functions: Vec::new(),
             closure_counter: 0,
+            json_encoding: Vec::new(),
+            json_shapes_building: Vec::new(),
+            json_encoders: Vec::new(),
             spawn_result_boxed: false,
             task_sources: Vec::new(),
             c_callback: false,

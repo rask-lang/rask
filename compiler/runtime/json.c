@@ -709,8 +709,20 @@ RaskJsonShape *rask_json_shape_array(RaskJsonShape *elem, int64_t elem_slot, int
     return s;
 }
 
+// The enclosing shape for a type that holds itself. A decode follows it; a
+// free doesn't, since the target owns this node, not the other way round.
+RaskJsonShape *rask_json_shape_ref(RaskJsonShape *target) {
+    RaskJsonShape *s = json_shape_new(RASK_JSHAPE_REF, target ? target->slot : 0);
+    s->elem = target;
+    return s;
+}
+
 void rask_json_shape_free(RaskJsonShape *s) {
     if (!s || s->is_static) return;
+    if (s->kind == RASK_JSHAPE_REF) {
+        rask_free(s);
+        return;
+    }
     for (int32_t i = 0; i < s->nfields; i++) {
         rask_free(s->fields[i].key);
         rask_json_shape_free(s->fields[i].shape);
@@ -799,7 +811,9 @@ static int json_decode_opt(void *dst, RaskJsonShape *shape, RaskJsonVal *v,
 // Does an absent member decode without being there? A `T?` takes `none`, and
 // so does a custom decode whose wire type is one (std.encoding/E12b).
 static int json_shape_takes_absent(const RaskJsonShape *shape) {
-    while (shape && shape->kind == RASK_JSHAPE_CUSTOM) shape = shape->elem;
+    while (shape && (shape->kind == RASK_JSHAPE_CUSTOM || shape->kind == RASK_JSHAPE_REF)) {
+        shape = shape->elem;
+    }
     return shape && shape->kind == RASK_JSHAPE_OPT;
 }
 
@@ -1057,6 +1071,7 @@ static int json_decode_array(void *dst, RaskJsonShape *shape, RaskJsonVal *v,
 
 static int json_decode_into_slot(void *dst, RaskJsonShape *shape,
                                  RaskJsonVal *v, const char *path) {
+    if (shape && shape->kind == RASK_JSHAPE_REF) shape = shape->elem;
     if (!shape) return 1;
     if (shape->kind == RASK_JSHAPE_OPT) {
         return json_decode_opt(dst, shape, v, path);

@@ -736,8 +736,9 @@ pub struct TypeChecker {
     /// whatever the success type actually settled to.
     pub(super) pending_catch_void_checks: Vec<(Type, rask_ast::Span)>,
     /// conc.sync/SH9: payloads of `Shared.take()` calls, checked for
-    /// linearity once `Shared.new(5)` has defaulted its literal.
-    pub(super) pending_shared_takes: Vec<(Type, Option<NodeId>, rask_ast::Span)>,
+    /// linearity once `Shared.new(5)` has defaulted its literal, with the
+    /// type parameters in scope at the call.
+    pub(super) pending_shared_takes: Vec<(Type, Option<NodeId>, rask_ast::Span, Vec<String>)>,
     pub(super) generic_shared_takes: HashMap<NodeId, String>,
     /// Method call arguments written `E.V`: the call's node, the argument's
     /// node, the variant and its span. Asked once every call has resolved,
@@ -1657,6 +1658,20 @@ fn drop_module_qualifiers(resolved: ResolvedProgram, decls: &mut [Decl]) -> Reso
     resolved
 }
 
+/// Each `extend` block learns which of its header's words are type
+/// parameters (`ImplDecl::header_params`), from the resolver, which knows what
+/// is in scope where the block is written. A block the resolver never saw
+/// keeps what it was built with.
+fn write_header_params(resolved: &ResolvedProgram, decls: &mut [Decl]) {
+    for decl in decls {
+        if let rask_ast::decl::DeclKind::Impl(i) = &mut decl.kind {
+            if let Some(params) = resolved.extend_header_params.get(&decl.id) {
+                i.header_params = Some(params.clone());
+            }
+        }
+    }
+}
+
 /// `Heap(x)` allocates when its `Heap` is `memory.Heap`, and is an ordinary
 /// call when the program declared a `Heap` of its own (#2274). The parser
 /// can't tell them apart, so the resolver's answer decides here, before any
@@ -1821,11 +1836,13 @@ pub fn typecheck(
     target: rask_ast::Target,
 ) -> (TypedProgram, Vec<TypeError>) {
     let resolved = drop_module_qualifiers(resolved, decls);
+    write_header_params(&resolved, decls);
     let mut checker = TypeChecker::new(resolved, target);
     checker.operator_calls = operator_calls.clone();
     // Stdlib types register first so a program declaration of the same name
     // shadows rather than overwrites.
-    let stdlib_decls = rask_stdlib::StubRegistry::checked_decls();
+    let mut stdlib_decls = rask_stdlib::StubRegistry::checked_decls();
+    write_header_params(&checker.resolved, &mut stdlib_decls);
     let stdlib_decls = &stdlib_decls[..];
     checker.types.stdlib_mode = true;
     checker.collect_type_declarations(stdlib_decls);
@@ -1840,7 +1857,8 @@ pub fn typecheck(
     // itself) and list each method twice (#1553).
     // The stdlib's own operators go in the same set: its bodies are checked
     // here too, and `path / "x"` in path.rk is an operator like any other.
-    let stdlib = rask_stdlib::StubRegistry::compilable();
+    let mut stdlib = rask_stdlib::StubRegistry::compilable();
+    write_header_params(&checker.resolved, &mut stdlib.decls);
     checker.operator_calls.extend(stdlib.operator_calls);
     // A module const goes ahead of the bodies, which read its type.
     let (consts, rest): (Vec<Decl>, Vec<Decl>) = stdlib

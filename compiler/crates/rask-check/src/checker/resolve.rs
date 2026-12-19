@@ -2003,13 +2003,20 @@ impl TypeChecker {
                 .collect()
         };
         // The interface's own parameters, as the bound applies them: through
-        // `T: Render<Html>`, `render` takes an `Html`.
+        // `T: Render<Html>`, `render` takes an `Html`, and through `T: Add`,
+        // `add` takes the default `Rhs = Self`, a `T`. Left unsubstituted, a
+        // later step read `Rhs` as whatever the program declared by that name.
         let declaring: Vec<(MethodSig, TypeExpr)> = declaring
             .into_iter()
             .map(|(mut m, tr)| {
-                let bound_args = self.types.interface_param_bindings(&tr, &param);
-                if !bound_args.is_empty() {
-                    let subst: HashMap<&str, Type> = bound_args.iter().map(|(n, t)| (n.as_str(), t.clone())).collect();
+                let meanings = crate::interfaces::InterfaceChecker::new(&self.types)
+                    .conformance_substitution(&receiver, &tr);
+                let subst: HashMap<&str, Type> = meanings
+                    .iter()
+                    .filter(|(n, _)| !n.starts_with("Self."))
+                    .map(|(n, t)| (n.as_str(), t.clone()))
+                    .collect();
+                if !subst.is_empty() {
                     for (p, _) in &mut m.params {
                         *p = Self::substitute_type_params(p, &subst);
                     }
@@ -2023,7 +2030,7 @@ impl TypeChecker {
                 .iter()
                 .filter(|(m, _)| {
                     m.params.len() == args.len()
-                        && all_fit(m.params.iter().zip(&args).map(|((p, _), a)| self.arg_fits(p, a, LiteralTier::OwnKind)))
+                        && all_fit(m.params.iter().zip(&args).map(|((p, _), a)| self.arg_fits(p, a, &own_params(m), LiteralTier::OwnKind)))
                             != Some(false)
                 })
                 .collect();
@@ -2088,10 +2095,8 @@ impl TypeChecker {
                             rhs,
                             applied,
                             // A bound names the interface, not the conformance, so
-                            // whether the instantiation's is `@builtin` isn't
-                            // known here. No stdlib `@builtin` pair is reachable
-                            // through a bound today; if one becomes so, the
-                            // backends' "is there a body" fallback catches it.
+                            // whether it is `@builtin` is each instance's
+                            // answer (`Instance::operator_target`).
                             builtin: false,
                         },
                     );
@@ -2723,7 +2728,7 @@ impl TypeChecker {
             // last one. Any other payload comes out with `replace`, which
             // leaves the other handles a value.
             ("Shared", "take") if args.is_empty() => {
-                self.pending_shared_takes.push((inner_type.clone(), call_node, span));
+                self.pending_shared_takes.push((inner_type.clone(), call_node, span, self.types.type_params_in_scope()));
                 self.unify(ret, &inner_type, span)
             }
             ("Shared", "set") if args.len() == 1 => {
@@ -3784,7 +3789,7 @@ impl TypeChecker {
             let mut unsure = false;
             for sig in candidates.iter().filter(|s| s.params.len() == args.len()) {
                 let verdict = all_fit(sig.params.iter().zip(args).map(|((p, _), a)| {
-                    self.arg_fits(&Self::substitute_type_params(p, subst), a, tier)
+                    self.arg_fits(&Self::substitute_type_params(p, subst), a, &own_params(sig), tier)
                 }));
                 match verdict {
                     Some(false) => continue,
@@ -3830,13 +3835,13 @@ impl TypeChecker {
 
     /// Could `arg` be passed where `param` is? `None` while that depends on
     /// a variable still open. `tier` is how far an unsuffixed literal may
-    /// reach.
-    fn arg_fits(&self, param: &Type, arg: &Type, tier: LiteralTier) -> Option<bool> {
+    /// reach; `own` is the signature's own type parameters.
+    fn arg_fits(&self, param: &Type, arg: &Type, own: &[String], tier: LiteralTier) -> Option<bool> {
         let param = self.resolve_named(param);
         let arg = self.resolve_named(&self.ctx.apply(arg));
         if let Some(inner) = param.as_option() {
             if arg.as_option().is_none() && !matches!(arg, Type::None) {
-                return self.arg_fits(inner, &arg, tier);
+                return self.arg_fits(inner, &arg, own, tier);
             }
         }
         if matches!(param, Type::Var(_)) {
@@ -3862,30 +3867,32 @@ impl TypeChecker {
                 LiteralTier::Built => self.literal_builder(kind, &param).is_some(),
             });
         }
-        self.shape_fits(&param, &arg)
+        self.shape_fits(&param, &arg, own)
     }
 
     /// Could two conformance signatures' parameters be one type for some
     /// choice of the receiver's type parameters? Unlike `shape_fits`, a
     /// parameter named on both sides is the same unknown, bound once, and
-    /// can't contain itself: `T` and `Vec<T>` never meet.
-    pub(super) fn could_coincide(&self, a: &Type, b: &Type, bound: &mut HashMap<String, Type>) -> bool {
-        let a = self.resolve_named(a);
-        let b = self.resolve_named(b);
+    /// can't contain itself: `T` and `Vec<T>` never meet. `params` are the
+    /// names declared as parameters, asked before a name is looked up as a
+    /// type: a parameter called `Duration` is still a parameter.
+    pub(super) fn could_coincide(&self, a: &Type, b: &Type, params: &[String], bound: &mut HashMap<String, Type>) -> bool {
         let param = |t: &Type| match t {
-            Type::UnresolvedNamed(n) if rask_ast::type_params::is_type_param_name(n) => Some(n.clone()),
+            Type::UnresolvedNamed(n) if params.contains(n) => Some(n.clone()),
             _ => None,
         };
-        if let Some(n) = param(&a) {
-            return self.bind_param(n, &b, bound);
+        if let Some(n) = param(a) {
+            return self.bind_param(n, b, params, bound);
         }
-        if let Some(n) = param(&b) {
-            return self.bind_param(n, &a, bound);
+        if let Some(n) = param(b) {
+            return self.bind_param(n, a, params, bound);
         }
+        let a = self.resolve_named(a);
+        let b = self.resolve_named(b);
         let generic_args = |x: &[GenericArg], y: &[GenericArg], bound: &mut HashMap<String, Type>| {
             x.len() == y.len()
                 && x.iter().zip(y).all(|(x, y)| match (x, y) {
-                    (GenericArg::Type(x), GenericArg::Type(y)) => self.could_coincide(x, y, bound),
+                    (GenericArg::Type(x), GenericArg::Type(y)) => self.could_coincide(x, y, params, bound),
                     (x, y) => x == y,
                 })
         };
@@ -3895,22 +3902,22 @@ impl TypeChecker {
                 n1 == n2 && generic_args(x, y, bound)
             }
             (Type::Tuple(x), Type::Tuple(y)) => {
-                x.len() == y.len() && x.iter().zip(y).all(|(x, y)| self.could_coincide(x, y, bound))
+                x.len() == y.len() && x.iter().zip(y).all(|(x, y)| self.could_coincide(x, y, params, bound))
             }
             (Type::Result { ok: o1, err: e1 }, Type::Result { ok: o2, err: e2 }) => {
-                self.could_coincide(o1, o2, bound) && self.could_coincide(e1, e2, bound)
+                self.could_coincide(o1, o2, params, bound) && self.could_coincide(e1, e2, params, bound)
             }
-            (Type::Array { elem: e1, len: l1 }, Type::Array { elem: e2, len: l2 }) => l1 == l2 && self.could_coincide(e1, e2, bound),
+            (Type::Array { elem: e1, len: l1 }, Type::Array { elem: e2, len: l2 }) => l1 == l2 && self.could_coincide(e1, e2, params, bound),
             _ => a == b,
         }
     }
 
-    fn bind_param(&self, name: String, other: &Type, bound: &mut HashMap<String, Type>) -> bool {
+    fn bind_param(&self, name: String, other: &Type, params: &[String], bound: &mut HashMap<String, Type>) -> bool {
         if matches!(other, Type::UnresolvedNamed(n) if *n == name) {
             return true;
         }
         if let Some(prev) = bound.get(&name).cloned() {
-            return self.could_coincide(&prev, other, bound);
+            return self.could_coincide(&prev, other, params, bound);
         }
         if mentions_param(other, &name) {
             return false;
@@ -3920,23 +3927,30 @@ impl TypeChecker {
     }
 
     /// Structural match, an open variable or an unbound type parameter on
-    /// either side matching anything.
-    pub(super) fn shape_fits(&self, p: &Type, a: &Type) -> Option<bool> {
-        let p = self.resolve_named(&self.ctx.apply(p));
-        let a = self.resolve_named(&self.ctx.apply(a));
+    /// either side matching anything. A parameter is one the signature
+    /// declares (`own`) or one in scope, asked before the name is looked up
+    /// as a type.
+    pub(super) fn shape_fits(&self, p: &Type, a: &Type, own: &[String]) -> Option<bool> {
+        let (p, a) = (self.ctx.apply(p), self.ctx.apply(a));
+        let is_param = |t: &Type| {
+            matches!(t, Type::UnresolvedNamed(n) if own.contains(n) || self.types.is_type_param_in_scope(n))
+        };
+        if is_param(&p) || is_param(&a) {
+            return None;
+        }
+        let p = self.resolve_named(&p);
+        let a = self.resolve_named(&a);
         let generic_args = |x: &[GenericArg], y: &[GenericArg]| -> Option<bool> {
             if x.len() != y.len() {
                 return Some(false);
             }
             all_fit(x.iter().zip(y).map(|(x, y)| match (x, y) {
-                (GenericArg::Type(x), GenericArg::Type(y)) => self.shape_fits(x, y),
+                (GenericArg::Type(x), GenericArg::Type(y)) => self.shape_fits(x, y, own),
                 (x, y) => Some(x == y),
             }))
         };
         match (&p, &a) {
             (Type::Var(_), _) | (_, Type::Var(_)) => None,
-            (Type::UnresolvedNamed(n), _) | (_, Type::UnresolvedNamed(n))
-                if rask_ast::type_params::is_type_param_name(n) => None,
             (Type::Generic { base: b1, args: x }, Type::Generic { base: b2, args: y }) => {
                 if b1 != b2 { Some(false) } else { generic_args(x, y) }
             }
@@ -3944,13 +3958,13 @@ impl TypeChecker {
                 if n1 != n2 { Some(false) } else { generic_args(x, y) }
             }
             (Type::Tuple(x), Type::Tuple(y)) => {
-                if x.len() != y.len() { Some(false) } else { all_fit(x.iter().zip(y).map(|(x, y)| self.shape_fits(x, y))) }
+                if x.len() != y.len() { Some(false) } else { all_fit(x.iter().zip(y).map(|(x, y)| self.shape_fits(x, y, own))) }
             }
             (Type::Result { ok: o1, err: e1 }, Type::Result { ok: o2, err: e2 }) => {
-                all_fit([self.shape_fits(o1, o2), self.shape_fits(e1, e2)].into_iter())
+                all_fit([self.shape_fits(o1, o2, own), self.shape_fits(e1, e2, own)].into_iter())
             }
             (Type::Array { elem: e1, len: l1 }, Type::Array { elem: e2, len: l2 }) => {
-                if l1 != l2 { Some(false) } else { self.shape_fits(e1, e2) }
+                if l1 != l2 { Some(false) } else { self.shape_fits(e1, e2, own) }
             }
             _ if p.has_unsolved_var() || a.has_unsolved_var() => None,
             _ => Some(p == a),
@@ -4040,4 +4054,9 @@ fn mentions_param(ty: &Type, name: &str) -> bool {
         Type::Array { elem, .. } => mentions_param(elem, name),
         _ => false,
     }
+}
+
+/// The type parameters a method signature declares for itself.
+fn own_params(sig: &MethodSig) -> Vec<String> {
+    sig.type_params.iter().map(|(n, _)| n.clone()).collect()
 }

@@ -66,6 +66,7 @@ pub enum InterfaceError {
     #[error("Method '{method}' signature mismatch: expected {expected}, found {found}")]
     SignatureMismatch {
         ty: String,
+        interface_name: String,
         method: String,
         expected: String,
         found: String,
@@ -610,6 +611,7 @@ impl<'a> InterfaceChecker<'a> {
                 if !self.signatures_match(required, found) {
                     return Err(InterfaceError::SignatureMismatch {
                         ty: self.type_name(ty),
+                        interface_name: interface_name.clone(),
                         method: required.name.clone(),
                         expected: self.format_signature(required),
                         found: self.format_signature(found),
@@ -1329,7 +1331,7 @@ impl<'a> InterfaceChecker<'a> {
             // back methodless and G1 reported every interface method missing on a
             // block that had them all — so the newtype, which is the way out of
             // both XC1 and XC3, couldn't carry a conformance at all.
-            Some(TypeDef::NominalAlias { methods, .. }) => methods.clone(),
+            Some(TypeDef::NominalAlias { methods, .. }) => on_instance(methods),
             // A primitive's builtin methods are checked separately
             // (`has_builtin_method`); these are the ones a conformance wrote.
             Some(TypeDef::Primitive { methods, .. }) => methods.clone(),
