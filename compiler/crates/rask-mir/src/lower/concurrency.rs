@@ -310,10 +310,22 @@ impl<'a> MirLowerer<'a> {
                 return (op, ty);
             }
             let out = self.builder.alloc_temp(ty.clone());
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            // A block ending in a fresh linear value (`go(x.n)` making a
+            // `Handle`) owes it; the parked copy is what the caller gets, so
+            // the debt goes with it (#2357).
+            if let MirOperand::Local(l) = op {
+                self.builder.pass_linear(l, out);
+            }
+            // Spanned at the block's last statement, so a discarded value is
+            // reported where it was made.
+            let mut park = MirStmt::dummy(MirStmtKind::Assign {
                 dst: out,
                 rvalue: crate::MirRValue::Use(op),
-            }));
+            });
+            if let Some(tail) = body.last() {
+                park.span = tail.span;
+            }
+            self.builder.push_stmt(park);
             (MirOperand::Local(out), ty)
         });
 

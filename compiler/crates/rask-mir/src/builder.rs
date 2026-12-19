@@ -314,6 +314,14 @@ impl BlockBuilder {
         self.function.field_debts.iter().any(|d| d.owner == local && d.shown == shown)
     }
 
+    /// Copying `from` into `to` hands its debt on: `to` is now what has to be
+    /// consumed.
+    pub fn pass_linear(&mut self, from: LocalId, to: LocalId) {
+        if let Some(owed) = self.function.linear_locals.remove(&from) {
+            self.function.linear_locals.insert(to, owed);
+        }
+    }
+
     pub fn is_linear(&self, local: LocalId) -> bool {
         self.function.linear_locals.contains_key(&local)
     }

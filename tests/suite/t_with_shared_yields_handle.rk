@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A `with s.write() as x { … }` block whose last expression makes a task
+// handle hands that handle to the `let` (#2357).
+//
+// The block's value is copied into a fresh slot before the lock is released.
+// The ownership check followed the handle only as far as the block's own tail,
+// so the copy looked like nobody's and `let h = with … { go(x.n) }` was refused
+// as "dropped as soon as it's made".
+import sync.{Shared}
+import async.Handle
+
+struct Job { n: i64 }
+
+func go(n: i64) -> Handle<i64> {
+    return spawn { return n }
+}
+
+test "a handle made inside a with block reaches the let" {
+    using Multitasking {
+        let s = Shared.mutex(Job(n: 1))
+        let h = with s.write() as x {
+            x.n += 1
+            go(x.n)
+        }
+        assert h.join()! == 2
+    }
+}
