@@ -2223,7 +2223,7 @@ impl Interpreter {
                 }
             }
 
-            ExprKind::StructLit { name, type_args, fields, spread } => {
+            ExprKind::StructLit { name, type_args, fields, spread, .. } => {
                 // Explicit generic args (`Ring<i64> { }`) give two names, and
                 // they are not interchangeable. The value carries the BASE name
                 // — methods and field decls register under it (like the

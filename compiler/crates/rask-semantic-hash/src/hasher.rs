@@ -595,6 +595,11 @@ impl Hasher {
                 self.hash_expr(iter);
                 self.hash_stmts(body);
             }
+            StmtKind::NamedArg { name, value } => {
+                self.feed_tag(37);
+                self.hash_expr(name);
+                self.hash_expr(value);
+            }
             StmtKind::Discard { name, .. } => {
                 self.feed_tag(35);
                 self.feed_str(name);
@@ -833,7 +838,7 @@ impl Hasher {
                 }
                 self.feed_bool(*inclusive);
             }
-            ExprKind::StructLit { name, type_args, fields, spread } => {
+            ExprKind::StructLit { name, type_args, fields, spread, comptime_fields } => {
                 self.feed_tag(64);
                 self.feed_str(name);
                 self.feed_types(type_args);
@@ -841,6 +846,7 @@ impl Hasher {
                 for fi in fields {
                     self.hash_field_init(fi);
                 }
+                self.hash_stmts(comptime_fields);
                 if let Some(sp) = spread {
                     self.feed_bool(true);
                     self.hash_expr(sp);
@@ -983,6 +989,7 @@ impl Hasher {
                 ArgMode::Mutate => 2,
                 ArgMode::Deleting => 3,
                 ArgMode::Spread => 4,
+                ArgMode::ComptimeFor => 5,
             });
             self.hash_expr(&arg.expr);
         }

@@ -581,7 +581,12 @@ impl Interpreter {
                 RuntimeError::Generic("internal: a `comptime for` reached the interpreter without being written out".into()),
                 stmt.span,
             )),
-
+            // An entry of a struct literal's `comptime for`, which template
+            // expansion turns into a field (std.encoding/E26).
+            StmtKind::NamedArg { .. } => Err(RuntimeDiagnostic::new(
+                RuntimeError::Generic("internal: a struct literal's `comptime for` reached the interpreter without being written out".into()),
+                stmt.span,
+            )),
         }
     }
 

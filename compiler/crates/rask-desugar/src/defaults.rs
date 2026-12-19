@@ -522,6 +522,7 @@ mod tests {
                 type_args: vec![],
                 fields: vec![FieldInit { name: "host".to_string(), value: str_expr("x") }],
                 spread: None,
+                comptime_fields: vec![],
             },
             span: sp(),
         };
@@ -583,6 +584,7 @@ mod tests {
                 type_args: vec![],
                 fields: vec![],
                 spread: Some(Box::new(Expr { id: NodeId(0), kind: ExprKind::Ident("base".to_string()), span: sp() })),
+                comptime_fields: vec![],
             },
             span: sp(),
         };
