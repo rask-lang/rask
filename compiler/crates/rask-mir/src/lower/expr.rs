@@ -5,7 +5,7 @@
 use crate::call_abi::CallAbi;
 use crate::FieldAccess;
 use super::{
-    binop_result_type, is_type_constructor_name, is_widening_arithmetic, lower_binop,
+    binop_result_type, is_widening_arithmetic, lower_binop,
     lower_unaryop, operator_method_to_binop, operator_method_to_unaryop, LoopContext,
     LoweringError, MirLowerer, TypedOperand,
 };
@@ -6772,7 +6772,8 @@ impl<'a> MirLowerer<'a> {
                         // (e.g. net.tcp_listen → net_tcp_listen) handled by
                         // the is_known_type path below.
                         if self.ctx.package_modules.contains(name)
-                            && !super::is_type_constructor_name(name)
+                            && !self.ctx.names_a_type(object.id)
+                            && !self.ctx.names_a_stdlib_module(object.id)
                         {
                             // The function the checker resolved: a package's
                             // declarations are renamed apart when they collide
@@ -6940,16 +6941,13 @@ impl<'a> MirLowerer<'a> {
                             }
                         }
 
-                        // Static method on a type: Vec.new(), string.new().
-                        // A name that holds a value isn't a type, whatever its
-                        // capitalisation — `is_type_constructor_name` says yes to
-                        // anything starting with a capital, so a SCREAMING_CASE
-                        // module const was read as a type and `CT.to_string()`
-                        // compiled to a call to a function named `CT_to_string`
-                        // that doesn't exist (#403).
+                        // Static method on a type or a stdlib module function:
+                        // `Vec.new()`, `string.new()`, `fs.exists(p)`. The
+                        // resolver says which a name is; its spelling doesn't
+                        // (#2364).
                         let is_known_type = declared
                             || self.ctx.names_a_type(object.id)
-                            || (!self.name_holds_a_value(name) && is_type_constructor_name(name));
+                            || self.ctx.names_a_stdlib_module(object.id);
 
                         // CH3: char.from_u32(n) → char?. Reuse the Convert→Option
                         // codegen path (same as `try convert`) with a Char target.

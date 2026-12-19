@@ -2357,6 +2357,11 @@ impl<'a> MirContext<'a> {
         matches!(self.symbol_at(node).map(|s| &s.kind), Some(K::BuiltinModule { .. } | K::ExternalPackage { .. }))
     }
 
+    /// The name at `node` is a stdlib module: `fs` in `fs.exists(p)`.
+    pub fn names_a_stdlib_module(&self, node: NodeId) -> bool {
+        matches!(self.symbol_at(node).map(|s| &s.kind), Some(rask_resolve::SymbolKind::BuiltinModule { .. }))
+    }
+
     /// The name at `node` is a type: `Point`, `Vec`, or `io.IoError` as a whole.
     pub fn names_a_type(&self, node: NodeId) -> bool {
         use rask_resolve::SymbolKind as K;
@@ -7330,16 +7335,6 @@ fn lower_unaryop(op: UnaryOp) -> crate::operand::UnaryOp {
         UnaryOp::Ref | UnaryOp::Deref | UnaryOp::Heap => unreachable!(),
     }
 }
-/// Detect identifiers that name types or stdlib modules rather than values.
-///
-/// Uppercase-initial names are user-defined types (structs, enums, interfaces).
-/// Lowercase names are checked against stdlib stub registrations.
-fn is_type_constructor_name(name: &str) -> bool {
-    name.chars().next().map(|c| c.is_uppercase()).unwrap_or(false)
-        || rask_stdlib::mir_metadata::stdlib_type_names().contains(name)
-        || rask_stdlib::mir_metadata::stdlib_module_names().contains(name)
-}
-
 /// Return type for a known stdlib function, resolving a named error type
 /// against the program's layouts.
 ///
