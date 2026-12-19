@@ -8801,38 +8801,6 @@ impl<'a> MirLowerer<'a> {
                 return Ok(None);
             }
         }
-        // Skip native binop for types that need C runtime calls (strings,
-        // SIMD vectors) or special method dispatch (raw pointers:
-        // ptr.add != arithmetic add).
-        // When obj_ty is Ptr (type info lost), check the type checker to
-        // see if the actual type is numeric — if so, use native binop.
-        let raw_type_is_numeric = self.ctx.lookup_raw_type(object.id)
-            .map(|ty| matches!(&*ty,
-                rask_types::Type::I8 | rask_types::Type::I16 | rask_types::Type::I32 | rask_types::Type::I64
-                | rask_types::Type::U8 | rask_types::Type::U16 | rask_types::Type::U32 | rask_types::Type::U64
-                | rask_types::Type::Usize | rask_types::Type::Isize
-                | rask_types::Type::F32 | rask_types::Type::F64 | rask_types::Type::Bool
-            ))
-            .unwrap_or(false);
-        // `Path / "component"` desugars to `.div(...)` same as numeric `/` —
-        // Path's own MIR type looks like a plain string (no aggregate layout
-        // to distinguish it), so without this check it fell into the numeric
-        // fallback below and got compiled as a raw pointer division instead
-        // of a call to `Path_div`.
-        let is_path_receiver = self.ctx.lookup_raw_type(object.id)
-            .and_then(|ty| super::MirContext::type_prefix(&ty, self.ctx.type_names))
-            .as_deref() == Some("Path");
-        let skip_binop = if raw_type_is_numeric {
-            false
-        } else if is_path_receiver {
-            true
-        } else {
-            matches!(obj_ty, MirType::Buffer)
-            || self.type_base_of(object).is_some_and(|p| {
-                matches!(p.as_str(), "string" | "f32x4" | "f32x8" | "f64x2" | "f64x4" | "i32x4" | "i32x8" | "Ptr")
-            })
-        };
-
         // `a + b` desugars to `a.add(b)`, so a method call here may be either.
         // Whether it is the machine instruction is a question about the
         // receiver's type: if that type declares a method of this name with a
@@ -8850,11 +8818,28 @@ impl<'a> MirLowerer<'a> {
         // `Bag$Vec$i64_add` against the registered `Bag_add$Vec$i64` (#838,
         // #445 were earlier shapes of the same miss). Calls that resolved to an
         // `implements` conformance already returned above.
-        let declares_method = self.receiver_declares_method(call, method);
-        // An `any I` receiver has no arithmetic: `adder.add(mutate n)` is the
-        // interface's method, and lowered as `+` it vanished (#1676).
-        let interface_receiver = matches!(obj_ty, MirType::InterfaceObject { .. });
-        let skip_binop = skip_binop || declares_method || interface_receiver;
+        //
+        // The receiver's checked type answers the rest. A number, `bool` or
+        // `char` has the machine instruction; a string, a raw pointer (`p.add(n)`
+        // is pointer arithmetic, not `+`) or a SIMD vector is a runtime call.
+        // Anything else is a call when its type declares the method or it is an
+        // `any I` (`adder.add(mutate n)` lowered as `+` vanished, #1676), and
+        // otherwise the structural comparison a derived `eq`/`lt` stands for.
+        let skip_binop = {
+            use rask_types::Type;
+            match self.ctx.lookup_raw_type(object.id).as_deref() {
+                Some(
+                    Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::I128 | Type::Isize
+                    | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128 | Type::Usize
+                    | Type::F32 | Type::F64 | Type::Bool | Type::Char,
+                ) => false,
+                Some(Type::String | Type::Bytes | Type::RawPtr(_) | Type::SimdVector { .. }) => true,
+                _ => {
+                    matches!(obj_ty, MirType::Buffer | MirType::InterfaceObject { .. })
+                        || self.receiver_declares_method(call, method)
+                }
+            }
+        };
 
         // std.bits B1 on an integer receiver. These aren't operator methods —
         // they're named calls — but they lower the same way, to a single
