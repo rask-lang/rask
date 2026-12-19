@@ -10,7 +10,7 @@
 // An interface box element is a `[data, vtable]` fat pointer, so the release is the
 // `data` half and the vtable half is static data nobody frees. Nothing
 // type-specific is needed: the block's size is the vtable's first word, which
-// is also what lets a *derived* container — clone, slice, chunk — take a copy
+// is also what lets a *derived* container — slice, chunk — take a copy
 // of the block so it has one of its own to free.
 //
 // The block only. What the boxed value *holds* is a separate question and it
@@ -67,17 +67,6 @@ test "type.interfaces — a literal of interface boxes" {
     assert shapes.len() == 2
     assert shapes[0].area() == 16
     assert shapes[1].area() == 9
-}
-
-// The retain path: two vectors, and each must free its own block rather than
-// both freeing one.
-test "type.interfaces — a cloned Vec of interface boxes" {
-    mut shapes: Vec<any Shape> = []
-    shapes.push(Square(side: 5))
-    let copy = shapes.clone()
-    assert copy.len() == 1
-    assert copy[0].area() == 25
-    assert shapes[0].area() == 25
 }
 
 test "type.interfaces — a Map of interface boxes" {

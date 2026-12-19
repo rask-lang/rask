@@ -889,6 +889,7 @@ impl TypeChecker {
                 self.errors.push(TypeError::CloneHandle {
                     ty: self.types.display_type(&settled),
                     handle: self.types.display_type(&handle),
+                    boxed: matches!(handle, Type::InterfaceObject { .. }),
                     span,
                 });
                 return Ok(progress);

@@ -2468,10 +2468,6 @@ impl TypeTable {
     /// an `item: T`. The declaration alone can't say — `T` is linear only at
     /// some instantiations — so `is_transitive_resource` was false and a
     /// `Holder<Conn>` was dropped with no error (#1366).
-    /// A handle that frees itself and has no `clone`, where cloning `ty` would
-    /// copy it: the value itself, an element of a container whose clone copies
-    /// its elements, a field or a payload. Copying the handle's pointer leaves
-    /// two owners to free one block (#1887).
     /// Can a `Heap` holding `ty` be cloned? Its clone is a new block with a
     /// copy of the value (mem.heap, Cloneable), so it is a new obligation, not
     /// a second one for the same block. What the copy can't do is duplicate
@@ -2480,7 +2476,23 @@ impl TypeTable {
         !self.is_linear_value(payload) && self.uncloneable_handle(payload).is_none()
     }
 
+    /// A handle that frees itself and has no `clone`, where cloning `ty` would
+    /// copy it: the value itself, an element of a container whose clone copies
+    /// its elements, a field or a payload. Copying the handle's pointer leaves
+    /// two owners to free one block (#1887).
+    ///
+    /// An `any I` box counts too (TR11). A copy of whatever holds it would
+    /// share the box, so a change through one copy shows in the other, and if
+    /// one goes to another task both write it (#2318). Only a bare box whose
+    /// interface declares `clone` clones, by calling that.
     pub fn uncloneable_handle(&self, ty: &Type) -> Option<Type> {
+        if let Type::InterfaceObject { decl: Some(id), .. } = ty {
+            if let Some(TypeDef::Interface { methods, .. }) = self.get(*id) {
+                if methods.iter().any(|m| m.name == "clone") {
+                    return None;
+                }
+            }
+        }
         self.uncloneable_handle_in(ty, &mut Vec::new(), 0)
     }
 
@@ -2514,6 +2526,7 @@ impl TypeTable {
                     .uncloneable_handle_in(ok, seen, depth)
                     .or_else(|| self.uncloneable_handle_in(err, seen, depth));
             }
+            Type::InterfaceObject { .. } => return Some(ty.clone()),
             _ => return None,
         };
         let def = self.get(id)?;
