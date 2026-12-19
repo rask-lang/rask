@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+import reflect
+
+// Writes every field the wire form covers. The type it builds lives in the
+// caller's package, so its package-visible fields are written from outside
+// that package, and its private one takes its default (std.encoding/E26).
+public func fill<T>() -> T {
+    return T(comptime for f in reflect.fields<T>() {
+        comptime if f.serialized {
+            comptime if f.type_name == "string" {
+                (f.name): "filled"
+            } else {
+                (f.name): 3
+            }
+        }
+    })
+}

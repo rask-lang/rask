@@ -90,62 +90,58 @@ extend FormatError {
 
 // What the format reads: `T` from its text.
 func read<T>(text: string) -> T or FormatError {
-    comptime {
-        if reflect.has_decode<T>() {
-            let wire = try read<reflect.DecodeWire<T>>(text)
-            return T.decode(wire) catch e => {
-                return FormatError(why: e.message())
-            }
-        } else if reflect.is_integer<T>() {
-            let n = text.parse<T>() catch _ => {
-                return FormatError(why: "not a number: {text}")
-            }
-            return n
-        } else if reflect.is_vec<T>() {
-            mut items = Vec.new()
-            for part in text.split(",") {
-                items.push(try read(part.to_string()))
-            }
-            return items
-        } else if reflect.is_map<T>() {
-            mut entries = Map.new()
-            for part in text.split(";") {
-                let pair = part.split("=").map(|x| x.to_string()).to_vec()
-                if pair.len() != 2 {
-                    return FormatError(why: "not key=value: {part}")
-                }
-                entries.insert(pair[0].clone(), try read(pair[1].clone()))
-            }
-            return entries
-        } else {
-            return FormatError(why: "unsupported")
+    comptime if reflect.has_decode<T>() {
+        let wire = try read<reflect.DecodeWire<T>>(text)
+        return T.decode(wire) catch e => {
+            return FormatError(why: e.message())
         }
+    } else if reflect.is_integer<T>() {
+        let n = text.parse<T>() catch _ => {
+            return FormatError(why: "not a number: {text}")
+        }
+        return n
+    } else if reflect.is_vec<T>() {
+        mut items = Vec.new()
+        for part in text.split(",") {
+            items.push(try read(part.to_string()))
+        }
+        return items
+    } else if reflect.is_map<T>() {
+        mut entries = Map.new()
+        for part in text.split(";") {
+            let pair = part.split("=").map(|x| x.to_string()).to_vec()
+            if pair.len() != 2 {
+                return FormatError(why: "not key=value: {part}")
+            }
+            entries.insert(pair[0].clone(), try read(pair[1].clone()))
+        }
+        return entries
+    } else {
+        return FormatError(why: "unsupported")
     }
 }
 
 // What the format writes: the value's text.
 func write<T>(v: T) -> string {
-    comptime {
-        if reflect.has_encode<T>() {
-            let wire: reflect.EncodeWire<T> = v.encode()
-            return write(wire)
-        } else if reflect.is_integer<T>() {
-            return "{v}"
-        } else if reflect.is_vec<T>() {
-            mut parts: Vec<string> = Vec.new()
-            for item in v {
-                parts.push(write(item))
-            }
-            return parts.join(",")
-        } else if reflect.is_map<T>() {
-            mut parts: Vec<string> = Vec.new()
-            for (key, item) in v {
-                parts.push("{key}={write(item)}")
-            }
-            return parts.join(";")
-        } else {
-            return "?"
+    comptime if reflect.has_encode<T>() {
+        let wire: reflect.EncodeWire<T> = v.encode()
+        return write(wire)
+    } else if reflect.is_integer<T>() {
+        return "{v}"
+    } else if reflect.is_vec<T>() {
+        mut parts: Vec<string> = Vec.new()
+        for item in v {
+            parts.push(write(item))
         }
+        return parts.join(",")
+    } else if reflect.is_map<T>() {
+        mut parts: Vec<string> = Vec.new()
+        for (key, item) in v {
+            parts.push("{key}={write(item)}")
+        }
+        return parts.join(";")
+    } else {
+        return "?"
     }
 }
 
@@ -216,10 +212,8 @@ test "std.reflect — has_decode and has_encode answer for a type and for a fiel
     assert !reflect.has_decode<Vec<Port>>()
     mut with_codec = 0
     comptime for f in reflect.fields<Pair>() {
-        comptime {
-            if f.has_decode && f.has_encode {
-                with_codec += 1
-            }
+        comptime if f.has_decode && f.has_encode {
+            with_codec += 1
         }
     }
     assert with_codec == 2

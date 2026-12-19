@@ -601,6 +601,10 @@ impl Hasher {
                 self.hash_expr(iter);
                 self.hash_stmts(body);
             }
+            StmtKind::ComptimeIf(e) => {
+                self.feed_tag(38);
+                self.hash_expr(e);
+            }
             StmtKind::NamedArg { name, value } => {
                 self.feed_tag(37);
                 self.hash_expr(name);
@@ -859,7 +863,7 @@ impl Hasher {
                 }
                 self.feed_bool(*inclusive);
             }
-            ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared } => {
+            ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared, .. } => {
                 self.feed_tag(64);
                 self.feed_str(name);
                 self.feed_bool(declared.is_some());

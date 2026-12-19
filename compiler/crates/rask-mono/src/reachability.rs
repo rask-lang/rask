@@ -1520,7 +1520,7 @@ impl<'a> Monomorphizer<'a> {
 
     fn visit_stmt(&mut self, stmt: &Stmt) {
         match &stmt.kind {
-            StmtKind::Expr(e) => self.visit_expr(e),
+            StmtKind::Expr(e) | StmtKind::ComptimeIf(e) => self.visit_expr(e),
             StmtKind::Mut { init, .. } | StmtKind::Let { init, .. } => {
                 self.visit_expr(init);
             }

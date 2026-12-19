@@ -121,6 +121,7 @@ go down.
 | [discard_carrier_of_resource.rk](discard_carrier_of_resource.rk) | `discard` on a `Heap<Tok>` or `Vec<Tok>` (E0389). Freeing a value can't consume the resource inside it; a `Heap` of plain data still discards |
 | [generic_frees_resource.rk](generic_frees_resource.rk) | A generic body that frees its `T` with `drop(h)`, `discard t` or `discard v`, called with a resource (E0849). Reported at the call |
 | [closure_take_resource_unconsumed.rk](closure_take_resource_unconsumed.rk) | `v.consume(\|take c\| println("{c.id}"))` on a `Vec` of resources (E0805). The closure owns `c`, as a `take` parameter does, and only read it |
+| [resource_dropped_by_with_block.rk](resource_dropped_by_with_block.rk) | A `with s.write()` block used as a statement drops the handle its last line makes (E0840, #2357). `let h = with …` compiles |
 | [resource_field_of_unnamed.rk](resource_field_of_unnamed.rk) | `make().id` reads one field off a resource nobody named and drops the rest unclosed (E0840, #2219). Binding it and closing it compiles |
 | [joined_field_view_mutable.rk](joined_field_view_mutable.rk) | `mut x = if c { b.items } else { … }` (E0873). Plain `mut x = b.items` was refused; through an `if` it compiled and `x.push` changed a `let` |
 | [parse_to_a_non_number.rk](parse_to_a_non_number.rk) | `parse<i64?>()`: `parse` reads only a number type (E0333, #2240). It was accepted and called no runtime entry, so native segfaulted |
@@ -158,6 +159,8 @@ go down.
 | [break_value_from_comptime_for.rk](break_value_from_comptime_for.rk) | `break` with a value out of a `comptime for` (E0970, CT70): `break` stops the comptime loop, which is written out once per item and has no value to give |
 | [comptime_for_struct_literal.rk](comptime_for_struct_literal.rk) | A `comptime for` in the parentheses of a function call, `id(comptime for …)` (E0416, #1964). Only a type's call form has fields for the loop to write |
 | [comptime_for_struct_literal_skip.rk](comptime_for_struct_literal_skip.rk) | `continue` inside a struct literal's `comptime for` (E0969, #1964): a field can't be skipped by jumping, so the error points at `comptime if` |
+| [comptime_for_writes_private_field.rk](comptime_for_writes_private_field.rk) | a struct literal's `comptime for` writing a private field (E0969, E26): the loop writes only fields encoding covers |
+| [comptime_for_hidden_field_without_default.rk](comptime_for_hidden_field_without_default.rk) | a `comptime for` construction of a struct whose private field has no default (E0969, E26/E13a) |
 | [values_that_go_nowhere.rk](values_that_go_nowhere.rk) | `let a = if c: 1` with no `else` (E0947), `?.` on a plain struct, `[0; -1]`, type arguments on a non-generic function (E0885), and `discard` twice |
 | [assign_to_a_name_that_isnt_a_variable.rk](assign_to_a_name_that_isnt_a_variable.rk) | `f = g` on a function and `Color.Red = …` on a variant (E0916) |
 | [tuple_match_exhaustiveness.rk](tuple_match_exhaustiveness.rk) | A `match` on a tuple missing a combination of its parts (E0340), with the missing one named |
@@ -239,6 +242,7 @@ go down.
 | [for_mutate_read_only_source.rk](for_mutate_read_only_source.rk) | `for mutate` over a source that lends its items read-only (SEQ45, E0914, #1512): a `v.as_sequence()`, a method returning `Sequence<T>`, a `Set`. The loop compiled and every write went nowhere on both backends; a Vec, a Map's values and a `SequenceMut` still write through |
 | [for_mutate_over_a_rack.rk](for_mutate_over_a_rack.rk) | `for mutate` over a rack (E0998, #2326): its links already write their nodes, so `mutate` would only repoint the binding; drop it |
 | [comptime_reads_runtime_value.rk](comptime_reads_runtime_value.rk) | A `comptime func` called with a parameter, on its own or declared on a type, or a `comptime` block reading a local (E0383). The error names the variable and where it was declared |
+| [comptime_block_if_runs_while_compiling.rk](comptime_block_if_runs_while_compiling.rk) | A failing `assert` in an `if` inside a `comptime { … }` block (E0383, #2359): the block runs while compiling, unlike `comptime if`, which keeps a branch as run-time code |
 | [comptime_if_reads_runtime_value.rk](comptime_if_reads_runtime_value.rk) | A `comptime if` in a `comptime for` reading a parameter or local (E0999, #1881): it is settled while the loop unrolls; use a plain `if` |
 | [mutate_param_left_empty.rk](mutate_param_left_empty.rk) | A `mutate` parameter consumed and not replaced (PM2, E0836, #815) — outright and on one path only; consume-and-replace stays legal, and `take` is how a function says it keeps the value |
 | [heap_not_consumed.rk](heap_not_consumed.rk) | A `Heap(…)` value that nothing consumes, one consumed twice, one handed to a `take` parameter and then dropped, and one consumed on only one branch (mem.linear/L1, L3, E0837, E0800, #819) |

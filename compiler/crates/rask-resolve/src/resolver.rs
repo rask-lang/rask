@@ -70,6 +70,8 @@ pub struct Resolver {
     /// See `ResolvedProgram::patterns_hiding_constants`.
     patterns_hiding_constants: HashSet<NodeId>,
     current_package: Option<PackageId>,
+    /// `PackageBuild::instances`.
+    instances: HashSet<NodeId>,
     /// Each extern's C symbol, against the first declaration of it. Two
     /// packages' externs have names of their own and still link one symbol,
     /// so they have to agree on its signature.
@@ -183,6 +185,7 @@ impl Resolver {
             errors: Vec::new(),
             field_type_pattern_names: HashMap::new(),
             current_package: None,
+            instances: HashSet::new(),
             import_index: crate::ImportIndex::default(),
             written_uses: HashMap::new(),
             extern_symbols: HashMap::new(),
@@ -631,6 +634,7 @@ impl Resolver {
         let (external_decls, file_packages, package_deps) = match package {
             Some(build) => {
                 resolver.written_uses = build.written_uses.clone();
+                resolver.instances = build.instances.clone();
                 resolver.load_packages(build.registry, build.id)
             }
             None => Default::default(),
@@ -1875,7 +1879,7 @@ impl Resolver {
     fn resolve_bodies(&mut self, decls: &[Decl]) {
         self.check_test_names(decls);
         for decl in decls {
-            self.see_from(decl.span);
+            self.see_from(decl);
             match &decl.kind {
                 DeclKind::Fn(fn_decl) => {
                     self.resolve_function(fn_decl);
@@ -2110,9 +2114,10 @@ impl Resolver {
 
     /// Resolve the declaration at `span` with what its package can see: a
     /// dependency's can't see the root package's names.
-    fn see_from(&mut self, span: Span) {
+    fn see_from(&mut self, decl: &Decl) {
         let dependency = self.current_package.is_some()
-            && self.package_of(span).is_some_and(|p| Some(p) != self.current_package);
+            && !self.instances.contains(&decl.id)
+            && self.package_of(decl.span).is_some_and(|p| Some(p) != self.current_package);
         let hidden = if dependency { self.root_globals.clone() } else { HashSet::new() };
         self.scopes.set_hidden(hidden);
     }
@@ -2306,7 +2311,7 @@ impl Resolver {
 
     fn resolve_stmt(&mut self, stmt: &Stmt) {
         match &stmt.kind {
-            StmtKind::Expr(expr) => {
+            StmtKind::Expr(expr) | StmtKind::ComptimeIf(expr) => {
                 self.resolve_expr(expr);
             }
             StmtKind::Mut { name, name_span, ty, init } => {
@@ -2716,7 +2721,7 @@ impl Resolver {
     /// on whether the `import` line happened to come first in the file.
     fn check_annotations(&mut self, decls: &[Decl]) {
         for decl in decls {
-            self.see_from(decl.span);
+            self.see_from(decl);
             self.note_interface_uses(decl);
             self.note_annotation_uses(decl);
             match &decl.kind {
@@ -3051,7 +3056,7 @@ impl Resolver {
                     self.resolve_expr(e);
                 }
             }
-            ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared } => {
+            ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared, .. } => {
                 if declared.is_none() {
                     self.note_use(name, expr.span);
                 }
@@ -3878,7 +3883,7 @@ mod tests {
         );
 
         let decls = vec![make_fn_decl("main")];
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: pkg_id, written_uses: &HashMap::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: pkg_id, written_uses: &HashMap::new(), instances: &HashSet::new() }) });
         assert!(result.is_ok(), "Package resolution should succeed");
     }
 
@@ -3904,7 +3909,7 @@ mod tests {
             make_fn_decl("main"),
         ];
 
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: main_pkg, written_uses: &HashMap::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: main_pkg, written_uses: &HashMap::new(), instances: &HashSet::new() }) });
         assert!(result.is_ok(), "Package with import should resolve");
     }
 
@@ -3979,7 +3984,7 @@ mod tests {
             make_fn_decl("main"),
         ];
 
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new(), instances: &HashSet::new() }) });
         assert!(result.is_ok(), "Cross-package import should resolve: {:?}", result.err());
 
         // Verify the import created an ExternalPackage symbol
@@ -4022,7 +4027,7 @@ mod tests {
         ];
 
         // A member the package doesn't export names nothing here.
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new(), instances: &HashSet::new() }) });
         let errors = result.expect_err("a private member isn't importable");
         assert!(
             errors.iter().any(|e| matches!(&e.kind, crate::ResolveErrorKind::UndefinedSymbol { name, .. } if name == "internal_helper")),
@@ -4056,7 +4061,7 @@ mod tests {
             make_fn_decl("main"),
         ];
 
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new(), instances: &HashSet::new() }) });
         assert!(result.is_ok(), "Unqualified import should resolve: {:?}", result.err());
 
         // Verify greet is in scope as a Function symbol (not a dummy Variable)
@@ -4096,7 +4101,7 @@ mod tests {
             make_fn_decl("main"),
         ];
 
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new(), instances: &HashSet::new() }) });
         assert!(result.is_ok(), "Struct import should resolve: {:?}", result.err());
 
         let resolved = result.unwrap();
@@ -4222,7 +4227,7 @@ mod tests {
             make_fn_decl("main"),
         ];
 
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new(), instances: &HashSet::new() }) });
         assert!(result.is_ok(), "Should resolve: {:?}", result.err());
 
         let resolved = result.unwrap();
@@ -4293,7 +4298,7 @@ mod tests {
             make_import_decl(vec!["liba"], None, false, false),
             make_fn_decl("main"),
         ];
-        let resolved = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app, written_uses: &HashMap::new() }) })
+        let resolved = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app, written_uses: &HashMap::new(), instances: &HashSet::new() }) })
             .expect("should resolve");
 
         let ext = resolved.external_decls.get("liba").expect("liba exports");
@@ -4359,7 +4364,7 @@ mod tests {
             make_fn_decl("main"),
         ];
 
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new(), instances: &HashSet::new() }) });
         assert!(result.is_ok());
 
         let resolved = result.unwrap();
@@ -4439,7 +4444,7 @@ mod tests {
             main_decl,
         ];
 
-        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new() }) });
+        let result = crate::resolve(ResolveInput { decls: &decls, stdlib: &[], package: Some(crate::PackageBuild { registry: &registry, id: app_pkg, written_uses: &HashMap::new(), instances: &HashSet::new() }) });
         assert!(result.is_ok(), "Should resolve: {:?}", result.err());
 
         let resolved = result.unwrap();

@@ -200,6 +200,13 @@ pub enum ExprKind {
         /// The declaration a template copy's `T(…)` builds, by type-table
         /// id; `name` is then only for messages. `None` when the name says.
         declared: Option<u32>,
+        /// The fields in `fields` that template expansion wrote out of
+        /// `comptime_fields`, or filled with their defaults beside them.
+        /// They follow std.encoding/E26 rather than the visibility a
+        /// hand-written field has: the loop may write only fields the wire
+        /// form covers, from any package, and a `private` field takes its
+        /// default. Empty until expansion.
+        reflected: Vec<String>,
     },
     /// Array/list literal ([1, 2, 3])
     Array(Vec<Expr>),
