@@ -278,7 +278,7 @@ fn run_pipeline(uri: &Url, source: &str, version: i32) -> PipelineOutput {
         rask_resolve::ResolveInput {
             decls: &parse_result.decls,
             stdlib: &stdlib_bodies,
-            package: pkg_ctx.as_ref().map(|ctx| rask_resolve::PackageBuild { registry: &ctx.registry, id: ctx.root_id, written_uses: &no_rewrites }),
+            package: pkg_ctx.as_ref().map(|ctx| rask_resolve::PackageBuild { registry: &ctx.registry, id: ctx.root_id, written_uses: &no_rewrites, instances: &Default::default() }),
         }
     };
     let resolved = match rask_resolve::resolve(input) {

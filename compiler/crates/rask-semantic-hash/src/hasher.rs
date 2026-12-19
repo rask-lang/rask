@@ -842,7 +842,7 @@ impl Hasher {
                 }
                 self.feed_bool(*inclusive);
             }
-            ExprKind::StructLit { name, type_args, fields, spread, comptime_fields } => {
+            ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, .. } => {
                 self.feed_tag(64);
                 self.feed_str(name);
                 self.feed_types(type_args);

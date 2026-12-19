@@ -1534,7 +1534,7 @@ impl TypeChecker {
 
     #[inline(never)]
     fn infer_struct_lit_expr(&mut self, expr: &Expr) -> Type {
-        let ExprKind::StructLit { name, type_args, fields, spread, comptime_fields } = &expr.kind else { unreachable!("dispatched on this variant") };
+        let ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, reflected } = &expr.kind else { unreachable!("dispatched on this variant") };
         // `T(comptime for f in reflect.fields<T>() { (f.name): v })`: the
         // fields the loops write are known once template expansion unrolls
         // them, and the recheck after it checks the literal in full. Until
@@ -1681,7 +1681,10 @@ impl TypeChecker {
                     let is_self_type = self.current_self_type.as_ref()
                         .is_some_and(|st| matches!(st, Type::Named(id) if id == type_id));
                     if !is_self_type {
-                        for field_init in fields.iter() {
+                        // A field a `comptime for` wrote or filled was
+                        // checked against std.encoding/E26 when the loop
+                        // was written out.
+                        for field_init in fields.iter().filter(|f| !reflected.contains(&f.name)) {
                             if private_fields.contains(&field_init.name) {
                                 self.errors.push(TypeError::PrivateFieldAccess {
                                     ty: name.clone(),

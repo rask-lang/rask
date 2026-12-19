@@ -159,6 +159,8 @@ go down.
 | [break_value_from_comptime_for.rk](break_value_from_comptime_for.rk) | `break` with a value out of a `comptime for` (E0970, CT70): `break` stops the comptime loop, which is written out once per item and has no value to give |
 | [comptime_for_struct_literal.rk](comptime_for_struct_literal.rk) | A `comptime for` in the parentheses of a function call, `id(comptime for …)` (E0416, #1964). Only a type's call form has fields for the loop to write |
 | [comptime_for_struct_literal_skip.rk](comptime_for_struct_literal_skip.rk) | `continue` inside a struct literal's `comptime for` (E0969, #1964): a field can't be skipped by jumping, so the error points at `comptime if` |
+| [comptime_for_writes_private_field.rk](comptime_for_writes_private_field.rk) | a struct literal's `comptime for` writing a private field (E0969, E26): the loop writes only fields encoding covers |
+| [comptime_for_hidden_field_without_default.rk](comptime_for_hidden_field_without_default.rk) | a `comptime for` construction of a struct whose private field has no default (E0969, E26/E13a) |
 | [values_that_go_nowhere.rk](values_that_go_nowhere.rk) | `let a = if c: 1` with no `else` (E0947), `?.` on a plain struct, `[0; -1]`, type arguments on a non-generic function (E0885), and `discard` twice |
 | [assign_to_a_name_that_isnt_a_variable.rk](assign_to_a_name_that_isnt_a_variable.rk) | `f = g` on a function and `Color.Red = …` on a variant (E0916) |
 | [tuple_match_exhaustiveness.rk](tuple_match_exhaustiveness.rk) | A `match` on a tuple missing a combination of its parts (E0340), with the missing one named |
