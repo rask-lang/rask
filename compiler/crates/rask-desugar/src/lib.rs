@@ -919,7 +919,12 @@ impl Desugarer {
                 self.desugar_expr(&mut clause.body);
             }
             ExprKind::IsPresent { expr: e, .. } => self.desugar_expr(e),
-            ExprKind::Unwrap { expr: e, .. } => self.desugar_expr(e),
+            ExprKind::Unwrap { expr: e, message, .. } => {
+                self.desugar_expr(e);
+                if let Some(m) = message {
+                    self.desugar_expr(m);
+                }
+            }
             ExprKind::IsPattern { expr, .. } => {
                 self.desugar_expr(expr);
             }

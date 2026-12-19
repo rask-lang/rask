@@ -54,8 +54,8 @@ pub struct PassContext {
     /// starts here (`dead_fns`).
     pub outside_roots: HashSet<String>,
     /// Functions that exist to be called: every instance monomorphization
-    /// made (a call asked for it), every one some body named before
-    /// inlining, and every copy closure specialization made. Anything else
+    /// made (a call asked for it) and every one some body named before
+    /// inlining. Anything else
     /// lowering made for its own reasons, so liveness starts there too
     /// (`dead_fns`).
     pub made_for_calls: HashSet<String>,
@@ -137,15 +137,8 @@ impl PassManager {
         // answer (see its doc). It used to be this pass, first in line, with
         // nothing between the two.
         pm.add(InliningPass);
-        // After inlining, deliberately: it may already have given a call site
-        // its own copy of the adapter, and specializing what is left is
-        // cheaper than specializing what inlining would have duplicated
-        // anyway. Before every pass that reads `ClosureTargets`, which is the
-        // whole point (#1146).
-        pm.add(ClosureSpecializationPass);
         // Before anything asks a whole-program question: a function nothing
-        // calls any more still answers it, and its specialized closures share
-        // bodies with the live ones (`dead_fns`).
+        // calls any more still answers it (`dead_fns`).
         pm.add(DeadFunctionPass);
         // Per-function passes — run after inlining for wider optimization window (IN5)
         pm.add(StringConcatPass);
@@ -298,23 +291,6 @@ impl MirPass for UnreachableBlockPass {
     fn name(&self) -> &str { "unreachable_blocks" }
     fn run_function(&self, func: &mut MirFunction, _ctx: &mut PassContext) {
         crate::transform::dce::remove_unreachable_blocks(func);
-    }
-}
-
-
-/// One adapter body per closure that reaches it, so a mixed target set stops
-/// costing the call site next door its drops (#1146).
-pub struct ClosureSpecializationPass;
-
-impl MirPass for ClosureSpecializationPass {
-    fn name(&self) -> &str { "closure_specialize" }
-    fn run(&self, fns: &mut Vec<MirFunction>, ctx: &mut PassContext) {
-        let before: HashSet<String> = fns.iter().map(|f| f.name.clone()).collect();
-        crate::transform::closure_specialize::specialize_adapters(fns);
-        // A copy made here was made for the call sites it serves. Read as
-        // unnamed before inlining, one serving only a dead function stayed
-        // as a root of its own.
-        ctx.made_for_calls.extend(fns.iter().map(|f| &f.name).filter(|n| !before.contains(*n)).cloned());
     }
 }
 

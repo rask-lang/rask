@@ -1,31 +1,14 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// A closure another closure swallowed, and which of two owners frees it.
+// A closure another closure swallowed is freed exactly once.
 //
 // An adapter's environment holds the sequence it wraps, and that sequence is a
-// closure of its own. There are two mechanisms that could free it and each
-// covers what the other can't:
+// closure of its own. `main` drops the adapter it builds; the `flat_map`
+// callback builds the same kind of adapter and hands it back. Both sites share
+// one closure body, so whatever frees the swallowed sequence has to be right
+// for both: freed by nobody leaked it, freed by both was a double free.
 //
-//   - the frame, when it drops the outer closure, frees what that closure
-//     swallowed (`captured_environments`);
-//   - the environment's own drop glue, run by `rask_closure_free`, which is the
-//     only one left when the frame *returns* the outer closure.
-//
-// A `flat_map` callback is the second case — it builds `count3().take(1)` and
-// hands it back — and the glue had no case for a closure-typed capture, so the
-// source was freed by nobody.
-//
-// Adding the case is ten lines. What took four attempts is that the glue is
-// named after the closure *body*, and one body is built from sites that are in
-// different positions: `main` drops the adapter it builds, the callback returns
-// the one it builds. One body, two answers, and whichever it picks is wrong for
-// the other half — measured at 76 allocations across 8 files, then 30 across 3
-// with two segfaults.
-//
-// `closure_specialize` already gives a body its own copy per group of sites
-// that disagree. Teaching its fingerprint about *position* — does this frame
-// hand the closure back, or drop it — splits exactly the sites that disagree
-// here, so each body's glue answers for its own and the two mechanisms are
-// disjoint by construction rather than by one standing down (#1205).
+// This once needed a copy of each body per group of sites (#1205); since the
+// drop pass alone decides who owns a closure, one body serves both (#2099).
 
 import sequence.Sequence
 

@@ -39,8 +39,8 @@ func main() {
         _ => 3,
     }
     let maybe: i64? = none
-    // ERROR: so is an unwrap message [E0100]
-    let n = maybe! "no {name}"
+    // ERROR: an unwrap message is a string like any other [E0100]
+    let n = maybe! "no } for {name}"
     println("\{ and \} are braces: {name} {greeting} {n}")
     println(r"{ starts a block, {name} stays as written")
     // ERROR: a raw template has no placeholders to fill [E0100]

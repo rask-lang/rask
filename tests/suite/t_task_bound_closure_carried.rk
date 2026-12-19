@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure that captured a task-bound value can't reach another task hidden
+// inside something else: a Vec, a struct field or a channel message (#2221).
+// Its type doesn't say what it captured, so each is refused at run time, as the
+// task starts or as the channel takes it (conc.sync/SH7, mem.resources/RL1).
+// A closure that captured nothing task-bound crosses the same ways.
+
+import async.{Handle, JoinError}
+
+@local
+struct Cursor { row: i64 }
+
+func make(c: Cursor) -> func() -> i64 {
+    return || c.row
+}
+
+func plain(n: i64) -> func() -> i64 {
+    return || n
+}
+
+struct Job { run: func() -> i64 }
+
+func sum_in_task(take fs: Vec<func() -> i64>) -> Handle<i64> {
+    return spawn {
+        mut s = 0
+        for f in fs { s += f() }
+        return s
+    }
+}
+
+func refused(r: i64 or JoinError) -> bool {
+    return match r {
+        i64 as _ => false,
+        JoinError.Panicked(msg) => msg.contains("leaving for another task"),
+        JoinError as _ => false,
+    }
+}
+
+test "inside a Vec a task captures" {
+    using Multitasking {
+        let r = spawn {
+            mut fs: Vec<func() -> i64> = Vec.new()
+            fs.push(make(Cursor(row: 3)))
+            return sum_in_task(fs).join()!
+        }.join()
+        assert refused(r)
+
+        mut ok: Vec<func() -> i64> = Vec.new()
+        ok.push(plain(3))
+        ok.push(plain(4))
+        assert sum_in_task(ok).join()! == 7
+    }
+}
+
+test "inside a struct field a task captures" {
+    using Multitasking {
+        let r = spawn {
+            let job = Job(run: make(Cursor(row: 6)))
+            return spawn { return (job.run)() }.join()!
+        }.join()
+        assert refused(r)
+
+        let job = Job(run: plain(6))
+        assert spawn { return (job.run)() }.join()! == 6
+    }
+}
+
+test "sent over a channel" {
+    using Multitasking {
+        let r = spawn {
+            mut (tx, rx) = Channel<func() -> i64>.buffered(4)
+            tx.send(make(Cursor(row: 7)))!
+            return (rx.receive()!)()
+        }.join()
+        assert refused(r)
+
+        mut (tx, rx) = Channel<func() -> i64>.buffered(4)
+        tx.send(plain(7))!
+        let h = spawn {
+            let f = rx.receive()!
+            return f()
+        }
+        assert h.join()! == 7
+    }
+}

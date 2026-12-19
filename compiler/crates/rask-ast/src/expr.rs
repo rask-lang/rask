@@ -163,7 +163,8 @@ pub enum ExprKind {
     /// Unwrap expression (postfix !) - panics if None/Err
     Unwrap {
         expr: Box<Expr>,
-        message: Option<String>,
+        /// `x! "msg {v}"`: a string expression, built only when it panics.
+        message: Option<Box<Expr>>,
         /// The `!` itself: where a panic from it is reported (ctrl.panic/S6).
         /// The node's span starts at the operand, which on a multi-line call
         /// is several lines up, and on `a()!.b()!` is the same for both.
@@ -534,6 +535,21 @@ impl BinOp {
             BinOp::Add | BinOp::Sub => 19,
             BinOp::Mul | BinOp::Div | BinOp::Mod => 21,
         }
+    }
+
+    /// `&` `|` `^` `<<` `>>`.
+    pub fn is_bitwise(self) -> bool {
+        matches!(self, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr)
+    }
+
+    /// Whether `self` with `other` as a direct operand needs parentheses
+    /// written (type.operators/P5): a bitwise operator beside an arithmetic
+    /// one, or beside a different bitwise one. `1 << n - 1` and `a | b & m`
+    /// are errors; `a | b | c` and `a + b * c` aren't.
+    pub fn mixes_with(self, other: BinOp) -> bool {
+        let arith = |o: BinOp| matches!(o, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod);
+        let numeric = |o: BinOp| arith(o) || o.is_bitwise();
+        numeric(self) && numeric(other) && self != other && (self.is_bitwise() || other.is_bitwise())
     }
 
     /// Comparisons don't chain: `a < b < c` is an error, so one nested in

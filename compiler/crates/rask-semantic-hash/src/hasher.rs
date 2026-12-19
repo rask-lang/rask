@@ -818,7 +818,7 @@ impl Hasher {
                 self.hash_expr(expr);
                 if let Some(m) = message {
                     self.feed_bool(true);
-                    self.feed_str(m);
+                    self.hash_expr(m);
                 } else {
                     self.feed_bool(false);
                 }

@@ -425,7 +425,13 @@ impl<'a> WarnContext<'a> {
             ExprKind::IsPresent { expr: e, .. } => {
                 self.check_expr(e, warnings);
             }
-            ExprKind::Unwrap { expr: e, .. } | ExprKind::Cast { expr: e, .. } | ExprKind::Convert { expr: e, .. } => {
+            ExprKind::Unwrap { expr: e, message, .. } => {
+                self.check_expr(e, warnings);
+                if let Some(m) = message {
+                    self.check_expr(m, warnings);
+                }
+            }
+            ExprKind::Cast { expr: e, .. } | ExprKind::Convert { expr: e, .. } => {
                 self.check_expr(e, warnings);
             }
             ExprKind::NullCoalesce { value, default } => {

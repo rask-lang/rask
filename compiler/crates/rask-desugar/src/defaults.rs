@@ -309,8 +309,13 @@ impl DefaultDesugarer {
             ExprKind::IsPresent { expr: e, .. } => {
                 self.desugar_expr(e);
             }
-            ExprKind::Unwrap { expr: e, .. }
-            | ExprKind::Cast { expr: e, .. }
+            ExprKind::Unwrap { expr: e, message, .. } => {
+                self.desugar_expr(e);
+                if let Some(m) = message {
+                    self.desugar_expr(m);
+                }
+            }
+            ExprKind::Cast { expr: e, .. }
             | ExprKind::Convert { expr: e, .. } => {
                 self.desugar_expr(e);
             }

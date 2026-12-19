@@ -61,7 +61,7 @@ extend Value {
 
     // The extern struct's type index rides in the tag word above the kind byte.
     func extern_ref(type_idx: i64, id: i64) -> Value {
-        return Value(tag: TAG_EXTERN | type_idx << 8, bits: id)
+        return Value(tag: TAG_EXTERN | (type_idx << 8), bits: id)
     }
 
     func kind(self) -> i64 {

@@ -167,7 +167,9 @@ static __thread int64_t pending_len, pending_cap;
 static __thread char *drain_frame;
 static __thread int64_t release_depth;
 
-typedef enum { OWNED_RELEASE, OWNED_RETAIN, OWNED_SEVER } RaskOwnedOp;
+// SEVER cuts racks loose as a value crosses to another task; REFUSE only
+// looks for what may not cross, before anything is cut.
+typedef enum { OWNED_RELEASE, OWNED_RETAIN, OWNED_SEVER, OWNED_REFUSE } RaskOwnedOp;
 
 static void owned_walk_from(char *elem, const int32_t *entries, int64_t count,
                             const int32_t *root, int64_t root_count,
@@ -353,12 +355,14 @@ void rask_owned_retain(char *elem, int32_t entry) {
     }
 }
 
-// Cut every rack this entry reaches loose from the task it is leaving
-// (mem.racks/RK24). A rack is a handle whose release is `rask_rack_free`; a
-// container or a closure is searched with its own element map, which it
-// carries. Plain recursion: unlike a drop, this runs once per send, and only
-// for a value whose type holds a rack.
-static void owned_sever(char *elem, int32_t entry) {
+// What a value leaving for another task does to each entry (mem.racks/RK24):
+// SEVER cuts every rack it reaches loose; both ops refuse a closure that
+// captured a link, a `Local` box or a `@local` value (conc.sync/SH7), since its
+// type doesn't show what it holds. A rack is a handle whose release is
+// `rask_rack_free`; a container or a closure is searched with its own element
+// map, which it carries. Plain recursion: unlike a drop, this runs once per
+// send, and only for a value whose type may hold a rack or a closure.
+static void owned_crossing(char *elem, int32_t entry, RaskOwnedOp op) {
     char *at = elem + (entry & RASK_OWNED_OFFSET_MASK);
     switch ((uint32_t)entry >> RASK_OWNED_KIND_SHIFT) {
         case RASK_OWNED_HANDLE: {
@@ -367,7 +371,8 @@ static void owned_sever(char *elem, int32_t entry) {
             int64_t index = bits >> RASK_OWNED_HANDLE_INDEX_SHIFT;
             if (index >= 0 && index < rask_handle_release_count
                 && rask_handle_releases[index] == (void (*)(void *))rask_rack_free) {
-                rask_rack_sever((RaskRack *)*slot);
+                if (op == OWNED_SEVER) rask_rack_sever((RaskRack *)*slot);
+                else rask_rack_refuse_crossing((RaskRack *)*slot);
             }
             break;
         }
@@ -375,15 +380,17 @@ static void owned_sever(char *elem, int32_t entry) {
             RaskVec *v = *(RaskVec **)at;
             if (!v || !v->strs.offsets) break;
             for (int64_t i = 0; i < v->len; i++) {
-                rask_owned_sever_all(v->data + i * v->elem_size, v->strs.offsets, v->strs.count);
+                owned_walk_from(v->data + i * v->elem_size, v->strs.offsets, v->strs.count,
+                                v->strs.offsets, v->strs.count, op);
             }
             break;
         }
         case RASK_OWNED_MAP:
-            rask_map_sever_racks(*(RaskMap **)at);
+            rask_map_crossing(*(RaskMap **)at, op == OWNED_SEVER);
             break;
         case RASK_OWNED_CLOSURE:
-            rask_closure_sever_racks(*(void **)at);
+            rask_closure_refuse_carried(*(void **)at);
+            rask_closure_crossing(*(void **)at, op == OWNED_SEVER);
             break;
         // The element type says only `any I`; the vtable says what the boxed
         // value owns, so a rack inside it is cut like one in plain sight
@@ -393,9 +400,9 @@ static void owned_sever(char *elem, int32_t entry) {
             char *data = (char *)(intptr_t)fat[0];
             const int64_t *vt = (const int64_t *)(intptr_t)fat[1];
             if (!data || !vt) break;
-            rask_owned_sever_all(data,
-                                 (const int32_t *)(intptr_t)vt[RASK_VTABLE_OWNED_ENTRIES_WORD],
-                                 vt[RASK_VTABLE_OWNED_COUNT_WORD]);
+            const int32_t *in = (const int32_t *)(intptr_t)vt[RASK_VTABLE_OWNED_ENTRIES_WORD];
+            int64_t n = vt[RASK_VTABLE_OWNED_COUNT_WORD];
+            owned_walk_from(data, in, n, in, n, op);
             break;
         }
         default:
@@ -442,7 +449,7 @@ static void owned_walk_from(char *elem, const int32_t *entries, int64_t count,
             int back = body == 1 && (uint32_t)in[0] == ((uint32_t)RASK_OWNED_SELF << RASK_OWNED_KIND_SHIFT);
             const int32_t *broot = back ? root : in;
             int64_t broot_count = back ? root_count : body;
-            if (block && op == OWNED_SEVER) {
+            if (block && (op == OWNED_SEVER || op == OWNED_REFUSE)) {
                 owned_walk_from(block, in, body, broot, broot_count, op);
             } else if (block) {
                 if (op == OWNED_RELEASE) {
@@ -478,7 +485,8 @@ static void owned_walk_from(char *elem, const int32_t *entries, int64_t count,
         switch (op) {
             case OWNED_RELEASE: rask_owned_release(elem, e); break;
             case OWNED_RETAIN:  rask_owned_retain(elem, e);  break;
-            case OWNED_SEVER:   owned_sever(elem, e);        break;
+            case OWNED_SEVER:
+            case OWNED_REFUSE:  owned_crossing(elem, e, op); break;
         }
     }
 }
@@ -522,6 +530,10 @@ void rask_owned_sever_all(char *elem, const int32_t *entries, int64_t count) {
 // codegen reads off the value's type.
 void rask_owned_sever(char *value, int64_t count, const int32_t *entries) {
     owned_walk(value, entries, count, OWNED_SEVER);
+}
+
+void rask_owned_refuse_crossing(char *value, const int32_t *entries, int64_t count) {
+    owned_walk(value, entries, count, OWNED_REFUSE);
 }
 
 // ─── Copying what a copied container holds (#2084) ─────────

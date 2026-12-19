@@ -2117,7 +2117,7 @@ impl<'a> Printer<'a> {
                 self.emit("!");
                 if let Some(msg) = message {
                     self.emit(" ");
-                    self.emit(&format!("\"{}\"", msg));
+                    self.format_expr(msg);
                 }
             }
             ExprKind::NullCoalesce { value, default } => {
@@ -2528,7 +2528,10 @@ impl<'a> Printer<'a> {
             self.format_expr(operand);
             return;
         }
-        if Self::binary_operand_needs_parens(&operand.kind) {
+        // P5: a bitwise operator beside a different numeric one is an error
+        // without them.
+        let mixes = matches!(&operand.kind, ExprKind::Binary { op: inner, .. } if op.mixes_with(*inner));
+        if mixes || Self::binary_operand_needs_parens(&operand.kind) {
             self.emit("(");
             self.format_expr(operand);
             self.emit(")");

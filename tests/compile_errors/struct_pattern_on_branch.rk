@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A struct's pattern can't reach into a two-branch value.
+//
+// `Circle(r)` takes a `Circle` apart. A `Circle or Fail` might hold a `Fail`,
+// so the branch is tested first with a type pattern, `Circle as c`, and the
+// fields read from `c`. Whether some enum also has a `Circle` variant doesn't
+// change that (#2115).
+
+struct Circle {
+    r: i64
+}
+
+enum Shape {
+    Circle(Circle)
+    Dot
+}
+
+enum Fail {
+    Gone
+}
+
+func mk(n: i64) -> Circle or Fail {
+    if n == 0 {
+        return Fail.Gone
+    }
+    return Circle(r: 4)
+}
+
+func in_an_is_test() {
+    let s = mk(1)
+    if s is Circle(r) {         // ERROR: test the branch with `Circle as c` [E0420]
+        println("{r}")
+    }
+}
+
+func in_a_match_arm() {
+    match mk(1) {
+        Circle(r) => println("{r}"),        // ERROR: same, in an arm [E0420]
+        Fail => println("fail"),
+    }
+}
+
+func renamed_field() {
+    if mk(1) is Circle(r as x) {    // ERROR: the fix reads `c.r`, not `c.x` [E0420]
+        println("{x}")
+    }
+}
+
+func the_branch_tested_first() {
+    if mk(1) is Circle as c {
+        println("{c.r}")
+    }
+}
+
+func shape(n: i64) -> Shape or Fail {
+    if n == 0 {
+        return Fail.Gone
+    }
+    return Shape.Circle(Circle(r: 2))
+}
+
+func a_variant_of_the_branch_enum() {
+    if shape(1) is Circle(c) {
+        println("{c.r}")
+    }
+}
+
+func main() {
+    in_an_is_test()
+    in_a_match_arm()
+    the_branch_tested_first()
+    a_variant_of_the_branch_enum()
+}

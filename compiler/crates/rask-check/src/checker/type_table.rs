@@ -2515,8 +2515,10 @@ impl TypeTable {
         self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Racks).is_some()
     }
 
-    /// Whether a value of this type has to be walked for racks to cut as it
-    /// leaves for another task (mem.racks/RK24): it holds a rack, or holds an
+    /// Whether a value of this type has to be walked as it leaves for another
+    /// task: for racks to cut (mem.racks/RK24), or for a closure that captured
+    /// a link, a `Local` box or a `@local` value (conc.sync/SH7). It holds a
+    /// rack, a closure, whose type doesn't say what it captured (#2221), or an
     /// `any I` box, whose concrete value only its vtable knows (#2291).
     pub fn cut_on_crossing(&self, ty: &Type) -> bool {
         self.task_bound_inner(ty, &mut Vec::new(), BoundMode::Cut).is_some()
@@ -2717,7 +2719,7 @@ impl TypeTable {
             Type::Result { ok, err } => self
                 .task_bound_inner(ok, seen, mode)
                 .or_else(|| self.task_bound_inner(err, seen, mode)),
-            Type::InterfaceObject { .. } if mode == BoundMode::Cut => Some(TaskBound::Rack),
+            Type::InterfaceObject { .. } | Type::Fn { .. } if mode == BoundMode::Cut => Some(TaskBound::Rack),
             // A plain `any I` only ever holds what may cross (TR17); one of a
             // `@local` interface may hold anything, so it stays.
             Type::InterfaceObject { decl: Some(id), .. }

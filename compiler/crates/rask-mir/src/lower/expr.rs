@@ -1965,8 +1965,8 @@ impl<'a> MirLowerer<'a> {
             ExprKind::IsPresent { expr: inner, .. } => self.lower_is_present(inner),
 
             // Unwrap (postfix !) - panic on None/Err
-            ExprKind::Unwrap { expr: inner, message: override_text, bang } => {
-                self.lower_unwrap(expr, inner, override_text.as_deref(), *bang)
+            ExprKind::Unwrap { expr: inner, message, bang } => {
+                self.lower_unwrap(expr, inner, message.as_deref(), *bang)
             }
 
             // Null coalescing (a ?? b)
@@ -2234,7 +2234,7 @@ impl<'a> MirLowerer<'a> {
             Ok((MirOperand::Local(result), MirType::Bool))
         }
 
-    fn lower_unwrap(&mut self, expr: &Expr, inner: &Expr, override_text: Option<&str>, bang: Span) -> Result<TypedOperand, LoweringError> {
+    fn lower_unwrap(&mut self, expr: &Expr, inner: &Expr, message: Option<&Expr>, bang: Span) -> Result<TypedOperand, LoweringError> {
             let (val, _inner_ty) = self.lower_expr(inner)?;
             let niche = self.option_niche(inner, &_inner_ty);
             let is_niche = niche.is_some();
@@ -2269,13 +2269,14 @@ impl<'a> MirLowerer<'a> {
             // it, so native printed neither the override nor the fallback —
             // `panic at f.rk:2: ! on a value that was an error` where the
             // interpreter printed `panic: PORT must be a number` (#1257).
-            if let Some(text) = override_text {
+            // Built here, on the panic path only: `x! "no {key}"` costs a
+            // formatted string only when it fails.
+            if let Some(message) = message {
+                let (text, _) = self.lower_expr(message)?;
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                     dst: None,
                     func: FunctionRef::internal("panic".to_string()),
-                    args: vec![MirOperand::Constant(crate::operand::MirConst::String(
-                        text.to_string(),
-                    ))],
+                    args: vec![text],
                 }));
             } else if !self.lower_forced_error_panic(inner, &val)? {
                 // No message to reach for: an absent `T?`, or an error

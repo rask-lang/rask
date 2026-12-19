@@ -541,13 +541,17 @@ const RaskElemStrs *rask_map_val_strs(const RaskMap *m) {
     return &m->val_strs;
 }
 
-// Every rack the entries hold, cut loose from this task (mem.racks/RK24).
-void rask_map_sever_racks(RaskMap *m) {
+// The entries, walked as the map leaves for another task: with `sever`, every
+// rack they hold is cut loose (mem.racks/RK24); either way a closure among
+// them that may not cross is refused.
+void rask_map_crossing(RaskMap *m, int sever) {
     if (!m || !m->states) return;
+    void (*walk)(char *, const int32_t *, int64_t) =
+        sever ? rask_owned_sever_all : rask_owned_refuse_crossing;
     for (int64_t i = 0; i < m->cap; i++) {
         if (m->states[i] != MAP_OCCUPIED) continue;
-        rask_owned_sever_all(m->keys + i * m->key_size, m->key_strs.offsets, m->key_strs.count);
-        rask_owned_sever_all(m->vals + i * m->val_size, m->val_strs.offsets, m->val_strs.count);
+        walk(m->keys + i * m->key_size, m->key_strs.offsets, m->key_strs.count);
+        walk(m->vals + i * m->val_size, m->val_strs.offsets, m->val_strs.count);
     }
 }
 

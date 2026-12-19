@@ -4691,11 +4691,14 @@ impl<'a> MirLowerer<'a> {
             ExprKind::Unary { operand, .. } => kids.push(operand),
             ExprKind::Field { object, .. } | ExprKind::OptionalField { object, .. } => kids.push(object),
             ExprKind::IsPresent { expr: inner, .. }
-            | ExprKind::Unwrap { expr: inner, .. }
             | ExprKind::Cast { expr: inner, .. }
             | ExprKind::Convert { expr: inner, .. }
             | ExprKind::IsPattern { expr: inner, .. }
             | ExprKind::Try { expr: inner } => kids.push(inner),
+            ExprKind::Unwrap { expr: inner, message, .. } => {
+                kids.push(inner);
+                kids.extend(message.iter().map(|m| m.as_ref()));
+            }
             ExprKind::DynamicField { object, field_expr } => {
                 kids.push(object);
                 kids.push(field_expr);
@@ -7055,8 +7058,11 @@ impl<'a> MirLowerer<'a> {
             ExprKind::IsPresent { expr: inner, .. } => {
                 self.walk_free_vars(inner, bound, seen, free);
             }
-            ExprKind::Unwrap { expr: inner, .. } => {
+            ExprKind::Unwrap { expr: inner, message, .. } => {
                 self.walk_free_vars(inner, bound, seen, free);
+                if let Some(m) = message {
+                    self.walk_free_vars(m, bound, seen, free);
+                }
             }
             ExprKind::Cast { expr: inner, .. } | ExprKind::Convert { expr: inner, .. } => {
                 self.walk_free_vars(inner, bound, seen, free);
