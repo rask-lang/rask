@@ -2089,16 +2089,18 @@ impl TypeChecker {
             // what keeps `let b: Btn = w` with `w: any Widget` out (#1723).
             let found = self.resolve_named(&self.ctx.apply(&ret_ty));
             if !matches!(found, Type::InterfaceObject { .. } | Type::Error)
-                && crate::interfaces::implements_interface_object(&self.types, &found, &interface_name, decl, &args)
+                && self.boxes_as(&found, &interface_name, decl, &args)
             {
                 return Ok(false);
             }
             // A settled value that doesn't implement the interface: say that,
             // rather than "mismatched types", which read as a layout problem
-            // inside some other type.
+            // inside some other type. A type parameter is settled: its bounds
+            // are all it has, so `return t` from `f<T: Other>` into `any Bump`
+            // is refused here as `t as any Bump` is at a cast (#2323).
             if !matches!(
                 found,
-                Type::InterfaceObject { .. } | Type::Error | Type::Var(_) | Type::UnresolvedNamed(_) | Type::UnresolvedGeneric { .. }
+                Type::InterfaceObject { .. } | Type::Error | Type::Var(_) | Type::UnresolvedGeneric { .. }
             ) && !found.has_unsolved_var()
             {
                 return Err(self.not_boxable(&found, &interface_name, &args, span));

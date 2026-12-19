@@ -587,6 +587,28 @@ impl TypeChecker {
         self.interface_coercions.insert(node, boxed);
     }
 
+    /// Whether `ty` boxes as `any interface<args>`. A type parameter does when
+    /// its bound says it implements the interface, or one extending it: each
+    /// instance boxes its own type, checked per instantiation (TR17), and the
+    /// bound is what every instance promises (#2323).
+    pub(super) fn boxes_as(&self, ty: &Type, interface_name: &str, decl: Option<rask_types::TypeId>, args: &[Type]) -> bool {
+        if let Some(bounds) = self.param_bounds_of(ty) {
+            let interface_id = |name: &str| {
+                self.types.get_type_id(name).filter(|id| matches!(self.types.get(*id), Some(TypeDef::Interface { .. })))
+            };
+            let Some(target) = decl.or_else(|| interface_id(interface_name)) else { return false };
+            return bounds.iter().any(|b| {
+                let Some(id) = b.name().and_then(|n| interface_id(&n)) else { return false };
+                let same_args = b.args().len() == args.len()
+                    && b.args().iter().zip(args).all(|(w, a)| {
+                        super::parse_type::resolve_type_expr(w, &self.types).is_ok_and(|t| &t == a)
+                    });
+                (id == target && same_args) || self.types.interface_extends(id, target, &mut Vec::new())
+            });
+        }
+        crate::interfaces::implements_interface_object(&self.types, ty, interface_name, decl, args)
+    }
+
     /// A `found` that can't be boxed as `any interface<args>`: it doesn't
     /// implement it. Named with its arguments, since `Report` can implement
     /// `Render<Html>` and not `Render<Text>` (#1759).
@@ -2852,7 +2874,7 @@ impl TypeChecker {
                 };
                 self.interface_casts.insert(expr.id, boxed);
                 if !matches!(inner_ty, Type::Var(_) | Type::Error) {
-                    if !crate::interfaces::implements_interface_object(&self.types, &inner_ty, interface_name, decl, &args) {
+                    if !self.boxes_as(&inner_ty, interface_name, decl, &args) {
                         self.errors.push(self.not_boxable(&inner_ty, interface_name, args, expr.span));
                     }
                 }

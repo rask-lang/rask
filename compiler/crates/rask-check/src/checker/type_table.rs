@@ -2125,7 +2125,7 @@ impl TypeTable {
     /// Is `target` somewhere in `interface`'s super-interface closure? Parents
     /// are named as the interface's own side reads them (#1329). `seen` keeps
     /// a cycle in the graph from recursing forever.
-    fn interface_extends(&self, interface: TypeId, target: TypeId, seen: &mut Vec<TypeId>) -> bool {
+    pub(crate) fn interface_extends(&self, interface: TypeId, target: TypeId, seen: &mut Vec<TypeId>) -> bool {
         if seen.contains(&interface) {
             return false;
         }
