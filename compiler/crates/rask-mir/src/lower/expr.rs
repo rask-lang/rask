@@ -2762,6 +2762,13 @@ impl<'a> MirLowerer<'a> {
                 if let Some(cause) = self.ctx.move_cause(expr.id) {
                     self.builder.note_moving(id, cause);
                 }
+                // A `Local` box is known by the type at its use, whatever bound
+                // it: a `let` and a parameter say so when bound, but a `for`
+                // or pattern binding doesn't, and the task check missed one
+                // used on both sides of a join (#2328).
+                if self.ctx.lookup_raw_type(expr.id).is_some_and(|t| self.ctx.type_defs.holds_local_box(&t)) {
+                    self.builder.note_local_box(id);
+                }
                 if self.ctx.moving_reads.contains(&expr.id) {
                     if let Some(taken) = self.take_given_away(expr.id, id, name, &ty) {
                         return Ok(taken);
