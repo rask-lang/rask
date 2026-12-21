@@ -30,36 +30,37 @@ closing it means something.
 
 ## Where things stand
 
-Measured 2026-11-30 on `dfca0cb4`. Re-measure these rather than trusting them;
+Measured 2026-12-21 on `bb510a6`. Re-measure these rather than trusting them;
 each line names the command.
 
 | Measure | Now | Command |
 |---------|-----|---------|
-| Suite programs agreeing on both backends | 1071 green, 9 registered red (4 fail on both backends) | `tests/differential.sh` |
-| Programs that leak | 0, with 0 deferred; 6 not measured (build fails) | `tests/leak_gate.sh` |
-| Matrix cells clean on both backends | 281 of 281, 0 red, 25 pairs skipped | `tests/matrix/run.sh` |
-| Programs memcheck finds an error in | 1 known-bad (#1588), 0 new, 6 not measured | `tests/memcheck_gate.sh` |
-| Concurrency files TSan reports a race in | 0 of 141 | `tests/tsan_gate.sh` |
+| Suite programs agreeing on both backends | 1260 green, 2 registered red (both pending features, failing on both backends), 0 known divergences | `tests/differential.sh` |
+| Programs that leak | 0, with 0 deferred; 2 not measured (the two pending files don't build) | `tests/leak_gate.sh` |
+| Matrix cells clean on both backends | 275 of 275, 0 red, 31 pairs skipped | `tests/matrix/run.sh` |
+| Programs memcheck finds an error in | 0 known-bad, 0 new, 2 not measured | `tests/memcheck_gate.sh` |
+| Concurrency files TSan reports a race in | 0 of 165 | `tests/tsan_gate.sh` |
 | Soak programs within their thread budget | 6 of 6 | `tests/soak_gate.sh` |
-| Concurrency files clean under sim | 141 of 141 at 20 seeds locally (CI runs 100), 49 exempt | `tests/sim_gate.sh` |
+| Concurrency files clean under sim | 165 of 165 at 20 seeds locally (CI runs 100), 49 exempt | `tests/sim_gate.sh` |
 | Examples with a pinned golden | 38 of 38 | `tests/examples_gate.sh` |
-| Runtime builds under the other compiler | clean (3 warnings) | `tests/clang_gate.sh` |
-| Stdlib items a spec promises that exist and run on both backends | 873 of 873 | `tests/stdlib_coverage_gate.sh` |
-| v0.7 restated-fact sites | 4, 0 to go | `cargo test --release -p rask-cli --test one_owner_sites` |
-| Open bugs | 188 labelled `bug`, of 286 open issues | issue search |
-| Open design questions | 18 labelled `design` | issue search |
+| Runtime builds under the other compiler | clean (5 warnings) | `tests/clang_gate.sh` |
+| Stdlib items a spec promises that exist and run on both backends | 873 of 874; the gap is `HttpClient.with_timeout` (#2301, no socket timeouts) | `tests/stdlib_coverage_gate.sh` |
+| Open bugs | 53 labelled `bug`, of 131 open issues | issue search |
+| Open design questions | 22 labelled `design` | issue search |
 
-Prototypes (9 agree), projects (25 ok), formatter round-trips, the HTTP server,
-the agent benchmark (19 green) and `cargo test --release` (1737 passed, 0
-failed) were re-run too. All green. The tour, book and spellings gates were not
-re-run this pass.
+Prototypes (9 agree), projects (25 ok), formatter round-trips (1332 files, 0
+failures), the HTTP server, the agent benchmark (65 green, 0 quarantined) and
+`cargo test --release` (1732 passed, 0 failed) were re-run too. All green. The
+tour, book and spellings gates were not re-run this pass.
 
-**The bug count fell for the first time in three passes.** 197 became 188: 31
-filed since 2026-11-23, 40 closed. The leak ledger is empty: #1609 closed on
-11-24 and `known_leaks.txt` has no entries.
+**Open bugs fell from 188 to 53 in three weeks.** 140 were filed since
+2026-11-30 and 288 closed. Of the #2123 corpus, 3 issues are still open, all
+part C's (#1556, #1575, #1758). 38 of the 53 were filed on 2026-12-17, after
+the corpus was last triaged: 19 ownership, 7 codegen, 5 MIR lowering, mostly
+racks and links crossing `any I`, closures and tasks.
 
-The six "not measured" programs are registered red files that don't build. The
-gates can't see them until they do.
+The stdlib gate dropped below 100% for the first time since v0.6: one item,
+registered on purpose with an issue.
 
 ## Shipped
 
@@ -69,19 +70,16 @@ in git history and its issues; what's worth carrying forward is below.
 - **v0.3, memory is settled** (2026-09-18). `tests/leak_gate.sh` at 0. The gate
   runs suite files as `test` blocks, so a leak that only shows in `main` is
   invisible to it (#1213 lived there). `tests/memcheck_gate.sh` came with it and
-  found a live bug in its first minute. #882 stays open for one cell: a resource
-  crossing a task boundary when the task panics.
+  found a live bug in its first minute.
 - **v0.4, a value works in every position** (2026-09-22). `tests/matrix/run.sh`
   green. The lesson: the holes were never a wrong rule, always a position nobody
   had listed, and crossed cells were caught by fixing uncrossed ones.
 - **v0.5, concurrency you can trust** (2026-09-30). Fibers, sim on fibers,
-  preemption, TSan, soak. Shipped open: #1218 (rare double free, two tasks over
-  one `Shared`, won't reproduce on demand) and macOS, which runs tasks on
-  threads until it has a kqueue poller. Neither has moved; there is still no
-  kqueue code in `compiler/runtime/`.
+  preemption, TSan, soak. Shipped open: macOS, which runs tasks on threads
+  until it has a kqueue poller. There is still no kqueue code in
+  `compiler/runtime/`.
 - **v0.6, the stdlib matches its own spec** (2026-10-22). Coverage gate at 100%
-  with an empty gap registry. It has grown since, from 855 promised items to 873,
-  and stays at 100%.
+  with an empty gap registry. It has grown since, from 855 promised items to 874.
 - **v0.7, each fact has one owner** (2026-11-30). `one_owner_sites` at its
   target: 4 sites, 0 to go, down from 215 a week before. #1555 deleted codegen's
   hand-written dispatch table. Shipped open, outside the gate: #1568's driver
@@ -93,7 +91,7 @@ in git history and its issues; what's worth carrying forward is below.
 [#2123](https://github.com/rask-lang/rask/issues/2123) has the full case and
 the list of open issues each part should close.
 
-**Why this and not more patching.** About 130 of the 185 open bugs come from
+**Why this and not more patching.** About 130 of the 185 open bugs on 2026-12-02 came from
 three causes, and patching holds the count level without shrinking it: 198, 225
 and 248 bugs were filed in September, October and November.
 
@@ -133,24 +131,55 @@ move rule ported: **1081 of 1170** (suite 1078 of 1078, compile_errors 3 of 92;
 `rask check` gives the MIR verdict. 2026-12-10: the facts the walk still worked out for lowering
 moved into the checker, and `rask-ownership` is gone (#2171).
 
-**C. Comptime and `rask run` execute MIR.** Folds in #1556. Decided
-2026-12-16: `rask-miri` grows into a MIR interpreter that works on real memory
-and calls the C runtime, not a JIT of the native code. It can compute comptime
-values with the target's layouts, it can be built for wasm so the playground
-keeps an in-browser engine, and it tracks allocations, so a double free is a
-named error on the reference path. Comptime moves first, then `rask run`, then
-the playground. `rask-interp` and `rask-comptime` are deleted.
-*Number:* suite programs whose `rask run` output comes from MIR.
+**C. Comptime and `rask run` execute MIR.** Decided 2026-12-16: `rask-miri`
+is a MIR interpreter over real memory that calls the C runtime, not a JIT.
+*Number:* suite programs whose `rask run --interp` output comes from MIR.
+2026-12-18 (#2300): `--interp`, comptime, build scripts and the manifest loader
+all run on `rask-miri`, so it is every suite program the differential gate runs
+— 1260 of 1262, the other two being pending features that fail on both. Not
+deleted yet: `rask-interp` and `rask-comptime` (31k lines) stay for the
+browser playground only, because neither libffi nor the C runtime builds for
+wasm32 (#2344).
 *Cost, accepted:* no independent second implementation. A lowering bug is wrong
-on both paths and only an assertion catches it.
+on both paths and only a test's expected output catches it.
+
+**Identity.** #1564, #1566 and #1856 are closed. What's left is #2282: packages
+are still told apart by renaming `Cat` to `Cat_libpkg` (`package_scope.rs`),
+and a MIR call still names its callee by a string (`FunctionRef.name`).
 
 **All of it ships as v0.8**, parts C and identity included (decided
-2026-12-16). The corpus in #2123 is part of the gate: each issue there closes
-when a suite file holds it, and 2026-12-16's sweep found 32 that A and B had
-fixed and nobody closed.
+2026-12-16).
 
-**Beside it:** identity. #1564's other half, #1566, #1856, and packages told
-apart by declaration id instead of by renaming `Cat` to `Cat_libpkg`.
+**What's left, in order:**
+
+1. **The 2026-12-17 ownership bugs.** 31 open bugs labelled ownership,
+   codegen or MIR, filed after the corpus triage: a rack or link that outlives its owner through `any I`, a
+   closure, a tuple or a task, and native releasing the wrong thing on
+   reassignment. They're the theme itself, so by the rule they join v0.8, and
+   two are soundness holes (#2333, #2335). Each is small, and part A and B mean
+   each fix lands in one place.
+2. **#2344, the playground on `rask-miri`.** Build the C runtime for wasm32,
+   swap libffi for direct calls there, then delete `rask-interp`,
+   `rask-comptime` and `comptime_ast.rs`. Closes #1556, #1575, #1758 and the
+   two interpreter-only bugs (#2298, #2299) by deletion. Largest single item and
+   the least about ownership.
+3. **#2282, identity by declaration id.** Unblocked now that #1564 and #1566
+   are closed, but nothing else waits on it and it's labelled low.
+
+The bugs lead because they're what a user would hit; #2344 is worth more lines
+deleted but buys no correctness the gates don't already have.
+
+**What came off this list since 2026-11-30:**
+
+- Part A (native frees from declarations): done 2026-12-03, old passes deleted.
+- Part B (ownership check on MIR): done 2026-12-05; `rask-ownership` deleted
+  2026-12-10.
+- Part C's number: done 2026-12-18; only the playground's deletion remains.
+- The #2123 corpus: 188 of 191 issues closed.
+- #1218, the v0.5 double free: closed 2026-12-18 after 80,000 handoffs and
+  valgrind came back clean; `t_shared_two_tasks_channel.rk` now holds the shape.
+- #882, v0.3's one open linearity cell: closed 2026-12-19 with part B.
+- #1588, the one program memcheck knew was bad: closed 2026-12-04.
 
 **Not in it:** speed. See the LLVM position below.
 
@@ -199,7 +228,7 @@ scheduled — only earned. What has to be true first:
   consecutive releases, measured with `git log specs/` rather than by feel. This
   is the real gate and the others are downstream of it: a language is 1.0 when
   it has stopped changing, not when it is popular.
-- Every design question closed rather than deferred. Eighteen are open, and each
+- Every design question closed rather than deferred. Twenty-two are open, and each
   one is a spec that hasn't stopped moving yet.
 - The stdlib at 100% of its own spec, measured.
 - No untracked bugs, and nothing registered red without an issue and a decision.
@@ -222,7 +251,7 @@ Don't plan past the next version. v0.9's contents are fiction today.
 
 ## Not in any version
 
-**Design questions**: eighteen open issues. They're upstream of features, they
+**Design questions**: twenty-two open issues. They're upstream of features, they
 have no gate, and putting them in a version is how a version stops closing. Work
 them between releases, or when one blocks a scheduled feature, and say which.
 
