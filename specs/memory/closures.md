@@ -206,7 +206,7 @@ Parameters are independent of capture mode. Both closure modes use the same para
 
 | Rule | Description |
 |------|-------------|
-| **CP1: Borrow by default** | `\|x\|` binds parameter `x` by read-only borrow |
+| **CP1: Borrow by default** | `\|x\|` binds parameter `x` by read-only borrow, unless the slot the closure fills takes that parameter: then `x` is `take` (CP4). `items.reduce(\|a, b\| …)` fills `func(take T, take T) -> T`, so the body may return `a` or `b`, and a `fold` body may grow its accumulator in place. Capture mode is inferred the same way, so the mode of an unmarked parameter is too; `mutate` is always written, since it writes back to the caller |
 | **CP2: Mutable parameter** | `\|mutate x: T\|` binds parameter `x` by mutable borrow. The type is required for the same reason a public function's is — this parameter writes back to the caller, so the shape it writes gets named |
 | **CP3: Only parameters live in the pipes** | Everything in `\|…\|` is a parameter. Captures never appear there — they're inferred (MC1) — so there is nothing for a reader to disambiguate |
 | **CP4: Take parameter** | `\|take x: T\|` takes ownership of its argument, like a function's `take` parameter: the body owes what it was handed, and a call through it moves the argument (`type.functions/FT1`). Its type is `func(take T)`, so it fills `func(take T)` slots; `\|mutate x: T\|` fills `func(mutate T)` (FT2). The type can be left to the slot, as for a borrowed parameter: nothing writes back through this one |

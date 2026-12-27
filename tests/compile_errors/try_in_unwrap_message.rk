@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: `try` inside the message of `x! "..."` (type.errors/ER15).
+//
+// The message is built only when the force fails, on the way to the panic.
+// A failing `try` there returned from the function instead, so a line that
+// says "panic if missing" quietly became an early return.
+
+func lookup(k: string) -> i64? {
+    if k == "a" { return 1 }
+    return none
+}
+
+struct Unknown { }
+
+extend Unknown {
+    func message(self) -> string {
+        return "unknown"
+    }
+}
+
+func reason() -> string or Unknown {
+    return Unknown()
+}
+
+// ERROR: `try` can't be used inside an unwrap message [E0853]
+func forced(k: string) -> i64 or Unknown {
+    let w = lookup(k)! "no {k}: {try reason()}"
+    return w
+}
+
+func main() {
+    let _ = forced("b")
+}

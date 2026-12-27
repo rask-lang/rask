@@ -310,10 +310,23 @@ impl<'a> MirLowerer<'a> {
                 return (op, ty);
             }
             let out = self.builder.alloc_temp(ty.clone());
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+            // A block ending in a fresh linear value (`go(x.n)` making a
+            // `Handle`) owes it; the parked copy is what the caller gets, so
+            // the debt goes with it (#2357). A named one (`k`) moves into
+            // the copy like any other assignment.
+            if let MirOperand::Local(l) = op {
+                self.builder.pass_unnamed_linear(l, out);
+            }
+            // Spanned at the block's last statement, so a discarded value is
+            // reported where it was made.
+            let mut park = MirStmt::dummy(MirStmtKind::Assign {
                 dst: out,
                 rvalue: crate::MirRValue::Use(op),
-            }));
+            });
+            if let Some(tail) = body.last() {
+                park.span = tail.span;
+            }
+            self.builder.push_stmt(park);
             (MirOperand::Local(out), ty)
         });
 
@@ -678,7 +691,7 @@ impl<'a> MirLowerer<'a> {
             match &arm.kind {
                 SelectArmKind::Recv { channel, binding } => {
                     let (rx, _) = self.lower_expr(channel)?;
-                    let elem = self.channel_elem_type(channel);
+                    let elem = self.channel_elem_type(channel)?;
                     // One-element array so the buffer is a real stack slot the
                     // runtime can write into; a scalar local would spill to a
                     // fresh slot per `Ref` and lose the value.
@@ -690,7 +703,7 @@ impl<'a> MirLowerer<'a> {
                 }
                 SelectArmKind::Send { channel, value } => {
                     let (tx, _) = self.lower_expr(channel)?;
-                    let elem = self.channel_elem_type(channel);
+                    let elem = self.channel_elem_type(channel)?;
                     // The channel cuts a rack in it as it takes it (RK24);
                     // the caller's local links into it die at the probe.
                     let leaves = self
@@ -1045,16 +1058,16 @@ impl<'a> MirLowerer<'a> {
         self.store_wrapper_payload(result, &result_ty, val, ty);
     }
 
-    /// Element type behind a `Receiver<T>` expression, defaulting to a word.
-    fn channel_elem_type(&self, channel: &Expr) -> MirType {
-        let args = match self.ctx.lookup_raw_type(channel.id).as_deref() {
-            Some(rask_types::Type::UnresolvedGeneric { args, .. }) => args.clone(),
-            Some(rask_types::Type::Generic { args, .. }) => args.clone(),
-            _ => return MirType::I64,
-        };
-        match args.first() {
-            Some(rask_types::GenericArg::Type(t)) => self.ctx.type_to_mir(t),
-            _ => MirType::I64,
+    /// Element type behind a channel expression, from its checked
+    /// `Receiver<T>` or `Sender<T>`.
+    fn channel_elem_type(&self, channel: &Expr) -> Result<MirType, LoweringError> {
+        let ty = self.ctx.lookup_raw_type(channel.id);
+        match ty.as_deref() {
+            Some(rask_types::Type::Generic { args, .. } | rask_types::Type::UnresolvedGeneric { args, .. }) => match args.first() {
+                Some(rask_types::GenericArg::Type(t)) if !matches!(**t, rask_types::Type::Var(_)) => Ok(self.ctx.type_to_mir(t)),
+                _ => Err(LoweringError::no_checked_type("channel's element")),
+            },
+            _ => Err(LoweringError::no_checked_type("channel")),
         }
     }
 }

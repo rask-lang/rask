@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A closure bound with `let` fills no slot, so its unmarked parameters stay
+// borrowed (mem.closures/CP1). It used to pick up `take` from the `reduce` it
+// was later passed to, but only in the closure's own type: the call still
+// lent each element, and the chosen one was freed twice.
+
+func main() {
+    mut rows: Vec<Vec<i64>> = [[1].to_vec(), [1, 2].to_vec()].to_vec()
+    let pick = |a, b| if a.len() >= b.len() { return a } else { return b }
+    // ERROR: `reduce` hands its items over and `pick` only lends them [E0912]
+    let l = rows.take_all().reduce(pick)!
+    println("{l.len()}")
+}

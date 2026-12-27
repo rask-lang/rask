@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a bitwise operator beside arithmetic, or beside a different
+// bitwise operator, needs parentheses (type.operators/P5, #2137).
+//
+// `1 << bits - 1` is `1 << (bits - 1)` and `a | b & m` is `a | (b & m)`. Both
+// are easy to read the other way, and the wrong reading gives a wrong number,
+// not an error.
+
+// --- a shift beside subtraction ---
+// ERROR: `-` and `<<` together need parentheses [E0100]
+func shift_minus(bits: i64) -> i64 {
+    return 1 << bits - 1
+}
+
+// --- or beside and ---
+// ERROR: `&` and `|` together need parentheses [E0100]
+func or_and(a: i64, b: i64, m: i64) -> i64 {
+    return a | b & m
+}
+
+// --- the inner one on the left ---
+// ERROR: `&` and `+` together need parentheses [E0100]
+func and_plus(a: i64, b: i64) -> i64 {
+    return a & 0xff + b
+}
+
+// --- shift beside shift the other way ---
+// ERROR: `<<` and `>>` together need parentheses [E0100]
+func shl_shr(a: i64) -> i64 {
+    return a << 2 >> 1
+}
+
+// --- what stays legal ---
+func fine(a: i64, b: i64, c: i64) -> bool {
+    let same = a | b | c
+    let arith = a + b * c
+    let grouped = (1 << b) - 1
+    let unary = ~a & b
+    let neg = -a >> 1
+    return same & 1 == 0 && arith > grouped && unary != neg
+}

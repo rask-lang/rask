@@ -134,7 +134,7 @@ fn walk_stmt(
             walk_expr(init, node_types, names, out);
         }
         StmtKind::Let { init, .. } => walk_expr(init, node_types, names, out),
-        StmtKind::Expr(e) | StmtKind::Return(Some(e)) => walk_expr(e, node_types, names, out),
+        StmtKind::Expr(e) | StmtKind::ComptimeIf(e) | StmtKind::Return(Some(e)) => walk_expr(e, node_types, names, out),
         StmtKind::While { body, .. }
         | StmtKind::WhileLet { body, .. }
         | StmtKind::Loop { body, .. }

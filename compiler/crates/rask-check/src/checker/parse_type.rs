@@ -21,11 +21,14 @@ impl TypeChecker {
     /// those stay quiet: each position the program writes a type in reports
     /// through here exactly once.
     ///
-    /// Two things can be wrong: the shape (`Box2<i64, string>` on a
-    /// one-parameter `Box2`), which resolution itself refuses, and a name
-    /// that names nothing (PC2). Resolution can't judge the second, because
-    /// an unknown name and a type parameter come out the same, so it's asked
-    /// here against the parameters in scope at this position.
+    /// Three things can be wrong: the shape (`Box2<i64, string>` on a
+    /// one-parameter `Box2`), which resolution itself refuses; a name that
+    /// names nothing (PC2); and a value past the size cap (VS12). Resolution
+    /// can't judge the last two, because an unknown name and a type parameter
+    /// come out the same, so they're asked here against the parameters in
+    /// scope at this position. Resolution outside the checker (MIR's
+    /// signatures) has no such scope and would size `Pair<T>` with `T` read
+    /// as a concrete type.
     pub(super) fn resolve_written(&mut self, ty: &TypeExpr, span: Span) -> Option<Type> {
         let resolved = match resolve_type_expr(ty, &self.types) {
             Ok(t) => t,
@@ -35,13 +38,17 @@ impl TypeChecker {
             }
         };
         let unknown = self.unknown_type_names(&resolved);
-        if unknown.is_empty() {
-            return Some(resolved);
+        if !unknown.is_empty() {
+            for name in unknown {
+                self.report_unknown_type_name(name, span);
+            }
+            return None;
         }
-        for name in unknown {
-            self.report_unknown_type_name(name, span);
+        if let Some((ty, bytes)) = self.types.first_too_large(&resolved) {
+            self.errors.push(TypeError::ValueTooLarge { ty, bytes, span });
+            return None;
         }
-        None
+        Some(resolved)
     }
 
     /// Resolve written types with `params` in scope on top of whatever
@@ -88,13 +95,7 @@ pub fn resolve_type_expr(ty: &TypeExpr, types: &TypeTable) -> Result<Type, TypeE
             ok: Box::new(resolve_type_expr(ok, types)?),
             err: Box::new(resolve_type_expr(err, types)?),
         }),
-        TypeExpr::Tuple(elems) => {
-            let ty = Type::Tuple(resolve_all(elems)?);
-            match types.too_large(&ty) {
-                Some(bytes) => Err(TypeError::ValueTooLarge { ty, bytes, span: Span::new(0, 0) }),
-                None => Ok(ty),
-            }
-        }
+        TypeExpr::Tuple(elems) => Ok(Type::Tuple(resolve_all(elems)?)),
         TypeExpr::Array { elem, len } => {
             let elem = resolve_type_expr(elem, types)?;
             // A literal size, a `comptime N` parameter (which stays `N` until
@@ -117,11 +118,7 @@ pub fn resolve_type_expr(ty: &TypeExpr, types: &TypeTable) -> Result<Type, TypeE
                     Span::new(0, 0),
                 ));
             };
-            let ty = Type::Array { elem: Box::new(elem), len };
-            match types.too_large(&ty) {
-                Some(bytes) => Err(TypeError::ValueTooLarge { ty, bytes, span: Span::new(0, 0) }),
-                None => Ok(ty),
-            }
+            Ok(Type::Array { elem: Box::new(elem), len })
         }
         // `[N]T` is a layout spelling for `@binary` fields, not a value type.
         TypeExpr::FixedCount { .. } => Err(TypeError::GenericError(
@@ -129,6 +126,13 @@ pub fn resolve_type_expr(ty: &TypeExpr, types: &TypeTable) -> Result<Type, TypeE
             Span::new(0, 0),
         )),
         TypeExpr::RawPtr(inner) => Ok(Type::RawPtr(Box::new(resolve_type_expr(inner, types)?))),
+        // Already resolved once: the id is the declaration, whatever its name
+        // finds from here.
+        TypeExpr::Declared { id, args, .. } if args.is_empty() => Ok(Type::Named(TypeId(*id))),
+        TypeExpr::Declared { id, args, .. } => {
+            let id = TypeId(*id);
+            resolve_generic(&types.type_name(id), Some(id), resolve_type_args(args, types)?, types)
+        }
         TypeExpr::Func { params, ret } => Ok(Type::Fn {
             params: params
                 .iter()
@@ -140,20 +144,28 @@ pub fn resolve_type_expr(ty: &TypeExpr, types: &TypeTable) -> Result<Type, TypeE
         // holds it by — the same unwrapping `resolve_named` does for
         // `io.Buffer`. Without it, `any io.Writer` named an interface nothing
         // could satisfy.
-        TypeExpr::Any(inner) => Ok(types.interface_object_written(inner)),
+        // `any i64` and `any Point` named a box with no methods to reach, and
+        // nothing stopped either (#1726).
+        TypeExpr::Any(inner) => {
+            if !crate::interfaces::InterfaceChecker::new(types).names_an_interface(inner) {
+                return Err(TypeError::NoSuchInterface {
+                    interface_name: inner.to_string(),
+                    known: Vec::new(),
+                    span: Span::new(0, 0),
+                });
+            }
+            let written_args = inner
+                .args()
+                .iter()
+                .map(|a| resolve_type_expr(a, types))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(types.interface_object_written(inner, written_args))
+        }
         TypeExpr::Int(n) => Err(TypeError::GenericError(
             format!("`{}` is a value, not a type", n),
             Span::new(0, 0),
         )),
-        TypeExpr::Named { path, args } => {
-            let ty = resolve_named_expr(path, args, types)?;
-            // `Pair<[u8; 3000000000]>`: the arguments can take a generic past
-            // the cap that its declaration doesn't reach.
-            match types.too_large(&ty).filter(|_| !args.is_empty()) {
-                Some(bytes) => Err(TypeError::ValueTooLarge { ty, bytes, span: Span::new(0, 0) }),
-                None => Ok(ty),
-            }
-        }
+        TypeExpr::Named { path, args } => resolve_named_expr(path, args, types),
     }
 }
 
@@ -196,6 +208,30 @@ fn resolve_named_expr(
     if !args.is_empty() {
         if let Some(expanded) = types.alias_at(&name, args) {
             return resolve_type_expr(&expanded, types);
+        }
+        // `Ints<string>` on a non-generic alias, or a miscount on a generic
+        // one: the arguments went nowhere and the alias's own target stood
+        // (#1726).
+        if let Some(alias) = types.aliases().get(&name) {
+            return Err(TypeError::TypeArgCount {
+                name,
+                params: alias.params.clone(),
+                expected: alias.params.len(),
+                found: args.len(),
+                site: TypeArgSite::Type,
+                span: Span::new(0, 0),
+            });
+        }
+        // `T<i64>`: a type parameter stands for a whole type.
+        if types.is_type_param_in_scope(&name) {
+            return Err(TypeError::TypeArgCount {
+                name,
+                params: Vec::new(),
+                expected: 0,
+                found: args.len(),
+                site: TypeArgSite::Type,
+                span: Span::new(0, 0),
+            });
         }
         let args = resolve_type_args(args, types)?;
         return resolve_generic(&name, None, args, types);

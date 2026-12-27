@@ -24,3 +24,12 @@ func main() {
     println(boxed(d))
     return
 }
+
+// Boxing on `--interp` lost the conformance liba declared and reported "no
+// method `label`" (#1772). The packages gate runs a fixture's tests on both
+// backends, so this block is what holds it.
+test "a third package's conformance survives boxing" {
+    let d = interfacepkg.make_doc(7)
+    assert show(d) == "a:7"
+    assert boxed(d) == "a:7"
+}

@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Only a closure written straight into a call's argument list takes what the
+// slot hands over. One that reaches a `take` slot through a tuple, a block or
+// an `if` keeps borrowed parameters. It used to flip to `take` on its literal
+// while the value holding it still said "borrowed", so `c(mine)` lent `mine`,
+// the body freed it, and the caller read freed memory.
+
+func apply(take v: Vec<i64>, f: func(take Vec<i64>) -> i64) -> i64 {
+    return f(v)
+}
+
+func main() {
+    let pair = (|v| v[0], 0)
+    let c = pair.0
+    // ERROR: `apply` hands its Vec over and `c` only lends it [E0912]
+    println("{apply([4, 5].to_vec(), c)}")
+    let mine: Vec<i64> = [1, 2, 3]
+    println("{c(mine)}")
+    println("{mine.len()}")
+}

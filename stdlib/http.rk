@@ -901,6 +901,35 @@ extend HttpServer {
     public func local_addr(self) -> string {
         return self.addr
     }
+    /// Answer requests until cancelled, a green task per request. Takes a
+    /// server already listening, so a caller that bound `:0` can read
+    /// `local_addr()` first and hand the port out with no window where
+    /// another process could take it.
+    public func serve(take self, take handler: func(Request) -> Response) -> void or HttpError {
+        mut server = self
+        ensure server.close()
+        loop {
+            // Each task gets a handler of its own, since the next request
+            // needs one too. Cloned before accept: nothing may come between
+            // accept handing back the responder and the task that answers it.
+            let h = handler.clone()
+            // A failed accept drops this connection, not the server. A
+            // cancel ends the server: every later accept would fail the same
+            // way, so retrying it would spin forever (std.http/S4).
+            let (req, responder) = server.accept() catch e => {
+                if e is HttpError.Io(IoError.Cancelled) {
+                    return e
+                }
+                continue
+            }
+            // The task carries `req` and `responder` away, so it never reads
+            // this iteration's frame, which the next accept() reuses (#474),
+            // and it sends the one response the responder owes.
+            spawn {
+                responder.respond(h(req))
+            }.detach()
+        }
+    }
     public func close(take self) -> void or IoError {
         return self.listener.close()
     }
@@ -950,33 +979,12 @@ extend http {
         return HttpServer(listener, addr: bound)
     }
 
-    /// One-line HTTP server. Spawns a green task per request.
+    /// One-line HTTP server: `listen`, then `serve` on what it bound.
     /// Requires an active `using Multitasking { ... }` scope in the process
     /// (transitively reaches `spawn`).
     public func serve(addr: string, take handler: func(Request) -> Response) -> void or HttpError {
-        mut server = try http.listen(addr)
-        ensure server.close()
-        loop {
-            // Each task gets a handler of its own, since the next request
-            // needs one too. Cloned before accept: nothing may come between
-            // accept handing back the responder and the task that answers it.
-            let h = handler.clone()
-            // A failed accept drops this connection, not the server. A
-            // cancel ends the server: every later accept would fail the same
-            // way, so retrying it would spin forever (std.http/S4).
-            let (req, responder) = server.accept() catch e => {
-                if e is HttpError.Io(IoError.Cancelled) {
-                    return e
-                }
-                continue
-            }
-            // The task carries `req` and `responder` away, so it never reads
-            // this iteration's frame, which the next accept() reuses (#474),
-            // and it sends the one response the responder owes.
-            spawn {
-                responder.respond(h(req))
-            }.detach()
-        }
+        let server = try http.listen(addr)
+        return server.serve(handler)
     }
     public func get(url: string) -> Response or HttpError {
         return _send_following(Method.Get, url, "", Headers.new(), DEFAULT_MAX_REDIRECTS)

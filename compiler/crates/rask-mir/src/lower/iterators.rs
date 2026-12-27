@@ -373,10 +373,8 @@ impl<'a> MirLowerer<'a> {
             // no value for an empty source and answers `T?`.
             "reduce" if args.len() == 1 => {
                 if let Some(chain) = self.try_parse_iter_chain(object) {
-                    if matches!(&args[0].expr.kind, ExprKind::Closure { .. }) {
-                        let result = self.lower_iter_reduce(&chain, &args[0].expr)?;
-                        return Ok(Some(result));
-                    }
+                    let result = self.lower_iter_reduce(&chain, &args[0].expr)?;
+                    return Ok(Some(result));
                 }
             }
             // `v.zip(other)` pairs elements at matching indices, stopping at
@@ -768,18 +766,32 @@ impl<'a> MirLowerer<'a> {
     /// borrowed element escapes (#2153).
     fn record_inlined_params(&mut self, closure: &Expr, locals: &[LocalId], result: LocalId) {
         let ExprKind::Closure { params, .. } = &closure.kind else { return };
-        let checked = self.ctx.lookup_raw_type(closure.id);
-        let checked_modes: &[rask_types::FnParam] = match checked.as_deref() {
-            Some(rask_types::Type::Fn { params, .. }) => params,
-            _ => &[],
-        };
         for (i, (&local, param)) in locals.iter().zip(params).enumerate() {
-            let mode = checked_modes
-                .get(i)
-                .map(|p| p.mode)
-                .unwrap_or_else(|| rask_ast::ty::ParamMode::from_flags(param.is_take, param.is_mutate));
+            let mode = self.inlined_param_mode(closure, i);
             self.builder.inline_param(crate::InlinedParam { local, at: param.name_span, mode, result });
         }
+    }
+
+    /// The mode the closure's checked type gives parameter `i`: a `take`
+    /// the slot asked for counts though nothing was written.
+    fn inlined_param_mode(&self, closure: &Expr, i: usize) -> rask_ast::ty::ParamMode {
+        let ExprKind::Closure { params, .. } = &closure.kind else {
+            return self
+                .fused_fns
+                .get(&closure.id)
+                .and_then(|(_, _, modes)| modes.get(i).copied())
+                .unwrap_or(rask_ast::ty::ParamMode::Borrow);
+        };
+        let checked = self.ctx.lookup_raw_type(closure.id);
+        if let Some(rask_types::Type::Fn { params: fn_params, .. }) = checked.as_deref() {
+            if let Some(p) = fn_params.get(i) {
+                return p.mode;
+            }
+        }
+        params
+            .get(i)
+            .map(|p| rask_ast::ty::ParamMode::from_flags(p.is_take, p.is_mutate))
+            .unwrap_or(rask_ast::ty::ParamMode::Borrow)
     }
 
     /// Call `closure` with `args`: inline a closure written in place, binding
@@ -2075,13 +2087,12 @@ impl<'a> MirLowerer<'a> {
         chain: &super::IterChain<'_>,
         closure: &Expr,
     ) -> Result<TypedOperand, LoweringError> {
-        let ExprKind::Closure { params, body, .. } = &closure.kind else {
-            return Err(LoweringError::InvalidConstruct("reduce takes a closure".to_string()));
-        };
-        if params.len() != 2 {
-            return Err(LoweringError::InvalidConstruct(
-                "reduce's closure takes two parameters".to_string(),
-            ));
+        if let ExprKind::Closure { params, .. } = &closure.kind {
+            if params.len() != 2 {
+                return Err(LoweringError::InvalidConstruct(
+                    "reduce's closure takes two parameters".to_string(),
+                ));
+            }
         }
 
         // The element's type is known only once the adapters are applied, so
@@ -2094,7 +2105,10 @@ impl<'a> MirLowerer<'a> {
             rvalue: MirRValue::Use(MirOperand::Local(empty)),
         }));
 
-        let setup = self.setup_iter_chain_loop(chain)?;
+        // A function value, `v.reduce(add)`, is lowered once before the loop
+        // and called per element. Only a closure written in place used to be
+        // handled, so a named one reached codegen as `Vec_reduce`.
+        let setup = self.setup_iter_chain_loop_calling(chain, &[closure])?;
         let (final_op, final_ty) = self.apply_iter_adapters(
             chain, MirOperand::Local(setup.elem_local), setup.elem_ty.clone(),
             &setup,
@@ -2147,13 +2161,38 @@ impl<'a> MirLowerer<'a> {
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: setup.inc_block }));
 
         self.builder.switch_to_block(combine_block);
+        let is_niche = rask_layout::wrapper_of(&opt_ty, self.ctx.target()).is_none();
+        let held = self.emit_option_payload(MirOperand::Local(acc), final_ty.clone(), is_niche);
+        // A `take` element is the closure's to keep or drop, so it leaves the
+        // storage first. Handed over where it sits, returning it put the one
+        // value in both the accumulator and the source, and both freed it.
+        let elem_taken = self.inlined_param_mode(closure, 1) == rask_ast::ty::ParamMode::Take;
+        let elem_op = if elem_taken {
+            self.owned_item(chain, &setup, final_op, &final_ty)
+        } else {
+            final_op
+        };
+
+        let ExprKind::Closure { params, body, .. } = &closure.kind else {
+            let (answer, _) = self.inline_closure_call(
+                closure,
+                vec![
+                    (ClosureArg::Value(MirOperand::Local(held)), final_ty.clone()),
+                    (ClosureArg::Value(elem_op), final_ty.clone()),
+                ],
+            )?;
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
+                dst: next,
+                rvalue: MirRValue::Use(answer),
+            }));
+            self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto { target: store_block }));
+            return Ok(self.finish_iter_reduce(&setup, store_block, next, acc, opt_ty));
+        };
         let acc_name = &params[0].name;
         let elem_name = &params[1].name;
         let saved_acc = self.locals.remove(acc_name);
         let saved_elem = self.locals.remove(elem_name);
 
-        let is_niche = rask_layout::wrapper_of(&opt_ty, self.ctx.target()).is_none();
-        let held = self.emit_option_payload(MirOperand::Local(acc), final_ty.clone(), is_niche);
         let acc_param = self.builder.alloc_local(acc_name.clone(), final_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: acc_param,
@@ -2163,7 +2202,7 @@ impl<'a> MirLowerer<'a> {
         let elem_param = self.builder.alloc_local(elem_name.clone(), final_ty.clone());
         self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
             dst: elem_param,
-            rvalue: MirRValue::Use(final_op),
+            rvalue: MirRValue::Use(elem_op),
         }));
         self.locals.insert(elem_name.clone(), (elem_param, final_ty.clone()));
         self.record_inlined_params(closure, &[acc_param, elem_param], next);
@@ -2187,7 +2226,19 @@ impl<'a> MirLowerer<'a> {
         self.locals.remove(elem_name);
         if let Some(prev) = saved_acc { self.locals.insert(acc_name.clone(), prev); }
         if let Some(prev) = saved_elem { self.locals.insert(elem_name.clone(), prev); }
+        Ok(self.finish_iter_reduce(&setup, store_block, next, acc, opt_ty))
+    }
 
+    /// `reduce`'s tail: wrap the combined value as the new accumulator and
+    /// close the loop.
+    fn finish_iter_reduce(
+        &mut self,
+        setup: &IterLoopSetup,
+        store_block: BlockId,
+        next: LocalId,
+        acc: LocalId,
+        opt_ty: MirType,
+    ) -> TypedOperand {
         self.builder.switch_to_block(store_block);
         let wrapped = self.builder.alloc_temp(opt_ty.clone());
         self.fill_present(wrapped, MirOperand::Local(next));
@@ -2199,7 +2250,7 @@ impl<'a> MirLowerer<'a> {
 
         self.emit_iter_increment(setup.idx, setup.inc_block, setup.check_block);
         self.builder.switch_to_block(setup.exit_block);
-        Ok((MirOperand::Local(acc), opt_ty))
+        (MirOperand::Local(acc), opt_ty)
     }
 
     /// A chain over a vector or array made for it (`load().find(p)`,

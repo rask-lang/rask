@@ -15,6 +15,7 @@ Operators follow standard precedence. Equality and ordering are interface-based.
 | **P2: No chaining comparisons** | Two comparisons in a row are a parse error — `<` `>` `<=` `>=` `==` `!=` are non-associative. Say `a < b && b < c`, or parenthesize when the bool really is the operand: `(a < b) == flag` |
 | **P3: Newline continuation** | A line starting with an unambiguous infix or postfix operator continues the expression above it. `+` `-` `*` `<` `>` are excluded — see below |
 | **P4: Conversions bind tight** | `as` and the lossy conversion suffixes bind tighter than every binary operator, looser than unary and postfix. A cast takes one operand, never the expression around it |
+| **P5: Bitwise doesn't mix** | A bitwise operator (`&` `\|` `^` `<<` `>>`) written directly beside an arithmetic one or a different bitwise one is a parse error: `1 << n - 1` and `a \| b & m` need parentheses. The same operator repeated is fine (`a \| b \| c`), arithmetic keeps its school precedence (`a + b * c`), and comparison isn't part of it (`x & MASK == 0` is `(x & MASK) == 0`) |
 
 | Prec | Operators | Description | Assoc |
 |------|-----------|-------------|-------|
@@ -23,10 +24,7 @@ Operators follow standard precedence. Equality and ordering are interface-based.
 | 14 | `as` `truncate` `saturate` `float` | Conversions (`type.conversions`) | Left |
 | 13 | `*` `/` `%` | Mul, div, remainder | Left |
 | 12 | `+` `-` | Add, subtract | Left |
-| 11 | `<<` `>>` | Bit shifts | Left |
-| 10 | `&` | Bitwise AND | Left |
-| 9 | `^` | Bitwise XOR | Left |
-| 8 | `\|` | Bitwise OR | Left |
+| 8 | `<<` `>>` `&` `^` `\|` | Bitwise; mixing two kinds, or one with arithmetic, needs parentheses (P5) | Left, only with itself |
 | 7 | `??` `catch` | Fallbacks — `??` for absence (`type.optionals/OPT11`), `catch <binder> =>` for failure (`type.errors/ER14`) | Left |
 | 6 | `==` `!=` `<` `>` `<=` `>=` | Comparison | None |
 | 5 | `&&` | Logical AND | Left |
@@ -277,6 +275,10 @@ let x: bool = a == b == c     // was: compiles, prints true
 So P2 is checked in the **parser**, not the checker, and it's a non-associativity rule rather than a special case: after one comparison, another is a parse error. That placement is what lets the message name the chain instead of talking about types, and it makes the rule hold in files that never reach the checker.
 
 One idiom loses its short spelling. `if a < 0 != b < 0` — "do these differ in sign" — groups the way its author meant, because `<` binds tighter than `!=`. It's still a chain, and still needs the reader to know the precedence table to be sure, so it now says `(a < 0) != (b < 0)`.
+
+**P5 (bitwise doesn't mix):** `let mask = 1 << bits - 1` is `1 << (bits - 1)`, and `a | b & MASK` is `a | (b & MASK)`. Both read fine, both are easy to read the other way, and getting it wrong gives no error, only a wrong number. Where shifts rank against `+` isn't even agreed on: C puts `<<` below `+`, Swift above `*`. GCC and Clang warn on exactly these mixes; I made it an error, like Carbon, because a warning on a wrong number is still a wrong number. Our own formatter got the table wrong twice (#1559, #896).
+
+Arithmetic keeps its precedence. Everyone learned `a + b * c` in school, and parentheses on every formula would cost more than they save. Comparison stays out of it too: `x & MASK == 0` groups the way it's always meant, and the formatter writes the parentheses in anyway. The error shows both groupings, so the fix is a copy.
 
 ### See Also
 

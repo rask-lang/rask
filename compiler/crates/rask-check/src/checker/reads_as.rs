@@ -174,7 +174,7 @@ impl rask_ast::rewrite::Rewrite for Rewriter<'_> {
         let project = |value: &mut Expr, access: NodeId, field: &str| {
             let span = value.span;
             let inner = std::mem::replace(value, Expr { id: access, kind: ExprKind::Bool(false), span });
-            *value = Expr { id: access, kind: ExprKind::Field { object: Box::new(inner), field: field.to_string() }, span };
+            *value = Expr { id: access, kind: ExprKind::Field { object: Box::new(inner), field: field.to_string(), reflected: false }, span };
         };
         let receiver = self.reads.projections.get(&e.id);
         let operands = self.reads.operands.get(&e.id);

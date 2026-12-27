@@ -324,21 +324,21 @@ it at run time and drop the keyword.
 | Rule | Description |
 |------|-------------|
 | **CT40: Literal path** | Path MUST be a string literal; no runtime path injection |
-| **CT41: Relative to package root** | Path is relative to package root for reproducibility |
-| **CT42: Read-only** | Read-only operation; no side effects |
+| **CT41: Relative to package root** | Path is relative to the root of the package that wrote it (a file compiled on its own: its folder), and MUST stay inside it — no absolute paths, no `..` or link out |
+| **CT42: Typed by its slot** | The contents are `string` (file MUST be UTF-8) or `Vec<u8>`, whichever the binding, parameter or return it fills asks for; any other slot, or none, is an error |
 | **CT43: Compile-time read** | File read at compile time; contents embedded in binary |
 | **CT44: Size limit** | File size limit (16 MB default) prevents memory issues |
 
 <!-- test: skip -->
 ```rask
 // Embed file contents as byte array
-let SCHEMA: Vec<u8> = comptime @embed_file("schema.json")
+const SCHEMA: Vec<u8> = comptime @embed_file("schema.json")
 
 // Embed as string (file must be valid UTF-8)
-let VERSION: string = comptime @embed_file("VERSION")
+const VERSION: string = comptime @embed_file("VERSION")
 
 // Use in comptime computation
-let CONFIG: Config = comptime parse_config(@embed_file("config.toml"))
+const CONFIG: Config = comptime parse_config(@embed_file("config.toml"))
 ```
 
 ## Error Handling

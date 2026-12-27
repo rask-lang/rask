@@ -7,7 +7,6 @@ use rask_ast::stmt::{Stmt, StmtKind};
 use rask_ast::Span;
 
 use super::declarations::for_each_unresolved_name;
-use rask_ast::type_params::is_type_param_name;
 use super::errors::TypeError;
 use rask_ast::ty::TypeExpr;
 use super::TypeChecker;
@@ -94,7 +93,12 @@ impl TypeChecker {
             .collect();
         let outer = self.types.push_type_params(declared);
         let _ = self.types.push_implied_type_params(implied);
+        // A stdlib interface's default copied into a program type is the
+        // stdlib's code, written against the stdlib's names (#1624).
+        let outer_mode = self.types.stdlib_mode;
+        self.types.stdlib_mode |= rask_stdlib::is_stdlib_span(f.span);
         self.check_fn_scoped(f);
+        self.types.stdlib_mode = outer_mode;
         self.types.pop_type_params(outer);
     }
 
@@ -489,10 +493,6 @@ impl TypeChecker {
             let types = &self.types;
             let c_namespaces = &self.c_namespaces;
             for_each_unresolved_name(ty, &mut |name: &str| {
-                // PC1: single letters are always type parameters
-                if is_type_param_name(name) {
-                    return;
-                }
                 if types.is_type_param_in_scope(name) {
                     return;
                 }
@@ -720,6 +720,7 @@ impl TypeChecker {
             SK::Return(Some(_)) => true,
             SK::Return(None) | SK::Continue(_) | SK::Discard { .. } => false,
             SK::Expr(e)
+            | SK::ComptimeIf(e)
             | SK::Let { init: e, .. }
             | SK::Mut { init: e, .. }
             | SK::LetTuple { init: e, .. }
@@ -743,6 +744,7 @@ impl TypeChecker {
                 Self::expr_returns_a_value(iter) || Self::body_returns_a_value(body)
             }
             SK::Ensure { body, .. } => Self::body_returns_a_value(body),
+            SK::NamedArg { value, .. } => Self::expr_returns_a_value(value),
         }
     }
 
@@ -929,7 +931,7 @@ impl TypeChecker {
     fn self_place_type(&self, e: &Expr, self_ty: &Type) -> Option<Type> {
         let ty = match &e.kind {
             ExprKind::Ident(n) if n == "self" => return Some(self_ty.clone()),
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 let base = self.self_place_type(object, self_ty)?;
                 let id = match base {
                     Type::Named(id) | Type::Generic { base: id, .. } => id,
@@ -1020,9 +1022,10 @@ impl TypeChecker {
                 arms.iter().any(|arm| Self::expr_writes_self(&arm.body))
             }
             ExprKind::Try { expr, .. } => Self::expr_writes_self(expr),
-            ExprKind::Unwrap { expr, .. } | ExprKind::IsPresent { expr, .. } => {
-                Self::expr_writes_self(expr)
+            ExprKind::Unwrap { expr, message, .. } => {
+                Self::expr_writes_self(expr) || message.as_ref().is_some_and(|m| Self::expr_writes_self(m))
             }
+            ExprKind::IsPresent { expr, .. } => Self::expr_writes_self(expr),
             ExprKind::Unsafe { body } | ExprKind::Comptime { body } => {
                 body.iter().any(|s| Self::stmt_writes_self(s))
             }

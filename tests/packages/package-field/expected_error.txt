@@ -1,0 +1,1 @@
+field `count` on `libpkg.Meter` is not public

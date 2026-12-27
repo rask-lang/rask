@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a `comptime for` in parentheses of a call that builds nothing
+// (std.encoding/E26, #1964). Only a construction has fields for it to write.
+import std.reflect
+
+struct Pt {
+    x: i64
+    y: i64
+}
+
+func id(a: i64) -> i64 {
+    return a
+}
+
+func main() {
+    // ERROR: a function has no fields for it to fill [E0416]
+    let n = id(comptime for f in reflect.fields<Pt>() {
+        (f.name): 1
+    })
+    println("{n}")
+}

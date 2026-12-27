@@ -52,14 +52,12 @@ impl TypeChecker {
     /// or `Channel<T>`. `None` for anything else.
     pub(super) fn channel_element_type(&self, ty: &Type) -> Option<Type> {
         let applied = self.ctx.apply(ty);
-        let (name, args) = match &applied {
-            Type::Generic { base, args } => (self.types.type_name(*base), args.as_slice()),
-            Type::UnresolvedGeneric { name, args } => (name.clone(), args.as_slice()),
+        let args = match &applied {
+            Type::Generic { args, .. } if self.types.is_channel_end(&applied) => args,
+            // `Channel` has no declaration: the checker can only spell it.
+            Type::UnresolvedGeneric { name, args } if name == "Channel" => args,
             _ => return None,
         };
-        if !matches!(name.as_str(), "Receiver" | "Sender" | "Channel") {
-            return None;
-        }
         match args.first() {
             Some(GenericArg::Type(t)) => Some(self.resolve_named(t)),
             _ => None,
@@ -245,19 +243,9 @@ impl TypeChecker {
                 Ok(false)
             }
             Type::Named(type_id) => {
-                // V5: check private field access
-                if let Some(TypeDef::Struct { private_fields, name, .. }) = self.types.get(*type_id) {
-                    if private_fields.contains(&field) {
-                        let is_self = self_type.as_ref()
-                            .is_some_and(|st| matches!(st, Type::Named(id) if *id == *type_id));
-                        if !is_self {
-                            return Err(TypeError::PrivateFieldAccess {
-                                ty: name.clone(),
-                                field,
-                                span,
-                            });
-                        }
-                    }
+                let inside = self.self_type_id(self_type.as_ref());
+                if let Some(e) = self.field_not_visible(*type_id, &field, inside, span) {
+                    return Err(e);
                 }
 
                 // A generic enum written without type arguments —
@@ -355,6 +343,10 @@ impl TypeChecker {
                 }
             }
             Type::Generic { base, args } => {
+                let inside = self.self_type_id(self_type.as_ref());
+                if let Some(e) = self.field_not_visible(*base, &field, inside, span) {
+                    return Err(e);
+                }
                 let result = self.types.get(*base).and_then(|def| {
                     match def {
                         TypeDef::Struct { type_params, fields, .. } => {
@@ -964,9 +956,45 @@ impl TypeChecker {
             // `{:debug}` is the free half of the D3 split: developer-facing
             // output for every type, no opt-in. Only `{}` and a bare
             // `to_string()` need Displayable.
-            let is_debug = call_node
-                .map(|n| self.debug_fmt_calls.contains(&n))
-                .unwrap_or(false);
+            let spec = call_node.and_then(|n| self.fmt_spec_calls.get(&n)).copied();
+            let is_debug = spec == Some(rask_ast::fmt_spec::SpecType::Debug);
+            // `{s:x}` printed the string: a digit form needs a number to
+            // write in it (std.fmt/CM3, #1726).
+            if let Some(spec) = spec {
+                use rask_ast::fmt_spec::SpecType;
+                let resolved = self.resolve_named(&ty);
+                // A type parameter counts by its bound: `T: Integer` is some
+                // integer at every instance.
+                let bound = |name: &str| match &resolved {
+                    Type::UnresolvedNamed(p) => self
+                        .current_type_param_bounds
+                        .get(p)
+                        .is_some_and(|bs| bs.iter().any(|b| b.is_name(name))),
+                    _ => false,
+                };
+                let integer = Self::integer_is_signed(&resolved).is_some() || bound("Integer");
+                let float = matches!(resolved, Type::F32 | Type::F64) || bound("Float");
+                let wants = match spec {
+                    SpecType::Hex { .. } | SpecType::Binary | SpecType::Octal if !integer => Some("an integer"),
+                    SpecType::Exp if !integer && !float => Some("a number"),
+                    _ => None,
+                };
+                if let Some(wants) = wants {
+                    return Err(TypeError::FormatSpecNeedsNumber {
+                        spec: match spec {
+                            SpecType::Hex { upper: false } => "x",
+                            SpecType::Hex { upper: true } => "X",
+                            SpecType::Binary => "b",
+                            SpecType::Octal => "o",
+                            _ => "e",
+                        }
+                        .to_string(),
+                        wants,
+                        ty: self.render_type(&ty),
+                        span,
+                    });
+                }
+            }
             if let Some(Callee::Method { body, package, .. }) = call_node.and_then(|n| self.call_targets.get_mut(&n)) {
                 *body = self.types.method_body(&ty, &method, package.as_deref());
             }
@@ -1526,8 +1554,9 @@ impl TypeChecker {
             Type::UnresolvedNamed(name) if name == "Random" => {
                 self.resolve_rng_method(&method, &args, &ret, call_node, span)
             }
-            // Shared<T>, Sender<T>, Receiver<T>, Channel<T>
-            Type::UnresolvedGeneric { name, args: type_args } if matches!(name.as_str(), "Shared" | "Sender" | "Receiver" | "Channel") => {
+            // Shared<T>, Channel<T>. The channel ends are declared, so they
+            // resolve as any declared generic does.
+            Type::UnresolvedGeneric { name, args: type_args } if matches!(name.as_str(), "Shared" | "Channel") => {
                 self.resolve_concurrency_generic_method(name, &type_args, &method, &args, &ret, call_node, span)
             }
             // `Channel.buffered(n)` / `.unbuffered()` with no explicit `<T>`.
@@ -1681,7 +1710,7 @@ impl TypeChecker {
                 // of the declaration `subst` borrows from.
                 let header_bound: Vec<(String, Type)> = found
                     .map(|m| {
-                        self.build_owner_pattern_subst(&m.owner_patterns, generic_args)
+                        self.build_owner_pattern_subst(&m.owner_patterns, &m.header_params, generic_args)
                             .into_iter()
                             .collect()
                     })
@@ -1745,8 +1774,12 @@ impl TypeChecker {
                 }
             }
             // Interface object: look up method in interface definition
-            Type::InterfaceObject { ref interface_name, decl } => {
+            Type::InterfaceObject { ref interface_name, decl, args: ref interface_args } => {
                 let interface_name = interface_name.clone();
+                // `any Render<Html>`: the interface's `F` is `Html` in every
+                // signature the object offers (#1759).
+                let interface_params: HashMap<String, Type> =
+                    decl.map(|id| self.types.interface_arg_map(id, &interface_args)).unwrap_or_default();
                 let checker = crate::interfaces::InterfaceChecker::new(&self.types);
                 // TR3: reject generic methods — they can't be monomorphized
                 // into a single vtable slot, so they have no dynamic entry.
@@ -1767,6 +1800,12 @@ impl TypeChecker {
                 let interface_methods = checker.interface_object_methods(&interface_name, *decl);
 
                 if let Some(method_sig) = interface_methods.iter().find(|m| m.name == method) {
+                    let mut method_sig = method_sig.clone();
+                    for (param, _) in &mut method_sig.params {
+                        *param = crate::interfaces::substitute_type(param, &interface_params);
+                    }
+                    method_sig.ret = crate::interfaces::substitute_type(&method_sig.ret, &interface_params);
+                    let method_sig = &method_sig;
                     // TR2: reject methods returning Self
                     if matches!(&method_sig.ret, Type::UnresolvedNamed(n) if n == "Self") {
                         return Err(TypeError::InterfaceObjectSelfReturn {
@@ -1964,13 +2003,20 @@ impl TypeChecker {
                 .collect()
         };
         // The interface's own parameters, as the bound applies them: through
-        // `T: Render<Html>`, `render` takes an `Html`.
+        // `T: Render<Html>`, `render` takes an `Html`, and through `T: Add`,
+        // `add` takes the default `Rhs = Self`, a `T`. Left unsubstituted, a
+        // later step read `Rhs` as whatever the program declared by that name.
         let declaring: Vec<(MethodSig, TypeExpr)> = declaring
             .into_iter()
             .map(|(mut m, tr)| {
-                let bound_args = self.types.interface_param_bindings(&tr, &param);
-                if !bound_args.is_empty() {
-                    let subst: HashMap<&str, Type> = bound_args.iter().map(|(n, t)| (n.as_str(), t.clone())).collect();
+                let meanings = crate::interfaces::InterfaceChecker::new(&self.types)
+                    .conformance_substitution(&receiver, &tr);
+                let subst: HashMap<&str, Type> = meanings
+                    .iter()
+                    .filter(|(n, _)| !n.starts_with("Self."))
+                    .map(|(n, t)| (n.as_str(), t.clone()))
+                    .collect();
+                if !subst.is_empty() {
                     for (p, _) in &mut m.params {
                         *p = Self::substitute_type_params(p, &subst);
                     }
@@ -1984,7 +2030,7 @@ impl TypeChecker {
                 .iter()
                 .filter(|(m, _)| {
                     m.params.len() == args.len()
-                        && all_fit(m.params.iter().zip(&args).map(|((p, _), a)| self.arg_fits(p, a, LiteralTier::OwnKind)))
+                        && all_fit(m.params.iter().zip(&args).map(|((p, _), a)| self.arg_fits(p, a, &own_params(m), LiteralTier::OwnKind)))
                             != Some(false)
                 })
                 .collect();
@@ -2049,10 +2095,8 @@ impl TypeChecker {
                             rhs,
                             applied,
                             // A bound names the interface, not the conformance, so
-                            // whether the instantiation's is `@builtin` isn't
-                            // known here. No stdlib `@builtin` pair is reachable
-                            // through a bound today; if one becomes so, the
-                            // backends' "is there a body" fallback catches it.
+                            // whether it is `@builtin` is each instance's
+                            // answer (`Instance::operator_target`).
                             builtin: false,
                         },
                     );
@@ -2139,6 +2183,7 @@ impl TypeChecker {
                 len: len.map(|t| Self::substitute_self_placeholder(t, receiver)),
             },
             Type::RawPtr(elem) => Type::RawPtr(Box::new(Self::substitute_self_placeholder(elem, receiver))),
+            t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| Self::substitute_self_placeholder(a, receiver)),
             Type::Tuple(elems) => Type::Tuple(
                 elems.iter().map(|e| Self::substitute_self_placeholder(e, receiver)).collect(),
             ),
@@ -2597,9 +2642,19 @@ impl TypeChecker {
     }
 
     /// `(Sender<T>, Receiver<T>)`, what a channel constructor hands back.
-    fn channel_ends(inner_args: &[GenericArg]) -> Type {
-        let end = |name: &str| Type::UnresolvedGeneric { name: name.to_string(), args: inner_args.to_vec() };
-        Type::Tuple(vec![end("Sender"), end("Receiver")])
+    fn channel_ends(&self, inner_args: &[GenericArg]) -> Type {
+        let end = |item| self.channel_end(item, inner_args.to_vec());
+        Type::Tuple(vec![end(rask_types::LangItem::Sender), end(rask_types::LangItem::Receiver)])
+    }
+
+    /// `Sender<T>` or `Receiver<T>` as stdlib/async.rk declares it, whether or
+    /// not the program imported the name. `Channel` is declared beside them,
+    /// so naming it pulled them in; `Type::Error` would mean it didn't.
+    pub(super) fn channel_end(&self, item: rask_types::LangItem, args: Vec<GenericArg>) -> Type {
+        match self.types.lang(item) {
+            Some(base) => Type::Generic { base, args },
+            None => Type::Error,
+        }
     }
 
     pub(super) fn resolve_concurrency_generic_method(
@@ -2612,24 +2667,6 @@ impl TypeChecker {
         call_node: Option<NodeId>,
         span: Span,
     ) -> Result<bool, TypeError> {
-        // What `Sender` and `Receiver` declare in stdlib/async.rk. `Shared`
-        // is the compiler's (its strategy decides what a call means,
-        // conc.sync/SH2), and the retired box names are only here to be
-        // rejected with a pointer to it.
-        if matches!(type_name, "Sender" | "Receiver") {
-            let targs: Vec<Type> = type_args
-                .iter()
-                .map(|a| match a {
-                    GenericArg::Type(t) => (**t).clone(),
-                })
-                .collect();
-            let self_ty = Type::UnresolvedGeneric { name: type_name.to_string(), args: type_args.to_vec() };
-            if let Some(answer) =
-                self.resolve_declared_stdlib_method(type_name, &self_ty, &targs, method, args, ret, call_node, span)
-            {
-                return answer;
-            }
-        }
         // Extract inner type T from generic args
         let inner_type = if let Some(GenericArg::Type(t)) = type_args.first() {
             *t.clone()
@@ -2691,7 +2728,7 @@ impl TypeChecker {
             // last one. Any other payload comes out with `replace`, which
             // leaves the other handles a value.
             ("Shared", "take") if args.is_empty() => {
-                self.pending_shared_takes.push((inner_type.clone(), call_node, span));
+                self.pending_shared_takes.push((inner_type.clone(), call_node, span, self.types.type_params_in_scope()));
                 self.unify(ret, &inner_type, span)
             }
             ("Shared", "set") if args.len() == 1 => {
@@ -2710,25 +2747,17 @@ impl TypeChecker {
                 };
                 self.unify(ret, &shared_ty, span)
             }
-            // Sender<T>.clone() -> Sender<T>
-            ("Sender", "clone") if args.is_empty() => {
-                let sender_ty = Type::UnresolvedGeneric {
-                    name: "Sender".to_string(),
-                    args: inner_args.clone(),
-                };
-                self.unify(ret, &sender_ty, span)
-            }
             // `Channel` is only where a channel's two ends come from: there is
             // no type to declare, so its two constructors are answered here.
             // Declared as a struct, native lowering stopped seeing the
             // constructor and sent on a null handle.
             ("Channel", "buffered") if args.len() == 1 => {
                 let _ = self.unify(&args[0], &Type::U64, span);
-                let ends = Self::channel_ends(&inner_args);
+                let ends = self.channel_ends(&inner_args);
                 self.unify(ret, &ends, span)
             }
             ("Channel", "unbuffered") if args.is_empty() => {
-                let ends = Self::channel_ends(&inner_args);
+                let ends = self.channel_ends(&inner_args);
                 self.unify(ret, &ends, span)
             }
             // Written `Shared.new(0)` the element type comes from the value, so
@@ -2947,7 +2976,7 @@ impl TypeChecker {
                 };
                 Some(self.resolve_atomic_method(payload, method, args, ret, call_node, span))
             }
-            "Shared" | "Sender" | "Receiver" | "Channel" if !type_args.is_empty() => {
+            "Shared" | "Channel" if !type_args.is_empty() => {
                 Some(self.resolve_concurrency_generic_method(type_name, type_args, method, args, ret, call_node, span))
             }
             name if matches!(name, "Instant" | "Duration" | "TcpListener" | "TcpConnection" | "Response" | "Request" | "Shared")
@@ -3183,7 +3212,9 @@ impl TypeChecker {
                 Type::Var(id) if !self.ctx.literal_vars.contains_key(&id) => {}
                 // A literal: the payload.
                 Type::Var(_) => {
-                    let _ = self.unify(operand, inner, span);
+                    if self.unify(operand, inner, span).is_err() {
+                        return Err(self.incomparable_with_optional(&self_ty, method, operand, span));
+                    }
                 }
                 // `none` has no payload type of its own, so unless it's tied to
                 // the receiver here it stays `?` forever: the node came out of
@@ -3195,11 +3226,36 @@ impl TypeChecker {
                 }
                 // A typed bare value keeps its own type: lowering makes it
                 // present, and integers compare across widths
-                // (type.operators/ORD4).
-                _ => {}
+                // (type.operators/ORD4). Anything else has to be the payload's
+                // type: `g() == "one"` on an `i32?` type-checked and both
+                // backends answered `false` (#1726).
+                bare => {
+                    let payload = self.resolve_named(&self.ctx.apply(inner));
+                    let numeric = Self::integer_is_signed(&payload).is_some()
+                        || matches!(payload, Type::F32 | Type::F64);
+                    let fits = if matches!(payload, Type::Var(_)) {
+                        true
+                    } else if numeric {
+                        self.reject_incomparable_operand(method, &payload, &bare, span).is_ok()
+                    } else {
+                        self.unify(operand, inner, span).is_ok()
+                    };
+                    if !fits {
+                        return Err(self.incomparable_with_optional(&self_ty, method, operand, span));
+                    }
+                }
             }
         }
         self.unify(ret, &want_ret, span)
+    }
+
+    fn incomparable_with_optional(&self, optional: &Type, method: &str, operand: &Type, span: Span) -> TypeError {
+        TypeError::IncomparableOperands {
+            left: optional.clone(),
+            right: self.ctx.apply(operand),
+            op: Self::operator_spelling(method).to_string(),
+            span,
+        }
     }
 
     /// std.api/SD4: neither wrapper has methods — the operators are the whole
@@ -3664,7 +3720,7 @@ impl TypeChecker {
     fn header_has_shape(sig: &MethodSig) -> bool {
         sig.owner_patterns.iter().any(|p| match p {
             TypeExpr::Named { path, args } if args.is_empty() && path.len() == 1 => {
-                !rask_ast::type_params::is_type_param_name(&path[0])
+                !sig.header_params.iter().any(|p| *p == path[0])
             }
             _ => true,
         })
@@ -3733,7 +3789,7 @@ impl TypeChecker {
             let mut unsure = false;
             for sig in candidates.iter().filter(|s| s.params.len() == args.len()) {
                 let verdict = all_fit(sig.params.iter().zip(args).map(|((p, _), a)| {
-                    self.arg_fits(&Self::substitute_type_params(p, subst), a, tier)
+                    self.arg_fits(&Self::substitute_type_params(p, subst), a, &own_params(sig), tier)
                 }));
                 match verdict {
                     Some(false) => continue,
@@ -3779,13 +3835,13 @@ impl TypeChecker {
 
     /// Could `arg` be passed where `param` is? `None` while that depends on
     /// a variable still open. `tier` is how far an unsuffixed literal may
-    /// reach.
-    fn arg_fits(&self, param: &Type, arg: &Type, tier: LiteralTier) -> Option<bool> {
+    /// reach; `own` is the signature's own type parameters.
+    fn arg_fits(&self, param: &Type, arg: &Type, own: &[String], tier: LiteralTier) -> Option<bool> {
         let param = self.resolve_named(param);
         let arg = self.resolve_named(&self.ctx.apply(arg));
         if let Some(inner) = param.as_option() {
             if arg.as_option().is_none() && !matches!(arg, Type::None) {
-                return self.arg_fits(inner, &arg, tier);
+                return self.arg_fits(inner, &arg, own, tier);
             }
         }
         if matches!(param, Type::Var(_)) {
@@ -3811,30 +3867,32 @@ impl TypeChecker {
                 LiteralTier::Built => self.literal_builder(kind, &param).is_some(),
             });
         }
-        self.shape_fits(&param, &arg)
+        self.shape_fits(&param, &arg, own)
     }
 
     /// Could two conformance signatures' parameters be one type for some
     /// choice of the receiver's type parameters? Unlike `shape_fits`, a
     /// parameter named on both sides is the same unknown, bound once, and
-    /// can't contain itself: `T` and `Vec<T>` never meet.
-    pub(super) fn could_coincide(&self, a: &Type, b: &Type, bound: &mut HashMap<String, Type>) -> bool {
-        let a = self.resolve_named(a);
-        let b = self.resolve_named(b);
+    /// can't contain itself: `T` and `Vec<T>` never meet. `params` are the
+    /// names declared as parameters, asked before a name is looked up as a
+    /// type: a parameter called `Duration` is still a parameter.
+    pub(super) fn could_coincide(&self, a: &Type, b: &Type, params: &[String], bound: &mut HashMap<String, Type>) -> bool {
         let param = |t: &Type| match t {
-            Type::UnresolvedNamed(n) if rask_ast::type_params::is_type_param_name(n) => Some(n.clone()),
+            Type::UnresolvedNamed(n) if params.contains(n) => Some(n.clone()),
             _ => None,
         };
-        if let Some(n) = param(&a) {
-            return self.bind_param(n, &b, bound);
+        if let Some(n) = param(a) {
+            return self.bind_param(n, b, params, bound);
         }
-        if let Some(n) = param(&b) {
-            return self.bind_param(n, &a, bound);
+        if let Some(n) = param(b) {
+            return self.bind_param(n, a, params, bound);
         }
+        let a = self.resolve_named(a);
+        let b = self.resolve_named(b);
         let generic_args = |x: &[GenericArg], y: &[GenericArg], bound: &mut HashMap<String, Type>| {
             x.len() == y.len()
                 && x.iter().zip(y).all(|(x, y)| match (x, y) {
-                    (GenericArg::Type(x), GenericArg::Type(y)) => self.could_coincide(x, y, bound),
+                    (GenericArg::Type(x), GenericArg::Type(y)) => self.could_coincide(x, y, params, bound),
                     (x, y) => x == y,
                 })
         };
@@ -3844,22 +3902,22 @@ impl TypeChecker {
                 n1 == n2 && generic_args(x, y, bound)
             }
             (Type::Tuple(x), Type::Tuple(y)) => {
-                x.len() == y.len() && x.iter().zip(y).all(|(x, y)| self.could_coincide(x, y, bound))
+                x.len() == y.len() && x.iter().zip(y).all(|(x, y)| self.could_coincide(x, y, params, bound))
             }
             (Type::Result { ok: o1, err: e1 }, Type::Result { ok: o2, err: e2 }) => {
-                self.could_coincide(o1, o2, bound) && self.could_coincide(e1, e2, bound)
+                self.could_coincide(o1, o2, params, bound) && self.could_coincide(e1, e2, params, bound)
             }
-            (Type::Array { elem: e1, len: l1 }, Type::Array { elem: e2, len: l2 }) => l1 == l2 && self.could_coincide(e1, e2, bound),
+            (Type::Array { elem: e1, len: l1 }, Type::Array { elem: e2, len: l2 }) => l1 == l2 && self.could_coincide(e1, e2, params, bound),
             _ => a == b,
         }
     }
 
-    fn bind_param(&self, name: String, other: &Type, bound: &mut HashMap<String, Type>) -> bool {
+    fn bind_param(&self, name: String, other: &Type, params: &[String], bound: &mut HashMap<String, Type>) -> bool {
         if matches!(other, Type::UnresolvedNamed(n) if *n == name) {
             return true;
         }
         if let Some(prev) = bound.get(&name).cloned() {
-            return self.could_coincide(&prev, other, bound);
+            return self.could_coincide(&prev, other, params, bound);
         }
         if mentions_param(other, &name) {
             return false;
@@ -3869,23 +3927,30 @@ impl TypeChecker {
     }
 
     /// Structural match, an open variable or an unbound type parameter on
-    /// either side matching anything.
-    pub(super) fn shape_fits(&self, p: &Type, a: &Type) -> Option<bool> {
-        let p = self.resolve_named(&self.ctx.apply(p));
-        let a = self.resolve_named(&self.ctx.apply(a));
+    /// either side matching anything. A parameter is one the signature
+    /// declares (`own`) or one in scope, asked before the name is looked up
+    /// as a type.
+    pub(super) fn shape_fits(&self, p: &Type, a: &Type, own: &[String]) -> Option<bool> {
+        let (p, a) = (self.ctx.apply(p), self.ctx.apply(a));
+        let is_param = |t: &Type| {
+            matches!(t, Type::UnresolvedNamed(n) if own.contains(n) || self.types.is_type_param_in_scope(n))
+        };
+        if is_param(&p) || is_param(&a) {
+            return None;
+        }
+        let p = self.resolve_named(&p);
+        let a = self.resolve_named(&a);
         let generic_args = |x: &[GenericArg], y: &[GenericArg]| -> Option<bool> {
             if x.len() != y.len() {
                 return Some(false);
             }
             all_fit(x.iter().zip(y).map(|(x, y)| match (x, y) {
-                (GenericArg::Type(x), GenericArg::Type(y)) => self.shape_fits(x, y),
+                (GenericArg::Type(x), GenericArg::Type(y)) => self.shape_fits(x, y, own),
                 (x, y) => Some(x == y),
             }))
         };
         match (&p, &a) {
             (Type::Var(_), _) | (_, Type::Var(_)) => None,
-            (Type::UnresolvedNamed(n), _) | (_, Type::UnresolvedNamed(n))
-                if rask_ast::type_params::is_type_param_name(n) => None,
             (Type::Generic { base: b1, args: x }, Type::Generic { base: b2, args: y }) => {
                 if b1 != b2 { Some(false) } else { generic_args(x, y) }
             }
@@ -3893,13 +3958,13 @@ impl TypeChecker {
                 if n1 != n2 { Some(false) } else { generic_args(x, y) }
             }
             (Type::Tuple(x), Type::Tuple(y)) => {
-                if x.len() != y.len() { Some(false) } else { all_fit(x.iter().zip(y).map(|(x, y)| self.shape_fits(x, y))) }
+                if x.len() != y.len() { Some(false) } else { all_fit(x.iter().zip(y).map(|(x, y)| self.shape_fits(x, y, own))) }
             }
             (Type::Result { ok: o1, err: e1 }, Type::Result { ok: o2, err: e2 }) => {
-                all_fit([self.shape_fits(o1, o2), self.shape_fits(e1, e2)].into_iter())
+                all_fit([self.shape_fits(o1, o2, own), self.shape_fits(e1, e2, own)].into_iter())
             }
             (Type::Array { elem: e1, len: l1 }, Type::Array { elem: e2, len: l2 }) => {
-                if l1 != l2 { Some(false) } else { self.shape_fits(e1, e2) }
+                if l1 != l2 { Some(false) } else { self.shape_fits(e1, e2, own) }
             }
             _ if p.has_unsolved_var() || a.has_unsolved_var() => None,
             _ => Some(p == a),
@@ -3989,4 +4054,9 @@ fn mentions_param(ty: &Type, name: &str) -> bool {
         Type::Array { elem, .. } => mentions_param(elem, name),
         _ => false,
     }
+}
+
+/// The type parameters a method signature declares for itself.
+fn own_params(sig: &MethodSig) -> Vec<String> {
+    sig.type_params.iter().map(|(n, _)| n.clone()).collect()
 }

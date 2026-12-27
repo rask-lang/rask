@@ -42,6 +42,12 @@ pub enum ExprKind {
     String(String),
     /// Bytes literal `x"…"`, decoded
     Bytes(Vec<u8>),
+    /// `@embed_file("path")` (ctrl.comptime/CT40–CT44). `path` is the literal
+    /// as written, relative to the package root. The driver, which knows where
+    /// each file lives, reads it before anything checks it: `contents` is the
+    /// bytes, or why they couldn't be had. `None` means nothing read it. The
+    /// checker picks `string` or `Vec<u8>` from the expected type.
+    EmbedFile { path: String, contents: Option<Result<Vec<u8>, String>> },
     /// String with interpolation: "hello {name}, age {age}"
     /// Segments alternate between literal strings and expressions.
     StringInterp(Vec<StringSegment>),
@@ -57,6 +63,11 @@ pub enum ExprKind {
     /// A name with its type arguments written out: the callee of
     /// `make<i32>(x)`, the receiver of `Vec<i64>.new()`.
     GenericName { name: String, type_args: Vec<crate::ty::TypeExpr> },
+    /// A type named by its declaration rather than by spelling: what a
+    /// template copy writes for a type parameter used as an expression, the
+    /// receiver of `T.zero()`. Always a `TypeExpr::Declared`, so a program
+    /// type and a stdlib type of the same name stay apart.
+    Type(crate::ty::TypeExpr),
     /// Binary operation
     Binary {
         op: BinOp,
@@ -84,6 +95,9 @@ pub enum ExprKind {
     Field {
         object: Box<Expr>,
         field: String,
+        /// Written out from comptime field access (`v.(f.name)`), which reads
+        /// any non-private field, even another package's (encoding.md).
+        reflected: bool,
     },
     /// Dynamic field access: value.(expr) — comptime field name
     DynamicField {
@@ -157,7 +171,8 @@ pub enum ExprKind {
     /// Unwrap expression (postfix !) - panics if None/Err
     Unwrap {
         expr: Box<Expr>,
-        message: Option<String>,
+        /// `x! "msg {v}"`: a string expression, built only when it panics.
+        message: Option<Box<Expr>>,
         /// The `!` itself: where a panic from it is reported (ctrl.panic/S6).
         /// The node's span starts at the operand, which on a multi-line call
         /// is several lines up, and on `a()!.b()!` is the same for both.
@@ -181,6 +196,20 @@ pub enum ExprKind {
         type_args: Vec<crate::ty::TypeExpr>,
         fields: Vec<FieldInit>,
         spread: Option<Box<Expr>>,
+        /// `comptime for` loops whose bodies write more fields, one
+        /// `(f.name): value` entry each (std.encoding/E26). Template
+        /// expansion unrolls them into `fields`; nothing after it sees one.
+        comptime_fields: Vec<super::stmt::Stmt>,
+        /// The declaration a template copy's `T(…)` builds, by type-table
+        /// id; `name` is then only for messages. `None` when the name says.
+        declared: Option<u32>,
+        /// The fields in `fields` that template expansion wrote out of
+        /// `comptime_fields`, or filled with their defaults beside them.
+        /// They follow std.encoding/E26 rather than the visibility a
+        /// hand-written field has: the loop may write only fields the wire
+        /// form covers, from any package, and a `private` field takes its
+        /// default. Empty until expansion.
+        reflected: Vec<String>,
     },
     /// Array/list literal ([1, 2, 3])
     Array(Vec<Expr>),
@@ -328,6 +357,11 @@ pub enum ArgMode {
     /// `..base` — the rest of the fields come from `base`. Only building a
     /// value takes one: `Point(x: 1, ..p)` (type.structs).
     Spread,
+    /// `comptime for f in reflect.fields<T>() { (f.name): value }`: fields,
+    /// one per iteration (std.encoding/E26). The argument's expression is a
+    /// block holding the `comptime for`. Only building a value takes one, and
+    /// desugaring moves it to the struct literal's `comptime_fields`.
+    ComptimeFor,
 }
 
 /// A function call argument with optional name label and mode annotation.
@@ -528,6 +562,21 @@ impl BinOp {
             BinOp::Add | BinOp::Sub => 19,
             BinOp::Mul | BinOp::Div | BinOp::Mod => 21,
         }
+    }
+
+    /// `&` `|` `^` `<<` `>>`.
+    pub fn is_bitwise(self) -> bool {
+        matches!(self, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr)
+    }
+
+    /// Whether `self` with `other` as a direct operand needs parentheses
+    /// written (type.operators/P5): a bitwise operator beside an arithmetic
+    /// one, or beside a different bitwise one. `1 << n - 1` and `a | b & m`
+    /// are errors; `a | b | c` and `a + b * c` aren't.
+    pub fn mixes_with(self, other: BinOp) -> bool {
+        let arith = |o: BinOp| matches!(o, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod);
+        let numeric = |o: BinOp| arith(o) || o.is_bitwise();
+        numeric(self) && numeric(other) && self != other && (self.is_bitwise() || other.is_bitwise())
     }
 
     /// Comparisons don't chain: `a < b < c` is an error, so one nested in
@@ -801,12 +850,14 @@ pub fn expr_kind_name(kind: &ExprKind) -> &'static str {
         ExprKind::Float { .. } => "Float",
         ExprKind::String { .. } => "String",
         ExprKind::Bytes { .. } => "Bytes",
+        ExprKind::EmbedFile { .. } => "EmbedFile",
         ExprKind::StringInterp { .. } => "StringInterp",
         ExprKind::Char { .. } => "Char",
         ExprKind::Bool { .. } => "Bool",
         ExprKind::None { .. } => "None",
         ExprKind::Ident { .. } => "Ident",
         ExprKind::GenericName { .. } => "GenericName",
+        ExprKind::Type(_) => "Type",
         ExprKind::Binary { .. } => "Binary",
         ExprKind::Unary { .. } => "Unary",
         ExprKind::Call { .. } => "Call",

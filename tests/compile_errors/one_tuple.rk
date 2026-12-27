@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a one-element tuple
+//
+// Spec: type.tuples (TU3)
+//
+// `(x,)` would be a tuple of one, which Rask doesn't have: tuples have two or
+// more elements, and a single value is just the value.
+
+func main() {
+    // ERROR: 1-tuples are not supported [E0100]
+    let t = (1,)
+    println("{t}")
+}

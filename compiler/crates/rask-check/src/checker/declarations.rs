@@ -720,6 +720,156 @@ impl TypeChecker {
         }
     }
 
+    /// A type's name where a value goes: `let w = Point`. A type name is a
+    /// receiver (`Point.new()`, `Color.Red`) or a constructor (`Point(x: 1)`),
+    /// never a value of its own, and lowering had nothing to give it
+    /// ("unresolved variable `Point`") (#1726).
+    pub(super) fn check_type_names_as_values(&mut self, decls: &[Decl]) {
+        use rask_ast::expr::{Expr, ExprKind};
+        use rask_resolve::SymbolKind;
+        let mut exprs: Vec<&Expr> = Vec::new();
+        rask_ast::visit::walk_decls(decls, &mut |e| exprs.push(e));
+        let mut named_by_parent = std::collections::HashSet::new();
+        for e in &exprs {
+            match &e.kind {
+                ExprKind::MethodCall { object, .. }
+                | ExprKind::Field { object, .. }
+                | ExprKind::OptionalField { object, .. }
+                | ExprKind::DynamicField { object, .. } => {
+                    named_by_parent.insert(object.id);
+                }
+                ExprKind::Call { func, .. } => {
+                    named_by_parent.insert(func.id);
+                }
+                ExprKind::Spawn { receiver: Some(receiver), .. } => {
+                    named_by_parent.insert(receiver.id);
+                }
+                _ => {}
+            }
+        }
+        for e in exprs {
+            let (ExprKind::Ident(name) | ExprKind::GenericName { name, .. }) = &e.kind else { continue };
+            if named_by_parent.contains(&e.id) {
+                continue;
+            }
+            let Some(sym) = self.resolved.resolutions.get(&e.id).and_then(|id| self.resolved.symbols.get(*id)) else {
+                continue;
+            };
+            if matches!(
+                sym.kind,
+                SymbolKind::Struct { .. }
+                    | SymbolKind::Enum { .. }
+                    | SymbolKind::Interface { .. }
+                    | SymbolKind::TypeAlias { .. }
+                    | SymbolKind::BuiltinType { .. }
+            ) {
+                self.errors.push(TypeError::TypeNameAsValue { name: name.clone(), span: e.span });
+            }
+        }
+    }
+
+    /// type.overflow/CT1: arithmetic made only of integer literals is worked
+    /// out here, each step at the type the checker gave it, and a step that
+    /// doesn't fit is an error rather than a run-time panic. One error per
+    /// expression: the first step that overflows.
+    pub(super) fn check_constant_overflow(&mut self, decls: &[Decl]) {
+        use rask_ast::expr::{Expr, ExprKind};
+        let mut calls: Vec<&Expr> = Vec::new();
+        let mut inner = std::collections::HashSet::new();
+        rask_ast::visit::walk_decls(decls, &mut |e| {
+            if let ExprKind::MethodCall { object, args, .. } = &e.kind {
+                if self.operator_calls.contains(&e.id) {
+                    inner.insert(object.id);
+                    inner.extend(args.iter().map(|a| a.expr.id));
+                    calls.push(e);
+                }
+            }
+        });
+        for e in calls {
+            if !inner.contains(&e.id) {
+                let _ = self.fold_literal_arithmetic(e);
+            }
+        }
+    }
+
+    /// The value of literal-only integer arithmetic. `Ok(None)` when it isn't
+    /// that, `Err` once a step overflowed (already reported). Operators reach
+    /// here as the method calls desugaring made of them.
+    fn fold_literal_arithmetic(&mut self, e: &rask_ast::expr::Expr) -> Result<Option<i128>, ()> {
+        use rask_ast::expr::ExprKind;
+        let v = match &e.kind {
+            // A literal that doesn't fit already has its own error.
+            ExprKind::Int(n, _) => {
+                let fits = self.int_range_at(e.id).is_some_and(|(_, (min, max))| {
+                    if *n < 0 { min <= *n } else { (*n as u128) <= max }
+                });
+                return Ok(fits.then_some(*n));
+            }
+            ExprKind::MethodCall { object, method, args, .. } if self.operator_calls.contains(&e.id) => {
+                let Some(l) = self.fold_literal_arithmetic(object)? else { return Ok(None) };
+                let r = match args.as_slice() {
+                    [] => None,
+                    [a] => match self.fold_literal_arithmetic(&a.expr)? {
+                        Some(r) => Some(r),
+                        None => return Ok(None),
+                    },
+                    _ => return Ok(None),
+                };
+                let v = match (method.as_str(), r) {
+                    ("neg", None) => l.checked_neg(),
+                    ("add", Some(r)) => l.checked_add(r),
+                    ("sub", Some(r)) => l.checked_sub(r),
+                    ("mul", Some(r)) => l.checked_mul(r),
+                    ("div", Some(r)) if r != 0 => l.checked_div(r),
+                    ("rem", Some(r)) if r != 0 => l.checked_rem(r),
+                    _ => return Ok(None),
+                };
+                match v {
+                    Some(v) => v,
+                    // Literals that fit their type and still overflow 128
+                    // bits can only be at `i128` (u128 isn't worked out).
+                    None => {
+                        let Some((ty, (min, max))) = self.int_range_at(e.id) else { return Ok(None) };
+                        self.errors.push(TypeError::ConstantOverflow {
+                            value: None,
+                            ty,
+                            min: min.to_string(),
+                            max: max.to_string(),
+                            span: e.span,
+                        });
+                        return Err(());
+                    }
+                }
+            }
+            _ => return Ok(None),
+        };
+        let Some((ty, (min, max))) = self.int_range_at(e.id) else { return Ok(None) };
+        let fits = if v < 0 { min <= v } else { (v as u128) <= max };
+        if !fits {
+            self.errors.push(TypeError::ConstantOverflow {
+                value: Some(v.to_string()),
+                ty,
+                min: min.to_string(),
+                max: max.to_string(),
+                span: e.span,
+            });
+            return Err(());
+        }
+        Ok(Some(v))
+    }
+
+    /// The integer type the checker gave `node`, and its range. A u128
+    /// literal past i128::MAX arrives as a bit pattern, so 128-bit unsigned
+    /// isn't worked out at all.
+    fn int_range_at(&self, node: rask_ast::NodeId) -> Option<(Type, (i128, u128))> {
+        let ty = self.ctx.apply(self.node_types.get(&node)?);
+        if matches!(ty, Type::U128) {
+            return None;
+        }
+        let range = super::check_expr::int_range(&ty, self.types.target())?;
+        Some((ty, range))
+    }
+
     fn check_fn_bound_names(&mut self, f: &FnDecl) {
         self.check_param_bound_names(&f.type_params);
     }
@@ -1065,8 +1215,12 @@ impl TypeChecker {
                         // `Render<T>` and `Render<Html>` on `Boxed<T>` meet at
                         // `Boxed<Html>`.
                         let mut bound = std::collections::HashMap::new();
+                        let params: Vec<String> = header_type_params(i, &self.types)
+                            .into_iter()
+                            .chain(a.type_params.iter().chain(&b.type_params).map(|(n, _)| n.clone()))
+                            .collect();
                         let same_args = a.params.len() == b.params.len()
-                            && a.params.iter().zip(&b.params).all(|((x, _), (y, _))| self.could_coincide(x, y, &mut bound));
+                            && a.params.iter().zip(&b.params).all(|((x, _), (y, _))| self.could_coincide(x, y, &params, &mut bound));
                         if same_args {
                             clash = Some(a.name.clone());
                             break;
@@ -1543,7 +1697,7 @@ impl TypeChecker {
         // the declaration's spelling of them, so a lookup on `Cell1<i32>` can
         // substitute the instance's arguments by name whatever the header
         // called them (#1365).
-        let to_declared = self.header_to_declared_params(type_id, &i.target_ty);
+        let to_declared = self.header_to_declared_params(type_id, i);
         let normalize = |ty: Type| -> Type {
             if to_declared.is_empty() {
                 return ty;
@@ -1603,7 +1757,7 @@ impl TypeChecker {
             .get(type_id)
             .map(|d| d.type_params().to_vec())
             .filter(|p| !p.is_empty())
-            .unwrap_or_else(|| Self::target_type_params(&i.target_ty));
+            .unwrap_or_else(|| header_type_params(i, &self.types));
 
         // What the block's header says each of those parameters is, as written.
         // `extend Sequence<(K, V)>` on a `Sequence<T>` gives `["(K, V)"]`: one
@@ -1614,6 +1768,7 @@ impl TypeChecker {
         // A header that omits them (`extend Wrapper` on a `Wrapper<T>`) or whose
         // arity doesn't line up keeps the declaration's own names, same as before.
         let header_args = i.target_ty.args();
+        let header_params = header_type_params(i, &self.types);
         let owner_patterns: Vec<TypeExpr> = if header_args.len() == decl_params.len() {
             header_args.to_vec()
         } else {
@@ -1631,7 +1786,7 @@ impl TypeChecker {
             .methods
             .iter()
             .map(|m| {
-                let mut sig = self.method_signature(m, &decl_params, &owner_patterns);
+                let mut sig = self.method_signature(m, &decl_params, &owner_patterns, &header_params);
                 // A written `Self` in the block is the type being extended.
                 // Left as the bare name, every reader of the signature had to
                 // know to replace it, and the ones that didn't (a `decode`
@@ -1835,32 +1990,13 @@ impl TypeChecker {
                 }
             }
         }
-        let stdlib_mode = self.types.stdlib_mode;
         if let Some(def) = self.types.get_mut(type_id) {
             match def {
                 TypeDef::Struct { methods, .. }
                 | TypeDef::Enum { methods, .. }
                 | TypeDef::NominalAlias { methods, .. }
                 | TypeDef::Primitive { methods, .. } => {
-                    // Workaround (#1553): the stdlib is parsed twice, as the stub
-                    // set and as the compilable set, and both are collected. Each
-                    // `extend` block arrives twice, so without this every bodied
-                    // stdlib method was listed twice — `File` had two `close`s.
-                    // Same name and signature is the same method; `Mul<f64>` and
-                    // `Mul<Meters>` differ in their parameter and both stay.
-                    if stdlib_mode {
-                        let fresh: Vec<MethodSig> = new_methods
-                            .into_iter()
-                            .filter(|n| {
-                                !methods.iter().any(|m| {
-                                    m.name == n.name && m.self_param == n.self_param && m.params == n.params
-                                })
-                            })
-                            .collect();
-                        methods.extend(fresh);
-                    } else {
-                        methods.extend(new_methods);
-                    }
+                    methods.extend(new_methods);
                 }
                 _ => {}
             }
@@ -2016,7 +2152,7 @@ impl TypeChecker {
         let methods = s
             .methods
             .iter()
-            .map(|m| self.method_signature(m, &struct_params, &Self::named_all(&struct_params)))
+            .map(|m| self.method_signature(m, &struct_params, &Self::named_all(&struct_params), &struct_params))
             .collect();
 
         let is_resource = s.attrs.iter().any(|a| a.is("resource"));
@@ -2076,7 +2212,7 @@ impl TypeChecker {
     /// conformance block never come here: their visibility is the
     /// conformance's (TV1).
     fn note_method_access(&mut self, type_id: rask_types::TypeId, m: &FnDecl) {
-        use super::method_visibility::MethodAccess;
+        use super::visibility::MethodAccess;
         let access = if m.is_private {
             MethodAccess::Private
         } else if !m.is_pub {
@@ -2198,7 +2334,7 @@ impl TypeChecker {
         let methods = e
             .methods
             .iter()
-            .map(|m| self.method_signature(m, &enum_params, &Self::named_all(&enum_params)))
+            .map(|m| self.method_signature(m, &enum_params, &Self::named_all(&enum_params), &enum_params))
             .collect();
 
         // PC1: explicit `<T>` plus single letters appearing in payload types.
@@ -2289,14 +2425,23 @@ impl TypeChecker {
     }
 
     fn interface_method_signatures(&mut self, t: &InterfaceDecl) -> Vec<MethodSig> {
-        t.methods
+        // The interface's own parameters are in scope, so `rhs: Rhs` in `Add`
+        // stays the parameter each conformance substitutes, even where the
+        // program declares a type named `Rhs`.
+        let header = self.types.push_type_params(
+            t.type_params.iter().filter(|p| !p.is_comptime).map(|p| p.name.clone()),
+        );
+        let sigs = t
+            .methods
             .iter()
             .map(|m| {
-                let mut sig = self.method_signature(m, &[], &[]);
+                let mut sig = self.method_signature(m, &[], &[], &[]);
                 receiver_as_written(m, &mut sig);
                 sig
             })
-            .collect()
+            .collect();
+        self.types.pop_type_params(header);
+        sigs
     }
 
     pub(super) fn register_interface(&mut self, t: &InterfaceDecl) {
@@ -2628,22 +2773,8 @@ impl TypeChecker {
         union_id
     }
 
-    /// The type parameter names in a target type spelling: `Ring<T>` → `["T"]`.
-    ///
-    /// An `extend` block names its receiver as a string, so this is the only
-    /// place the owner's parameters can be read back out.
     fn named_all(names: &[String]) -> Vec<TypeExpr> {
         names.iter().map(TypeExpr::named).collect()
-    }
-
-    pub(super) fn target_type_params(target_ty: &TypeExpr) -> Vec<String> {
-        target_ty
-            .args()
-            .iter()
-            .filter_map(TypeExpr::bare_name)
-            .filter(|s| is_type_param_name(s))
-            .map(str::to_string)
-            .collect()
     }
 
     /// `owner_params` are the receiver type's own parameters — `T` in
@@ -2667,7 +2798,7 @@ impl TypeChecker {
         let self_ty = Type::Named(type_id);
         // A field of a parameter type answers through the parameter's bounds,
         // the header's and the block's `where` (#2159).
-        let mut block_bounds = self.declared_bounds_for_header(&i.target_ty);
+        let mut block_bounds = self.declared_bounds_for_header(i);
         for tp in &i.where_bounds {
             block_bounds.entry(tp.name.clone()).or_default().extend(tp.bound_types());
         }
@@ -2715,9 +2846,15 @@ impl TypeChecker {
         m: &FnDecl,
         owner_params: &[String],
         owner_patterns: &[TypeExpr],
+        header_params: &[String],
     ) -> MethodSig {
         let outer = self.types.push_type_params(signature_type_param_names(m));
-        let sig = self.method_signature_scoped(m, owner_params, owner_patterns);
+        // A stdlib interface's default copied into a program type reads its
+        // types the way the stdlib wrote them: `IoError` is io's (#1624).
+        let outer_mode = self.types.stdlib_mode;
+        self.types.stdlib_mode |= rask_stdlib::is_stdlib_span(m.span);
+        let sig = self.method_signature_scoped(m, owner_params, owner_patterns, header_params);
+        self.types.stdlib_mode = outer_mode;
         self.types.pop_type_params(outer);
         sig
     }
@@ -2727,6 +2864,7 @@ impl TypeChecker {
         m: &FnDecl,
         owner_params: &[String],
         owner_patterns: &[TypeExpr],
+        header_params: &[String],
     ) -> MethodSig {
         let self_param_decl = m.params.iter().find(|p| p.name == "self");
         let self_param = match self_param_decl {
@@ -2824,7 +2962,7 @@ impl TypeChecker {
                 let from_header = |name: &String| {
                     owner_patterns
                         .iter()
-                        .any(|p| super::generics::pattern_names(p).iter().any(|n| n == name))
+                        .any(|p| super::generics::pattern_names(p, header_params).iter().any(|n| n == name))
                 };
                 signature_type_param_names(m)
                     .into_iter()
@@ -2840,6 +2978,7 @@ impl TypeChecker {
                     .collect()
             },
             owner_patterns: owner_patterns.to_vec(),
+            header_params: header_params.to_vec(),
             owner_bounds: Vec::new(),
             defaults,
         }
@@ -3020,6 +3159,7 @@ impl TypeChecker {
                 effect: Default::default(),
                 is_public: true,
                 owner_patterns: Vec::new(),
+                header_params: Vec::new(),
                 owner_bounds: Vec::new(),
                 type_params: Vec::new(),
                 name: name.to_string(),
@@ -3624,7 +3764,7 @@ impl TypeChecker {
                 // method in the block, so a call like `t.wrapping_add(u)`
                 // inside one of these methods needs to see them the same way
                 // a method's own `where` clause would (#838).
-                self.current_impl_type_param_bounds = self.declared_bounds_for_header(&i.target_ty);
+                self.current_impl_type_param_bounds = self.declared_bounds_for_header(i);
                 for tp in &i.where_bounds {
                     self.current_impl_type_param_bounds
                         .entry(tp.name.clone())
@@ -3888,9 +4028,10 @@ impl TypeChecker {
     /// Header parameter name → the declaration's parameter at that position:
     /// `Cell1<U> implements Unwrap` on a `struct Cell1<T>` gives `U → T`.
     /// Empty when the header names none.
-    fn header_to_declared_params(&self, type_id: rask_types::TypeId, target_ty: &TypeExpr) -> Vec<(String, Type)> {
+    fn header_to_declared_params(&self, type_id: rask_types::TypeId, i: &ImplDecl) -> Vec<(String, Type)> {
         let declared = self.declared_type_params(type_id);
-        let header = target_ty.args();
+        let header = i.target_ty.args();
+        let params = header_type_params(i, &self.types);
         if declared.len() != header.len() {
             return Vec::new();
         }
@@ -3898,7 +4039,7 @@ impl TypeChecker {
             .iter()
             .zip(declared)
             .filter_map(|(arg, decl)| {
-                let name = arg.bare_name().filter(|n| is_type_param_name(n))?;
+                let name = arg.bare_name().filter(|n| params.iter().any(|p| p == n))?;
                 Some((name.to_string(), Type::UnresolvedNamed(decl)))
             })
             .collect()
@@ -3910,14 +4051,15 @@ impl TypeChecker {
     /// position, so the header may rename the parameter.
     fn declared_bounds_for_header(
         &self,
-        target_ty: &TypeExpr,
+        i: &ImplDecl,
     ) -> std::collections::HashMap<String, Vec<TypeExpr>> {
         let mut out: std::collections::HashMap<String, Vec<TypeExpr>> = std::collections::HashMap::new();
-        let Some(type_id) = target_ty.name().and_then(|n| self.types.get_type_id(&n)) else {
+        let Some(type_id) = i.target_ty.name().and_then(|n| self.types.get_type_id(&n)) else {
             return out;
         };
         let declared = self.types.param_bounds(type_id);
-        let header = target_ty.args();
+        let header = i.target_ty.args();
+        let params = header_type_params(i, &self.types);
         if declared.len() != header.len() {
             return out;
         }
@@ -3929,7 +4071,7 @@ impl TypeChecker {
         };
         for ((_, bounds), arg) in declared.iter().zip(header) {
             let Some(name) = arg.bare_name() else { continue };
-            if bounds.is_empty() || !is_type_param_name(name) {
+            if bounds.is_empty() || !params.iter().any(|p| p == name) {
                 continue;
             }
             out.entry(name.to_string())
@@ -3941,14 +4083,15 @@ impl TypeChecker {
 }
 
 /// The type parameters an `extend` or conformance block brings into scope for
-/// its header and every method in it.
+/// its header and every method in it: what the resolver decided
+/// (`ImplDecl::header_params`).
 ///
-/// A header word is a parameter when it names no type, or when it's the name
-/// the target's declaration gives that position: `extend Holder<Output>` on a
-/// `struct Holder<Output>` is the parameter, not `os.Output` (#1487). A header
-/// that leaves the arguments off (`extend Wrapper` on a `Wrapper<T>`) has the
-/// declaration's names, and a `where` clause can only bound a parameter.
+/// A block the resolver never saw has the declaration's names where the
+/// header repeats them or leaves them off, and its `where` bounds.
 pub fn header_type_params(i: &ImplDecl, types: &crate::TypeTable) -> Vec<String> {
+    if let Some(params) = &i.header_params {
+        return params.clone();
+    }
     let declared: Vec<String> = i
         .target_ty
         .name()
@@ -3957,31 +4100,19 @@ pub fn header_type_params(i: &ImplDecl, types: &crate::TypeTable) -> Vec<String>
         .map(|d| d.type_params().to_vec())
         .unwrap_or_default();
     let args = i.target_ty.args();
-    let mut out: Vec<String> = if args.is_empty() { declared.clone() } else { Vec::new() };
-    let mut add = |name: &str| {
-        if !out.iter().any(|o| o == name) {
-            out.push(name.to_string());
-        }
+    let mut out: Vec<String> = if args.is_empty() {
+        declared
+    } else {
+        args.iter()
+            .zip(&declared)
+            .filter(|(arg, d)| arg.bare_name() == Some(d.as_str()))
+            .map(|(_, d)| d.clone())
+            .collect()
     };
-    for (pos, arg) in args.iter().enumerate() {
-        if let Some(word) = arg.bare_name() {
-            if declared.get(pos).is_some_and(|d| d == word) {
-                add(word);
-                continue;
-            }
-        }
-        arg.walk_paths(&mut |path| {
-            if let [word] = path {
-                if word.starts_with(|c: char| c.is_ascii_uppercase())
-                    && types.get_type_id(word).is_none()
-                {
-                    add(word);
-                }
-            }
-        });
-    }
     for tp in &i.where_bounds {
-        add(&tp.name);
+        if !out.contains(&tp.name) {
+            out.push(tp.name.clone());
+        }
     }
     out
 }

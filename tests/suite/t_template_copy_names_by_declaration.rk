@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A `comptime for` copy of a generic function names its type arguments by
+// declaration, not by spelling (#1761).
+//
+// The copy used to write each type argument back as source text and look it
+// up again. `info<time.Duration>()` beside the program's own `Duration` found
+// the program's (size 24, not 8). `Pair<any Shape>` came out as
+// `<type#198><<type#19><any Shape>>`, which named nothing: `size_of` failed to
+// compile and `name_of` printed the placeholder.
+import std.reflect
+import time
+
+struct Duration {
+    mins: i64
+    label: string
+}
+
+interface Shape { func area(self) -> i64 }
+interface Render<F> { func render(self, f: F) -> string }
+
+struct Pair<T> {
+    value: T
+    tag: i64
+}
+
+func info<T>() -> string {
+    mut out = ""
+    comptime for f in reflect.fields<T>() {
+        out = "{out}{f.name} "
+    }
+    return "{out}{reflect.size_of<T>()}"
+}
+
+func described<T>() -> string {
+    mut out = ""
+    comptime for f in reflect.fields<T>() {
+        out = "{out}{f.name}:{f.type_name}@{f.offset} "
+    }
+    return "{out}| {reflect.name_of<T>()} {reflect.size_of<T>()}"
+}
+
+test "a stdlib type beside a program type of the same name" {
+    assert info<time.Duration>() == "8"
+    assert info<Duration>() == "mins label 24"
+}
+
+test "an instance holding an interface object" {
+    assert described<Pair<any Shape>>() == "value:any Shape@0 tag:i64@16 | Pair<any Shape> 24"
+    assert described<Pair<any Render<i64>>>() == "value:any Render<i64>@0 tag:i64@16 | Pair<any Render<i64>> 24"
+    assert described<Pair<Vec<any Shape>>>() == "value:Vec<any Shape>@0 tag:i64@8 | Pair<Vec<any Shape>> 16"
+}

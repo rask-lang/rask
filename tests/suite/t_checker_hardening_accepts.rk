@@ -33,11 +33,12 @@ test "a loop can grow a new binding that shadows the walked one" {
     assert total == 6
 }
 
-// `as` on a numerically bounded type parameter is left to the instantiation.
+// A bounded type parameter converts with a named policy; `as` would have to
+// be lossless for `u128` too (t_generic_number_forms.rk).
 func widen<T: Integer>(x: T) -> i128 {
-    return x as i128
+    return x.to<i128>()!
 }
 
-test "as on a bounded type parameter compiles" {
+test "a conversion on a bounded type parameter compiles" {
     assert widen(4) == 4
 }

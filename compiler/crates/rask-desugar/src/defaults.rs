@@ -43,6 +43,7 @@ pub fn is_valid_default_expr(expr: &Expr) -> bool {
         | ExprKind::Float(_, _)
         | ExprKind::String(_)
         | ExprKind::Bytes(_)
+        | ExprKind::EmbedFile { .. }
         | ExprKind::StringInterp(_)
         | ExprKind::Char(_)
         | ExprKind::Bool(_)
@@ -129,13 +130,15 @@ fn clone_expr_kind(
         ExprKind::Float(v, suffix) => ExprKind::Float(*v, suffix.clone()),
         ExprKind::String(s) => ExprKind::String(s.clone()),
         ExprKind::Bytes(b) => ExprKind::Bytes(b.clone()),
+        ExprKind::EmbedFile { path, contents } => ExprKind::EmbedFile { path: path.clone(), contents: contents.clone() },
         ExprKind::Char(c) => ExprKind::Char(*c),
         ExprKind::Bool(b) => ExprKind::Bool(*b),
         ExprKind::None => ExprKind::None,
         ExprKind::Ident(n) => ExprKind::Ident(n.clone()),
-        ExprKind::Field { object, field } => ExprKind::Field {
+        ExprKind::Field { object, field, .. } => ExprKind::Field {
             object: Box::new(clone_expr_with_fresh_ids(object, fresh_id)),
             field: field.clone(),
+            reflected: false,
         },
         ExprKind::Unary { op, operand } => ExprKind::Unary {
             op: *op,
@@ -200,7 +203,11 @@ impl DefaultDesugarer {
 
     fn desugar_stmt(&mut self, stmt: &mut Stmt) {
         match &mut stmt.kind {
-            StmtKind::Expr(e) => self.desugar_expr(e),
+            StmtKind::Expr(e) | StmtKind::ComptimeIf(e) => self.desugar_expr(e),
+            StmtKind::NamedArg { name, value } => {
+                self.desugar_expr(name);
+                self.desugar_expr(value);
+            }
             StmtKind::Mut { init, .. } | StmtKind::Let { init, .. } => self.desugar_expr(init),
             StmtKind::MutTuple { init, .. }
             | StmtKind::LetTuple { init, .. } => {
@@ -307,8 +314,13 @@ impl DefaultDesugarer {
             ExprKind::IsPresent { expr: e, .. } => {
                 self.desugar_expr(e);
             }
-            ExprKind::Unwrap { expr: e, .. }
-            | ExprKind::Cast { expr: e, .. }
+            ExprKind::Unwrap { expr: e, message, .. } => {
+                self.desugar_expr(e);
+                if let Some(m) = message {
+                    self.desugar_expr(m);
+                }
+            }
+            ExprKind::Cast { expr: e, .. }
             | ExprKind::Convert { expr: e, .. } => {
                 self.desugar_expr(e);
             }
@@ -321,13 +333,16 @@ impl DefaultDesugarer {
                 if let Some(s) = start { self.desugar_expr(s); }
                 if let Some(e) = end { self.desugar_expr(e); }
             }
-            ExprKind::StructLit { name, fields, spread, .. } => {
+            ExprKind::StructLit { name, fields, spread, comptime_fields, .. } => {
                 for f in fields.iter_mut() { self.desugar_expr(&mut f.value); }
                 if let Some(s) = spread { self.desugar_expr(s); }
+                for s in comptime_fields.iter_mut() { self.desugar_stmt(s); }
                 // FD2/FD5: fill omitted fields from declared defaults. A spread
                 // (`..base`) already covers every unlisted field, so defaults
                 // only fire when there is no spread.
-                if spread.is_none() {
+                // A `comptime for` writes its fields once it unrolls; template
+                // expansion fills the defaults then (std.encoding/E26).
+                if spread.is_none() && comptime_fields.is_empty() {
                     self.fill_struct_defaults(name, fields);
                 }
             }
@@ -375,8 +390,8 @@ impl DefaultDesugarer {
             }
             // Terminals
             ExprKind::Int(_, _) | ExprKind::Float(_, _) | ExprKind::String(_)
-            | ExprKind::StringInterp(_) | ExprKind::Bytes(_) | ExprKind::Char(_) | ExprKind::Bool(_)
-            | ExprKind::Ident(_) | ExprKind::GenericName { .. } | ExprKind::None => {}
+            | ExprKind::StringInterp(_) | ExprKind::Bytes(_) | ExprKind::EmbedFile { .. } | ExprKind::Char(_) | ExprKind::Bool(_)
+            | ExprKind::Ident(_) | ExprKind::GenericName { .. } | ExprKind::Type(_) | ExprKind::None => {}
         }
     }
 
@@ -469,6 +484,7 @@ mod tests {
                     span: sp(),
                 }),
                 field: "Red".to_string(),
+                reflected: false,
             },
             span: sp(),
         }));
@@ -510,6 +526,9 @@ mod tests {
                 type_args: vec![],
                 fields: vec![FieldInit { name: "host".to_string(), value: str_expr("x") }],
                 spread: None,
+                comptime_fields: vec![],
+                declared: None,
+                reflected: vec![],
             },
             span: sp(),
         };
@@ -571,6 +590,9 @@ mod tests {
                 type_args: vec![],
                 fields: vec![],
                 spread: Some(Box::new(Expr { id: NodeId(0), kind: ExprKind::Ident("base".to_string()), span: sp() })),
+                comptime_fields: vec![],
+                declared: None,
+                reflected: vec![],
             },
             span: sp(),
         };

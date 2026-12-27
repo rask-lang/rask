@@ -65,13 +65,10 @@ void *rask_realloc_aligned(void *ptr, int64_t old_size, int64_t new_size, int64_
 // `entries`/`count` say what the environment owns (NULL when nothing).
 void *rask_closure_alloc(int64_t block_size, const int32_t *entries, int64_t count,
                          int64_t flags, int64_t env_align);
-// Closure flags. Codegen passes the same bits (`task_bound` on ClosureCreate;
-// a stack closure's header has HEAP clear).
-#define RASK_CLOSURE_TASK_BOUND 1
-#define RASK_CLOSURE_HEAP 2
 // Whether a heap closure captured a link or a `Local` box.
 int   rask_closure_task_bound(const void *ptr);
 RASK_PANICS void rask_closure_refuse_crossing(void *closure_base);
+RASK_PANICS void rask_closure_refuse_carried(void *closure_base);
 void  rask_closure_free(void *ptr);
 void *rask_closure_clone(const void *ptr);
 void  rask_closure_retain_env(void *copy);
@@ -332,8 +329,16 @@ void rask_owned_retain_all(char *elem, const int32_t *entries, int64_t count);
 // Cut every rack the value reaches loose from this task, as a send does
 // (mem.racks/RK24): through its containers, closures and heap blocks.
 void rask_owned_sever_all(char *elem, const int32_t *entries, int64_t count);
-void rask_owned_sever(char *value, int64_t count, const int32_t *entries);
-void rask_closure_sever_racks(void *ptr);
+RASK_PANICS void rask_owned_sever(char *value, int64_t count, const int32_t *entries);
+// The same walk with nothing cut: panics on a closure inside the value that
+// captured what may not cross (conc.sync/SH7). A channel runs it before it
+// takes the value, so the panic never leaves its lock held.
+void rask_owned_refuse_crossing(char *value, const int32_t *entries, int64_t count);
+int  rask_owned_may_hold_closure(const int32_t *entries, int64_t count);
+// Walks a `Mutex` (`is_mutex`) or `Readers` box's payload under its lock for a
+// closure that may not cross (#2352).
+void rask_box_refuse_crossing(int64_t box, int is_mutex);
+void rask_closure_crossing(void *ptr, int sever);
 
 // A container a clone just made, whose contents still need references of their
 // own. They're taken from a work list on the heap, so cloning a value nested
@@ -717,6 +722,9 @@ int64_t     rask_cstring_from_string(const RaskStr *s);
 int64_t     rask_cstring_as_ptr(int64_t cs);
 void        rask_cstring_free(int64_t cs);
 void        rask_atomic_free(int64_t ptr);
+// `sync.fence` and `sync.compiler_fence`: the order crosses as its tag.
+void        rask_fence(int64_t ordering);
+void        rask_compiler_fence(int64_t ordering);
 // Atomic<T>: the payload crosses as its bits in an int64_t, the order as its tag.
 RASK_PANICS int64_t rask_atomic_new(int64_t bits, int64_t size, int64_t kind);
 RASK_PANICS int64_t rask_atomic_default(int64_t size, int64_t kind);
@@ -918,7 +926,7 @@ void     rask_map_insert_pairs(RaskMap *m, const char *pairs, int64_t count,
 RaskMap *rask_map_clone(const RaskMap *m);
 int64_t  rask_map_retain_from(RaskMap *m, int64_t slot);
 // Drop every entry whose value is a link `drop` picks, key and all.
-void     rask_map_sever_racks(RaskMap *m);
+void     rask_map_crossing(RaskMap *m, int sever);
 int64_t  rask_map_drop_link_values(RaskMap *m, int (*drop)(void *value, void *ctx), void *ctx);
 // Rewrite every value in place through `f` (Rack.snapshot re-points links).
 void     rask_map_map_values_ptr(RaskMap *m, void *(*f)(void *value, void *ctx), void *ctx);
@@ -991,6 +999,7 @@ void     *rask_rack_insert(RaskRack *r, const void *value, int64_t elem_size,
                            int64_t elem_align);
 void      rask_rack_delete(RaskRack *r, void *link);
 void      rask_rack_sever(RaskRack *r);
+void      rask_rack_refuse_crossing(RaskRack *r);
 int64_t   rask_rack_take(RaskRack *r, void *link, void *out);
 void      rask_rack_clear(RaskRack *r);
 RaskVec  *rask_rack_nodes(const RaskRack *r);
@@ -1340,6 +1349,7 @@ RaskJsonShape *rask_json_shape_custom(int64_t size, RaskJsonShape *wire, int64_t
 void           rask_json_custom_reject(const RaskStr *msg);
 // A type with its own `encode`: its size, and the function that gives its
 // value as JSON text. Encoding only.
+RaskJsonShape *rask_json_shape_ref(RaskJsonShape *target);
 void           rask_json_shape_free(RaskJsonShape *s);
 
 // A decode that fails partway leaves what it read in `dst`, which the caller
@@ -1864,6 +1874,7 @@ void  rask_ensure_stack_set(void *head);
 typedef void (*RaskReleaseFn)(int64_t handle);
 
 void rask_access_push(RaskReleaseFn fn, int64_t handle);
+int  rask_access_held(int64_t handle);
 void rask_access_pop(int64_t handle);
 void rask_access_release_all(void);
 

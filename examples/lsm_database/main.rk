@@ -169,7 +169,7 @@ func run_benchmark(mutate db: Db, count: i32, prefix: string) -> void or DbError
     println("")
     println("Benchmark complete.")
 
-    return ()
+    return
 }
 
 // ─── Main ───────────────────────────────────────────────────────────
@@ -234,7 +234,7 @@ func run(args: CliArgs) -> void or DbError {
         }
     }
 
-    return ()
+    return
 }
 
 func main() {

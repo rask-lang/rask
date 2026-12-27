@@ -215,6 +215,10 @@ pub enum Type {
         /// and the stdlib's are two interfaces with one name (#1426). `None`
         /// for one the compiler provides without a declaration.
         decl: Option<TypeId>,
+        /// A generic interface's arguments: `any Render<Html>` and
+        /// `any Render<Text>` are two types, each boxing a different
+        /// conformance. Empty for an interface without parameters.
+        args: Vec<Type>,
     },
     /// Never type (for return, panic, etc.)
     Never,
@@ -248,6 +252,31 @@ impl Type {
 }
 
 impl Type {
+    /// `any I<args>` rebuilt with each argument mapped; `None` when `f`
+    /// refuses one. Any other type comes back as it is.
+    pub fn try_map_interface_args(&self, mut f: impl FnMut(&Type) -> Option<Type>) -> Option<Type> {
+        match self {
+            Type::InterfaceObject { interface_name, decl, args } => Some(Type::InterfaceObject {
+                interface_name: interface_name.clone(),
+                decl: *decl,
+                args: args.iter().map(&mut f).collect::<Option<_>>()?,
+            }),
+            other => Some(other.clone()),
+        }
+    }
+
+    /// `any I<args>` rebuilt with each argument mapped.
+    pub fn map_interface_args(&self, mut f: impl FnMut(&Type) -> Type) -> Type {
+        match self {
+            Type::InterfaceObject { interface_name, decl, args } => Type::InterfaceObject {
+                interface_name: interface_name.clone(),
+                decl: *decl,
+                args: args.iter().map(&mut f).collect(),
+            },
+            other => other.clone(),
+        }
+    }
+
     /// `T`, if this is a `Heap<T>`.
     ///
     /// HP5 says `Heap<T>` behaves as `T` wherever one is expected. Every place
@@ -458,20 +487,26 @@ impl fmt::Display for GenericArg {
 }
 
 impl Type {
-    /// The type as it would be written. A part with no written form — an
-    /// interned id, an inference variable — keeps its `Display` spelling as a
-    /// name, which is what monomorphization substituted before there was a
-    /// structured form to substitute into.
-    pub fn to_type_expr(&self) -> TypeExpr {
+    /// The type written back out as source, for a pass that puts checked
+    /// types into code the checker reads again (a template copy, a derived
+    /// method). A declared type or interface is written by its id
+    /// (`TypeExpr::Declared`), so reading it back finds that declaration
+    /// whatever else shares its name; `name_of` only labels it for messages.
+    /// A part with no written form (an inference variable) keeps its
+    /// `Display` spelling.
+    pub fn to_type_expr(&self, name_of: &dyn Fn(TypeId) -> std::string::String) -> TypeExpr {
+        let w = |t: &Type| t.to_type_expr(name_of);
         let arg = |a: &GenericArg| match a {
-            GenericArg::Type(t) => t.to_type_expr(),
+            GenericArg::Type(t) => w(t),
         };
         match self {
             Type::Unit => TypeExpr::Unit,
             Type::None => TypeExpr::NoneType,
             Type::UnresolvedNamed(name) => TypeExpr::named(name.clone()),
-            Type::Generic { base, args } => TypeExpr::Named {
-                path: vec![format!("<type#{}>", base.0)],
+            Type::Named(id) => TypeExpr::Declared { id: id.0, name: name_of(*id), args: Vec::new() },
+            Type::Generic { base, args } => TypeExpr::Declared {
+                id: base.0,
+                name: name_of(*base),
                 args: args.iter().map(arg).collect(),
             },
             Type::UnresolvedGeneric { name, args } => {
@@ -480,28 +515,35 @@ impl Type {
             Type::Fn { params, ret } => TypeExpr::Func {
                 params: params
                     .iter()
-                    .map(|p| rask_ast::ty::FuncParam { mode: p.mode, ty: p.ty.to_type_expr() })
+                    .map(|p| rask_ast::ty::FuncParam { mode: p.mode, ty: w(&p.ty) })
                     .collect(),
-                ret: Box::new(ret.to_type_expr()),
+                ret: Box::new(w(ret)),
             },
-            Type::Tuple(elems) => TypeExpr::Tuple(elems.iter().map(Type::to_type_expr).collect()),
+            Type::Tuple(elems) => TypeExpr::Tuple(elems.iter().map(w).collect()),
             Type::Array { elem, len } => TypeExpr::Array {
-                elem: Box::new(elem.to_type_expr()),
+                elem: Box::new(w(elem)),
                 len: len.to_string(),
             },
             Type::Len(n) => TypeExpr::Int(n.to_string()),
             Type::Result { ok, err } if **err == Type::None => {
-                TypeExpr::Optional(Box::new(ok.to_type_expr()))
+                TypeExpr::Optional(Box::new(w(ok)))
             }
             Type::Result { ok, err } => TypeExpr::Result {
-                ok: Box::new(ok.to_type_expr()),
-                err: Box::new(err.to_type_expr()),
+                ok: Box::new(w(ok)),
+                err: Box::new(w(err)),
             },
-            Type::Union(members) => TypeExpr::Union(members.iter().map(Type::to_type_expr).collect()),
-            Type::RawPtr(inner) => TypeExpr::RawPtr(Box::new(inner.to_type_expr())),
-            Type::InterfaceObject { interface_name, .. } => {
-                TypeExpr::Any(Box::new(TypeExpr::named(interface_name.clone())))
-            }
+            Type::Union(members) => TypeExpr::Union(members.iter().map(w).collect()),
+            Type::RawPtr(inner) => TypeExpr::RawPtr(Box::new(w(inner))),
+            Type::InterfaceObject { decl: Some(id), args, .. } => TypeExpr::Any(Box::new(TypeExpr::Declared {
+                id: id.0,
+                name: name_of(*id),
+                args: args.iter().map(w).collect(),
+            })),
+            // One the compiler provides has no declaration to point at.
+            Type::InterfaceObject { interface_name, decl: None, args } => TypeExpr::Any(Box::new(TypeExpr::Named {
+                path: vec![interface_name.clone()],
+                args: args.iter().map(w).collect(),
+            })),
             Type::Never => TypeExpr::NoReturn,
             other => TypeExpr::named(other.to_string()),
         }
@@ -584,7 +626,14 @@ impl fmt::Display for Type {
             Type::RawPtr(inner) if matches!(**inner, Type::Result { .. }) => write!(f, "*({})", inner),
             Type::RawPtr(inner) => write!(f, "*{}", inner),
             Type::SimdVector { elem, lanes } => write!(f, "{}x{}", elem, lanes),
-            Type::InterfaceObject { interface_name, .. } => write!(f, "any {}", interface_name),
+            Type::InterfaceObject { interface_name, args, .. } => {
+                write!(f, "any {}", interface_name)?;
+                if !args.is_empty() {
+                    let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+                    write!(f, "<{}>", args.join(", "))?;
+                }
+                Ok(())
+            }
             Type::Assoc { base, name } => write!(f, "{}.{}", base, name),
             Type::Var(_) => write!(f, "_"),
             Type::Never => write!(f, "noreturn"),

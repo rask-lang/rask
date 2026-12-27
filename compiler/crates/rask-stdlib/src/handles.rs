@@ -18,26 +18,11 @@ const COMPILER_PROVIDED: &[(&str, RuntimeHandle<'static>)] = &[
     ("Channel", RuntimeHandle { release: None, niche: false }),
 ];
 
-/// Declared in stdlib/async.rk, but the checker builds a channel's two ends
-/// by name (`channel_ends`, `Sender.clone`) rather than from the declaration,
-/// so they arrive spelled. Read off their declaration, so the facts live in
-/// one place; drop these once the checker gives the ends their ids (#1855).
-const CHECKER_SPELLED: &[&str] = &["Sender", "Receiver"];
-
 /// The handle a spelled type name is, if it is one. `name` is the bare type
 /// name, without type arguments, and must come from a type with no id: a
 /// resolved type is asked about by its declaration.
 pub fn spelled_handle(name: &str) -> Option<RuntimeHandle<'static>> {
-    if let Some((_, h)) = COMPILER_PROVIDED.iter().find(|(n, _)| *n == name) {
-        return Some(*h);
-    }
-    if !CHECKER_SPELLED.contains(&name) {
-        return None;
-    }
-    crate::stubs::parsed_decls().find_map(|decl| match &decl.kind {
-        DeclKind::Struct(s) if s.name == name => RuntimeHandle::declared(&s.attrs),
-        _ => None,
-    })
+    COMPILER_PROVIDED.iter().find(|(n, _)| *n == name).map(|(_, h)| *h)
 }
 
 /// What frees a stdlib type that declares `@handle(release: "…")`, by its
@@ -100,23 +85,13 @@ mod tests {
         assert!(spelled_handle("Channel").is_some());
     }
 
-    #[test]
-    fn spelled_channel_ends_read_their_declaration() {
-        assert_eq!(
-            spelled_handle("Sender"),
-            Some(RuntimeHandle { release: Some("rask_sender_drop_i64"), niche: false })
-        );
-        assert_eq!(
-            spelled_handle("Receiver"),
-            Some(RuntimeHandle { release: Some("rask_recver_drop_i64"), niche: false })
-        );
-    }
-
     /// A declared handle has an id, and is asked about by it.
     #[test]
     fn a_declared_handle_is_not_answered_by_name() {
         assert!(spelled_handle("Vec").is_none());
         assert!(spelled_handle("Link").is_none());
         assert!(spelled_handle("Set").is_none());
+        assert!(spelled_handle("Sender").is_none());
+        assert!(spelled_handle("Receiver").is_none());
     }
 }

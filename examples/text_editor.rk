@@ -159,7 +159,7 @@ extend Document {
         }
 
         self.modified = false
-        return ()
+        return
     }
 
     // Display the document
@@ -285,5 +285,5 @@ func main() -> void or EditError | fs.IoError {
         }
     }
 
-    return ()
+    return
 }

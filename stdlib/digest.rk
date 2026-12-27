@@ -83,13 +83,13 @@ extend Blocks {
 /// Word `i` of a block, four bytes big-endian.
 func be_word(buf: [u8; 64], i: usize) -> u32 {
     let at = i * 4
-    return (buf[at] as u32) << 24 | (buf[at + 1] as u32) << 16 | (buf[at + 2] as u32) << 8 | (buf[at + 3] as u32)
+    return ((buf[at] as u32) << 24) | ((buf[at + 1] as u32) << 16) | ((buf[at + 2] as u32) << 8) | (buf[at + 3] as u32)
 }
 
 /// Word `i` of a block, four bytes little-endian.
 func le_word(buf: [u8; 64], i: usize) -> u32 {
     let at = i * 4
-    return (buf[at] as u32) | (buf[at + 1] as u32) << 8 | (buf[at + 2] as u32) << 16 | (buf[at + 3] as u32) << 24
+    return (buf[at] as u32) | ((buf[at + 1] as u32) << 8) | ((buf[at + 2] as u32) << 16) | ((buf[at + 3] as u32) << 24)
 }
 
 // ── SHA-256 ─────────────────────────────────────────────────────────
@@ -137,8 +137,8 @@ func sha256_block(mutate h: [u32; 8], buf: [u8; 64]) {
         w[i] = be_word(buf, i)
     }
     for i in 16..64 {
-        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ w[i - 15] >> 3
-        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ w[i - 2] >> 10
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3)
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10)
         w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1)
     }
     mut a = h[0]
@@ -151,10 +151,10 @@ func sha256_block(mutate h: [u32; 8], buf: [u8; 64]) {
     mut hh = h[7]
     for i in 0..64 {
         let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25)
-        let ch = e & f ^ ~e & g
+        let ch = (e & f) ^ (~e & g)
         let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(k[i]).wrapping_add(w[i])
         let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22)
-        let maj = a & b ^ a & c ^ b & c
+        let maj = (a & b) ^ (a & c) ^ (b & c)
         let t2 = s0.wrapping_add(maj)
         hh = g
         g = f
@@ -227,13 +227,13 @@ func sha1_block(mutate h: [u32; 5], buf: [u8; 64]) {
         mut f: u32 = 0
         mut k: u32 = 0
         if i < 20 {
-            f = b & c | ~b & d
+            f = (b & c) | (~b & d)
             k = 0x5a827999
         } else if i < 40 {
             f = b ^ c ^ d
             k = 0x6ed9eba1
         } else if i < 60 {
-            f = b & c | b & d | c & d
+            f = (b & c) | (b & d) | (c & d)
             k = 0x8f1bbcdc
         } else {
             f = b ^ c ^ d
@@ -300,10 +300,10 @@ func md5_block(mutate h: [u32; 4], buf: [u8; 64]) {
         mut f: u32 = 0
         mut g: usize = 0
         if i < 16 {
-            f = b & c | ~b & d
+            f = (b & c) | (~b & d)
             g = i
         } else if i < 32 {
-            f = d & b | ~d & c
+            f = (d & b) | (~d & c)
             g = (5 * i + 1) % 16
         } else if i < 48 {
             f = b ^ c ^ d
@@ -345,7 +345,7 @@ extend Crc32 {
             crc = crc ^ (b as u32)
             for _ in 0..8 {
                 let mask = 0u32.wrapping_sub(crc & 1)
-                crc = crc >> 1 ^ 0xedb88320 & mask
+                crc = (crc >> 1) ^ (0xedb88320 & mask)
             }
         }
         self.crc = crc

@@ -178,7 +178,7 @@ extend Sequence<T> {
     }
 
     /// Reduce with a starting value.
-    public func fold<A>(self, take init: A, f: func(A, T) -> A) -> A {
+    public func fold<A>(self, take init: A, f: func(take A, T) -> A) -> A {
         mut acc = init
         for x in self {
             acc = f(acc, x)
@@ -188,7 +188,7 @@ extend Sequence<T> {
 
     /// Reduce without one. `none` on an empty sequence.
     @keeps_items
-    public func reduce(self, f: func(T, T) -> T) -> T? {
+    public func reduce(self, f: func(take T, take T) -> T) -> T? {
         mut acc: T? = none
         for x in self {
             if acc? as a {

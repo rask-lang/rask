@@ -1390,6 +1390,22 @@ impl<'a> Printer<'a> {
             StmtKind::Expr(expr) => {
                 self.format_expr(expr);
             }
+            StmtKind::ComptimeIf(expr) => {
+                self.emit("comptime ");
+                self.format_expr(expr);
+            }
+            StmtKind::NamedArg { name, value } => {
+                match &name.kind {
+                    ExprKind::String(n) if is_identifier(n) => self.emit(n),
+                    _ => {
+                        self.emit("(");
+                        self.format_expr(name);
+                        self.emit(")");
+                    }
+                }
+                self.emit(": ");
+                self.format_expr(value);
+            }
             StmtKind::Mut { name, name_span: _, ty, init } => {
                 self.emit("mut ");
                 self.emit(name);
@@ -1694,6 +1710,16 @@ impl<'a> Printer<'a> {
             ArgMode::Deleting => self.emit("deleting "),
             ArgMode::Spread => self.emit(".."),
             ArgMode::Default => {}
+            // The block holds the `comptime for` as written; it has no braces
+            // of its own in the source.
+            ArgMode::ComptimeFor => {
+                if let ExprKind::Block(stmts) = &arg.expr.kind {
+                    if let [stmt] = stmts.as_slice() {
+                        self.format_stmt_inner(stmt);
+                        return;
+                    }
+                }
+            }
         }
         self.format_expr(&arg.expr);
     }
@@ -1844,7 +1870,7 @@ impl<'a> Printer<'a> {
 
     fn format_expr_inner(&mut self, expr: &Expr, parent_prec: Option<u8>) {
         match &expr.kind {
-            ExprKind::Int(_, _) | ExprKind::Float(_, _) | ExprKind::String(_) | ExprKind::Bytes(_) | ExprKind::Char(_) => {
+            ExprKind::Int(_, _) | ExprKind::Float(_, _) | ExprKind::String(_) | ExprKind::Bytes(_) | ExprKind::EmbedFile { .. } | ExprKind::Char(_) => {
                 let text = self.source_text(expr.span).to_string();
                 self.emit(&text);
             }
@@ -1862,6 +1888,9 @@ impl<'a> Printer<'a> {
             }
             ExprKind::Ident(name) => {
                 self.emit(name);
+            }
+            ExprKind::Type(t) => {
+                self.emit(&t.source());
             }
             ExprKind::Binary { op, left, right } => {
                 let prec = op.binding_power();
@@ -1942,7 +1971,7 @@ impl<'a> Printer<'a> {
                 self.format_postfix_receiver(object);
                 self.format_method_link(expr);
             }
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 self.format_postfix_receiver(object);
                 self.emit(".");
                 self.emit(field);
@@ -2117,7 +2146,7 @@ impl<'a> Printer<'a> {
                 self.emit("!");
                 if let Some(msg) = message {
                     self.emit(" ");
-                    self.emit(&format!("\"{}\"", msg));
+                    self.format_expr(msg);
                 }
             }
             ExprKind::NullCoalesce { value, default } => {
@@ -2161,7 +2190,7 @@ impl<'a> Printer<'a> {
                     self.emit(")");
                 }
             }
-            ExprKind::StructLit { name, type_args, fields, spread } => {
+            ExprKind::StructLit { name, type_args, fields, spread, .. } => {
                 // A dotted name with arguments is a variant naming its enum's
                 // instantiation: the arguments go on the enum, `Slot<i64>.Pair`.
                 match name.rsplit_once('.') {
@@ -2388,15 +2417,21 @@ impl<'a> Printer<'a> {
                     self.format_unbraced_body(body);
                 }
             }
-            ExprKind::Comptime { body } => {
-                self.emit("comptime {");
-                self.emit_newline();
-                self.indent += 1;
-                self.format_stmts(body);
-                self.indent -= 1;
-                self.emit_indent();
-                self.emit("}");
-            }
+            ExprKind::Comptime { body } => match body.as_slice() {
+                [Stmt { kind: StmtKind::ComptimeIf(e), .. }] => {
+                    self.emit("comptime ");
+                    self.format_expr(e);
+                }
+                _ => {
+                    self.emit("comptime {");
+                    self.emit_newline();
+                    self.indent += 1;
+                    self.format_stmts(body);
+                    self.indent -= 1;
+                    self.emit_indent();
+                    self.emit("}");
+                }
+            },
             ExprKind::Assert { condition, message } => {
                 self.emit("assert ");
                 self.format_expr(condition);
@@ -2528,7 +2563,10 @@ impl<'a> Printer<'a> {
             self.format_expr(operand);
             return;
         }
-        if Self::binary_operand_needs_parens(&operand.kind) {
+        // P5: a bitwise operator beside a different numeric one is an error
+        // without them.
+        let mixes = matches!(&operand.kind, ExprKind::Binary { op: inner, .. } if op.mixes_with(*inner));
+        if mixes || Self::binary_operand_needs_parens(&operand.kind) {
             self.emit("(");
             self.format_expr(operand);
             self.emit(")");
@@ -2664,12 +2702,14 @@ impl<'a> Printer<'a> {
                 | ExprKind::Float(..)
                 | ExprKind::String(_)
                 | ExprKind::Bytes(_)
+                | ExprKind::EmbedFile { .. }
                 | ExprKind::StringInterp(_)
                 | ExprKind::Char(_)
                 | ExprKind::Bool(_)
                 | ExprKind::None
                 | ExprKind::Ident(_)
                 | ExprKind::GenericName { .. }
+                | ExprKind::Type(_)
                 | ExprKind::Call { .. }
                 | ExprKind::MethodCall { .. }
                 | ExprKind::Field { .. }
@@ -2925,4 +2965,10 @@ fn ends_in_or(ty: &TypeExpr) -> bool {
         TypeExpr::Func { ret, .. } => ends_in_or(ret),
         _ => false,
     }
+}
+
+/// A name that can stand bare where a field is named.
+fn is_identifier(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(|c| c.is_alphabetic() || c == '_') && chars.all(|c| c.is_alphanumeric() || c == '_')
 }

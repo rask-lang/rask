@@ -11,15 +11,23 @@
 use crate::expr::{BinOp, Expr, ExprKind, UnaryOp};
 use crate::stmt::{Stmt, StmtKind};
 
-/// `comptime { if cond { … } else { … } }`: the condition and both branches.
-/// The parser gives `comptime if` this shape; anything else is `None`.
-pub fn parts(stmts: &[Stmt]) -> Option<(&Expr, &Expr, Option<&Expr>)> {
-    let [stmt] = stmts else { return None };
-    let StmtKind::Expr(inner) = &stmt.kind else { return None };
-    let ExprKind::If { cond, then_branch, else_branch, .. } = &inner.kind else {
+/// A `comptime if` statement's condition and both branches; `None` for any
+/// other statement.
+pub fn parts(stmt: &Stmt) -> Option<(&Expr, &Expr, Option<&Expr>)> {
+    let StmtKind::ComptimeIf(e) = &stmt.kind else { return None };
+    let ExprKind::If { cond, then_branch, else_branch, .. } = &e.kind else {
         return None;
     };
     Some((cond, then_branch, else_branch.as_deref()))
+}
+
+/// A `comptime` expression's `comptime if`: `let s = comptime if c { a } else { b }`
+/// parses to a `comptime` expression whose one statement is the `comptime if`.
+pub fn parts_in(body: &[Stmt]) -> Option<(&Expr, &Expr, Option<&Expr>)> {
+    match body {
+        [stmt] => parts(stmt),
+        _ => None,
+    }
 }
 
 /// Does the body ask what a type's own codec is: `reflect.has_decode<T>()`,
@@ -124,6 +132,9 @@ pub enum Fact {
     Int(i128, Option<(i128, i128)>),
     Float(f64),
     Str(String),
+    /// A payload-less enum variant, by its enum's checked name:
+    /// `f.wire_kind == WireKind.I64`. Only `==` compares two.
+    Variant { ty: String, variant: String },
 }
 
 impl Fact {
@@ -272,6 +283,11 @@ fn value(expr: &Expr, fact: &mut impl FnMut(&Expr) -> Option<Fact>) -> Option<Fa
                 (Fact::Float(a), Fact::Float(b)) => a.partial_cmp(b)?,
                 (Fact::Str(a), Fact::Str(b)) => a.cmp(b),
                 (Fact::Bool(a), Fact::Bool(b)) if method == "eq" => a.cmp(b),
+                (Fact::Variant { ty: ta, variant: a }, Fact::Variant { ty: tb, variant: b })
+                    if method == "eq" && ta == tb =>
+                {
+                    a.cmp(b)
+                }
                 _ => return None,
             };
             Some(Fact::Bool(match method.as_str() {

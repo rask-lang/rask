@@ -7678,16 +7678,6 @@ impl<'a> FunctionBuilder<'a> {
         Self::copy_aggregate_at(builder, src_ptr, slot, rask_layout::payload_offset_of(wrapper, target) as i32, rask_layout::size_of(arm, target));
     }
 
-    /// True when `local_ty` is the err side of `ret_ty` (a Result). Drives the
-    /// Ok-vs-Err tag choice when a bare component is returned/assigned into a
-    /// Result — the type identity, not name capitalization, decides (#259).
-    fn is_err_component(ret_ty: &MirType, local_ty: Option<&MirType>) -> bool {
-        match ret_ty {
-            MirType::Result { err, .. } => local_ty == Some(err.as_ref()),
-            _ => false,
-        }
-    }
-
     /// For C functions that return a negative number to fail: negative →
     /// `none`, otherwise `some(value)`. fs_open/fs_create return NULL (0) for
     /// errors instead, and are handled separately.
@@ -8103,6 +8093,11 @@ impl<'a> FunctionBuilder<'a> {
         let call_adapt = match arg_adapt {
             ArgAdapt::None => CallAdapt::None,
 
+            ArgAdapt::EnumTags(mask) => {
+                Self::enum_tags(builder, mask, args, mir_args, ctx);
+                CallAdapt::None
+            }
+
             ArgAdapt::ShareIntoDst => {
                 let Some((dst_ss, _)) = dst.and_then(|id| ctx.stack_slot_map.get(id)) else {
                     return CallAdapt::None;
@@ -8246,6 +8241,25 @@ impl<'a> FunctionBuilder<'a> {
             RetAdapt::BoxPayloadPtr => CallAdapt::BoxPayloadPtr,
             RetAdapt::Status => CallAdapt::Status,
             RetAdapt::AtomicBits => CallAdapt::AtomicBits,
+        }
+    }
+
+    /// The arguments `EnumTags` marks, as their tags. Which ones is the
+    /// declaration's say: an argument whose value happens to be an enum can
+    /// be something else to the callee (`claims.fill` takes the input's
+    /// address as an `i64`).
+    fn enum_tags(
+        builder: &mut ClifFunctionBuilder,
+        mask: u8,
+        args: &mut [Value],
+        mir_args: &[MirOperand],
+        ctx: &CodegenCtx,
+    ) {
+        for i in (0..args.len()).filter(|&i| i < 8 && mask & (1 << i) != 0) {
+            let ty = mir_args.get(i).and_then(|op| Self::operand_mir_type(op, ctx.locals));
+            if let Some(MirType::Enum(id)) = ty {
+                args[i] = Self::load_enum_tag(builder, ctx, args[i], id.id as usize);
+            }
         }
     }
 

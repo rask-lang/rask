@@ -120,7 +120,7 @@ extend Integer {
         mut v: Self = 0
         mut shift: Self = 0
         for i in 0..BYTES {
-            v = v | data[i].wrap<Self>() << shift
+            v = v | (data[i].wrap<Self>() << shift)
             shift = shift + 8
         }
         return v

@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: `continue` to skip a field in a struct literal's `comptime for`
+// (std.encoding/E26, #1964). The literal is written out with one entry per
+// item; a `comptime if` says which fields an item writes.
+import std.reflect
+
+struct Pt {
+    x: i64
+    y: i64 = 0
+}
+
+func main() {
+    // ERROR: `break` and `continue` can't skip a field [E0969]
+    let p = Pt(comptime for f in reflect.fields<Pt>() {
+        comptime if f.name == "y" {
+            continue
+        }
+        (f.name): 1
+    })
+    println("{p.x}")
+}

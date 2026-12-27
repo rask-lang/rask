@@ -494,7 +494,7 @@ fn write_const(f: &mut std::fmt::Formatter<'_>, e: &Expr) -> std::fmt::Result {
             write!(f, "-")?;
             write_const(f, operand)
         }
-        ExprKind::Field { object, field } => {
+        ExprKind::Field { object, field, .. } => {
             write_const(f, object)?;
             write!(f, ".{}", field)
         }

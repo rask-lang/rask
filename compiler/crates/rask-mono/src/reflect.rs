@@ -7,7 +7,6 @@
 //! declaration; both hand it here, so the answer is built once.
 
 use rask_ast::decl::field_attrs;
-use rask_ast::ty::TypeExpr;
 use rask_check::TypeTable;
 
 use crate::EnumLayout;
@@ -43,7 +42,7 @@ pub struct PayloadField {
 pub fn variant_facts(
     layout: &EnumLayout,
     types: &TypeTable,
-    subst: &[(String, TypeExpr)],
+    subst: &[(String, rask_types::Type)],
 ) -> Vec<VariantFact> {
     // The type each payload was declared with. A shared layout — which an
     // instance keeps when its arguments fit, `Answer<f64>` — holds a word

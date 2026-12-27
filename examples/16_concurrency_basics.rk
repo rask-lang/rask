@@ -171,5 +171,5 @@ func main() -> void {
     print("- No data races - compiler enforces safety\n")
     print("- No function coloring - threads are first-class\n")
 
-    return ()
+    return
 }

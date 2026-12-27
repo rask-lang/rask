@@ -108,7 +108,7 @@ fn visit_decl(decl: &Decl, index: &mut PositionIndex) {
 
 fn visit_stmt(stmt: &Stmt, index: &mut PositionIndex) {
     match &stmt.kind {
-        StmtKind::Expr(e) | StmtKind::Return(Some(e)) => {
+        StmtKind::Expr(e) | StmtKind::ComptimeIf(e) | StmtKind::Return(Some(e)) => {
             visit_expr(e, index);
         }
         StmtKind::Break { value: Some(value), .. } => {
@@ -246,8 +246,11 @@ fn visit_expr(expr: &Expr, index: &mut PositionIndex) {
         ExprKind::IsPresent { expr: e, .. } => {
             visit_expr(e, index);
         }
-        ExprKind::Unwrap { expr: e, .. } => {
+        ExprKind::Unwrap { expr: e, message, .. } => {
             visit_expr(e, index);
+            if let Some(m) = message {
+                visit_expr(m, index);
+            }
         }
         ExprKind::NullCoalesce { value, default } => {
             visit_expr(value, index);

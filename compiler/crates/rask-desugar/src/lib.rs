@@ -142,7 +142,7 @@ fn desugar_inner_from(
     // that doesn't write its own. Before anything else walks the tree, so the
     // copies get desugared with everything else — and so `scan_error_message_types`
     // sees a `message()` an interface supplied by default.
-    for (index, positions) in interface_defaults::inject(decls) {
+    for (index, positions) in interface_defaults::inject(decls, stdlib) {
         injected.entry(index).or_default().extend(positions);
     }
     ordering_operators::inject(decls, &mut injected);
@@ -640,7 +640,11 @@ impl Desugarer {
         }
         self.bind_compound_place_once(stmt);
         match &mut stmt.kind {
-            StmtKind::Expr(e) => self.desugar_expr(e),
+            StmtKind::Expr(e) | StmtKind::ComptimeIf(e) => self.desugar_expr(e),
+            StmtKind::NamedArg { name, value } => {
+                self.desugar_expr(name);
+                self.desugar_expr(value);
+            }
             StmtKind::Mut { init, .. } => self.desugar_expr(init),
             StmtKind::Let { init, .. } => self.desugar_expr(init),
             StmtKind::MutTuple { init, .. } => self.desugar_expr(init),
@@ -779,6 +783,7 @@ impl Desugarer {
             | ExprKind::Float(..)
             | ExprKind::String(_)
             | ExprKind::Bytes(_)
+            | ExprKind::EmbedFile { .. }
             | ExprKind::Char(_)
             | ExprKind::Bool(_) => true,
             ExprKind::Field { object, .. } => Self::reads_without_effect(object),
@@ -800,7 +805,7 @@ impl Desugarer {
 
         // G4: `T.SIZE` and `T.SIZE_BITS` on a `@binary` struct are numbers the
         // layout already decided.
-        if let ExprKind::Field { object, field } = &expr.kind {
+        if let ExprKind::Field { object, field, .. } = &expr.kind {
             let bits = object.name().and_then(|n| self.binary_sizes.get(n).copied());
             let value = match (bits, field.as_str()) {
                 (Some(bits), "SIZE") => Some(bits.div_ceil(8)),
@@ -918,7 +923,12 @@ impl Desugarer {
                 self.desugar_expr(&mut clause.body);
             }
             ExprKind::IsPresent { expr: e, .. } => self.desugar_expr(e),
-            ExprKind::Unwrap { expr: e, .. } => self.desugar_expr(e),
+            ExprKind::Unwrap { expr: e, message, .. } => {
+                self.desugar_expr(e);
+                if let Some(m) = message {
+                    self.desugar_expr(m);
+                }
+            }
             ExprKind::IsPattern { expr, .. } => {
                 self.desugar_expr(expr);
             }
@@ -934,12 +944,15 @@ impl Desugarer {
                     self.desugar_expr(e);
                 }
             }
-            ExprKind::StructLit { fields, spread, .. } => {
+            ExprKind::StructLit { fields, spread, comptime_fields, .. } => {
                 for field in fields {
                     self.desugar_expr(&mut field.value);
                 }
                 if let Some(s) = spread {
                     self.desugar_expr(s);
+                }
+                for s in comptime_fields {
+                    self.desugar_stmt(s);
                 }
             }
             ExprKind::Array(elems) => {
@@ -1016,9 +1029,10 @@ impl Desugarer {
             | ExprKind::Float(_, _)
             | ExprKind::Char(_)
             | ExprKind::Bool(_)
-            | ExprKind::Ident(_) | ExprKind::GenericName { .. }
+            | ExprKind::Ident(_) | ExprKind::GenericName { .. } | ExprKind::Type(_)
             | ExprKind::None
             | ExprKind::Bytes(_)
+            | ExprKind::EmbedFile { .. }
             => {}
             ExprKind::String(_) | ExprKind::StringInterp(_) => {
                 // String interpolation desugaring handled below

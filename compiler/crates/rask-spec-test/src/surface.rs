@@ -355,6 +355,10 @@ pub fn normalize(ty: &TypeExpr) -> TypeExpr {
         },
         TypeExpr::RawPtr(inner) => TypeExpr::RawPtr(boxed(inner)),
         TypeExpr::Any(inner) => TypeExpr::Any(boxed(inner)),
+        // Only a compiler pass writes one; a spec block never parses to it.
+        TypeExpr::Declared { name, args, .. } => {
+            normalize(&TypeExpr::Named { path: vec![name.clone()], args: args.clone() })
+        }
         TypeExpr::Int(_) | TypeExpr::Unit | TypeExpr::NoneType | TypeExpr::NoReturn => ty.clone(),
     }
 }
@@ -383,6 +387,9 @@ pub fn rask_syntax(ty: &TypeExpr) -> String {
         }
         TypeExpr::RawPtr(inner) => format!("*{}", rask_syntax(inner)),
         TypeExpr::Any(inner) => format!("any {}", rask_syntax(inner)),
+        TypeExpr::Declared { name, args, .. } => {
+            rask_syntax(&TypeExpr::Named { path: vec![name.clone()], args: args.clone() })
+        }
     }
 }
 

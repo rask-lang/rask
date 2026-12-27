@@ -471,7 +471,7 @@ fn comptime_cfg_elimination_runs() {
     let _ = std::fs::remove_file(&path);
 }
 
-// CT1: a comptime initializer that overflows is a compile error, so `check` has
+// CT1: a comptime initializer that overflows is a compile error (E0430), so `check` has
 // to run the fold — otherwise it answers "does this compile" with yes for a
 // program `run` refuses, and the interpreter reports the same overflow at
 // runtime under its own code instead of as the compile error it is (#325).
@@ -485,7 +485,7 @@ fn check_reports_a_comptime_overflow() {
     assert!(!output.succeeded(), "a comptime overflow must fail the check");
     let msgs: Vec<&String> = output.diagnostics.iter().map(|d| &d.message).collect();
     assert!(
-        msgs.iter().any(|m| m.contains("integer overflow")),
+        msgs.iter().any(|m| m.contains("overflows `i32`")),
         "the diagnostic should name the overflow: {:?}", msgs,
     );
     let _ = std::fs::remove_file(&path);
@@ -1159,5 +1159,39 @@ fn an_unused_group_member_points_at_the_member() {
     assert_eq!(w[0].fix.as_deref(), Some("remove `Instant` from the braces"));
     let at = &w[0].labels[0].span;
     assert_eq!(&src[at.start..at.end], "Instant");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn stdlib_methods_are_registered_once() {
+    // #1553: the checker collected the stdlib twice, so every bodied stdlib
+    // method was listed twice and a diagnostic offered
+    // "`ensure file.close()` or `ensure file.close()`".
+    let path = tmp_rk(r#"
+        func main() {
+            println("hi")
+        }
+    "#);
+    let output = check_file(path.to_str().unwrap(), &default_config());
+    let result = output.result.expect("expected success");
+    let mut twice = Vec::new();
+    for def in result.typed.types.iter() {
+        let methods = match def {
+            rask_types::TypeDef::Struct { methods, .. }
+            | rask_types::TypeDef::Enum { methods, .. }
+            | rask_types::TypeDef::NominalAlias { methods, .. }
+            | rask_types::TypeDef::Primitive { methods, .. } => methods,
+            _ => continue,
+        };
+        for (i, m) in methods.iter().enumerate() {
+            let again = methods[..i].iter().any(|n| {
+                n.name == m.name && n.self_param == m.self_param && n.params == m.params
+            });
+            if again {
+                twice.push(format!("{}.{}", def.name(), m.name));
+            }
+        }
+    }
+    assert!(twice.is_empty(), "methods registered twice: {twice:?}");
     let _ = std::fs::remove_file(&path);
 }

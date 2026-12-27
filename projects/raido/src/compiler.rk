@@ -159,7 +159,7 @@ extend Compiler {
             LexError as e => return CompileError.LexError(e)
         }
         self.current_line = self.lexer.line
-        return ()
+        return
     }
 
     func expect(self, expected: string) -> void or CompileError {
@@ -317,7 +317,7 @@ extend Compiler {
         //
         // TODO: match self.current to decide which kind of statement
         // Start with just: expression statements (compile_expression + discard result)
-        return ()
+        return
     }
 
     func compile_expression(self, min_bp: i64) -> i64 or CompileError {

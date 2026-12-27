@@ -150,7 +150,7 @@ impl TypeChecker {
                 b.substitute(&|n| {
                     args.iter()
                         .find(|(p, _)| p == n)
-                        .map(|(_, t)| self.types.resolve_type_names(t).to_type_expr())
+                        .map(|(_, t)| self.types.written(t))
                 })
             })
             .collect();
@@ -757,7 +757,7 @@ pub(super) fn interface_error_parts(e: &crate::interfaces::InterfaceError) -> (S
     match e {
         NotSatisfied { ty, interface_name, .. } => (ty.clone(), interface_name.clone()),
         MissingMethod { ty, interface_name, .. } => (ty.clone(), interface_name.clone()),
-        SignatureMismatch { ty, method, .. } => (ty.clone(), method.clone()),
+        SignatureMismatch { ty, interface_name, .. } => (ty.clone(), interface_name.clone()),
         UnknownInterface(name) => (String::from("_"), name.clone()),
     }
 }

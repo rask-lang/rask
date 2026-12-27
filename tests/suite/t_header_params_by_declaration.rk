@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+struct Pair<A, B> {
+    a: A
+    b: B
+}
+
+struct Item {
+    n: i64
+}
+
+extend Pair<i64, Item> {
+    func total(self) -> i64 {
+        return self.a + self.b.n
+    }
+}
+
+struct Holder<Output> {
+    v: Output
+    tag: i64
+}
+
+extend Holder<Output> {
+    func get(take self) -> Output {
+        return self.v
+    }
+}
+
+struct Keep<Duration> {
+    d: Duration
+}
+
+extend Keep<Duration> {
+    func same(self, take other: Duration) -> Duration {
+        return other
+    }
+}
+
+// #2362: a header word that names a type binds nothing; a parameter is one
+// by declaration, whatever it is called.
+test "a concrete header word is the type" {
+    let p = Pair(a: 3, b: Item(n: 4))
+    assert p.total() == 7
+}
+
+test "a parameter with a long name lays out as its argument" {
+    let h = Holder(v: "hi", tag: 9)
+    assert h.tag == 9
+    assert h.get() == "hi"
+}
+
+test "a parameter named like a stdlib type that isn't imported" {
+    let k = Keep(d: "x")
+    assert k.same("y") == "y"
+}

@@ -140,13 +140,23 @@ impl<'a> Instance<'a> {
         if language_pair {
             return None;
         }
+        let recv = self.ty(&target.recv)?;
+        // Through a bound the checker knew the interface, not the conformance,
+        // so whether it is `@builtin` (`Duration + Duration`) is this
+        // instance's receiver's answer.
+        let builtin = target.builtin
+            || self
+                .typed
+                .types
+                .conformance_target(&recv)
+                .is_some_and(|id| self.typed.types.is_builtin_method(id, &method));
         Some(rask_check::OperatorTarget {
-            recv: self.ty(&target.recv)?,
+            recv,
             method,
             operator: target.operator.clone(),
             rhs: self.operator_rhs(target).or_else(|| target.rhs.clone()),
             applied: target.applied.clone(),
-            builtin: target.builtin,
+            builtin,
         })
     }
 
@@ -258,6 +268,7 @@ pub(crate) fn concretize(ty: &Type, type_args: &[Type], bindings: &HashMap<&str,
             len: len.map_opt(|t| concretize(t, type_args, bindings))?,
         }),
         Type::RawPtr(inner) => Some(Type::RawPtr(Box::new(concretize(inner, type_args, bindings)?))),
+        t @ Type::InterfaceObject { .. } => t.try_map_interface_args(|a| concretize(a, type_args, bindings)),
         Type::Result { ok, err } => Some(Type::Result {
             ok: Box::new(concretize(ok, type_args, bindings)?),
             err: Box::new(concretize(err, type_args, bindings)?),

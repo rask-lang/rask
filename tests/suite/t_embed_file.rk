@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `@embed_file` gives the file as the `string` or `Vec<u8>` its slot asks
+// for, read while compiling, relative to this file's folder when it's
+// compiled on its own (ctrl.comptime/CT40–CT44). #1890.
+
+const SELF: string = comptime {
+    @embed_file("t_embed_file.rk")
+}
+
+func byte_count(data: Vec<u8>) -> usize {
+    return data.len()
+}
+
+test "a module const holds the file's text" {
+    assert SELF.starts_with("// SPDX-License-Identifier")
+    assert SELF.contains("THE END MARKER")
+}
+
+test "the same file as bytes, as text, and as an argument agree" {
+    let raw: Vec<u8> = @embed_file("t_embed_file.rk")
+    let text: string = @embed_file("./t_embed_file.rk")
+    assert raw.len() == text.len()
+    assert byte_count(@embed_file("t_embed_file.rk")) == text.len()
+    assert raw[0] == 47
+}
+
+test "inside a comptime block" {
+    let text: string = comptime {
+        @embed_file("t_embed_file.rk")
+    }
+    assert text == SELF
+}
+
+// THE END MARKER

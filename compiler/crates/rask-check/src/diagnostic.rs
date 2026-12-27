@@ -380,11 +380,27 @@ impl ToDiagnostic for crate::TypeError {
                 };
                 let n = index + 1;
                 let help = match (mode_at(expected), mode_at(found)) {
-                    (Some(ParamMode::Take), _) => format!(
-                        "a `{expected}` hands parameter {n} over, and this function only lends \
-                         it, so nothing would free it. Declare that parameter `take` \
-                         (`|take p: T|` in a closure), or make the slot `{found}`"
-                    ),
+                    (Some(ParamMode::Take), _) => {
+                        // A closure written in the slot takes what the slot
+                        // hands over and can lend it on, so wrapping a
+                        // borrowing function is the fix that needs no edit
+                        // to the function (mem.closures/CP1).
+                        let arity = match expected {
+                            crate::Type::Fn { params, .. } => params.len(),
+                            _ => 0,
+                        };
+                        let names: Vec<String> = (0..arity)
+                            .map(|i| ["a", "b", "c", "d", "e"].get(i).map_or(format!("p{i}"), |s| s.to_string()))
+                            .collect();
+                        let names = names.join(", ");
+                        format!(
+                            "a `{expected}` hands parameter {n} over, and this function only lends \
+                             it, so nothing would free it. Wrap the function in a closure written \
+                             right there, `|{names}| f({names})`: its parameters take what the slot \
+                             hands over and lend it to `f`. Or declare that parameter `take` \
+                             (`|take p: T|` in a closure bound with `let`)"
+                        )
+                    }
                     (_, Some(ParamMode::Take)) => format!(
                         "this function takes ownership of parameter {n}. Through a `{expected}` \
                          the caller would go on using what it gave away; write the slot as \
@@ -515,6 +531,21 @@ impl ToDiagnostic for crate::TypeError {
                     .with_help("a bare name binds the field it names; anything else needs the field's name in front")
                     .with_fix(format!("write `{}({})`", name, example))
                     .with_why("a struct is built and matched by field name, so a position says nothing about which field it means")
+            }
+
+            StructPatternOnBranch { name, scrutinee, fields, span } => {
+                let binder = name.chars().next().map(|c| c.to_ascii_lowercase()).unwrap_or('v');
+                let reads = if fields.is_empty() {
+                    String::new()
+                } else {
+                    let list = fields.iter().map(|f| format!("{binder}.{f}")).collect::<Vec<_>>().join(", ");
+                    format!(", then read {list}")
+                };
+                Diagnostic::error(format!("`{}(…)` takes a `{}` apart, and this value is a `{}`", name, name, scrutinee))
+                    .with_code("E0420")
+                    .with_primary(*span, format!("the value may hold another branch than `{}`", name))
+                    .with_fix(format!("test the branch and bind it with `{name} as {binder}`{reads}"))
+                    .with_why("a struct's pattern takes a struct apart; a two-branch value is a choice between types, and a type pattern is what picks the branch (type.errors/ER23, ER27)")
             }
 
             NotCallable { ty, span } => {
@@ -2168,7 +2199,7 @@ impl ToDiagnostic for crate::TypeError {
                 "change the use in the body that expects `{used_as}`, or walk a source that yields `{used_as}`"
             )),
 
-            NotIterable { found, span } => {
+            NotIterable { found, channel_end, span } => {
                 let ty = found.to_string();
                 let mut diag = Diagnostic::error(format!("`{}` can't be iterated", ty))
                     .with_code("E0827")
@@ -2185,17 +2216,14 @@ impl ToDiagnostic for crate::TypeError {
                     "i8" | "i16" | "i32" | "i64" | "i128"
                         | "u8" | "u16" | "u32" | "u64" | "u128"
                 );
-                // A channel end has no elements to walk — you ask it for the
-                // next value, and it tells you when the channel closed.
-                let is_channel_end = ty.starts_with("Receiver<")
-                    || ty.starts_with("Sender<")
-                    || ty.starts_with("Channel<");
                 diag = match ty.as_str() {
                     // A string is a sequence, just not of itself.
                     "string" => diag.with_fix("ask for the elements: `for c in s.chars()`"),
                     // A count in the iterator position wants the range it counts.
                     _ if is_number => diag.with_fix("count with a range: `for i in 0..n`"),
-                    _ if is_channel_end => diag.with_fix(
+                    // A channel end has no elements to walk: you ask it for
+                    // the next value, and it tells you when the channel closed.
+                    _ if *channel_end => diag.with_fix(
                         "receive in a loop and stop on the error branch: `loop { let r = rx.receive(); if r? as v { use(v) } else { break } }`",
                     ),
                     _ => diag.with_fix(format!(
@@ -2284,6 +2312,19 @@ impl ToDiagnostic for crate::TypeError {
                     member, member
                 ))
                 .with_why("`Error` is the interface every error type implements, and `any Error` is the erased form holding one. Neither has variants of its own — the variants belong to the concrete error enum")
+            }
+
+            InterfaceCalled { name, span } => {
+                let fix = if name == "Error" {
+                    "declare the error you mean and return that: `enum TooBig { Over(i32) }`, then `return TooBig.Over(n)`".to_string()
+                } else {
+                    format!("build a type that implements `{name}` and use that: `Thing implements {name} {{ … }}`, then `Thing(…)`")
+                };
+                Diagnostic::error(format!("`{name}` is an interface, so it can't be built"))
+                    .with_code("E0867")
+                    .with_primary(*span, "an interface isn't a constructor")
+                    .with_fix(fix)
+                    .with_why("an interface lists methods a type has; it has no fields and no constructor of its own. A value of an interface type is always a value of some type that implements it")
             }
 
             InterfaceObjectGenericMethod { interface_name, method, span } => {
@@ -2544,12 +2585,12 @@ impl ToDiagnostic for crate::TypeError {
                     Ctx::CopyBound => d
                         .with_fix("pass a type that copies (numbers, `bool`, `char`, `string`, an enum without payloads, or a type declared `@copies`), or have the function `take` its argument instead of requiring `Copy`")
                         .with_why("a struct or an enum with payloads copies only when it is declared `@copies`, and a tuple or array never does; `T: Copy` is what lets a function keep a copy of a value it only borrowed [mem.value/VS5]"),
-                    Ctx::InterfaceObjectCast => d
+                    Ctx::Boxing => d
                         .with_fix(format!(
                             "implement the interface before boxing:\n    {} implements {} {{ … }}",
                             ty, interface_name
                         ))
-                        .with_why("`as any Interface` builds a vtable from the concrete type's methods, so every method the interface declares has to be there [type.generics/G7]"),
+                        .with_why("a value boxed as `any Interface` carries a vtable built from its own type's methods, so its type has to implement the interface [type.generics/G7]"),
                 }
             }
 
@@ -2939,6 +2980,49 @@ impl ToDiagnostic for crate::TypeError {
             .with_fix(format!("write `{name}: {ty} as {name}`"))
             .with_why("a type pattern binds a name only when it says `as name`"),
 
+            FormatSpecNeedsNumber { spec, wants, ty, span } => Diagnostic::error(format!(
+                "`{{:{spec}}}` needs {wants}, found `{ty}`"
+            ))
+            .with_code("E0429")
+            .with_primary(*span, format!("this is a `{ty}`"))
+            .with_help("drop the spec to print the value as it is, or format a number")
+            .with_why("hex, binary, octal and scientific write a number's digits; other values have none to write [std.fmt/CM3]"),
+
+            ConstantOverflow { value, ty, min, max, span } => {
+                let (comes_to, it, holds) = match value {
+                    Some(v) => (format!(": it comes to {v}"), v.clone(), v.clone()),
+                    None => (String::new(), "the result".to_string(), "it".to_string()),
+                };
+                Diagnostic::error(format!("this arithmetic overflows `{ty}`{comes_to}"))
+                    .with_code("E0430")
+                    .with_primary(*span, format!("{it} doesn't fit in `{ty}`"))
+                    .with_why(format!(
+                        "`{ty}` holds {min} through {max}; every operand here is a literal, so the \
+                         overflow is known now and would only panic later [type.overflow/CT1]"
+                    ))
+                    .with_help(format!(
+                        "use a type that holds {holds}, or wrap on purpose with `.wrapping_add()` and friends"
+                    ))
+            }
+
+            EmptyRangePattern { start, end, span } => Diagnostic::error(format!(
+                "`{start}..={end}` matches nothing"
+            ))
+            .with_code("E0431")
+            .with_primary(*span, "the start is above the end")
+            .with_help(format!("write it low to high: `{end}..={start}`"))
+            .with_why("a range pattern matches the values from its start up to its end, so this arm could never run"),
+
+            TypeNameAsValue { name, span } => Diagnostic::error(format!(
+                "`{name}` is a type, not a value"
+            ))
+            .with_code("E0428")
+            .with_primary(*span, "a type name used as a value")
+            .with_help(format!(
+                "build one with `{name}(…)`, or call one of its functions: `{name}.new()`"
+            ))
+            .with_why("a type's name is a receiver or a constructor; it has no value of its own"),
+
             UnknownContext { name, span } => {
                 Diagnostic::error(format!("unknown context `{}` in `using` block", name))
                     .with_code("E0342")
@@ -3022,13 +3106,32 @@ impl ToDiagnostic for crate::TypeError {
                     )
             }
 
-            PrivateFieldAccess { ty, field, span } => {
+            FieldNotVisible { ty, field, declared_by: None, span } => {
                 Diagnostic::error(format!("field `{}` on `{}` is private", field, ty))
                     .with_code("E0396")
-                    .with_primary(*span, "private field")
-                    .with_help("private fields can only be accessed inside extend blocks for this type")
-                    .with_fix("use a public method to access this field")
-                    .with_why("private fields restrict access to the type's own extend blocks (V5)")
+                    .with_primary(*span, format!("reached from outside the methods `{}`'s own package gives it", ty))
+                    .with_fix("use a method of the type, or `..` in a pattern")
+                    .with_why(
+                        "`private` keeps a field to the type's own `extend` blocks, in the \
+                         package that declared it, so the type can hold its invariants \
+                         [type.structs/S4]",
+                    )
+            }
+
+            FieldNotVisible { ty, field, declared_by: Some(owner), span } => {
+                Diagnostic::error(format!("field `{}` on `{}` is not public", field, ty))
+                    .with_code("E0396")
+                    .with_primary(*span, format!("internal to {}", owner))
+                    .with_fix(format!(
+                        "use a public method of `{}`, or mark the field `public` where it is declared",
+                        ty
+                    ))
+                    .with_why(
+                        "a field declared without `public` belongs to the package that declared \
+                         it. Building, reading or matching on it from another package would let \
+                         that package depend on a layout its author never promised \
+                         [type.structs/S4]",
+                    )
             }
 
             PrimitiveTypeCalled { target, from, conversion, value, span } => {
@@ -3421,6 +3524,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix("remove `try`")
                     .with_why("cleanup runs at scope exit, after the function has already decided what it returns — an error raised there has nowhere to go, so ensure ignores it by default and `else |e|` is how you see it [ctrl.ensure/ER3-ER4]")
             }
+            TryInUnwrapMessage { span } => {
+                Diagnostic::error("`try` can't be used inside an unwrap message")
+                    .with_code("E0853")
+                    .with_primary(*span, "this would return early instead of panicking")
+                    .with_help("work the value out before the line, or drop the `try`: `let why = try reason()` then `x! \"lookup failed: {why}\"`")
+                    .with_fix("bind the value first")
+                    .with_why("the message is built only when the `!` fails, on the way to a panic; a `try` that fails there would return from the function instead, so the force would quietly stop being one [type.errors/ER15]")
+            }
             TypeTestOnOptional { shown, binding, span } => {
                 let fix = match binding {
                     Some(n) => format!("{shown}? as {n}"),
@@ -3650,10 +3761,19 @@ impl ToDiagnostic for crate::TypeError {
                     .with_fix("drop one of them")
                     .with_why("each field takes exactly one value; with two, one of them is never stored")
             }
-            PatternVariantMismatch { pattern, scrutinee, variants, span } => {
+            PatternVariantMismatch { pattern, scrutinee, variants, namesake, span } => {
                 let diag = Diagnostic::error(format!("pattern `{}` can't match a `{}`", pattern, scrutinee))
                     .with_code("E0954")
                     .with_why("a pattern is checked against the type of the value it matches; one naming another type's variant, or a variant that doesn't exist, would never match");
+                if *namesake {
+                    return diag
+                        .with_primary(*span, format!("this names a different type that is also called `{}`", scrutinee))
+                        .with_fix(format!(
+                            "two types are called `{}` here (usually the program's own and the standard \
+                             library's); rename the program's so they stop sharing a name",
+                            scrutinee
+                        ));
+                }
                 if scrutinee.is_option() {
                     diag.with_primary(*span, format!("`{}` is an optional, not an enum", scrutinee))
                         .with_fix("bind the payload with `if x? as v { … }`, or test for it with `x?`")
@@ -3885,6 +4005,59 @@ impl ToDiagnostic for crate::TypeError {
                          reinterpretation, which is unsafe [type.primitives/CV1–CV4, \
                          mem.unsafe]",
                     )
+            }
+            EmbedFileUnreadable { path, reason, span } => {
+                Diagnostic::error(format!("can't embed `{path}`"))
+                    .with_code("E0801")
+                    .with_primary(*span, reason.clone())
+                    .with_why(
+                        "`@embed_file` reads the file while compiling; its path is relative to the \
+                         package root and stays inside it, and the file is at most 16 MB \
+                         [ctrl.comptime/CT41, CT44]",
+                    )
+            }
+            EmbedFileNeedsType { found, span } => {
+                let label = match found {
+                    Some(ty) => format!("this goes into `{ty}`, which is neither"),
+                    None => "nothing here says whether it's text or bytes".to_string(),
+                };
+                let fix = "let data: string = @embed_file(\"…\")".to_string();
+                Diagnostic::error("`@embed_file` needs a `string` or `Vec<u8>` slot")
+                    .with_code("E0803")
+                    .with_primary(*span, label)
+                    .with_why(
+                        "the file is text or bytes, and only the type of the place it goes says \
+                         which [ctrl.comptime/CT42]",
+                    )
+                    .with_help(format!("give it a type:\n  {fix}\nor `Vec<u8>` for the raw bytes"))
+            }
+            EmbedFileNotUtf8 { path, offset, span } => {
+                Diagnostic::error(format!("`{path}` isn't UTF-8, so it can't be a `string`"))
+                    .with_code("E0804")
+                    .with_primary(*span, format!("invalid UTF-8 at byte {offset}"))
+                    .with_why("a `string` holds UTF-8 text [ctrl.comptime/CT42]")
+                    .with_help("embed it as bytes: give the slot the type `Vec<u8>`")
+            }
+            TypeParamCast { param, could_be, target_name: n, span } => {
+                let (label, why) = match could_be {
+                    Some(ty) => (
+                        format!("`{param}` could be `{ty}`, which `as` can't turn into `{n}` without loss"),
+                        "`as` only permits lossless conversion, and in a generic function it has to be \
+                         lossless for every type the bound lets in [type.primitives/CV1]",
+                    ),
+                    None => (
+                        format!("`{param}` may not be a number, so `as {n}` has nothing to convert"),
+                        "`as` converts between numbers; a bound of `Integer` or `Float` is what makes \
+                         `{param}` one [type.primitives/CV1]",
+                    ),
+                };
+                let fix = format!("x.to<{n}>()!   // asserts it fits");
+                Diagnostic::error(label.clone())
+                    .with_code("E0812")
+                    .with_primary(*span, label)
+                    .with_why(why.replace("{param}", param))
+                    .with_help(format!("use an explicit conversion:\n  {fix}"))
+                    .with_fix(fix)
             }
             InvalidConvert { message, span } => {
                 Diagnostic::error(message.clone())
@@ -4120,6 +4293,22 @@ impl ToDiagnostic for crate::TypeError {
                          hold one [type.sequence/SEQ39]"
                             .to_string(),
                         Some("materialize it first: `seq.to_vec()[i]`".to_string()),
+                    ),
+                    K::NoIndex { underlying: Some(under) } => (
+                        format!("cannot index `{}`", container),
+                        format!(
+                            "`{}` is its own type, not a `{}`: a nominal type keeps none of its \
+                             underlying type's operators, `[…]` included [type.aliases/T10]",
+                            container, under
+                        ),
+                        Some("index the value inside: `x.value[i]`".to_string()),
+                    ),
+                    K::NoIndex { underlying: None } => (
+                        format!("cannot index `{}`", container),
+                        "`[…]` reads a position of a `Vec`, an array, a string or `bytes`, \
+                         or a key of a `Map`; nothing else has an index [type.operators/IX1]"
+                            .to_string(),
+                        None,
                     ),
                 };
                 let mut diag = Diagnostic::error(label.clone())

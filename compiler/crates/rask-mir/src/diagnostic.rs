@@ -894,7 +894,15 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_primary(self.span, label)
                     .with_secondary(*declared_at, format!("`{}` is declared as a {}", name, how))
                     .with_fix(if *of_closure {
-                        format!("take it: `|take {}: …|` — then the caller can see it goes", name)
+                        // An unmarked parameter already takes when the slot
+                        // the closure fills takes it (mem.closures/CP1), so a
+                        // borrowed one here sits in a slot that lends: `take`
+                        // wouldn't fit it. Only a closure bound to a name
+                        // picks its own modes.
+                        format!(
+                            "hand over a copy: `{n}.clone()` — the slot this closure fills lends `{n}`. A closure bound with `let` can take it instead: `|take {n}: …|`",
+                            n = name
+                        )
                     } else {
                         format!("take it: `take {}: …` in the signature — then the caller can see it goes", name)
                     })
@@ -953,6 +961,35 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                     .with_secondary(*moved_at, "value moved here")
                     .with_note(note)
                     .with_help(help)
+            }
+
+            // A move at or after the use can only reach it round a loop: the
+            // first pass is fine, the second finds the value gone. Capturing
+            // in a closure or `spawn` is a use like any other.
+            UseAfterMaybeMove { name, moved_at, .. }
+                if moved_at.file_id == self.span.file_id && moved_at.start >= self.span.start =>
+            {
+                let label = if moved_at.start == self.span.start {
+                    "moved here on one pass, then used here on the next".to_string()
+                } else {
+                    "used here on the next pass".to_string()
+                };
+                let mut d = Diagnostic::error(format!("use of maybe-moved value: `{}`", name))
+                    .with_code("E0813")
+                    .with_primary(self.span, label)
+                    .with_note(format!(
+                        "the loop moves `{}` on one pass, so the pass after it finds nothing there",
+                        name
+                    ))
+                    .with_help(format!(
+                        "give each pass its own copy: `let mine = {}.clone()` inside the loop, \
+                         then use `mine`",
+                        name
+                    ));
+                if moved_at.start != self.span.start {
+                    d = d.with_secondary(*moved_at, "moved here, later in the loop");
+                }
+                d
             }
 
             UseAfterMaybeMove { name, moved_at, reason } => {

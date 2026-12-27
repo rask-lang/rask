@@ -746,7 +746,7 @@ func collect_fetch_items(graph: DepGraph, cache_dir: string) -> Vec<FetchItem> {
 }
 
 func verify_checksum(data: string, expected: string, pkg_name: string) -> void or RegistryError {
-    if expected.is_empty() { return () }
+    if expected.is_empty() { return }
     // Simple hash: sum all bytes mod 2^32 (real impl would SHA-256)
     mut hash: i64 = 0
     for ch in data.chars() {
@@ -756,7 +756,7 @@ func verify_checksum(data: string, expected: string, pkg_name: string) -> void o
     if got != expected {
         return RegistryError.ChecksumMismatch(pkg_name, expected, got)
     }
-    return ()
+    return
 }
 
 // Task outcome carried over the result channel. Channels carry a plain value,
@@ -774,7 +774,7 @@ func fetch_packages(graph: DepGraph, registry: any Registry, cache_dir: string) 
     mut items = collect_fetch_items(graph, cache_dir)
     if items.is_empty() {
         println("All packages cached")
-        return ()
+        return
     }
 
     println("Fetching {items.len()} packages...")
@@ -830,7 +830,7 @@ func fetch_packages(graph: DepGraph, registry: any Registry, cache_dir: string) 
         println("Fetched {fetched} packages")
     }
 
-    return ()
+    return
 }
 
 func fetch_one(item: FetchItem, registry: any Registry) -> string or FetchError {
@@ -900,7 +900,7 @@ func write_lockfile(graph: DepGraph, path: string) -> void or FetchError {
         return FetchError.Io(IoErrorMsg.Msg("cannot rename lock file: {e.message()}"))
     }
 
-    return ()
+    return
 }
 
 func read_lockfile(path: string) -> Map<string, LockedPackage> or FetchError {
@@ -1179,7 +1179,7 @@ func run(args: CliArgs) -> void or FetchError {
         }
     }
 
-    return ()
+    return
 }
 
 func main() {

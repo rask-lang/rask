@@ -132,11 +132,16 @@ pub struct Monomorphizer<'a> {
     /// The key `hash`/`eq` each map-building call needs (`note_map_key_fns`).
     pub map_key_fns: HashMap<NodeId, crate::MapKeyFns>,
     /// The field defaults each decoded struct calls (`note_decode_defaults`).
-    pub decode_defaults: HashMap<(String, String), String>,
+    pub decode_defaults: HashMap<(rask_layout::LayoutKey, String), String>,
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
     pub claim_generators: HashMap<String, String>,
     /// Type -> how it decodes through its own `decode` (`queue_decode_defaults`).
     pub custom_decodes: HashMap<String, crate::CustomDecodeFn>,
+    /// Each generic instance a decode builds (`queue_decode_defaults`). The
+    /// decoder fills `Outer<string>`'s `kids: Vec<Pair<T>>` with
+    /// `Pair<string>`s that no expression names, so nothing else would give
+    /// that instance a layout.
+    pub decoded_instances: Vec<(rask_types::TypeId, Vec<Type>)>,
     /// Type -> its `__encode_json` (`queue_custom_encodes`).
     pub custom_encodes: HashMap<String, String>,
     /// Node ids handed out to instantiated copies. Starts above every id the
@@ -164,23 +169,30 @@ pub struct Monomorphizer<'a> {
     interface_methods: HashMap<String, Vec<String>>,
     /// Expression NodeId → interface name, for implicit TR5 coercion sites (a value
     /// passed where `any Interface` is expected, with no written-out cast).
-    interface_coercions: HashMap<NodeId, String>,
+    interface_coercions: HashMap<NodeId, rask_check::BoxedAs>,
     /// All declarations, for roots that don't come from a function body
     /// (module-level `const` initializers).
     decls: &'a [Decl],
     /// Every vtable a box site needs (`mark_boxed`).
-    pub vtables: HashMap<(Type, String), crate::VTable>,
+    pub vtables: HashMap<(Type, rask_check::BoxedAs), crate::VTable>,
 }
 
 use crate::symbols::MethodOwner;
 
 /// The owner an `extend` header writes: `extend One<A, B>` gives `One` with
 /// `["A", "B"]`, and `extend Wrap<Wrap<U>>` gives `Wrap` with `["U"]`, the
-/// names a call binds. `None` when the header carries no arguments.
-fn header_owner(target: &TypeExpr) -> Option<MethodOwner> {
+/// names a call binds. `None` when the header binds nothing.
+///
+/// Only the words the resolver found to be the block's parameters
+/// (`header_params`) bind: in `extend Pair<i64, Item>`, `i64` is the type it
+/// says, not a parameter.
+fn header_owner(target: &TypeExpr, header_params: Option<&[String]>) -> Option<MethodOwner> {
     let mut params: Vec<String> = Vec::new();
     for arg in target.args() {
         rask_check::header_pattern_names(&arg, &mut params);
+    }
+    if let Some(declared) = header_params {
+        params.retain(|p| declared.contains(p));
     }
     if params.is_empty() || target.name().is_none() {
         return None;
@@ -253,7 +265,11 @@ fn register_method(
     // `Wrapper_get` returning a word served `Wrapper<f64>` (which read the
     // double's bits as an integer) and `Wrapper<string>` (which segfaulted on a
     // 16-byte value in an 8-byte return slot) alike (#916).
-    let owner = header_owner(target).or_else(|| {
+    let header_params = match &parent_decl.kind {
+        DeclKind::Impl(i) => i.header_params.as_deref(),
+        _ => None,
+    };
+    let owner = header_owner(target, header_params).or_else(|| {
         owner_params
             .get(&type_name)
             .filter(|params| !params.is_empty())
@@ -424,6 +440,7 @@ impl<'a> Monomorphizer<'a> {
             decode_defaults: HashMap::new(),
             claim_generators: HashMap::new(),
             custom_decodes: HashMap::new(),
+            decoded_instances: Vec::new(),
             custom_encodes: HashMap::new(),
             in_test_body: false,
             records: crate::InstanceCalls::default(),
@@ -524,7 +541,7 @@ impl<'a> Monomorphizer<'a> {
     }
 
     /// Record implicit interface-coercion sites (TR5) from the type checker.
-    pub fn set_interface_coercions(&mut self, coercions: &HashMap<NodeId, String>) {
+    pub fn set_interface_coercions(&mut self, coercions: &HashMap<NodeId, rask_check::BoxedAs>) {
         self.interface_coercions = coercions.clone();
     }
 
@@ -532,21 +549,23 @@ impl<'a> Monomorphizer<'a> {
     /// type's own body for each of the interface's methods. An instance of a
     /// type that `needs_instantiation` gets the instance's body:
     /// `io.copy(reader, …)` with a `BufferedReader<Buffer>` needs
-    /// `BufferedReader_read$Buffer`.
-    fn mark_boxed(&mut self, ty: Type, interface_name: &str) {
+    /// `BufferedReader_read$Buffer`. A box made in a package that declares
+    /// the conformance itself runs that package's bodies (XC5).
+    fn mark_boxed(&mut self, ty: Type, boxed: &rask_check::BoxedAs) {
         let Some(typed) = self.typed else { return };
-        let key = (ty, interface_name.to_string());
+        let key = (ty, boxed.clone());
         if self.vtables.contains_key(&key) {
             return;
         }
         let ty = &key.0;
+        let interface_name = boxed.interface.as_str();
         let Some(methods) = self.interface_methods.get(interface_name).cloned() else { return };
         let mut slots = Vec::with_capacity(methods.len());
         for method in methods {
             // No body is left empty, and codegen reports the slot by name.
             let Some(qualified) = typed
                 .types
-                .method_body(ty, &method, None)
+                .boxed_method_body(ty, &method, boxed)
                 .and_then(|decl| self.symbols.by_decl.get(&decl).cloned())
             else {
                 slots.push(crate::VTableSlot { method, symbol: String::new() });
@@ -569,9 +588,9 @@ impl<'a> Monomorphizer<'a> {
     }
 
     /// The vtable for the value at `id`, boxed as `any interface_name`.
-    fn mark_boxed_value(&mut self, id: NodeId, interface_name: &str) {
+    fn mark_boxed_value(&mut self, id: NodeId, boxed: &rask_check::BoxedAs) {
         if let Some(ty) = self.node_type(id) {
-            self.mark_boxed(ty, interface_name);
+            self.mark_boxed(ty, boxed);
         }
     }
 
@@ -900,8 +919,7 @@ impl<'a> Monomorphizer<'a> {
         let mut out = HashMap::new();
         let (Some(typed), DeclKind::Fn(f)) = (self.typed, &original.kind) else { return out };
         let types = &typed.types;
-        let spelled = |ty: &Type| Self::nameable_type(ty, types).unwrap_or_else(|| ty.clone());
-        let arg_of = |name: &str| bindings.iter().find(|b| b.param == name).map(|b| spelled(&b.ty).to_type_expr());
+        let arg_of = |name: &str| bindings.iter().find(|b| b.param == name).map(|b| types.written(&b.ty));
         for tp in &f.type_params {
             let Some(binding) = bindings.iter().find(|b| b.param == tp.name) else { continue };
             let bounds = tp.bound_types();
@@ -1012,6 +1030,14 @@ impl<'a> Monomorphizer<'a> {
             Type::Array { elem, len } => Some(Type::Array {
                 elem: Box::new(Self::nameable_type(elem, types)?),
                 len: len.map_opt(|t| Self::nameable_type(t, types))?,
+            }),
+            // `Wrap<any Shape>` is an instance of its own: the object is two
+            // words where the shared layout's slot is one. Without a name its
+            // methods ran the shared body, whose `self` is a `Wrap<T>`.
+            Type::InterfaceObject { decl, interface_name, args } => Some(Type::InterfaceObject {
+                decl: *decl,
+                interface_name: interface_name.clone(),
+                args: args.iter().map(|a| Self::nameable_type(a, types)).collect::<Option<_>>()?,
             }),
             Type::None | Type::Unit => Some(ty.clone()),
             _ => None,
@@ -1160,11 +1186,11 @@ impl<'a> Monomorphizer<'a> {
         self.queue_decode_defaults(&ok, &mut HashSet::new());
     }
 
-    fn queue_decode_defaults(&mut self, ty: &Type, seen: &mut HashSet<rask_types::TypeId>) {
+    fn queue_decode_defaults(&mut self, ty: &Type, seen: &mut HashSet<Type>) {
         let Some(typed) = self.typed else { return };
         match ty {
             Type::Named(id) => {
-                if !seen.insert(*id) {
+                if !seen.insert(ty.clone()) {
                     return;
                 }
                 // A type that builds itself is built by its `generate`, and
@@ -1202,6 +1228,12 @@ impl<'a> Monomorphizer<'a> {
                         }
                         return;
                     }
+                    // A nominal type is built as its underlying type.
+                    Some(rask_types::TypeDef::NominalAlias { underlying, .. }) => {
+                        let underlying = underlying.clone();
+                        self.queue_decode_defaults(&underlying, seen);
+                        return;
+                    }
                     _ => return,
                 };
                 for (field, field_ty) in fields {
@@ -1211,7 +1243,7 @@ impl<'a> Monomorphizer<'a> {
                     );
                     if self.method_table.contains_key(&method) {
                         self.enqueue(method.clone(), Vec::new());
-                        self.decode_defaults.insert((name.clone(), field.clone()), method);
+                        self.decode_defaults.insert((rask_layout::LayoutKey::of(*id), field.clone()), method);
                     }
                     self.queue_decode_defaults(field_ty, seen);
                 }
@@ -1222,11 +1254,50 @@ impl<'a> Monomorphizer<'a> {
                     self.queue_decode_defaults(&Type::Named(id), seen);
                 }
             }
-            Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
-                for arg in args {
-                    if let rask_types::GenericArg::Type(t) = arg {
-                        self.queue_decode_defaults(t, seen);
+            Type::Generic { base, args } => {
+                if !seen.insert(ty.clone()) {
+                    return;
+                }
+                for rask_types::GenericArg::Type(t) in args {
+                    self.queue_decode_defaults(t, seen);
+                }
+                // A program's generic struct or enum: its fields at these
+                // arguments are built too.
+                let Some(def) = typed.types.get(*base) else { return };
+                let params = def.type_params();
+                if params.is_empty() || params.len() != args.len() || typed.types.declared_by_stdlib(*base) {
+                    return;
+                }
+                let arg_tys: Vec<Type> = args.iter().map(|rask_types::GenericArg::Type(t)| t.as_ref().clone()).collect();
+                let subst: HashMap<String, Type> = params.iter().cloned().zip(arg_tys.iter().cloned()).collect();
+                let held: Vec<Type> = match def {
+                    rask_types::TypeDef::Struct { name, fields, .. } => {
+                        // Each field default at these arguments: the instance's
+                        // own, which the decoder calls for this layout.
+                        let bindings: Vec<TypeBinding> =
+                            params.iter().zip(&arg_tys).map(|(p, t)| TypeBinding::new(p.clone(), t.clone())).collect();
+                        for (field, _) in fields {
+                            let method = format!("{name}_{}", rask_ast::decl::field_attrs::decode_default_method(field));
+                            if self.method_table.contains_key(&method) {
+                                let instance = mangle_name(&method, &bindings, Some(&typed.types));
+                                self.enqueue(method, bindings.clone());
+                                let key = rask_layout::LayoutKey { id: *base, args: arg_tys.clone() };
+                                self.decode_defaults.insert((key, field.clone()), instance);
+                            }
+                        }
+                        fields.iter().map(|(_, t)| t.clone()).collect()
                     }
+                    rask_types::TypeDef::Enum { variants, .. } => variants.iter().flat_map(|(_, p)| p.iter().cloned()).collect(),
+                    _ => return,
+                };
+                self.decoded_instances.push((*base, arg_tys));
+                for t in held {
+                    self.queue_decode_defaults(&rask_check::substitute_type(&t, &subst), seen);
+                }
+            }
+            Type::UnresolvedGeneric { args, .. } => {
+                for rask_types::GenericArg::Type(t) in args {
+                    self.queue_decode_defaults(t, seen);
                 }
             }
             // A claim builds either side of a `T or E`.
@@ -1483,12 +1554,16 @@ impl<'a> Monomorphizer<'a> {
 
     fn visit_stmt(&mut self, stmt: &Stmt) {
         match &stmt.kind {
-            StmtKind::Expr(e) => self.visit_expr(e),
+            StmtKind::Expr(e) | StmtKind::ComptimeIf(e) => self.visit_expr(e),
             StmtKind::Mut { init, .. } | StmtKind::Let { init, .. } => {
                 self.visit_expr(init);
             }
             StmtKind::Assign { target, value, .. } => {
                 self.visit_expr(target);
+                self.visit_expr(value);
+            }
+            StmtKind::NamedArg { name, value } => {
+                self.visit_expr(name);
                 self.visit_expr(value);
             }
             StmtKind::Return(Some(e)) => self.visit_expr(e),
@@ -1566,8 +1641,8 @@ impl<'a> Monomorphizer<'a> {
     fn visit_expr(&mut self, expr: &Expr) {
         // TR5: implicit coercion to `any Interface` (function arg, field, element)
         // with no written-out cast — the checker flags these by NodeId.
-        if let Some(interface_name) = self.interface_coercions.get(&expr.id).cloned() {
-            self.mark_boxed_value(expr.id, &interface_name);
+        if let Some(boxed) = self.interface_coercions.get(&expr.id).cloned() {
+            self.mark_boxed_value(expr.id, &boxed);
         }
         if matches!(expr.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
             self.note_map_key_fns(expr.id);
@@ -1760,7 +1835,7 @@ impl<'a> Monomorphizer<'a> {
                         None => Some(erased.error.clone()),
                     };
                     if let Some(error) = error {
-                        self.mark_boxed(error, &erased.interface);
+                        self.mark_boxed(error, &erased.boxed);
                     }
                 }
                 self.visit_expr(e)
@@ -1775,8 +1850,9 @@ impl<'a> Monomorphizer<'a> {
                 // ER15: `r!` panics *using* the error's `message()`, a body
                 // nothing in the source names (#1009). Only when no custom
                 // message was written: `r! "msg"` says what to print.
-                if message.is_none() {
-                    self.queue_error_messages(e.id);
+                match message {
+                    Some(m) => self.visit_expr(m),
+                    None => self.queue_error_messages(e.id),
                 }
                 self.visit_expr(e)
             }
@@ -1836,10 +1912,10 @@ impl<'a> Monomorphizer<'a> {
             ExprKind::Closure { body, .. } | ExprKind::Spawn { body, .. } => {
                 self.visit_expr(body);
             }
-            ExprKind::Cast { expr: inner, ty } => {
+            ExprKind::Cast { expr: inner, .. } => {
                 // TR5: `value as any Interface` boxes `value` — pull in the vtable's methods.
-                if let TypeExpr::Any(interface) = ty {
-                    self.mark_boxed_value(inner.id, &interface.to_string());
+                if let Some(boxed) = self.typed.and_then(|t| t.interface_casts.get(&expr.id)).cloned() {
+                    self.mark_boxed_value(inner.id, &boxed);
                 }
                 self.visit_expr(inner);
             }
@@ -1882,9 +1958,11 @@ impl<'a> Monomorphizer<'a> {
             ExprKind::Int(..)
             | ExprKind::Float(..)
             | ExprKind::String(_) | ExprKind::StringInterp(_) | ExprKind::Bytes(_)
+            | ExprKind::EmbedFile { .. }
             | ExprKind::Char(_)
             | ExprKind::Bool(_)
-            | ExprKind::None => {}
+            | ExprKind::None
+            | ExprKind::Type(_) => {}
 
             // A bare name that resolves to a function is a reference to it —
             // `http.serve(addr, handle)` passes the handler this way.

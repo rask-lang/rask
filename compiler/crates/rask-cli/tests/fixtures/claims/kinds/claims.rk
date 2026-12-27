@@ -39,3 +39,9 @@ claim never_none(x: u8?) {
 claim small_optional(x: u8?) {
     assert true
 }
+
+// A type that holds itself: its decode shape points back at itself, and the
+// walk ends because a list stops growing with depth (#2371).
+claim nodes_are_small(n: kinds.Node) {
+    assert kinds.count(n) < 4
+}

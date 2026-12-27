@@ -223,7 +223,7 @@ impl Finder<'_, '_> {
 fn place_path(expr: &Expr) -> Option<Vec<String>> {
     match &expr.kind {
         ExprKind::Ident(name) => Some(vec![name.clone()]),
-        ExprKind::Field { object, field } => {
+        ExprKind::Field { object, field, .. } => {
             let mut p = place_path(object)?;
             p.push(field.clone());
             Some(p)

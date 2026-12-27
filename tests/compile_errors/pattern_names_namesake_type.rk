@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A program's `Color` beside the stdlib's `terminal.Color`: a pattern written
+// `Color.Red` names the program's type, so it can't match a `terminal.Color`
+// (#1726). It used to be read as the stdlib's variant and match.
+
+import terminal
+
+enum Color { Green, Red }
+
+func pick(c: terminal.Color) -> i64 {
+    match c {
+        Color.Red => return 1,   // ERROR: the program's `Color`, not the one matched [E0954]
+        _ => return 0,
+    }
+}
+
+func main() {
+    println("{pick(terminal.Color.Red)}")
+}

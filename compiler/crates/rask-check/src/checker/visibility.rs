@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-//! Who may call a method (struct.modules/V1, V2, V5).
+//! Who may call a method (struct.modules/V1, V2, V5) or reach a field by
+//! name (type.structs/S4).
 //!
 //! A `private` method is for its own type's methods. A method without
 //! `public` belongs to the package that declared it, and the stdlib is a
@@ -47,13 +48,10 @@ impl TypeChecker {
     /// Remember a method call for `validate_method_visibility`. A body can be
     /// inferred more than once; the first record stands.
     pub(super) fn note_method_call(&mut self, call: NodeId, span: Span, on_value: bool, on_type: bool) {
-        if self.method_calls.iter().any(|c| c.call == call) {
+        if self.in_derived_body || self.method_calls.iter().any(|c| c.call == call) {
             return;
         }
-        let inside = match self.current_self_type.as_ref().map(|t| self.resolve_named(t)) {
-            Some(Type::Named(id)) | Some(Type::Generic { base: id, .. }) => Some(id),
-            _ => None,
-        };
+        let inside = self.inside_type();
         self.method_calls.push(PlacedCall { call, span, inside, on_value, on_type });
     }
 
@@ -130,9 +128,7 @@ impl TypeChecker {
             let ty = super::receiver_name(&recv, &self.types).unwrap_or_else(|| recv.to_string());
             let declared_by = match access {
                 MethodAccess::Private => None,
-                MethodAccess::Package(TypeOwner::Stdlib) => Some("the standard library".to_string()),
-                MethodAccess::Package(TypeOwner::Package(p)) => Some(format!("package `{p}`")),
-                MethodAccess::Package(TypeOwner::Program) => Some("this program".to_string()),
+                MethodAccess::Package(owner) => Some(owner.describe()),
             };
             self.errors.push(TypeError::MethodNotVisible { ty, method, declared_by, span: placed.span });
         }
@@ -150,5 +146,60 @@ impl TypeChecker {
         let prefix = super::receiver_name(recv, &self.types)?;
         let stub = rask_stdlib::lookup_method(&prefix, method)?;
         (!stub.is_pub).then_some(MethodAccess::Package(TypeOwner::Stdlib))
+    }
+
+    /// Why the code at `span` may not name `field` of struct `type_id`, when
+    /// it may not. `inside` is the type whose methods that code sits in.
+    ///
+    /// A `private` field is for the type's own methods, in the package that
+    /// declared it: another package may extend the type but not reach its
+    /// private fields. A field without `public` is for the declaring package,
+    /// the way a method without `public` is, except to `v.(f.name)`, which
+    /// reads any non-private field (encoding.md).
+    pub(super) fn field_not_visible(
+        &self,
+        type_id: TypeId,
+        field: &str,
+        inside: Option<TypeId>,
+        span: Span,
+    ) -> Option<TypeError> {
+        if self.in_derived_body {
+            return None;
+        }
+        let Some(TypeDef::Struct { name, fields, private_fields, field_decls, .. }) = self.types.get(type_id)
+        else {
+            return None;
+        };
+        let at = fields.iter().position(|(f, _)| f == field)?;
+        let owner = self.types.declared_by(type_id);
+        let declared_by = if private_fields.iter().any(|p| p == field) {
+            // The type's own extend blocks, not one another package wrote.
+            if inside == Some(type_id) && owner == self.owner_of_span(span) {
+                return None;
+            }
+            None
+        } else {
+            if field_decls.get(at).is_none_or(|d| d.is_public) || self.reflected_reads.contains(&span) {
+                return None;
+            }
+            if owner == self.owner_of_span(span) {
+                return None;
+            }
+            Some(owner.describe())
+        };
+        Some(TypeError::FieldNotVisible { ty: name.clone(), field: field.to_string(), declared_by, span })
+    }
+
+    /// The type whose methods the code being checked sits in.
+    pub(super) fn inside_type(&self) -> Option<TypeId> {
+        self.self_type_id(self.current_self_type.as_ref())
+    }
+
+    /// The type a recorded `self` type names.
+    pub(super) fn self_type_id(&self, self_type: Option<&Type>) -> Option<TypeId> {
+        match self_type.map(|t| self.resolve_named(t)) {
+            Some(Type::Named(id)) | Some(Type::Generic { base: id, .. }) => Some(id),
+            _ => None,
+        }
     }
 }

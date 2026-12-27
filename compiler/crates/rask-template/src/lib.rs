@@ -56,24 +56,14 @@ pub fn field_facts(typed: &TypedProgram, mono: &MonoProgram, ty: &Type) -> Optio
     let types = &typed.types;
     let resolved = ty.clone();
     let layout = rask_layout::struct_for(&resolved, &mono.struct_layouts)?;
-    let (declared, subst) = match &resolved {
+    let declared = match &resolved {
         Type::Named(id) | Type::Generic { base: id, .. } => match types.get(*id) {
-            Some(TypeDef::Struct { fields, type_params, .. }) => {
-                let args: Vec<TypeExpr> = match &resolved {
-                    Type::Generic { args, .. } => args
-                        .iter()
-                        .filter_map(|a| match a {
-                            rask_types::GenericArg::Type(t) => Some(rask_check::reflect::type_label(types, t)),
-                        })
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                (Some(fields), type_params.iter().cloned().zip(args).collect::<Vec<_>>())
-            }
-            _ => (None, Vec::new()),
+            Some(TypeDef::Struct { fields, .. }) => Some(fields),
+            _ => None,
         },
-        _ => (None, Vec::new()),
+        _ => None,
     };
+    let subst = rask_check::reflect::instance_subst(types, &resolved);
     let mut ordered: Vec<&rask_layout::FieldLayout> = layout.fields.iter().collect();
     ordered.sort_by_key(|fl| fl.decl_index);
     Some(
@@ -204,6 +194,11 @@ impl Rounds {
     /// The program for this round: what was written, then the copies.
     pub fn program(&self) -> Vec<Decl> {
         self.templates.iter().chain(&self.copies).cloned().collect()
+    }
+
+    /// Every copy of a program template, by declaration id.
+    pub fn copy_ids(&self) -> HashSet<NodeId> {
+        self.copies.iter().map(|d| d.id).collect()
     }
 
     /// Copies of stdlib templates, resolved with the stdlib's bodies and
@@ -441,7 +436,8 @@ struct Expander<'a> {
 /// and a reflect question with one answer (`reflect.name_of<string>()`).
 struct Known<'a> {
     consts: HashMap<String, rask_ast::comptime_if::Fact>,
-    decls: TemplateDecls<'a>,
+    decls: &'a [Decl],
+    typed: &'a TypedProgram,
 }
 
 impl<'a> Known<'a> {
@@ -450,7 +446,7 @@ impl<'a> Known<'a> {
             DeclKind::Const(c) => Some((c.name.as_str(), &c.init, c.ty.as_ref().and_then(|t| t.bare_name()))),
             _ => None,
         }));
-        Known { consts, decls: TemplateDecls { decls: templates, typed } }
+        Known { consts, decls: templates, typed }
     }
 
     fn fact(&self, e: &Expr) -> Option<rask_ast::comptime_if::Fact> {
@@ -458,9 +454,13 @@ impl<'a> Known<'a> {
         use rask_check::reflect::ReflectAnswer;
         match &e.kind {
             ExprKind::Ident(n) => self.consts.get(n).cloned(),
+            ExprKind::Field { object, field, .. } if object.name().is_some() || matches!(object.kind, ExprKind::Field { .. }) => {
+                self.variant(e, field)
+            }
             ExprKind::MethodCall { .. } | ExprKind::Call { .. } => {
-                let (method, args) = self.decls.typed.reflect_call(e)?;
-                match rask_check::reflect::answer(&method, args.first()?, &self.decls) {
+                let (method, args) = self.typed.reflect_call(e)?;
+                let ty = checked_or_written(self.typed, e.id, args.first()?)?;
+                match rask_check::reflect::answer(&self.typed.types, &method, &ty) {
                     ReflectAnswer::Bool(b) => Some(Fact::Bool(b)),
                     ReflectAnswer::Int(n) => Some(Fact::Int(n as i128, None)),
                     ReflectAnswer::Str(s) => Some(Fact::Str(s)),
@@ -472,46 +472,28 @@ impl<'a> Known<'a> {
     }
 }
 
-/// The program's declarations, as reflection asks about them.
-struct TemplateDecls<'a> {
-    decls: &'a [Decl],
-    typed: &'a TypedProgram,
-}
-
-impl TemplateDecls<'_> {
-    fn named(&self, name: &str) -> Option<&Decl> {
-        self.decls.iter().find(|d| d.name() == Some(name))
+impl Known<'_> {
+    /// `WireKind.I64`, or a reflect fact written out as one: a payload-less
+    /// variant of the enum the checker typed the path as.
+    fn variant(&self, e: &Expr, field: &str) -> Option<rask_ast::comptime_if::Fact> {
+        let typed = self.typed;
+        let Some(Type::Named(id)) = typed.node_types.get(&e.id) else { return None };
+        let TypeDef::Enum { name, variants, .. } = typed.types.get(*id)? else { return None };
+        let (_, payload) = variants.iter().find(|(v, _)| v == field)?;
+        payload.is_empty().then(|| rask_ast::comptime_if::Fact::Variant { ty: name.clone(), variant: field.to_string() })
     }
 }
 
-impl rask_check::reflect::ReflectDecls for TemplateDecls<'_> {
-    fn declares_struct(&self, name: &str) -> bool {
-        matches!(self.named(name).map(|d| &d.kind), Some(DeclKind::Struct(_)))
-    }
-    fn declares_enum(&self, name: &str) -> bool {
-        matches!(self.named(name).map(|d| &d.kind), Some(DeclKind::Enum(_)))
-    }
-    fn is_resource(&self, name: &str) -> bool {
-        matches!(self.named(name).map(|d| &d.kind), Some(DeclKind::Struct(s)) if s.attrs.iter().any(|a| a.is("resource")))
-    }
-    fn member_types(&self, name: &str) -> Option<Vec<TypeExpr>> {
-        match self.named(name).map(|d| &d.kind) {
-            Some(DeclKind::Struct(s)) => Some(s.fields.iter().map(|f| f.ty.clone()).collect()),
-            Some(DeclKind::Enum(e)) => {
-                Some(e.variants.iter().flat_map(|v| v.fields.iter().map(|f| f.ty.clone())).collect())
-            }
-            _ => None,
-        }
-    }
-    fn type_params(&self, name: &str) -> Vec<String> {
-        match self.named(name).map(|d| &d.kind) {
-            Some(DeclKind::Struct(s)) => rask_ast::type_params::struct_type_param_names(s),
-            Some(DeclKind::Enum(e)) => rask_ast::type_params::enum_type_param_names(e),
-            _ => Vec::new(),
-        }
-    }
-    fn type_table(&self) -> &rask_check::TypeTable {
-        &self.typed.types
+/// A reflect call's type argument in an expanded copy. The checker's record
+/// for the call, when it names a type outright; else the written argument,
+/// which the expansion has already rewritten to this instance's type
+/// (`T` → `Point`). A generic body checked per instance has no record for
+/// its calls, and a record made in the generic body still says `T`.
+fn checked_or_written(typed: &TypedProgram, call: NodeId, written: &TypeExpr) -> Option<Type> {
+    let recorded = typed.call_type_args.get(&call).and_then(|b| b.first()).map(|b| b.ty.clone());
+    match recorded {
+        Some(t) if !t.has_unsolved_var() && !t.contains(&|t| matches!(t, Type::Error | Type::UnresolvedNamed(_))) => Some(t),
+        _ => rask_check::resolve_type_expr(written, &typed.types).ok(),
     }
 }
 
@@ -555,10 +537,7 @@ impl Expander<'_> {
         let types = &self.typed.types;
         type_args
             .iter()
-            .map(|b| {
-                let named = rask_mono::Monomorphizer::nameable_type(&b.ty, types).unwrap_or_else(|| b.ty.clone());
-                (b.param.clone(), named.to_type_expr())
-            })
+            .map(|b| (b.param.clone(), types.written(&b.ty)))
             .collect()
     }
 
@@ -602,6 +581,7 @@ impl Expander<'_> {
                 where_bounds: Vec::new(),
                 assoc_bindings: Vec::new(),
                 doc: None,
+                header_params: Some(Vec::new()),
             }),
         };
         rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, types: &self.typed.types });
@@ -616,14 +596,7 @@ impl Expander<'_> {
     fn expand(&mut self, template: &Decl, name: &str, type_args: &[TypeBinding]) -> Decl {
         let mut decl = template.clone();
         let DeclKind::Fn(f) = &mut decl.kind else { unreachable!("templates are functions") };
-        let types = &self.typed.types;
-        let written: HashMap<String, TypeExpr> = type_args
-            .iter()
-            .map(|b| {
-                let named = rask_mono::Monomorphizer::nameable_type(&b.ty, types).unwrap_or_else(|| b.ty.clone());
-                (b.param.clone(), named.to_type_expr())
-            })
-            .collect();
+        let written = self.written(type_args);
         let concrete: HashMap<String, Type> = type_args.iter().map(|b| (b.param.clone(), b.ty.clone())).collect();
         f.name = name.to_string();
         f.type_params.clear();
@@ -655,10 +628,15 @@ impl Rewrite for TypeParams<'_> {
                 _ => return None,
             };
             let [arg] = args else { return None };
-            Some(rask_check::reflect::wire_step(self.types, arg, decode))
+            let ty = rask_check::resolve_type_expr(arg, self.types).ok()?;
+            let wire = rask_check::reflect::wire_step(self.types, &ty, decode);
+            Some(self.types.written(&wire))
         });
     }
 
+    /// `T.make()` and `T(…)` name the instance's type by declaration where
+    /// it has one, so a program type and a stdlib type of the same name
+    /// stay apart.
     fn expr(&mut self, e: &mut Expr) {
         match &mut e.kind {
             ExprKind::Ident(n) => {
@@ -666,11 +644,20 @@ impl Rewrite for TypeParams<'_> {
                     e.kind = name_expr(t);
                 }
             }
-            ExprKind::StructLit { name, type_args, .. } => {
+            ExprKind::StructLit { name, type_args, declared, .. } => {
                 if let Some(t) = self.written.get(name.as_str()) {
-                    if let Some(base) = t.name() {
-                        *name = base;
-                        *type_args = t.args().to_vec();
+                    match t {
+                        TypeExpr::Declared { id, name: n, args } => {
+                            *name = n.clone();
+                            *type_args = args.clone();
+                            *declared = Some(*id);
+                        }
+                        _ => {
+                            if let Some(n) = t.name() {
+                                *name = n;
+                                *type_args = t.args().to_vec();
+                            }
+                        }
                     }
                 }
             }
@@ -679,8 +666,12 @@ impl Rewrite for TypeParams<'_> {
     }
 }
 
-/// A type as the expression naming it: `Meters`, or `Wrap<i64>`.
+/// A type as the expression naming it: a declared type by its id, else
+/// `Meters` or `Wrap<i64>` by spelling.
 fn name_expr(t: &TypeExpr) -> ExprKind {
+    if let TypeExpr::Declared { .. } = t {
+        return ExprKind::Type(t.clone());
+    }
     let name = t.name().unwrap_or_else(|| t.source());
     if t.args().is_empty() {
         ExprKind::Ident(name)
@@ -710,9 +701,145 @@ impl Rewrite for Unroll<'_, '_> {
         }
         *b = out;
     }
+
+    /// `T(comptime for f in reflect.fields<T>() { (f.name): v })`: the loops
+    /// written out, each `name: value` entry becoming a field, then the
+    /// defaults for the fields no loop wrote (std.encoding/E26).
+    /// Defaults are filled here, not in desugaring: in a generic function the
+    /// literal's type is only known per instance. With `..base` the spread
+    /// fills the rest instead.
+    ///
+    /// The loop writes what the wire form covers and nothing else, whichever
+    /// package it sits in: a decoder in a library builds a caller's type, and
+    /// a `private` field there takes its default, as decoding gives it
+    /// (E13a). So a loop that writes an excluded field is an error, and so is
+    /// an excluded field with no default to take.
+    fn expr(&mut self, e: &mut Expr) {
+        let ExprKind::StructLit { name, fields, comptime_fields, spread, reflected, .. } = &mut e.kind else { return };
+        if comptime_fields.is_empty() {
+            return;
+        }
+        let mut written = Vec::new();
+        for stmt in comptime_fields.iter() {
+            match self.unrolled(stmt) {
+                Some(stmts) => written.extend(stmts),
+                // A type this declaration can't know yet: the literal
+                // stays as written, for the instance that does.
+                None => return,
+            }
+        }
+        let by_hand = fields.len();
+        self.field_entries(written, fields);
+        comptime_fields.clear();
+        reflected.extend(fields[by_hand..].iter().map(|f| f.name.clone()));
+        let base = name.rsplit('.').next().unwrap_or(name);
+        let Some(DeclKind::Struct(s)) = self.ex.known.decls.iter().find(|d| d.name() == Some(base)).map(|d| &d.kind) else { return };
+        for w in &fields[by_hand..] {
+            let Some(f) = s.fields.iter().find(|f| f.name == w.name) else { continue };
+            if !f.serialized() {
+                self.ex.errors.push(ExpandError {
+                    message: format!(
+                        "a `comptime for` can't write `{base}.{}`: it's {}, and a construction written by a \
+                         `comptime for` writes only the fields encoding covers. Wrap the entry in \
+                         `comptime if f.serialized {{ … }}`; the field then takes its default",
+                        f.name,
+                        excluded_as(f),
+                    ),
+                    span: w.value.span,
+                });
+            }
+        }
+        if spread.is_some() {
+            return;
+        }
+        for f in &s.fields {
+            if fields.iter().any(|w| w.name == f.name) {
+                continue;
+            }
+            // An excluded field takes what decoding would give it: its
+            // `@default(…)`, else its declared default (E13a).
+            let default = if f.serialized() { f.default.as_ref() } else { rask_ast::decl::field_attrs::decode_default(f) };
+            let Some(default) = default else {
+                if !f.serialized() {
+                    self.ex.errors.push(ExpandError {
+                        message: format!(
+                            "`{base}` can't be built by a `comptime for`: its field `{}` is {}, so the loop \
+                             may not write it, and it has no default to take. Give it one \
+                             (`{}: {} = …`) or `@default(…)`",
+                            f.name,
+                            excluded_as(f),
+                            f.name,
+                            f.ty,
+                        ),
+                        span: e.span,
+                    });
+                }
+                continue;
+            };
+            // As desugaring fills one: a `comptime` block, so the constant
+            // folds where it lands.
+            let span = default.span;
+            let block = Stmt { id: NodeId(0), kind: StmtKind::Expr(default.clone()), span };
+            let mut value = Expr { id: NodeId(0), kind: ExprKind::Comptime { body: vec![block] }, span };
+            let mut fresh = Fresh { next: &mut *self.ex.next_id, copied_from: &mut self.ex.copied_from };
+            rewrite::rewrite_expr(&mut value, &mut fresh);
+            fields.push(rask_ast::expr::FieldInit { name: f.name.clone(), value });
+            reflected.push(f.name.clone());
+        }
+    }
+}
+
+/// Why a field is out of the wire form, as an error says it.
+fn excluded_as(f: &rask_ast::decl::Field) -> &'static str {
+    if f.visibility == rask_ast::decl::FieldVisibility::Private { "private" } else { "`@no_serialize`" }
 }
 
 impl Unroll<'_, '_> {
+    /// The fields a written-out `comptime for` in a struct literal gives.
+    fn field_entries(&mut self, stmts: Vec<Stmt>, out: &mut Vec<rask_ast::expr::FieldInit>) {
+        for stmt in stmts {
+            match stmt.kind {
+                StmtKind::NamedArg { name: Expr { kind: ExprKind::String(name), .. }, value } => {
+                    out.push(rask_ast::expr::FieldInit { name, value });
+                }
+                StmtKind::NamedArg { name, .. } => self.ex.errors.push(ExpandError {
+                    message: "a field's name in a `comptime for` has to be known while compiling: \
+                              write a string literal or `(f.name)`"
+                        .to_string(),
+                    span: name.span,
+                }),
+                StmtKind::Expr(Expr { kind: ExprKind::Block(inner), .. }) => self.field_entries(inner, out),
+                StmtKind::ComptimeFor { .. } => match self.unrolled(&stmt) {
+                    Some(inner) => self.field_entries(inner, out),
+                    None => self.ex.errors.push(ExpandError {
+                        message: "this `comptime for` runs over a type not known here".to_string(),
+                        span: stmt.span,
+                    }),
+                },
+                StmtKind::Loop { .. } => self.ex.errors.push(ExpandError {
+                    message: "`break` and `continue` can't skip a field in a struct literal's `comptime for`: \
+                              wrap the entry in `comptime if` instead"
+                        .to_string(),
+                    span: stmt.span,
+                }),
+                StmtKind::ComptimeIf(_) | StmtKind::Expr(Expr { kind: ExprKind::Comptime { .. }, .. }) => {
+                    self.ex.errors.push(ExpandError {
+                        message: "this `comptime if` can't be decided while writing the literal out: \
+                                  its condition has to be a fact about the item, like `f.type_name == \"i64\"`"
+                            .to_string(),
+                        span: stmt.span,
+                    })
+                }
+                _ => self.ex.errors.push(ExpandError {
+                    message: "a struct literal's `comptime for` holds `name: value` entries and \
+                              `comptime if`s around them, nothing else"
+                        .to_string(),
+                    span: stmt.span,
+                }),
+            }
+        }
+    }
+
     /// The statements a `comptime for` stands for, or `None` for any other
     /// statement.
     fn unrolled(&mut self, stmt: &Stmt) -> Option<Vec<Stmt>> {
@@ -782,7 +909,7 @@ impl Unroll<'_, '_> {
         };
         let types = &self.ex.typed.types;
         Some(match method {
-            "params" => rask_check::reflect::params(types, ty).map(|ps| ps.into_iter().map(Item::Param).collect()),
+            "params" => rask_check::reflect::params(types, &checked).map(|ps| ps.into_iter().map(Item::Param).collect()),
             "variants" => variant_facts(types, &checked)
                 .map(|vs| vs.into_iter().map(Item::Variant).collect())
                 .ok_or_else(|| format!("reflect.variants<{}>(): not an enum type", ty.source())),
@@ -936,7 +1063,7 @@ impl Rewrite for PayloadLoops<'_, '_, '_> {
                 out.push(stmt);
                 continue;
             };
-            let over_payload = matches!(&iter.kind, ExprKind::Field { object, field }
+            let over_payload = matches!(&iter.kind, ExprKind::Field { object, field, .. }
                 if field == "fields" && matches!(&object.kind, ExprKind::Ident(n) if n == self.variant));
             if !over_payload {
                 out.push(stmt);
@@ -954,8 +1081,8 @@ impl Rewrite for PayloadLoops<'_, '_, '_> {
 fn wire_kind_expr(kind: rask_check::reflect::WireKind, at: &Expr) -> ExprKind {
     let node = |kind: ExprKind| Box::new(Expr { id: at.id, kind, span: at.span });
     let module = node(ExprKind::Ident("reflect".to_string()));
-    let ty = node(ExprKind::Field { object: module, field: "WireKind".to_string() });
-    ExprKind::Field { object: ty, field: kind.variant().to_string() }
+    let ty = node(ExprKind::Field { object: module, field: "WireKind".to_string(), reflected: false });
+    ExprKind::Field { object: ty, field: kind.variant().to_string(), reflected: false }
 }
 
 /// A payload field as a field of the variant: it has no visibility or wire
@@ -990,14 +1117,7 @@ fn variant_facts(types: &rask_check::TypeTable, ty: &Type) -> Option<Vec<rask_mo
         _ => return None,
     };
     let layout = types.enum_layout(id, &args)?;
-    let subst: Vec<(String, TypeExpr)> = match types.get(id) {
-        Some(TypeDef::Enum { type_params, .. }) if type_params.len() == args.len() => type_params
-            .iter()
-            .cloned()
-            .zip(args.iter().map(|t| rask_check::reflect::type_label(types, t)))
-            .collect(),
-        _ => Vec::new(),
-    };
+    let subst = rask_check::reflect::instance_subst(types, ty);
     Some(rask_mono::reflect::variant_facts(&layout, types, &subst))
 }
 
@@ -1137,12 +1257,12 @@ impl Rewrite for ItemFacts<'_> {
             },
             // `v.(f.name)` is `v.p`.
             ExprKind::DynamicField { object, field_expr } => match (&field_expr.kind, self.it) {
-                (ExprKind::Field { object: item, field }, Item::Field(fact, _)) if self.is_item(item) && field == "name" => {
-                    Some(ExprKind::Field { object: object.clone(), field: fact.name.clone() })
+                (ExprKind::Field { object: item, field, .. }, Item::Field(fact, _)) if self.is_item(item) && field == "name" => {
+                    Some(ExprKind::Field { object: object.clone(), field: fact.name.clone(), reflected: true })
                 }
                 _ => None,
             },
-            ExprKind::Field { object, field } if self.is_item(object) => self.property(field, e),
+            ExprKind::Field { object, field, .. } if self.is_item(object) => self.property(field, e),
             // The item alone, as a value: there isn't one at run time.
             ExprKind::Ident(_) if self.report && !matches!(self.it, Item::Value(_)) && self.is_item(e) => {
                 self.errors.push(ExpandError {
@@ -1154,7 +1274,7 @@ impl Rewrite for ItemFacts<'_> {
                 });
                 None
             }
-            ExprKind::Field { object, field } => self.annotation_read(object, field),
+            ExprKind::Field { object, field, .. } => self.annotation_read(object, field),
             ExprKind::MethodCall { object, method, type_args: Some(args), .. } if self.is_item(object) => {
                 match (method.as_str(), self.it) {
                     ("has", Item::Field(fact, _)) => {
@@ -1162,7 +1282,13 @@ impl Rewrite for ItemFacts<'_> {
                         annotation.map(|a| ExprKind::Bool(fact.attrs.iter().any(|attr| attr.is(a))))
                     }
                     ("is", Item::Param(p)) => {
-                        args.first().map(|t| ExprKind::Bool(rask_check::reflect::param_is(self.types, &p.ty, t)))
+                        args.first().map(|t| {
+                            // A name that resolves to no type is false:
+                            // nothing has a type that doesn't exist.
+                            let is = rask_check::resolve_type_expr(t, self.types)
+                                .is_ok_and(|t| rask_check::reflect::param_is(self.types, &p.ty, &t));
+                            ExprKind::Bool(is)
+                        })
                     }
                     _ => None,
                 }
@@ -1197,13 +1323,7 @@ fn decide_comptime_ifs(stmts: &mut [Stmt], known: &Known) {
     impl Rewrite for Decide<'_, '_> {
         fn body(&mut self, b: &mut Vec<Stmt>) {
             for stmt in b.iter_mut() {
-                // `comptime if` as a statement, or as an expression statement.
-                let body = match &stmt.kind {
-                    StmtKind::Comptime(body) => body,
-                    StmtKind::Expr(Expr { kind: ExprKind::Comptime { body }, .. }) => body,
-                    _ => continue,
-                };
-                let Some((cond, then_branch, else_branch)) = rask_ast::comptime_if::parts(body) else { continue };
+                let Some((cond, then_branch, else_branch)) = rask_ast::comptime_if::parts(stmt) else { continue };
                 let known = self.0;
                 let Some(chosen) = rask_ast::comptime_if::choose(cond, then_branch, else_branch, &mut |e| known.fact(e)) else {
                     continue;
@@ -1232,7 +1352,7 @@ struct DecideValue<'a, 'b>(&'a Known<'b>);
 impl Rewrite for DecideValue<'_, '_> {
     fn expr(&mut self, e: &mut Expr) {
         let ExprKind::Comptime { body } = &e.kind else { return };
-        let Some((cond, then_branch, else_branch)) = rask_ast::comptime_if::parts(body) else { return };
+        let Some((cond, then_branch, else_branch)) = rask_ast::comptime_if::parts_in(body) else { return };
         let known = self.0;
         let Some(chosen) = rask_ast::comptime_if::choose(cond, then_branch, else_branch, &mut |x| known.fact(x)) else {
             return;

@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// An `any I` element lives in its array slot as data pointer plus vtable.
+// Reading `shapes[1]` once took the slot's first word as the object (#1567).
+
+interface Shape {
+    func area(self) -> i64
+}
+
+struct Sq { side: i64 }
+Sq implements Shape {
+    func area(self) -> i64 { return self.side * self.side }
+}
+
+struct Rect { w: i64, h: i64 }
+Rect implements Shape {
+    func area(self) -> i64 { return self.w * self.h }
+}
+
+func build() -> [any Shape; 2] {
+    return [Sq(side: 2) as any Shape, Rect(w: 3, h: 5) as any Shape]
+}
+
+test "index an array of interface objects" {
+    let shapes = build()
+    assert shapes[1].area() == 15
+    assert shapes[0].area() == 4
+}
+
+test "loop over an array of interface objects" {
+    let shapes = build()
+    mut total = 0
+    for s in shapes {
+        total += s.area()
+    }
+    assert total == 19
+}
+
+test "replace an element of an array of interface objects" {
+    mut shapes = build()
+    shapes[0] = Rect(w: 1, h: 7) as any Shape
+    assert shapes[0].area() == 7
+    assert shapes[1].area() == 15
+}

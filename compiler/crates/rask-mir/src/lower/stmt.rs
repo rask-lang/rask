@@ -10,7 +10,6 @@ use crate::{
     FunctionRef, MirOperand, MirRValue, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind,
     MirType,
 };
-use rask_ast::ty::TypeExpr;
 use rask_ast::{
     expr::{Expr, ExprKind, Pattern, PatternKind, UnaryOp},
     stmt::{ForBinding, Stmt, StmtKind, TuplePat},
@@ -40,21 +39,6 @@ impl<'a> MirLowerer<'a> {
         Some(MirType::Tuple(
             parts.iter().map(|p| self.ctx.type_to_mir(p)).collect(),
         ))
-    }
-
-    /// The element type of `m.keys()` / `m.values()` — the map's key or value
-    /// type. Nothing downstream of the call knows it otherwise.
-    fn map_projection_elem_type(&self, iter_expr: &Expr) -> Option<MirType> {
-        let ExprKind::MethodCall { object, method, .. } = &iter_expr.kind else {
-            return None;
-        };
-        let index = match method.as_str() {
-            "keys" => 0,
-            "values" => 1,
-            _ => return None,
-        };
-        let pair = self.map_entry_pair_types(object);
-        pair.get(index).cloned().filter(|t| !matches!(t, MirType::I64))
     }
 
     /// The MIR types of a map's (key, value) pair, for iterating its entries.
@@ -133,7 +117,7 @@ impl<'a> MirLowerer<'a> {
                     _ => None,
                 }
             }
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 let (base, off, oty, _) = self.lower_place_chain(object)?;
                 let (foff, fty, fsize) = self.field_offset_ty_size(&oty, field)?;
                 Some((base, off + foff, fty, fsize))
@@ -315,7 +299,7 @@ impl<'a> MirLowerer<'a> {
     pub(crate) fn peel_field_path(expr: &Expr) -> (&Expr, Vec<&str>) {
         let mut fields = Vec::new();
         let mut base = expr;
-        while let ExprKind::Field { object, field } = &base.kind {
+        while let ExprKind::Field { object, field, .. } = &base.kind {
             fields.push(field.as_str());
             base = object;
         }
@@ -348,7 +332,7 @@ impl<'a> MirLowerer<'a> {
     pub(crate) fn held_name(expr: &Expr) -> String {
         match &expr.kind {
             ExprKind::Index { object, .. } => Self::held_name(object),
-            ExprKind::Field { object, field } => format!("{}.{field}", Self::held_name(object)),
+            ExprKind::Field { object, field, .. } => format!("{}.{field}", Self::held_name(object)),
             // A walk over what a call returned: the loop holds the result.
             ExprKind::Call { func, .. } => format!("{}()", Self::held_name(func)),
             ExprKind::MethodCall { object, method, .. } => format!("{}.{method}()", Self::held_name(object)),
@@ -1357,7 +1341,7 @@ impl<'a> MirLowerer<'a> {
                         }
                     }
                     // Field assignment: obj.field = value → Store at field offset
-                    ExprKind::Field { object, field } => {
+                    ExprKind::Field { object, field, .. } => {
                         // `box.write().field = v`. The receiver is a lock chain,
                         // so lowering it as an ordinary expression takes the
                         // lock and gives it straight back — the store then
@@ -1930,50 +1914,59 @@ impl<'a> MirLowerer<'a> {
                 Ok(())
             }
 
-            // Comptime (compile-time evaluated)
-            StmtKind::Comptime(stmts) => {
+            StmtKind::ComptimeIf(if_expr) => {
                 // A condition the comptime interpreter can't see, because the
                 // fact lives in lowering: `field.has<A>()` inside an unrolled
-                // `comptime for` (type.annotations/AN6). Asked first — the
+                // `comptime for` (type.annotations/AN6). Asked first: the
                 // interpreter would only fail on it.
-                if let Some(taken) = self.try_eval_comptime_if_locally(stmts) {
+                if let Some(taken) = self.try_eval_comptime_if_locally(stmt) {
                     for s in taken {
                         self.lower_stmt(s)?;
                     }
                     return Ok(());
                 }
-                // Settled by the fold: a `comptime if` keeps one branch, a
-                // block of statements already ran.
                 match self.ctx.folded.statements.get(&stmt.id) {
                     Some(super::FoldedStmt::Branch(first)) => {
-                        let taken = rask_ast::comptime_if::parts(stmts)
+                        let taken = rask_ast::comptime_if::parts(stmt)
                             .and_then(|(_, then_branch, else_branch)| {
                                 rask_ast::comptime_if::branch(*first, then_branch, else_branch)
                             })
                             .ok_or_else(|| {
-                            LoweringError::InvalidConstruct("a settled `comptime if` has no branch to keep".to_string())
-                        })?;
+                                LoweringError::InvalidConstruct(
+                                    "a settled `comptime if` has no branch to keep".to_string(),
+                                )
+                            })?;
                         for s in taken {
                             self.lower_stmt(s)?;
                         }
                         Ok(())
                     }
-                    Some(super::FoldedStmt::Ran) => Ok(()),
-                    // Running while compiling: a `comptime if` is an `if`, a
-                    // block is its statements.
-                    None if self.ctx.comptime_inline => self.lower_block(stmts).map(|_| ()),
-                    None => Err(LoweringError::InvalidConstruct(
-                        "a `comptime` statement reached lowering unsettled: its condition depends on \
+                    // Running while compiling: a `comptime if` is an `if`.
+                    _ if self.ctx.comptime_inline => self.lower_expr(if_expr).map(|_| ()),
+                    _ => Err(LoweringError::InvalidConstruct(
+                        "a `comptime if` reached lowering unsettled: its condition depends on \
                          something only an unrolled `comptime for` knows, and that isn't known here"
                             .to_string(),
                     )),
                 }
             }
 
+            // A `comptime { … }` block runs while compiling; the fold ran it.
+            StmtKind::Comptime(stmts) => match self.ctx.folded.statements.get(&stmt.id) {
+                Some(super::FoldedStmt::Ran) => Ok(()),
+                None if self.ctx.comptime_inline => self.lower_block(stmts).map(|_| ()),
+                _ => Err(LoweringError::InvalidConstruct(
+                    "a `comptime` block reached lowering without having run".to_string(),
+                )),
+            },
+
             // Every `comptime for` is written out before lowering, as a
             // plain body per instance (`rask-template`, ctrl.comptime/CT50).
             StmtKind::ComptimeFor { .. } => Err(LoweringError::InvalidConstruct(
                 "internal: a `comptime for` reached lowering without being written out".to_string(),
+            )),
+            StmtKind::NamedArg { .. } => Err(LoweringError::InvalidConstruct(
+                "internal: a `comptime for` field entry reached lowering without being written out".to_string(),
             )),
         }
     }
@@ -2008,44 +2001,22 @@ impl<'a> MirLowerer<'a> {
         result
     }
 
-    /// The declaration's type parameters paired with an instantiation's written
-    /// arguments — `Ring<i64>` on `struct Ring<T>` gives `[("T", i64)]`.
-    ///
-    /// Empty for a type that isn't an instantiation, or when the declaration
-    /// can't be found or takes a different number of parameters. A partial
-    /// mapping would report some fields substituted and some not, which is
-    /// worse than reporting the declared types throughout.
-    fn generic_type_subst(&self, ty: &TypeExpr) -> Vec<(String, TypeExpr)> {
-        use rask_types::TypeDef;
-        let args = ty.args();
-        let Ok(rask_types::Type::Generic { base: id, .. }) = rask_check::resolve_type_expr(ty, self.ctx.type_defs) else {
-            return Vec::new();
-        };
-        let Some(TypeDef::Struct { type_params, .. }) = self.ctx.type_defs.get(id) else {
-            return Vec::new();
-        };
-        if type_params.len() != args.len() {
-            return Vec::new();
-        }
-        type_params.iter().cloned().zip(args.iter().cloned()).collect()
-    }
-
     /// The same field metadata, by type name — shared with the value form in
     /// `expr.rs`, which builds a runtime `Vec<FieldInfo>` out of it.
     pub(super) fn reflect_field_consts(
         &self,
-        ty: &TypeExpr,
+        ty: &rask_types::Type,
     ) -> Result<Vec<super::ReflectFieldConst>, LoweringError> {
         use rask_ast::decl::field_attrs;
 
-        // The written type resolves to a checked one, and the layout is the
-        // one that type is laid out by: an instantiation's own when mono made
-        // one, else the declaration's (#968). The shared layout records a
-        // field's declared type, `Vec<T>` where the instantiation says
-        // `Vec<i64>`, so the arguments are substituted back in below.
-        let checked = rask_check::resolve_type_expr(ty, self.ctx.type_defs).ok();
-        let found = checked.as_ref().and_then(|t| self.ctx.struct_of(t));
-        let type_subst = self.generic_type_subst(ty);
+        // The layout is the one the type is laid out by: an instantiation's
+        // own when mono made one, else the declaration's (#968). The shared
+        // layout records a field's declared type, `Vec<T>` where the
+        // instantiation says `Vec<i64>`, so the arguments are substituted back
+        // in below.
+        let checked = Some(ty);
+        let found = self.ctx.struct_of(ty);
+        let type_subst = rask_check::reflect::instance_subst(self.ctx.type_defs, ty);
 
         let Some((_, layout)) = found else {
             // The uninstantiated generic template gets lowered too (alongside
@@ -2053,14 +2024,14 @@ impl<'a> MirLowerer<'a> {
             // It's never actually run — type.generics/G2 treats an
             // uninstantiated generic body as a template, not code that has to
             // fully resolve — so one of its own parameters unrolls to nothing
-            // instead of hard-erroring the whole compile. A real typo or a
-            // non-struct type still errors.
-            if ty.bare_name().is_some_and(|n| self.ctx.is_own_type_param(n)) {
+            // instead of hard-erroring the whole compile. A non-struct type
+            // still errors.
+            if matches!(ty, rask_types::Type::UnresolvedNamed(n) if self.ctx.is_own_type_param(n)) {
                 return Ok(Vec::new());
             }
             return Err(LoweringError::InvalidConstruct(format!(
                 "reflect.fields<{}>(): not a struct type",
-                ty.source()
+                rask_check::reflect::type_label(self.ctx.type_defs, ty).source()
             )));
         };
 
@@ -2071,7 +2042,7 @@ impl<'a> MirLowerer<'a> {
         // instance keeps when its arguments fit it, `Holder<f64>` — holds a
         // word where the declaration says `T`, and the name read off it was
         // `i64`.
-        let declared_fields = match &checked {
+        let declared_fields = match checked {
             Some(rask_types::Type::Named(id) | rask_types::Type::Generic { base: id, .. }) => {
                 match self.ctx.type_defs.get(*id) {
                     Some(rask_types::TypeDef::Struct { fields, .. }) => Some(fields),
@@ -2120,9 +2091,9 @@ impl<'a> MirLowerer<'a> {
     ///
     /// Returns the taken branch's statements, or `None` when the condition
     /// isn't one of these — the caller then tries the comptime interpreter.
-    fn try_eval_comptime_if_locally<'b>(&mut self, stmts: &'b [Stmt]) -> Option<&'b [Stmt]> {
+    pub(super) fn try_eval_comptime_if_locally<'b>(&mut self, stmt: &'b Stmt) -> Option<&'b [Stmt]> {
         use rask_ast::comptime_if;
-        let (cond, then_branch, else_branch) = comptime_if::parts(stmts)?;
+        let (cond, then_branch, else_branch) = comptime_if::parts(stmt)?;
         comptime_if::choose(cond, then_branch, else_branch, &mut |fact| {
             let answer = match &fact.kind {
                 // A module const with a literal value.
@@ -2142,15 +2113,11 @@ impl<'a> MirLowerer<'a> {
                     {
                         return None;
                     }
-                    let (written, args) = match &fact.kind {
-                        ExprKind::MethodCall { type_args, args, .. } => (type_args.clone(), args),
-                        ExprKind::Call { func, args } => {
-                            (Some(func.written_type_args().to_vec()).filter(|t| !t.is_empty()), args)
-                        }
+                    let args = match &fact.kind {
+                        ExprKind::MethodCall { args, .. } | ExprKind::Call { args, .. } => args,
                         _ => return None,
                     };
-                    let type_args = self.checked_type_args(&written);
-                    self.try_lower_reflect_call(fact.id, &method, &type_args, args).ok()??
+                    self.try_lower_reflect_call(fact.id, &method, args).ok()??
                 }
                 _ => return None,
             };
@@ -2369,7 +2336,7 @@ impl<'a> MirLowerer<'a> {
                     _ => None,
                 })
             }
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 let Some((base, base_ty)) = self.place_addr(object)? else { return Ok(None) };
                 let Some((foff, fty, _)) = self.field_offset_ty_size(&base_ty, field) else { return Ok(None) };
                 let at = self.offset_address(base, MirOperand::Constant(MirConst::Int(foff as i64)));
@@ -2667,7 +2634,7 @@ impl<'a> MirLowerer<'a> {
     pub(super) fn holder_place(&self, expr: &Expr) -> Option<(String, String)> {
         match &expr.kind {
             ExprKind::Ident(name) => self.locals.contains_key(name).then(|| (name.clone(), name.clone())),
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 let (place, root) = self.holder_place(object)?;
                 Some(match &object.kind {
                     ExprKind::Unary { op: UnaryOp::Deref, .. } => (format!("({place}).{field}"), root),
@@ -3663,24 +3630,7 @@ impl<'a> MirLowerer<'a> {
             MirType::Link(node)
         } else {
             self.extract_iterator_elem_type(iter_expr)
-                // `m.keys()` / `m.values()` hand back a Vec of the map's own key
-                // or value type; nothing else in the chain says what that is.
-                .or_else(|| self.map_projection_elem_type(iter_expr))
-                .filter(|t| !matches!(binding, ForBinding::Tuple(_))
-                    || matches!(t, MirType::Tuple(_)))
-                // Destructuring needs the element's real shape: a `Vec<(string,
-                // string)>` element is 32 bytes, and typed as a word the second
-                // field was read 8 bytes in instead of 16.
-                .or_else(|| matches!(binding, ForBinding::Tuple(_))
-                    .then(|| self.vec_tuple_elem_type(iter_expr))
-                    .flatten())
-                // The element type tracked against the binding itself. Every
-                // step above reads the checker's record, and an instantiated
-                // copy has fresh node ids, so inside a generic stdlib method
-                // none of them answer. This one comes off the declared type
-                // string, which mono *did* substitute (#1046).
-                .or_else(|| self.vec_elem_of_expr(iter_expr))
-                // Last: the source collection's own declared element type.
+                // A comptime-built global records what it holds beside its bytes.
                 .or_else(|| self.collection_elem_of_expr(iter_expr))
                 .unwrap_or_else(|| crate::fallback::unknown_type("lower/stmt:for_loop_elem"))
         };
@@ -4943,7 +4893,7 @@ impl MirLowerer<'_> {
 fn same_place(a: &Expr, b: &Expr) -> bool {
     match (&a.kind, &b.kind) {
         (ExprKind::Ident(x), ExprKind::Ident(y)) => x == y,
-        (ExprKind::Field { object: oa, field: fa }, ExprKind::Field { object: ob, field: fb }) => {
+        (ExprKind::Field { object: oa, field: fa, .. }, ExprKind::Field { object: ob, field: fb, .. }) => {
             fa == fb && same_place(oa, ob)
         }
         _ => false,

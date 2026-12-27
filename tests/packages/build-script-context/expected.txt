@@ -1,0 +1,4 @@
+scale 37
+twice 42
+os matches cfg true
+arch matches cfg true

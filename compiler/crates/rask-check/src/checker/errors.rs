@@ -146,6 +146,14 @@ pub enum TypeError {
         fields: Vec<String>,
         span: Span,
     },
+    /// `Circle(r)` on a `Circle or Fail`: the branch has to be tested first.
+    #[error("`{name}(…)` takes a `{name}` apart, and this value is a `{scrutinee}`")]
+    StructPatternOnBranch {
+        name: String,
+        scrutinee: Type,
+        fields: Vec<String>,
+        span: Span,
+    },
     #[error("type {ty} is not callable")]
     NotCallable { ty: Type, span: Span },
     #[error("no such field '{field}' on type {ty}")]
@@ -815,6 +823,8 @@ pub enum TypeError {
     #[error("`{found}` can't be iterated")]
     NotIterable {
         found: Type,
+        /// A channel end: asked for its next value, not walked.
+        channel_end: bool,
         span: Span,
     },
     #[error("{operation} requires `unsafe` block")]
@@ -871,6 +881,15 @@ pub enum TypeError {
     #[error("`Error` is an interface, not an enum — `{member}` is not one of its variants")]
     ErrorInterfaceMember {
         member: String,
+        span: Span,
+    },
+    /// `Named("x")` with `Named` an interface. An interface has no fields
+    /// and no constructor, so there's nothing to build. The checker let it
+    /// through and MIR lowering gave up (`Error("too big")`), or the binding
+    /// came out with no type (#2360).
+    #[error("`{name}` is an interface, so it can't be built")]
+    InterfaceCalled {
+        name: String,
         span: Span,
     },
     /// `match n { 1 => …, 2 => … }` on an integer, with nothing to catch the
@@ -1206,6 +1225,42 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// `{s:x}`: a digit form on something that isn't a number.
+    #[error("`{{:{spec}}}` needs {wants}, found {ty}")]
+    FormatSpecNeedsNumber {
+        spec: String,
+        wants: &'static str,
+        ty: String,
+        span: Span,
+    },
+
+    /// Arithmetic on literals alone whose result doesn't fit its type:
+    /// `const BIG: i8 = 100 + 100` (type.overflow/CT1).
+    #[error("this arithmetic overflows `{ty}`")]
+    ConstantOverflow {
+        /// What it comes to; `None` when that is past 128 bits.
+        value: Option<String>,
+        ty: Type,
+        min: String,
+        max: String,
+        span: Span,
+    },
+
+    /// A range pattern written high to low: `5..=1` matches nothing.
+    #[error("`{start}..={end}` matches nothing")]
+    EmptyRangePattern {
+        start: String,
+        end: String,
+        span: Span,
+    },
+
+    /// A type's name where a value goes: `let w = Point`.
+    #[error("`{name}` is a type, not a value")]
+    TypeNameAsValue {
+        name: String,
+        span: Span,
+    },
+
     #[error("unknown context `{name}` in `using` block")]
     UnknownContext {
         name: String,
@@ -1266,11 +1321,14 @@ pub enum TypeError {
         span: Span,
     },
 
-    /// V5: private field accessed outside extend block
-    #[error("field `{field}` on `{ty}` is private")]
-    PrivateFieldAccess {
+    /// V5, S4: a field reached by name from code that may not see it.
+    /// `declared_by` names the package for a field without `public`; `None`
+    /// is a `private` one.
+    #[error("field `{field}` on `{ty}` is not visible here")]
+    FieldNotVisible {
         ty: String,
         field: String,
+        declared_by: Option<String>,
         span: Span,
     },
 
@@ -1535,6 +1593,11 @@ pub enum TypeError {
         span: Span,
     },
 
+    /// type.errors/ER15: the message of `x! "..."` is built on the panic path,
+    /// so a `try` in it would turn the force into an early return.
+    #[error("`try` can't be used inside an unwrap message")]
+    TryInUnwrapMessage { span: Span },
+
     /// `a is i64 as n` on a plain optional, which `a? as n` spells.
     #[error("a type test on an optional is spelled with `?`")]
     TypeTestOnOptional {
@@ -1730,6 +1793,8 @@ pub enum TypeError {
         pattern: String,
         scrutinee: Type,
         variants: Vec<String>,
+        /// The pattern's qualifier is another type of the scrutinee's name.
+        namesake: bool,
         span: Span,
     },
 
@@ -1850,6 +1915,31 @@ pub enum TypeError {
         target_name: String,
         span: Span,
     },
+
+    /// `x as i128` where `x: T`: `as` must be lossless for every type `T`
+    /// may be (CV1), and `could_be` is one it isn't, or `None` when the
+    /// bound doesn't even make `T` a number.
+    #[error("`as {target_name}` on `{param}` can lose data")]
+    TypeParamCast {
+        param: String,
+        could_be: Option<Type>,
+        target_name: String,
+        span: Span,
+    },
+
+    /// ctrl.comptime/CT40–CT44: the file `@embed_file` names couldn't be read:
+    /// missing, outside the package, or over the size limit.
+    #[error("can't embed `{path}`: {reason}")]
+    EmbedFileUnreadable { path: String, reason: String, span: Span },
+
+    /// `@embed_file` is a `string` or a `Vec<u8>`, and only the slot it fills
+    /// says which. `found` is the slot's type when it has one of its own.
+    #[error("`@embed_file` needs a `string` or `Vec<u8>` slot")]
+    EmbedFileNeedsType { found: Option<Type>, span: Span },
+
+    /// `@embed_file` into a `string` of a file that isn't UTF-8.
+    #[error("`{path}` isn't UTF-8, so it can't be a `string`")]
+    EmbedFileNotUtf8 { path: String, offset: usize, span: Span },
 
     /// type.primitives CV5–CV10: a conversion form applied to the wrong
     /// source/target kind (e.g. `floor` on an integer).
@@ -2106,14 +2196,20 @@ pub enum IndexErrorKind {
     /// A range indexed a Vec or a fixed array. There is no slice type for the
     /// result to have — only a string slices to another string.
     NoSliceType,
+    /// A type with no `[…]` at all: a struct, an enum, a scalar, or a
+    /// nominal type, which inherits nothing from its underlying type
+    /// (type.aliases/T10). Carries the nominal type's underlying type, if
+    /// it is one, so the fix can point at `.value`.
+    NoIndex { underlying: Option<Type> },
 }
 
 /// Where an interface requirement came from — drives the advice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InterfaceBoundContext {
-    /// `value as any Interface` — the box needs a vtable, so the concrete type has
-    /// to have the methods.
-    InterfaceObjectCast,
+    /// A value boxed as `any Interface`, by `as` or by filling a slot of that
+    /// type. The box needs a vtable, so the concrete type has to have the
+    /// methods.
+    Boxing,
     /// `f<T: Interface>(…)` at a call site — the type argument doesn't qualify.
     GenericBound,
     /// The same, for a type argument nobody can declare a conformance on — a
@@ -2179,6 +2275,9 @@ impl TypeError {
     pub fn at(self, span: Span) -> Self {
         match self {
             TypeError::GenericError(msg, _) => TypeError::GenericError(msg, span),
+            TypeError::NoSuchInterface { interface_name, known, .. } => {
+                TypeError::NoSuchInterface { interface_name, known, span }
+            }
             TypeError::TypeArgCount { name, params, expected, found, site, .. } => {
                 TypeError::TypeArgCount { name, params, expected, found, site, span }
             }
@@ -2211,6 +2310,7 @@ impl TypeError {
             | ErrorInterfaceMissing { ty, .. }
             | InfiniteType { ty, .. }
             | IntLiteralOutOfRange { ty, .. }
+            | ConstantOverflow { ty, .. }
             | ValueTooLarge { ty, .. }
             | NoSuchField { ty, .. }
             | NoSuchMethod { ty, .. }
@@ -2259,6 +2359,7 @@ impl TypeError {
             MissingReturn { expected_type, .. } => *expected_type = f(expected_type),
 
             PatternVariantMismatch { scrutinee, .. } => *scrutinee = f(scrutinee),
+            StructPatternOnBranch { scrutinee, .. } => *scrutinee = f(scrutinee),
             TupleArity { tuple, .. } => *tuple = f(tuple),
             RangeNotCountable { ty, .. } => *ty = f(ty),
             ConstantPatternType { ty, .. } => *ty = f(ty),
@@ -2284,11 +2385,13 @@ impl TypeError {
             IndexTypeMismatch { container, found, kind, .. } => {
                 *container = f(container);
                 *found = f(found);
-                if let IndexErrorKind::ExpectedKey(k) = kind {
-                    *k = f(k);
+                match kind {
+                    IndexErrorKind::ExpectedKey(k) | IndexErrorKind::NoIndex { underlying: Some(k) } => *k = f(k),
+                    _ => {}
                 }
             }
 
+            EmbedFileNeedsType { found: Some(ty), .. } => *ty = f(ty),
             InvalidCast { src_ty, dst_ty, .. } => {
                 *src_ty = f(src_ty);
                 *dst_ty = f(dst_ty);
@@ -2420,6 +2523,7 @@ impl TypeError {
             | InterfaceObjectSelfReturn { .. }
             | InterfaceObjectGenericMethod { .. }
             | ErrorInterfaceMember { .. }
+            | InterfaceCalled { .. }
             | MatchNeedsWildcard { .. }
             | BreakValueFromStatementLoop { .. }
             | ComptimeFieldNameNotString { .. }
@@ -2448,12 +2552,16 @@ impl TypeError {
             | UndefinedName { .. }
             | FieldPatternExactType { .. }
             | NameNotBoundByTypePattern { .. }
+            | TypeNameAsValue { .. }
+            | ConstantOverflow { .. }
+            | EmptyRangePattern { .. }
+            | FormatSpecNeedsNumber { .. }
             | UnknownContext { .. }
             | CyclicTypeAlias { .. }
             | CallableFieldNotAMethod { .. }
             | TakeOnCopyType { .. }
             | FieldMethodCollision { .. }
-            | PrivateFieldAccess { .. }
+            | FieldNotVisible { .. }
             | MethodNotVisible { .. }
             | MissingFields { .. }
             | UnionMemberCount { .. }
@@ -2490,11 +2598,16 @@ impl TypeError {
             | ValueTestWithIs { .. }
             | NegatedAbsenceTest { .. }
             | TryInEnsure { .. }
+            | TryInUnwrapMessage { .. }
             | LegacyWrapperConstructor { .. }
             | PrimitiveTypeCalled { .. }
             | HandleLiteral { .. }
             | LegacyWrapperPattern { .. }
             | InvalidConvert { .. }
+            | TypeParamCast { .. }
+            | EmbedFileUnreadable { .. }
+            | EmbedFileNeedsType { found: None, .. }
+            | EmbedFileNotUtf8 { .. }
             | ArrayRepeatCount { .. }
             | AtomicOrderDoesNotFit { .. }
             | FieldGivenTwice { .. }

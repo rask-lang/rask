@@ -29,7 +29,7 @@ impl TypeChecker {
     /// `reflect` answers. A local of the function holds a run-time value:
     /// the interpreter used to read it anyway and native failed in lowering
     /// with a message about the loop (#1881).
-    fn check_unrolled_comptime_if(&mut self, body: &[Stmt]) {
+    pub(super) fn check_unrolled_comptime_if(&mut self, stmt: &Stmt) {
         struct Names<'a>(Vec<&'a Expr>);
         impl<'a> rask_ast::visit::Visit<'a> for Names<'a> {
             fn expr(&mut self, e: &'a Expr) -> bool {
@@ -40,7 +40,7 @@ impl TypeChecker {
                 !matches!(e.kind, ExprKind::Closure { .. })
             }
         }
-        let Some((cond, _, mut rest)) = rask_ast::comptime_if::parts(body) else { return };
+        let Some((cond, _, mut rest)) = rask_ast::comptime_if::parts(stmt) else { return };
         let mut names = Names(Vec::new());
         rask_ast::visit::visit_expr(cond, &mut names);
         while let Some(ExprKind::If { cond, else_branch, .. }) = rest.map(|e| &e.kind) {
@@ -89,7 +89,7 @@ impl TypeChecker {
             | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::U128
             | Type::Isize | Type::Usize | Type::F32 | Type::F64)
         {
-            self.errors.push(TypeError::NotIterable { found: resolved, span });
+            self.errors.push(TypeError::NotIterable { found: resolved, channel_end: false, span });
             return Type::Error;
         }
         if let ContainerElem::Known(elem) = self.container_elem_type(&resolved) {
@@ -322,10 +322,8 @@ impl TypeChecker {
                                 });
                             }
                             Some(super::BindingKind::Param) => {
-                                self.errors.push(TypeError::MutateReadOnlyParam {
-                                    name: root.clone(),
-                                    span: stmt.span,
-                                });
+                                let declared = self.lookup_local(&root).unwrap_or(Type::Error);
+                                self.refuse_param_write(root.clone(), stmt.span, &declared);
                             }
                             Some(super::BindingKind::Bound(from)) => {
                                 self.errors.push(TypeError::MutateBoundName {
@@ -608,7 +606,7 @@ impl TypeChecker {
                 // ER4/ER3: cleanup has no caller to propagate to. Report the
                 // `try` itself, then keep checking — the rest of the body is
                 // still worth type-checking.
-                Self::report_try_in_ensure(body, "inside an `ensure` body", &mut self.errors);
+                Self::report_try_in(body, &|span| TypeError::TryInEnsure { region: "inside an `ensure` body", span }, &mut self.errors);
                 let mut body_ty = None;
                 let outer_floor = self.ensure_floor.replace(self.loop_forms.len());
                 for s in body {
@@ -618,7 +616,7 @@ impl TypeChecker {
                     }
                 }
                 if let Some((name, handler)) = else_handler {
-                    Self::report_try_in_ensure(handler, "in an `ensure` error handler", &mut self.errors);
+                    Self::report_try_in(handler, &|span| TypeError::TryInEnsure { region: "in an `ensure` error handler", span }, &mut self.errors);
                     self.ensure_floor = Some(self.loop_forms.len());
                     // ER2: the handler binds the error branch of whatever the
                     // body's last expression produced. That type is still a
@@ -643,13 +641,28 @@ impl TypeChecker {
                 }
                 self.ensure_floor = outer_floor;
             }
-            StmtKind::Comptime(body) => {
+            StmtKind::ComptimeIf(expr) => {
                 if !self.comptime_for_bindings.is_empty() {
-                    self.check_unrolled_comptime_if(body);
+                    self.check_unrolled_comptime_if(stmt);
                 }
+                self.infer_stmt_expr(expr);
+                self.check_bare_sync_access(expr);
+                self.clear_expression_borrows();
+            }
+            StmtKind::Comptime(body) => {
                 for s in body {
                     self.check_stmt(s);
                 }
+            }
+            // One field of a struct literal's `comptime for` (std.encoding/E26).
+            // Which field is known only once the loop unrolls, so the value is
+            // checked against it on the recheck after template expansion.
+            StmtKind::NamedArg { name, value } => {
+                let name_ty = self.infer_expr(name);
+                if let Err(e) = self.unify(&name_ty, &Type::String, name.span) {
+                    self.errors.push(e);
+                }
+                self.infer_expr(value);
             }
             StmtKind::ComptimeFor { binding, iter, body, .. } => {
                 // CT48–CT54: comptime for loop type checking
@@ -1098,7 +1111,7 @@ impl TypeChecker {
     pub(super) fn sync_source_text(e: &Expr) -> Option<String> {
         match &e.kind {
             ExprKind::Ident(name) => Some(name.clone()),
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 Some(format!("{}.{}", Self::sync_source_text(object)?, field))
             }
             _ => None,
@@ -1212,21 +1225,23 @@ impl TypeChecker {
         }
     }
 
-    /// ER4/ER3: report every `try` that would run in the `ensure`'s own frame.
+    /// Report every `try` that would run in this frame, as `report` words it.
+    /// Used where `try` has nowhere to propagate to: an `ensure` (ER3/ER4)
+    /// and an unwrap message (ER15).
     ///
     /// A closure or `spawn` body nested in here is its own frame with its own
     /// caller, so the walk stops at those. Everything else recurses.
-    fn report_try_in_ensure(
+    pub(super) fn report_try_in(
         body: &[Stmt],
-        region: &'static str,
+        report: &dyn Fn(Span) -> TypeError,
         errors: &mut Vec<TypeError>,
     ) {
         for stmt in body {
-            Self::scan_stmt_for_try(stmt, region, errors);
+            Self::scan_stmt_for_try(stmt, report, errors);
         }
     }
 
-    fn scan_stmt_for_try(stmt: &Stmt, region: &'static str, errors: &mut Vec<TypeError>) {
+    fn scan_stmt_for_try(stmt: &Stmt, report: &dyn Fn(Span) -> TypeError, errors: &mut Vec<TypeError>) {
         use rask_ast::stmt::StmtKind as SK;
         let mut exprs: Vec<&Expr> = Vec::new();
         let mut bodies: Vec<&Vec<Stmt>> = Vec::new();
@@ -1237,7 +1252,7 @@ impl TypeChecker {
                 exprs.push(init);
                 exprs.extend(else_branch.as_deref());
             }
-            SK::Expr(e) => exprs.push(e),
+            SK::Expr(e) | SK::ComptimeIf(e) => exprs.push(e),
             SK::Return(Some(e)) => exprs.push(e),
             SK::Assign { target, value, .. } => {
                 exprs.push(target);
@@ -1261,28 +1276,32 @@ impl TypeChecker {
                 bodies.push(body);
             }
             SK::Break { value, .. } => exprs.extend(value.iter()),
+            SK::NamedArg { name, value } => {
+                exprs.push(name);
+                exprs.push(value);
+            }
             // A nested `ensure` reports against its own region on its own pass.
             SK::Ensure { .. } => {}
             // Nothing to walk: no sub-expression, no body.
             SK::Return(None) | SK::Continue(_) | SK::Discard { .. } => {}
         }
         for e in exprs {
-            Self::scan_expr_for_try(e, region, errors);
+            Self::scan_expr_for_try(e, report, errors);
         }
         for b in bodies {
             for s in b {
-                Self::scan_stmt_for_try(s, region, errors);
+                Self::scan_stmt_for_try(s, report, errors);
             }
         }
     }
 
-    fn scan_expr_for_try(expr: &Expr, region: &'static str, errors: &mut Vec<TypeError>) {
+    pub(super) fn scan_expr_for_try(expr: &Expr, report: &dyn Fn(Span) -> TypeError, errors: &mut Vec<TypeError>) {
         use rask_ast::expr::ExprKind as EK;
         let mut kids: Vec<&Expr> = Vec::new();
         let mut bodies: Vec<&Vec<Stmt>> = Vec::new();
         match &expr.kind {
             EK::Try { .. } => {
-                errors.push(TypeError::TryInEnsure { region, span: expr.span });
+                errors.push(report(expr.span));
                 return;
             }
             // Own frame, own caller — `try` there is the callee's business.
@@ -1302,8 +1321,11 @@ impl TypeChecker {
                 kids.extend(args.iter().map(|a| &a.expr));
             }
             EK::Field { object, .. } | EK::OptionalField { object, .. } => kids.push(object),
+            EK::Unwrap { expr: inner, message, .. } => {
+                kids.push(inner);
+                kids.extend(message.iter().map(|m| m.as_ref()));
+            }
             EK::IsPresent { expr: inner, .. }
-            | EK::Unwrap { expr: inner, .. }
             | EK::Cast { expr: inner, .. }
             | EK::Convert { expr: inner, .. }
             | EK::IsPattern { expr: inner, .. } => kids.push(inner),
@@ -1376,11 +1398,11 @@ impl TypeChecker {
             _ => {}
         }
         for k in kids {
-            Self::scan_expr_for_try(k, region, errors);
+            Self::scan_expr_for_try(k, report, errors);
         }
         for b in bodies {
             for s in b {
-                Self::scan_stmt_for_try(s, region, errors);
+                Self::scan_stmt_for_try(s, report, errors);
             }
         }
     }

@@ -205,7 +205,11 @@ impl<'a> WarnContext<'a> {
 
     fn check_stmt(&mut self, stmt: &Stmt, warnings: &mut Vec<EffectWarning>) {
         match &stmt.kind {
-            StmtKind::Expr(e) => self.check_expr(e, warnings),
+            StmtKind::Expr(e) | StmtKind::ComptimeIf(e) => self.check_expr(e, warnings),
+            StmtKind::NamedArg { name, value } => {
+                self.check_expr(name, warnings);
+                self.check_expr(value, warnings);
+            }
             StmtKind::Mut { init, .. } | StmtKind::Let { init, .. } => {
                 self.check_expr(init, warnings);
             }
@@ -425,7 +429,13 @@ impl<'a> WarnContext<'a> {
             ExprKind::IsPresent { expr: e, .. } => {
                 self.check_expr(e, warnings);
             }
-            ExprKind::Unwrap { expr: e, .. } | ExprKind::Cast { expr: e, .. } | ExprKind::Convert { expr: e, .. } => {
+            ExprKind::Unwrap { expr: e, message, .. } => {
+                self.check_expr(e, warnings);
+                if let Some(m) = message {
+                    self.check_expr(m, warnings);
+                }
+            }
+            ExprKind::Cast { expr: e, .. } | ExprKind::Convert { expr: e, .. } => {
                 self.check_expr(e, warnings);
             }
             ExprKind::NullCoalesce { value, default } => {
@@ -477,9 +487,9 @@ impl<'a> WarnContext<'a> {
             }
             // Leaves
             ExprKind::Int(_, _) | ExprKind::Float(_, _) | ExprKind::String(_)
-            | ExprKind::StringInterp(_) | ExprKind::Bytes(_)
+            | ExprKind::StringInterp(_) | ExprKind::Bytes(_) | ExprKind::EmbedFile { .. }
             | ExprKind::Char(_) | ExprKind::Bool(_) | ExprKind::None
-            | ExprKind::Ident(_) | ExprKind::GenericName { .. } => {}
+            | ExprKind::Ident(_) | ExprKind::GenericName { .. } | ExprKind::Type(_) => {}
         }
     }
 
@@ -711,6 +721,7 @@ mod tests {
                     kind: ExprKind::Field {
                         object: Box::new(ident(obj)),
                         field: field.into(),
+                        reflected: false,
                     },
                     span: sp(),
                 }),

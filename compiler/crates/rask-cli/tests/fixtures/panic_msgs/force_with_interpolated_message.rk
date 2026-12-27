@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `x! "msg {v}"` interpolates like any other string (#2110). The message is
+// built on the panic path, and a closure whose only use of `service` is the
+// message still has to capture it.
+func main() {
+    let service = "billing"
+    let port_of = |text: string| -> i64 { return text.parse<i64>()! "PORT for {service} must be a number, got '{text}'" }
+    println("{port_of("80")}")
+    println("{port_of("eighty")}")
+}

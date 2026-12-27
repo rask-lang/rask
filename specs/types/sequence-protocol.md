@@ -305,8 +305,8 @@ Terminals drive the chain to completion (or short-circuit) and produce a value.
 | `to_vec()` | Materialize into a `Vec<T>` | `Vec<T>` |
 | `to_map()` | Materialize a `Sequence<(K, V)>` into a `Map<K, V>` | `Map<K, V>` |
 | `join(sep)` | Concatenate a `Sequence<string>` with a separator | `string` |
-| `fold(init, f)` | Reduce with initial | `A` |
-| `reduce(f)` | Reduce without initial | `T?` (`none` if empty) |
+| `fold(init, f)` | Reduce with initial; `f` takes the accumulator, `func(take A, T) -> A` | `A` |
+| `reduce(f)` | Reduce without initial; `f` takes both, `func(take T, take T) -> T` | `T?` (`none` if empty) |
 | `sum()` | Sum items | `T where T: Numeric` |
 | `product()` | Multiply items | `T where T: Numeric` |
 | `count()` | Count items | `usize` |

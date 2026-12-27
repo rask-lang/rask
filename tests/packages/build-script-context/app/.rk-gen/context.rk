@@ -1,0 +1,2 @@
+func target_os() -> string { return "linux" }
+func target_arch() -> string { return "x86_64" }

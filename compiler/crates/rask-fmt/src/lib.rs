@@ -85,6 +85,15 @@ mod tests {
         assert_eq!(format_source(input), input);
     }
 
+    /// `comptime if` and `comptime { if … }` mean different things: the first
+    /// keeps one branch as runtime code, the second runs the `if` while
+    /// compiling. Printing one as the other changes the program (#2359).
+    #[test]
+    fn keeps_comptime_if_apart_from_a_comptime_block() {
+        let input = "func f() {\n    comptime if N > 2 {\n        g()\n    }\n    let s = comptime if N > 2 { \"a\" } else { \"b\" }\n    comptime {\n        if true {\n            g()\n        }\n    }\n}\n";
+        assert_eq!(format_source(input), input);
+    }
+
     #[test]
     fn keeps_a_newtype_parameters_bounds() {
         let input = "public type Wrapping<T: Integer> = T\n";

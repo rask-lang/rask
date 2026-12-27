@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: literal arithmetic that overflows, a range pattern that matches
+// nothing, `[…]` on a type that has no index, and an `as` on a type parameter
+// that some type its bound admits can't take without loss
+//
+// Spec: type.overflow (CT1), type.operators (IX1), type.aliases (T10),
+// type.primitives (CV1)
+//
+// Each of these used to get past the checker: the overflow wrapped or panicked
+// at run time, the empty range was a dead arm nobody noticed, and indexing a
+// struct or a nominal type stopped MIR lowering with an internal error.
+
+type Ids = Vec<u64>
+
+struct Point {
+    x: i64
+}
+
+// ERROR: this arithmetic overflows `i8` [E0430]
+const BIG: i8 = 100 + 100
+
+func describe(n: i64) -> string {
+    match n {
+        // ERROR: `5..=1` matches nothing [E0431]
+        5..=1 => return "never"
+        _ => return "other"
+    }
+}
+
+// `T` could be `u128`.
+func widen<T: Integer>(x: T) -> i128 {
+    // ERROR: `T` could be `u128` [E0812]
+    return x as i128
+}
+
+func main() {
+    // Past 128 bits, which the folding itself can't hold.
+    // ERROR: this arithmetic overflows `i128` [E0430]
+    let huge: i128 = 170141183460469231731687303715884105727 + 1
+    // ERROR: this arithmetic overflows `u8` [E0430]
+    let small: u8 = 200 + 100
+    let ids = Ids(Vec.from([1u64, 2]))
+    // ERROR: cannot index `Ids` [E0819]
+    println(ids[0])
+    let p = Point(x: 1)
+    // ERROR: cannot index `Point` [E0819]
+    println(p[0])
+    println("{BIG} {small} {huge} {describe(3)} {widen(1)}")
+}

@@ -141,7 +141,7 @@ func demonstrate_file_resources() -> void or IoError {
     print("\n")
 
     // file.close() runs via ensure
-    return ()
+    return
 }
 
 func main() {

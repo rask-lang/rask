@@ -77,6 +77,11 @@ pub enum ArgAdapt {
     /// The call's result is the value it observed, and the destination is the
     /// `T or CasFailed<T>` built from the two.
     AtomicCas(u8),
+    /// The arguments whose bits are set in the mask are declared as a stdlib
+    /// enum with no payloads (`fence(order: MemoryOrder)`) and cross as its
+    /// tag, the `int64_t` the C side switches on. The MIR value is the
+    /// enum's address.
+    EnumTags(u8),
     /// Append the destination `T?`'s payload address as an out-param. The call
     /// returns 1 (wrote a value) or 0 (nothing there), which becomes the tag.
     /// For anything that hands an element back out of a container it's about to

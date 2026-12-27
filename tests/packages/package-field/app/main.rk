@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A dependency's field without `public` is that package's own, so reading or
+// writing it from here is rejected (#2372). The public field and the public
+// method beside it are fine.
+
+import libpkg
+import libpkg.Meter
+
+func main() {
+    mut m = Meter.new("hits")
+    println("{m.label} {m.count_of()} {libpkg.bumped(m)}")
+    m.count = 7
+    println("{m.count}")
+    return
+}

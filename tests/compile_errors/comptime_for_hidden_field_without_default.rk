@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a struct literal's `comptime for` building a type whose private
+// field has no default (std.encoding/E26, E13a). The loop may not write it,
+// and nothing else gives it a value.
+import std.reflect
+
+struct Session {
+    name: string
+    private hash: string
+}
+
+extend Session {
+    func hash_of(self) -> string { return self.hash }
+}
+
+func fill<T>() -> T {
+    // ERROR: `Session` can't be built by a `comptime for` [E0969]
+    return T(comptime for f in reflect.fields<T>() {
+        comptime if f.serialized {
+            (f.name): "x"
+        }
+    })
+}
+
+func main() {
+    let s: Session = fill<Session>()
+    println(s.hash_of())
+}

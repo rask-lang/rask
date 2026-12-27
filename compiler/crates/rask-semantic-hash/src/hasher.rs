@@ -130,6 +130,12 @@ impl Hasher {
             TypeExpr::Unit => self.feed_tag(7),
             TypeExpr::NoneType => self.feed_tag(8),
             TypeExpr::NoReturn => self.feed_tag(17),
+            // The declaration, not its name: two same-named types differ.
+            TypeExpr::Declared { id, args, .. } => {
+                self.feed_tag(18);
+                self.feed_u32(*id);
+                self.feed_types(args);
+            }
             TypeExpr::Array { elem, len } => {
                 self.feed_tag(9);
                 self.feed_type(elem);
@@ -595,6 +601,15 @@ impl Hasher {
                 self.hash_expr(iter);
                 self.hash_stmts(body);
             }
+            StmtKind::ComptimeIf(e) => {
+                self.feed_tag(38);
+                self.hash_expr(e);
+            }
+            StmtKind::NamedArg { name, value } => {
+                self.feed_tag(37);
+                self.hash_expr(name);
+                self.hash_expr(value);
+            }
             StmtKind::Discard { name, .. } => {
                 self.feed_tag(35);
                 self.feed_str(name);
@@ -624,6 +639,17 @@ impl Hasher {
             ExprKind::Bytes(b) => {
                 self.feed_tag(105);
                 self.feed_str(&rask_ast::token::bytes_literal(b));
+            }
+            // The file's contents, not just its name: editing the embedded
+            // file has to rebuild what embeds it.
+            ExprKind::EmbedFile { path, contents } => {
+                self.feed_tag(106);
+                self.feed_str(path);
+                match contents {
+                    Some(Ok(bytes)) => self.feed_str(&rask_ast::token::bytes_literal(bytes)),
+                    Some(Err(why)) => self.feed_str(why),
+                    None => {}
+                }
             }
             ExprKind::StringInterp(segments) => {
                 self.feed_tag(99);
@@ -683,6 +709,10 @@ impl Hasher {
                 self.feed_str(name);
                 self.feed_types(type_args);
             }
+            ExprKind::Type(t) => {
+                self.feed_tag(107);
+                self.feed_type(t);
+            }
             ExprKind::Ident(name) => {
                 self.feed_tag(46);
                 // H4: Normalize local variable references
@@ -719,7 +749,7 @@ impl Hasher {
                 }
                 self.hash_call_args(args);
             }
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 self.feed_tag(51);
                 self.hash_expr(object);
                 self.feed_str(field);
@@ -807,7 +837,7 @@ impl Hasher {
                 self.hash_expr(expr);
                 if let Some(m) = message {
                     self.feed_bool(true);
-                    self.feed_str(m);
+                    self.hash_expr(m);
                 } else {
                     self.feed_bool(false);
                 }
@@ -833,14 +863,19 @@ impl Hasher {
                 }
                 self.feed_bool(*inclusive);
             }
-            ExprKind::StructLit { name, type_args, fields, spread } => {
+            ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared, .. } => {
                 self.feed_tag(64);
                 self.feed_str(name);
+                self.feed_bool(declared.is_some());
+                if let Some(id) = declared {
+                    self.feed_u32(*id);
+                }
                 self.feed_types(type_args);
                 self.feed_u32(fields.len() as u32);
                 for fi in fields {
                     self.hash_field_init(fi);
                 }
+                self.hash_stmts(comptime_fields);
                 if let Some(sp) = spread {
                     self.feed_bool(true);
                     self.hash_expr(sp);
@@ -983,6 +1018,7 @@ impl Hasher {
                 ArgMode::Mutate => 2,
                 ArgMode::Deleting => 3,
                 ArgMode::Spread => 4,
+                ArgMode::ComptimeFor => 5,
             });
             self.hash_expr(&arg.expr);
         }

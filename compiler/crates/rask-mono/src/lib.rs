@@ -82,7 +82,7 @@ pub struct MonoProgram {
     pub map_key_fns: HashMap<NodeId, MapKeyFns>,
     /// (struct, field) → the method a `json.decode` calls for that field's
     /// default when the input leaves it out (std.encoding/E20).
-    pub decode_defaults: HashMap<(String, String), String>,
+    pub decode_defaults: HashMap<(rask_layout::LayoutKey, String), String>,
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
     pub claim_generators: HashMap<String, String>,
     /// Type -> how it decodes through its own `decode` (std.encoding/E12b).
@@ -93,7 +93,7 @@ pub struct MonoProgram {
     /// Every vtable the program boxes into, by (concrete type, interface).
     /// The one place a vtable's name and slots are decided; lowering points a
     /// box at an entry and codegen builds the data from it.
-    pub vtables: HashMap<(Type, String), VTable>,
+    pub vtables: HashMap<(Type, rask_check::BoxedAs), VTable>,
     /// Every function's symbol by its declaration, and what a call runs.
     pub symbols: Symbols,
     /// The functions run from outside the program's own calls
@@ -994,6 +994,7 @@ pub fn monomorphize(
             }
         }
     }
+    reached.extend(mono.decoded_instances.iter().cloned());
     held_inline_instances(&program.types, &mut reached);
 
     // Declared and instance layouts in one dependency order, the declared ones
@@ -1227,6 +1228,7 @@ mod tests {
             literal_conversions: std::collections::HashMap::new(),
             conformance_calls: std::collections::HashMap::new(),
             interface_coercions: std::collections::HashMap::new(),
+            interface_casts: std::collections::HashMap::new(),
             erased_try_errors: HashMap::new(),
             catch_block_errors: HashMap::new(),
             arm_widenings: std::collections::HashMap::new(),
@@ -1252,7 +1254,7 @@ mod tests {
             else_binding_types: std::collections::HashMap::new(),
             unsafe_ops: Vec::new(),
             span_types: std::collections::HashMap::new(),
-            type_test_patterns: std::collections::HashSet::new(),
+            type_test_patterns: std::collections::HashMap::new(),
             struct_shorthand_patterns: std::collections::HashSet::new(),
             arg_places: std::collections::HashMap::new(),
             call_modes: std::collections::HashMap::new(),
@@ -1438,6 +1440,7 @@ mod tests {
                     is_pub: false,
                     where_bounds: vec![],
                     assoc_bindings: Vec::new(),
+                    header_params: None,
                 }),
                 span: sp(),
             },

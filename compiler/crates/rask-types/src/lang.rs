@@ -20,6 +20,9 @@ pub enum LangItem {
     Choices,
     /// `async.Handle<T>`, what a task block hands back.
     TaskHandle,
+    /// `async.Sender<T>` and `async.Receiver<T>`, a channel's two ends.
+    Sender,
+    Receiver,
     /// `Sequence<T>` and `SequenceMut<T>`: nominal, but a closure at run time.
     Sequence,
     SequenceMut,
@@ -40,6 +43,8 @@ impl LangItem {
             "json_value" => LangItem::JsonValue,
             "choices" => LangItem::Choices,
             "task_handle" => LangItem::TaskHandle,
+            "sender" => LangItem::Sender,
+            "receiver" => LangItem::Receiver,
             "sequence" => LangItem::Sequence,
             "sequence_mut" => LangItem::SequenceMut,
             "range" => LangItem::Range,

@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+// A closure parameter with no mode written takes its value when the slot it
+// fills is `func(take T)`. `reduce` and `fold` take the accumulator (and
+// `reduce` the item), so the obvious reducer can hand back one of its
+// arguments, and a fold can grow its accumulator in place (#2049).
+
+func pick(take a: Vec<i64>, take b: Vec<i64>, f: func(take Vec<i64>, take Vec<i64>) -> Vec<i64>) -> Vec<i64> {
+    return f(a, b)
+}
+
+func larger(a: i64, b: i64) -> i64 {
+    if a > b { return a }
+    return b
+}
+
+test "a closure written for a take slot keeps what it was handed" {
+    let r = pick([1].to_vec(), [1, 2].to_vec(), |a, b| if a.len() >= b.len() { return a } else { return b })
+    assert r.len() == 2
+}
+
+test "reduce over owned items returns one of them" {
+    mut rows = [[1].to_vec(), [1, 2].to_vec(), [3].to_vec()].to_vec()
+    let longest = rows.take_all().reduce(|a, b| if a.len() >= b.len() { return a } else { return b })!
+    assert longest.len() == 2
+    assert longest[1] == 2
+}
+
+test "reduce over a held vector of strings keeps one" {
+    let ws: Vec<string> = ["ab", "cde", "f"]
+    let w = ws.reduce(|a, b| if a.len() >= b.len() { return a } else { return b })!
+    assert w == "cde"
+    assert ws[1] == "cde"
+    assert ws.map(|w| "{w}!").reduce(|a, b| "{a}{b}")! == "ab!cde!f!"
+}
+
+test "fold grows its accumulator in place" {
+    mut rows: Vec<Vec<i64>> = [[1].to_vec(), [1, 2].to_vec()].to_vec()
+    let total = rows.take_all().fold(Vec<i64>.new(), |acc, r| { for x in r { acc.push(x) }; return acc })
+    assert total.len() == 3
+    let ws: Vec<string> = ["a", "b"]
+    let built = ws.fold(Vec<string>.new(), |acc, x| { acc.push(x.clone()); return acc })
+    assert built.len() == 2
+    assert ws.fold("", |acc, x| "{acc}{x}") == "ab"
+}
+
+test "a copying accumulator takes a borrowing function" {
+    let n: Vec<i64> = [4, 9, 2]
+    assert n.fold(0, larger) == 9
+    assert n.reduce(|a, b| if a > b { return a } else { return b })! == 9
+    assert (1..5).fold(0, |a, b| a + b) == 10
+    assert (1..5).reduce(|a, b| a * b)! == 24
+}

@@ -153,6 +153,20 @@ void rask_closure_refuse_crossing(void *closure_base) {
     }
 }
 
+// A closure inside a value leaving for another task: an element of a
+// container, a field, a channel message (#2221). Its type doesn't say what it
+// captured, so the walk that carries the value over asks its header.
+void rask_closure_refuse_carried(void *closure_base) {
+    if (rask_closure_task_bound(closure_base)) {
+        rask_panic("a closure that captured a link, a `Local` box or a `@local` "
+                   "value is leaving for another task inside a value it was put in, "
+                   "and that task would then reach what this one still can "
+                   "[mem.ownership/T2, conc.sync/SH7, mem.resources/RL1]. Copy "
+                   "the values the closure needs out before building it, or use a "
+                   "Mutex or Readers box");
+    }
+}
+
 // Set while `rask_task_spawn_borrowed` starts a task: its closure lives in
 // the spawning frame, which outlives the task, so the task doesn't own it.
 static __thread int tl_spawn_borrowed;

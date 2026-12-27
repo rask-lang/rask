@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A build script reads what is being built (struct.build/XT6) and compiles C
+// with options (`compile_c(opts)`). Anything it finds wrong stops the build.
+
+func expect(what: string, ok: bool) -> void or Error {
+    if !ok {
+        return BuildError(reason: "build script: {what} was not what the context should say")
+    }
+    return
+}
+
+func build(ctx: BuildContext) -> void or Error {
+    // An ordinary `rask build`, for the machine it runs on.
+    try expect("target.arch", ctx.target.arch == ctx.host.arch && !ctx.target.arch.is_empty())
+    try expect("target.os", ctx.target.os == ctx.host.os && !ctx.target.os.is_empty())
+    try expect("target.env", ctx.target.env == ctx.host.env && !ctx.target.env.is_empty())
+    try expect("is_cross_compiling", !ctx.is_cross_compiling())
+    try expect("profile.name", ctx.profile.name == "debug")
+    try expect("profile.release", !ctx.profile.release)
+    try expect("features logging", ctx.features.contains("logging"))
+    try expect("features fast", !ctx.features.contains("fast"))
+    try expect("features len", ctx.features.len() == 1)
+
+    try ctx.step("generated", [], || {
+        let os = ctx.target.os
+        let arch = ctx.target.arch
+        try ctx.write_source("context.rk", "func target_os() -> string \{ return \"{os}\" \}\nfunc target_arch() -> string \{ return \"{arch}\" \}\n")
+    }, tool: "cc")
+
+    try ctx.compile_c(CompileOptions(
+        sources: ["csrc/*.c"]
+        include: ["include"]
+        flags: ["-O1", "-DOFFSET=7"]
+    ))
+    return
+}

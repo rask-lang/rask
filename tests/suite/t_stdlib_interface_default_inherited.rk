@@ -2,15 +2,20 @@
 // A program's type conforming to a stdlib interface inherits the interface's
 // default methods, the way a stdlib type does (type.generics/TD2).
 //
-// `io.Reader` has default bodies for `read_text` and `read_exact`. `Buffer`,
-// `File` and `TcpConnection` get them; a program's `Reader` doesn't. The
-// defaults are copied into each conformer during desugaring, and a program is
-// desugared without the stdlib's interfaces in view, so this conformance is
-// rejected as missing `read_text` (#1624). Copying alone wouldn't do: the
-// copied body names `IoError` and io.rk's private helpers, which a program's
-// scope doesn't have.
+// `io.Reader` has default bodies for `read_text` and `read_exact`. They're
+// copied into `Bytes`, and the copies are the stdlib's code: they say
+// `IoError` and call io.rk's private `zeroed`. This program declares its own
+// `IoError` and `zeroed`, and the copies still mean io's (#1624).
 
 import io
+
+struct IoError {
+    code: i32
+}
+
+func zeroed(n: i32) -> i32 {
+    return n
+}
 
 struct Bytes {
     data: Vec<u8>
@@ -37,4 +42,10 @@ test "the defaults come with the conformance" {
     mut two: Vec<u8> = [0u8, 0]
     b.read_exact(mutate two)!
     assert two[1] == 105u8
+}
+
+test "the program's own namesakes stay its own" {
+    let e = IoError(code: 3)
+    assert e.code == 3
+    assert zeroed(4) == 4
 }

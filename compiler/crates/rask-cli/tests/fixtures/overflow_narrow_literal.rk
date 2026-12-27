@@ -1,4 +1,5 @@
-// OV1: literal-only addition in a narrow-width context overflows at the
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// CT1: literal-only addition in a narrow-width context overflows at the
 // declared width, not at the default i32 (#328).
 func main() {
     let x: u8 = 200 + 100

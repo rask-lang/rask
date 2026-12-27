@@ -19,7 +19,7 @@ func use_after_send() -> void or Fail {
     data.push(1)
     tx.send(data) catch _ => return Fail.Msg("send failed")
     print(data.len())   // ERROR: `data` was sent — ownership transferred [T1] [E0800]
-    return ()
+    return
 }
 
 // #296 / PM3: a `take` parameter consumes its argument even without a call-site

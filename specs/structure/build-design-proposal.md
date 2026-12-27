@@ -125,18 +125,18 @@ code generation steps (protobuf + schema + C compilation), it's wasteful.
 ```rask
 func build(ctx: BuildContext) -> void or Error {
     // Step 1: only re-runs when schema.json changes
-    try ctx.step("codegen", inputs: ["schema.json"], || {
+    try ctx.step("codegen", ["schema.json"], || {
         let schema = try fs.read_text("schema.json")
         try ctx.write_source("types.rk", generate_types(schema))
     })
 
     // Step 2: only re-runs when .proto files change
-    try ctx.step("protobuf", inputs: ["api.proto", "models.proto"], || {
+    try ctx.step("protobuf", ["api.proto", "models.proto"], || {
         try ctx.exec("protoc", ["--rask_out=.rk-gen/", "api.proto", "models.proto"])
     })
 
     // Step 3: C compilation — re-runs when C sources change
-    try ctx.step("native", inputs: ["vendor/zlib/*.c"], || {
+    try ctx.step("native", ["vendor/zlib/*.c"], || {
         try ctx.compile_c(CompileOptions(
             sources: ["vendor/zlib/*.c"]
             include: ["vendor/zlib/"]
@@ -169,9 +169,9 @@ Both are valid. `declare_dependency()` is sugar for a single unnamed step.
 ### Tool version tracking
 
 ```rask
-try ctx.step("protobuf", inputs: ["api.proto"], tool: "protoc", || {
+try ctx.step("protobuf", ["api.proto"], || {
     try ctx.exec("protoc", ["--rask_out=.rk-gen/", "api.proto"])
-})
+}, tool: "protoc")
 ```
 
 | Rule | Description |

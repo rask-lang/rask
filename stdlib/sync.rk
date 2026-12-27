@@ -159,6 +159,21 @@ public enum MemoryOrder {
     SeqCst
 }
 
+struct sync { }
+
+extend sync {
+    /// Order memory without an atomic: with `Release`, nothing written
+    /// before the fence moves after it; with `Acquire`, nothing read after
+    /// it moves before it. Pairs with a `Relaxed` atomic on the other side.
+    @native("rask_fence")
+    public func fence(order: MemoryOrder) {}
+
+    /// Keep the compiler from reordering memory across this point, with no
+    /// CPU barrier: for signal handlers and memory-mapped I/O.
+    @native("rask_compiler_fence")
+    public func compiler_fence(order: MemoryOrder) {}
+}
+
 /// One word that any number of tasks read and write without a lock.
 @handle(release: "rask_atomic_free")
 public struct Atomic<T> { }

@@ -333,7 +333,7 @@ pub(crate) fn function_ref(
 fn spelled(e: &Expr) -> Option<String> {
     match &e.kind {
         ExprKind::Ident(n) | ExprKind::GenericName { name: n, .. } => Some(n.clone()),
-        ExprKind::Field { object, field } => Some(format!("{}.{}", spelled(object)?, field)),
+        ExprKind::Field { object, field, .. } => Some(format!("{}.{}", spelled(object)?, field)),
         _ => None,
     }
 }

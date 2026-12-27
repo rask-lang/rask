@@ -145,11 +145,13 @@ pub fn visit_expr<'a>(expr: &'a Expr, v: &mut impl Visit<'a>) {
         | ExprKind::Float(..)
         | ExprKind::String(_)
         | ExprKind::Bytes(_)
+        | ExprKind::EmbedFile { .. }
         | ExprKind::Char(_)
         | ExprKind::Bool(_)
         | ExprKind::None
         | ExprKind::Ident(_)
-        | ExprKind::GenericName { .. } => {}
+        | ExprKind::GenericName { .. }
+        | ExprKind::Type(_) => {}
 
         ExprKind::StringInterp(segments) => {
             for seg in segments {
@@ -225,10 +227,15 @@ pub fn visit_expr<'a>(expr: &'a Expr, v: &mut impl Visit<'a>) {
         ExprKind::Try { expr: inner }
         | ExprKind::Take { place: inner }
         | ExprKind::IsPresent { expr: inner, .. }
-        | ExprKind::Unwrap { expr: inner, .. }
         | ExprKind::Cast { expr: inner, .. }
         | ExprKind::Convert { expr: inner, .. } => visit_expr(inner, v),
 
+        ExprKind::Unwrap { expr: inner, message, .. } => {
+            visit_expr(inner, v);
+            if let Some(m) = message {
+                visit_expr(m, v);
+            }
+        }
         ExprKind::Catch { value, clause } => {
             visit_expr(value, v);
             visit_expr(&clause.body, v);
@@ -247,13 +254,14 @@ pub fn visit_expr<'a>(expr: &'a Expr, v: &mut impl Visit<'a>) {
             }
         }
 
-        ExprKind::StructLit { fields, spread, .. } => {
+        ExprKind::StructLit { fields, spread, comptime_fields, .. } => {
             for field in fields {
                 visit_expr(&field.value, v);
             }
             if let Some(e) = spread {
                 visit_expr(e, v);
             }
+            visit_body(comptime_fields, v);
         }
 
         ExprKind::Array(elems) | ExprKind::Tuple(elems) => {
@@ -332,10 +340,15 @@ pub fn visit_stmt<'a>(stmt: &'a Stmt, v: &mut impl Visit<'a>) {
     }
     match &stmt.kind {
         StmtKind::Expr(e)
+        | StmtKind::ComptimeIf(e)
         | StmtKind::Mut { init: e, .. }
         | StmtKind::MutTuple { init: e, .. }
         | StmtKind::Let { init: e, .. }
         | StmtKind::LetTuple { init: e, .. } => visit_expr(e, v),
+        StmtKind::NamedArg { name, value } => {
+            visit_expr(name, v);
+            visit_expr(value, v);
+        }
         StmtKind::LetPattern { init, else_branch, .. } => {
             visit_expr(init, v);
             if let Some(e) = else_branch {

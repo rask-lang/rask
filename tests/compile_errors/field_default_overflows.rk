@@ -10,7 +10,7 @@
 struct Packet {
     public id: u32
 
-    // ERROR: 200 + 100 doesn't fit a u8 [R0018]
+    // ERROR: this arithmetic overflows `u8` [E0430]
     @default(200 + 100)
     public ttl: u8 = 64
 }

@@ -144,7 +144,7 @@ impl ConstArg {
             (None, Some(Fact::Float(_))) => lit_matches(Lit::Float, field),
             (None, Some(Fact::Str(_))) => lit_matches(Lit::Str, field),
             (None, Some(Fact::Bool(_))) => lit_matches(Lit::Bool, field),
-            (None, None) => false,
+            (None, None | Some(Fact::Variant { .. })) => false,
         }
     }
 }

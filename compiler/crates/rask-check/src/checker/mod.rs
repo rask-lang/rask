@@ -8,7 +8,7 @@ use rask_ast::NodeId;
 use rask_ast::ty::TypeExpr;
 use rask_resolve::{ResolvedProgram, SymbolId};
 
-use rask_types::Type;
+use rask_types::{FnParam, Type};
 
 mod type_defs;
 pub(crate) mod type_table;
@@ -31,7 +31,7 @@ mod validate;
 mod derive;
 mod clone_rule;
 mod arg_labels;
-mod method_visibility;
+mod visibility;
 mod reads_as;
 mod temporary;
 mod unreachable;
@@ -40,7 +40,7 @@ pub use unreachable::Leaves;
 pub use derive::WrapperFns;
 pub(crate) mod resolved_types;
 
-pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConversion, LiteralValue, TypedProgram, WrapperMethod, PlacedArg, receiver_name, ErasedError};
+pub use type_defs::{CContext, Callee, CallModes, ConformanceCall, LiteralConversion, LiteralValue, TypedProgram, WrapperMethod, PlacedArg, receiver_name, ErasedError, BoxedAs};
 pub use type_table::{primitive_spelling, CustomDecode, CustomEncode, TaskBound, TypeTable, WireHook};
 pub use operators::{operator_interface, OperatorTarget};
 pub use inference::{TypeConstraint, InferenceContext};
@@ -261,6 +261,12 @@ pub struct TypeChecker {
     /// was written: `Buf<N>` inside `Buf`'s own methods has no size, and read
     /// after the scope closed, `N` looked like a length nobody had settled.
     pub(super) pending_value_sizes: Vec<(Type, rask_ast::Span, Vec<String>)>,
+    /// Function types whose parameter modes differ where the parameter's
+    /// type was still open (an unsuffixed literal's): borrowed and `take`
+    /// match once it settles to a type that copies (type.functions/FT3).
+    /// Parameter type, expected, found, parameter index, span, type params
+    /// in scope.
+    pub(super) pending_fn_modes: Vec<(Type, Type, Type, usize, rask_ast::Span, Vec<String>)>,
     /// Current Self type (inside extend blocks).
     pub(super) current_self_type: Option<Type>,
     /// Interface bounds on the current function's type params (name → interface names).
@@ -279,6 +285,14 @@ pub struct TypeChecker {
     /// Derived bodies written and not yet checked (`derive.rs`), with the
     /// type whose methods they are.
     pub(super) pending_derived: Vec<(Decl, Option<rask_types::TypeId>)>,
+    /// Checking a body the compiler wrote (`check_pending_derived`). It
+    /// works on the type's author's behalf, so visibility doesn't apply, and
+    /// its spans are synthetic: they name no file and so no package.
+    pub(super) in_derived_body: bool,
+    /// Spans of field reads written out from `v.(f.name)`. These may read
+    /// another package's non-public fields; `private` still applies
+    /// (encoding.md).
+    pub(super) reflected_reads: std::collections::HashSet<rask_ast::Span>,
     /// Derived bodies checked, handed down with the program.
     pub(super) derived_decls: Vec<Decl>,
     /// Types `write_derived_methods` has already written for. Collection runs
@@ -358,11 +372,11 @@ pub struct TypeChecker {
     /// TR5 checks whose container hadn't resolved yet when the call was walked
     /// — `(argument node, was it an `as any Interface`, receiver, argument)`.
     pub(super) pending_interface_elem_coercions:
-        Vec<(NodeId, bool, Type, Type)>,
+        Vec<(NodeId, bool, Type, Type, Option<String>)>,
     /// TR5 for a value whose slot settles during solving (a method argument,
     /// a `catch` handler's value, a `??` default): `(value node, slot type,
-    /// value type)`, read once both have settled.
-    pub(super) pending_interface_coercions: Vec<(NodeId, Type, Type)>,
+    /// value type, boxing package)`, read once both have settled.
+    pub(super) pending_interface_coercions: Vec<(NodeId, Type, Type, Option<String>)>,
     /// ER18: the error a `try { … } catch e =>` handler is waiting for. Inner
     /// `try`s propagate to the innermost of these instead of to the enclosing
     /// function, which is what makes the handler cover the block.
@@ -374,7 +388,7 @@ pub struct TypeChecker {
     /// both, so a plain struct was rejected for lacking a `to_string` it was
     /// never going to need, and the suggested fix told the user to add
     /// `Displayable` when they had asked for debug output (#1032).
-    pub(super) debug_fmt_calls: std::collections::HashSet<NodeId>,
+    pub(super) fmt_spec_calls: HashMap<NodeId, rask_ast::fmt_spec::SpecType>,
     /// CALL6: the function each call resolves to, keyed by the call's NodeId.
     /// Free calls record here immediately; method calls record when their
     /// `HasMethod` constraint resolves.
@@ -449,7 +463,9 @@ pub struct TypeChecker {
     /// TR5: implicit interface coercion sites. NodeId of expression → the
     /// interface's symbol (`TypeTable::interface_symbol`).
     /// MIR lowering uses this to emit InterfaceBox instructions at coercion sites.
-    pub(super) interface_coercions: HashMap<NodeId, String>,
+    pub(super) interface_coercions: HashMap<NodeId, type_defs::BoxedAs>,
+    /// See `TypedProgram::interface_casts`.
+    pub(super) interface_casts: HashMap<NodeId, type_defs::BoxedAs>,
     /// See `TypedProgram::erased_try_errors`.
     pub(super) erased_try_errors: HashMap<NodeId, type_defs::ErasedError>,
     /// See `TypedProgram::catch_block_errors`.
@@ -597,12 +613,27 @@ pub struct TypeChecker {
     /// Calls that wrote a named argument, checked once callees are settled.
     pub(super) labeled_calls: Vec<arg_labels::LabeledCall>,
     /// Every method call with where it was written, for the visibility check.
-    pub(super) method_calls: Vec<method_visibility::PlacedCall>,
+    pub(super) method_calls: Vec<visibility::PlacedCall>,
     /// Parameter types a closure literal's slot gives it, keyed by the
     /// closure's node. Set by `infer_expr_expecting` just before the closure
     /// is checked, so an unannotated parameter has its type while the body is
     /// checked rather than only after.
-    pub(super) closure_param_expectations: HashMap<NodeId, Vec<Type>>,
+    pub(super) closure_param_expectations: HashMap<NodeId, Vec<FnParam>>,
+    /// A closure parameter with neither a mode nor a type written, checked
+    /// before its slot was known (`v.take_all().reduce(|a, b| …)`: the method
+    /// resolves after its arguments). Keyed by the parameter's type variable,
+    /// which the closure's `Fn` type carries until it meets the slot; a `take`
+    /// slot makes the parameter `take` there (mem.closures/CP4).
+    pub(super) open_closure_params: HashMap<rask_types::TypeVarId, (NodeId, usize)>,
+    /// Closure literals written directly as a call argument, the only ones
+    /// whose parameters stay open for the slot.
+    pub(super) slot_closures: HashSet<NodeId>,
+    /// The closure parameters a `take` slot settled that way, applied to the
+    /// closure's recorded type when checking ends.
+    pub(super) closure_params_taken: HashSet<(NodeId, usize)>,
+    /// Writes to an open closure parameter, held until checking ends: one
+    /// a `take` slot claims may be written, one left borrowed may not.
+    pub(super) open_param_writes: Vec<((NodeId, usize), TypeError)>,
     /// The return type a closure literal's slot gives it, when that is a
     /// `T or E`. The body is checked against it the way a function body is
     /// checked against its declared return: a bare `return`, or a body of
@@ -672,12 +703,17 @@ pub struct TypeChecker {
     /// for a box cycle once every declaration is registered, since the cycle
     /// can close through a type declared later. (Owner, field, type, span).
     pub(super) pending_shared_fields: Vec<(String, String, Type, rask_ast::Span)>,
-    /// Bare names in patterns read as a type test (`r is ParseError`), by the
-    /// span `check_pattern` was handed. See `TypedProgram::type_test_patterns`.
-    pub(super) type_test_patterns: std::collections::HashSet<(rask_ast::Span, String)>,
+    /// Bare names in patterns read as a type test (`r is ParseError`), by
+    /// pattern. See `TypedProgram::type_test_patterns`.
+    pub(super) type_test_patterns: HashMap<NodeId, String>,
     /// Bare `Pair(a, b)` patterns that matched a struct. See
     /// `TypedProgram::struct_shorthand_patterns`.
-    pub(super) struct_shorthand_patterns: std::collections::HashSet<(rask_ast::Span, String)>,
+    pub(super) struct_shorthand_patterns: std::collections::HashSet<NodeId>,
+    /// Patterns already reported as the wrong shape for their value (E0420).
+    /// A match holding one isn't checked for exhaustiveness: what the arm
+    /// meant to cover is unknown, and "missing `Circle`" beside "test the
+    /// `Circle` branch first" says the same thing twice.
+    pub(super) misshapen_patterns: std::collections::HashSet<rask_ast::NodeId>,
     /// Calls whose labels or defaults moved their arguments: call → where each
     /// parameter's argument comes from (`arg_labels`).
     pub(super) arg_places: HashMap<NodeId, Vec<arg_labels::Placement>>,
@@ -700,8 +736,9 @@ pub struct TypeChecker {
     /// whatever the success type actually settled to.
     pub(super) pending_catch_void_checks: Vec<(Type, rask_ast::Span)>,
     /// conc.sync/SH9: payloads of `Shared.take()` calls, checked for
-    /// linearity once `Shared.new(5)` has defaulted its literal.
-    pub(super) pending_shared_takes: Vec<(Type, Option<NodeId>, rask_ast::Span)>,
+    /// linearity once `Shared.new(5)` has defaulted its literal, with the
+    /// type parameters in scope at the call.
+    pub(super) pending_shared_takes: Vec<(Type, Option<NodeId>, rask_ast::Span, Vec<String>)>,
     pub(super) generic_shared_takes: HashMap<NodeId, String>,
     /// Method call arguments written `E.V`: the call's node, the argument's
     /// node, the variant and its span. Asked once every call has resolved,
@@ -785,11 +822,14 @@ impl TypeChecker {
             pending_loop_ranges: Vec::new(),
             inferred_receiver: None,
             pending_value_sizes: Vec::new(),
+            pending_fn_modes: Vec::new(),
             current_self_type: None,
             current_type_param_bounds: HashMap::new(),
             current_impl_type_param_bounds: HashMap::new(),
             current_comptime_params: Vec::new(),
             pending_derived: Vec::new(),
+            in_derived_body: false,
+            reflected_reads: std::collections::HashSet::new(),
             derived_decls: Vec::new(),
             derived_written: std::collections::HashSet::new(),
             derive_assumed: std::collections::HashSet::new(),
@@ -820,7 +860,7 @@ impl TypeChecker {
             pending_interface_elem_coercions: Vec::new(),
             pending_interface_coercions: Vec::new(),
             try_block_errors: Vec::new(),
-            debug_fmt_calls: std::collections::HashSet::new(),
+            fmt_spec_calls: HashMap::new(),
             call_targets: HashMap::new(),
             operator_targets: HashMap::new(),
             literal_conversions: HashMap::new(),
@@ -843,6 +883,7 @@ impl TypeChecker {
             in_stmt_expr: false,
             binding_reach: BindingReach::Nowhere(DeadBinding::NotACondition),
             interface_coercions: HashMap::new(),
+            interface_casts: HashMap::new(),
             erased_try_errors: HashMap::new(),
             catch_block_errors: HashMap::new(),
             arm_widenings: HashMap::new(),
@@ -901,6 +942,10 @@ impl TypeChecker {
             labeled_calls: Vec::new(),
             method_calls: Vec::new(),
             closure_param_expectations: HashMap::new(),
+            open_closure_params: HashMap::new(),
+            slot_closures: HashSet::new(),
+            closure_params_taken: HashSet::new(),
+            open_param_writes: Vec::new(),
             closure_return_expectations: HashMap::new(),
             task_bodies: HashSet::new(),
             pending_container_sites: Vec::new(),
@@ -909,8 +954,9 @@ impl TypeChecker {
             pending_noreturn_bodies: Vec::new(),
             pending_shared_fields: Vec::new(),
 
-            type_test_patterns: std::collections::HashSet::new(),
+            type_test_patterns: HashMap::new(),
             struct_shorthand_patterns: std::collections::HashSet::new(),
+            misshapen_patterns: std::collections::HashSet::new(),
             arg_places: HashMap::new(),
             call_modes: HashMap::new(),
             arg_hoists: HashMap::new(),
@@ -959,18 +1005,14 @@ impl TypeChecker {
     /// different types on either side: a program `struct Headers` shadows the
     /// stdlib's, and the stdlib's own body still has to mean its own (#515).
     /// The resolver sequences its two sets the same way.
+    ///
+    /// The stdlib's types and signatures are already collected
+    /// (`typecheck`); `stdlib_bodies` are only checked.
     pub fn check_lenient_with_stdlib(
         mut self,
-        stdlib_decls: &[Decl],
+        stdlib_bodies: &[Decl],
         decls: &[Decl],
     ) -> (TypedProgram, Vec<TypeError>) {
-        // Stdlib types register first so a program declaration of the same name
-        // shadows rather than overwrites.
-        if !stdlib_decls.is_empty() {
-            self.types.stdlib_mode = true;
-            self.collect_type_declarations(stdlib_decls);
-            self.types.stdlib_mode = false;
-        }
         self.collect_import_aliases();
         self.c_namespaces = decls
             .iter()
@@ -1001,13 +1043,14 @@ impl TypeChecker {
         self.check_user_annotations(decls);
         self.check_allow_names(decls);
         self.check_bound_names(decls);
+        self.check_type_names_as_values(decls);
 
         // Global scope for module-level bindings (imports, etc.)
         self.push_scope();
 
-        if !stdlib_decls.is_empty() {
+        if !stdlib_bodies.is_empty() {
             self.types.stdlib_mode = true;
-            for decl in stdlib_decls {
+            for decl in stdlib_bodies {
                 self.check_decl(decl);
             }
             self.types.stdlib_mode = false;
@@ -1101,6 +1144,7 @@ impl TypeChecker {
         // An integer literal has to fit the type it landed in.
         self.validate_pending_int_literals();
         self.validate_pending_literals();
+        self.check_constant_overflow(decls);
 
         for (node, value, value_span, default_span, span) in std::mem::take(&mut self.pending_literal_coalesce) {
             self.errors.push(TypeError::CoalesceOnNonOptional {
@@ -1134,6 +1178,7 @@ impl TypeChecker {
         self.validate_pending_casts();
         self.validate_pending_range_bounds();
         self.validate_pending_value_sizes();
+        self.validate_pending_fn_modes();
         self.settle_transmutes();
 
         // SEQ45: after literal defaults, so the message names `Sequence<i32>`
@@ -1177,6 +1222,20 @@ impl TypeChecker {
         // `RASK_TRACE_OPEN_NODES=1` counts and shapes them, which is how you
         // find the inference gaps behind them rather than assuming.
         self.type_hoisted_args();
+        for &(closure, index) in &self.closure_params_taken {
+            if let Some(Type::Fn { params, .. }) = self.node_types.get_mut(&closure) {
+                if let Some(p) = params.get_mut(index) {
+                    p.mode = rask_ast::ty::ParamMode::Take;
+                }
+            }
+        }
+        // A write to an open parameter is an error only if no `take` slot
+        // claimed it: a taken parameter is the closure's own.
+        for (param, err) in std::mem::take(&mut self.open_param_writes) {
+            if !self.closure_params_taken.contains(&param) {
+                self.errors.push(err);
+            }
+        }
         // A call that never comes back is `!` to everything after the
         // checker. Unification leaves its own type open (`!` fits any slot),
         // so `if c { 1 } else { std.exit(2) }` typed the exit call `i64`, and
@@ -1346,7 +1405,7 @@ impl TypeChecker {
         // vtable for `any Shape` as a Shape with no bodies, and the interface
         // drop pass, seeing a slot nothing answers, stopped freeing the boxes
         // `c = a.twin()` replaced.
-        let interface_coercions: HashMap<NodeId, String> = self
+        let interface_coercions: HashMap<NodeId, type_defs::BoxedAs> = self
             .interface_coercions
             .iter()
             .filter(|(node, _)| !matches!(node_types.get(node), Some(Type::InterfaceObject { .. })))
@@ -1429,9 +1488,10 @@ impl TypeChecker {
             literal_conversions: std::mem::take(&mut self.literal_conversions),
             conformance_calls: std::mem::take(&mut self.conformance_calls),
             interface_coercions,
+            interface_casts: std::mem::take(&mut self.interface_casts),
             erased_try_errors: std::mem::take(&mut self.erased_try_errors)
                 .into_iter()
-                .map(|(id, e)| (id, type_defs::ErasedError { error: self.ctx.apply(&e.error), interface: e.interface }))
+                .map(|(id, e)| (id, type_defs::ErasedError { error: self.ctx.apply(&e.error), boxed: e.boxed }))
                 .collect(),
             catch_block_errors: std::mem::take(&mut self.catch_block_errors)
                 .into_iter()
@@ -1598,6 +1658,20 @@ fn drop_module_qualifiers(resolved: ResolvedProgram, decls: &mut [Decl]) -> Reso
     resolved
 }
 
+/// Each `extend` block learns which of its header's words are type
+/// parameters (`ImplDecl::header_params`), from the resolver, which knows what
+/// is in scope where the block is written. A block the resolver never saw
+/// keeps what it was built with.
+fn write_header_params(resolved: &ResolvedProgram, decls: &mut [Decl]) {
+    for decl in decls {
+        if let rask_ast::decl::DeclKind::Impl(i) = &mut decl.kind {
+            if let Some(params) = resolved.extend_header_params.get(&decl.id) {
+                i.header_params = Some(params.clone());
+            }
+        }
+    }
+}
+
 /// `Heap(x)` allocates when its `Heap` is `memory.Heap`, and is an ordinary
 /// call when the program declared a `Heap` of its own (#2274). The parser
 /// can't tell them apart, so the resolver's answer decides here, before any
@@ -1747,9 +1821,8 @@ fn strip_module_from_patterns(resolved: &ResolvedProgram, decls: &mut [Decl]) {
 /// Type-check a program. Always returns the (partial) TypedProgram, with
 /// the errors.
 ///
-/// `stdlib_decls` are the stdlib's types and signatures
-/// (`StubRegistry::typecheck_decls`); the stdlib's bodies are checked along
-/// with the program. Takes the declarations mutably to add the ones the
+/// The stdlib comes along: its types and signatures are collected once from
+/// `StubRegistry::checked_decls`, and its bodies are checked with the program. Takes the declarations mutably to add the ones the
 /// checker wrote (`TypedProgram::attach_derived`): every caller goes on to
 /// read every body.
 ///
@@ -1759,13 +1832,18 @@ fn strip_module_from_patterns(resolved: &ResolvedProgram, decls: &mut [Decl]) {
 pub fn typecheck(
     resolved: ResolvedProgram,
     decls: &mut Vec<Decl>,
-    stdlib_decls: &[Decl],
     operator_calls: &std::collections::HashSet<NodeId>,
     target: rask_ast::Target,
 ) -> (TypedProgram, Vec<TypeError>) {
     let resolved = drop_module_qualifiers(resolved, decls);
+    write_header_params(&resolved, decls);
     let mut checker = TypeChecker::new(resolved, target);
     checker.operator_calls = operator_calls.clone();
+    // Stdlib types register first so a program declaration of the same name
+    // shadows rather than overwrites.
+    let mut stdlib_decls = rask_stdlib::StubRegistry::checked_decls();
+    write_header_params(&checker.resolved, &mut stdlib_decls);
+    let stdlib_decls = &stdlib_decls[..];
     checker.types.stdlib_mode = true;
     checker.collect_type_declarations(stdlib_decls);
     checker.types.stdlib_mode = false;
@@ -1774,12 +1852,13 @@ pub fn typecheck(
     // with it. Without that, everything downstream sees them as untyped and
     // lowering has to guess what a call inside them refers to (#425).
     //
-    // Bodies only: the types were registered from the stub set above, and
-    // re-declaring them here would mint a second TypeId per name — which is
-    // how `JsonValue` ended up not unifying with itself.
+    // Bodies only: everything was collected above, and collecting again
+    // would mint a second TypeId per name (`JsonValue` not unifying with
+    // itself) and list each method twice (#1553).
     // The stdlib's own operators go in the same set: its bodies are checked
     // here too, and `path / "x"` in path.rk is an operator like any other.
-    let stdlib = rask_stdlib::StubRegistry::compilable();
+    let mut stdlib = rask_stdlib::StubRegistry::compilable();
+    write_header_params(&checker.resolved, &mut stdlib.decls);
     checker.operator_calls.extend(stdlib.operator_calls);
     // A module const goes ahead of the bodies, which read its type.
     let (consts, rest): (Vec<Decl>, Vec<Decl>) = stdlib

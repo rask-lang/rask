@@ -66,6 +66,7 @@ pub enum InterfaceError {
     #[error("Method '{method}' signature mismatch: expected {expected}, found {found}")]
     SignatureMismatch {
         ty: String,
+        interface_name: String,
         method: String,
         expected: String,
         found: String,
@@ -229,7 +230,7 @@ impl<'a> InterfaceChecker<'a> {
             return Vec::new();
         }
         seen.push(id);
-        let Some(TypeDef::Interface { super_interfaces, methods, .. }) = self.types.get(id) else {
+        let Some(TypeDef::Interface { super_interfaces, methods, type_params, .. }) = self.types.get(id) else {
             return Vec::new();
         };
         let mut all = methods.clone();
@@ -237,13 +238,47 @@ impl<'a> InterfaceChecker<'a> {
             let Some(pid) = self.types.parent_interface(id, parent) else {
                 continue;
             };
+            // `Fancy<G>: Render<G>`: the parent's methods say `F`, which this
+            // interface calls `G`. Unbound, a `Fancy<Text>` conformance was
+            // asked for `render(self, F)` and no method could match (#1759).
+            let bindings = self.parent_bindings(pid, parent, type_params);
             for m in self.declared_interface_methods(pid, seen) {
+                let m = substitute_signature(&m, &bindings);
                 if !all.iter().any(|existing| existing.name == m.name) {
                     all.push(m);
                 }
             }
         }
         all
+    }
+
+    /// What the parent interface `pid`'s parameters are, as `written` in a
+    /// child's header, in the child's own terms: a child parameter stays a
+    /// parameter.
+    fn parent_bindings(
+        &self,
+        pid: TypeId,
+        written: &TypeExpr,
+        child_params: &[rask_types::InterfaceTypeParam],
+    ) -> HashMap<String, Type> {
+        let Some(TypeDef::Interface { type_params, .. }) = self.types.get(pid) else {
+            return HashMap::new();
+        };
+        let args = written.args();
+        type_params
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                let arg = args.get(i).or(p.default.as_ref())?;
+                let ty = match arg.name() {
+                    Some(n) if arg.args().is_empty() && child_params.iter().any(|c| c.name == n) => {
+                        Type::UnresolvedNamed(n)
+                    }
+                    _ => crate::checker::resolve_type_expr(arg, self.types).ok()?,
+                };
+                Some((p.name.clone(), ty))
+            })
+            .collect()
     }
 
     /// G1: is this a nominal user-declared interface (registered, not `duck`)?
@@ -274,7 +309,7 @@ impl<'a> InterfaceChecker<'a> {
             return None;
         }
         let id = self.user_type_id(ty)?;
-        if self.types.declares_conformance(id, interface) {
+        if self.types.declares_conformance_at(ty, id, interface) {
             return None;
         }
         let required = self.interface_methods(interface).ok()?;
@@ -498,7 +533,7 @@ impl<'a> InterfaceChecker<'a> {
         // matching shape without the declaration is rejected — the flip.
         if self.is_nominal_user_interface(interface) {
             if let Some(type_id) = self.user_type_id(ty) {
-                if !self.types.declares_conformance(type_id, interface) {
+                if !self.types.declares_conformance_at(ty, type_id, interface) {
                     return Err(InterfaceError::NotSatisfied {
                         ty: self.type_name(ty),
                         interface_name: interface_name.clone(),
@@ -576,6 +611,7 @@ impl<'a> InterfaceChecker<'a> {
                 if !self.signatures_match(required, found) {
                     return Err(InterfaceError::SignatureMismatch {
                         ty: self.type_name(ty),
+                        interface_name: interface_name.clone(),
                         method: required.name.clone(),
                         expected: self.format_signature(required),
                         found: self.format_signature(found),
@@ -1295,7 +1331,7 @@ impl<'a> InterfaceChecker<'a> {
             // back methodless and G1 reported every interface method missing on a
             // block that had them all — so the newtype, which is the way out of
             // both XC1 and XC3, couldn't carry a conformance at all.
-            Some(TypeDef::NominalAlias { methods, .. }) => methods.clone(),
+            Some(TypeDef::NominalAlias { methods, .. }) => on_instance(methods),
             // A primitive's builtin methods are checked separately
             // (`has_builtin_method`); these are the ones a conformance wrote.
             Some(TypeDef::Primitive { methods, .. }) => methods.clone(),
@@ -1386,6 +1422,7 @@ impl<'a> InterfaceChecker<'a> {
             },
             Type::Tuple(elems) => Type::Tuple(elems.iter().map(|e| self.normalize(e)).collect()),
             Type::RawPtr(inner) => Type::RawPtr(Box::new(self.normalize(inner))),
+            t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| self.normalize(a)),
             Type::Array { elem, len } => Type::Array {
                 elem: Box::new(self.normalize(elem)),
                 len: len.map(|t| self.normalize(t)),
@@ -1744,12 +1781,26 @@ fn object_compatible_methods_seen(
 /// interface object names, which decides when the name alone wouldn't: a
 /// stdlib `Buffer` implements the stdlib's `Writer`, and a program declaring
 /// its own `Writer` hasn't changed that (#1426).
+///
+/// `args` are the object's own: `any Render<Html>` takes a type declaring
+/// `Render<Html>`, and one declaring only `Render<Text>` doesn't fill it
+/// (#1759).
 pub fn implements_interface_object(
     types: &TypeTable,
     ty: &Type,
     interface_name: &str,
     decl: Option<TypeId>,
+    args: &[Type],
 ) -> bool {
+    if let (false, Some(id)) = (args.is_empty(), decl) {
+        let target = match ty {
+            Type::Named(t) | Type::Generic { base: t, .. } => Some(*t),
+            _ => None,
+        };
+        return target.is_some_and(|t| {
+            types.declares_conformance_with_args(ty, t, &crate::checker::type_table::InterfaceIdent::Declared(id), args)
+        });
+    }
     // Where the name means this declaration anyway, the full check by name
     // applies — it also holds a conformance header to the methods it promises.
     if let Some(id) = decl.filter(|id| types.get_type_id(interface_name) != Some(*id)) {
@@ -1871,6 +1922,7 @@ mod tests {
             effect: Default::default(),
             is_public: true,
             owner_patterns: Vec::new(),
+            header_params: Vec::new(),
             owner_bounds: Vec::new(),
             type_params: Vec::new(),
             name: "show".to_string(),
@@ -1983,6 +2035,7 @@ pub fn substitute_signature(m: &MethodSig, map: &HashMap<String, Type>) -> Metho
         effect: m.effect,
         is_public: true,
         owner_patterns: m.owner_patterns.clone(),
+        header_params: m.header_params.clone(),
         owner_bounds: m.owner_bounds.clone(),
         type_params: m.type_params.clone(),
         name: m.name.clone(),
@@ -2052,6 +2105,7 @@ pub fn substitute_type(ty: &Type, map: &HashMap<String, Type>) -> Type {
             ret: Box::new(substitute_type(ret, map)),
         },
         Type::RawPtr(inner) => Type::RawPtr(Box::new(substitute_type(inner, map))),
+        t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| substitute_type(a, map)),
         _ => ty.clone(),
     }
 }

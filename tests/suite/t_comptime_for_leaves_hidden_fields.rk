@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A struct literal's `comptime for` writes only the fields encoding covers
+// (std.encoding/E26): a private or `@no_serialize` field takes its
+// `@default` or declared default, and the construction is allowed outside
+// `extend` even though the struct has a private field.
+import std.reflect
+
+struct Session {
+    public name: string
+    count: i64
+    @no_serialize
+    cache: i64 = 7
+    @default(40 + 2)
+    private hash: i64 = 0
+}
+
+extend Session {
+    func hash_of(self) -> i64 { return self.hash }
+}
+
+func fill<T>() -> T {
+    return T(comptime for f in reflect.fields<T>() {
+        comptime if f.serialized {
+            comptime if f.type_name == "string" {
+                (f.name): "filled"
+            } else {
+                (f.name): 3
+            }
+        }
+    })
+}
+
+test "hidden fields take their defaults" {
+    let s: Session = fill<Session>()
+    assert s.name == "filled"
+    assert s.count == 3
+    assert s.cache == 7
+    assert s.hash_of() == 42
+}

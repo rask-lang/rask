@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `compile_rust` runs cargo on a crate that exports a C ABI and links the
+// static library it makes.
+
+func build(ctx: BuildContext) -> void or Error {
+    try ctx.compile_rust(RustCrateOptions(path: "rustlib"))
+    return
+}

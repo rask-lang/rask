@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+public struct Vault {
+    public owner: string
+    private pin: i64
+}
+
+extend Vault {
+    public func new(owner: string, pin: i64) -> Vault {
+        return Vault(owner: owner, pin: pin)
+    }
+
+    public func opens(self, pin: i64) -> bool {
+        return self.pin == pin
+    }
+}

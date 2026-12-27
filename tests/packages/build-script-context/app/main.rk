@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// What `build.rk` read from the build context and what it compiled: the C it
+// linked from a glob, with an include directory and a flag, and the source it
+// generated from the target. `build.rk` itself stops the build if the context
+// is wrong, so this prints the parts that come out of it.
+
+extern "C" func scale(x: i64) -> i64
+
+extern "C" func twice(x: i64) -> i64
+
+func main() {
+    println("scale {unsafe scale(5)}")
+    println("twice {unsafe twice(21)}")
+    let os: string = comptime cfg.os
+    let arch: string = comptime cfg.arch
+    println("os matches cfg {target_os() == os}")
+    println("arch matches cfg {target_arch() == arch}")
+    return
+}

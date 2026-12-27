@@ -22,6 +22,10 @@ func build(ctx: BuildContext) -> void or Error {
     for source in sources {
         try ctx.declare_dependency(source)
     }
-    try ctx.compile_c(sources, ["-O2", "-std=c11", "-D_GNU_SOURCE", "-DHAVE_CONFIG_H", "-Ivendor/ngtcp2", "-Ivendor/ngtcp2/lib/includes"])
+    try ctx.compile_c(CompileOptions(
+        sources
+        include: ["vendor/ngtcp2", "vendor/ngtcp2/lib/includes"]
+        flags: ["-O2", "-std=c11", "-D_GNU_SOURCE", "-DHAVE_CONFIG_H"]
+    ))
     return
 }

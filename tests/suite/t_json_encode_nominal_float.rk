@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// A nominal type over a float is encoded as that float, fraction and all,
+// so decode then encode round-trips (#2376).
+import json
+
+type Big = f64 implements Equal
+type Small = f32
+
+struct Rec {
+    b: Big
+    s: Small
+    v: Vec<Big>
+    o: Big?
+}
+
+test "a float newtype field keeps its fraction" {
+    let r = Rec(b: Big(2.75), s: Small(0.5), v: [Big(1.5)], o: Big(0.25))
+    assert json.encode(r) == "\{\"b\":2.75,\"s\":0.5,\"v\":[1.5],\"o\":0.25\}"
+}
+
+test "a float newtype alone keeps its fraction" {
+    assert json.encode(Big(3.5)) == "3.5"
+}
+
+test "decode then encode round-trips" {
+    let text = "\{\"b\":2.75,\"s\":0.5,\"v\":[1.5],\"o\":0.25\}"
+    let r = try json.decode<Rec>(text)
+    assert json.encode(r) == text
+}

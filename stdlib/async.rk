@@ -147,6 +147,7 @@ extend Channel<T> {
 
 // Dropping an end closes it; the channel goes with the second one. A sender
 // is counted, so a copy of one takes a reference of its own (`Sender.clone`).
+@lang(sender)
 @handle(release: "rask_sender_drop_i64")
 public struct Sender<T> { }
 
@@ -183,6 +184,7 @@ extend Sender<T> {
     public func close(take self) -> void or CloseError {}
 }
 
+@lang(receiver)
 @handle(release: "rask_recver_drop_i64")
 public struct Receiver<T> { }
 

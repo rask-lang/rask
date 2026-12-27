@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `@embed_file` is relative to the root of the package that wrote it
+// (ctrl.comptime/CT41), so this reads libpkg/data/motto.txt even when the
+// app, with a file of the same name, is what's being built.
+
+public func motto() -> string {
+    return @embed_file("data/motto.txt")
+}

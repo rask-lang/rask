@@ -75,7 +75,7 @@ fn has_unsafe_in_stmts(stmts: &[Stmt]) -> bool {
 
 fn has_unsafe_in_stmt(stmt: &Stmt) -> bool {
     match &stmt.kind {
-        StmtKind::Expr(expr) => has_unsafe_in_expr(expr),
+        StmtKind::Expr(expr) | StmtKind::ComptimeIf(expr) => has_unsafe_in_expr(expr),
         StmtKind::Mut { init, .. } | StmtKind::Let { init, .. } => {
             has_unsafe_in_expr(init)
         }

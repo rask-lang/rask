@@ -460,6 +460,98 @@ pub struct CompilableStdlib {
     pub operator_calls: std::collections::HashSet<rask_ast::NodeId>,
 }
 
+/// The stdlib desugared once, and which of its declarations get compiled.
+struct DesugaredStdlib {
+    decls: Vec<Decl>,
+    operator_calls: std::collections::HashSet<rask_ast::NodeId>,
+    /// What `compilable` keeps. In a file with any body: bodied functions,
+    /// `extend` blocks with a bodied method, and every other kind of
+    /// declaration. In a file without one: its types and interfaces, which
+    /// resolution and conformance checks still need (#320). A declaration
+    /// desugaring added is kept too.
+    dropped: std::collections::HashSet<rask_ast::NodeId>,
+}
+
+fn desugared_stdlib() -> &'static DesugaredStdlib {
+    static CACHE: OnceLock<DesugaredStdlib> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let mut decls = Vec::new();
+        let mut dropped = std::collections::HashSet::new();
+        for parsed in parsed_stdlib().iter().flatten() {
+            let bodied = |d: &Decl| match &d.kind {
+                DeclKind::Fn(f) => !f.body.is_empty(),
+                DeclKind::Impl(i) => i.methods.iter().any(|m| !m.body.is_empty()),
+                _ => false,
+            };
+            let file_has_body = parsed.iter().any(bodied);
+            for decl in parsed {
+                let keep = match &decl.kind {
+                    DeclKind::Fn(_) | DeclKind::Impl(_) => bodied(decl),
+                    DeclKind::Struct(_) | DeclKind::Enum(_) | DeclKind::Interface(_) => true,
+                    DeclKind::Extern(_) | DeclKind::Import(_) | DeclKind::TypeAlias(_)
+                    | DeclKind::Const(_) => file_has_body,
+                    _ => continue,
+                };
+                if !keep {
+                    dropped.insert(decl.id);
+                }
+                decls.push(decl.clone());
+            }
+        }
+        let desugared = rask_desugar::desugar(&mut decls, rask_desugar::Desugaring::Stdlib);
+        decide_header_params(&mut decls);
+        DesugaredStdlib { decls, operator_calls: desugared.operator_calls, dropped }
+    })
+}
+
+/// Which words of each stdlib `extend` header are type parameters, the rule
+/// the resolver applies to a program's blocks: a word is a parameter unless it
+/// names a type. The stdlib never goes through the resolver, and every type
+/// its headers name is a scalar, `string`/`bytes`, or declared in it.
+fn decide_header_params(decls: &mut [Decl]) {
+    let mut declared: HashMap<String, Vec<String>> = HashMap::new();
+    for decl in decls.iter() {
+        let (name, params) = match &decl.kind {
+            DeclKind::Struct(s) => (s.name.clone(), rask_ast::type_params::struct_type_param_names(s)),
+            DeclKind::Enum(e) => (e.name.clone(), rask_ast::type_params::enum_type_param_names(e)),
+            DeclKind::Interface(i) => (i.name.clone(), Vec::new()),
+            DeclKind::TypeAlias(a) => (a.name.clone(), Vec::new()),
+            _ => continue,
+        };
+        declared.entry(name).or_insert(params);
+    }
+    let names_type = |word: &str| {
+        rask_ast::primitives::is_scalar(word) || rask_ast::primitives::is_string_valued(word) || declared.contains_key(word)
+    };
+    for decl in decls.iter_mut() {
+        let DeclKind::Impl(i) = &mut decl.kind else { continue };
+        if i.header_params.is_some() {
+            continue;
+        }
+        let args = i.target_ty.args();
+        let mut out: Vec<String> = if args.is_empty() {
+            i.target_ty.name().and_then(|n| declared.get(&n).cloned()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        for arg in args.iter() {
+            arg.walk_paths(&mut |path| {
+                if let [word] = path {
+                    if !names_type(word) && !out.contains(word) {
+                        out.push(word.clone());
+                    }
+                }
+            });
+        }
+        for tp in &i.where_bounds {
+            if !out.contains(&tp.name) {
+                out.push(tp.name.clone());
+            }
+        }
+        i.header_params = Some(out);
+    }
+}
+
 /// A method extracted from a stub file.
 #[derive(Debug, Clone)]
 pub struct MethodStub {
@@ -934,56 +1026,39 @@ impl StubRegistry {
     /// writes operators too — so it needs to know which of its calls were
     /// operators for the same reason it needs to know about the program's.
     pub fn compilable() -> CompilableStdlib {
-        let mut decls = Vec::new();
-        // Start NodeIds high to avoid collision with user code NodeIds.
-
-        for stub_index in 0..all_sources().len() {
-            let Some(parsed) = parsed_stdlib()[stub_index].clone() else { continue };
-            let has_fn_body = parsed.iter().any(|d| match &d.kind {
-                DeclKind::Fn(f) => !f.body.is_empty(),
-                DeclKind::Impl(i) => i.methods.iter().any(|m| !m.body.is_empty()),
-                _ => false,
-            });
-            for mut decl in parsed {
-                let dominated = if has_fn_body {
-                    match &decl.kind {
-                        DeclKind::Fn(f) => !f.body.is_empty(),
-                        DeclKind::Impl(i) => i.methods.iter().any(|m| !m.body.is_empty()),
-                        DeclKind::Extern(_) => true,
-                        DeclKind::Struct(_) | DeclKind::Enum(_) => true,
-                        DeclKind::Import(_) => true,
-                        DeclKind::TypeAlias(_) => true,
-                        DeclKind::Interface(_) => true,
-                        DeclKind::Const(_) => true,
-                        _ => false,
-                    }
-                } else {
-                    // Files without function bodies still contribute struct/enum
-                    // definitions — types must be visible for resolution even when
-                    // their methods aren't implemented yet. Interfaces are the same:
-                    // no body to strip, but the type checker still needs them to
-                    // validate `T implements Interface` conformance (#320).
-                    matches!(&decl.kind, DeclKind::Struct(_) | DeclKind::Enum(_) | DeclKind::Interface(_))
-                };
-                if dominated {
-                    // Strip empty-body methods from Impl blocks so they
-                    // don't reach the monomorphizer or interpreter as
-                    // no-op stubs that shadow C runtime implementations.
-                    if let DeclKind::Impl(ref mut i) = decl.kind {
-                        i.methods.retain(|m| !m.body.is_empty());
-                    }
-                    decls.push(decl);
-                }
+        let desugared = desugared_stdlib();
+        let mut decls: Vec<Decl> = desugared
+            .decls
+            .iter()
+            .filter(|d| !desugared.dropped.contains(&d.id))
+            .cloned()
+            .collect();
+        for decl in &mut decls {
+            // Strip empty-body methods from Impl blocks so they don't reach
+            // the monomorphizer as no-op stubs that shadow C runtime
+            // implementations.
+            if let DeclKind::Impl(ref mut i) = decl.kind {
+                i.methods.retain(|m| !m.body.is_empty());
             }
         }
-
-        let desugared = rask_desugar::desugar(&mut decls, rask_desugar::Desugaring::Stdlib);
         lift_inline_methods(&mut decls);
-        CompilableStdlib { decls, operator_calls: desugared.operator_calls }
+        CompilableStdlib { decls, operator_calls: desugared.operator_calls.clone() }
+    }
+
+    /// Every stdlib declaration, desugared: the type checker's view, with each
+    /// type, signature and body exactly once (#1553).
+    ///
+    /// The same desugaring run as `compilable`'s, so a node desugaring added
+    /// has one id whichever set it is read from.
+    pub fn checked_decls() -> Vec<Decl> {
+        let mut decls = desugared_stdlib().decls.clone();
+        lift_inline_methods(&mut decls);
+        decls
     }
 
     /// The stdlib declarations desugaring needs from outside the program:
-    /// every struct and enum, and every `extend` block declaring a `message`.
+    /// every struct, enum and interface, and every `extend` block declaring a
+    /// `message`.
     ///
     /// Telling `Point(x: 1)` from a call needs to know `Point` is a struct —
     /// the stdlib's `SourceLoc` as much as a program's own — and a struct
@@ -1004,6 +1079,9 @@ impl StubRegistry {
                     let keep = match &decl.kind {
                         DeclKind::Impl(i) => i.methods.iter().any(|m| m.name == "message"),
                         DeclKind::Enum(_) | DeclKind::Struct(_) => true,
+                        // A program type conforming to one inherits its
+                        // defaults (type.generics/TD2).
+                        DeclKind::Interface(_) => true,
                         _ => false,
                     };
                     if keep {
@@ -1209,15 +1287,16 @@ impl StubRegistry {
 fn lift_inline_methods(decls: &mut Vec<Decl>) {
     let mut lifted = Vec::new();
     for decl in decls.iter_mut() {
-        let (target_ty, methods) = match &mut decl.kind {
+        let (name, params, methods) = match &mut decl.kind {
             DeclKind::Enum(e) if !e.methods.is_empty() => {
-                (declared_type(&e.name, rask_ast::type_params::enum_type_param_names(e)), std::mem::take(&mut e.methods))
+                (e.name.clone(), rask_ast::type_params::enum_type_param_names(e), std::mem::take(&mut e.methods))
             }
             DeclKind::Struct(s) if !s.methods.is_empty() => {
-                (declared_type(&s.name, rask_ast::type_params::struct_type_param_names(s)), std::mem::take(&mut s.methods))
+                (s.name.clone(), rask_ast::type_params::struct_type_param_names(s), std::mem::take(&mut s.methods))
             }
             _ => continue,
         };
+        let target_ty = declared_type(&name, params.clone());
         lifted.push(Decl {
             id: decl.id,
             span: decl.span,
@@ -1230,6 +1309,7 @@ fn lift_inline_methods(decls: &mut Vec<Decl>) {
                 is_pub: false,
                 where_bounds: Vec::new(),
                 doc: None,
+                header_params: Some(params),
             }),
         });
     }

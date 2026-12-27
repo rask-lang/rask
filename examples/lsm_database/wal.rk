@@ -29,17 +29,17 @@ extend Wal {
             return WalError.WriteFailure("write failed: {e}")
         }
         self.entry_count += 1
-        return ()
+        return
     }
 
     func sync(mutate self) -> void or WalError {
         // No-op: string-based I/O flushes on each write
-        return ()
+        return
     }
 
     func close(take self) -> void or WalError {
         // No file handle to close with string-based I/O
-        return ()
+        return
     }
 
     func truncate(mutate self) -> void or WalError {
@@ -47,7 +47,7 @@ extend Wal {
             return WalError.WriteFailure("cannot truncate WAL: {e}")
         }
         self.entry_count = 0
-        return ()
+        return
     }
 }
 

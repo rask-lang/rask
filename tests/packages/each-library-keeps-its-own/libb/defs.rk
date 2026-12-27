@@ -24,3 +24,10 @@ func shown_b<T: Labeled>(x: T) -> string {
 public func describe_generic(d: interfacepkg.Doc) -> string {
     return shown_b(d)
 }
+
+// Boxed as `any Labeled` inside this package: the vtable's slot has to hold
+// this package's body too, not whichever block the program read first (#1771).
+public func describe_boxed(d: interfacepkg.Doc) -> string {
+    let b: any Labeled = d
+    return b.label()
+}

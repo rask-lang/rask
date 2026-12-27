@@ -139,7 +139,7 @@ impl Found<'_> {
         }
         let mut path = Vec::new();
         let mut root = place;
-        while let ExprKind::Field { object, field } = &root.kind {
+        while let ExprKind::Field { object, field, .. } = &root.kind {
             path.push(field.clone());
             root = object;
         }

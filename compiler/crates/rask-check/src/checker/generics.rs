@@ -216,6 +216,7 @@ impl TypeChecker {
             Type::RawPtr(inner) => {
                 Type::RawPtr(Box::new(Self::substitute_type_params(inner, subst)))
             }
+            t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| Self::substitute_type_params(a, subst)),
             Type::Tuple(elems) => {
                 Type::Tuple(elems.iter().map(|e| Self::substitute_type_params(e, subst)).collect())
             }
@@ -278,6 +279,7 @@ impl TypeChecker {
                 err: Box::new(Self::map_projections(err, f)),
             },
             Type::RawPtr(inner) => Type::RawPtr(Box::new(Self::map_projections(inner, f))),
+            t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| Self::map_projections(a, f)),
             Type::Array { elem, len } => Type::Array { elem: Box::new(Self::map_projections(elem, f)), len: len.map(|t| Self::map_projections(t, f)), },
             Type::Tuple(elems) => Type::Tuple(elems.iter().map(|e| Self::map_projections(e, f)).collect()),
             Type::Union(elems) => Type::Union(elems.iter().map(|e| Self::map_projections(e, f)).collect()),
@@ -470,6 +472,7 @@ impl TypeChecker {
     pub(super) fn build_owner_pattern_subst(
         &self,
         patterns: &[TypeExpr],
+        params: &[String],
         args: &[GenericArg],
     ) -> HashMap<String, Type> {
         let mut subst = HashMap::new();
@@ -480,7 +483,7 @@ impl TypeChecker {
                 subst.extend(
                     bound
                         .into_iter()
-                        .filter(|(name, _)| rask_ast::type_params::is_type_param_name(name)),
+                        .filter(|(name, _)| params.iter().any(|p| p == name)),
                 );
             }
         }
@@ -537,6 +540,7 @@ impl TypeChecker {
                 len: len.map(|t| self.freshen_free_type_params(t, seen)),
             },
             Type::RawPtr(inner) => Type::RawPtr(Box::new(self.freshen_free_type_params(inner, seen))),
+            t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| self.freshen_free_type_params(a, seen)),
             Type::UnresolvedGeneric { name, args } => Type::UnresolvedGeneric {
                 name: name.clone(),
                 args: args.iter().map(|a| self.freshen_generic_arg(a, seen)).collect(),
@@ -668,14 +672,14 @@ impl TypeChecker {
 /// The parameter names an extend header's target argument introduces:
 /// `["K", "V"]` for `(K, V)`, `["T"]` for `T`, `["U"]` for `Sequence<U>`, and
 /// nothing for a concrete spelling like `i64`.
-pub(super) fn pattern_names(pattern: &TypeExpr) -> Vec<String> {
+pub(super) fn pattern_names(pattern: &TypeExpr, params: &[String]) -> Vec<String> {
     match pattern {
-        TypeExpr::Tuple(parts) => parts.iter().flat_map(pattern_names).collect(),
+        TypeExpr::Tuple(parts) => parts.iter().flat_map(|p| pattern_names(p, params)).collect(),
         TypeExpr::Named { args, .. } if !args.is_empty() => {
-            args.iter().flat_map(pattern_names).collect()
+            args.iter().flat_map(|p| pattern_names(p, params)).collect()
         }
         _ => match pattern.bare_name() {
-            Some(n) if rask_ast::type_params::is_type_param_name(n) => vec![n.to_string()],
+            Some(n) if params.iter().any(|p| p == n) => vec![n.to_string()],
             _ => Vec::new(),
         },
     }

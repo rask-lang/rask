@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+
+import libpkg
+
+const MOTTO: string = comptime {
+    @embed_file("data/motto.txt")
+}
+
+func main() {
+    print(MOTTO)
+    print(libpkg.motto())
+    let raw: Vec<u8> = @embed_file("data/motto.txt")
+    println("{raw.len()}")
+}

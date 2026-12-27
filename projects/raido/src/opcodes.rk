@@ -123,24 +123,24 @@ extend Opcode {
 
 func encode_abc(op: Opcode, a: i64, b: i64, c: i64) -> u32 {
     let o = op as i64
-    return ((o & 0xFF) << 24 | (a & 0xFF) << 16 | (b & 0xFF) << 8 | c & 0xFF).wrap<u32>()
+    return (((o & 0xFF) << 24) | ((a & 0xFF) << 16) | ((b & 0xFF) << 8) | (c & 0xFF)).wrap<u32>()
 }
 
 func encode_abx(op: Opcode, a: i64, bx: i64) -> u32 {
     let o = op as i64
-    return ((o & 0xFF) << 24 | (a & 0xFF) << 16 | bx & 0xFFFF).wrap<u32>()
+    return (((o & 0xFF) << 24) | ((a & 0xFF) << 16) | (bx & 0xFFFF)).wrap<u32>()
 }
 
 func encode_asbx(op: Opcode, a: i64, sbx: i64) -> u32 {
     let o = op as i64
     let biased = (sbx + 32768) & 0xFFFF
-    return ((o & 0xFF) << 24 | (a & 0xFF) << 16 | biased).wrap<u32>()
+    return (((o & 0xFF) << 24) | ((a & 0xFF) << 16) | biased).wrap<u32>()
 }
 
 // --- Instruction decoding ---
 
 func decode_op(instr: u32) -> i64 {
-    return instr as i64 >> 24 & 0xFF
+    return ((instr as i64) >> 24) & 0xFF
 }
 
 func decode_opcode(instr: u32) -> Opcode? {
@@ -148,11 +148,11 @@ func decode_opcode(instr: u32) -> Opcode? {
 }
 
 func decode_a(instr: u32) -> i64 {
-    return instr as i64 >> 16 & 0xFF
+    return ((instr as i64) >> 16) & 0xFF
 }
 
 func decode_b(instr: u32) -> i64 {
-    return instr as i64 >> 8 & 0xFF
+    return ((instr as i64) >> 8) & 0xFF
 }
 
 func decode_c(instr: u32) -> i64 {

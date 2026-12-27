@@ -524,10 +524,21 @@ pub fn prepare_build(path: &str, opts: BuildOptions) -> PreparedBuild {
         let build_rk_path = root.join("build.rk");
         let build_rk_content = fs::read_to_string(&build_rk_path).unwrap_or_default();
         let mut skip_build_script = false;
+        // What the script can read of the build besides its own text.
+        let script_context = {
+            let mut names = resolved_feature_names.clone();
+            names.sort();
+            format!(
+                "profile={} target={} features={}",
+                opts.profile,
+                opts.target.as_deref().unwrap_or(&host_triple),
+                names.join(","),
+            )
+        };
 
         if !opts.force {
             if let Some(cached) = super::cache::load_build_cache(&build_cache_dir) {
-                let current_hash = super::cache::hash_build_inputs(&build_rk_content, &cached.deps);
+                let current_hash = super::cache::hash_build_inputs(&build_rk_content, &script_context, &cached.deps);
                 if current_hash == cached.hash {
                     // Cache hit — restore link state, skip execution
                     if opts.verbose {
@@ -599,14 +610,35 @@ pub fn prepare_build(path: &str, opts: BuildOptions) -> PreparedBuild {
             let entry = rask_compiler::BUILD_SCRIPT_ENTRY;
             let path_text = |p: &Path| p.to_string_lossy().into_owned();
             let target = opts.target.clone().unwrap_or_else(|| host_triple.clone());
+            let describe = |name: &str| -> [String; 4] {
+                match machine_description(name) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        eprintln!("{}: build script: {}", output::error_label(), e);
+                        process::exit(1);
+                    }
+                }
+            };
+            let [target_arch, target_os, target_env, target_triple] = describe(&target);
+            let [host_arch, host_os, host_env, host_full] = describe(&host_triple);
+            let mut feature_names = resolved_feature_names.clone();
+            feature_names.sort();
+            let features = feature_names.join(",");
             let ran = rask_compiler::Callable::build(&checked, &[entry], rask_compiler::Reach::World).and_then(|script| {
                 script.call(entry, &[
                     &bin_name,
                     &pkg_version,
                     &path_text(&root),
                     &opts.profile,
-                    &target,
-                    &host_triple,
+                    &features,
+                    &target_arch,
+                    &target_os,
+                    &target_env,
+                    &target_triple,
+                    &host_arch,
+                    &host_os,
+                    &host_env,
+                    &host_full,
                     &path_text(&gen_dir),
                     &path_text(&out_dir),
                     &path_text(&step_cache),
@@ -627,7 +659,7 @@ pub fn prepare_build(path: &str, opts: BuildOptions) -> PreparedBuild {
             link_opts.objects = record.objects.clone();
 
             // Persist build script cache (LC2)
-            let new_hash = super::cache::hash_build_inputs(&build_rk_content, &record.dependencies);
+            let new_hash = super::cache::hash_build_inputs(&build_rk_content, &script_context, &record.dependencies);
             if let Err(e) = super::cache::save_build_cache(
                 &build_cache_dir,
                 new_hash,
@@ -956,6 +988,16 @@ pub fn cmd_targets() {
     let host = std::env::consts::ARCH;
     let os = std::env::consts::OS;
     println!("  {} {}-{}", "Host:".dimmed(), host, os);
+}
+
+/// A target name's architecture, OS, C environment and full triple, as a
+/// build script's `Target` holds them (struct.build/XT6).
+fn machine_description(name: &str) -> Result<[String; 4], String> {
+    use rask_codegen::targets;
+    let (arch, os) = targets::arch_and_os(name)?;
+    let env = targets::target_env(name)?;
+    let triple = targets::codegen_triple(name)?.to_string();
+    Ok([arch, os, env, triple])
 }
 
 /// What a build script asked of the link and of the next build, as

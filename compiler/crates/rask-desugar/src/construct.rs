@@ -233,7 +233,7 @@ fn callee_path(e: &Expr) -> Option<(Vec<String>, Vec<TypeExpr>)> {
         ExprKind::GenericName { name, type_args } => {
             Some((name.split('.').map(str::to_string).collect(), type_args.clone()))
         }
-        ExprKind::Field { object, field } => {
+        ExprKind::Field { object, field, .. } => {
             let (mut path, args) = callee_path(object)?;
             path.push(field.clone());
             Some((path, args))
@@ -273,7 +273,9 @@ pub fn resolve_constructions(decls: &mut [Decl], stdlib: &[Decl]) -> Vec<Desugar
     let shapes = Shapes::collect(decls, stdlib);
     let mut errors = Vec::new();
     for decl in decls.iter_mut() {
-        let mut pass = Construct { shapes: &shapes, errors: &mut errors, at: decl.span, placed: HashSet::new() };
+        let type_params = decl_type_params(decl);
+        let mut pass =
+            Construct { shapes: &shapes, errors: &mut errors, at: decl.span, placed: HashSet::new(), type_params };
         rewrite::rewrite_decl(decl, &mut pass);
     }
     errors
@@ -288,6 +290,37 @@ struct Construct<'a> {
     /// `is` test's, a destructuring `let`'s — by address, so the walk that
     /// reaches them afterwards leaves them be.
     placed: HashSet<*const Pattern>,
+    /// Every type parameter the declaration declares, its own and its
+    /// functions': what `T(comptime for …)` may build.
+    type_params: Vec<String>,
+}
+
+/// The type parameters declared anywhere in `decl`: a function's, a type's
+/// and its methods', an `extend` header's words and its methods'. A header
+/// word that is a concrete type is harmless here, since only a name with no
+/// shape of its own is looked up.
+fn decl_type_params(decl: &Decl) -> Vec<String> {
+    use rask_ast::type_params::{enum_type_param_names, signature_type_param_names, struct_type_param_names};
+    let of_methods = |methods: &[rask_ast::decl::FnDecl]| -> Vec<String> {
+        methods.iter().flat_map(signature_type_param_names).collect()
+    };
+    match &decl.kind {
+        DeclKind::Fn(f) => signature_type_param_names(f),
+        DeclKind::Struct(s) => [struct_type_param_names(s), of_methods(&s.methods)].concat(),
+        DeclKind::Enum(e) => [enum_type_param_names(e), of_methods(&e.methods)].concat(),
+        DeclKind::Impl(i) => {
+            let mut names = Vec::new();
+            i.target_ty.walk_paths(&mut |path| {
+                if let [name] = path {
+                    names.push(name.clone());
+                }
+            });
+            names.extend(i.where_bounds.iter().map(|p| p.name.clone()));
+            names.extend(of_methods(&i.methods));
+            names
+        }
+        _ => Vec::new(),
+    }
 }
 
 impl Construct<'_> {
@@ -301,9 +334,15 @@ impl Construct<'_> {
     fn struct_literal(&mut self, name: String, type_args: Vec<TypeExpr>, args: &[CallArg], declared: &[Field]) -> ExprKind {
         let mut fields = Vec::new();
         let mut spread = None;
+        let mut comptime_fields = Vec::new();
         for (i, arg) in args.iter().enumerate() {
             match (arg.mode, &arg.name) {
                 (ArgMode::Spread, _) => spread = Some(Box::new(arg.expr.clone())),
+                (ArgMode::ComptimeFor, _) => {
+                    if let ExprKind::Block(stmts) = &arg.expr.kind {
+                        comptime_fields.extend(stmts.iter().cloned());
+                    }
+                }
                 (ArgMode::Mutate | ArgMode::Deleting, _) => self.error(
                     format!("`{}(…)` builds a value, so a field takes no `mutate` or `deleting`", name),
                     "a field's value",
@@ -340,7 +379,7 @@ impl Construct<'_> {
                 },
             }
         }
-        ExprKind::StructLit { name, type_args, fields, spread }
+        ExprKind::StructLit { name, type_args, fields, spread, comptime_fields, declared: None, reflected: Vec::new() }
     }
 
     /// After reporting a value with no field name, carry on as if it filled
@@ -372,9 +411,20 @@ impl Rewrite for Construct<'_> {
             _ => {}
         }
         let labelled = |args: &[CallArg]| args.iter().any(|a| a.name.is_some() || a.mode == ArgMode::Spread);
+        // `T(comptime for …)` in a template builds whatever `T` turns out to
+        // be.
+        let unrolls = |args: &[CallArg]| args.iter().any(|a| a.mode == ArgMode::ComptimeFor);
         let built = match &e.kind {
             ExprKind::Call { func, args } => callee_path(func).and_then(|(path, type_args)| {
-                let fields = self.shapes.built_fields(&path, labelled(args), false)?;
+                let fields = match self.shapes.built_fields(&path, labelled(args), false) {
+                    Some(fields) => fields,
+                    None if unrolls(args)
+                        && matches!(path.as_slice(), [n] if self.type_params.contains(n)) =>
+                    {
+                        Vec::new()
+                    }
+                    None => return None,
+                };
                 Some((path.join("."), type_args, args.clone(), fields))
             }),
             ExprKind::MethodCall { object, method, type_args: None, args } => {
@@ -390,16 +440,23 @@ impl Rewrite for Construct<'_> {
             e.kind = self.struct_literal(name, type_args, &args, &fields);
             return;
         }
-        // A `..base` anywhere else has nothing to fill.
-        let stray = match &e.kind {
+        // A `..base` or a `comptime for` anywhere else has nothing to fill.
+        let stray = |mode: ArgMode| match &e.kind {
             ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => {
-                args.iter().find(|a| a.mode == ArgMode::Spread).map(|a| a.expr.span)
+                args.iter().find(|a| a.mode == mode).map(|a| a.expr.span)
             }
             _ => None,
         };
-        if let Some(span) = stray {
+        if let Some(span) = stray(ArgMode::Spread) {
             self.error(
                 "`..base` builds a value from another one, like `Point(x: 1, ..p)`; a function has no fields for it to fill".to_string(),
+                "not building a value",
+                span,
+            );
+        }
+        if let Some(span) = stray(ArgMode::ComptimeFor) {
+            self.error(
+                "a `comptime for` in parentheses writes a struct's fields, like `T(comptime for f in reflect.fields<T>() { (f.name): v })`; a function has no fields for it to fill".to_string(),
                 "not building a value",
                 span,
             );

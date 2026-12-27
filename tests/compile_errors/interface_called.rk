@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: an interface called like a constructor builds nothing (#2360, E0867).
+//
+// `Error("too big")` type-checked and then MIR lowering gave up with "couldn't
+// work out a type here". A program interface, `Named("x")`, left the binding
+// with no type at all (E0361), which pointed at the wrong thing.
+
+interface Named {
+    func name(self) -> string
+}
+
+func helper(n: i32) -> void or Error {
+    // ERROR: `Error` is an interface, so it can't be built [E0867]
+    if n > 1 { return Error("too big") }
+}
+
+func make() -> i32 {
+    // ERROR: `Named` is an interface, so it can't be built [E0867]
+    let n = Named("x")
+    return 1
+}

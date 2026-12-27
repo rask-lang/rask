@@ -523,7 +523,11 @@ fn classify_body(stmts: &[Stmt], effects: &mut Effects, callees: &mut HashSet<St
 
 fn classify_stmt(stmt: &Stmt, effects: &mut Effects, callees: &mut HashSet<String>, t: &Cx) {
     match &stmt.kind {
-        StmtKind::Expr(e) => classify_expr(e, effects, callees, t),
+        StmtKind::Expr(e) | StmtKind::ComptimeIf(e) => classify_expr(e, effects, callees, t),
+        StmtKind::NamedArg { name, value } => {
+            classify_expr(name, effects, callees, t);
+            classify_expr(value, effects, callees, t);
+        }
         StmtKind::Mut { init, .. } | StmtKind::Let { init, .. } => {
             classify_expr(init, effects, callees, t);
         }
@@ -659,7 +663,13 @@ fn classify_expr(expr: &Expr, effects: &mut Effects, callees: &mut HashSet<Strin
         ExprKind::IsPresent { expr: e, .. } => {
             classify_expr(e, effects, callees, t);
         }
-        ExprKind::Unwrap { expr: e, .. } | ExprKind::Cast { expr: e, .. } | ExprKind::Convert { expr: e, .. } => {
+        ExprKind::Unwrap { expr: e, message, .. } => {
+            classify_expr(e, effects, callees, t);
+            if let Some(m) = message {
+                classify_expr(m, effects, callees, t);
+            }
+        }
+        ExprKind::Cast { expr: e, .. } | ExprKind::Convert { expr: e, .. } => {
             classify_expr(e, effects, callees, t);
         }
         ExprKind::NullCoalesce { value, default } => {
@@ -734,13 +744,14 @@ fn classify_expr(expr: &Expr, effects: &mut Effects, callees: &mut HashSet<Strin
         ExprKind::Int(_, _)
         | ExprKind::Float(_, _)
         | ExprKind::String(_)
-        | ExprKind::Bytes(_)
+        | ExprKind::Bytes(_) | ExprKind::EmbedFile { .. }
         | ExprKind::StringInterp(_)
         | ExprKind::Char(_)
         | ExprKind::Bool(_)
         | ExprKind::None
         | ExprKind::Ident(_)
-        | ExprKind::GenericName { .. } => {}
+        | ExprKind::GenericName { .. }
+        | ExprKind::Type(_) => {}
     }
 }
 
@@ -862,7 +873,8 @@ fn rt_scan_stmts(stmts: &[Stmt], held: Runtimes, rs: &mut ReachScan<'_>) -> Runt
 
 fn rt_scan_stmt(stmt: &Stmt, held: Runtimes, rs: &mut ReachScan<'_>) -> Runtimes {
     match &stmt.kind {
-        StmtKind::Expr(e) => rt_scan_expr(e, held, rs),
+        StmtKind::Expr(e) | StmtKind::ComptimeIf(e) => rt_scan_expr(e, held, rs),
+        StmtKind::NamedArg { name, value } => rt_scan_expr(name, held, rs) | rt_scan_expr(value, held, rs),
         StmtKind::Mut { init, .. } | StmtKind::Let { init, .. } => rt_scan_expr(init, held, rs),
         StmtKind::MutTuple { init, .. }
         | StmtKind::LetTuple { init, .. } => rt_scan_expr(init, held, rs),
@@ -988,7 +1000,14 @@ fn rt_scan_expr(expr: &Expr, held: Runtimes, rs: &mut ReachScan<'_>) -> Runtimes
             r
         }
         ExprKind::IsPattern { expr, .. } | ExprKind::IsPresent { expr, .. }
-        | ExprKind::Unwrap { expr, .. } | ExprKind::Cast { expr, .. } | ExprKind::Convert { expr, .. } => rt_scan_expr(expr, held, rs),
+        | ExprKind::Cast { expr, .. } | ExprKind::Convert { expr, .. } => rt_scan_expr(expr, held, rs),
+        ExprKind::Unwrap { expr, message, .. } => {
+            let mut r = rt_scan_expr(expr, held, rs);
+            if let Some(m) = message {
+                r |= rt_scan_expr(m, held, rs);
+            }
+            r
+        }
         ExprKind::Match { scrutinee, arms } => {
             let mut r = rt_scan_expr(scrutinee, held, rs);
             for arm in arms {
@@ -1052,8 +1071,9 @@ fn rt_scan_expr(expr: &Expr, held: Runtimes, rs: &mut ReachScan<'_>) -> Runtimes
             r
         }
         ExprKind::Int(_, _) | ExprKind::Float(_, _) | ExprKind::String(_)
-        | ExprKind::StringInterp(_) | ExprKind::Bytes(_) | ExprKind::Char(_) | ExprKind::Bool(_) | ExprKind::None | ExprKind::Ident(_)
-        | ExprKind::GenericName { .. } => Runtimes::NONE,
+        | ExprKind::StringInterp(_) | ExprKind::Bytes(_) | ExprKind::EmbedFile { .. } | ExprKind::Char(_) | ExprKind::Bool(_) | ExprKind::None | ExprKind::Ident(_)
+        | ExprKind::GenericName { .. }
+        | ExprKind::Type(_) => Runtimes::NONE,
     }
 }
 
@@ -1128,6 +1148,7 @@ mod tests {
                     kind: ExprKind::Field {
                         object: Box::new(ident(obj)),
                         field: field.into(),
+                        reflected: false,
                     },
                     span: sp(),
                 }),

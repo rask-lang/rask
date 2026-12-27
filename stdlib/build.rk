@@ -4,10 +4,6 @@
 // `rask build` compiles the script with a small driver that calls
 // `BuildContext.run_script` and runs it on rask-miri. What the script asks
 // the link to do comes back as `run_script`'s result.
-//
-// The spec's fuller shape (a `Target` with arch/os/env, `ProfileInfo`,
-// `features`, `compile_c` taking options) isn't implemented yet; this
-// declares what `rask build` does today.
 
 import fs
 import os
@@ -30,16 +26,56 @@ BuildError implements Error {
     }
 }
 
+/// The profile being built. `[profiles.*]` settings aren't applied by the
+/// compiler yet (#1933), so this is the name and whether it is the release
+/// build, which is what the compiler goes by.
+public struct ProfileInfo {
+    public name: string
+    public release: bool
+}
+
+/// A machine to build for or on, in the spellings of `cfg.arch`, `cfg.os`
+/// and `cfg.env` (struct.build/XT6).
+public struct Target {
+    public arch: string
+    public os: string
+    /// `gnu`, `musl`, `msvc`, or `unknown`.
+    public env: string
+    /// The full triple, `x86_64-unknown-linux-gnu`, for tools that want one.
+    public triple: string
+}
+
+/// What `compile_c` compiles.
+public struct CompileOptions {
+    /// C files, relative to the package. A `*` in the last part matches any
+    /// run of characters: `vendor/zlib/*.c`.
+    public sources: Vec<string>
+    /// Include directories, relative to the package (`-I`).
+    public include: Vec<string> = []
+    /// Anything else for the compiler: `-O2`, `-DNAME=1`.
+    public flags: Vec<string> = []
+}
+
+/// What `compile_rust` builds: a crate whose `staticlib` exports a C ABI.
+public struct RustCrateOptions {
+    /// The crate's directory, relative to the package.
+    public path: string
+    /// Generate `<lib>.h` in `out_dir` with `cbindgen`.
+    public cbindgen: bool = false
+}
+
 /// The package being built and the places a build script writes to.
 public struct BuildContext {
     public package_name: string
     public package_version: string
     public package_dir: Path
-    public profile: string
-    /// The target triple being built for.
-    public target: string
-    /// The triple of the machine the build runs on.
-    public host: string
+    public profile: ProfileInfo
+    /// What is being built for.
+    public target: Target
+    /// The machine the build runs on.
+    public host: Target
+    /// The features this build enabled.
+    public features: Set<string>
     /// Where `write_source` puts generated `.rk` files (`.rk-gen/`).
     public gen_dir: Path
     public out_dir: Path
@@ -59,11 +95,18 @@ struct Record {
 }
 
 extend BuildContext {
-    /// Run `script` with a context made of the rest, and describe what it did:
+    /// Run `script` with a context made of the rest (`features` is the enabled
+    /// names joined with commas), and describe what it did:
     /// `ok` then one `kind<TAB>value` line per library (`lib`), search path
     /// (`search`), object (`object`) and dependency (`dep`); or `error` then the
     /// script's message.
-    public func run_script(script: func(BuildContext) -> void or Error, package_name: string, package_version: string, package_dir: string, profile: string, target: string, host: string, gen_dir: string, out_dir: string, step_dir: string) -> string {
+    public func run_script(script: func(BuildContext) -> void or Error, package_name: string, package_version: string, package_dir: string, take profile: ProfileInfo, take target: Target, take host: Target, features: string, gen_dir: string, out_dir: string, step_dir: string) -> string {
+        mut enabled: Set<string> = Set.new()
+        for f in features.split(",") {
+            if f.len() > 0 {
+                enabled.insert(f.to_string())
+            }
+        }
         let ctx = BuildContext(
             package_name
             package_version
@@ -71,6 +114,7 @@ extend BuildContext {
             profile
             target
             host
+            features: enabled
             gen_dir: Path.from(gen_dir)
             out_dir: Path.from(out_dir)
             step_dir
@@ -172,32 +216,125 @@ extend BuildContext {
 
     /// Whether `target` differs from `host`.
     public func is_cross_compiling(self) -> bool {
-        return self.target != self.host
+        return self.target.triple != self.host.triple
     }
 
     /// Compile C sources to objects linked into the package.
-    public func compile_c(self, sources: Vec<string>, flags: Vec<string>) -> void or BuildError {
+    public func compile_c(self, opts: CompileOptions) -> void or BuildError {
         let dir = self.package_dir.as_string()
-        for source in sources {
-            let src = "{dir}/{source}"
-            if !fs.exists(src) {
-                return BuildError(reason: "compile_c: source not found: {src}")
+        mut sources: Vec<string> = Vec.new()
+        for source in opts.sources {
+            let full = "{dir}/{source}"
+            if source.contains("*") {
+                let matched = expand_glob(full)
+                if matched.is_empty() {
+                    return BuildError(reason: "compile_c: `{source}` matched no files")
+                }
+                for m in matched {
+                    sources.push(m)
+                }
+            } else if fs.exists(full) {
+                sources.push(full)
+            } else {
+                return BuildError(reason: "compile_c: source not found: {full}")
             }
-            let stem = Path.from(source).stem() ?? "out"
+        }
+        fs.create_dir_all(self.out_dir.as_string()) catch e => return BuildError(reason: "compile_c: {e.message()}")
+        for src in sources {
+            let stem = Path.from(src).stem() ?? "out"
             let obj = "{self.out_dir.as_string()}/{stem}.o"
-            fs.create_dir_all(self.out_dir.as_string()) catch e => return BuildError(reason: "compile_c: {e.message()}")
+            mut args: Vec<string> = ["-c", src, "-o", obj]
+            for inc in opts.include {
+                args.push("-I{inc}")
+            }
+            for flag in opts.flags {
+                args.push(flag.clone())
+            }
             let out = Command.new("cc")
-                .args(["-c", src, "-o", obj])
-                .args(flags.clone())
+                .args(args)
                 .working_dir(dir)
                 .stdout(Stdio.Inherit)
                 .stderr(Stdio.Inherit)
                 .run() catch e => return BuildError(reason: "compile_c: failed to run cc: {e.message()}")
             if !out.success() {
-                return BuildError(reason: "compile_c: cc failed for `{source}`")
+                return BuildError(reason: "compile_c: cc failed for `{src}`")
             }
             with self.record.write() as r {
                 r.objects.push(obj)
+            }
+        }
+        return
+    }
+
+    /// Build a Rust crate with cargo and link its static library. The crate
+    /// needs `crate-type = ["staticlib"]` and exports `extern "C"` functions.
+    public func compile_rust(self, opts: RustCrateOptions) -> void or BuildError {
+        let crate_dir = "{self.package_dir.as_string()}/{opts.path}"
+        let manifest = "{crate_dir}/Cargo.toml"
+        if !fs.exists(manifest) {
+            return BuildError(reason: "compile_rust: no Cargo.toml at {crate_dir}")
+        }
+        let crate_name = Path.from(opts.path).file_name() ?? "crate"
+        let target_dir = "{self.out_dir.as_string()}/rust/{crate_name}"
+        let mode = if self.profile.release { "release" } else { "debug" }
+        mut args: Vec<string> = ["build", "--lib", "--manifest-path", manifest, "--target-dir", target_dir]
+        mut lib_dir = "{target_dir}/{mode}"
+        if self.profile.release {
+            args.push("--release")
+        }
+        if self.is_cross_compiling() {
+            args.push("--target")
+            args.push(self.target.triple.clone())
+            lib_dir = "{target_dir}/{self.target.triple}/{mode}"
+        }
+        let out = Command.new("cargo")
+            .args(args)
+            .working_dir(self.package_dir.as_string())
+            .stdout(Stdio.Inherit)
+            .stderr(Stdio.Inherit)
+            .run() catch e => return BuildError(reason: "compile_rust: failed to run cargo: {e.message()}")
+        if !out.success() {
+            return BuildError(reason: "compile_rust: cargo failed for `{opts.path}`")
+        }
+
+        // One `lib<name>.a` in the output directory, whatever the crate calls
+        // itself: reading its name out of Cargo.toml would mean parsing it.
+        mut libs: Vec<string> = Vec.new()
+        let entries = fs.read_dir(lib_dir) catch e => return BuildError(reason: "compile_rust: {e.message()}")
+        for entry in entries {
+            if entry.name.starts_with("lib") && entry.name.ends_with(".a") {
+                libs.push(entry.name.clone())
+            }
+        }
+        if libs.len() != 1 {
+            return BuildError(reason: "compile_rust: expected one static library in {lib_dir}, found {libs.len()}; add `crate-type = [\"staticlib\"]` to the crate's `[lib]`")
+        }
+        let lib = libs[0][3..libs[0].len() - 2].to_string()
+        self.link_search_path(lib_dir)
+        self.link_library(lib.clone())
+        // What a Rust static library pulls in from the system (Linux).
+        if self.target.os == "linux" {
+            self.link_library("gcc_s")
+            self.link_library("pthread")
+            self.link_library("dl")
+            self.link_library("m")
+        }
+
+        // The script reruns when the crate changes.
+        try self.declare_dependency("{opts.path}/Cargo.toml")
+        for file in rust_sources("{crate_dir}/src") {
+            try self.declare_dependency(file[self.package_dir.as_string().len() + 1..].to_string())
+        }
+
+        if opts.cbindgen {
+            let header = "{self.out_dir.as_string()}/{lib}.h"
+            let gen = Command.new("cbindgen")
+                .args(["--lang", "c", "--output", header, crate_dir])
+                .stdout(Stdio.Inherit)
+                .stderr(Stdio.Inherit)
+                .run() catch e => return BuildError(reason: "compile_rust: failed to run cbindgen (`cargo install cbindgen`): {e.message()}")
+            if !gen.success() {
+                return BuildError(reason: "compile_rust: cbindgen failed for `{opts.path}`")
             }
         }
         return
@@ -255,9 +392,14 @@ extend BuildContext {
         return version
     }
 
-    /// Run `body` unless `inputs` are unchanged since it last succeeded.
-    public func step(self, name: string, inputs: Vec<string>, body: func() -> void or Error) -> void or Error {
-        let hash = self.hash_inputs(inputs)
+    /// Run `body` unless `inputs` are unchanged since it last succeeded. With
+    /// a `tool`, the program's path and `--version` output count as inputs too
+    /// (TV1), so upgrading the tool reruns the step.
+    public func step(self, name: string, inputs: Vec<string>, body: func() -> void or Error, tool: string = "") -> void or Error {
+        mut hash = self.hash_inputs(inputs)
+        if !tool.is_empty() {
+            hash = "{hash}+{try self.tool_fingerprint(tool)}"
+        }
         let file = "{self.step_dir}/{name}.hash"
         if fs.exists(file) {
             let last = fs.read_text(file) catch e => ""
@@ -271,6 +413,30 @@ extend BuildContext {
         return
     }
 
+    /// Where `program` is on `PATH` and what it says to `--version`, hashed.
+    func tool_fingerprint(self, program: string) -> string or BuildError {
+        mut path = ""
+        if self.find_program(program)? as found {
+            path = found.as_string()
+        } else {
+            return BuildError(reason: "step: tool `{program}` not found on PATH")
+        }
+        // A tool with no `--version` is fingerprinted by its path alone.
+        mut version = ""
+        let out = Command.new(path).arg("--version").run() catch e => return BuildError(reason: "step: failed to run `{path}`: {e.message()}")
+        if out.success() {
+            version = out.stdout.trim().to_string()
+        }
+        mut d = digest.Sha256.new()
+        d.update(text_bytes(path))
+        d.update(text_bytes(version))
+        mut digits: Vec<u8> = Vec.new()
+        for b in d.build() {
+            digits.push(b)
+        }
+        return hex.encode(digits)
+    }
+
     /// A digest of `inputs`' paths and contents, and of the recorded tool
     /// versions. A `*` in an input's last part matches any run of characters.
     func hash_inputs(self, inputs: Vec<string>) -> string {
@@ -282,17 +448,8 @@ extend BuildContext {
                 files.push(full)
                 continue
             }
-            let p = Path.from(full)
-            mut parent = "."
-            if p.parent()? as q {
-                parent = q.as_string()
-            }
-            let pattern = p.file_name() ?? "*"
-            let entries = fs.read_dir(parent) catch e => Vec.new()
-            for entry in entries {
-                if glob_matches(pattern, entry.name) {
-                    files.push(entry.path.clone())
-                }
+            for m in expand_glob(full) {
+                files.push(m)
             }
         }
         files.sort()
@@ -326,6 +483,43 @@ func write_under(dir: string, name: string, text: string, method: string) -> voi
     }
     fs.write_text(path, text) catch e => return BuildError(reason: "{method}: {e.message()}")
     return
+}
+
+/// The files a path with a `*` in its last part names, sorted. The directory
+/// part has no wildcards.
+func expand_glob(full: string) -> Vec<string> {
+    let p = Path.from(full)
+    mut parent = "."
+    if p.parent()? as q {
+        parent = q.as_string()
+    }
+    let pattern = p.file_name() ?? "*"
+    mut found: Vec<string> = Vec.new()
+    let entries = fs.read_dir(parent) catch e => Vec.new()
+    for entry in entries {
+        if glob_matches(pattern, entry.name) {
+            found.push(entry.path.clone())
+        }
+    }
+    found.sort()
+    return found
+}
+
+/// Every `.rs` file under `dir`, at any depth.
+func rust_sources(dir: string) -> Vec<string> {
+    mut found: Vec<string> = Vec.new()
+    // A file fails to list; a directory doesn't.
+    let entries = fs.read_dir(dir) catch e => return found
+    for entry in entries {
+        if entry.name.ends_with(".rs") {
+            found.push(entry.path.clone())
+        } else {
+            for deeper in rust_sources(entry.path) {
+                found.push(deeper)
+            }
+        }
+    }
+    return found
 }
 
 /// `pattern` with at most one `*`, at either end, against a file name.

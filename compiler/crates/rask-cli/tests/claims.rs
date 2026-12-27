@@ -163,6 +163,7 @@ fn results_wide_integers_and_maps_keyed_by_numbers_are_built_and_shrunk() {
         "counterexample: m = Map { -1: \"\", 0: \"\" }",
         "counterexample: big = 1000",
         "counterexample: x = none",
+        "counterexample: n = Node(kids: [",
     ] {
         assert!(run.stderr.contains(want), "missing `{want}` in:\n{}", run.stderr);
     }

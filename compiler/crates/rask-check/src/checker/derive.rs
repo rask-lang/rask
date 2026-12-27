@@ -207,6 +207,7 @@ impl TypeChecker {
                     where_bounds: Vec::new(),
                     assoc_bindings: Vec::new(),
                     doc: None,
+                    header_params: Some(params.to_vec()),
                 }),
                 span: SP,
             };
@@ -447,6 +448,9 @@ impl TypeChecker {
             type_args: Vec::new(),
             fields: inits,
             spread: None,
+            comptime_fields: Vec::new(),
+            declared: None,
+            reflected: Vec::new(),
         });
         body.push(self.ret(lit));
         body
@@ -494,6 +498,7 @@ impl TypeChecker {
     /// declaration. Checking one can ask for another wrapper's pair, so it
     /// drains until nothing is left.
     pub(super) fn check_pending_derived(&mut self) {
+        let outer_derived = std::mem::replace(&mut self.in_derived_body, true);
         while !self.pending_derived.is_empty() {
             let batch = std::mem::take(&mut self.pending_derived);
             for (decl, owner) in batch {
@@ -547,13 +552,20 @@ impl TypeChecker {
                         if !named.args().is_empty() {
                             name_self(&mut imp);
                         }
+                        // A stdlib type's bodies name its variants the way
+                        // the stdlib does: `Color.Red` in `terminal.Color`'s
+                        // `eq` is the stdlib's `Color`, whatever the program
+                        // calls `Color`.
                         let outer = self.current_self_type.replace(Type::Named(id));
+                        let outer_mode = self.types.stdlib_mode;
+                        self.types.stdlib_mode = matches!(self.types.declared_by(id), TypeOwner::Stdlib);
                         let params = super::declarations::header_type_params(&imp, &self.types);
                         self.with_type_params(params, |this| {
                             for m in &imp.methods {
                                 this.check_fn(m);
                             }
                         });
+                        self.types.stdlib_mode = outer_mode;
                         self.current_self_type = outer;
                         name_self(&mut imp);
                         Decl { id: decl.id, kind: DeclKind::Impl(imp), span: decl.span }
@@ -567,6 +579,7 @@ impl TypeChecker {
                 self.derived_decls.push(decl);
             }
         }
+        self.in_derived_body = outer_derived;
     }
 
     /// Settle the operator `eq` calls on wrappers, now their operand types are
@@ -1269,7 +1282,7 @@ impl TypeChecker {
     }
 
     fn written(&self, ty: &Type) -> TypeExpr {
-        self.types.resolve_type_names(ty).to_type_expr()
+        self.types.written(ty)
     }
 
     fn expr(&mut self, kind: ExprKind) -> Expr {
@@ -1291,7 +1304,7 @@ impl TypeChecker {
     }
 
     fn field(&mut self, object: Expr, name: &str) -> Expr {
-        self.expr(ExprKind::Field { object: Box::new(object), field: name.to_string() })
+        self.expr(ExprKind::Field { object: Box::new(object), field: name.to_string(), reflected: false })
     }
 
     /// An operator in its desugared form, marked as one.

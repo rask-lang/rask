@@ -417,13 +417,13 @@ extend Vec<T> {
 
     /// Reduce to a single value using an accumulator.
     @native
-    public func fold(self, init: U, f: func(U, T) -> U) -> U {}
+    public func fold(self, take init: U, f: func(take U, T) -> U) -> U {}
 
     /// Reduce without initial value. Returns none if empty.
     @native
     @copies_elements
     @keeps_items
-    public func reduce(self, f: func(T, T) -> T) -> Option<T> {}
+    public func reduce(self, f: func(take T, take T) -> T) -> Option<T> {}
 
     /// Zip with another vector into pairs.
     ///
@@ -955,7 +955,7 @@ extend Wide<T> {
     }
 
     /// Run the plan, folding the lanes from `init`.
-    public func reduce(self, take init: U, f: func(U, T) -> U) -> U {
+    public func reduce(self, take init: U, f: func(take U, T) -> U) -> U {
         mut acc = init
         for x in self.to_vec() {
             acc = f(acc, x)

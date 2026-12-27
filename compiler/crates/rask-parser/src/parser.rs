@@ -24,6 +24,9 @@ pub struct Parser {
     /// literal fields, array/tuple elements. A diverging `??`/`catch` right
     /// side there needs parens (ER45a).
     in_comma_list: bool,
+    /// Set inside a `comptime for` written as an argument, whose body is
+    /// `(f.name): value` entries (std.encoding/E26).
+    field_entries: bool,
     /// Collected errors during parsing
     errors: Vec<ParseError>,
     /// Counter for generating unique NodeIds
@@ -62,7 +65,7 @@ impl Parser {
 
     /// Create a parser with a custom starting NodeId and file index.
     pub fn new_with_file_id(tokens: Vec<Token>, start_id: u32, file_id: u16) -> Self {
-        Self { tokens, pos: 0, pending_gt: false, allow_brace_expr: true, in_comma_list: false, errors: Vec::new(), next_node_id: start_id, pending_decls: Vec::new(), doc_buffer: Vec::new(), file_id, allow_keyword_fn_names: false, loop_labels: Vec::new(), in_message_template: false, in_format_template: false }
+        Self { tokens, pos: 0, pending_gt: false, allow_brace_expr: true, in_comma_list: false, field_entries: false, errors: Vec::new(), next_node_id: start_id, pending_decls: Vec::new(), doc_buffer: Vec::new(), file_id, allow_keyword_fn_names: false, loop_labels: Vec::new(), in_message_template: false, in_format_template: false }
     }
 
     /// Let top-level `func` declarations use keyword names. Only stub files
@@ -2573,7 +2576,7 @@ impl Parser {
         }
 
         self.expect(&TokenKind::RBrace)?;
-        Ok(DeclKind::Impl(ImplDecl { interface, target_ty, methods, is_unsafe, is_pub, where_bounds, assoc_bindings, doc }))
+        Ok(DeclKind::Impl(ImplDecl { interface, target_ty, methods, is_unsafe, is_pub, where_bounds, assoc_bindings, doc, header_params: None }))
     }
 
     /// AT2: `type Out = Meters` inside a `T implements I` block.
@@ -3229,6 +3232,7 @@ impl Parser {
                 StmtKind::Expr(expr)
             }
             _ => {
+                let bare = !self.check(&TokenKind::LParen);
                 let expr = self.parse_expr()?;
 
                 if self.match_token(&TokenKind::Eq) {
@@ -3248,6 +3252,17 @@ impl Parser {
                     };
                     self.expect_terminator()?;
                     StmtKind::Assign { target: expr, value, op: Some(op) }
+                } else if self.field_entries && self.match_token(&TokenKind::Colon) {
+                    // `(f.name): value` names the field by what `f.name`
+                    // holds; a bare `x: value` names the field `x`.
+                    let name = match expr.kind {
+                        ExprKind::Ident(n) if bare => Expr { kind: ExprKind::String(n), ..expr },
+                        kind => Expr { kind, ..expr },
+                    };
+                    let value = self.parse_expr()?;
+                    self.match_token(&TokenKind::Comma);
+                    self.expect_terminator()?;
+                    StmtKind::NamedArg { name, value }
                 } else {
                     self.expect_terminator()?;
                     StmtKind::Expr(expr)
@@ -3601,6 +3616,52 @@ impl Parser {
         Ok(StmtKind::Continue(label))
     }
 
+    /// `@embed_file("path")`, the one `@name(…)` written as an expression.
+    /// The path is a plain literal (ctrl.comptime/CT40): the file is read
+    /// before the program is checked, so nothing computed can name it.
+    fn parse_embed_file(&mut self, start: usize) -> Result<Expr, ParseError> {
+        self.advance();
+        let name_span = self.current().span;
+        let name = match self.current_kind() {
+            TokenKind::Ident(n) => n.clone(),
+            _ => String::new(),
+        };
+        if name != "embed_file" {
+            return Err(ParseError {
+                span: name_span,
+                message: if name.is_empty() {
+                    "expected an expression, found `@`".to_string()
+                } else {
+                    format!("`@{name}` isn't an expression")
+                },
+                hint: Some("the one `@` form an expression can be is `@embed_file(\"path\")`".to_string()),
+                why: Some("an `@name` elsewhere is an annotation, and goes on the line before a declaration".to_string()),
+            });
+        }
+        self.advance();
+        self.expect(&TokenKind::LParen)?;
+        let path = match self.current_kind() {
+            TokenKind::String(s, _) if !s.contains('{') && !s.contains('}') => s.clone(),
+            _ => {
+                return Err(ParseError {
+                    span: self.current().span,
+                    message: "`@embed_file` takes the path as a string literal".to_string(),
+                    hint: Some("write the path out: `@embed_file(\"data/world.json\")`".to_string()),
+                    why: Some(
+                        "the file is read when the program compiles, so its path has to be known \
+                         then; one computed at run time would name a file the build never saw \
+                         [ctrl.comptime/CT40]"
+                            .to_string(),
+                    ),
+                });
+            }
+        };
+        self.advance();
+        self.expect(&TokenKind::RParen)?;
+        let end = self.tokens[self.pos - 1].span.end;
+        Ok(Expr { id: self.next_id(), kind: ExprKind::EmbedFile { path, contents: None }, span: self.span(start, end) })
+    }
+
     fn is_expr_start(&self) -> bool {
         matches!(
             self.current_kind(),
@@ -3611,7 +3672,7 @@ impl Parser {
                 | TokenKind::Minus | TokenKind::Bang | TokenKind::Pipe | TokenKind::Try
                 | TokenKind::Take
                 | TokenKind::Amp | TokenKind::Star | TokenKind::Tilde
-                | TokenKind::None
+                | TokenKind::None | TokenKind::At
         )
     }
 
@@ -3773,7 +3834,11 @@ impl Parser {
         let body = if self.check(&TokenKind::LBrace) {
             self.parse_block_body()?
         } else {
-            vec![self.parse_stmt()?]
+            let stmt = self.parse_stmt()?;
+            if let StmtKind::Expr(e @ Expr { kind: ExprKind::If { .. }, .. }) = stmt.kind {
+                return Ok(StmtKind::ComptimeIf(e));
+            }
+            vec![stmt]
         };
         Ok(StmtKind::Comptime(body))
     }
@@ -4053,10 +4118,25 @@ impl Parser {
                 }
 
                 let op_tok = self.current_kind().clone();
+                let op_span = self.current().span;
                 let op = self.parse_binop()?;
                 self.skip_newlines();
+                let rhs_start = self.current().span.start;
                 let rhs = self.parse_expr_bp(r_bp)?;
                 let end = rhs.span.end;
+                // P5: there is no paren node, but a parenthesized operand's
+                // span starts after its `(`, so an operand that starts where
+                // its side of the operator does was written bare.
+                let bare = |e: &Expr, at: usize| match &e.kind {
+                    ExprKind::Binary { op, .. } if e.span.start == at => Some(*op),
+                    _ => None,
+                };
+                if let Some(inner) = bare(&lhs, start).filter(|i| op.mixes_with(*i)) {
+                    return Err(mixed_operators(op_span, inner, op, true));
+                }
+                if let Some(inner) = bare(&rhs, rhs_start).filter(|i| op.mixes_with(*i)) {
+                    return Err(mixed_operators(op_span, inner, op, false));
+                }
                 lhs = Expr {
                     id: self.next_id(),
                     kind: ExprKind::Binary { op, left: Box::new(lhs), right: Box::new(rhs) },
@@ -4104,7 +4184,7 @@ impl Parser {
     fn name_path(expr: &Expr) -> Option<Vec<String>> {
         match &expr.kind {
             ExprKind::Ident(name) => Some(vec![name.clone()]),
-            ExprKind::Field { object, field } => {
+            ExprKind::Field { object, field, .. } => {
                 let mut path = Self::name_path(object)?;
                 path.push(field.clone());
                 Some(path)
@@ -4128,22 +4208,13 @@ impl Parser {
             TokenKind::String(s, positions) => {
                 self.advance();
                 let str_span = self.span(start, self.tokens[self.pos - 1].span.end);
-                // `}` alone matters too: it closes nothing. An `@message`
-                // template is read even without braces, since a raw one is an
-                // error either way.
-                if s.contains('{') || s.contains('}') || self.in_message_template {
-                    match self.parse_string_interpolation(&s, &positions, str_span) {
-                        Some(segments) => Ok(Expr { id: self.next_id(), kind: ExprKind::StringInterp(segments), span: str_span }),
-                        None => Ok(Expr { id: self.next_id(), kind: ExprKind::String(s), span: str_span }),
-                    }
-                } else {
-                    Ok(Expr { id: self.next_id(), kind: ExprKind::String(s), span: str_span })
-                }
+                Ok(self.string_literal(&s, &positions, str_span))
             }
             TokenKind::Bytes(b) => {
                 self.advance();
                 Ok(Expr { id: self.next_id(), kind: ExprKind::Bytes(b), span: self.span(start, self.tokens[self.pos - 1].span.end) })
             }
+            TokenKind::At => self.parse_embed_file(start),
             TokenKind::Char(c) => {
                 self.advance();
                 Ok(Expr { id: self.next_id(), kind: ExprKind::Char(c), span: self.span(start, self.tokens[self.pos - 1].span.end) })
@@ -4430,8 +4501,16 @@ impl Parser {
                 let body = if self.check(&TokenKind::LBrace) {
                     self.parse_block_body()?
                 } else {
+                    // `comptime if` decides its branch at compile time and keeps
+                    // the branch as runtime code; any other expression runs whole.
                     let expr = self.parse_expr()?;
-                    vec![Stmt { id: self.next_id(), kind: StmtKind::Expr(expr.clone()), span: expr.span }]
+                    let span = expr.span.clone();
+                    let kind = if matches!(expr.kind, ExprKind::If { .. }) {
+                        StmtKind::ComptimeIf(expr)
+                    } else {
+                        StmtKind::Expr(expr)
+                    };
+                    vec![Stmt { id: self.next_id(), kind, span }]
                 };
                 let end = body.last().map(|s| s.span.end).unwrap_or(start);
                 Ok(Expr { id: self.next_id(), kind: ExprKind::Comptime { body }, span: self.span(start, end) })
@@ -4593,10 +4672,17 @@ impl Parser {
     }
 
     fn parse_paren_or_tuple_inner(&mut self, start: usize) -> Result<Expr, ParseError> {
+        // type.tuples/TU3: `()` is no value. A `void` function ends with a
+        // bare `return`.
         if self.check(&TokenKind::RParen) {
             self.advance();
             let end = self.tokens[self.pos - 1].span.end;
-            return Ok(Expr { id: self.next_id(), kind: ExprKind::Tuple(Vec::new()), span: self.span(start, end) });
+            return Err(ParseError {
+                span: self.span(start, end),
+                message: "`()` is not a value".to_string(),
+                hint: Some("a function returning `void` (or `void or E`) ends with a bare `return`".to_string()),
+                why: None,
+            });
         }
 
         self.skip_newlines();
@@ -4614,6 +4700,15 @@ impl Parser {
             self.skip_newlines();
             self.expect(&TokenKind::RParen)?;
             let end = self.tokens[self.pos - 1].span.end;
+            if elements.len() == 1 {
+                // type.tuples/TU3: no 1-tuples, in values as in types.
+                return Err(ParseError {
+                    span: self.span(start, end),
+                    message: "1-tuples are not supported".to_string(),
+                    hint: Some("tuples have two or more elements; drop the comma to use the value itself".to_string()),
+                    why: None,
+                });
+            }
             Ok(Expr { id: self.next_id(), kind: ExprKind::Tuple(elements), span: self.span(start, end) })
         } else {
             self.skip_newlines();
@@ -4861,7 +4956,7 @@ impl Parser {
                     let field = n.to_string();
                     self.advance();
                     let end = self.tokens[self.pos - 1].span.end;
-                    return Ok(Expr { id: self.next_id(), kind: ExprKind::Field { object: Box::new(lhs), field }, span: self.span(start, end) });
+                    return Ok(Expr { id: self.next_id(), kind: ExprKind::Field { object: Box::new(lhs), field, reflected: false }, span: self.span(start, end) });
                 }
 
                 let field = self.expect_ident_or_keyword()?;
@@ -4922,7 +5017,7 @@ impl Parser {
                     ).with_hint("Generic type arguments must be followed by ()"))
                 } else {
                     let end = self.tokens[self.pos - 1].span.end;
-                    Ok(Expr { id: self.next_id(), kind: ExprKind::Field { object: Box::new(lhs), field }, span: self.span(start, end) })
+                    Ok(Expr { id: self.next_id(), kind: ExprKind::Field { object: Box::new(lhs), field, reflected: false }, span: self.span(start, end) })
                 }
             }
 
@@ -4986,7 +5081,7 @@ impl Parser {
                     let msg_token = self.advance().clone();
                     end = msg_token.span.end;
                     if let TokenKind::String(s, positions) = &msg_token.kind {
-                        Some(self.fixed_text(s, positions, msg_token.span, "an unwrap message"))
+                        Some(Box::new(self.string_literal(s, positions, msg_token.span)))
                     } else {
                         None
                     }
@@ -5090,6 +5185,22 @@ impl Parser {
                 args.push(CallArg { name: None, mode: ArgMode::Spread, expr });
                 self.list_continues(close)?;
                 break;
+            }
+            // `comptime for f in reflect.fields<T>() { (f.name): value }`:
+            // fields written out once per item (std.encoding/E26).
+            if self.check(&TokenKind::Comptime) && matches!(self.peek(1), TokenKind::For) {
+                let start = self.current().span.start;
+                let outer = std::mem::replace(&mut self.field_entries, true);
+                let kind = self.parse_comptime_stmt();
+                self.field_entries = outer;
+                let kind = kind?;
+                let end = self.tokens[self.pos - 1].span.end;
+                let span = self.span(start, end);
+                let stmt = Stmt { id: self.next_id(), kind, span };
+                let expr = Expr { id: self.next_id(), kind: ExprKind::Block(vec![stmt]), span };
+                args.push(CallArg { name: None, mode: ArgMode::ComptimeFor, expr });
+                if !self.list_continues(close)? { break; }
+                continue;
             }
             // Capture named argument labels (name: expr)
             let arg_name = self.take_label();
@@ -5512,7 +5623,7 @@ impl Parser {
                     let end = self.tokens[self.pos - 1].span.end;
                     expr = Expr {
                         id: self.next_id(),
-                        kind: ExprKind::Field { object: Box::new(expr), field },
+                        kind: ExprKind::Field { object: Box::new(expr), field, reflected: false },
                         span: self.span(start, end),
                     };
                     continue;
@@ -5539,7 +5650,7 @@ impl Parser {
                     let end = self.tokens[self.pos - 1].span.end;
                     expr = Expr {
                         id: self.next_id(),
-                        kind: ExprKind::Field { object: Box::new(expr), field },
+                        kind: ExprKind::Field { object: Box::new(expr), field, reflected: false },
                         span: self.span(start, end),
                     };
                 }
@@ -5957,8 +6068,8 @@ impl Parser {
         }
     }
 
-    /// The text of a string literal that can't interpolate: a pattern, or an
-    /// unwrap message. Braces read as they do in any other string, so `"\\{"`
+    /// The text of a string literal that can't interpolate: a pattern, a test
+    /// name. Braces read as they do in any other string, so `"\\{"`
     /// is one brace here too, and a hole is an error rather than text.
     fn fixed_text(&mut self, s: &str, positions: &StrPositions, span: Span, what: &str) -> String {
         if !s.contains('{') && !s.contains('}') {
@@ -5990,6 +6101,22 @@ impl Parser {
             }
         }
         text
+    }
+
+    /// A string literal as an expression: plain text, or segments when it
+    /// interpolates.
+    fn string_literal(&mut self, s: &str, positions: &StrPositions, str_span: Span) -> Expr {
+        // `}` alone matters too: it closes nothing. An `@message` template is
+        // read even without braces, since a raw one is an error either way.
+        let kind = if s.contains('{') || s.contains('}') || self.in_message_template {
+            match self.parse_string_interpolation(s, positions, str_span) {
+                Some(segments) => ExprKind::StringInterp(segments),
+                None => ExprKind::String(s.to_string()),
+            }
+        } else {
+            ExprKind::String(s.to_string())
+        };
+        Expr { id: self.next_id(), kind, span: str_span }
     }
 
     /// `format`'s template, parsed as any string is but with `{}` and `{0}`
@@ -6485,6 +6612,28 @@ fn starts_an_expression(kind: &TokenKind) -> bool {
             | TokenKind::Break
             | TokenKind::Continue
     )
+}
+
+/// P5: `outer` has `inner` as a bare operand, on its left or its right, and
+/// one of the two is bitwise. The message shows both groupings, so the fix is
+/// one copy.
+fn mixed_operators(span: Span, inner: BinOp, outer: BinOp, inner_on_left: bool) -> ParseError {
+    let (i, o) = (inner.symbol(), outer.symbol());
+    let (written, other) = if inner_on_left {
+        (format!("(a {i} b) {o} c"), format!("a {i} (b {o} c)"))
+    } else {
+        (format!("a {o} (b {i} c)"), format!("(a {o} b) {i} c"))
+    };
+    ParseError {
+        span,
+        message: format!("`{i}` and `{o}` together need parentheses"),
+        hint: Some(format!("this reads as `{written}`; write that, or `{other}` if you meant it")),
+        why: Some(
+            "where bitwise operators rank against arithmetic and each other differs between \
+             languages, so Rask makes the grouping visible [type.operators/P5]"
+                .to_string(),
+        ),
+    }
 }
 
 /// The six operators P2 refuses to chain: ordering and equality.

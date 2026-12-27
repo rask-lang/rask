@@ -1,0 +1,1 @@
+field `pin` on `libpkg.Vault` is private

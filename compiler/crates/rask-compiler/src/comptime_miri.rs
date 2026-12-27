@@ -173,11 +173,14 @@ fn jobs<'a>(decls: &'a [Decl], typed: &'a TypedProgram, run_tests: bool) -> Vec<
             Target::Value(expr) if nodes.insert(expr.id) => {
                 jobs.push(Job::Value { name: format!("__rask_ct_{}", expr.id.0), expr });
             }
-            Target::Stmt(stmt, body) if nodes.insert(stmt.id) => match rask_ast::comptime_if::parts(body) {
-                Some((cond, _, _)) => {
+            Target::Stmt(stmt) if nodes.insert(stmt.id) => match (&stmt.kind, rask_ast::comptime_if::parts(stmt)) {
+                (_, Some((cond, _, _))) => {
                     jobs.push(Job::Branch { name: format!("__rask_ct_if_{}", stmt.id.0), stmt: stmt.id, cond })
                 }
-                None => jobs.push(Job::Block { name: format!("__rask_ct_stmt_{}", stmt.id.0), stmt, body }),
+                (rask_ast::stmt::StmtKind::Comptime(body), None) => {
+                    jobs.push(Job::Block { name: format!("__rask_ct_stmt_{}", stmt.id.0), stmt, body })
+                }
+                _ => {}
             },
             _ => {}
         }

@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: programs the checker used to accept and then crash or misrun on (#1726).
+//
+// Each of these passed `rask check` and failed later: a panic in MIR lowering,
+// a wrong answer at runtime, or a C compiler error.
+
+struct Point {
+    x: i64,
+}
+
+type alias Ints = Vec<i64>
+
+func maybe() -> i32? {
+    return 1
+}
+
+func compares() -> bool {
+    // ERROR: an `i32?` never equals a string [E0382]
+    return maybe() == "one"
+}
+
+func type_as_value() {
+    // ERROR: `Point` is a type, not a value [E0428]
+    let w = Point
+}
+
+// ERROR: an alias with no parameters takes no type arguments [E0885]
+func alias_args(x: Ints<string>) {}
+
+// ERROR: a type parameter takes no type arguments [E0885]
+func param_args<T>(x: T<i64>) {}
+
+// ERROR: `any` needs an interface, not `i64` [E0833]
+func any_prim(x: any i64) {}
+
+// ERROR: `any` needs an interface, not `Point` [E0833]
+func any_struct(x: any Point) {}
+
+func hex_string() {
+    let s = "hi"
+    // ERROR: `{:x}` needs an integer [E0429]
+    println("{s:x}")
+}
+
+func main() {
+    println("unreachable")
+}
