@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A stdlib interface comes into scope the way a stdlib struct does (#2379).
+//
+// `Reader` used to resolve with no import at all, which also broke an `extend`
+// header: a header word is a type parameter unless it names a type in scope,
+// so with `Writer` always in scope
+//
+//     extend Holder<Writer> { func show(self) -> string { return self.v.name() } }
+//
+// bound the stdlib interface instead of renaming `Inner`, and failed with "no
+// method `name` found for type `Writer`". Without `import io`, `Writer` is a
+// plain parameter name again. `import io.Reader` (IM4) brings one interface in.
+
+import io.Reader
+import io.Buffer
+
+interface Named {
+    func name(self) -> string
+}
+
+struct Holder<Inner: Named> {
+    v: Inner
+}
+
+extend Holder<Writer> {
+    func show(self) -> string {
+        return self.v.name()
+    }
+}
+
+struct Ann { }
+
+Ann implements Named {
+    func name(self) -> string {
+        return "ann"
+    }
+}
+
+func reads<R: Reader>(r: R) -> i64 {
+    return 1
+}
+
+test "an extend header word is a parameter when no import brings the interface in" {
+    let h = Holder(v: Ann())
+    assert h.show() == "ann"
+}
+
+test "import io.Reader brings the interface into scope" {
+    let b = Buffer.new()
+    assert reads(b) == 1
+}
