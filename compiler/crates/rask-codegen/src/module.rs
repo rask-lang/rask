@@ -108,7 +108,7 @@ pub struct CodeGenerator {
 #[derive(Default)]
 struct Capture {
     functions: HashMap<cranelift_module::FuncId, codegen::ir::Function>,
-    places: HashMap<cranelift_module::FuncId, Vec<rask_ast::Span>>,
+    places: HashMap<cranelift_module::FuncId, Vec<crate::debug_info::Place>>,
     inlined: HashMap<cranelift_module::FuncId, Vec<rask_mir::InlineRegion>>,
     data: HashMap<cranelift_module::DataId, DataDescription>,
 }
@@ -2159,7 +2159,7 @@ impl CodeGenerator {
         }
 
         if let Some(capture) = &mut self.capture {
-            capture.places.insert(body_id, srclocs.into_spans());
+            capture.places.insert(body_id, srclocs.into_places());
             if let Some(regions) = self.inline_regions.get(&mir_fn.name) {
                 capture.inlined.insert(body_id, regions.clone());
             }

@@ -925,13 +925,13 @@ impl<'a> FunctionBuilder<'a> {
 
             // Lower statements
             for stmt in &mir_block.statements {
-                builder.set_srcloc(self.srclocs.loc(stmt.span));
+                builder.set_srcloc(self.srclocs.loc(stmt.span, stmt.inlined));
                 ctx.locate(stmt.span);
                 Self::lower_stmt(&mut builder, stmt, &ctx)?;
             }
 
             // Lower terminator
-            builder.set_srcloc(self.srclocs.loc(mir_block.terminator.span));
+            builder.set_srcloc(self.srclocs.loc(mir_block.terminator.span, mir_block.terminator.inlined));
             if let Some((flag, point)) = preempt {
                 let loops_back = rask_mir::analysis::cfg::successors(&mir_block.terminator)
                     .into_iter()
@@ -1083,7 +1083,7 @@ impl<'a> FunctionBuilder<'a> {
 
                 builder.switch_to_block(cl_block);
                 for stmt in &mir_block.statements {
-                    builder.set_srcloc(self.srclocs.loc(stmt.span));
+                    builder.set_srcloc(self.srclocs.loc(stmt.span, stmt.inlined));
                     cleanup_ctx.locate(stmt.span);
                     Self::lower_stmt(&mut builder, stmt, &cleanup_ctx)?;
                 }

@@ -62,7 +62,7 @@ struct Func {
     sig: ir::Signature,
     body: Option<ir::Function>,
     /// `SourceLoc` `n` of the body is `places[n - 1]`.
-    places: Vec<rask_ast::Span>,
+    places: Vec<rask_codegen::Place>,
     /// The calls inlined into the body.
     inlined: Vec<rask_mir::InlineRegion>,
     /// For each `SourceLoc`, the innermost place in the user's files it
@@ -178,26 +178,18 @@ fn run(program: &'static Program, idx: usize, args: &[u128], limits: &Limits<'_>
 
 /// The frames a place in `f` stands for, innermost first: the functions
 /// inlined around it, then `f` itself at the outermost inlined call.
-///
-/// A region is known by the callee's body, so a function inlined at two
-/// calls in `f` names the first of them: the function is right, the call
-/// may not be.
-fn frames(f: &Func, at: Option<rask_ast::Span>) -> Vec<Frame> {
+fn frames(f: &Func, at: Option<rask_codegen::Place>) -> Vec<Frame> {
     let name = rask_codegen::program_fn_name(&f.name).to_string();
     let Some(at) = at else {
         return vec![Frame { function: name, at: None }];
     };
-    let within = |outer: rask_ast::Span, s: rask_ast::Span| {
-        outer.file_id == s.file_id && outer.start <= s.start && s.end <= outer.end && outer.end > 0
-    };
-    let mut around: Vec<&rask_mir::InlineRegion> = f.inlined.iter().filter(|r| within(r.callee_body_span, at)).collect();
-    around.sort_by_key(|r| r.callee_body_span.end - r.callee_body_span.start);
-    around.dedup_by_key(|r| r.callee_body_span);
     let mut out = Vec::new();
-    let mut here = at;
-    for r in around {
+    let mut here = at.span;
+    let mut region = at.inlined;
+    while let Some(r) = region.and_then(|i| f.inlined.get(i as usize)) {
         out.push(Frame { function: r.callee_name.clone(), at: Some(here) });
         here = r.call_site;
+        region = r.parent;
     }
     out.push(Frame { function: name, at: Some(here) });
     out

@@ -44,6 +44,8 @@ pub struct SrcLocEntry {
     pub file_id: u16,
     /// Byte offset in that file
     pub source_offset: u32,
+    /// The inline region the instruction came from (`rask_mir::InlineRegion`)
+    pub inlined: Option<u32>,
 }
 
 /// The places a function's instructions came from, behind Cranelift's
@@ -54,23 +56,36 @@ pub struct SrcLocEntry {
 /// is in every file, so the line table could not tell them apart and DWARF was
 /// left out for anything but a single file (#2076). Now the number is an index
 /// into this table, one per function, and the table keeps both halves.
+///
+/// A place also says which inlined call it sits in, so code inlined twice
+/// from one function gets a place per call.
 #[derive(Default)]
 pub struct SrcLocTable {
-    places: Vec<rask_ast::Span>,
-    index: HashMap<(u16, usize, usize), u32>,
+    places: Vec<Place>,
+    index: HashMap<(u16, usize, usize, Option<u32>), u32>,
+}
+
+/// Where an instruction came from.
+#[derive(Clone, Copy, Debug)]
+pub struct Place {
+    pub span: rask_ast::Span,
+    /// The inline region it sits in, an index into the function's
+    /// `rask_mir::InlineRegion`s; `None` for the function's own code.
+    pub inlined: Option<u32>,
 }
 
 impl SrcLocTable {
-    /// The `SourceLoc` for where `span` starts. A span with no extent is
-    /// synthesized code and gets none, so it is attributed to no line.
-    pub fn loc(&mut self, span: rask_ast::Span) -> cranelift_codegen::ir::SourceLoc {
+    /// The `SourceLoc` for where `span` starts, in inline region `inlined`.
+    /// A span with no extent is synthesized code and gets none, so it is
+    /// attributed to no line.
+    pub fn loc(&mut self, span: rask_ast::Span, inlined: Option<u32>) -> cranelift_codegen::ir::SourceLoc {
         use cranelift_codegen::ir::SourceLoc;
         if span.end == 0 {
             return SourceLoc::default();
         }
         let places = &mut self.places;
-        let i = *self.index.entry((span.file_id, span.start, span.end)).or_insert_with(|| {
-            places.push(span);
+        let i = *self.index.entry((span.file_id, span.start, span.end, inlined)).or_insert_with(|| {
+            places.push(Place { span, inlined });
             (places.len() - 1) as u32
         });
         // +1: SourceLoc(0) is something Cranelift keeps for itself.
@@ -78,15 +93,15 @@ impl SrcLocTable {
     }
 
     /// Where a `SourceLoc` this table handed out points.
-    fn place(&self, loc: cranelift_codegen::ir::SourceLoc) -> Option<(u16, u32)> {
+    fn place(&self, loc: cranelift_codegen::ir::SourceLoc) -> Option<Place> {
         if loc.is_default() || loc.bits() == 0 {
             return None;
         }
-        self.places.get(loc.bits() as usize - 1).map(|s| (s.file_id, s.start as u32))
+        self.places.get(loc.bits() as usize - 1).copied()
     }
 
-    /// The span behind each `SourceLoc`, at `bits - 1`.
-    pub fn into_spans(self) -> Vec<rask_ast::Span> {
+    /// The place behind each `SourceLoc`, at `bits - 1`.
+    pub fn into_places(self) -> Vec<Place> {
         self.places
     }
 }
@@ -167,8 +182,13 @@ pub fn collect_function_debug(
     let all_srclocs = compiled.buffer.get_srclocs_sorted();
     let mut srclocs = Vec::new();
     for entry in all_srclocs {
-        if let Some((file_id, source_offset)) = places.place(entry.loc) {
-            srclocs.push(SrcLocEntry { native_offset: entry.start, file_id, source_offset });
+        if let Some(p) = places.place(entry.loc) {
+            srclocs.push(SrcLocEntry {
+                native_offset: entry.start,
+                file_id: p.span.file_id,
+                source_offset: p.span.start as u32,
+                inlined: p.inlined,
+            });
         }
     }
 
@@ -278,33 +298,30 @@ fn mir_type_to_var_info(
 
 // ── DI5: inline range computation ────────────────────────────────────────────
 
-/// For each inline region, find the native offset range of srclocs
-/// that fall within the callee's body span: same file, offset in range.
+/// For each inline region, the native offset range of the instructions
+/// inside it, its nested regions' included.
 fn compute_inline_ranges(
     srclocs: &[SrcLocEntry],
     inline_regions: &[rask_mir::InlineRegion],
 ) -> Vec<InlinedCalleeInfo> {
-    let mut result = Vec::new();
-    for region in inline_regions {
-        let callee_start = region.callee_body_span.start as u32;
-        let callee_end = region.callee_body_span.end as u32;
-        if callee_end == 0 {
-            continue;
+    let within = |mut r: Option<u32>, region: u32| {
+        while let Some(i) = r {
+            if i == region {
+                return true;
+            }
+            r = inline_regions.get(i as usize).and_then(|x| x.parent);
         }
-
+        false
+    };
+    let mut result = Vec::new();
+    for (i, region) in inline_regions.iter().enumerate() {
         let mut native_min = u32::MAX;
         let mut native_max = 0u32;
-        for entry in srclocs {
-            if entry.file_id == region.callee_body_span.file_id
-                && entry.source_offset >= callee_start
-                && entry.source_offset < callee_end
-            {
-                native_min = native_min.min(entry.native_offset);
-                native_max = native_max.max(entry.native_offset);
-            }
+        for entry in srclocs.iter().filter(|e| within(e.inlined, i as u32)) {
+            native_min = native_min.min(entry.native_offset);
+            native_max = native_max.max(entry.native_offset);
         }
-
-        if native_max > 0 && native_min < u32::MAX {
+        if native_min < u32::MAX {
             result.push(InlinedCalleeInfo {
                 callee_name: region.callee_name.clone(),
                 call_site_file: region.call_site.file_id,

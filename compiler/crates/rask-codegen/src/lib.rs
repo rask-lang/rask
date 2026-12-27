@@ -20,6 +20,7 @@ pub mod vtable;
 
 pub use builder::arithmetic_fault;
 pub use module::{program_fn_name, program_fn_symbol, CodeGenerator};
+pub use debug_info::Place;
 
 /// An arithmetic check that fired (`arithmetic_fault`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,9 +77,9 @@ pub struct ClifFunction {
     pub body: Option<cranelift_codegen::ir::Function>,
     /// Where the body's instructions came from: `SourceLoc` `n` is
     /// `places[n - 1]`, and 0 is no place.
-    pub places: Vec<rask_ast::Span>,
-    /// The calls the inliner spliced into the body, so a place inside one
-    /// can name the function it came from.
+    pub places: Vec<Place>,
+    /// The calls the inliner spliced into the body; a place names the one
+    /// it sits in.
     pub inlined: Vec<rask_mir::InlineRegion>,
 }
 

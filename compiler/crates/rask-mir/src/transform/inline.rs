@@ -29,17 +29,18 @@ use crate::{
     MirRValue, MirStmt, MirStmtKind, MirTerminator, MirTerminatorKind, MirType, Span,
 };
 
-/// DI5: metadata for a region of inlined code within a function.
-/// Returned as a side-channel from the inlining pass — not stored on MirFunction.
+/// One inlined call within a function. Its statements say which region
+/// they came from (`MirStmt::inlined`), so a place in the caller maps to the
+/// calls it sits in. Returned as a side-channel from the inlining pass, keyed
+/// by the caller's name.
 #[derive(Debug, Clone)]
 pub struct InlineRegion {
     /// Name of the callee function that was inlined.
     pub callee_name: String,
     /// Span of the call site in the caller (for DW_AT_call_line).
     pub call_site: Span,
-    /// Source byte offset range of the callee's body.
-    /// Used to identify which native srclocs belong to this inline region.
-    pub callee_body_span: Span,
+    /// The region the call itself sits in, when it was inlined code too.
+    pub parent: Option<u32>,
 }
 
 /// Maximum MIR statement count for size-based inlining (IN2).
@@ -499,11 +500,11 @@ fn try_inline_call(
     inline_metadata: &mut HashMap<String, Vec<InlineRegion>>,
 ) -> bool {
     // Extract call info
-    let (dst, callee_name, args, call_span) = {
+    let (dst, callee_name, args, call_span, outer) = {
         let stmt = &caller.blocks[block_idx].statements[stmt_idx];
         match &stmt.kind {
             MirStmtKind::Call { dst, func, args } => {
-                (dst.clone(), func.name.clone(), args.clone(), stmt.span)
+                (dst.clone(), func.name.clone(), args.clone(), stmt.span, stmt.inlined)
             }
             _ => return false,
         }
@@ -627,10 +628,16 @@ fn try_inline_call(
 
     // The current block now jumps to the callee's entry
     let callee_entry = block_map[&callee.entry_block];
-    caller.blocks[block_idx].terminator = MirTerminator::new(
-        MirTerminatorKind::Goto { target: callee_entry },
-        call_span,
-    );
+    caller.blocks[block_idx].terminator = MirTerminator {
+        kind: MirTerminatorKind::Goto { target: callee_entry },
+        span: call_span,
+        inlined: outer,
+    };
+
+    // This call's region; everything copied from the callee is in it.
+    let regions = inline_metadata.entry(caller.name.clone()).or_default();
+    let region = regions.len() as u32;
+    regions.push(InlineRegion { callee_name: callee_name.clone(), call_site: call_span, parent: outer });
 
     // --- Copy callee blocks with renumbering ---
 
@@ -657,13 +664,11 @@ fn try_inline_call(
             if matches!(args[i], MirOperand::Local(a) if a == new_param_local) {
                 continue;
             }
-            entry_prefix.push(MirStmt::new(
-                MirStmtKind::Assign {
-                    dst: new_param_local,
-                    rvalue: MirRValue::Use(args[i].clone()),
-                },
-                call_span,
-            ));
+            entry_prefix.push(MirStmt {
+                kind: MirStmtKind::Assign { dst: new_param_local, rvalue: MirRValue::Use(args[i].clone()) },
+                span: call_span,
+                inlined: outer,
+            });
         }
     }
 
@@ -679,14 +684,20 @@ fn try_inline_call(
         }
 
         for stmt in &callee_block.statements {
-            new_stmts.push(remap_stmt(stmt, &local_map, &block_map));
+            let mut s = remap_stmt(stmt, &local_map, &block_map);
+            mark(&mut s, region);
+            new_stmts.push(s);
         }
         let returns = matches!(
             callee_block.terminator.kind,
             MirTerminatorKind::Return { .. } | MirTerminatorKind::CleanupReturn { .. }
         );
         if returns && !ended.is_empty() {
-            new_stmts.push(MirStmt::new(MirStmtKind::ScopeEnd { locals: ended.clone() }, callee_block.terminator.span));
+            new_stmts.push(MirStmt {
+                kind: MirStmtKind::ScopeEnd { locals: ended.clone() },
+                span: callee_block.terminator.span,
+                inlined: Some(region),
+            });
         }
 
         // CleanupReturn: jump through the remapped chain blocks.
@@ -697,12 +708,13 @@ fn try_inline_call(
         // or Goto(merge_block) if chain is empty.
 
         // Remap terminator — Return/CleanupReturn become Goto merge_block
-        let new_terminator = remap_terminator(
+        let mut new_terminator = remap_terminator(
             &callee_block.terminator,
             &local_map,
             &block_map,
             merge_block_id,
         );
+        new_terminator.inlined = Some(region);
 
         caller.blocks.push(MirBlock {
             id: new_block_id,
@@ -746,7 +758,7 @@ fn try_inline_call(
     // For Return: assignment goes in the block itself (before the Goto merge).
     // For CleanupReturn: assignment goes in the block (before the Goto chain).
     if let Some(ret_dst) = ret_local {
-        fixup_return_values(caller, callee, &block_map, &local_map, ret_dst);
+        fixup_return_values(caller, callee, &block_map, &local_map, ret_dst, region);
     }
 
     // --- Fixup cleanup chain exits ---
@@ -755,51 +767,16 @@ fn try_inline_call(
     // the next chain block or merge_block.
     fixup_cleanup_exits(caller, callee, &block_map, merge_block_id);
 
-    // DI5: record inline region so DWARF can emit DW_TAG_inlined_subroutine
-    let callee_body_span = compute_body_span(callee);
-    if callee_body_span.end > 0 {
-        inline_metadata
-            .entry(caller.name.clone())
-            .or_default()
-            .push(InlineRegion {
-                callee_name: callee_name.clone(),
-                call_site: call_span,
-                callee_body_span,
-            });
-    }
-
     true
 }
 
-/// Compute the min..max source byte offset range across all statements
-/// and terminators in a function. Returns Span(0, 0) if no real spans found.
-fn compute_body_span(func: &MirFunction) -> Span {
-    let mut min_start = u32::MAX;
-    let mut max_end = 0u32;
-    // Offsets only mean something against a file, so carry the one they came
-    // from. A merged span that dropped it claimed file 0 and pointed into
-    // whatever sits at that offset there.
-    let mut file_id = 0u16;
-    for block in &func.blocks {
-        for stmt in &block.statements {
-            let s = stmt.span;
-            if s.end > 0 {
-                if min_start == u32::MAX { file_id = s.file_id; }
-                min_start = min_start.min(s.start as u32);
-                max_end = max_end.max(s.end as u32);
-            }
+/// Put `s`, and any statements nested in it, in inline region `region`.
+fn mark(s: &mut MirStmt, region: u32) {
+    s.inlined = Some(region);
+    if let MirStmtKind::Guarded { body, .. } = &mut s.kind {
+        for b in body {
+            mark(b, region);
         }
-        let t = block.terminator.span;
-        if t.end > 0 {
-            if min_start == u32::MAX { file_id = t.file_id; }
-            min_start = min_start.min(t.start as u32);
-            max_end = max_end.max(t.end as u32);
-        }
-    }
-    if max_end == 0 {
-        Span::new(0, 0)
-    } else {
-        Span::with_file(min_start as usize, max_end as usize, file_id)
     }
 }
 
@@ -1186,6 +1163,7 @@ fn fixup_return_values(
     block_map: &HashMap<BlockId, BlockId>,
     local_map: &HashMap<LocalId, LocalId>,
     ret_dst: LocalId,
+    region: u32,
 ) {
     for callee_block in &callee.blocks {
         let (ret_value, is_return) = match &callee_block.terminator.kind {
@@ -1204,19 +1182,17 @@ fn fixup_return_values(
 
         if let Some(op) = ret_value {
             let remapped_op = remap_operand(op, local_map);
-            block.statements.push(MirStmt::new(
-                MirStmtKind::Assign {
-                    dst: ret_dst,
-                    rvalue: MirRValue::Use(remapped_op),
-                },
+            block.statements.push(MirStmt {
+                kind: MirStmtKind::Assign { dst: ret_dst, rvalue: MirRValue::Use(remapped_op) },
                 span,
-            ));
+                inlined: Some(region),
+            });
             continue;
         }
 
         for (offset, value, size) in empty_return_stores(&callee.ret_ty) {
-            block.statements.push(MirStmt::new(
-                MirStmtKind::Store {
+            block.statements.push(MirStmt {
+                kind: MirStmtKind::Store {
                     addr: ret_dst,
                     offset,
                     value: MirOperand::Constant(MirConst::Int(value)),
@@ -1224,7 +1200,8 @@ fn fixup_return_values(
                     field: None,
                 },
                 span,
-            ));
+                inlined: Some(region),
+            });
         }
     }
 }

@@ -341,16 +341,19 @@ pub enum MirStmtKind {
 pub struct MirStmt {
     pub kind: MirStmtKind,
     pub span: Span,
+    /// The inlined call this came from: an index into the function's inline
+    /// regions (`InlineRegion`), `None` for the function's own code.
+    pub inlined: Option<u32>,
 }
 
 impl MirStmt {
     pub fn new(kind: MirStmtKind, span: Span) -> Self {
-        Self { kind, span }
+        Self { kind, span, inlined: None }
     }
 
     /// Dummy span (0..0) for tests and synthetic transforms.
     pub fn dummy(kind: MirStmtKind) -> Self {
-        Self { kind, span: Span::new(0, 0) }
+        Self { kind, span: Span::new(0, 0), inlined: None }
     }
 }
 
@@ -497,15 +500,18 @@ pub enum MirTerminatorKind {
 pub struct MirTerminator {
     pub kind: MirTerminatorKind,
     pub span: Span,
+    /// The inlined call this came from: an index into the function's inline
+    /// regions (`InlineRegion`), `None` for the function's own code.
+    pub inlined: Option<u32>,
 }
 
 impl MirTerminator {
     pub fn new(kind: MirTerminatorKind, span: Span) -> Self {
-        Self { kind, span }
+        Self { kind, span, inlined: None }
     }
 
     /// Dummy span (0..0) for tests and synthetic transforms.
     pub fn dummy(kind: MirTerminatorKind) -> Self {
-        Self { kind, span: Span::new(0, 0) }
+        Self { kind, span: Span::new(0, 0), inlined: None }
     }
 }

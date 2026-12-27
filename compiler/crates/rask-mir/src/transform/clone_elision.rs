@@ -14,7 +14,7 @@
 
 use std::collections::HashSet;
 
-use crate::{LocalId, MirFunction, MirOperand, MirRValue, MirStmt, MirStmtKind};
+use crate::{LocalId, MirFunction, MirOperand, MirRValue, MirStmtKind};
 use crate::analysis::uses;
 use crate::analysis::dominators::DominatorTree;
 use crate::analysis::liveness;
@@ -71,11 +71,7 @@ fn elide_clones_with(func: &mut MirFunction, own: &HashSet<String>) {
             let stmt = &mut func.blocks[*block_idx].statements[*stmt_idx];
             if let MirStmtKind::Call { dst: Some(dst), .. } = &stmt.kind {
                 let dst = *dst;
-                let span = stmt.span;
-                *stmt = MirStmt::new(MirStmtKind::Assign {
-                    dst,
-                    rvalue: MirRValue::Use(MirOperand::Local(*source)),
-                }, span);
+                stmt.kind = MirStmtKind::Assign { dst, rvalue: MirRValue::Use(MirOperand::Local(*source)) };
             }
         }
     }

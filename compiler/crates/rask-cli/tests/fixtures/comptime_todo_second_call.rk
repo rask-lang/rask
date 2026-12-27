@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+func probe(n: i64) -> i64 {
+    if n > 3 { todo("big") }
+    return n
+}
+func both() -> i64 {
+    return probe(1) + probe(5)
+}
+const A: i64 = comptime { both() }
+func main() {
+    println("{A}")
+}

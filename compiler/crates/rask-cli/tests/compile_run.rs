@@ -4880,6 +4880,25 @@ fn comptime_todo_in_a_function_names_it_and_points_at_it() {
     assert!(output.contains("computed here"), "{}", output);
 }
 
+#[test]
+fn comptime_trace_points_at_the_call_that_ran() {
+    // #2304: with `probe` inlined twice into `both`, the trace marked
+    // `probe(1)`, which returned fine, instead of `probe(5)`, which hit the
+    // `todo()`.
+    let (ok, output) = compile_only_succeeds("comptime_todo_second_call.rk");
+    assert!(!ok, "{}", output);
+    let lines: Vec<&str> = output.lines().collect();
+    let call = lines.iter().position(|l| l.contains("return probe(1) + probe(5)")).expect(&output);
+    let marks = lines[call + 1];
+    assert!(marks.contains("`probe` is called here"), "{}", output);
+    assert_eq!(
+        marks.find('-'),
+        lines[call].find("probe(5)"),
+        "the mark must sit under `probe(5)`: {}",
+        output
+    );
+}
+
 // ─── Panic semantics: ensure × panic (ctrl.panic, issue #299) ────
 //
 // Step 1 of task 1.5 covers the interpreter (issues #289/#290/#291). Native
