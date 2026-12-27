@@ -56,3 +56,30 @@ test "an optional widens into a wider optional" {
     assert lift(small)! == -5
     assert lift(none) is none
 }
+
+// Floats widen the same way. `f64? == f32` loaded from the f32 as if it
+// were the optional's address on both backends (#2354).
+test "an optional float compares with a float of the other width" {
+    let f: f64? = 1.5
+    let w: f32 = 1.5
+    assert f == w
+    let g: f32? = 2.5
+    let d: f64 = 2.5
+    assert g == d
+    assert g != 3.0
+    let n: f32? = none
+    assert n != d
+    let tenth: f64? = 0.1
+    let narrow: f32 = 0.1
+    assert tenth != narrow
+}
+
+test "two optional floats of different widths compare by value" {
+    let a: f32? = 0.25
+    let b: f64? = 0.25
+    assert a == b
+    let n: f32? = none
+    let m: f64? = none
+    assert n == m
+    assert n != b
+}
