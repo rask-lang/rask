@@ -920,6 +920,13 @@ impl<'a> Printer<'a> {
             }
             self.emit(">");
         }
+        // E14/E15: the backing type and each `= N` decide what the variants are
+        // as numbers. Dropping them renumbered the variants from 0 (#2350).
+        if let Some(bt) = &e.backing_type {
+            let ty = self.format_type(bt);
+            self.emit(": ");
+            self.emit(&ty);
+        }
 
         let source_is_multiline = self.body_is_multiline(span);
         let all_fieldless = e.variants.iter().all(|v| v.fields.is_empty());
@@ -935,6 +942,9 @@ impl<'a> Printer<'a> {
                     self.emit(", ");
                 }
                 self.emit(&variant.name);
+                if let Some(d) = variant.discriminant {
+                    self.emit(&format!(" = {d}"));
+                }
             }
             self.emit(" }");
         } else {
@@ -988,6 +998,9 @@ impl<'a> Printer<'a> {
                         self.emit(")");
                     }
                 }
+                if let Some(d) = variant.discriminant {
+                    self.emit(&format!(" = {d}"));
+                }
                 self.try_emit_trailing_comment_before(next_member);
                 self.emit_newline();
             }
@@ -1011,7 +1024,10 @@ impl<'a> Printer<'a> {
     }
 
     fn enum_variants_fit_one_line(&self, variants: &[Variant]) -> bool {
-        let est: usize = variants.iter().map(|v| v.name.len()).sum::<usize>()
+        let est: usize = variants
+            .iter()
+            .map(|v| v.name.len() + v.discriminant.map_or(0, |d| d.to_string().len() + 3))
+            .sum::<usize>()
             + (variants.len().saturating_sub(1) * 2);
         est < 60
     }

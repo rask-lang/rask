@@ -306,6 +306,17 @@ mod tests {
         assert!(output.contains("Red"), "should preserve variants");
     }
 
+    // The backing type and the `= N` values were dropped, so `SIX = 6` came
+    // back as the second variant, numbered 1 (#2350).
+    #[test]
+    fn an_enum_keeps_its_backing_type_and_values() {
+        let input = "enum Tagged: u8 {\n    ZERO = 0\n    SIX = 6\n    NEG = -3\n}\n";
+        let output = format_source(input);
+        assert_eq!(output, input, "{}", output);
+        let inline = format_source("enum Bit: u8 { Lo = 0, Hi = 1 }\n");
+        assert_eq!(inline, "enum Bit: u8 { Lo = 0, Hi = 1 }\n", "{}", inline);
+    }
+
     // `format_source` still falls back for callers with nowhere to put a
     // diagnostic — the LSP formats mid-keystroke, when the buffer often doesn't
     // parse and returning the text unchanged is the only sane answer.
