@@ -3882,6 +3882,9 @@ impl<'a> MirLowerer<'a> {
                     if let Some(op) = self.enum_type_of_node(expr.id).and_then(|t| self.lower_enum_variant(&t, field)) {
                         return Ok(op);
                     }
+                    if let Some(op) = self.lower_variant_fn_value(expr, field) {
+                        return Ok(op);
+                    }
                 }
             }
 
@@ -3893,6 +3896,9 @@ impl<'a> MirLowerer<'a> {
             if let Some(name) = object.name() {
                 if !self.name_holds_a_value(name) {
                     if let Some(op) = self.enum_type_of_node(expr.id).and_then(|t| self.lower_enum_variant(&t, field)) {
+                        return Ok(op);
+                    }
+                    if let Some(op) = self.lower_variant_fn_value(expr, field) {
                         return Ok(op);
                     }
                 }
@@ -4790,6 +4796,20 @@ impl<'a> MirLowerer<'a> {
         value: &Expr,
     ) -> Result<(), LoweringError> {
         let (val, val_ty) = self.lower_expr(value)?;
+        self.store_variant_operand(result_local, payload_offset, fields, i, val, &val_ty);
+        Ok(())
+    }
+
+    /// Store an already-lowered value as field `i` of a variant's payload.
+    pub(super) fn store_variant_operand(
+        &mut self,
+        result_local: crate::LocalId,
+        payload_offset: u32,
+        fields: &[rask_layout::FieldLayout],
+        i: usize,
+        val: MirOperand,
+        val_ty: &MirType,
+    ) {
         let (offset, field_size) = match fields.get(i) {
             Some(f) => (payload_offset + f.offset, f.size),
             None => (payload_offset + (i as u32 * 8), 8),
@@ -4802,7 +4822,7 @@ impl<'a> MirLowerer<'a> {
             Some(f) => {
                 let field_ty = self.ctx.niche_option_mir_type(&f.ty).unwrap_or_else(|| self.ctx.type_to_mir(&f.ty));
                 let niche = self.ctx.niche_option_sentinel(&f.ty);
-                self.wrap_sum_field_value(Some(&field_ty), niche, &val_ty, val)
+                self.wrap_sum_field_value(Some(&field_ty), niche, val_ty, val)
             }
             None => val,
         };
@@ -4813,7 +4833,7 @@ impl<'a> MirLowerer<'a> {
         // next payload, and the recursive read came back as a tag used for an
         // address (#705).
         let val = match fields.get(i).and_then(|f| self.owned_payload(&f.ty)) {
-            Some(_) => self.box_into_owned_slot(val, &val_ty),
+            Some(_) => self.box_into_owned_slot(val, val_ty),
             None => val,
         };
         // The field's own width: an aggregate (a string's 16 bytes, an
@@ -4827,7 +4847,6 @@ impl<'a> MirLowerer<'a> {
             store_size,
             field: None,
         }));
-        Ok(())
     }
 
     /// ER23: what a tested pattern binds from `expr`. `Type as v` binds the

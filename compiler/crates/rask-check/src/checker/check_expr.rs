@@ -6684,7 +6684,7 @@ impl TypeChecker {
                                         }
                                     };
 
-                                    return Type::fn_borrowing(param_types, ret_type);
+                                    return Type::fn_taking(param_types, ret_type);
                                 }
                             } else {
                                 return Type::Named(id);
