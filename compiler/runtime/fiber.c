@@ -72,7 +72,7 @@ void __sanitizer_finish_switch_fiber(void *fake_stack_save, const void **bottom_
 // stack limit (stack_guard.c), then FIBER_STACK_SIZE less a page for Rask
 // code.
 static size_t fiber_map_size(void) {
-    return FIBER_STACK_SIZE * rask_stack_scale() + RASK_STACK_RESERVE;
+    return FIBER_STACK_SIZE + RASK_STACK_RESERVE;
 }
 
 // ─── The switch ─────────────────────────────────────────────

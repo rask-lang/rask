@@ -7943,17 +7943,16 @@ nocopy=1
     }
 }
 
-// The interpreter died at ~245 nested calls by overflowing the host stack —
-// SIGABRT, nothing printed, no exit code — where native manages millions (#759).
-// It now moves onto a fresh stack instead of stopping at the end of one, so the
-// depth is bounded by memory rather than by a single thread's stack. 1,000 is
-// past the old cliff and inside what a debug build reaches too.
+// The interpreter died at ~245 nested calls by overflowing the host stack:
+// SIGABRT, nothing printed, no exit code (#759). Later it reached about 1200
+// in the playground (#2355). Its Rask frames now live on the heap and count
+// against the stack as native frames would, so both backends go as deep.
 #[test]
 fn deep_recursion_runs_on_both_backends() {
     let expected = "\
-down=1000
+down=100000
 even=true odd=true
-sum=500500
+sum=5000050000
 ";
     for mode in ["--interp", "--native"] {
         let (stdout, stderr, code) = run_capture(mode, "deep_recursion.rk");
@@ -11462,18 +11461,18 @@ fn an_overflow_in_an_unwinding_ensure_is_a_reported_secondary_panic() {
 // which has no stack limit check of its own. Done by plain recursion, an
 // 8000-link chain dropped in a task ran past its 1 MiB stack and aborted in
 // the stack guard. The runtime now queues a nested free near the limit
-// instead of recursing. Native only: the interpreter's own drop of a value
-// this deep overflows the Rust stack (#2077), and at depths it
-// survives it takes minutes.
+// instead of recursing.
 #[test]
 fn a_value_too_deep_to_free_recursively_is_freed() {
-    let (stdout, stderr, code) = run_capture("--native", "deep_drop.rk");
-    assert_eq!(code, 0, "{}", stderr);
-    assert_eq!(
-        stdout,
-        "chain 199999\ntree 199999\ntask chain 49999\ntask tree 49999\n",
-        "{}", stderr,
-    );
+    for mode in ["--native", "--interp"] {
+        let (stdout, stderr, code) = run_capture(mode, "deep_drop.rk");
+        assert_eq!(code, 0, "{mode}: {stderr}");
+        assert_eq!(
+            stdout,
+            "chain 199999\ntree 199999\ntask chain 49999\ntask tree 49999\n",
+            "{mode}: {stderr}",
+        );
+    }
 }
 
 // A stack overflow is reported at the function whose entry caught it. A

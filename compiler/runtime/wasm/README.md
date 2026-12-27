@@ -30,12 +30,11 @@ another task sets lets that task run too.
 
 **The stack check guards the shadow stack.** A fiber's C stack lives in
 linear memory, and the overflow check every Rask function makes on entry
-measures against it, as natively. Nothing faults below it. The engine's own
-call stack is the tighter limit: the interpreter recurses on it once per Rask
-call, and Chromium's runs out after about 1650 calls. The shadow stacks are
-sized so the Rask check fires first, at about 1200 calls (see
-`crates/rask-wasm/build.rs`). A native build allows far deeper recursion; that
-gap closes when the interpreter stops recursing per call.
+measures against it, as natively. Nothing faults below it. The interpreter
+keeps Rask frames on the heap, not on the engine's call stack, and charges
+each the stack a native frame would take. The main fiber gets 8 MiB and a
+task 1 MiB, as natively, so a recursion goes about as deep as natively and
+then stops with Rask's own panic.
 
 Building needs clang 19 or newer; older ones emit 32-bit table indices for
 wasm64. `docs/playground/build-wasm.sh` uses zig's clang from the

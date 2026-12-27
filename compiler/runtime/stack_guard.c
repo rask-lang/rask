@@ -68,29 +68,6 @@ static void set_bounds(char *lo, char *hi, int in_task) {
     rask_stack_limit = tl_bounds.normal;
 }
 
-static size_t stack_scale = 1;
-
-void rask_stack_scale_set(size_t k) {
-    stack_scale = k > 1 ? k : 1;
-}
-
-size_t rask_stack_scale(void) {
-    return stack_scale;
-}
-
-int rask_thread_create(pthread_t *thread, void *(*fn)(void *), void *arg) {
-    if (stack_scale == 1) return pthread_create(thread, NULL, fn, arg);
-    pthread_attr_t attr;
-    size_t size;
-    int err = pthread_attr_init(&attr);
-    if (err != 0) return err;
-    err = pthread_attr_getstacksize(&attr, &size);
-    if (err == 0) err = pthread_attr_setstacksize(&attr, size * stack_scale);
-    if (err == 0) err = pthread_create(thread, &attr, fn, arg);
-    pthread_attr_destroy(&attr);
-    return err;
-}
-
 static void clear_bounds(void) {
     memset(&tl_bounds, 0, sizeof tl_bounds);
     rask_stack_limit = NULL;

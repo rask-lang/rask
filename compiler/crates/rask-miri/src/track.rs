@@ -122,17 +122,31 @@ pub(crate) fn on() -> bool {
 /// Run `f`, a call function `idx` makes at `loc`, with the call recorded.
 #[inline]
 pub(crate) fn calling<R>(idx: usize, loc: u32, f: impl FnOnce() -> R) -> R {
+    let record = push(idx, loc);
+    let r = f();
+    pop(record);
+    r
+}
+
+/// Record a call function `idx` makes at `loc`, until `pop` gets what this
+/// returns.
+#[inline]
+pub(crate) fn push(idx: usize, loc: u32) -> Option<usize> {
     if !on() {
-        return f();
+        return None;
     }
-    let depth = CALLS.with(|c| {
+    Some(CALLS.with(|c| {
         let mut c = c.borrow_mut();
         c.push((idx as u32, loc));
         c.len() - 1
-    });
-    let r = f();
-    CALLS.with(|c| c.borrow_mut().truncate(depth));
-    r
+    }))
+}
+
+#[inline]
+pub(crate) fn pop(record: Option<usize>) {
+    if let Some(depth) = record {
+        CALLS.with(|c| c.borrow_mut().truncate(depth));
+    }
 }
 
 /// The innermost place in the user's files `loc` of function `idx` stands

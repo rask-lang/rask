@@ -49,9 +49,9 @@ extern size_t rask_green_thread_tls_size(void);
 enum { NEW, RUNNABLE, BLOCKED, DONE };
 
 #define MAX_KEYS 64
-/* Sized against the engine's own stack, like the main fiber's (see
- * crates/rask-wasm/build.rs): about 1200 Rask calls plus the guard's reserve. */
-#define DEFAULT_STACK ((2560u + 256u) << 10)
+/* A task's stack, as natively (FIBER_STACK_SIZE in runtime/fiber.c), plus
+ * the guard's reserve. */
+#define DEFAULT_STACK ((1024u + 256u) << 10)
 
 struct RaskFiber {
     int64_t id;
@@ -351,14 +351,6 @@ __attribute__((export_name("rask_fiber_start"))) void rask_fiber_start(int64_t i
 
 // ─── Threads ───────────────────────────────────────────────
 
-int pthread_attr_init(pthread_attr_t *a) { memset(a, 0, sizeof *a); return 0; }
-int pthread_attr_destroy(pthread_attr_t *a) { (void)a; return 0; }
-int pthread_attr_setstacksize(pthread_attr_t *a, size_t n) { a->stack_size = n; return 0; }
-int pthread_attr_getstacksize(const pthread_attr_t *restrict a, size_t *restrict n) {
-    *n = a->stack_size ? a->stack_size : DEFAULT_STACK;
-    return 0;
-}
-int pthread_attr_setdetachstate(pthread_attr_t *a, int s) { a->detached = s == PTHREAD_CREATE_DETACHED; return 0; }
 
 // The main fiber runs on the stack the linker reserved.
 extern char __stack_low[], __stack_high[];
@@ -383,8 +375,8 @@ int pthread_create(pthread_t *restrict t, const pthread_attr_t *restrict attr, v
     }
     Fiber *f = calloc(1, sizeof *f);
     if (!f) return EAGAIN;
-    f->stack_size = attr && attr->stack_size ? attr->stack_size : DEFAULT_STACK;
-    f->stack_size = (f->stack_size + 15) & ~(size_t)15;
+    (void)attr;
+    f->stack_size = DEFAULT_STACK;
     f->stack = malloc(f->stack_size);
     f->tls = calloc(1, rask_task_tls_size());
     f->green_tls = calloc(1, rask_green_thread_tls_size());
@@ -412,7 +404,6 @@ int pthread_create(pthread_t *restrict t, const pthread_attr_t *restrict attr, v
     f->id = fiber_count;
     f->fn = fn;
     f->arg = arg;
-    f->detached = attr && attr->detached;
     f->state = NEW;
     others_changed(1);
     make_runnable(f);

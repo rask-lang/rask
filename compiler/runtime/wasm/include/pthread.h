@@ -10,7 +10,7 @@ typedef struct { void *waiters; } pthread_cond_t;
 typedef struct { int unused; } pthread_condattr_t;
 typedef struct { void *writer; void *waiters; long readers; } pthread_rwlock_t;
 typedef struct { int unused; } pthread_rwlockattr_t;
-typedef struct { size_t stack_size; int detached; } pthread_attr_t;
+typedef struct pthread_attr pthread_attr_t;
 typedef int pthread_once_t;
 typedef unsigned pthread_key_t;
 #define PTHREAD_MUTEX_INITIALIZER {0}
@@ -21,18 +21,11 @@ typedef unsigned pthread_key_t;
 #define PTHREAD_MUTEX_RECURSIVE 1
 #define PTHREAD_MUTEX_ERRORCHECK 2
 #define PTHREAD_MUTEX_DEFAULT 0
-#define PTHREAD_CREATE_JOINABLE 0
-#define PTHREAD_CREATE_DETACHED 1
 int pthread_create(pthread_t *restrict t, const pthread_attr_t *restrict attr, void *(*fn)(void *), void *restrict arg);
 int pthread_join(pthread_t t, void **ret);
 int pthread_detach(pthread_t t);
 pthread_t pthread_self(void);
 int pthread_equal(pthread_t a, pthread_t b);
-int pthread_attr_init(pthread_attr_t *a);
-int pthread_attr_destroy(pthread_attr_t *a);
-int pthread_attr_setstacksize(pthread_attr_t *a, size_t n);
-int pthread_attr_getstacksize(const pthread_attr_t *restrict a, size_t *restrict n);
-int pthread_attr_setdetachstate(pthread_attr_t *a, int s);
 int pthread_mutex_init(pthread_mutex_t *restrict m, const pthread_mutexattr_t *restrict a);
 int pthread_mutex_destroy(pthread_mutex_t *m);
 int pthread_mutex_lock(pthread_mutex_t *m);

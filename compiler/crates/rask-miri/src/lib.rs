@@ -294,12 +294,10 @@ pub fn run_main(program: &'static Program, args: &[String]) -> i32 {
 
 #[cfg(not(target_arch = "wasm64"))]
 fn start_main(argv: Vec<CString>) -> i32 {
-    // SAFETY: before the runtime starts anything.
-    unsafe { rask_runtime_sys::set_stack_scale(STACK_SCALE) };
-    // The program's main thread too: run it on one with a scaled stack.
+    // The program's main thread gets the stack a native one would.
     let main = std::thread::Builder::new()
         .name("main".to_string())
-        .stack_size(main_stack_bytes() * STACK_SCALE)
+        .stack_size(main_stack_bytes())
         .spawn(move || {
             let ptrs: Vec<*const c_char> = argv.iter().map(|a| a.as_ptr()).collect();
             // SAFETY: once per process (the CLI runs one program), entry set above.
@@ -324,13 +322,6 @@ fn start_main(argv: Vec<CString>) -> i32 {
     // SAFETY: once per instance (the page makes a fresh one per run), entry set.
     unsafe { rask_runtime_sys::run_main(&ptrs) }
 }
-
-/// How many times the native stack an interpreted program gets. Each Rask
-/// call costs the interpreter about 1 KiB of its own stack, where a native
-/// frame is tens of bytes; at 32× a recursion native finishes doesn't run out
-/// here. The stacks are reserved address space, touched only as used.
-#[cfg(not(target_arch = "wasm64"))]
-const STACK_SCALE: usize = 32;
 
 /// The size a native program's main thread gets.
 #[cfg(not(target_arch = "wasm64"))]
