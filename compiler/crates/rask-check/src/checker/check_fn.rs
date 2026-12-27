@@ -7,7 +7,6 @@ use rask_ast::stmt::{Stmt, StmtKind};
 use rask_ast::Span;
 
 use super::declarations::for_each_unresolved_name;
-use rask_ast::type_params::is_type_param_name;
 use super::errors::TypeError;
 use rask_ast::ty::TypeExpr;
 use super::TypeChecker;
@@ -494,10 +493,6 @@ impl TypeChecker {
             let types = &self.types;
             let c_namespaces = &self.c_namespaces;
             for_each_unresolved_name(ty, &mut |name: &str| {
-                // PC1: single letters are always type parameters
-                if is_type_param_name(name) {
-                    return;
-                }
                 if types.is_type_param_in_scope(name) {
                     return;
                 }

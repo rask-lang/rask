@@ -121,6 +121,9 @@ pub struct Resolver {
     lazy_imports: HashMap<String, Vec<String>>,
     /// Maps struct/enum base names to their type params (for extend blocks)
     type_param_map: HashMap<String, Vec<TypeParam>>,
+    /// Each `extend` block's type parameters, by the block's declaration id
+    /// (`header_params`).
+    extend_header_params: HashMap<NodeId, Vec<String>>,
     /// Public symbols exported by each external package.
     package_exports: HashMap<PackageId, HashMap<String, SymbolId>>,
     /// When true, declarations can shadow builtin names without E0209.
@@ -199,6 +202,7 @@ impl Resolver {
             reported_missing_imports: HashSet::new(),
             lazy_imports: HashMap::new(),
             type_param_map: HashMap::new(),
+            extend_header_params: HashMap::new(),
             package_exports: HashMap::new(),
             stdlib_mode: false,
             stdlib_globals: HashMap::new(),
@@ -680,6 +684,7 @@ impl Resolver {
                 unused_locals,
                 unused_imports,
                 glob_imports: resolver.glob_imports,
+                extend_header_params: resolver.extend_header_params,
             })
         } else {
             resolver.drop_failed_import_uses();
@@ -1909,7 +1914,7 @@ impl Resolver {
                     self.pop_type_params();
                 }
                 DeclKind::Impl(impl_decl) => {
-                    self.resolve_impl(impl_decl);
+                    self.resolve_impl(decl.id, impl_decl);
                 }
                 DeclKind::Const(const_decl) => {
                     self.resolve_expr(&const_decl.init);
@@ -2294,11 +2299,12 @@ impl Resolver {
         unused
     }
 
-    fn resolve_impl(&mut self, impl_decl: &ImplDecl) {
+    fn resolve_impl(&mut self, id: NodeId, impl_decl: &ImplDecl) {
         // Look up type params from the target type's declaration
         let base = impl_decl.target_ty.name().unwrap_or_default();
         let outer_params = self.type_param_map.get(&base).cloned().unwrap_or_default();
-        self.push_type_params(self.impl_scope_params(impl_decl));
+        let params = self.extend_header_params.get(&id).cloned().unwrap_or_else(|| self.header_params(impl_decl));
+        self.push_type_params(params.into_iter().collect());
         for method in &impl_decl.methods {
             self.resolve_method(method, &outer_params);
         }
@@ -2659,29 +2665,81 @@ impl Resolver {
         params.iter().map(|p| p.name.clone()).collect()
     }
 
-    /// `extend Ring<T>` puts `T` in scope, as does each `where` bound.
-    fn impl_type_params(i: &ImplDecl) -> HashSet<String> {
-        let mut out: HashSet<String> = i.where_bounds.iter().map(|p| p.name.clone()).collect();
-        for arg in i.target_ty.args() {
-            if let Some(name) = arg.bare_name() {
-                out.insert(name.to_string());
+    /// The type parameters an `extend` block puts in scope for its header and
+    /// methods, in order.
+    ///
+    /// The header names the declaration's parameters by position and may
+    /// rename them (GF6), and may introduce more than it has (`extend
+    /// Sequence<(K, V)>`). So a word in the header is a parameter unless it
+    /// names a type in scope here: `extend Holder<i64>` is about `i64`, and
+    /// `extend Holder<Duration>` is about the stdlib's `Duration` only where
+    /// `time` is imported; elsewhere `Duration` is a new name for `Holder`'s
+    /// parameter. A word that repeats the declaration's own name at that
+    /// position is that parameter, whatever else it could name. A header with
+    /// no arguments (`extend Wrapper`) keeps the declaration's names. Each
+    /// `where` bound names one too.
+    fn header_params(&self, i: &ImplDecl) -> Vec<String> {
+        let base = i.target_ty.name().unwrap_or_default();
+        let declared: Vec<String> = self
+            .type_param_map
+            .get(&base)
+            .map(|ps| ps.iter().map(|p| p.name.clone()).collect())
+            .unwrap_or_default();
+        let args = i.target_ty.args();
+        let mut out: Vec<String> = if args.is_empty() { declared.clone() } else { Vec::new() };
+        let mut add = |name: &str| {
+            if !out.iter().any(|o| o == name) {
+                out.push(name.to_string());
             }
+        };
+        for (pos, arg) in args.iter().enumerate() {
+            if let Some(word) = arg.bare_name() {
+                if declared.get(pos).is_some_and(|d| d == word) {
+                    add(word);
+                    continue;
+                }
+            }
+            let mut words = Vec::new();
+            arg.walk_paths(&mut |path| {
+                if let [word] = path {
+                    words.push(word.clone());
+                }
+            });
+            for word in words {
+                if !self.names_type_in_scope(&word) {
+                    add(&word);
+                }
+            }
+        }
+        for tp in &i.where_bounds {
+            add(&tp.name);
         }
         out
     }
 
-    /// What an `extend` block puts in scope for its header and methods: the
-    /// header's names, which may rename the declaration's, or the
-    /// declaration's when the header leaves them off (`extend Wrapper`).
-    fn impl_scope_params(&self, i: &ImplDecl) -> HashSet<String> {
-        let mut out = Self::impl_type_params(i);
-        if i.target_ty.args().is_empty() {
-            let base = i.target_ty.name().unwrap_or_default();
-            if let Some(declared) = self.type_param_map.get(&base) {
-                out.extend(Self::declared_type_params(declared));
-            }
+    /// Does `name`, written bare in a type, name a type in scope here: one the
+    /// language always has, one the program declares, or a stdlib type it
+    /// imported? A stdlib type nobody imported isn't in scope (IM1).
+    fn names_type_in_scope(&self, name: &str) -> bool {
+        if crate::symbol::is_builtin_type(name) || crate::symbol::PRELUDE_ENUMS.contains(&name) {
+            return true;
         }
-        out
+        if self.needs_import_from(name).is_some() {
+            return false;
+        }
+        if self.imported_symbols.contains(name) {
+            return true;
+        }
+        self.scopes.lookup(name).and_then(|id| self.symbols.get(id)).is_some_and(|sym| {
+            matches!(
+                sym.kind,
+                SymbolKind::Struct { .. }
+                    | SymbolKind::Enum { .. }
+                    | SymbolKind::Interface { .. }
+                    | SymbolKind::BuiltinType { .. }
+                    | SymbolKind::TypeAlias { .. }
+            )
+        })
     }
 
     fn push_type_params(&mut self, names: HashSet<String>) {
@@ -2748,9 +2806,12 @@ impl Resolver {
                 }
                 // Function and method signatures are checked along with their
                 // bodies, in `resolve_function_body`.
+                // Decided here, once every import is in: what a header word
+                // names depends on them.
                 DeclKind::Impl(i) => {
-                    // `extend Ring<T>` puts `T` in scope for the target.
-                    self.push_type_params(self.impl_scope_params(i));
+                    let params = self.header_params(i);
+                    self.extend_header_params.insert(decl.id, params.clone());
+                    self.push_type_params(params.into_iter().collect());
                     self.check_type_annotation(&i.target_ty, decl.span);
                     self.pop_type_params();
                 }
@@ -3636,6 +3697,7 @@ mod tests {
                     where_bounds: vec![],
                     doc: None,
                     assoc_bindings: Vec::new(),
+                    header_params: None,
                 }),
                 span: Span::new(0, 10),
             },

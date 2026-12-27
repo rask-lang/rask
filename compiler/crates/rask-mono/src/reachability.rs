@@ -132,7 +132,7 @@ pub struct Monomorphizer<'a> {
     /// The key `hash`/`eq` each map-building call needs (`note_map_key_fns`).
     pub map_key_fns: HashMap<NodeId, crate::MapKeyFns>,
     /// The field defaults each decoded struct calls (`note_decode_defaults`).
-    pub decode_defaults: HashMap<(String, String), String>,
+    pub decode_defaults: HashMap<(rask_layout::LayoutKey, String), String>,
     /// Type → the `generate` that builds it as a claim input (type.claims/IN2).
     pub claim_generators: HashMap<String, String>,
     /// Type -> how it decodes through its own `decode` (`queue_decode_defaults`).
@@ -181,11 +181,18 @@ use crate::symbols::MethodOwner;
 
 /// The owner an `extend` header writes: `extend One<A, B>` gives `One` with
 /// `["A", "B"]`, and `extend Wrap<Wrap<U>>` gives `Wrap` with `["U"]`, the
-/// names a call binds. `None` when the header carries no arguments.
-fn header_owner(target: &TypeExpr) -> Option<MethodOwner> {
+/// names a call binds. `None` when the header binds nothing.
+///
+/// Only the words the resolver found to be the block's parameters
+/// (`header_params`) bind: in `extend Pair<i64, Item>`, `i64` is the type it
+/// says, not a parameter.
+fn header_owner(target: &TypeExpr, header_params: Option<&[String]>) -> Option<MethodOwner> {
     let mut params: Vec<String> = Vec::new();
     for arg in target.args() {
         rask_check::header_pattern_names(&arg, &mut params);
+    }
+    if let Some(declared) = header_params {
+        params.retain(|p| declared.contains(p));
     }
     if params.is_empty() || target.name().is_none() {
         return None;
@@ -258,7 +265,11 @@ fn register_method(
     // `Wrapper_get` returning a word served `Wrapper<f64>` (which read the
     // double's bits as an integer) and `Wrapper<string>` (which segfaulted on a
     // 16-byte value in an 8-byte return slot) alike (#916).
-    let owner = header_owner(target).or_else(|| {
+    let header_params = match &parent_decl.kind {
+        DeclKind::Impl(i) => i.header_params.as_deref(),
+        _ => None,
+    };
+    let owner = header_owner(target, header_params).or_else(|| {
         owner_params
             .get(&type_name)
             .filter(|params| !params.is_empty())
@@ -1020,6 +1031,14 @@ impl<'a> Monomorphizer<'a> {
                 elem: Box::new(Self::nameable_type(elem, types)?),
                 len: len.map_opt(|t| Self::nameable_type(t, types))?,
             }),
+            // `Wrap<any Shape>` is an instance of its own: the object is two
+            // words where the shared layout's slot is one. Without a name its
+            // methods ran the shared body, whose `self` is a `Wrap<T>`.
+            Type::InterfaceObject { decl, interface_name, args } => Some(Type::InterfaceObject {
+                decl: *decl,
+                interface_name: interface_name.clone(),
+                args: args.iter().map(|a| Self::nameable_type(a, types)).collect::<Option<_>>()?,
+            }),
             Type::None | Type::Unit => Some(ty.clone()),
             _ => None,
         }
@@ -1224,7 +1243,7 @@ impl<'a> Monomorphizer<'a> {
                     );
                     if self.method_table.contains_key(&method) {
                         self.enqueue(method.clone(), Vec::new());
-                        self.decode_defaults.insert((name.clone(), field.clone()), method);
+                        self.decode_defaults.insert((rask_layout::LayoutKey::of(*id), field.clone()), method);
                     }
                     self.queue_decode_defaults(field_ty, seen);
                 }
@@ -1252,7 +1271,22 @@ impl<'a> Monomorphizer<'a> {
                 let arg_tys: Vec<Type> = args.iter().map(|rask_types::GenericArg::Type(t)| t.as_ref().clone()).collect();
                 let subst: HashMap<String, Type> = params.iter().cloned().zip(arg_tys.iter().cloned()).collect();
                 let held: Vec<Type> = match def {
-                    rask_types::TypeDef::Struct { fields, .. } => fields.iter().map(|(_, t)| t.clone()).collect(),
+                    rask_types::TypeDef::Struct { name, fields, .. } => {
+                        // Each field default at these arguments: the instance's
+                        // own, which the decoder calls for this layout.
+                        let bindings: Vec<TypeBinding> =
+                            params.iter().zip(&arg_tys).map(|(p, t)| TypeBinding::new(p.clone(), t.clone())).collect();
+                        for (field, _) in fields {
+                            let method = format!("{name}_{}", rask_ast::decl::field_attrs::decode_default_method(field));
+                            if self.method_table.contains_key(&method) {
+                                let instance = mangle_name(&method, &bindings, Some(&typed.types));
+                                self.enqueue(method, bindings.clone());
+                                let key = rask_layout::LayoutKey { id: *base, args: arg_tys.clone() };
+                                self.decode_defaults.insert((key, field.clone()), instance);
+                            }
+                        }
+                        fields.iter().map(|(_, t)| t.clone()).collect()
+                    }
                     rask_types::TypeDef::Enum { variants, .. } => variants.iter().flat_map(|(_, p)| p.iter().cloned()).collect(),
                     _ => return,
                 };

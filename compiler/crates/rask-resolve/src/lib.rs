@@ -105,6 +105,11 @@ pub struct ResolvedProgram {
     pub unused_imports: Vec<UnusedImport>,
     /// The program's glob imports, `import pkg.*` (modules/IM6).
     pub glob_imports: Vec<GlobImport>,
+    /// Each `extend` block's type parameters, by the block's declaration id,
+    /// for `ImplDecl::header_params`. Which header words are parameters
+    /// depends on what's in scope where the block is written, which only the
+    /// resolver knows.
+    pub extend_header_params: HashMap<NodeId, Vec<String>>,
 }
 
 /// A `let`/`mut` binding nothing reads.

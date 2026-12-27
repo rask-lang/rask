@@ -499,8 +499,57 @@ fn desugared_stdlib() -> &'static DesugaredStdlib {
             }
         }
         let desugared = rask_desugar::desugar(&mut decls, rask_desugar::Desugaring::Stdlib);
+        decide_header_params(&mut decls);
         DesugaredStdlib { decls, operator_calls: desugared.operator_calls, dropped }
     })
+}
+
+/// Which words of each stdlib `extend` header are type parameters, the rule
+/// the resolver applies to a program's blocks: a word is a parameter unless it
+/// names a type. The stdlib never goes through the resolver, and every type
+/// its headers name is a scalar, `string`/`bytes`, or declared in it.
+fn decide_header_params(decls: &mut [Decl]) {
+    let mut declared: HashMap<String, Vec<String>> = HashMap::new();
+    for decl in decls.iter() {
+        let (name, params) = match &decl.kind {
+            DeclKind::Struct(s) => (s.name.clone(), rask_ast::type_params::struct_type_param_names(s)),
+            DeclKind::Enum(e) => (e.name.clone(), rask_ast::type_params::enum_type_param_names(e)),
+            DeclKind::Interface(i) => (i.name.clone(), Vec::new()),
+            DeclKind::TypeAlias(a) => (a.name.clone(), Vec::new()),
+            _ => continue,
+        };
+        declared.entry(name).or_insert(params);
+    }
+    let names_type = |word: &str| {
+        rask_ast::primitives::is_scalar(word) || rask_ast::primitives::is_string_valued(word) || declared.contains_key(word)
+    };
+    for decl in decls.iter_mut() {
+        let DeclKind::Impl(i) = &mut decl.kind else { continue };
+        if i.header_params.is_some() {
+            continue;
+        }
+        let args = i.target_ty.args();
+        let mut out: Vec<String> = if args.is_empty() {
+            i.target_ty.name().and_then(|n| declared.get(&n).cloned()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        for arg in args.iter() {
+            arg.walk_paths(&mut |path| {
+                if let [word] = path {
+                    if !names_type(word) && !out.contains(word) {
+                        out.push(word.clone());
+                    }
+                }
+            });
+        }
+        for tp in &i.where_bounds {
+            if !out.contains(&tp.name) {
+                out.push(tp.name.clone());
+            }
+        }
+        i.header_params = Some(out);
+    }
 }
 
 /// A method extracted from a stub file.
@@ -1238,15 +1287,16 @@ impl StubRegistry {
 fn lift_inline_methods(decls: &mut Vec<Decl>) {
     let mut lifted = Vec::new();
     for decl in decls.iter_mut() {
-        let (target_ty, methods) = match &mut decl.kind {
+        let (name, params, methods) = match &mut decl.kind {
             DeclKind::Enum(e) if !e.methods.is_empty() => {
-                (declared_type(&e.name, rask_ast::type_params::enum_type_param_names(e)), std::mem::take(&mut e.methods))
+                (e.name.clone(), rask_ast::type_params::enum_type_param_names(e), std::mem::take(&mut e.methods))
             }
             DeclKind::Struct(s) if !s.methods.is_empty() => {
-                (declared_type(&s.name, rask_ast::type_params::struct_type_param_names(s)), std::mem::take(&mut s.methods))
+                (s.name.clone(), rask_ast::type_params::struct_type_param_names(s), std::mem::take(&mut s.methods))
             }
             _ => continue,
         };
+        let target_ty = declared_type(&name, params.clone());
         lifted.push(Decl {
             id: decl.id,
             span: decl.span,
@@ -1259,6 +1309,7 @@ fn lift_inline_methods(decls: &mut Vec<Decl>) {
                 is_pub: false,
                 where_bounds: Vec::new(),
                 doc: None,
+                header_params: Some(params),
             }),
         });
     }

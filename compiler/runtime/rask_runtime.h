@@ -1338,6 +1338,7 @@ RaskJsonShape *rask_json_shape_custom(int64_t size, RaskJsonShape *wire, int64_t
 void           rask_json_custom_reject(const RaskStr *msg);
 // A type with its own `encode`: its size, and the function that gives its
 // value as JSON text. Encoding only.
+RaskJsonShape *rask_json_shape_ref(RaskJsonShape *target);
 void           rask_json_shape_free(RaskJsonShape *s);
 
 // A decode that fails partway leaves what it read in `dst`, which the caller

@@ -48,6 +48,18 @@ func generic_take_of_a_plain_value() {
     println("{n}")
 }
 
+// A parameter is one by declaration, whatever its name: `Payload` is asked
+// per call the same as `T` (#2362).
+func unbox_named<Payload>(take s: Shared<Payload>) -> Payload {
+    return s.take()
+}
+
+func generic_take_with_a_named_parameter() {
+    // ERROR: this call makes `Payload` a string, and `unbox_named` empties the box [E0920]
+    let n = unbox_named(Shared.new("hi"))
+    println(n)
+}
+
 // FIX: take the resource out of the box, once
 func fixed() -> i64 {
     let s = Shared.new(Conn(id: 6))

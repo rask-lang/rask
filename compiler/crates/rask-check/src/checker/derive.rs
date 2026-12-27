@@ -207,6 +207,7 @@ impl TypeChecker {
                     where_bounds: Vec::new(),
                     assoc_bindings: Vec::new(),
                     doc: None,
+                    header_params: Some(params.to_vec()),
                 }),
                 span: SP,
             };

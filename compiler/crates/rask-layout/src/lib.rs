@@ -614,18 +614,9 @@ fn size_align_in(ty: &Type, cache: &LayoutCache, on_unknown: &mut dyn Unknown) -
                 // One word: the address of storage the runtime made, in the
                 // compiler-provided spelling.
                 name if rask_stdlib::spelled_handle(name).is_some() => (w, w),
-                _ => {
-                    if is_typevar_name(name) {
-                        // Unsubstituted type parameter. A shared layout holds it
-                        // as an `i64` (`stand_ins`), whatever the pointer width;
-                        // silent because mono picks a concrete size at real call sites.
-                        scalar_by_name(&Type::I64)
-                    } else {
-                        // Treat as opaque pointer-sized. If this is a user type,
-                        // it should have been caught by the type checker.
-                        return on_unknown.unknown(format_args!("unknown type '{}' in layout", name), w);
-                    }
-                }
+                // Treat as opaque pointer-sized. If this is a user type,
+                // it should have been caught by the type checker.
+                _ => return on_unknown.unknown(format_args!("unknown type '{}' in layout", name), w),
             }
         }
         Type::Union(_) => {
@@ -650,18 +641,6 @@ fn saturate(bytes: u64) -> u32 {
 
 fn align_up_u64(val: u64, align: u64) -> u64 {
     val.div_ceil(align) * align
-}
-
-/// Heuristic: single uppercase letter (or letter + digit) is a type parameter
-/// like `T`, `K`, `V`, `T1`. These should never reach layout in monomorphized
-/// code; the warning is noise on every compile.
-fn is_typevar_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    match bytes.len() {
-        1 => bytes[0].is_ascii_uppercase(),
-        2 => bytes[0].is_ascii_uppercase() && bytes[1].is_ascii_digit(),
-        _ => false,
-    }
 }
 
 fn primitive_or_named(name: &str) -> Type {

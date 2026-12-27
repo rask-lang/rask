@@ -343,19 +343,34 @@ impl<'a> MirLowerer<'a> {
             ]));
         }
 
-        if let MirType::Enum(id) = self.ctx.type_to_mir(ty) {
-            return self.emit_enum_shape(id.id as usize, purpose);
+        // A type inside its own shape (`kids: Vec<Tree>`) points back at the
+        // shape being built rather than building it again forever.
+        let mir = self.ctx.type_to_mir(ty);
+        if let Some(&(_, building)) = self.json_shapes_building.iter().find(|(t, _)| *t == mir) {
+            return Some(self.emit_shape_call("rask_json_shape_ref", vec![MirOperand::Local(building)]));
         }
-
-        let layout = self.struct_layout_of(ty)?;
-        self.emit_struct_shape(&layout, purpose)
+        let depth = self.json_shapes_building.len();
+        let shape = if let MirType::Enum(id) = &mir {
+            let index = id.id as usize;
+            self.emit_enum_shape(index, mir, purpose)
+        } else {
+            match self.struct_layout_of(ty) {
+                Some(layout) => {
+                    let layout = self.struct_layout_at(ty, layout);
+                    self.emit_struct_shape(&layout, mir, purpose)
+                }
+                None => None,
+            }
+        };
+        self.json_shapes_building.truncate(depth);
+        shape
     }
 
     /// An enum's shape: where its tag sits, and per variant its wire name and
     /// payload, tagged the way `lower_json_encode_enum` writes it
     /// (std.encoding/E22–E25). A lone unnamed payload is `bare`: the JSON
     /// value is the payload itself, not an object of fields (E23).
-    fn emit_enum_shape(&mut self, index: usize, purpose: ShapeFor) -> Option<crate::LocalId> {
+    fn emit_enum_shape(&mut self, index: usize, mir: MirType, purpose: ShapeFor) -> Option<crate::LocalId> {
         let int = |v: i64| MirOperand::Constant(MirConst::Int(v));
         let layout = self.ctx.enum_layouts.get(index)?.clone();
         let shape = self.emit_shape_call("json_shape_enum", vec![
@@ -363,6 +378,7 @@ impl<'a> MirLowerer<'a> {
             int(layout.tag_offset as i64),
             int(layout.tag_bytes() as i64),
         ]);
+        self.json_shapes_building.push((mir, shape));
         if let Some(tag) = field_attrs::tag_field(&layout.attrs) {
             self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Call {
                 dst: None,
@@ -398,10 +414,11 @@ impl<'a> MirLowerer<'a> {
         Some(shape)
     }
 
-    fn emit_struct_shape(&mut self, layout: &StructLayout, purpose: ShapeFor) -> Option<crate::LocalId> {
+    fn emit_struct_shape(&mut self, layout: &StructLayout, mir: MirType, purpose: ShapeFor) -> Option<crate::LocalId> {
         let shape = self.emit_shape_call("rask_json_shape_struct", vec![MirOperand::Constant(
             MirConst::Int(layout.size as i64),
         )]);
+        self.json_shapes_building.push((mir, shape));
         for field in &layout.fields {
             // A `private` or `@no_serialize` field isn't in the wire form at
             // all (E13, E19): the decoder never looks for it, even when the
@@ -409,7 +426,7 @@ impl<'a> MirLowerer<'a> {
             // A claim's input is what a decode could build, so a field the
             // wire form leaves out takes its default for a claim too.
             let skipped = !field.serialized;
-            let fill = self.decode_default_fill(&layout.name, field);
+            let fill = layout.key.as_ref().and_then(|key| self.decode_default_fill(key, field));
             let (field_shape, flags) = if skipped {
                 // E13a rejects a decode of a type with nothing to fill this.
                 fill.as_ref()?;
@@ -445,14 +462,10 @@ impl<'a> MirLowerer<'a> {
     /// Status.Closed` decoded as `Open` (#1528).
     fn decode_default_fill(
         &mut self,
-        struct_name: &str,
+        key: &rask_layout::LayoutKey,
         field: &rask_layout::FieldLayout,
     ) -> Option<MirOperand> {
-        let method = self
-            .ctx
-            .decode_defaults
-            .get(&(struct_name.to_string(), field.name.clone()))?
-            .clone();
+        let method = self.ctx.decode_defaults.get(&(key.clone(), field.name.clone()))?.clone();
         let name = format!("{}__decode_fill_{}", self.parent_name, self.closure_counter);
         self.closure_counter += 1;
         let field_ty = self.ctx.type_to_mir(&field.ty);
@@ -865,6 +878,29 @@ impl<'a> MirLowerer<'a> {
         match args.get(index)? {
             GenericArg::Type(t) => Some(t.as_ref().clone()),
         }
+    }
+
+    /// `layout` read as the instance `ty` names. An instance that lays out
+    /// like its declaration shares the declaration's layout, whose fields
+    /// say `T` and whose key names no arguments; the decoder needs the
+    /// fields at these arguments, and the instance's own field defaults,
+    /// which mono files under the instance's key (#2375).
+    fn struct_layout_at(&self, ty: &Type, mut layout: StructLayout) -> StructLayout {
+        let Type::Generic { base, args } = ty else { return layout };
+        let args: Vec<Type> = args.iter().map(|GenericArg::Type(t)| t.as_ref().clone()).collect();
+        let instance = rask_layout::LayoutKey::instance(*base, args);
+        if layout.key.as_ref() == Some(&instance) {
+            return layout;
+        }
+        if let Some(def) = self.ctx.type_defs.get(*base) {
+            let subst: std::collections::HashMap<&str, &Type> =
+                def.type_params().iter().map(String::as_str).zip(instance.args.iter()).collect();
+            for field in &mut layout.fields {
+                field.ty = rask_layout::substitute_inside(&field.ty, &subst);
+            }
+        }
+        layout.key = Some(instance);
+        layout
     }
 
     pub(super) fn struct_layout_of(&self, ty: &Type) -> Option<StructLayout> {

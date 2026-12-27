@@ -217,6 +217,11 @@
 // `[T; N]`: N elements of one shape, back to back in place.
 #define RASK_JSHAPE_ARRAY 23
 
+// A type met again inside its own shape (`kids: Vec<Tree>` in `Tree`):
+// a pointer back to the enclosing shape, which owns it. Freeing a
+// shape never follows one.
+#define RASK_JSHAPE_REF 24
+
 // A decode shape field flag: off the wire (`private` or `@no_serialize`),
 // never read from the input.
 #define RASK_JFIELD_NOT_SERIALIZED 1

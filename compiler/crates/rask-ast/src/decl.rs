@@ -758,6 +758,14 @@ pub struct ImplDecl {
     pub assoc_bindings: Vec<AssocTypeBinding>,
     /// Doc comment (`/// ...`)
     pub doc: Option<String>,
+    /// The type parameters the block puts in scope, `where` bounds included.
+    /// A header word is one unless it names a type in scope where the block
+    /// is written: `extend Holder<Duration>` with no `import time` renames
+    /// the parameter to `Duration`, and with the import it is `Holder` of the
+    /// stdlib type. Only the resolver knows what's in scope, so the parser
+    /// leaves this `None` and the checker writes the resolver's answer in
+    /// before any pass reads it.
+    pub header_params: Option<Vec<String>>,
 }
 
 

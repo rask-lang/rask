@@ -96,6 +96,35 @@ impl crate::TypeTable {
         (!part_sizes.iter().any(|&s| s > MAX_VALUE_SIZE)).then_some(None)
     }
 
+    /// The innermost part of `ty` over the value cap, with what `too_large`
+    /// says of it. A tuple, an array and a generic with arguments are each
+    /// measured, since the arguments can take a generic past the cap its
+    /// declaration doesn't reach (`Pair<[u8; 3000000000]>`); a plain named
+    /// type was measured at its declaration.
+    pub(crate) fn first_too_large(&self, ty: &Type) -> Option<(Type, Option<u64>)> {
+        let inner = match ty {
+            Type::Tuple(elems) | Type::Union(elems) => elems.iter().find_map(|e| self.first_too_large(e)),
+            Type::Array { elem, .. } | Type::SimdVector { elem, .. } | Type::RawPtr(elem) => self.first_too_large(elem),
+            Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => {
+                type_args_of(args).iter().find_map(|a| self.first_too_large(a))
+            }
+            Type::Result { ok, err } => self.first_too_large(ok).or_else(|| self.first_too_large(err)),
+            Type::Fn { params, ret } => {
+                params.iter().find_map(|p| self.first_too_large(&p.ty)).or_else(|| self.first_too_large(ret))
+            }
+            _ => None,
+        };
+        if inner.is_some() {
+            return inner;
+        }
+        match ty {
+            Type::Tuple(_) | Type::Array { .. } | Type::Generic { .. } | Type::UnresolvedGeneric { .. } => {
+                self.too_large(ty).map(|bytes| (ty.clone(), bytes))
+            }
+            _ => None,
+        }
+    }
+
     /// Sizes the language's rules read, as opposed to the target's layout:
     /// counted with 64-bit pointers on every target, so a program compiles
     /// everywhere or nowhere. The copy rule (`mem.value/VS7a`) asks with

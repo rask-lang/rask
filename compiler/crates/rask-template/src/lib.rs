@@ -581,6 +581,7 @@ impl Expander<'_> {
                 where_bounds: Vec::new(),
                 assoc_bindings: Vec::new(),
                 doc: None,
+                header_params: Some(Vec::new()),
             }),
         };
         rewrite::rewrite_decl(&mut decl, &mut TypeParams { written: &written, types: &self.typed.types });
