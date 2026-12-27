@@ -95,12 +95,8 @@ enum Kind {
     Int { bytes: u8, signed: bool },
     F32,
     F64,
-    /// `__int128`. Through libffi it is two eightbytes, as a struct.
-    ///
-    /// Workaround: the struct matches `__int128` on x86-64, where both go in
-    /// a register pair or both on the stack. On aarch64 `__int128` wants an
-    /// even register pair and a struct doesn't, so an `i128` crossing to C
-    /// there can land in the wrong registers.
+    /// `__int128`. Through libffi it is a 16-byte-aligned struct of two
+    /// eightbytes, padded to an even register on aarch64.
     I128,
 }
 
@@ -344,4 +340,61 @@ unsafe fn enter_inner(p: &'static Program, idx: usize, sig: &NativeSig, arg: &mu
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+    use cranelift_codegen::ir::AbiParam;
+    use cranelift_codegen::isa::CallConv;
+
+    const BIG: i128 = (0x0123_4567_89ab_cdef_i128 << 64) | 0x0fed_cba9_8765_4321;
+
+    // Each returns 1 when every argument arrived intact.
+    extern "C" fn after_one(a: i64, x: i128) -> i64 {
+        (a == 1 && x == BIG) as i64
+    }
+    extern "C" fn after_seven(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, x: i128, h: i64) -> i64 {
+        ([a, b, c, d, e, f, g] == [1, 2, 3, 4, 5, 6, 7] && x == BIG && h == 8) as i64
+    }
+    extern "C" fn after_nine(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64, x: i128) -> i64 {
+        ([a, b, c, d, e, f, g, h, i] == [1, 2, 3, 4, 5, 6, 7, 8, 9] && x == -BIG) as i64
+    }
+    extern "C" fn floats_between(a: i64, f: f64, x: i128, b: i64) -> i64 {
+        (a == 1 && f == 2.5 && x == BIG && b == 3) as i64
+    }
+
+    fn sig(params: &[ir::Type]) -> NativeSig {
+        let mut s = ir::Signature::new(CallConv::SystemV);
+        s.params = params.iter().map(|&t| AbiParam::new(t)).collect();
+        s.returns = vec![AbiParam::new(types::I64)];
+        NativeSig::new(&s).unwrap()
+    }
+
+    fn call(params: &[ir::Type], f: usize, args: &[u128]) -> u128 {
+        sig(params).call(f, args).unwrap_or_else(|_| panic!("the call trapped"))[0]
+    }
+
+    /// An `i128` reaches C intact wherever the arguments before it leave it:
+    /// after an odd count of integer registers, half in registers, on the
+    /// stack after another stack argument, and after a float.
+    #[test]
+    fn an_i128_reaches_c_intact() {
+        use types::{F64, I128, I64};
+        assert_eq!(call(&[I64, I128], after_one as *const () as usize, &[1, BIG as u128]), 1);
+
+        let mut seven: Vec<u128> = (1..=7).collect();
+        seven.extend([BIG as u128, 8]);
+        let mut p = vec![I64; 7];
+        p.extend([I128, I64]);
+        assert_eq!(call(&p, after_seven as *const () as usize, &seven), 1);
+
+        let mut nine: Vec<u128> = (1..=9).collect();
+        nine.push((-BIG) as u128);
+        let mut p = vec![I64; 9];
+        p.push(I128);
+        assert_eq!(call(&p, after_nine as *const () as usize, &nine), 1);
+
+        assert_eq!(call(&[I64, F64, I128, I64], floats_between as *const () as usize, &[1, 2.5f64.to_bits() as u128, BIG as u128, 3]), 1);
+    }
 }

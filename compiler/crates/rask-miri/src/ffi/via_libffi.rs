@@ -15,6 +15,9 @@ pub(super) const WHERE: &str = "not in the runtime or this process";
 /// The signature in libffi's terms.
 pub(super) struct How {
     cif: Cif,
+    /// For each argument but a struct-return pointer, in order: its position
+    /// in the cif, which may hold padding (`pad_for_int128`).
+    at: Vec<usize>,
 }
 
 // SAFETY: the cif is read-only once built; libffi only reads it.
@@ -32,8 +35,30 @@ fn ffi_type(k: Kind) -> Type {
         Kind::Int { .. } => Type::u64(),
         Kind::F32 => Type::f32(),
         Kind::F64 => Type::f64(),
-        Kind::I128 => Type::structure([Type::u64(), Type::u64()]),
+        Kind::I128 => {
+            // `__int128` is 16-byte aligned. Preset so `ffi_prep_cif` keeps
+            // it rather than working out a struct's 8: libffi then places
+            // one passed on the stack where C reads it.
+            let t = Type::structure([Type::u64(), Type::u64()]);
+            // SAFETY: `t` is a freshly made struct type nothing else holds.
+            unsafe {
+                (*t.as_raw_ptr()).size = 16;
+                (*t.as_raw_ptr()).alignment = 16;
+            }
+            t
+        }
     }
+}
+
+/// Whether an unused register goes before an `__int128` argument when
+/// `taken` general registers are already in use.
+///
+/// On aarch64 `__int128` starts at an even register (AAPCS64 C.8), and
+/// libffi doesn't round for a struct, so an odd count gets a dummy word
+/// first. With all eight taken it goes on the stack either way. Elsewhere,
+/// x86-64 included, the two-word struct already lands where C reads it.
+fn pad_for_int128(taken: usize) -> bool {
+    cfg!(target_arch = "aarch64") && taken % 2 == 1 && taken < 8
 }
 
 impl How {
@@ -47,9 +72,27 @@ impl How {
             Ret::One(k) => (None, ffi_type(k)),
             Ret::Pair(a, b) => (None, Type::structure([ffi_type(a), ffi_type(b)])),
         };
-        let fixed: Vec<Type> =
-            args.iter().enumerate().filter(|(i, _)| Some(*i) != sret).map(|(_, &k)| ffi_type(k)).collect();
-        Ok(How { cif: Cif::new(fixed, ret_ty) })
+        let mut fixed: Vec<Type> = Vec::with_capacity(args.len());
+        let mut at = Vec::with_capacity(args.len());
+        // General registers in use so far, as AAPCS64 counts them; floats
+        // take other registers.
+        let mut taken = 0usize;
+        for (_, &k) in args.iter().enumerate().filter(|(i, _)| Some(*i) != sret) {
+            match k {
+                Kind::Int { .. } => taken = (taken + 1).min(8),
+                Kind::I128 => {
+                    if pad_for_int128(taken) {
+                        fixed.push(Type::u64());
+                        taken += 1;
+                    }
+                    taken = if taken + 2 <= 8 { taken + 2 } else { 8 };
+                }
+                Kind::F32 | Kind::F64 => {}
+            }
+            at.push(fixed.len());
+            fixed.push(ffi_type(k));
+        }
+        Ok(How { cif: Cif::new(fixed, ret_ty), at })
     }
 }
 
@@ -66,13 +109,15 @@ pub(super) struct Packet {
 impl Packet {
     pub(super) fn new(sig: &NativeSig, addr: usize, args: &[u128], rbuf: *mut u8) -> Result<Packet, String> {
         let sret = sig.sret();
+        // The arguments, then a zero word every padding slot points at.
         let mut slots: Vec<u128> = args.to_vec();
-        let avalue: Vec<*mut c_void> = slots
-            .iter_mut()
-            .enumerate()
-            .filter(|(i, _)| Some(*i) != sret)
-            .map(|(_, s)| s as *mut u128 as *mut c_void)
-            .collect();
+        slots.push(0);
+        let base = slots.as_mut_ptr();
+        let at = &sig.how.at;
+        let mut avalue: Vec<*mut c_void> = vec![base.wrapping_add(args.len()) as *mut c_void; at.last().map_or(0, |&l| l + 1)];
+        for (n, i) in (0..args.len()).filter(|&i| Some(i) != sret).enumerate() {
+            avalue[at[n]] = base.wrapping_add(i) as *mut c_void;
+        }
         let rvalue = match sret {
             Some(param) => args[param] as usize as *mut c_void,
             None => rbuf as *mut c_void,
@@ -155,6 +200,7 @@ pub(super) fn make_trampoline(p: &'static Program, idx: usize, sig: NativeSig) -
 /// hands each argument over as a pointer to its value.
 unsafe extern "C" fn closure_entry(_cif: *mut raw::ffi_cif, ret: *mut c_void, args: *mut *mut c_void, ud: *mut c_void) {
     let data = &*(ud as *const ClosureData);
-    let mut arg = |i: usize, k: Kind| exec::read(*args.add(i) as usize, width_type(k.bytes()));
+    let at = &data.sig.how.at;
+    let mut arg = |i: usize, k: Kind| exec::read(*args.add(at[i]) as usize, width_type(k.bytes()));
     enter(data.program, data.idx, &data.sig, &mut arg, ret as *mut u8);
 }

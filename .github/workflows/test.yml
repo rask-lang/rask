@@ -793,6 +793,45 @@ jobs:
         npm install --prefix "$RUNNER_TEMP/pw" playwright
         NODE_PATH="$RUNNER_TEMP/pw/node_modules" node docs/playground/smoke.js
 
+  # rask-miri's calls into C, cross-compiled for aarch64 and run under qemu.
+  # libffi doesn't place an `i128` where aarch64's C reads it, so the
+  # interpreter does part of that itself (#2303); only this run checks it.
+  gates-miri-aarch64:
+    name: gates-miri-aarch64 (interpreter's C calls on aarch64 under qemu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RASK_RUNTIME_DIR: ${{ github.workspace }}/compiler/runtime
+      CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+      AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -L /usr/aarch64-linux-gnu
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install qemu and the aarch64 toolchain
+      timeout-minutes: 8
+      uses: ./.github/actions/apt-install
+      with:
+        packages: qemu-user gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+    - name: Setup Rust
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-unknown-linux-gnu
+    - name: Cache Cargo
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          compiler/target/
+        key: ${{ runner.os }}-cargo-miri-aarch64-${{ hashFiles('**/Cargo.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-miri-aarch64-
+    - name: rask-miri ffi tests (aarch64 under qemu)
+      run: cargo test -p rask-miri --target aarch64-unknown-linux-gnu "ffi::"
+      working-directory: compiler
+
   # Branch protection on main requires a check with this exact name. It used to
   # be the one big gates job; splitting that into four renamed it out of
   # existence, so the required check had nothing reporting it and every PR sat
@@ -812,7 +851,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: ${{ always() }}
-    needs: [gates-suite, gates-matrix, gates-memory, gates-memcheck, gates-target32, gates-names, gates-surface, gates-concurrency, gates-playground]
+    needs: [gates-suite, gates-matrix, gates-memory, gates-memcheck, gates-target32, gates-names, gates-surface, gates-concurrency, gates-playground, gates-miri-aarch64]
     steps:
     - name: Every gate passed
       env:
@@ -826,6 +865,7 @@ jobs:
           gates-surface=${{ needs.gates-surface.result }}
           gates-concurrency=${{ needs.gates-concurrency.result }}
           gates-playground=${{ needs.gates-playground.result }}
+          gates-miri-aarch64=${{ needs.gates-miri-aarch64.result }}
       run: |
         echo "$RESULTS"
         failed=0
