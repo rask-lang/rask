@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `is` patterns look through a Heap the way `match` does, and a Heap whose
+// payload is another Heap, a string or a Vec frees everything inside (#2336).
+import memory.Heap
+
+enum Tree {
+    Leaf(Vec<i64>)
+    Node(string, Vec<i64>)
+}
+
+struct Point { x: i64, name: string }
+
+struct Bag { items: Vec<string>, n: i64 }
+
+struct Nest { inner: Heap<Heap<Bag>> }
+
+func size(h: Heap<Tree>) -> usize {
+    if h is Tree.Leaf(xs) { return xs.len() }
+    if h is Tree.Node(s, xs) { return s.len() + xs.len() + 100 }
+    return 0
+}
+
+func name_len(h: Heap<Point>) -> usize {
+    if h is Point(x: 3, name) { return name.len() }
+    return 0
+}
+
+func is_node(h: Heap<Heap<Tree>>) -> bool {
+    return h is Tree.Node
+}
+
+func leaf_len(h: Heap<Tree>) -> usize {
+    while h is Tree.Leaf(xs) {
+        return xs.len()
+    }
+    return 0
+}
+
+test "is on a Heap of an enum binds the payload" {
+    let h = Heap(Tree.Leaf([1, 2].to_vec()))
+    ensure drop(h)
+    let n = Heap(Tree.Node("ab", [1].to_vec()))
+    ensure drop(n)
+    assert size(h) == 2
+    assert size(n) == 103
+}
+
+test "is on a Heap of a struct matches fields" {
+    let p = Heap(Point(x: 3, name: "abc"))
+    ensure drop(p)
+    assert name_len(p) == 3
+}
+
+test "is looks through two Heaps" {
+    let hh = Heap(Heap(Tree.Node("z", Vec.new())))
+    ensure drop(hh)
+    assert is_node(hh)
+}
+
+test "while is on a Heap" {
+    let h = Heap(Tree.Leaf([1, 2, 3].to_vec()))
+    ensure drop(h)
+    let n = Heap(Tree.Node("q", Vec.new()))
+    ensure drop(n)
+    assert leaf_len(h) == 3
+    assert leaf_len(n) == 0
+}
+
+test "nested Heaps free their inner blocks" {
+    let h3 = Heap(Heap(Heap(Bag(items: ["x".to_string()].to_vec(), n: 7))))
+    ensure drop(h3)
+    let hi = Heap(Heap(Heap(7)))
+    ensure drop(hi)
+    let hs = Heap(Heap("text".to_string()))
+    ensure drop(hs)
+    let hv = Heap(["a".to_string(), "b".to_string()].to_vec())
+    ensure drop(hv)
+    let nest = Nest(inner: Heap(Heap(Bag(items: ["y".to_string()].to_vec(), n: 1))))
+    assert nest.inner is Bag(items: _, n: 1)
+}

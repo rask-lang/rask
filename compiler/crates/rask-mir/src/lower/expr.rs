@@ -2219,7 +2219,7 @@ impl<'a> MirLowerer<'a> {
             if matches!(&pattern.kind, PatternKind::Struct { .. }) || super::match_lower::contains_or(pattern) {
                 return self.lower_cond_value(|this, yes, no| this.lower_cond_to(expr, yes, no));
             }
-            let (val, val_ty) = self.lower_expr(inner)?;
+            let (val, val_ty) = self.lower_scrutinee(inner)?;
             let niche = self.option_niche(inner, &val_ty);
             let test = self.emit_is_test(inner, &val, &val_ty, niche, pattern)?;
             Ok((MirOperand::Local(test.matches), MirType::Bool))
@@ -4908,7 +4908,7 @@ impl<'a> MirLowerer<'a> {
                 };
                 return self.lower_if(&cond, then_branch, else_branch, is_stmt);
             }
-            let (val, val_ty) = self.lower_expr(expr)?;
+            let (val, val_ty) = self.lower_scrutinee(expr)?;
 
             // `if p is Point(x: 0, y) { … }` on a plain struct tests fields,
             // not a tag: it's the two-arm struct match `Point(…) => then,
@@ -8630,6 +8630,14 @@ impl<'a> MirLowerer<'a> {
         self.peel_heap_value(MirOperand::Local(local), payload)
     }
 
+    /// The value a pattern is tested against: `lower_expr`, then every `Heap`
+    /// layer off, as `match` does. `if h is Tree.Leaf(xs)` on a `Heap<Tree>`
+    /// read the box's address as the enum and found no payload type.
+    pub(crate) fn lower_scrutinee(&mut self, expr: &Expr) -> Result<TypedOperand, LoweringError> {
+        let (op, ty) = self.lower_expr(expr)?;
+        Ok(self.peel_heap_value(op, ty))
+    }
+
     fn heap_payload_ty(&self, operand: &Expr, operand_ty: &MirType) -> MirType {
         let from_checker = self
             .ctx
@@ -12135,7 +12143,7 @@ impl<'a> MirLowerer<'a> {
         on_true: crate::BlockId,
         on_false: crate::BlockId,
     ) -> Result<(), LoweringError> {
-        let (val, val_ty) = self.lower_expr(scrutinee)?;
+        let (val, val_ty) = self.lower_scrutinee(scrutinee)?;
         // An or-pattern first: one nested in a struct pattern's field splits
         // the whole pattern into alternatives (#2116).
         if super::match_lower::contains_or(pattern) {
