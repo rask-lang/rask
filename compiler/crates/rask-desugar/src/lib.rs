@@ -846,6 +846,10 @@ impl Desugarer {
                 // Displayable keeps one renderer, and gets the type check for
                 // free — a value that can't render fails on the `to_string`
                 // call, with the message interpolation already produces.
+                if matches!(func.kind, ExprKind::OptionalField { .. }) {
+                    self.desugar_optional_method_call(expr);
+                    return;
+                }
                 if Self::is_render_builtin(func) {
                     for arg in args.iter_mut() {
                         if Self::already_a_string_literal(&arg.expr) {
@@ -1163,6 +1167,55 @@ impl Desugarer {
                 None => ExprKind::String(String::new()),
             };
         }
+    }
+
+    /// OPT10 for a method: `x?.m(args)` is
+    ///
+    ///     if x? as recv { recv.m(args) } else { none }
+    ///
+    /// The `if` gives the chain its one layer: a method returning `T` comes out
+    /// `T?`, one already returning `T?` stays `T?`. `x` is evaluated once, and
+    /// the arguments only when it's present. The parser reads `x?.m(…)` as a
+    /// call of the field `x?.m`, so the checker refused it with "no field `m`"
+    /// (#2286). Children are already desugared.
+    fn desugar_optional_method_call(&mut self, expr: &mut Expr) {
+        let span = expr.span;
+        let placeholder = ExprKind::None;
+        let ExprKind::Call { func, args } = std::mem::replace(&mut expr.kind, placeholder) else {
+            unreachable!("caller matched a call")
+        };
+        let ExprKind::OptionalField { object, field } = func.kind else {
+            unreachable!("caller matched an optional field callee")
+        };
+        let recv = format!("__chain_{}", expr.id.0);
+        let cond = Expr {
+            id: self.fresh_id(),
+            kind: ExprKind::IsPresent { expr: object, binding: Some(recv.clone()) },
+            span,
+        };
+        let recv_expr = Expr { id: self.fresh_id(), kind: ExprKind::Ident(recv), span };
+        let mut call = Expr {
+            id: self.fresh_id(),
+            kind: ExprKind::MethodCall { object: Box::new(recv_expr), method: field, type_args: None, args },
+            span,
+        };
+        Self::desugar_conversion_method(&mut call);
+        let then_branch = Expr {
+            id: self.fresh_id(),
+            kind: ExprKind::Block(vec![Stmt { id: self.fresh_id(), kind: StmtKind::Expr(call), span }]),
+            span,
+        };
+        let none = Expr { id: self.fresh_id(), kind: ExprKind::None, span };
+        let else_branch = Expr {
+            id: self.fresh_id(),
+            kind: ExprKind::Block(vec![Stmt { id: self.fresh_id(), kind: StmtKind::Expr(none), span }]),
+            span,
+        };
+        expr.kind = ExprKind::If {
+            cond: Box::new(cond),
+            then_branch: Box::new(then_branch),
+            else_branch: Some(Box::new(else_branch)),
+        };
     }
 
     /// `format(template, args…)` → the string-building code the template

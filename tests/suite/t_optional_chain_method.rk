@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// OPT10 for a method: `x?.m(args)` calls `m` when `x` is present and is `none`
+// otherwise (#2286).
+//
+//     let z: string? = "ab"
+//     let n = z?.len() ?? 0
+//     // error[E0312]: no field `len` on type `string`
+//
+// The parser reads `z?.len()` as a call of the field `z?.len`, and the checker
+// looked for a field. Desugaring now turns it into
+// `if z? as recv { recv.len() } else { none }`, so the result has one optional
+// layer whether `m` returns `T` or `T?`, and the arguments are only evaluated
+// when there is a receiver.
+
+struct Profile {
+    name: string
+    tags: Vec<string>
+}
+
+extend Profile {
+    func nickname(self) -> string? {
+        if self.name == "" {
+            return none
+        }
+        return self.name.to_uppercase()
+    }
+
+    func tag(self, i: usize) -> string? {
+        return self.tags.get(i)
+    }
+}
+
+func counted(mutate n: i64) -> usize {
+    n += 1
+    return 0
+}
+
+test "a method after ?. runs on a present receiver" {
+    let z: string? = "ab"
+    assert (z?.len() ?? 0) == 2
+    assert "{z?.len() ?? 9}" == "2"
+}
+
+test "an absent receiver gives none" {
+    let z: string? = none
+    assert (z?.len() ?? 9) == 9
+}
+
+test "a method returning T? stays one layer deep" {
+    let p: Profile? = Profile(name: "kit", tags: Vec.from(["a"]))
+    let nick: string? = p?.nickname()
+    assert nick! == "KIT"
+    assert (p?.tag(0) ?? "-") == "a"
+    assert (p?.tag(4) ?? "-") == "-"
+    // The receiver is read, not moved.
+    assert p!.name == "kit"
+}
+
+test "arguments are evaluated only when the receiver is present" {
+    mut calls = 0
+    let absent: Profile? = none
+    let t = absent?.tag(counted(mutate calls))
+    assert t == none
+    assert calls == 0
+    let present: Profile? = Profile(name: "x", tags: Vec.from(["q"]))
+    let u = present?.tag(counted(mutate calls))
+    assert u! == "q"
+    assert calls == 1
+}
