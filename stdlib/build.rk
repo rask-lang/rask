@@ -7,10 +7,6 @@
 
 import fs
 import os
-// Workaround (#2347): `os.Command.new` in a stdlib body resolves against
-// the user program's imports, so the types are imported by name.
-import os.Command
-import os.Stdio
 import digest
 import hex
 import sync.Shared
@@ -176,11 +172,11 @@ extend BuildContext {
 
     /// Run a program in the package directory; an error when it exits non-zero.
     public func exec(self, program: string, args: Vec<string>) -> void or BuildError {
-        let out = Command.new(program)
+        let out = os.Command.new(program)
             .args(args)
             .working_dir(self.package_dir.as_string())
-            .stdout(Stdio.Inherit)
-            .stderr(Stdio.Inherit)
+            .stdout(os.Stdio.Inherit)
+            .stderr(os.Stdio.Inherit)
             .run() catch e => return BuildError(reason: "exec: failed to run `{program}`: {e.message()}")
         if !out.success() {
             return BuildError(reason: "exec: `{program}` exited with status {out.status}")
@@ -190,7 +186,7 @@ extend BuildContext {
 
     /// Run a program and capture what it printed, trimmed.
     public func exec_output(self, program: string, args: Vec<string>) -> string or BuildError {
-        let out = Command.new(program)
+        let out = os.Command.new(program)
             .args(args)
             .working_dir(self.package_dir.as_string())
             .run() catch e => return BuildError(reason: "exec_output: failed to run `{program}`: {e.message()}")
@@ -250,11 +246,11 @@ extend BuildContext {
             for flag in opts.flags {
                 args.push(flag.clone())
             }
-            let out = Command.new("cc")
+            let out = os.Command.new("cc")
                 .args(args)
                 .working_dir(dir)
-                .stdout(Stdio.Inherit)
-                .stderr(Stdio.Inherit)
+                .stdout(os.Stdio.Inherit)
+                .stderr(os.Stdio.Inherit)
                 .run() catch e => return BuildError(reason: "compile_c: failed to run cc: {e.message()}")
             if !out.success() {
                 return BuildError(reason: "compile_c: cc failed for `{src}`")
@@ -287,11 +283,11 @@ extend BuildContext {
             args.push(self.target.triple.clone())
             lib_dir = "{target_dir}/{self.target.triple}/{mode}"
         }
-        let out = Command.new("cargo")
+        let out = os.Command.new("cargo")
             .args(args)
             .working_dir(self.package_dir.as_string())
-            .stdout(Stdio.Inherit)
-            .stderr(Stdio.Inherit)
+            .stdout(os.Stdio.Inherit)
+            .stderr(os.Stdio.Inherit)
             .run() catch e => return BuildError(reason: "compile_rust: failed to run cargo: {e.message()}")
         if !out.success() {
             return BuildError(reason: "compile_rust: cargo failed for `{opts.path}`")
@@ -328,10 +324,10 @@ extend BuildContext {
 
         if opts.cbindgen {
             let header = "{self.out_dir.as_string()}/{lib}.h"
-            let gen = Command.new("cbindgen")
+            let gen = os.Command.new("cbindgen")
                 .args(["--lang", "c", "--output", header, crate_dir])
-                .stdout(Stdio.Inherit)
-                .stderr(Stdio.Inherit)
+                .stdout(os.Stdio.Inherit)
+                .stderr(os.Stdio.Inherit)
                 .run() catch e => return BuildError(reason: "compile_rust: failed to run cbindgen (`cargo install cbindgen`): {e.message()}")
             if !gen.success() {
                 return BuildError(reason: "compile_rust: cbindgen failed for `{opts.path}`")
@@ -356,7 +352,7 @@ extend BuildContext {
 
     /// Take a library's link flags from pkg-config.
     public func pkg_config(self, name: string) -> void or BuildError {
-        let out = Command.new("pkg-config")
+        let out = os.Command.new("pkg-config")
             .args(["--cflags", "--libs", name])
             .run() catch e => return BuildError(reason: "pkg_config: failed to run pkg-config: {e.message()}")
         if !out.success() {
@@ -376,7 +372,7 @@ extend BuildContext {
 
     /// Record a tool's version, so a step reruns when the tool changes.
     public func tool_version(self, program: string, flag: string) -> string or BuildError {
-        let out = Command.new(program)
+        let out = os.Command.new(program)
             .arg(flag)
             .run() catch e => return BuildError(reason: "tool_version: failed to run `{program}`: {e.message()}")
         let version = out.stdout.trim().to_string()
@@ -423,7 +419,7 @@ extend BuildContext {
         }
         // A tool with no `--version` is fingerprinted by its path alone.
         mut version = ""
-        let out = Command.new(path).arg("--version").run() catch e => return BuildError(reason: "step: failed to run `{path}`: {e.message()}")
+        let out = os.Command.new(path).arg("--version").run() catch e => return BuildError(reason: "step: failed to run `{path}`: {e.message()}")
         if out.success() {
             version = out.stdout.trim().to_string()
         }
