@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// An optional read through a pointer is the optional that lies there. `p.n`
+// on an `n: i64?` came back present with the slot's address as its payload,
+// `*q` on a `*i64?` the same, and `take p.s` handed back an empty string
+// while emptying the slot (#2432).
+
+import memory.Heap
+
+struct Step {
+    label: string
+    s: string?
+    n: i64?
+    v: Vec<string>?
+}
+
+test "a field read through a pointer" {
+    mut st = Step(label: "a", s: "s".to_uppercase(), n: 7, v: none)
+    let p = &st
+    assert unsafe (p.n ?? -1) == 7
+    assert unsafe (p.s ?? "-") == "S"
+    assert unsafe p.v is none
+}
+
+test "a deref of a pointer to an optional" {
+    mut o: i64? = 7
+    mut e: i64? = none
+    let q = &o
+    let r = &e
+    assert unsafe (*q ?? -1) == 7
+    assert unsafe (*r ?? -1) == -1
+}
+
+test "take through a pointer hands back what was there" {
+    mut iv: Vec<string> = Vec.new()
+    iv.push("x".to_uppercase())
+    mut st = Step(label: "a", s: "s".to_uppercase(), n: 7, v: iv)
+    mut p = &st
+    unsafe {
+        let t = take p.v
+        if t? as vs {
+            assert vs.len() == 1
+            assert vs[0] == "X"
+        } else {
+            assert false
+        }
+        let u = take p.s
+        assert (u ?? "-") == "S"
+        let m = take p.n
+        assert (m ?? -1) == 7
+    }
+    assert st.v is none
+    assert st.s is none
+    assert st.n is none
+    assert st.label == "a"
+}
+
+test "read and write through a pointer to an optional" {
+    mut o: i64? = 33
+    let po = &o
+    unsafe {
+        let r = po.read()
+        assert (r ?? -1) == 33
+        po.write(5)
+    }
+    assert (o ?? -1) == 5
+    mut s: string? = "a".to_uppercase()
+    let ps = &s
+    unsafe {
+        ps.write("b".to_uppercase())
+        assert (ps.read() ?? "-") == "B"
+    }
+}
+
+test "a deref of a box holding an optional" {
+    let i5: i64? = 5
+    let hb: Heap<i64?> = Heap(i5)
+    ensure drop(hb)
+    let c = *hb
+    assert (c ?? -1) == 5
+    assert (*hb ?? -1) == 5
+    let s: string? = "s".to_uppercase()
+    let hs: Heap<string?> = Heap(s)
+    ensure drop(hs)
+    assert (*hs ?? "-") == "S"
+}
+
+struct Trip { a: i64, b: i64, c: i64 }
+
+test "binding the payload of a box's optional leaves the box owing its drop" {
+    let t0: Trip? = Trip(a: 1, b: 2, c: 3)
+    let ht: Heap<Trip?> = Heap(t0)
+    ensure drop(ht)
+    mut sum = 0
+    if (*ht)? as g {
+        sum = g.a + g.b + g.c
+    }
+    assert sum == 6
+    let v0: Vec<i64>? = Vec.from([4, 5])
+    let hv: Heap<Vec<i64>?> = Heap(v0)
+    ensure drop(hv)
+    mut n = 0
+    if (*hv)? as v {
+        n = v.len()
+    }
+    assert n == 2
+}
