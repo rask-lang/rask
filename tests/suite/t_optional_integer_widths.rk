@@ -83,3 +83,23 @@ test "two optional floats of different widths compare by value" {
     assert n == m
     assert n != b
 }
+
+// With the bare number written first, the checker unified it with the
+// payload, which only integer widening let through: `f32 == f64?` and
+// `i32 == u64?` were rejected while their mirrors compiled (#2387).
+test "a bare number written first compares with an optional of another width" {
+    let w: f32 = 1.5
+    let f: f64? = 1.5
+    assert w == f
+    let d: f64 = 2.5
+    let g: f32? = 2.5
+    assert d == g
+    let n: f64? = none
+    assert w != n
+    let i: i32 = 3
+    let u: u64? = 3
+    assert i == u
+    assert u == i
+    let gone: u64? = none
+    assert i != gone
+}
