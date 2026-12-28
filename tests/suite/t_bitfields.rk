@@ -20,6 +20,29 @@ struct Signed {
     @bits(12) mid: i32
 }
 
+// The bitfields sit in a nested struct, behind another field: a write through
+// `p.h.kind` reaches the unit at its offset from `p` (#1802).
+@layout(C)
+struct Packet {
+    id: u32
+    h: Header
+}
+
+// Two levels down, with the unit past the start of the inner struct.
+@layout(C)
+struct Tail {
+    len: u16
+    @bits(2) mode: u8
+    @bits(6) count: u8
+}
+
+@layout(C)
+struct Frame {
+    seq: u8
+    p: Packet
+    t: Tail
+}
+
 test "fields read back what was written" {
     let h = Header(fin: 1, kind: 5, channel: 9, len: 300)
     assert h.fin == 1
@@ -48,6 +71,30 @@ test "a signed field reads back its sign" {
     s.mid = -2048
     assert s.mid == -2048
     assert s.low == -3
+}
+
+test "a write through a nested struct keeps its neighbours" {
+    mut m = Packet(id: 7, h: Header(fin: 1, kind: 5, channel: 9, len: 300))
+    m.h.kind = 2
+    assert m.h.fin == 1
+    assert m.h.kind == 2
+    assert m.h.channel == 9
+    assert m.h.len == 300
+    assert m.id == 7
+}
+
+test "a write two structs down keeps its neighbours" {
+    mut f = Frame(seq: 3, p: Packet(id: 1, h: Header(fin: 0, kind: 7, channel: 15, len: 9)), t: Tail(len: 500, mode: 2, count: 40))
+    f.p.h.fin = 1
+    f.t.count = 63
+    f.t.mode = 1
+    assert f.p.h.fin == 1
+    assert f.p.h.kind == 7
+    assert f.p.h.channel == 15
+    assert f.t.mode == 1
+    assert f.t.count == 63
+    assert f.t.len == 500
+    assert f.seq == 3
 }
 
 test "a value too wide for its field panics" {

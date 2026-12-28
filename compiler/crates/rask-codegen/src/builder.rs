@@ -4476,6 +4476,22 @@ impl<'a> FunctionBuilder<'a> {
                         // It, and not the checker's spelling of the field,
                         // says whether the field lives in place.
                         let field_mir = ctx.field_types.struct_fields(id.id).get(*field_index as usize);
+                        // An aggregate field never comes back in a register,
+                        // so `InRegister` on one names a scalar inside it, at
+                        // `byte_offset`. A `@bits` write reads its storage unit
+                        // this way when the bitfield sits in a nested struct:
+                        // lowering flattens `m.h.kind` into one offset from
+                        // `m` (#411), and the unit read mirrors that store.
+                        if let (FieldAccess::InRegister(n), Some(at)) = (access, byte_offset) {
+                            if field_mir.is_some_and(|t| t.passed_by_address()) {
+                                let ty = Self::field_scalar_type(false, *n);
+                                let loaded = builder.ins().load(ty, MemFlags::new(), base_val, *at as i32);
+                                return Ok(match expected_ty {
+                                    Some(exp) if exp != ty => Self::convert_value(builder, loaded, ty, exp, None),
+                                    _ => loaded,
+                                });
+                            }
+                        }
                         // Aggregate field: return pointer into parent struct.
                         // Covers both >8-byte structs and ≤8-byte enums/structs
                         // that use stack-slot representation in codegen.

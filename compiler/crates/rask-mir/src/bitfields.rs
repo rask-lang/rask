@@ -49,6 +49,7 @@ pub fn expand_stores(functions: &mut [MirFunction], layouts: &[StructLayout]) {
                 unreachable!("found as a bitfield store")
             };
             let bits = bits_of(&slot).expect("found as a bitfield store");
+            let read_index = field_holding(layouts, func.local_ty(addr), &slot, offset);
             let span = store.span;
             let ty = unit_type(store_size, bits.signed);
             let unit_bits = (store_size * 8) as i64;
@@ -85,9 +86,11 @@ pub fn expand_stores(functions: &mut [MirFunction], layouts: &[StructLayout]) {
                     dst: unit,
                     rvalue: MirRValue::Field {
                         base: MirOperand::Local(addr),
-                        field_index: slot.field,
+                        field_index: read_index,
                         byte_offset: Some(offset),
-                        access: FieldAccess::Sized(store_size),
+                        // A unit inside a nested struct is still a scalar:
+                        // codegen reads it at `offset`, not as the field.
+                        access: FieldAccess::InRegister(store_size),
                     },
                 },
                 span,
@@ -145,4 +148,22 @@ fn unit_type(size: u32, signed: bool) -> MirType {
         (_, true) => MirType::I64,
         (_, false) => MirType::U64,
     }
+}
+
+/// Which of `base`'s own fields holds the unit at `offset`.
+///
+/// Lowering flattens `f.p.h.kind = 2` into one store at `kind`'s offset from
+/// `f` (#411), so the slot names a field of `Header` while the address is a
+/// `Frame`. A field read names a field of its base, so the unit read names
+/// the `Frame` field that encloses the unit and says it wants the scalar at
+/// `offset` inside it (#1802).
+fn field_holding(layouts: &[StructLayout], base: Option<&MirType>, slot: &FieldSlot, offset: u32) -> u32 {
+    let Some(MirType::Struct(sid)) = base else { return slot.field };
+    if sid.id == slot.layout {
+        return slot.field;
+    }
+    layouts
+        .get(sid.id as usize)
+        .and_then(|l| l.fields.iter().position(|f| f.offset <= offset && offset < f.offset + f.size))
+        .map_or(slot.field, |i| i as u32)
 }
