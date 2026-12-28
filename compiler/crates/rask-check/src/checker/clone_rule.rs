@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 use super::type_table::{TypeOwner, TypeTable};
 use crate::{GenericArg, Type, TypeId};
-use rask_types::INSTANTIATION_LIMIT;
+use rask_types::{INSTANTIATION_LIMIT, INSTANTIATION_SIZE_LIMIT};
 use rask_types::{MethodOrigin, TypeDef};
 
 impl TypeTable {
@@ -84,9 +84,19 @@ impl TypeTable {
         // The same instance reached again through its own fields adds nothing
         // new. Keyed by the whole type: `Vec<Pack>` inside `Vec<Wrap>` is a
         // different question. A type that grows at every level (`Vec<Grow<(T,
-        // T)>>`) never repeats; past the instantiation limit, answer yes.
-        if depth > INSTANTIATION_LIMIT {
-            return true;
+        // T)>>`) never repeats, and doubles each step, so it passes the size
+        // limit long before the depth one. Past either, answer no: a clone
+        // that ran program code down a chain without end would need an
+        // instance of it per level, which no program can be compiled to. The
+        // runtime's copy is the only clone such a type can have, and with
+        // "yes" here monomorphization chased the chain until memory ran out.
+        let nodes = std::cell::Cell::new(0usize);
+        ty.contains(&|_| {
+            nodes.set(nodes.get() + 1);
+            false
+        });
+        if depth > INSTANTIATION_LIMIT || nodes.get() > INSTANTIATION_SIZE_LIMIT {
+            return false;
         }
         if !seen.insert(ty.clone()) {
             return false;
