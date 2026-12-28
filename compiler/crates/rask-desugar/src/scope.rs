@@ -67,6 +67,11 @@ impl<'a> Scope<'a> {
                 return Some((Owner::Program(Some(*pkg)), name.clone())).filter(|k| has(k));
             }
         }
+        // A qualified name whose head binds no package is a stdlib module's
+        // (`time.Duration`), whatever the package declares itself.
+        if ty > 0 {
+            return Some((Owner::Stdlib, path[ty].clone())).filter(|k| has(k));
+        }
         let own = (Owner::Program(at), path[ty].clone());
         if has(&own) {
             return Some(own);

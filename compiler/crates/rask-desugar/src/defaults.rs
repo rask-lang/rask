@@ -545,7 +545,7 @@ mod tests {
         };
 
         let mut decls = vec![struct_decl, main];
-        desugar_struct_defaults(&mut decls, crate::DEFAULT_ARGS_ID_BASE, &[]);
+        desugar_struct_defaults(&mut decls, crate::DEFAULT_ARGS_ID_BASE, &[], &Default::default());
 
         let DeclKind::Fn(f) = &decls[1].kind else { panic!("expected fn") };
         let StmtKind::Expr(e) = &f.body[0].kind else { panic!("expected expr stmt") };
@@ -608,7 +608,7 @@ mod tests {
         };
 
         let mut decls = vec![struct_decl, main];
-        desugar_struct_defaults(&mut decls, crate::DEFAULT_ARGS_ID_BASE, &[]);
+        desugar_struct_defaults(&mut decls, crate::DEFAULT_ARGS_ID_BASE, &[], &Default::default());
 
         let DeclKind::Fn(f) = &decls[1].kind else { panic!("expected fn") };
         let StmtKind::Expr(e) = &f.body[0].kind else { panic!("expected expr stmt") };
