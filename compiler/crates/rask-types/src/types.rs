@@ -202,10 +202,11 @@ pub enum Type {
     /// is bound to at a call. `total([1, 2, 3])` binds `N` to `Len(3)`, and
     /// `[i64; N]` read at that binding is `[i64; 3]`.
     Len(usize),
-    /// SIMD vector type: Lanes<T, N> with shorthand aliases (f32x8, i32x4, etc.)
+    /// SIMD vector type: Lanes<T, N> with shorthand aliases (f32x8, i32x4, etc.).
+    /// The lane count is a number, or a `comptime N` inside a generic body.
     SimdVector {
         elem: Box<Type>,
-        lanes: usize,
+        lanes: ArrayLen,
     },
     /// Interface object: `any InterfaceName` — heap-boxed, vtable-dispatched.
     InterfaceObject {
@@ -337,7 +338,9 @@ impl Type {
             }
             Type::Tuple(elems) | Type::Union(elems) => elems.iter().any(|t| t.contains(pred)),
             Type::Fn { params, ret } => params.iter().any(|p| p.ty.contains(pred)) || ret.contains(pred),
-            Type::SimdVector { elem, .. } => elem.contains(pred),
+            Type::SimdVector { elem, lanes } => {
+                elem.contains(pred) || matches!(lanes, ArrayLen::Of(t) if t.contains(pred))
+            }
             Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args
                 .iter()
                 .any(|a| matches!(a, GenericArg::Type(t) if t.contains(pred))),
@@ -364,6 +367,15 @@ impl Type {
             Type::I128 | Type::U128 => 16,
             _ => return None,
         })
+    }
+
+    /// type.simd/T2: a type a `Lanes<T, N>` lane can hold. The spellings are
+    /// `rask_ast::primitives::SIMD_ELEMS`.
+    pub fn is_simd_lane(&self) -> bool {
+        matches!(
+            self,
+            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::F32 | Type::F64 | Type::Bool
+        )
     }
 
     /// The fixed-width integer `usize` or `isize` is with `bits`-wide pointers.
@@ -454,7 +466,7 @@ impl Type {
             Type::Tuple(elems) | Type::Union(elems) => {
                 elems.iter().any(|t| t.mentions_type_param(is_param))
             }
-            Type::Array { elem, len } => {
+            Type::Array { elem, len } | Type::SimdVector { elem, lanes: len } => {
                 elem.mentions_type_param(is_param)
                     || matches!(len, ArrayLen::Of(t) if t.mentions_type_param(is_param))
             }
@@ -634,7 +646,8 @@ impl fmt::Display for Type {
             // `*(u8?)`: written bare, the `?` would be the pointer's.
             Type::RawPtr(inner) if matches!(**inner, Type::Result { .. }) => write!(f, "*({})", inner),
             Type::RawPtr(inner) => write!(f, "*{}", inner),
-            Type::SimdVector { elem, lanes } => write!(f, "{}x{}", elem, lanes),
+            Type::SimdVector { elem, lanes: ArrayLen::Known(n) } if elem.is_simd_lane() => write!(f, "{}x{}", elem, n),
+            Type::SimdVector { elem, lanes } => write!(f, "Lanes<{}, {}>", elem, lanes),
             Type::InterfaceObject { interface_name, args, .. } => {
                 write!(f, "any {}", interface_name)?;
                 if !args.is_empty() {

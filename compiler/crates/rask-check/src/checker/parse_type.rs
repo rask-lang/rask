@@ -108,7 +108,7 @@ pub fn resolve_type_expr(ty: &TypeExpr, types: &TypeTable) -> Result<Type, TypeE
             // a call binds it), or a module-level `const`. The parameter
             // shadows a const of the same name, as it would any other name.
             // Whether a parameter used here is a length rather than a type is
-            // the declaration's check (`check_length_params`).
+            // the declaration's check (`check_param_kinds`).
             let len = if let Ok(n) = len.parse() {
                 ArrayLen::Known(n)
             } else if types.is_type_param_in_scope(len) {
@@ -330,6 +330,8 @@ fn resolve_generic(
             args.push(GenericArg::Type(Box::new(Type::UnresolvedNamed("Readers".to_string()))));
             Ok(generic_named(name, pinned, args, types))
         }
+        // type.simd/T1: `Lanes<T, N>`, compiler-provided like `Heap`.
+        "Lanes" if pinned.is_none() && types.get_type_id(name).is_none() => lanes(args, types),
         "Option" if args.len() == 1 => match args.into_iter().next() {
             Some(GenericArg::Type(ty)) => Ok(Type::option(*ty)),
             _ => Err(TypeError::GenericError(
@@ -348,6 +350,39 @@ fn resolve_generic(
             }
         }
         _ => Ok(generic_named(name, pinned, args, types)),
+    }
+}
+
+/// `Lanes<T, N>` with its arguments resolved: T2's element types, T3's lane
+/// counts. Inside a generic body the element can be a type parameter and the
+/// count a `comptime N`; the declaration checks that each is the right kind.
+fn lanes(args: Vec<GenericArg>, types: &TypeTable) -> Result<Type, TypeError> {
+    let refuse = |why: String| Err(TypeError::GenericError(why, Span::new(0, 0)));
+    let [GenericArg::Type(elem), GenericArg::Type(lanes)] = args.as_slice() else {
+        return refuse(format!(
+            "`Lanes` takes an element type and a lane count, `Lanes<f32, 4>`; found {} argument{}",
+            args.len(),
+            if args.len() == 1 { "" } else { "s" },
+        ));
+    };
+    let param = |t: &Type| matches!(t, Type::UnresolvedNamed(n) if types.is_type_param_in_scope(n));
+    if !param(elem) && !elem.is_simd_lane() {
+        return refuse(format!(
+            "`{elem}` can't be a SIMD lane: a lane is one of {}",
+            rask_ast::primitives::SIMD_ELEMS.join(", "),
+        ));
+    }
+    match **lanes {
+        Type::Len(n) if rask_ast::primitives::is_simd_lane_count(n) => {
+            Ok(Type::SimdVector { elem: elem.clone(), lanes: n.into() })
+        }
+        ref n if param(n) => Ok(Type::SimdVector { elem: elem.clone(), lanes: ArrayLen::of(n.clone()) }),
+        Type::Len(n) => refuse(format!(
+            "{n} isn't a SIMD lane count: it has to be a power of two from 2 to 64"
+        )),
+        ref other => refuse(format!(
+            "`{other}` isn't a lane count: write a number, as in `Lanes<{elem}, 4>`, or a `comptime` parameter"
+        )),
     }
 }
 

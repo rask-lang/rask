@@ -102,7 +102,7 @@ impl TypeChecker {
 
     fn check_fn_scoped(&mut self, f: &FnDecl) {
         let written = f.params.iter().filter_map(|p| p.ty.as_ref()).chain(f.ret_ty.as_ref());
-        self.check_length_params(&f.type_params, written, f.span);
+        self.check_param_kinds(&f.type_params, written, f.span);
         // GC5: public functions must have full type annotations
         let unannotated_params: Vec<String> = f.params.iter()
             .filter(|p| p.name != "self" && p.ty.is_none())
@@ -452,7 +452,8 @@ impl TypeChecker {
     /// A declaration's parameters each stay on their side: a `comptime N:
     /// usize` is a length and a plain `T` is a type. `func f<T>(a: [i64; T])`
     /// otherwise type-checked and bound `T` to whatever length a call passed.
-    pub(super) fn check_length_params<'t>(
+    /// A `T` used as a vector's lane type also needs a numeric bound.
+    pub(super) fn check_param_kinds<'t>(
         &mut self,
         params: &[rask_ast::decl::TypeParam],
         written: impl IntoIterator<Item = &'t TypeExpr>,
@@ -461,21 +462,48 @@ impl TypeChecker {
         if params.is_empty() {
             return;
         }
+        let mut wrong: Vec<String> = Vec::new();
         for ty in written {
-            let mut wrong: Vec<String> = Vec::new();
-            ty.walk_array_lengths(&mut |len| {
+            // Read off the resolved type, which knows which positions are
+            // lengths: `N` in `[T; N]` and in `Lanes<T, N>`. One that doesn't
+            // resolve is reported where it's resolved for real.
+            let Ok(ty) = super::parse_type::resolve_type_expr(ty, &self.types) else { continue };
+            super::declarations::for_each_length_name(&ty, &mut |len| {
                 if params.iter().any(|p| p.name == len && !p.is_comptime) {
                     wrong.push(format!(
-                        "`{len}` is a type parameter, so it can't be an array length; declare it `comptime {len}: usize`"
+                        "`{len}` is a type parameter, so it can't be a length; declare it `comptime {len}: usize`"
                     ));
                 }
             });
-            ty.walk_names(&mut |name| {
+            // type.simd/T2: a lane is a number or a bool. A type parameter
+            // standing as one needs a bound that says it's a number.
+            let numeric = |b: &rask_ast::decl::Bound| ["Numeric", "Integer", "Float"].iter().any(|n| b.ty.is_name(n));
+            let lane_elems = std::cell::RefCell::new(Vec::new());
+            ty.contains(&|t| {
+                if let Type::SimdVector { elem, .. } = t {
+                    if let Type::UnresolvedNamed(name) = &**elem {
+                        lane_elems.borrow_mut().push(name.clone());
+                    }
+                }
+                false
+            });
+            for name in lane_elems.into_inner() {
+                if params.iter().any(|p| p.name == name && !p.is_comptime && !p.bounds.iter().any(numeric)) {
+                    wrong.push(format!(
+                        "`{name}` is a vector's lane type, so it has to be a number: declare it `{name}: Numeric`"
+                    ));
+                }
+            }
+            super::declarations::for_each_unresolved_name(&ty, &mut |name| {
                 if params.iter().any(|p| p.name == name && p.is_comptime) {
                     wrong.push(format!("`{name}` is a `comptime` length, not a type"));
                 }
             });
-            for msg in wrong {
+        }
+        // A parameter written in several places is one mistake.
+        let mut seen = std::collections::HashSet::new();
+        for msg in wrong {
+            if seen.insert(msg.clone()) {
                 self.errors.push(TypeError::GenericError(msg, span));
             }
         }

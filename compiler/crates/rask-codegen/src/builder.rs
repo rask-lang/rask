@@ -2927,7 +2927,7 @@ impl<'a> FunctionBuilder<'a> {
         let Some(local) = ctx.params.iter().find(|l| l.id == *src_id) else { return false };
         if !matches!(
             local.ty,
-            MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Array { .. }
+            MirType::Struct(_) | MirType::Enum(_) | MirType::Tuple(_) | MirType::Array { .. } | MirType::SimdVector { .. }
         ) {
             return false;
         }

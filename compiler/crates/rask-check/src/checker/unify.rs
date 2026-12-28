@@ -2497,16 +2497,8 @@ impl TypeChecker {
                 Ok(p1 || p2)
             }
 
-            (
-                Type::Array {
-                    elem: e1,
-                    len: l1,
-                },
-                Type::Array {
-                    elem: e2,
-                    len: l2,
-                },
-            ) => {
+            (Type::Array { elem: e1, len: l1 }, Type::Array { elem: e2, len: l2 })
+            | (Type::SimdVector { elem: e1, lanes: l1 }, Type::SimdVector { elem: e2, lanes: l2 }) => {
                 // Two numbers agree or don't. A `comptime N` length unifies
                 // the way a type parameter does: at a call it is a variable,
                 // and meeting `[i64; 3]` binds it to 3.
@@ -3051,7 +3043,8 @@ impl TypeChecker {
             (Type::Tuple(x), Type::Tuple(y)) => {
                 x.len() == y.len() && x.iter().zip(y).all(|(x, y)| self.fits_with_holes(x, y))
             }
-            (Type::Array { elem: x, len: l1 }, Type::Array { elem: y, len: l2 }) => {
+            (Type::Array { elem: x, len: l1 }, Type::Array { elem: y, len: l2 })
+            | (Type::SimdVector { elem: x, lanes: l1 }, Type::SimdVector { elem: y, lanes: l2 }) => {
                 l1 == l2 && self.fits_with_holes(x, y)
             }
             _ => member == value,

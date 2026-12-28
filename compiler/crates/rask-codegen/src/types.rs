@@ -48,7 +48,7 @@ pub fn mir_to_cranelift_type(ty: &MirType) -> CodegenResult<Type> {
         MirType::Option(_) => Ok(types::I64),  // Pointer to tagged union
         MirType::Result { .. } => Ok(types::I64), // Pointer to tagged union
         MirType::Union(_) => Ok(types::I64),   // Pointer to union
-        MirType::SimdVector { .. } => Ok(types::I64), // Pointer to SIMD buffer
+        MirType::SimdVector { .. } => Ok(types::I64), // Address of its slot
         MirType::InterfaceObject { .. } => Ok(types::I64), // Pointer to fat pointer (data_ptr + vtable_ptr)
     }
 }

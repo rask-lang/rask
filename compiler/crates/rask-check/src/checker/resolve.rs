@@ -652,7 +652,7 @@ impl TypeChecker {
             // the interpreter refused at run time with "no method to_string on
             // type Vec", so the two backends disagreed about a program that
             // shouldn't compile. `{v:debug}` renders it and needs nothing.
-            Type::Tuple(_) | Type::Array { .. } => false,
+            Type::Tuple(_) | Type::Array { .. } | Type::SimdVector { .. } => false,
             // Bytes aren't text (std.bytes/BY6).
             Type::Bytes => false,
             Type::UnresolvedGeneric { name, .. } => !matches!(
@@ -1021,7 +1021,7 @@ impl TypeChecker {
             }
             if !is_debug && !self.is_displayable(&ty) {
                 let debug_only = match &ty {
-                    Type::Tuple(_) | Type::Array { .. } | Type::Bytes => true,
+                    Type::Tuple(_) | Type::Array { .. } | Type::SimdVector { .. } | Type::Bytes => true,
                     Type::Generic { base, .. } => {
                         matches!(self.types.type_name(*base).as_str(), "Vec" | "Map" | "Set" | "Rack")
                     }
@@ -1239,6 +1239,14 @@ impl TypeChecker {
                 {
                     if let [arg] = args.as_slice() {
                         let arg_ty = self.ctx.apply(arg);
+                        // `2.0 * v`: the literal is a lane's value (type.simd/A3).
+                        if let Type::SimdVector { elem, .. } = &arg_ty {
+                            if Self::is_homogeneous_arithmetic(&method) {
+                                let elem = self.ctx.apply(elem);
+                                self.unify(&ty, &elem, span)?;
+                                return self.resolve_method(elem, method, args, ret, span, call_node);
+                            }
+                        }
                         if Self::is_numeric_primitive(&arg_ty) {
                             // `1.5 + n` on an `i64` is the int/float mix: say
                             // that, not that the float should be an `i64`
@@ -1536,6 +1544,7 @@ impl TypeChecker {
                     Err(Self::removed_string_method(&method, &args, span)
                         .unwrap_or(TypeError::NoSuchMethod { ty: Type::String, method, span }))
                 }),
+            Type::SimdVector { .. } => self.resolve_simd_method(&ty, &method, &args, &ret, span),
             Type::Array { .. } => {
                 self.resolve_array_method(&ty, &method, &args, &ret, span, call_node)
             }
@@ -2210,6 +2219,10 @@ impl TypeChecker {
                 elem: Box::new(Self::substitute_self_placeholder(elem, receiver)),
                 len: len.map(|t| Self::substitute_self_placeholder(t, receiver)),
             },
+            Type::SimdVector { elem, lanes: len } => Type::SimdVector {
+                elem: Box::new(Self::substitute_self_placeholder(elem, receiver)),
+                lanes: len.map(|t| Self::substitute_self_placeholder(t, receiver)),
+            },
             Type::RawPtr(elem) => Type::RawPtr(Box::new(Self::substitute_self_placeholder(elem, receiver))),
             t @ Type::InterfaceObject { .. } => t.map_interface_args(|a| Self::substitute_self_placeholder(a, receiver)),
             Type::Tuple(elems) => Type::Tuple(
@@ -2367,6 +2380,21 @@ impl TypeChecker {
         span: Span,
     ) -> Option<Result<bool, TypeError>> {
         let (params, want_ret) = self.provided_signature(ty, method).filter(|(p, _)| p.len() == args.len())?;
+        // type.simd/A3: `k * v` fills every lane with the scalar on the left,
+        // as `v * k` does on the right. The answer is the vector.
+        if let ([operand], "add" | "sub" | "mul" | "div" | "rem") = (args, method) {
+            if let Type::SimdVector { elem, .. } = self.ctx.apply(operand) {
+                let elem = self.ctx.apply(&elem);
+                if let Err(e) = self
+                    .reject_int_float_mix(method, ty, &elem, span)
+                    .and_then(|()| self.unify_lane_scalar(&elem, ty, span).map(drop))
+                {
+                    let _ = self.unify(ret, operand, span);
+                    return Some(Err(e));
+                }
+                return Some(self.unify(ret, operand, span));
+            }
+        }
         if let [operand] = args {
             let arithmetic = rask_stdlib::operators::operator_interface(method).is_some();
             let judged = if arithmetic {
@@ -3380,6 +3408,7 @@ impl TypeChecker {
             | Type::F32 | Type::F64
             | Type::Named(_) | Type::Tuple(_)
             | Type::Result { .. } | Type::Union(_)
+            | Type::SimdVector { .. }
         ) || Self::integer_is_signed(&arg).is_some();
         if !arg_is_resolved {
             return Ok(());
@@ -3545,6 +3574,62 @@ impl TypeChecker {
     /// The float operators (`add`, `eq`, `compare`, …): the widths'
     /// conformances, which the compiler provides. Every named float method is
     /// declared in stdlib/float.rk, and the caller tries that declaration first.
+    /// Lane-wise operators on a `Lanes<T, N>` (type.simd/A1–A3). The other
+    /// operand is the same vector type or a scalar `T`, which fills every
+    /// lane; the result is the vector type. An unsettled operand is a literal,
+    /// so it is the scalar.
+    pub(super) fn resolve_simd_method(
+        &mut self,
+        ty: &Type,
+        method: &str,
+        args: &[Type],
+        ret: &Type,
+        span: Span,
+    ) -> Result<bool, TypeError> {
+        let Type::SimdVector { elem, .. } = ty else { unreachable!("dispatched on this variant") };
+        let no_such = || TypeError::NoSuchMethod { ty: ty.clone(), method: method.to_string(), span };
+        // A type-parameter element (`Lanes<T, N>` with `T: Numeric`) has the
+        // lane-wise operators its bounds give `T` itself.
+        let elem_param_has = |name: &str| match self.ctx.apply(elem) {
+            Type::UnresolvedNamed(p) => {
+                let checker = crate::interfaces::InterfaceChecker::new(&self.types);
+                self.current_type_param_bounds.get(&p).is_some_and(|bounds| {
+                    bounds.iter().any(|b| checker.interface_methods_written(b).iter().any(|m| m.name == name))
+                })
+            }
+            _ => false,
+        };
+        let concrete = matches!(**elem, Type::F32 | Type::F64) || Self::integer_is_signed(elem).is_some();
+        if !concrete && !elem_param_has(method) {
+            return Err(no_such());
+        }
+        match (method, args) {
+            ("neg", []) if !matches!(Self::integer_is_signed(elem), Some(false)) => self.unify(ret, ty, span),
+            ("add" | "sub" | "mul" | "div" | "rem", [arg]) => {
+                let arg = self.resolve_named(&self.ctx.apply(arg));
+                let progress = match arg {
+                    Type::SimdVector { .. } => self.unify(ty, &arg, span)?,
+                    _ => self.unify_lane_scalar(elem, &arg, span)?,
+                };
+                Ok(self.unify(ret, ty, span)? || progress)
+            }
+            _ => Err(no_such()),
+        }
+    }
+
+    /// A scalar broadcast to every lane has the lane type itself
+    /// (type.simd/A2). `unify` lets integers of one signedness meet at
+    /// different widths, which here put an `i64` into `i32` lanes and kept
+    /// the low bits.
+    fn unify_lane_scalar(&mut self, elem: &Type, scalar: &Type, span: Span) -> Result<bool, TypeError> {
+        let progress = self.unify(elem, scalar, span)?;
+        let (want, got) = (self.ctx.apply(elem), self.ctx.apply(scalar));
+        if want != got && Self::integer_is_signed(&want).is_some() && Self::integer_is_signed(&got).is_some() {
+            return Err(TypeError::Mismatch { expected: want, found: got, span, convert: Default::default() });
+        }
+        Ok(progress)
+    }
+
     pub(super) fn resolve_float_method(
         &mut self,
         ty: &Type,

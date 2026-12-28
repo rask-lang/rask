@@ -598,6 +598,9 @@ pub struct TypeChecker {
     /// #310: index sites validated after literal defaults resolve their index
     /// type. Deferred so `v[0]` sees `i32`, not a fresh literal var.
     pub(super) pending_index: Vec<check_expr::PendingIndex>,
+    /// `v[4]` with an index known at compile time: checked against a
+    /// vector's lane count once the container is solved (type.simd/LA1).
+    pub(super) pending_lane_index: Vec<check_expr::PendingLaneIndex>,
     /// Field/index writes whose root type was still a variable when the
     /// statement was walked. Judged in `validate_pending_mutations`, so a write
     /// through a `Handle`/`Link` bound by optional narrowing is recognised for
@@ -963,6 +966,7 @@ impl TypeChecker {
             deferred_methods: Vec::new(),
             deferred_shapes: Vec::new(),
             pending_index: Vec::new(),
+            pending_lane_index: Vec::new(),
             pending_mutations: Vec::new(),
             pending_self_mutations: Vec::new(),
             with_source_ids: std::collections::HashSet::new(),
@@ -1130,6 +1134,7 @@ impl TypeChecker {
         // K for Map) BEFORE literal defaults land, so a
         // literal index can adapt to an integer Map key instead of forcing i32.
         self.validate_pending_index();
+        self.validate_lane_indices();
         self.validate_method_arg_markers();
         self.validate_pending_mutations();
 

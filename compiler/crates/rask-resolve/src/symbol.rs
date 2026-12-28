@@ -158,7 +158,7 @@ pub enum BuiltinTypeKind {
     Mutex,
     /// Heap<T> - the one-pointer indirection (mem.heap)
     Heap,
-    /// SIMD vector types (f32x4, f32x8, i32x4, i32x8, f64x2, f64x4)
+    /// SIMD vectors: `Lanes<T, N>` and its `{T}x{N}` shorthands
     Simd,
     /// Rng - random number generator
     Rng,
@@ -260,12 +260,7 @@ pub const BUILTIN_TYPES: &[BuiltinTypeEntry] = &[
     // question, so the same table answers it.
     from("fs", "File", BuiltinTypeKind::File),
     from("random", "Random", BuiltinTypeKind::Rng),
-    from("math", "f32x4", BuiltinTypeKind::Simd),
-    from("math", "f32x8", BuiltinTypeKind::Simd),
-    from("math", "f64x2", BuiltinTypeKind::Simd),
-    from("math", "f64x4", BuiltinTypeKind::Simd),
-    from("math", "i32x4", BuiltinTypeKind::Simd),
-    from("math", "i32x8", BuiltinTypeKind::Simd),
+    // `math`'s SIMD vectors are a family, not a list: `module_builtin_type`.
 ];
 
 /// BI1's set — in scope with no import, and reserved against redeclaration.
@@ -278,6 +273,10 @@ pub fn is_builtin_type(name: &str) -> bool {
 
 /// The builtin type `module` brings into scope under `name`, if any.
 pub fn module_builtin_type(module: &str, name: &str) -> Option<BuiltinTypeKind> {
+    // type.simd: `Lanes` and every `{T}x{N}` shorthand.
+    if module == "math" && (name == "Lanes" || rask_ast::primitives::simd_alias(name).is_some()) {
+        return Some(BuiltinTypeKind::Simd);
+    }
     BUILTIN_TYPES
         .iter()
         .find(|t| t.name == name && t.module == Some(module))

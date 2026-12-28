@@ -464,7 +464,7 @@ impl InferenceContext {
             }
             Type::SimdVector { elem, lanes } => Type::SimdVector {
                 elem: Box::new(self.apply(elem)),
-                lanes: *lanes,
+                lanes: lanes.map(|t| self.apply(t)),
             },
             Type::Result { ok, err } if **err == Type::None => Type::option(self.apply(ok)),
             Type::Result { ok, err } => Type::Result {

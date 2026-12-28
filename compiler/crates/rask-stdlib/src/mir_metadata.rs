@@ -992,7 +992,12 @@ mod tests {
 
         let mut check = |ty: &TypeExpr, at: std::string::String, missing: &mut Vec<std::string::String>| {
             for name in named_types_in(ty) {
-                if !known.contains(&name) && !PENDING_STUB_TYPES.contains(&name.as_str()) {
+                // A compiler-provided type (`math.Lanes`) has no declaration
+                // to list it; its module exports it.
+                let exported = crate::modules::module_names()
+                    .iter()
+                    .any(|m| crate::modules::exports_type(m, &name));
+                if !known.contains(&name) && !exported && !PENDING_STUB_TYPES.contains(&name.as_str()) {
                     missing.push(format!("{} names unknown type `{}`", at, name));
                 }
             }

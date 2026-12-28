@@ -2033,6 +2033,24 @@ pub enum TypeError {
     #[error("the count of an array repeat isn't known at compile time")]
     ArrayRepeatCount { span: Span },
 
+    /// A lane literal whose length isn't the vector's lane count.
+    #[error("`{ty}` has a different number of lanes than the literal gives")]
+    LaneCountMismatch { ty: Type, lanes: rask_types::ArrayLen, found: rask_types::ArrayLen, span: Span },
+
+    /// A generic instance gives `Lanes<T, N>` a count that isn't a power of
+    /// two from 2 to 64: `splat<f32, 3>`. Only the instance has the number.
+    #[error("`{ty}` has {lanes} lanes, which no vector can have")]
+    LaneCountInvalid { ty: Type, lanes: usize, span: Span },
+
+    /// A generic instance gives `Lanes<T, N>` a lane type outside
+    /// type.simd/T2: `splat<i128, 4>`, or a program's own `Numeric` struct.
+    #[error("`{elem}` can't be a SIMD lane")]
+    LaneTypeInvalid { ty: Type, elem: Type, span: Span },
+
+    /// type.simd/LA1: `v[4]` on a four-lane vector.
+    #[error("lane {index} of `{ty}`, which has {lanes} lanes")]
+    LaneIndexOutOfRange { ty: Type, index: i128, lanes: usize, span: Span },
+
     #[error("`{ty}` is over the 64 KiB a value can take")]
     ValueTooLarge {
         ty: Type,
@@ -2466,6 +2484,11 @@ impl TypeError {
             RackNodeNotStruct { node, .. } => *node = f(node),
             OwnedLoopOverLinear { container, .. } => *container = f(container),
             TransmuteNeedsTarget { from, .. } => *from = f(from),
+            LaneCountMismatch { ty, .. } | LaneCountInvalid { ty, .. } | LaneIndexOutOfRange { ty, .. } => *ty = f(ty),
+            LaneTypeInvalid { ty, elem, .. } => {
+                *ty = f(ty);
+                *elem = f(elem);
+            }
             TransmuteSizeMismatch { from, to, .. } => {
                 *from = f(from);
                 *to = f(to);

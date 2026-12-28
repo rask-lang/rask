@@ -2818,7 +2818,8 @@ impl Resolver {
             || rask_stdlib::modules::interface_needs_import(name)
             || crate::symbol::BUILTIN_TYPES
                 .iter()
-                .any(|t| t.name == name && t.module.is_some());
+                .any(|t| t.name == name && t.module.is_some())
+            || crate::symbol::module_builtin_type("math", name).is_some();
         if !owned {
             return None;
         }

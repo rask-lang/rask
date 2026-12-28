@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a generic call that makes a vector with an impossible lane count.
+//
+// A lane count is a power of two from 2 to 64. `Lanes<f32, N>` has no count
+// until a call fills `N` in, so `fill<3>` is refused at the instance (E1005).
+// It used to reach codegen.
+
+import math.Lanes
+
+func fill<comptime N: usize>(x: f32) -> Lanes<f32, N> {
+    // ERROR: `f32x3` has 3 lanes [E1005]
+    return [x; N]
+}
+
+func main() {
+    let b = fill<3>(1.0)
+    println("{b[0]}")
+}
