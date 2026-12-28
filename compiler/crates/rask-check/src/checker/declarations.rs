@@ -2288,7 +2288,7 @@ impl TypeChecker {
         if has_disc {
             let mut seen = std::collections::HashMap::new();
             for v in &e.variants {
-                if let Some(val) = v.discriminant {
+                if let Some(val) = v.discriminant.map(|d| d.value) {
                     if let Some(prev) = seen.insert(val, v.name.clone()) {
                         self.errors.push(TypeError::DuplicateDiscriminant {
                             enum_name: e.name.clone(),

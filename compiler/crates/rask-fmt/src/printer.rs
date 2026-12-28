@@ -943,7 +943,8 @@ impl<'a> Printer<'a> {
                 }
                 self.emit(&variant.name);
                 if let Some(d) = variant.discriminant {
-                    self.emit(&format!(" = {d}"));
+                    let text: String = self.source_text(d.span).split_whitespace().collect();
+                    self.emit(&format!(" = {text}"));
                 }
             }
             self.emit(" }");
@@ -999,7 +1000,8 @@ impl<'a> Printer<'a> {
                     }
                 }
                 if let Some(d) = variant.discriminant {
-                    self.emit(&format!(" = {d}"));
+                    let text: String = self.source_text(d.span).split_whitespace().collect();
+                    self.emit(&format!(" = {text}"));
                 }
                 self.try_emit_trailing_comment_before(next_member);
                 self.emit_newline();
@@ -1026,7 +1028,7 @@ impl<'a> Printer<'a> {
     fn enum_variants_fit_one_line(&self, variants: &[Variant]) -> bool {
         let est: usize = variants
             .iter()
-            .map(|v| v.name.len() + v.discriminant.map_or(0, |d| d.to_string().len() + 3))
+            .map(|v| v.name.len() + v.discriminant.map_or(0, |d| d.span.end - d.span.start + 3))
             .sum::<usize>()
             + (variants.len().saturating_sub(1) * 2);
         est < 60

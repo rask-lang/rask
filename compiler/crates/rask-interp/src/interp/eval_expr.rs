@@ -1521,7 +1521,7 @@ impl Interpreter {
                                 )),
                             };
                             for (idx, v) in enum_decl.variants.iter().enumerate() {
-                                let disc = v.discriminant.unwrap_or(idx as i128);
+                                let disc = v.discriminant.map(|d| d.value).unwrap_or(idx as i128);
                                 if disc == target_val as i128 {
                                     return Ok(Value::some(Value::Enum {
                                             name: name.clone(),
@@ -2846,7 +2846,7 @@ impl Interpreter {
                         let disc = if let Some(enum_decl) = self.enums.get(name) {
                             enum_decl.variants.iter()
                                 .find(|v| v.name == *variant)
-                                .and_then(|v| v.discriminant)
+                                .and_then(|v| v.discriminant.map(|d| d.value))
                                 .unwrap_or(variant_index as i128)
                         } else {
                             variant_index as i128

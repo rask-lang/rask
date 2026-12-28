@@ -317,6 +317,17 @@ mod tests {
         assert_eq!(inline, "enum Bit: u8 { Lo = 0, Hi = 1 }\n", "{}", inline);
     }
 
+    // Bit-flag values are written in hex or binary; printing the parsed
+    // number turned `Top = 0x80` into `Top = 128`.
+    #[test]
+    fn an_enum_value_keeps_its_spelling() {
+        let input = "enum Bits: u8 {\n    Top = 0x80\n    Low = 0b0000_0001\n}\n";
+        let output = format_source(input);
+        assert_eq!(output, input, "{}", output);
+        let inline = format_source("enum Bit: u8 { Lo = 0x0, Hi = 0x1 }\n");
+        assert_eq!(inline, "enum Bit: u8 { Lo = 0x0, Hi = 0x1 }\n", "{}", inline);
+    }
+
     // `format_source` still falls back for callers with nowhere to put a
     // diagnostic — the LSP formats mid-keystroke, when the buffer often doesn't
     // parse and returning the text unchanged is the only sane answer.
