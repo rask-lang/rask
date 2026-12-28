@@ -68,17 +68,17 @@ test "through another generic function" {
     assert third<Named>() == "item number 2, long enough to live on the heap"
 }
 
-interface Zero {
-    func zero() -> Self
+interface Seed {
+    func seed() -> Self
 }
 
-i64 implements Zero {
-    func zero() -> i64 {
+i64 implements Seed {
+    func seed() -> i64 {
         return 7
     }
 }
 
-struct Wrap<U: Zero> {
+struct Wrap<U: Seed> {
     item: U
 }
 
@@ -86,7 +86,7 @@ struct Wrap<U: Zero> {
 // parameters: `Wrap<i64>.make()` runs with `U = i64` (GF6, GF7).
 extend Wrap<U> {
     func make() -> Wrap<U> {
-        return Wrap(item: U.zero())
+        return Wrap(item: U.seed())
     }
 }
 

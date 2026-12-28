@@ -176,7 +176,7 @@ impl TypeChecker {
                     // ER11/optionals: at binding position, only the optional
                     // shape (T or none) widens. Bare T into T or E (E ≠ none)
                     // is rejected so the error-branch coercion stays visible.
-                    self.coerce_into_node(
+                    self.coerce_into(
                         CoercionSite::AnnotatedBinding,
                         init_ty,
                         declared.clone(),
@@ -239,7 +239,7 @@ impl TypeChecker {
                 let binding_ty = if let Some(declared) = declared_ty {
                     // ER11/optionals: at binding position, only the optional
                     // shape (T or none) widens — same rule as Mut above.
-                    self.coerce_into_node(
+                    self.coerce_into(
                         CoercionSite::AnnotatedBinding,
                         init_ty,
                         declared.clone(),
@@ -394,7 +394,7 @@ impl TypeChecker {
                 // Assignment is a widening position (optionals/O-widen, SYNTAX L521):
                 // the optional shape `T` widens to `T?` at the lvalue, same as a
                 // binding. Bind keeps `T or E` (E ≠ none) strict.
-                self.coerce_into_node(CoercionSite::Assignment, value_ty, target_ty, Some(value.id), stmt.span);
+                self.coerce_into(CoercionSite::Assignment, value_ty, target_ty, Some(value.id), stmt.span);
                 self.clear_expression_borrows();
             }
             StmtKind::Return(value) => {
@@ -448,7 +448,7 @@ impl TypeChecker {
                     // method/field constraints are solved, so we know if the
                     // return expression is already a Result or needs wrapping.
                     // Return position permits the full ER9 wrap.
-                    self.coerce_into_node(
+                    self.coerce_into(
                         CoercionSite::Return,
                         ret_ty,
                         expected.clone(),

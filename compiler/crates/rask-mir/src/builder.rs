@@ -307,6 +307,7 @@ impl BlockBuilder {
         self.function.loop_items.push(item);
     }
 
+
     /// `addr` is the address of the part of `root` that `path` indexes down to.
     pub fn note_part_addr(&mut self, addr: LocalId, root: LocalId, path: Vec<u32>) {
         self.function.part_addrs.insert(addr, (root, path));

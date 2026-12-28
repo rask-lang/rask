@@ -1299,11 +1299,39 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("`take` leaves `none` behind, so the place has to have an absent branch to leave [type.optionals/OPT32]")
             }
 
-            TakeOnImmutablePlace { name, span } => {
-                Diagnostic::error(format!("`take` would empty `{}`, which is a `let` binding", name))
+            TakeOnImmutablePlace { name, kind, span } => {
+                use crate::checker::BindingKind as K;
+                let (what, fix) = match kind {
+                    K::Param => (
+                        "a parameter that borrows".to_string(),
+                        format!("declare it `mutate {name}: …` to empty it for the caller, or `take {name}: …` to own it"),
+                    ),
+                    K::Bound(crate::BoundFrom::Payload | crate::BoundFrom::Chain) => (
+                        "a binding read out of another value".to_string(),
+                        "`take` the slot in the value it was read out of, which has to be writable".to_string(),
+                    ),
+                    K::Bound(crate::BoundFrom::Element) => (
+                        "a read-only loop element".to_string(),
+                        format!("walk the collection with `for mutate {name} in …`"),
+                    ),
+                    K::Bound(crate::BoundFrom::ReadOnlySource) => (
+                        "an element of a read-only binding".to_string(),
+                        "declare the collection `mut`, or take the parameter as `mutate`".to_string(),
+                    ),
+                    K::WithRead => (
+                        "bound from a shared read lock".to_string(),
+                        format!("with shared.write() as {name} {{ … }}"),
+                    ),
+                    K::ModuleConst => (
+                        "a module `const`".to_string(),
+                        "keep the value somewhere writable: a `mut` local, or a field of a value you own".to_string(),
+                    ),
+                    K::Let | K::Mut | K::MutateParam => ("a `let` binding".to_string(), format!("declare it `mut {name} = …`")),
+                };
+                Diagnostic::error(format!("`take` would empty `{name}`, which is {what}"))
                     .with_code("E0366")
                     .with_primary(*span, "not writable")
-                    .with_fix(format!("declare it `mut {} = …`", name))
+                    .with_fix(fix)
                     .with_why("`take` writes `none` back into the slot — that's a mutation [type.optionals/OPT32]")
             }
 
@@ -1575,7 +1603,7 @@ impl ToDiagnostic for crate::TypeError {
                 ))
                     .with_code("E0372");
                 match from {
-                    BoundFrom::Payload => d
+                    BoundFrom::Payload | BoundFrom::Chain => d
                         .with_primary(*span, format!(
                             "`{}` is the value the test proved was there, read out of the original",
                             name
@@ -1605,6 +1633,34 @@ impl ToDiagnostic for crate::TypeError {
                         .with_fix("declare the collection `mut`, or take the parameter as `mutate`")
                         .with_why("`let` is deep and a plain parameter is read-only, element by element; `with` is a way to reach an element, not a way around that [mem.borrowing]"),
                 }
+            }
+
+            MutateThroughChain { receiver, method, span } => {
+                let call = match receiver {
+                    Some(r) => format!("{r}?.{method}(…)"),
+                    None => format!("?.{method}(…)"),
+                };
+                let from = match receiver {
+                    Some(r) => format!("`{r}`"),
+                    None => "the optional".to_string(),
+                };
+                // The rewrite's names must not shadow the receiver's root.
+                let root = receiver.as_deref().map(|r| r.split('.').next().unwrap_or(r)).unwrap_or("o");
+                let pick = |a: &'static str, b: &'static str| if root == a { b } else { a };
+                let (val, copy) = (pick("val", "found"), pick("copy", "changed"));
+                let fix = match receiver {
+                    Some(r) => format!(
+                        "take the value out, change it, and put it back:\n    if (take {r})? as {val} {{\n        mut {copy} = {val}\n        {copy}.{method}(…)\n        {r} = {copy}\n    }}"
+                    ),
+                    None => format!(
+                        "keep the optional in a `mut` local first, then take the value out, change it, and put it back:\n    if (take o)? as {val} {{\n        mut {copy} = {val}\n        {copy}.{method}(…)\n        o = {copy}\n    }}"
+                    ),
+                };
+                Diagnostic::error(format!("`{call}` would change a copy read out of {from}"))
+                    .with_code("E0336")
+                    .with_primary(*span, format!("`{method}` takes `mutate self`, and `?.` hands it the value read out of {from}"))
+                    .with_fix(fix)
+                    .with_why("`?.` reads the payload out the way `if x? as v` does, so a change made through it would land on the copy and be lost. The compiler refuses it rather than drop the write silently [type.optionals/OPT10, OPT19]")
             }
 
             WriteThroughForce { span } => {
@@ -2317,11 +2373,46 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("transmute keeps the bits and changes the type, so the type has to be one you wrote — inference falling back to a default would pick it for you")
             }
 
-            InterfaceObjectSelfReturn { interface_name, method, span } => {
-                Diagnostic::error(format!("method `{}` returns Self — cannot be called through `any {}`", method, interface_name))
-                    .with_code("E0332")
-                    .with_primary(*span, "Self-returning method")
-                    .with_help("Self-returning methods are incompatible with interface objects because the concrete type is erased (TR2)")
+            InterfaceObjectSelfMethod { interface_name, method, returns, operator, span } => {
+                let d = Diagnostic::error(if *operator {
+                    format!("two `any {}` values can't be compared with an operator", interface_name)
+                } else {
+                    format!("`{}` can't be called through `any {}`", method, interface_name)
+                })
+                .with_code("E0332");
+                if *returns {
+                    d.with_primary(*span, "returns `Self`, which `any` has erased")
+                        .with_why("the box has forgotten its concrete type, so there is no type to give the result")
+                        .with_fix(format!("call `{}` on the concrete value before boxing it, or take a generic `T: {}` instead of `any {}`", method, interface_name, interface_name))
+                } else {
+                    d.with_primary(*span, "takes a `Self`, which `any` has erased")
+                        .with_why("the two sides could hold different types, and nothing can check the argument is the same type as the boxed value")
+                        .with_fix(if *operator {
+                            format!("compare the concrete values before boxing them, or take a generic `T: {}` for both sides", interface_name)
+                        } else {
+                            format!("call `{}` on the concrete values, or take a generic `T: {}` instead of `any {}`", method, interface_name, interface_name)
+                        })
+                }
+            }
+
+            MethodlessBox { interface, span } => Diagnostic::error(format!("`any {}` has no method a box can call", interface))
+                .with_code("E1004")
+                .with_primary(*span, format!("every method of `{}` takes or returns `Self`, or is generic", interface))
+                .with_why("a box has erased its concrete type, so a method that names `Self` has nothing to name, and a generic one has no single body to put in the vtable. A box with no callable method can only be moved and dropped [type.interfaces/TR2]")
+                .with_fix(format!("take a generic `T: {}` instead, or box as an interface with a method that doesn't name `Self`", interface)),
+
+            NoEquality { ty, part, span } => {
+                let boxed = matches!(part, crate::Type::InterfaceObject { .. });
+                let d = Diagnostic::error(format!("`{}` can't be compared with `==`", ty))
+                    .with_code("E1003")
+                    .with_primary(*span, format!("`{}` has no `eq`", part));
+                if boxed {
+                    d.with_why("a tuple or optional compares part by part, and an `any` box can't run `eq`: the other box could hold a different type")
+                        .with_fix("compare the concrete values before boxing them, or give the interface a method that returns a comparable key and compare those")
+                } else {
+                    d.with_why("a tuple or optional compares part by part, through each part's own `eq`")
+                        .with_fix(format!("implement `Equal` for `{}`, or compare the parts that have one", part))
+                }
             }
 
             ErrorInterfaceMember { member, span } => {
@@ -2647,6 +2738,14 @@ impl ToDiagnostic for crate::TypeError {
                     .with_secondary(*first, "first defined here")
                     .with_fix(format!("a type has one `{m}`. If both interfaces want the same `{m}`, define it once and leave it out of the other block. If they want different ones, rename the method in the interface you own, or conform a nominal type of your own instead: `type … = {t}`", m = method, t = ty))
                     .with_why("a type has one method per name (type.generics/MN1), and the block read last used to win without a word, so reordering two files changed what a program did. This is a rule about one name, not about who owns the type or the interface: there is no orphan rule [type.generics/MN2]")
+            }
+
+            BuiltinMethodClash { ty, method, interface, span } => {
+                Diagnostic::error(format!("`{}` already has `{}` from the standard library", ty, method))
+                    .with_code("E0806")
+                    .with_primary(*span, format!("a second `{}` for `{}`", method, ty))
+                    .with_fix(format!("rename the method in `{i}` if the interface is yours, or conform a nominal type of your own: `type … = {t}` then `… implements {i}`", i = interface, t = ty))
+                    .with_why(format!("a type has one method per name (type.generics/MN2), and the standard library is part of every program. With two, `x.{m}()` ran the standard library's while `{i}`'s was never called [type.generics/MN3]", m = method, i = interface))
             }
 
             StaticCallOnInterface { interface_name, method, span } => {
@@ -3256,12 +3355,19 @@ impl ToDiagnostic for crate::TypeError {
                     .with_why("an address points at storage: a variable, or a field or element of one. A computed value has none until it's put somewhere")
             }
 
-            NotCCallable { name, span } => {
+            NotCCallable { name: Some(name), span } => {
                 Diagnostic::error(format!("`{name}` can't be handed to C as a function pointer"))
                     .with_code("E0935")
                     .with_primary(*span, "a Rask function, not a C one")
                     .with_help(format!("declare it `extern \"C\" func {name}(…)` so C can call it"))
                     .with_why("C calls a function pointer with C's convention and can't stop a panic; an `extern \"C\"` function stops one at the boundary [struct.c-interop/CB1]")
+            }
+            NotCCallable { name: None, span } => {
+                Diagnostic::error("only a named `extern \"C\"` function or a closure literal can be a C function pointer")
+                    .with_code("E0935")
+                    .with_primary(*span, "picks a function value when it runs")
+                    .with_help("give each choice a `*func` type first (`let a: *func(c_int) -> c_int = add`), then pick between those")
+                    .with_why("a C function pointer is the address of code fixed when it's compiled; a Rask function value is a closure, which C can't call [struct.c-interop/CB1]")
             }
 
             UnionOwningMember { union_name, member, ty, span } => {
@@ -4152,23 +4258,24 @@ impl ToDiagnostic for crate::TypeError {
                         ty = ty,
                     ))
             }
-            UnhashableMapKey { key, fix, span } => {
-                use crate::MapKeyFix;
-                let d = Diagnostic::error(format!("`{}` can't be a Map key", key))
+            UnhashableKey { key, container, fix, span } => {
+                use crate::KeyFix;
+                let what = if *container == "Set" { "Set value" } else { "Map key" };
+                let d = Diagnostic::error(format!("`{}` can't be a {}", key, what))
                     .with_code("E0834")
                     .with_primary(*span, format!("`{}` is not Hashable", key));
                 match fix {
-                    MapKeyFix::Float => {
+                    KeyFix::Float => {
                         let bits = if *key == crate::Type::F32 { 32 } else { 64 };
                         d.with_fix(format!(
-                            "key on the bits — `map.insert(x.to_bits(), v)` with a `u{bits}` key — or on a rounded integer if that is what the key means"
+                            "key on the bits — `x.to_bits()`, a `u{bits}` — or on a rounded integer if that is what the key means"
                         ))
                         .with_why(
                             "a Map key has to hash equal whenever it compares equal, and `NaN != NaN` breaks that — a NaN key can never be looked up again, and `-0.0` and `0.0` compare equal while their bits differ [type.generics/HA4]"
                                 .to_string(),
                         )
                     }
-                    MapKeyFix::NominalClause => d
+                    KeyFix::NominalClause => d
                         .with_fix(format!(
                             "list it where the type is declared: `type {key} = … implements Equal, Hashable`"
                         ))
@@ -4176,7 +4283,15 @@ impl ToDiagnostic for crate::TypeError {
                             "a nominal newtype inherits exactly the interfaces its `implements` clause names — it deliberately doesn't pick up the wrapped type's, so a Map key has to be asked for [type.aliases/T11, type.generics/HA1]"
                                 .to_string(),
                         ),
-                    MapKeyFix::ExtendBlock => d
+                    KeyFix::Boxed => d
+                        .with_fix(format!(
+                            "key on a concrete value: give the interface a method that returns one (`func key(self) -> string`) and use `{container}<string>`"
+                        ))
+                        .with_why(
+                            "hashing and comparing a box would call its `eq`, which takes a `Self` the box has erased: two boxes can hold different types [type.interfaces/TR2]. Nothing can implement `Hashable` for an `any` box either [type.generics/XC1]"
+                                .to_string(),
+                        ),
+                    KeyFix::ExtendBlock => d
                         .with_fix(format!(
                             "{key} implements Equal {{ func eq(self, other: {key}) -> bool {{ … }} }}\n  {key} implements Hashable {{ func hash(self) -> u64 {{ … }} }}"
                         ))

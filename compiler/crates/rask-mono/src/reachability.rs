@@ -178,8 +178,8 @@ pub struct Monomorphizer<'a> {
     decls: &'a [Decl],
     /// Every vtable a box site needs (`mark_boxed`).
     pub vtables: HashMap<(Type, rask_check::BoxedAs), crate::VTable>,
-    /// Built-in types' `to_string` vtable bodies (`render_thunk`).
-    pub render_thunks: Vec<crate::RenderThunk>,
+    /// Vtable bodies the compiler writes itself (`written_slot`).
+    pub written_slots: Vec<crate::WrittenSlot>,
 }
 
 use crate::symbols::MethodOwner;
@@ -311,11 +311,13 @@ fn register_method(
 impl<'a> Monomorphizer<'a> {
     /// `conformance_interfaces` is the checker's: each `implements` block's
     /// interface by its own name, which decides how an operator conformance's
-    /// methods are filed (OR4).
+    /// methods are filed (OR4). `link_symbols` is the resolver's: the
+    /// symbol of each dependency function that can't go by its name.
     pub fn new(
         decls: &'a [Decl],
         call_type_args: &'a HashMap<NodeId, Vec<TypeBinding>>,
         conformance_interfaces: &HashMap<NodeId, String>,
+        link_symbols: &HashMap<NodeId, String>,
     ) -> Self {
         let mut fn_table: HashMap<String, &Decl> = HashMap::new();
         let mut method_table = HashMap::new();
@@ -343,6 +345,9 @@ impl<'a> Monomorphizer<'a> {
 
         for decl in decls {
             match &decl.kind {
+                DeclKind::Fn(_) if link_symbols.contains_key(&decl.id) => {
+                    fn_table.insert(link_symbols[&decl.id].clone(), decl);
+                }
                 DeclKind::Fn(f) => {
                     // One entry per declaration. A program function named like
                     // a stdlib one keeps the plain name and the stdlib's goes
@@ -424,7 +429,7 @@ impl<'a> Monomorphizer<'a> {
             }
         }
 
-        Self {
+        let mut mono = Self {
             fn_table,
             method_table,
             call_type_args,
@@ -458,8 +463,10 @@ impl<'a> Monomorphizer<'a> {
             decls,
             symbols: crate::Symbols { by_decl: HashMap::new(), owners: method_owners, instantiable: HashSet::new(), instances: HashMap::new() },
             vtables: HashMap::new(),
-            render_thunks: Vec::new(),
-        }
+            written_slots: Vec::new(),
+        };
+        mono.symbols.by_decl = mono.symbols_by_decl();
+        mono
     }
 
     /// Build a reachability pass that resolves methods through the type checker.
@@ -470,13 +477,14 @@ impl<'a> Monomorphizer<'a> {
     /// entry, and calls on the other type reach the wrong body. The checker
     /// already bound every method to a TypeId; this rebinds the table to match.
     pub fn with_typed_program(decls: &'a [Decl], typed: &'a TypedProgram) -> Self {
-        let mut mono = Self::new(decls, &typed.call_type_args, &typed.conformance_interfaces);
+        let mut mono = Self::new(decls, &typed.call_type_args, &typed.conformance_interfaces, &typed.link_symbols);
         mono.typed = Some(typed);
         // One method list per interface declaration, keyed the way MIR and the
         // vtables name it. Read off the declarations by name, a program's
         // `interface Writer` and the stdlib's shared one entry (#1426).
         mono.interface_methods = rask_check::interface_vtable_methods(&typed.types);
         mono.bind_methods_by_type(typed);
+        // Again: methods are filed by type now.
         mono.symbols.by_decl = mono.symbols_by_decl();
         mono.symbols.instantiable = mono
             .method_table
@@ -567,15 +575,24 @@ impl<'a> Monomorphizer<'a> {
         let ty = &key.0;
         let interface_name = boxed.interface.as_str();
         let Some(methods) = self.interface_methods.get(interface_name).cloned() else { return };
+        let name = format!(".vtable.{}.{}", self.vtables.len(), interface_name);
         let mut slots = Vec::with_capacity(methods.len());
         for method in methods {
-            // No body is left empty, and codegen reports the slot by name.
             let Some(qualified) = typed
                 .types
                 .boxed_method_body(ty, &method, boxed)
                 .and_then(|decl| self.symbols.by_decl.get(&decl).cloned())
             else {
-                let func = (method == "to_string" && renders_builtin(ty)).then(|| self.render_thunk(ty));
+                // A method the compiler answers for this type, as it does a
+                // direct call, gets a body written for the slot. Anything
+                // else is left empty, and codegen reports the slot by name.
+                let written = match method.as_str() {
+                    "debug" => true,
+                    "to_string" => renders_builtin(ty),
+                    "hash" => renders_builtin(ty) && !matches!(ty, Type::F32 | Type::F64),
+                    _ => false,
+                };
+                let func = written.then(|| self.written_slot(ty, &method, format!("{name}.{method}")));
                 slots.push(crate::VTableSlot { method, func });
                 continue;
             };
@@ -586,7 +603,6 @@ impl<'a> Monomorphizer<'a> {
             let func = self.enqueue(qualified, bindings);
             slots.push(crate::VTableSlot { method, func });
         }
-        let name = format!(".vtable.{}.{}", self.vtables.len(), interface_name);
         self.vtables.insert(key, crate::VTable { name, slots });
     }
 
@@ -668,7 +684,7 @@ impl<'a> Monomorphizer<'a> {
                 && rask_ast::type_params::signature_type_param_names(f).is_empty()
                 && !rask_stdlib::is_stdlib_span(decl.span)
             {
-                self.enqueue_root(f.name.clone());
+                self.enqueue_root(self.fn_symbol(f));
             }
         }
         // Methods too, from type declarations and `extend` blocks alike. One
@@ -709,7 +725,7 @@ impl<'a> Monomorphizer<'a> {
             {
                 continue;
             }
-            self.enqueue_stand_in(f.name.clone(), &params);
+            self.enqueue_stand_in(self.fn_symbol(f), &params);
         }
         // A method binds its owner's parameters first (`Box<T>` in
         // `extend Box<T>`), then its own, the order `method_call` uses. A
@@ -769,7 +785,7 @@ impl<'a> Monomorphizer<'a> {
         for decl in self.decls {
             let DeclKind::Fn(f) = &decl.kind else { continue };
             if f.abi.as_deref() == Some("C") && !f.body_lives_elsewhere() && f.type_params.is_empty() {
-                self.enqueue_root(f.name.clone());
+                self.enqueue_root(self.fn_symbol(f));
             }
         }
     }
@@ -835,7 +851,13 @@ impl<'a> Monomorphizer<'a> {
         }
     }
 
-    fn enqueue_root(&mut self, name: String) -> Option<crate::FuncId> {
+    /// The symbol a top-level function is filed under: a dependency's
+    /// `min` is `liba.min`, not the stdlib's `min`.
+    fn fn_symbol(&self, f: &FnDecl) -> String {
+        self.symbols.by_decl.get(&f.id).cloned().expect("every top-level function is in `fn_table`")
+    }
+
+        fn enqueue_root(&mut self, name: String) -> Option<crate::FuncId> {
         let id = self.enqueue(name, Vec::new());
         self.roots.extend(id);
         id
@@ -1510,15 +1532,11 @@ impl<'a> Monomorphizer<'a> {
         self.seen.len() as u32
     }
 
-    /// The id of `ty`'s rendered `to_string`, made the first time a vtable
-    /// asks for it.
-    fn render_thunk(&mut self, ty: &Type) -> crate::FuncId {
-        let symbol = format!("{ty}_to_string$render");
-        if let Some(id) = self.seen.get(&symbol) {
-            return *id;
-        }
+    /// The id of a vtable body the compiler writes for `ty`'s `method`
+    /// (`WrittenSlot`), emitted as `symbol`.
+    fn written_slot(&mut self, ty: &Type, method: &str, symbol: String) -> crate::FuncId {
         let id = self.new_id(symbol.clone());
-        self.render_thunks.push(crate::RenderThunk { id, symbol, ty: ty.clone() });
+        self.written_slots.push(crate::WrittenSlot { id, symbol, ty: ty.clone(), method: method.to_string() });
         id
     }
 
@@ -2043,7 +2061,7 @@ pub(crate) fn body_nodes_with_spans(decl: &Decl) -> Vec<(NodeId, rask_ast::Span)
     c.0
 }
 
-/// A built-in type whose `to_string` the compiler renders, with no Rask
+/// A built-in type whose `to_string`, `eq` and `hash` the compiler writes, with no Rask
 /// body to put in a vtable: the numbers, `bool`, `char` and `string`.
 fn renders_builtin(ty: &Type) -> bool {
     matches!(

@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: `any Equal`, whose every method takes a `Self`
+//
+// A box has erased its type, so a method that names `Self` has no vtable
+// slot. `Equal` has only `eq`, so an `any Equal` could be moved and dropped
+// and nothing else. One type for both sides is what a comparison needs: a
+// generic `T: Equal`.
+
+func same<T: Equal>(a: T, b: T) -> bool {
+    return a == b
+}
+
+// ERROR: every method of `Equal` takes or returns `Self` [E1004]
+func boxed_same(a: any Equal, b: any Equal) -> bool {
+    return true
+}
+
+func main() {
+    println(same(1, 1))
+    println(boxed_same(1, 2))
+}

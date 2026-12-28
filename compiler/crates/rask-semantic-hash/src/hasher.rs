@@ -822,7 +822,7 @@ impl Hasher {
                 self.hash_expr(value);
                 self.hash_catch_clause(clause);
             }
-            ExprKind::IsPresent { expr, binding } => {
+            ExprKind::IsPresent { expr, binding, .. } => {
                 self.feed_tag(100);
                 self.hash_expr(expr);
                 if let Some(b) = binding {

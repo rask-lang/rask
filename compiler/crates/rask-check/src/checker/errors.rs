@@ -5,11 +5,12 @@ use rask_ast::Span;
 
 use rask_types::{Type, TypeVarId};
 
-/// Which way out of an unhashable Map key to offer. The type decides: a float
-/// can never be a key, while a struct or a newtype just hasn't said it hashes
-/// yet — and those two say it in different syntax.
+/// Which way out of an unhashable Map key or Set value to offer. The type
+/// decides: a float can never be a key, while a struct or a newtype just
+/// hasn't said it hashes yet — and those two say it in different syntax. An
+/// `any I` box can't say it at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MapKeyFix {
+pub enum KeyFix {
     /// HA4: `f32`/`f64` are excluded outright. Key on the bits instead.
     Float,
     /// A nominal newtype — the interfaces it inherits are the ones its `implements`
@@ -17,6 +18,10 @@ pub enum MapKeyFix {
     NominalClause,
     /// Anything else — an `T implements Hashable` block declares it.
     ExtendBlock,
+    /// An `any I` box: its `eq` takes a `Self` the box has erased
+    /// (type.interfaces/TR2), and nothing can implement an interface for it
+    /// (XC1). Key on something concrete instead.
+    Boxed,
 }
 
 /// What is wrong with a custom `decode` or `encode` (std.encoding/E12b).
@@ -384,7 +389,8 @@ pub enum TypeError {
     TakeOnNonOptional { found: Type, span: Span },
     /// OPT32: `take` empties the slot, so the slot has to be writable.
     #[error("`take` needs a mutable place")]
-    TakeOnImmutablePlace { name: String, span: Span },
+    /// `kind` says what `name` is, which decides the remedy.
+    TakeOnImmutablePlace { name: String, kind: super::BindingKind, span: Span },
     /// std.api/SD4: the wrapper shapes have no methods; the operator replaces it.
     #[error("no method `{method}` on `{receiver}`")]
     WrapperMethodCut {
@@ -529,6 +535,14 @@ pub enum TypeError {
     MutateBoundName {
         name: String,
         from: crate::checker::BoundFrom,
+        span: Span,
+    },
+    /// `c?.bump(…)` with `bump(mutate self)`: the call would change a copy
+    /// read out of `c` (OPT10, OPT19).
+    #[error("a `mutate self` call through `?.` would change a copy")]
+    MutateThroughChain {
+        receiver: Option<String>,
+        method: String,
         span: Span,
     },
     /// `x!.f = v` where the payload is a value: `x!` reads it out, so the
@@ -878,10 +892,28 @@ pub enum TypeError {
         from: Type,
         span: Span,
     },
-    #[error("method `{method}` returns Self and cannot be called through `any {interface_name}`")]
-    InterfaceObjectSelfReturn {
+    #[error("method `{method}` has Self in its signature and cannot be called through `any {interface_name}`")]
+    InterfaceObjectSelfMethod {
         interface_name: String,
         method: String,
+        /// `Self` is the return type; otherwise it's a parameter's.
+        returns: bool,
+        /// Written as an operator (`x == y`), not as a method call.
+        operator: bool,
+        span: Span,
+    },
+    /// type.interfaces/TR2: `any I` where every method of `I` needs `Self` or
+    /// type parameters, so a box has nothing it can call.
+    #[error("`any {interface}` has no method a box can call")]
+    MethodlessBox {
+        interface: String,
+        span: Span,
+    },
+    /// `==` on a tuple or optional with a part that has no `eq`.
+    #[error("`{ty}` can't be compared with `==`: `{part}` has no `eq`")]
+    NoEquality {
+        ty: Type,
+        part: Type,
         span: Span,
     },
     #[error("generic method `{method}` cannot be called through `any {interface_name}`")]
@@ -1039,6 +1071,16 @@ pub enum TypeError {
         ty: String,
         method: String,
         first: Span,
+        span: Span,
+    },
+
+    /// MN2 across the stdlib boundary: a program conformance writes a method
+    /// the stdlib already gives the type.
+    #[error("`{ty}` already has `{method}` from the standard library")]
+    BuiltinMethodClash {
+        ty: String,
+        method: String,
+        interface: String,
         span: Span,
     },
 
@@ -1371,9 +1413,11 @@ pub enum TypeError {
     },
 
     /// CB1: a function C can't call, handed to C as a function pointer.
-    #[error("`{name}` isn't a function C can call")]
+    /// `name` is `None` for an expression that only picks a function at run
+    /// time (an `if`, a field read): C needs code fixed when it's compiled.
+    #[error("not a function C can call")]
     NotCCallable {
-        name: String,
+        name: Option<String>,
         span: Span,
     },
 
@@ -2026,12 +2070,14 @@ pub enum TypeError {
         span: Span,
     },
 
-    /// type.generics/HA1, HA4: a Map key has to be Hashable.
-    #[error("`{key}` can't key a Map")]
-    UnhashableMapKey {
+    /// type.generics/HA1, HA4: a Map key, or a Set value, has to be Hashable.
+    #[error("`{key}` can't key a {container}")]
+    UnhashableKey {
         key: Type,
+        /// `Map` or `Set`.
+        container: &'static str,
         /// Which way out to offer — the advice differs per kind of type.
-        fix: MapKeyFix,
+        fix: KeyFix,
         span: Span,
     },
 
@@ -2418,7 +2464,11 @@ impl TypeError {
                 *from = f(from);
                 *to = f(to);
             }
-            UnhashableMapKey { key, .. } => *key = f(key),
+            UnhashableKey { key, .. } => *key = f(key),
+            NoEquality { ty, part, .. } => {
+                *ty = f(ty);
+                *part = f(part);
+            }
 
             DuplicateSumVariant { ty, variant, .. } => {
                 *ty = f(ty);
@@ -2532,6 +2582,7 @@ impl TypeError {
             | TakeSelfThroughLink { .. }
             | MutateWithBinding { .. }
             | MutateBoundName { .. }
+            | MutateThroughChain { .. }
             | WriteThroughForce { .. }
             | StringIsImmutable { .. }
             | StringNewRemoved { .. }
@@ -2564,7 +2615,9 @@ impl TypeError {
             | UnsafeRequired { .. }
             | UnsafeWithoutContract { .. }
             | LayoutAttribute { .. }
-            | InterfaceObjectSelfReturn { .. }
+            | InterfaceObjectSelfMethod { .. }
+            | NoEquality { .. }
+            | MethodlessBox { .. }
             | InterfaceObjectGenericMethod { .. }
             | ErrorInterfaceMember { .. }
             | InterfaceCalled { .. }
@@ -2578,6 +2631,7 @@ impl TypeError {
             | MethodOutsideInterface { .. }
             | StaticCallOnInterface { .. }
             | DuplicateMethod { .. }
+            | BuiltinMethodClash { .. }
             | TypeArgCount { .. }
             | MissingAssocType { .. }
             | UnknownAssocType { .. }

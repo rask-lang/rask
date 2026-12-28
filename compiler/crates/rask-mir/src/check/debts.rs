@@ -82,16 +82,20 @@ pub(super) fn unpaid(
             start.owe(d);
         }
     }
-    // Giving a place away pays every debt under it. Taking an optional's
-    // payload pays the optional: `Conn as c` in `match p.c`.
+    // Giving a place away pays every debt under it. Taking a payload pays
+    // the debt it is: `Conn as c` in `match p.c`, or `a` in `Ev.Both(a, b)`.
     let covers = |debt: &crate::FieldDebt, path: &[u32]| {
         debt.path.starts_with(path)
-            || (!debt.payload.is_empty() && path.len() == debt.path.len() + 1 && path.starts_with(&debt.path))
+            || debt.payload.as_ref().is_some_and(|p| {
+                path.len() == debt.path.len() + 1 && path.starts_with(&debt.path) && path[debt.path.len()] == p.at
+            })
     };
     let pay = |owed: &mut Owed, (v, path): &Place, at: Span, twice: &mut Vec<Finding>| {
+        // A part owed per payload is reported once, not once per payload.
+        let mut told: BTreeSet<&str> = BTreeSet::new();
         for (d, debt) in debts.iter().enumerate() {
             if debt.owner == *v && covers(debt, path) {
-                if let Some((moved, every)) = owed.pay(d, at) {
+                if let Some((moved, every)) = owed.pay(d, at).filter(|_| told.insert(&debt.shown)) {
                     twice.push(Finding::UseAfterMove(super::UseAfterMove {
                         name: debt.shown.clone(),
                         used: at,
@@ -153,7 +157,8 @@ pub(super) fn unpaid(
 
     // An edge taken only under a tag that holds nothing settles the
     // debt whose tag it read: the `none` arm of `match p.c`, or the
-    // branch after `if p.c == none`.
+    // branch after `if p.c == none`. So does a tag other than a payload
+    // debt's own: the `Ev.Idle` arm owes nothing of `Ev.Both(a, b)`.
     let mut def: HashMap<LocalId, Option<&MirStmtKind>> = HashMap::new();
     for stmt in func.blocks.iter().flat_map(|b| &b.statements) {
         if let Some(d) = uses::stmt_def(stmt) {
@@ -167,7 +172,12 @@ pub(super) fn unpaid(
             return Vec::new();
         };
         (0..debts.len())
-            .filter(|&d| debts[d].owner == v && debts[d].path == path && debts[d].empty_tags.contains(&k))
+            .filter(|&d| {
+                let debt = &debts[d];
+                debt.owner == v
+                    && debt.path == path
+                    && (debt.empty_tags.contains(&k) || debt.payload.as_ref().is_some_and(|p| p.tag != k))
+            })
             .collect()
     };
 
@@ -213,11 +223,16 @@ pub(super) fn unpaid(
             continue;
         }
         let at: Span = block.terminator.span;
+        // One report per part, owed for sure if any of its payloads is.
+        let mut parts: BTreeMap<&str, bool> = BTreeMap::new();
         for &d in &owed.some {
+            *parts.entry(&debts[d].shown).or_default() |= owed.all.contains(&d);
+        }
+        for (name, every) in parts {
             found.push(Finding::NotConsumed {
-                name: debts[d].shown.clone(),
+                name: name.to_string(),
                 at,
-                maybe: !owed.all.contains(&d),
+                maybe: !every,
                 heap: false,
                 on_try: None,
                 consume: Vec::new(),
@@ -280,12 +295,14 @@ fn paid(frame: &Frame, stmt: &MirStmt) -> Vec<Place> {
                 // A payload that holds nothing owed pays nothing: `n` in
                 // `Ev.Open(n, c)` is a copied number, and `c` is the payment.
                 let ty = frame.func.locals.iter().find(|l| l.id == *dst).map(|l| &l.ty);
-                let plain = frame.func.field_debts.iter().any(|d| {
-                    d.owner == v
-                        && path.len() == d.path.len() + 1
-                        && path.starts_with(&d.path)
-                        && ty.is_some_and(|t| !d.payload.contains(t))
-                });
+                let under = |d: &&crate::FieldDebt| {
+                    d.owner == v && path.len() == d.path.len() + 1 && path.starts_with(&d.path) && d.payload.is_some()
+                };
+                let debts: Vec<_> = frame.func.field_debts.iter().filter(under).collect();
+                let plain = !debts.is_empty()
+                    && !debts.iter().any(|d| {
+                        d.payload.as_ref().is_some_and(|p| p.at == *field_index && ty == Some(&p.ty))
+                    });
                 if !plain {
                     out.push((v, path));
                 }

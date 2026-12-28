@@ -217,7 +217,7 @@ pub struct FnDecl {
 
 impl ExternDecl {
     /// The C symbol it links to: its `@c_name` when the program knows it by
-    /// another name (a package qualifies its externs like its functions),
+    /// another name (a translated C header qualifies its externs, `labs_c`),
     /// else its name.
     pub fn c_symbol(&self) -> String {
         match crate::attr::c_name(&self.attrs) {
@@ -699,8 +699,16 @@ pub struct Variant {
     pub fields: Vec<Field>,
     /// Attributes like `@message("template string")`.
     pub attrs: Vec<crate::attr::Attr>,
-    /// E15: Optional explicit discriminant value
-    pub discriminant: Option<i128>,
+    /// An explicit value, `Top = 0x80` (type.enums/E15).
+    pub discriminant: Option<Discriminant>,
+}
+
+/// A variant's explicit value and where it is written: the formatter keeps
+/// the spelling (`0x80`, `0b0000_0001`), which the number alone loses.
+#[derive(Debug, Clone, Copy)]
+pub struct Discriminant {
+    pub value: i128,
+    pub span: Span,
 }
 
 /// A union declaration.

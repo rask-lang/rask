@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// type.sequence SEQ48: a collection going where a `Sequence<T>` is wanted
+// becomes one, in a struct field, an array element and a variant payload as
+// well as an argument or a binding. Fields and elements once skipped the
+// coercion and were refused with E0308 (#2427).
+import sequence.Sequence
+
+struct Src { items: Sequence<i64> }
+enum Feed { Some(Sequence<i64>), Empty }
+
+func total(s: Sequence<i64>) -> i64 {
+    mut n = 0
+    for x in s {
+        n += x
+    }
+    return n
+}
+
+func over_param(v: Vec<i64>) -> Src {
+    return Src(items: v)
+}
+
+func main() {
+    let v: Vec<i64> = [1, 2, 3]
+    let w: Vec<i64> = [10, 20]
+
+    let src = Src(items: v)
+    println("field: {total(src.items)}")
+
+    let parts: Vec<Sequence<i64>> = [v, w]
+    mut sum = 0
+    for p in parts {
+        sum += total(p)
+    }
+    println("elements: {sum}")
+
+    let feed = Feed.Some(w)
+    match feed {
+        Feed.Some(s) => println("payload: {total(s)}"),
+        Feed.Empty => println("payload: none"),
+    }
+
+    println("over a parameter: {total(over_param(v).items)}")
+}

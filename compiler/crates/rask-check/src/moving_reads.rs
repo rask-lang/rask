@@ -43,6 +43,7 @@ pub fn find(typed: &TypedProgram, bodies: &[&[Decl]]) -> (HashSet<NodeId>, Consu
         scrutinees: HashSet::new(),
         out: HashSet::new(),
         consumed: HashMap::new(),
+        valueless_breaks: HashSet::new(),
     };
     for decls in bodies {
         for decl in decls.iter() {
@@ -81,6 +82,9 @@ struct Found<'a> {
     scrutinees: HashSet<NodeId>,
     out: HashSet<NodeId>,
     consumed: Consumed,
+    /// `break v` out of a loop used as a statement: the loop has no value,
+    /// so `v` goes nowhere and its variable keeps it (#2416).
+    valueless_breaks: HashSet<NodeId>,
 }
 
 impl Found<'_> {
@@ -155,7 +159,7 @@ impl Found<'_> {
         // A module `const` has no owner to take it from: each read is a
         // fresh copy of the value.
         let constant = self.typed.resolutions.get(&e.id).and_then(|s| self.typed.symbols.get(*s));
-        if constant.is_some_and(|s| matches!(s.kind, rask_resolve::SymbolKind::Constant)) {
+        if constant.is_some_and(|s| matches!(s.kind, rask_resolve::SymbolKind::Constant { .. })) {
             return false;
         }
         let Some(ty) = self.typed.node_types.get(&e.id) else { return false };
@@ -207,8 +211,20 @@ impl<'a> Visit<'a> for Found<'_> {
             | StmtKind::LetTuple { init, .. }
             | StmtKind::MutTuple { init, .. } => self.hand_on(init, init.id),
             StmtKind::Assign { value, op: None, .. } => self.hand_on(value, value.id),
-            StmtKind::Return(Some(value)) | StmtKind::Break { value: Some(value), .. } => {
+            StmtKind::Return(Some(value)) => self.hand_on(value, value.id),
+            StmtKind::Break { value: Some(value), .. } if !self.valueless_breaks.contains(&stmt.id) => {
                 self.hand_on(value, value.id)
+            }
+            StmtKind::Loop { label, body }
+            | StmtKind::While { label, body, .. }
+            | StmtKind::WhileLet { label, body, .. }
+            | StmtKind::For { label, body, .. } => {
+                let mut breaks = Breaks { label: None, out: &mut self.valueless_breaks };
+                visit_body(body, &mut breaks);
+                if let Some(l) = label {
+                    let mut breaks = Breaks { label: Some(l), out: &mut self.valueless_breaks };
+                    visit_body(body, &mut breaks);
+                }
             }
             _ => {}
         }
@@ -293,5 +309,36 @@ impl<'a> Visit<'a> for Found<'_> {
             _ => {}
         }
         true
+    }
+}
+
+/// The `break v`s that leave one loop: unlabelled ones outside any nested
+/// loop (`label: None`), or every `break 'label v` (`label: Some`). A
+/// closure's body leaves nothing.
+struct Breaks<'o> {
+    label: Option<&'o str>,
+    out: &'o mut HashSet<NodeId>,
+}
+
+impl<'a> Visit<'a> for Breaks<'_> {
+    fn stmt(&mut self, stmt: &'a Stmt) -> bool {
+        match &stmt.kind {
+            StmtKind::Break { label, value: Some(_) } if label.as_deref() == self.label => {
+                self.out.insert(stmt.id);
+                true
+            }
+            StmtKind::Loop { .. } | StmtKind::While { .. } | StmtKind::WhileLet { .. } | StmtKind::For { .. } => {
+                self.label.is_some()
+            }
+            _ => true,
+        }
+    }
+
+    fn expr(&mut self, e: &'a Expr) -> bool {
+        match e.kind {
+            ExprKind::Closure { .. } => false,
+            ExprKind::Loop { .. } => self.label.is_some(),
+            _ => true,
+        }
     }
 }

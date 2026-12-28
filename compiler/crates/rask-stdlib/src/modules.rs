@@ -123,7 +123,7 @@ pub struct ModuleExports {
     /// Free functions that come into scope with the module.
     pub functions: Vec<String>,
     /// The interfaces it declares: `io.Writer` in a bound, a conformance
-    /// header or `any`. Not names an `import m.name` reaches.
+    /// header or `any`. `import io.Reader` reaches one too (IM4).
     pub interfaces: Vec<String>,
 }
 
@@ -330,6 +330,22 @@ pub fn exports_type(module: &str, name: &str) -> bool {
 /// True when `module` declares a public interface called `name`.
 pub fn exports_interface(module: &str, name: &str) -> bool {
     exports(module).interfaces.iter().any(|i| i == name)
+}
+
+/// Modules whose interfaces are always in scope: the ones the language itself
+/// leans on. `==` and `<` (cmp), the operators (ops), literals and numeric
+/// bounds (num), interpolation (fmt), derived encoding (encoding) and `try`'s
+/// `Error` (result). specs/stdlib/README.md lists them under the prelude.
+const PRELUDE_INTERFACE_MODULES: &[&str] = &["cmp", "encoding", "fmt", "num", "ops", "result"];
+
+/// True when `name` is an interface a program has to import a module for:
+/// `io.Reader`, `claims.Generate`. Under IM1 nothing is pre-imported except
+/// the prelude, and the prelude's interfaces are those of
+/// `PRELUDE_INTERFACE_MODULES`.
+pub fn interface_needs_import(name: &str) -> bool {
+    let declared_in = |m: &&str| exports_interface(m, name);
+    module_names().iter().any(declared_in)
+        && !PRELUDE_INTERFACE_MODULES.iter().any(declared_in)
 }
 
 /// `time.Duration` → `Duration`: drop the module a dotted name is reached

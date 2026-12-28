@@ -986,7 +986,7 @@ impl<'a> MirLowerer<'a> {
             }
 
             StmtKind::Assign { target, value, .. } => {
-                let reuses_old = self.ctx.field_reuses.contains(&stmt.id);
+                let reuses_old = self.ctx.field_reuses.contains(&stmt.id) || self.take_writes.contains(&stmt.id);
                 // mem.owned/OW3: `*p = v` writes through a borrow of a
                 // transparent `Owned`, so it names the same place as `p = v`.
                 // Left as a Deref target it matched no arm below and the store
@@ -2112,6 +2112,7 @@ impl<'a> MirLowerer<'a> {
             let answer = match &fact.kind {
                 // A module const with a literal value.
                 ExprKind::Ident(name) => {
+                    let name = self.ctx.const_key_at(fact.id).unwrap_or(name);
                     let fact = self.const_facts.get(name)?;
                     let still_the_const = self.locals.get(name).is_none_or(|(l, _)| self.builder.is_const(*l));
                     return still_the_const.then(|| fact.clone());
@@ -2584,7 +2585,7 @@ impl<'a> MirLowerer<'a> {
         };
         // `let m = n` with `n` a box view hands the box to `m`: a second
         // owner, which the check reports, not a second name for the view.
-        let view = self.builder.view(t).filter(|v| !matches!(v.kind, crate::ViewKind::Box)).cloned();
+        let view = self.builder.view(t).filter(|v| !matches!(v.kind, crate::ViewKind::Box { .. })).cloned();
         if let (Some(l), Some(mut view)) = (bound, view) {
             view.bound = Some((name.to_string(), at));
             view.mutable = mutable;
@@ -2604,7 +2605,7 @@ impl<'a> MirLowerer<'a> {
         let carried = self
             .viewing_local(init)
             .and_then(|t| self.builder.view(t))
-            .filter(|v| !matches!(v.kind, crate::ViewKind::Box))
+            .filter(|v| !matches!(v.kind, crate::ViewKind::Box { .. }))
             .cloned();
         if let Some(mut view) = carried {
             view.path = format!("{}.{}", view.path, seg);
@@ -2643,7 +2644,7 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// A place this frame can see, rendered for a message, with the variable
-    /// it starts from: `s.next`, `(*first).next`, `xs[…]`, `*l`. `None` for
+    /// it starts from: `s.next`, `(*first).next`, `xs[0]`, `*l`. `None` for
     /// anything else, such as a call's result, which nothing goes on holding.
     pub(super) fn holder_place(&self, expr: &Expr) -> Option<(String, String)> {
         match &expr.kind {
@@ -2655,9 +2656,19 @@ impl<'a> MirLowerer<'a> {
                     _ => (format!("{place}.{field}"), root),
                 })
             }
-            ExprKind::Index { object, .. } => {
+            ExprKind::Index { object, index } => {
                 let (place, root) = self.holder_place(object)?;
-                Some((format!("{place}[…]"), root))
+                // A literal or a name reads back as written; anything longer
+                // would be a hint the user can't paste.
+                let at = match &index.kind {
+                    ExprKind::Int(n, _) => n.to_string(),
+                    ExprKind::Ident(i) => i.clone(),
+                    ExprKind::String(s) if !s.contains(['"', '\\', '{', '}']) && !s.contains(char::is_control) => {
+                        format!("\"{s}\"")
+                    }
+                    _ => "…".to_string(),
+                };
+                Some((format!("{place}[{at}]"), root))
             }
             ExprKind::Unary { op: UnaryOp::Deref, operand } => {
                 let (place, root) = self.holder_place(operand)?;
@@ -2679,10 +2690,42 @@ impl<'a> MirLowerer<'a> {
         }
     }
 
+    /// The variable `place` starts from is one `take` may write through: a
+    /// `mut` binding, a `mutate` or `take` parameter, or a name for storage
+    /// a collection holds that the frame may write (`for mutate s in v`,
+    /// `with a[0] as s`). A `let`, a pattern's binding or a borrowing
+    /// parameter refuses it (E0366). Through an element (`v[0].next`), the
+    /// collection's variable decides.
+    pub(super) fn root_is_writable(&self, place: &Expr) -> bool {
+        use rask_resolve::SymbolKind as K;
+        match &place.kind {
+            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => self.root_is_writable(object),
+            ExprKind::Ident(n) => {
+                if self.locals.get(n).is_some_and(|(l, _)| self.read_only_withs.contains(l)) {
+                    return false;
+                }
+                matches!(
+                    self.ctx.symbol_at(place.id).map(|s| &s.kind),
+                    Some(K::Variable { mutable: true } | K::Parameter { is_take: true, .. } | K::Parameter { is_mutate: true, .. })
+                )
+            }
+            _ => false,
+        }
+    }
+
     /// `name`, bound at `local` to a box read out of `holder`, borrows it:
     /// the holder's release frees it (mem.heap/HP3).
     pub(super) fn note_box_binding(&mut self, local: crate::LocalId, name: &str, holder: &Expr, ty: Option<&rask_types::Type>) {
         let Some((path, root)) = self.holder_place(holder) else { return };
+        // `take` empties an optional slot. A binding that reads its box out of
+        // another value (`Link(_, next)`) is a view, not a slot: `take next`
+        // is refused (E0366), so only a field is offered it, and only in a
+        // value this function may write. A path with an index it can't spell
+        // (`v[i + 1].next`) isn't offered either: the hint must paste.
+        let takeable = matches!(holder.kind, ExprKind::Field { .. })
+            && !path.contains('…')
+            && self.ctx.lookup_raw_type(holder.id).is_some_and(|t| t.as_option().is_some())
+            && self.root_is_writable(holder);
         let ty = ty.map(|t| self.ctx.type_defs.display_type_names(t).to_string()).unwrap_or_default();
         self.builder.note_box_view(
             local,
@@ -2693,7 +2736,7 @@ impl<'a> MirLowerer<'a> {
                 at: holder.span,
                 bound: Some((name.to_string(), holder.span)),
                 mutable: false,
-                kind: crate::ViewKind::Box,
+                kind: crate::ViewKind::Box { takeable },
             },
         );
     }
@@ -4422,12 +4465,6 @@ impl<'a> MirLowerer<'a> {
         let loop_block = self.builder.create_block();
         let exit_block = self.builder.create_block();
 
-        // CF25: allocate result slot so break-with-value can store to it
-        let result_local = self.builder.alloc_local(
-            "__loop_result".to_string(),
-            MirType::I64,
-        );
-
         self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Goto {
             target: loop_block,
         }));
@@ -4439,7 +4476,10 @@ impl<'a> MirLowerer<'a> {
             label: label.map(|s| s.to_string()),
             continue_block: loop_block,
             exit_block,
-            result_local: Some(result_local),
+            // A statement `loop` has no value: what `break v` hands out goes
+            // nowhere, as an `if` statement's arm values do. `lower_break`
+            // treats it as a dropped statement value.
+            result_local: None,
             ensure_depth,
         });
 
@@ -4474,15 +4514,19 @@ impl<'a> MirLowerer<'a> {
 
         if let Some(val_expr) = value {
             let (val_op, _) = self.lower_expr(val_expr)?;
-            // `break a` carries the resource out of the loop, so the loop's own
-            // `ensure` must not still close it on the way past. Emitted before
-            // `emit_scope_cleanup` below, which is the chain that would.
-            self.mark_consumed_by(val_expr);
+            // `lower_expr` already stood down an `ensure` that `break a`
+            // carries `a` past, ahead of `emit_scope_cleanup` below; a
+            // statement loop carries nothing, so none is recorded for it.
             if let Some(result) = result_local {
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                     dst: result,
                     rvalue: MirRValue::Use(val_op),
                 }));
+            } else {
+                // A statement `loop`: the value is dropped here, so a fresh
+                // linear one is refused as a dropped statement value is, and
+                // a named one stays owed by its variable.
+                self.note_unnamed_linear(val_expr, &val_op);
             }
         }
 

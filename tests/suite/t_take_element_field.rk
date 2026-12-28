@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// `take v[0].next` empties an element's optional field and hands its value
+// over. Read as a plain field, the value stayed a view of the element: the
+// `none` write released the old value and the taker released it again, a
+// double free for a box and a leak for a Vec (#2411).
+
+import memory.Heap
+
+struct Inner {
+    name: string
+}
+
+struct Step {
+    label: string
+    next: Heap<i64>?
+    note: string?
+    list: Vec<string>?
+    inner: Inner?
+}
+
+func step(l: string, n: i64) -> Step {
+    mut vs: Vec<string> = Vec.new()
+    vs.push("x{l}")
+    return Step(label: l, next: Heap(n), note: "note-{l}", list: vs, inner: Inner(name: "in-{l}"))
+}
+
+func take_all(mutate v: Vec<Step>) -> string {
+    mut out = ""
+    let t = take v[0].next
+    if t? as h {
+        ensure drop(h)
+        out = "{out}{*h} "
+    }
+    let n = take v[0].note
+    out = "{out}{n ?? "-"} "
+    let l = take v[0].list
+    if l? as vs {
+        out = "{out}{vs.len()} "
+    }
+    let i = take v[0].inner
+    if i? as inn {
+        out = "{out}{inn.name}"
+    }
+    return out
+}
+
+test "take empties every kind of optional field of an element" {
+    mut v: Vec<Step> = Vec.new()
+    v.push(step("a", 5))
+    v.push(step("b", 6))
+    assert take_all(mutate v) == "5 note-a 1 in-a"
+    assert v[0].next is none && v[0].note is none && v[0].list is none && v[0].inner is none
+    assert v[0].label == "a"
+    assert take_all(mutate v) == "- "
+    assert v[1].note? && v[1].label == "b"
+}
+
+struct Bag {
+    steps: Vec<Step>
+}
+
+func nested(mutate b: Bag) -> i64 {
+    let h = take b.steps[1].next
+    if h? as x {
+        ensure drop(x)
+        return *x
+    }
+    return 0
+}
+
+test "take through a field and an element" {
+    mut b = Bag(steps: Vec.new())
+    b.steps.push(step("p", 1))
+    b.steps.push(step("q", 2))
+    assert nested(mutate b) == 2
+    assert nested(mutate b) == 0
+    assert b.steps[0].next? && b.steps[1].label == "q"
+}
+
+test "take from a with binding and a mutate loop item" {
+    mut v: Vec<Step> = Vec.new()
+    v.push(step("a", 1))
+    v.push(step("b", 2))
+    with v[0] as s {
+        let n = take s.note
+        assert n ?? "-" == "note-a"
+        let h = take s.next
+        if h? as x {
+            ensure drop(x)
+            assert *x == 1
+        }
+    }
+    assert v[0].note is none && v[0].next is none
+    mut sum = 0
+    for mutate it in v {
+        let h = take it.next
+        if h? as x {
+            ensure drop(x)
+            sum += *x
+        }
+    }
+    assert sum == 2
+}
+
+func from_array(mutate a: [Step; 2]) -> i64 {
+    let u = take a[1].next
+    if u? as x {
+        ensure drop(x)
+        return *x
+    }
+    return 0
+}
+
+func from_map(mutate m: Map<string, Step>) -> i64 {
+    mut sum = 0
+    for mutate (k, s) in m {
+        let t = take s.next
+        if t? as x {
+            ensure drop(x)
+            sum += *x
+        }
+    }
+    return sum
+}
+
+test "take from an array element and a map entry" {
+    mut a = [step("a", 8), step("b", 9)]
+    assert from_array(mutate a) == 9
+    assert from_array(mutate a) == 0
+    assert a[0].next?
+    mut m: Map<string, Step> = Map.new()
+    m.insert("x", step("x", 7))
+    assert from_map(mutate m) == 7
+    assert from_map(mutate m) == 0
+}
+
+struct Slots {
+    slots: [Vec<string>?; 3]
+}
+
+func names(n: i64) -> Vec<string> {
+    mut v: Vec<string> = Vec.new()
+    for i in 0..n {
+        v.push("name {i} long enough to allocate somewhere")
+    }
+    return v
+}
+
+func from_slots(mutate s: Slots, i: usize) -> usize {
+    let t = take s.slots[i]
+    if t? as vs {
+        return vs.len()
+    }
+    return 0
+}
+
+func from_slots_in_vec(mutate ss: Vec<Slots>) -> usize {
+    let t = take ss[0].slots[0]
+    if t? as vs {
+        return vs.len()
+    }
+    return 0
+}
+
+// `take a[i]` on a fixed array moves the element's bytes out too. Read as a
+// value, the taken option was a view of the array: the `none` write freed
+// the Vec the caller then read.
+test "take a fixed array's element" {
+    mut a: [string?; 3] = ["a".to_uppercase(), none, "c".to_uppercase()]
+    assert (take a[2]) ?? "-" == "C"
+    mut i = 0
+    assert (take a[i]) ?? "-" == "A"
+    assert (take a[0]) ?? "-" == "-"
+    assert a[2] is none
+
+    mut s = Slots(slots: [names(1), none, names(3)])
+    assert from_slots(mutate s, 2) == 3
+    assert from_slots(mutate s, 2) == 0
+    assert from_slots(mutate s, 1) == 0
+    mut ss: Vec<Slots> = Vec.new()
+    ss.push(s)
+    assert from_slots_in_vec(mutate ss) == 1
+    assert from_slots_in_vec(mutate ss) == 0
+}

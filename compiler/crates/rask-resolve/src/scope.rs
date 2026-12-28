@@ -13,8 +13,11 @@ pub struct ScopeId(pub u32);
 /// The kind of scope.
 #[derive(Debug, Clone)]
 pub enum ScopeKind {
-    /// Global scope (top-level declarations).
+    /// Global scope: builtins, the stdlib and the root package.
     Global,
+    /// A dependency package's own top-level names. Its parent is the global
+    /// scope, so the package still sees builtins and the stdlib.
+    Package,
     /// Function scope.
     Function(SymbolId),
     /// Block scope (within a function).
@@ -79,6 +82,20 @@ impl ScopeTree {
         self.scopes.push(scope);
         self.current = id;
         id
+    }
+
+    /// A new top-level scope for a package, below the global one. Doesn't
+    /// enter it.
+    pub fn package_scope(&mut self) -> ScopeId {
+        let id = ScopeId(self.scopes.len() as u32);
+        self.scopes.push(Scope { id, parent: Some(ScopeId(0)), kind: ScopeKind::Package, bindings: HashMap::new() });
+        id
+    }
+
+    /// Make `id` the current scope. For moving between top-level scopes, not
+    /// for nesting: `push` and `pop` do that.
+    pub fn enter(&mut self, id: ScopeId) {
+        self.current = id;
     }
 
     /// Pop the current scope and return to parent.

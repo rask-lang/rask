@@ -82,13 +82,17 @@ pub struct VTableSlot {
     pub func: Option<FuncId>,
 }
 
-/// A built-in type's `to_string` as a vtable body: `self` rendered the way a
-/// direct `x.to_string()` does.
+/// A vtable body for a method with no Rask body behind it, which the
+/// compiler writes the way a direct call on `ty` lowers: a built-in's
+/// `to_string` or `hash`, or a derived `debug`
+/// (`MirLowerer::lower_written_slot`, #2312, #2407).
 #[derive(Debug, Clone)]
-pub struct RenderThunk {
+pub struct WrittenSlot {
     pub id: FuncId,
     pub symbol: String,
+    /// The boxed type.
     pub ty: Type,
+    pub method: String,
 }
 
 pub struct MonoProgram {
@@ -121,9 +125,9 @@ pub struct MonoProgram {
     /// The one place a vtable's name and slots are decided; lowering points a
     /// box at an entry and codegen builds the data from it.
     pub vtables: HashMap<(Type, rask_check::BoxedAs), VTable>,
-    /// The vtable bodies of built-in types' `to_string`, which have no Rask
-    /// declaration: lowering builds each from its type (#2312).
-    pub render_thunks: Vec<RenderThunk>,
+    /// Vtable bodies with no Rask declaration: lowering builds each from
+    /// its type and method (#2312, #2407).
+    pub written_slots: Vec<WrittenSlot>,
     /// Every function's symbol by its declaration, and what a call runs.
     pub symbols: Symbols,
     /// The functions run from outside the program's own calls
@@ -431,6 +435,18 @@ fn compute_layouts(
     }
     let mut struct_layouts = Vec::new();
     let mut enum_layouts = Vec::new();
+
+    // `Ordering` has no decl to compute a layout from: the compiler registers
+    // it. It gets one anyway, so it behaves like every other fieldless enum
+    // downstream: `compare` hands back a real Ordering value rather than a
+    // bare tag (#729). It goes in first, so a struct with an `Ordering` field
+    // is sized against it rather than a word (#1802).
+    if let Some(id) = types.lang(rask_types::LangItem::Ordering) {
+        let mut layout = rask_layout::ordering_layout();
+        layout.key = Some(LayoutKey::of(id));
+        layout_cache.insert(LayoutKey::of(id), (layout.size, layout.align));
+        enum_layouts.push(layout);
+    }
 
     let instances = inst.map_or_else(Vec::new, |i| instance_steps(&declared, &i.reached, i.type_names));
     let inline_params = inline_type_params(&declared, &handles);
@@ -1045,25 +1061,13 @@ pub fn monomorphize(
     // Declared and instance layouts in one dependency order, the declared ones
     // shared with the interpreter so both backends read one set of offsets
     // (#1104).
-    let (struct_layouts, mut enum_layouts, layout_cache) = compute_layouts(
+    let (struct_layouts, enum_layouts, layout_cache) = compute_layouts(
         decls,
         &program.types,
         Some(&Instantiations { reached, type_names: &type_names }),
         // What runs while compiling runs on the compiler's machine.
         if roots == Roots::Comptime { rask_ast::Target::host() } else { program.types.target() },
     );
-
-    // `Ordering` has no decl to compute a layout from — the compiler registers
-    // it instead. Give it one anyway so it behaves like every other fieldless
-    // enum downstream: `compare` can hand back a real Ordering value rather
-    // than a bare tag, and `{}` on one reaches whatever Displayable was
-    // written for it (#729).
-    let ordering = program.types.lang(rask_types::LangItem::Ordering).map(rask_layout::LayoutKey::of);
-    if !enum_layouts.iter().any(|l| l.key.is_some() && l.key == ordering) {
-        let mut layout = rask_layout::ordering_layout();
-        layout.key = ordering;
-        enum_layouts.push(layout);
-    }
 
     if let Some(err) = oversized_value(&mono.results, program, &layout_cache) {
         return Err(err);
@@ -1090,7 +1094,7 @@ pub fn monomorphize(
         custom_decodes: mono.custom_decodes,
         custom_encodes: mono.custom_encodes,
         vtables: mono.vtables,
-        render_thunks: mono.render_thunks,
+        written_slots: mono.written_slots,
         symbols: mono.symbols,
         roots: mono.roots,
         entries: mono.entries,
@@ -1288,6 +1292,8 @@ mod tests {
             catch_block_errors: HashMap::new(),
             arm_widenings: std::collections::HashMap::new(),
             file_packages: std::collections::HashMap::new(),
+            link_symbols: std::collections::HashMap::new(),
+            entry: None,
             conformance_disambiguation: std::collections::HashMap::new(),
             conformance_interfaces: std::collections::HashMap::new(),
             error_wraps: std::collections::HashMap::new(),
@@ -1460,7 +1466,7 @@ mod tests {
         ];
 
         let empty_type_args = std::collections::HashMap::new();
-        let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new());
+        let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new(), &HashMap::new());
         mono.add_entry("main");
         mono.run();
 
@@ -1502,7 +1508,7 @@ mod tests {
         ];
 
         let empty_type_args = std::collections::HashMap::new();
-        let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new());
+        let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new(), &HashMap::new());
         mono.add_entry("main");
         mono.run();
 
@@ -1533,7 +1539,7 @@ mod tests {
         ];
 
         let empty_type_args = std::collections::HashMap::new();
-        let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new());
+        let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new(), &HashMap::new());
         mono.add_entry("main");
         mono.run();
 
@@ -1576,7 +1582,7 @@ mod tests {
         ];
 
         let empty_type_args = std::collections::HashMap::new();
-        let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new());
+        let mut mono = Monomorphizer::new(&decls, &empty_type_args, &HashMap::new(), &HashMap::new());
         mono.add_entry("main");
         mono.run();
 

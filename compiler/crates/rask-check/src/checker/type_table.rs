@@ -7,7 +7,7 @@ use rask_ast::{NodeId, Span};
 use rask_ast::ty::TypeExpr;
 
 use rask_types::{MethodSig, SelfParam, TypeDef};
-use super::errors::{MapKeyFix, TypeError};
+use super::errors::{KeyFix, TypeError};
 
 use rask_types::{GenericArg, Type, TypeId, TypeVarId};
 
@@ -185,6 +185,12 @@ pub struct TypeTable {
     /// those into every conformer, so by the time a type declares the
     /// interface it has them; a type that doesn't declare it never needs them.
     pub(super) interface_defaults: HashMap<TypeId, std::collections::HashSet<String>>,
+    /// The methods stdlib/sync.rk's `extend Shared<T, S>` declares. `Shared`
+    /// is compiler-provided and has no entry of its own to hang them on, so
+    /// they wait here for `resolve_shared_method`, read like any declaration.
+    pub(super) shared_methods: Vec<MethodSig>,
+    /// The block header's names for `Shared`'s value and strategy.
+    pub(super) shared_params: Vec<String>,
     /// A method name that two `extend` blocks with different headers both
     /// declare on one type → the names the later blocks' methods are filed
     /// under (`extend Sequence<string>` and `extend Sequence<StringSlice>`
@@ -320,6 +326,10 @@ pub struct TypeTable {
     /// is nearly all of them — the use-site check reads this first and does
     /// nothing when it's empty.
     pub(super) ambiguous_conformances: std::collections::HashSet<(TypeId, ConformanceKey)>,
+    /// MN2 across the stdlib boundary: each method a stdlib block gives a
+    /// type, with the interface the block conforms to (`None` for a plain
+    /// `extend`). A program conformance writing one of these is E0806.
+    pub(super) stdlib_block_methods: HashMap<(TypeId, String), Option<InterfaceIdent>>,
     /// XC1: who declares each type. Anything unrecorded is a builtin, and
     /// builtins are the stdlib's.
     pub(super) declared_by: HashMap<TypeId, TypeOwner>,
@@ -406,10 +416,13 @@ impl TypeTable {
             declared_param_bounds: HashMap::new(),
             declared_by: HashMap::new(),
             ambiguous_conformances: std::collections::HashSet::new(),
+            stdlib_block_methods: HashMap::new(),
             impl_method_packages: HashMap::new(),
             primitive_ids: HashMap::new(),
             filed_methods: HashMap::new(),
             interface_defaults: HashMap::new(),
+            shared_methods: Vec::new(),
+            shared_params: Vec::new(),
             conformance_methods: HashMap::new(),
             builtin_methods: std::collections::HashSet::new(),
             conformers_by_pair: HashMap::new(),
@@ -3224,8 +3237,8 @@ impl TypeTable {
         matches!(name.as_str(), "Link" | "Channel") || self.is_channel_end(ty)
     }
 
-    /// HA1/HA4: a Map key has to be Hashable. `Some((ty, fix))` names the key
-    /// that isn't, plus which way out to offer.
+    /// HA1/HA4: a Map key, or a Set value, has to be Hashable. `Some((ty,
+    /// fix))` names the key that isn't, plus which way out to offer.
     ///
     /// This used to test `F32 | F64` by name, so the rule held for the one type
     /// that motivated it and nothing else — a struct with a float field got in,
@@ -3235,7 +3248,7 @@ impl TypeTable {
     /// A key whose type isn't settled yet is left alone: an inference variable or
     /// an unresolved name (an open type parameter) says nothing either way, and
     /// reporting one would flag every generic container.
-    fn unhashable_key(&self, key: &Type) -> Option<(Type, MapKeyFix)> {
+    fn unhashable_key(&self, key: &Type) -> Option<(Type, KeyFix)> {
         match key {
             Type::Var(_)
             | Type::Error
@@ -3247,9 +3260,12 @@ impl TypeTable {
     }
 
     /// Which advice fits this key type.
-    fn map_key_fix(&self, key: &Type) -> MapKeyFix {
+    fn map_key_fix(&self, key: &Type) -> KeyFix {
         if matches!(key, Type::F32 | Type::F64) {
-            return MapKeyFix::Float;
+            return KeyFix::Float;
+        }
+        if matches!(key, Type::InterfaceObject { .. }) {
+            return KeyFix::Boxed;
         }
         let id = match key {
             Type::Named(id) => Some(*id),
@@ -3257,36 +3273,32 @@ impl TypeTable {
             _ => None,
         };
         match id.and_then(|id| self.get(id)) {
-            Some(TypeDef::NominalAlias { .. }) => MapKeyFix::NominalClause,
-            _ => MapKeyFix::ExtendBlock,
+            Some(TypeDef::NominalAlias { .. }) => KeyFix::NominalClause,
+            _ => KeyFix::ExtendBlock,
         }
     }
 
-    pub fn find_unhashable_map_key(&self, ty: &Type) -> Option<(Type, MapKeyFix)> {
-        let args = match ty {
-            Type::Generic { base, args } => {
-                let full = self.type_name(*base);
-                if full == "Map" {
-                    if let Some(GenericArg::Type(k)) = args.first() {
-                        if let Some(bad) = self.unhashable_key(k) {
-                            return Some(bad);
-                        }
-                    }
-                }
-                Some(args)
-            }
-            Type::UnresolvedGeneric { name, args } => {
-                if name == "Map" {
-                    if let Some(GenericArg::Type(k)) = args.first() {
-                        if let Some(bad) = self.unhashable_key(k) {
-                            return Some(bad);
-                        }
-                    }
-                }
-                Some(args)
-            }
+    /// The first Map key or Set value inside `ty` that isn't Hashable, with
+    /// which container it's in. A `Set<T>` keeps its values as the keys of a
+    /// map, so it needs the same of `T`; that map lives in a generic body this
+    /// checker never sees instantiated, so it's checked here, where the Set
+    /// type is written.
+    pub fn find_unhashable_key(&self, ty: &Type) -> Option<(&'static str, Type, KeyFix)> {
+        let (name, args) = match ty {
+            Type::Generic { base, args } => (Some(self.type_name(*base)), Some(args)),
+            Type::UnresolvedGeneric { name, args } => (Some(name.clone()), Some(args)),
+            _ => (None, None),
+        };
+        let container = match name.as_deref() {
+            Some("Map") => Some("Map"),
+            Some("Set") => Some("Set"),
             _ => None,
         };
+        if let (Some(container), Some(GenericArg::Type(k))) = (container, args.and_then(|a| a.first())) {
+            if let Some((key, fix)) = self.unhashable_key(k) {
+                return Some((container, key, fix));
+            }
+        }
         // Nested: a Vec of Maps, a Map whose value is a Map, a tuple of them.
         let mut nested: Vec<&Type> = Vec::new();
         if let Some(args) = args {
@@ -3306,7 +3318,39 @@ impl TypeTable {
             }
             _ => {}
         }
-        nested.into_iter().find_map(|t| self.find_unhashable_map_key(t))
+        nested.into_iter().find_map(|t| self.find_unhashable_key(t))
+    }
+
+    /// type.interfaces/TR2: an `any I` inside `ty` whose interface declares
+    /// methods and none a box can call. Every one takes or returns `Self`, or
+    /// has type parameters of its own (`any Equal`, `any Comparable`), so the
+    /// box has no vtable slot: it can be moved and dropped, and nothing else.
+    /// `Some(name)` names the interface. An interface with no methods at all
+    /// is a marker and boxes as one.
+    pub fn find_methodless_box(&self, ty: &Type) -> Option<String> {
+        let parts: Vec<&Type> = match ty {
+            Type::InterfaceObject { interface_name, args, .. } => {
+                let checker = crate::interfaces::InterfaceChecker::new(self);
+                if !checker.get_interface_methods_public(interface_name).is_empty()
+                    && crate::interfaces::object_compatible_methods(self, interface_name).is_empty()
+                {
+                    return Some(interface_name.clone());
+                }
+                args.iter().collect()
+            }
+            Type::Generic { args, .. } | Type::UnresolvedGeneric { args, .. } => args
+                .iter()
+                .map(|a| match a {
+                    GenericArg::Type(t) => &**t,
+                })
+                .collect(),
+            Type::Tuple(elems) | Type::Union(elems) => elems.iter().collect(),
+            Type::Result { ok, err } => vec![&**ok, &**err],
+            Type::Array { elem, .. } | Type::RawPtr(elem) => vec![&**elem],
+            Type::Fn { params, ret } => params.iter().map(|p| &p.ty).chain(std::iter::once(&**ret)).collect(),
+            _ => Vec::new(),
+        };
+        parts.into_iter().find_map(|t| self.find_methodless_box(t))
     }
 
     /// mem.racks/RK14: the node type of a `Rack<T>` inside `ty` whose `T` is

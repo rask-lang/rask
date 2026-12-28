@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A `loop` used as a statement has no value, so whatever `break v` hands
+// out is dropped there, as an `if` statement's arm value is. A fresh
+// linear value is refused the same way, and a named one stays owed by its
+// variable. The statement `loop` used to put the value in a slot nobody
+// read, and the box was freed in silence.
+
+import memory.Heap
+
+@resource
+struct Conn {
+    id: i64
+}
+
+extend Conn {
+    func close(take self) -> i64 {
+        return self.id
+    }
+}
+
+func open(n: i64) -> Conn {
+    return Conn(id: n)
+}
+
+func fresh_box() {
+    // ERROR: the box is dropped as soon as it's made [E0840]
+    loop { break Heap(6) }
+}
+
+func fresh_resource() {
+    // ERROR: the same for a resource [E0840]
+    loop { break open(1) }
+}
+
+func named_resource() {
+    let c = open(2)
+    // ERROR: breaking `c` out of a statement loop doesn't consume it [E0805]
+    loop { break c }
+}
+
+func main() {}

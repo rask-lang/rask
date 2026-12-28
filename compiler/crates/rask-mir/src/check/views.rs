@@ -170,6 +170,7 @@ pub struct Program {
     pub deleting: HashMap<FuncId, Vec<bool>>,
     /// What calling each closure body deletes of what its caller holds.
     pub link_kills: HashMap<FuncId, dead_links::Kill>,
+    pub capture_writes: deleting::CaptureWrites,
     /// Where each function sends the closures handed to it: back to its
     /// caller, or through a `mutate` parameter.
     pub call_flows: dead_links::CallFlows,
@@ -209,9 +210,14 @@ impl Program {
             .collect();
         let rack_flow = rack_flow::rack_flow_of(fns, &rack_params, &deleting, modes);
         let racks = dead_links::Racks { params: &rack_params, flow: &rack_flow };
+        let capture_writes: deleting::CaptureWrites = fns
+            .iter()
+            .map(|f| (f.id, deleting::capture_writes(f)))
+            .filter(|(_, w)| !w.is_empty())
+            .collect();
         let link_kills = frames
             .iter()
-            .filter_map(|f| Some((f.func.id, dead_links::closure_kills(f, &deleting, &racks, modes, &edges)?)))
+            .filter_map(|f| Some((f.func.id, dead_links::closure_kills(f, &deleting, &racks, modes, &edges, &capture_writes)?)))
             .collect();
         let call_flows = dead_links::call_flows_of(&frames);
         Program {
@@ -221,6 +227,7 @@ impl Program {
             rack_params,
             rack_flow,
             link_kills,
+            capture_writes,
             pointer_returns,
             pointer_stores,
             replaces,
@@ -429,7 +436,14 @@ impl<'a> Frame<'a> {
                         // the way `let x = h.v` does.
                         if let MirRValue::Use(MirOperand::Local(s)) = rvalue {
                             if let Some(v) = frame.view_in(*s) {
-                                if !named(*dst) || !once(*s) || matches!(func.views[&v].kind, ViewKind::Element { .. }) {
+                                // So does a name given a borrowed value's part
+                                // (`let x = match b { Bag(items, n) => items }`):
+                                // nothing can move out of `b` (#2314).
+                                if !named(*dst)
+                                    || !once(*s)
+                                    || matches!(func.views[&v].kind, ViewKind::Element { .. })
+                                    || frame.owner_of(v).is_some()
+                                {
                                     frame.copy_of.insert(*dst, v);
                                     if let Some(more) = frame.other_views.get(s).cloned() {
                                         frame.other_views.insert(*dst, more);
@@ -1938,7 +1952,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
     for b in &func.blocks {
         let MirTerminatorKind::Return { value: Some(op) } = &b.terminator.kind else { continue };
         let Some(v) = frame.view_op(op) else { continue };
-        if matches!(func.views[&v].kind, ViewKind::Box) {
+        if matches!(func.views[&v].kind, ViewKind::Box { .. }) {
             found.push(Finding::ViewStored { view: view(v), into: Owner::Returned, at: b.terminator.span, kept: None });
             continue;
         }
@@ -2006,7 +2020,7 @@ pub fn check(func: &MirFunction, modes: &Modes, program: &Program, target: Targe
         let Some(e) = e else { continue };
         let mut state = e.clone();
         run_block(&frame, replaces, modes, bi, &mut state, &mut |v, write, _read, reader| {
-            if matches!(func.views[&v].kind, ViewKind::Box) {
+            if matches!(func.views[&v].kind, ViewKind::Box { .. }) {
                 return;
             }
             if seen.insert((v, write.start, write.end)) {

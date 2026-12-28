@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// A part a pattern binds out of a borrowed value stays borrowed when it is
+// rebound (#2314).
+//
+//     func f(v: Vec<Bag>) -> usize {
+//         let x = match v[0] { Bag(items, n) => items }
+//         return x.len()
+//     }
+//     // error[E0899]: cannot give away `items`
+//
+// Copying the part into `x`, or into the `match`'s value, counted as handing
+// it on. It is a second name for the same storage, as `let x = v[0].items` is,
+// so reading it is fine and nothing is freed for it. Handing it on later is
+// still refused (tests/compile_errors/pattern_part_rebound_handed_on.rk).
+
+struct Bag {
+    items: Vec<i64>
+    n: usize
+}
+
+enum Pocket {
+    Full(Vec<i64>)
+    Empty
+}
+
+@resource
+struct Guard {
+    id: i32
+    name: string
+}
+
+extend Guard {
+    func release(take self) -> i32 {
+        return self.id
+    }
+}
+
+enum Slot {
+    Held(Guard)
+    Free
+}
+
+extend Slot {
+    func close(take self) {
+        match self {
+            Held(g) => { g.release() }
+            Free => {}
+        }
+    }
+}
+
+func through_match(v: Vec<Bag>) -> usize {
+    let x = match v[0] {
+        Bag(items, n) => items
+    }
+    return x.len()
+}
+
+func through_let(v: Vec<Bag>) -> usize {
+    match v[0] {
+        Bag(items, n) => {
+            let y = items
+            return y.len()
+        }
+    }
+}
+
+func of_a_param(b: Bag) -> usize {
+    let x = match b {
+        Bag(items, n) => items
+    }
+    let y = x
+    return y.len()
+}
+
+// On one path `x` is the element's field, on the other a vector of its own,
+// which is freed.
+func or_fresh(v: Vec<Bag>) -> usize {
+    let x = match v[0] {
+        Bag(items, n) => if n > 2 { items } else { Vec.from([9, 9, 9, 9, 9]) }
+    }
+    return x.len()
+}
+
+func of_a_variant(p: Pocket) -> usize {
+    let x = match p {
+        Full(items) => items
+        Empty => Vec.from([1, 2])
+    }
+    return x.len()
+}
+
+// A borrowed resource's part, read under a new name, owes no consume here.
+func peek(s: Slot) -> i32 {
+    let g = match s {
+        Held(guard) => guard
+        Free => return 0
+    }
+    let h = g
+    return h.id + h.name.len().to<i32>()!
+}
+
+func bags(n: usize) -> Vec<Bag> {
+    mut v: Vec<Bag> = Vec.new()
+    v.push(Bag(items: Vec.from([1, 2, 3]), n: n))
+    return v
+}
+
+test "a part rebound by a match value is read in place" {
+    let v = bags(3)
+    assert through_match(v) == 3
+    assert through_let(v) == 3
+    assert v[0].items.len() == 3
+}
+
+test "a borrowed parameter's part rebound twice" {
+    let b = Bag(items: Vec.from([4, 5]), n: 2)
+    assert of_a_param(b) == 2
+    assert b.items.len() == 2
+}
+
+test "a branch value that is either the part or a fresh value" {
+    assert or_fresh(bags(3)) == 3
+    assert or_fresh(bags(1)) == 5
+    assert of_a_variant(Pocket.Full(Vec.from([4, 5, 6]))) == 3
+    assert of_a_variant(Pocket.Empty) == 2
+}
+
+test "a borrowed resource's part rebound and read" {
+    let s = Slot.Held(Guard(id: 4, name: "abcdefghij"))
+    ensure s.close()
+    assert peek(s) == 14
+}

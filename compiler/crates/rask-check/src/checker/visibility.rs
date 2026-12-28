@@ -109,6 +109,12 @@ impl TypeChecker {
     pub(super) fn validate_method_visibility(&mut self) {
         let calls = std::mem::take(&mut self.method_calls);
         for placed in &calls {
+            // A placeholder (`{b:debug}`, `{x}`) is the formatter calling the
+            // type's `debug` or `to_string` hook, like `b[i]` calling `index`:
+            // the author wrote it for formatting to reach, `public` or not.
+            if self.fmt_spec_calls.contains_key(&placed.call) {
+                continue;
+            }
             let Some(Callee::Method { recv, method, .. }) = self.call_targets.get(&placed.call) else {
                 continue;
             };

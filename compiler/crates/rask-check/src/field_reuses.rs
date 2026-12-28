@@ -381,7 +381,7 @@ fn calls_a_closure(typed: &TypedProgram, stmt: &Stmt) -> bool {
                         matches!(
                             sym.kind,
                             rask_resolve::SymbolKind::Variable { .. }
-                                | rask_resolve::SymbolKind::Constant
+                                | rask_resolve::SymbolKind::Constant { .. }
                                 | rask_resolve::SymbolKind::Parameter { .. }
                         )
                     });

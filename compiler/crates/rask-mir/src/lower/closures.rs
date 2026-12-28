@@ -387,12 +387,16 @@ impl<'a> MirLowerer<'a> {
                         }
                     },
                 };
-                let addr = self.builder.alloc_temp(MirType::Ptr);
+                // A `*func` value, typed as the slot it fills. As a bare
+                // `Ptr` it took the checker's type for the name, a Rask
+                // function value, and a tuple holding it was never released
+                // (#2429).
+                let addr = self.builder.alloc_temp(MirType::RawPtr);
                 self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
                     dst: addr,
                     rvalue: crate::MirRValue::FuncAddr(callee),
                 }));
-                Ok((MirOperand::Local(addr), MirType::Ptr))
+                Ok((MirOperand::Local(addr), MirType::RawPtr))
             }
             rask_ast::expr::ExprKind::Closure { params, ret_ty, body } => {
                 let free = self.collect_free_vars(body, params);

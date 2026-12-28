@@ -149,9 +149,12 @@ fn lower_then<R>(
         }
     }
 
-    functions.extend(
-        input.mono.render_thunks.iter().map(|t| rask_mir::lower::MirLowerer::lower_render_thunk(t, &ctx)),
-    );
+    for slot in &input.mono.written_slots {
+        match rask_mir::lower::MirLowerer::lower_written_slot(slot, &ctx) {
+            Ok(fns) => functions.extend(fns),
+            Err(e) => errors.push(format!("MIR lowering {}: {}", slot.symbol, e)),
+        }
+    }
 
     let main = input.mono.entries.get("main");
     for mono_fn in &input.mono.functions {
@@ -186,11 +189,11 @@ fn run_passes(
 ) -> Result<Lowered, Vec<String>> {
     // A `@bits` field shares its storage unit; its stores become
     // read-modify-write before anything reasons about them.
-    rask_mir::bitfields::expand_stores(&mut functions, &input.mono.struct_layouts);
+    let target = ctx.target();
+    rask_mir::bitfields::expand_stores(&mut functions, &input.mono.struct_layouts, target);
 
     // A captured scalar has to live in memory before SSA runs, or SSA builds
     // phis over a variable whose real home is a stack slot (#1038).
-    let target = ctx.target();
     // Which body each vtable slot can land in, for the passes that follow a
     // call through one to the body it reaches.
     let mut vtable_bodies = rask_mir::vtable_layout::VtableBodies::default();
@@ -282,7 +285,7 @@ fn run_passes(
             .collect());
     }
 
-    let const_inits = module_const_names(input.decls)
+    let const_inits = module_const_keys(input.decls, input.typed)
         .iter()
         .filter(|name| ctx.const_slot_types.borrow().contains_key(*name))
         .map(|name| ctx.const_init_fn(name))
@@ -786,12 +789,13 @@ fn mono_decls(mono: &MonoProgram, decls: &[Decl]) -> Vec<Decl> {
     all
 }
 
-/// Module-level constant names in declaration order — the order their init
-/// thunks have to run in, since a later const can read an earlier one.
-fn module_const_names(decls: &[Decl]) -> Vec<String> {
+/// Module-level constants' keys (`rask_mir::lower::const_key`) in
+/// declaration order — the order their init thunks have to run in, since a
+/// later const can read an earlier one.
+fn module_const_keys(decls: &[Decl], typed: &TypedProgram) -> Vec<String> {
     decls.iter()
         .filter_map(|d| match &d.kind {
-            DeclKind::Const(c) => Some(c.name.clone()),
+            DeclKind::Const(c) => Some(rask_mir::lower::const_key(&typed.link_symbols, d, c)),
             _ => None,
         })
         .collect()
@@ -937,7 +941,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 .iter()
                 .filter_map(|x| match x {
                     Finding::ViewStored { view, into: Owner::Variable(name), .. }
-                        if matches!(view.kind, rask_mir::ViewKind::Box) =>
+                        if matches!(view.kind, rask_mir::ViewKind::Box { .. }) =>
                     {
                         Some(name.clone())
                     }
@@ -1164,7 +1168,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         element: matches!(view.kind, ViewKind::Element { .. }),
                         path: match view.kind {
                             ViewKind::Element { holder, .. } => holder,
-                            ViewKind::Field | ViewKind::Box => view.path,
+                            ViewKind::Field | ViewKind::Box { .. } => view.path,
                         },
                     },
                     at,
@@ -1247,7 +1251,8 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         at,
                     )
                 }
-                Finding::ViewStored { view, into, at, .. } if matches!(view.kind, ViewKind::Box) => {
+                Finding::ViewStored { view, into, at, .. } if matches!(view.kind, ViewKind::Box { .. }) => {
+                    let takeable = matches!(view.kind, ViewKind::Box { takeable: true });
                     use rask_mir::check::views::Owner;
                     let (name, bound_at) = view.bound.unwrap_or((view.path.clone(), view.at));
                     let sink = match into {
@@ -1255,7 +1260,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         Owner::Variable(binding) => Some(binding),
                         _ => None,
                     };
-                    (K::GiveAwayHeldPart { name, from: view.path, bound_at, sink }, at)
+                    (K::GiveAwayHeldPart { name, from: view.path, bound_at, sink, takeable }, at)
                 }
                 Finding::EnsureNeedsMoved { name, needs, ensure_at, at } => {
                     use rask_mir::check::EnsureNeeds;
