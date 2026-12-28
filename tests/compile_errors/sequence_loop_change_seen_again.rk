@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
-// A `for` loop over a sequence may change what the sequence's closure reads
-// when the closure reads another field, or when the body leaves right after
-// the change (#2528). Each loop here is still wrong: the closure reads the
-// changed field, the body may ask for another item after the change, or the
-// sequence is walked again after the loop.
+// A `for` loop over a sequence may change a field the sequence's closure
+// doesn't read (#2528). Changing one it does read is wrong, and so is a
+// change followed by `break`: nothing makes a sequence stop when its body
+// answers `false`, and one that keeps going walks what the body changed.
+
+import sequence.Sequence
 
 struct St {
     n: i64,
@@ -19,25 +20,17 @@ func main() {
         w.n = 5
     }
 
-    mut seen: Vec<i64> = []
-    // ERROR: the body may go on to the next item after the change [E0868]
-    for x in xs.filter(|x| !seen.contains(x)) {
-        seen.push(x)
-        if x > 1 {
-            break
+    mut seen: Vec<string> = ["a", "b", "c"]
+    let s: Sequence<string> = |emit| {
+        for y in seen {
+            emit(y)
         }
     }
-
-    mut kept: Vec<i64> = []
-    let s = xs.filter(|x| !kept.contains(x))
-    // ERROR: `s` is walked again below, after `kept` changed [E0868]
+    // ERROR: `s` ignores `false` and walks `seen` after `clear` [E0868]
     for x in s {
-        kept.push(x)
+        seen.clear()
         break
     }
-    for x in s {
-        println("{x}")
-    }
 
-    println("{w.tag} {seen.len()} {kept.len()}")
+    println("{w.tag} {seen.len()}")
 }

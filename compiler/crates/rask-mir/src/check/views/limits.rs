@@ -488,36 +488,24 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
             // A closure call changes what the closure, or one it's handed
             // (a `for` body run by a sequence), writes. Those closures and
             // whatever carries them are the writers, not readers.
-            //
-            // Each part says whether a holder used only by this statement
-            // sees the change. A `for` body's write followed by `break` or
-            // `return` comes after the sequence's last step, so only a
-            // holder used again after the loop sees it.
             let mut writers: HashSet<LocalId> = HashSet::new();
             let called_closure = matches!(stmt.kind, MirStmtKind::ClosureCall { .. });
-            let parts: Vec<(super::Region, bool)> = match &stmt.kind {
+            let parts = match &stmt.kind {
                 MirStmtKind::ClosureCall { closure, args, .. } => {
                     let mut parts = Vec::new();
                     let called = std::iter::once(*closure).chain(args.iter().filter_map(crate::analysis::uses::operand_local));
                     for c in called.filter(|c| frame.closure_fn.contains_key(c)) {
                         let wrote = footprint(c).0;
-                        if wrote.is_empty() {
-                            continue;
-                        }
-                        writers.extend(super::exclusive::holders_of(frame, program, modes, c));
-                        if c == *closure {
-                            parts.extend(wrote.into_iter().map(|r| (r, true)));
-                        } else {
-                            let before_next = super::tasks::footprint_continuing(frame, program, c).0;
-                            parts.extend(before_next.iter().map(|r| (*r, true)));
-                            parts.extend(wrote.into_iter().filter(|r| !before_next.contains(r)).map(|r| (r, false)));
+                        if !wrote.is_empty() {
+                            writers.extend(super::exclusive::holders_of(frame, program, modes, c));
+                            parts.extend(wrote);
                         }
                     }
                     parts
                 }
-                _ => frame.changes(stmt, replaces, modes).into_iter().map(|r| (r, true)).collect(),
+                _ => frame.changes(stmt, replaces, modes),
             };
-            for (part, seen_here) in parts {
+            for part in parts {
                 let changed = part.root;
                 let live = &live_after[&b.id][si];
                 let here = crate::analysis::uses::stmt_uses(stmt);
@@ -525,7 +513,7 @@ pub(super) fn check(frame: &Frame, program: &super::Program, replaces: &super::R
                     **h != changed
                         && !writers.contains(h)
                         && !(called_closure && writes(**h, part))
-                        && (live.contains(h) || (seen_here && here.contains(h)))
+                        && (live.contains(h) || here.contains(h))
                         && lims.iter().any(|lim| lim.0 == changed && !lim.1 && reaches(lim, part))
                 });
                 let Some(first) = holders.next() else { continue };

@@ -422,7 +422,7 @@ fn unwind_glue(func: &MirFunction, ctx: &mut crate::transform::pass::PassContext
         span: rask_ast::Span::new(0, 0),
         inline_hint: false,
         param_modes: vec![rask_ast::ty::ParamMode::Borrow],
-        for_body: None,
+        item_mode_from_body: false,
     })
 }
 

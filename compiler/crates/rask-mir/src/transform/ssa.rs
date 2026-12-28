@@ -935,7 +935,7 @@ mod tests {
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
-            for_body: None,
+            item_mode_from_body: false,
         }
     }
 
@@ -1171,7 +1171,7 @@ mod tests {
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
-            for_body: None,
+            item_mode_from_body: false,
         };
         construct(&mut func);
 

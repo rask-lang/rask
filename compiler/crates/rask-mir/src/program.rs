@@ -144,7 +144,7 @@ mod tests {
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
-            for_body: None,
+            item_mode_from_body: false,
         });
         assert_eq!(prog.functions().len(), 1);
         assert_eq!(prog.functions()[0].name, "main");
@@ -230,7 +230,7 @@ mod tests {
             span: rask_ast::Span::new(0, 0),
             inline_hint: false,
             param_modes: Vec::new(),
-            for_body: None,
+            item_mode_from_body: false,
         });
         prog.functions_mut()[0].name = "bar".to_string();
         assert_eq!(prog.functions()[0].name, "bar");

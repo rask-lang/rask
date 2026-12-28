@@ -459,17 +459,6 @@ pub struct Owed {
     pub variants: Vec<(u64, bool)>,
 }
 
-/// A `for` loop's body run as a sequence's yield. It answers `false` on
-/// `break` and `return`, and the sequence then stops (type.sequence/SEQ3):
-/// nothing the sequence holds runs after that answer.
-#[derive(Debug, Clone, Copy)]
-pub struct ForBody {
-    /// Its item parameter (index 1) is lowered as Borrow, and whether the
-    /// body keeps the item is settled from the body once the program is
-    /// lowered (`callee_keeps::settle_loop_item_modes`).
-    pub item_mode_from_body: bool,
-}
-
 /// MIR function
 #[derive(Debug, Clone)]
 pub struct MirFunction {
@@ -652,8 +641,11 @@ pub struct MirFunction {
     /// frame holds for the call and hands back full. Empty for a function
     /// lowering didn't build from a declaration.
     pub param_modes: Vec<rask_ast::ty::ParamMode>,
-    /// A `for` loop's body lowered as the callback a sequence yields to.
-    pub for_body: Option<ForBody>,
+    /// A `for` loop's body lowered as the callback a sequence yields to. Its
+    /// item parameter (index 1) is lowered as Borrow, and whether the body
+    /// keeps the item is settled from the body once the program is lowered
+    /// (`callee_keeps::settle_loop_item_modes`).
+    pub item_mode_from_body: bool,
     /// The declaration this was lowered from, where a stack overflow in it
     /// is reported. `Span::new(0, 0)` for one lowering made up.
     pub span: rask_ast::Span,

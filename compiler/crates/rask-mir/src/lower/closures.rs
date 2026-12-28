@@ -1335,7 +1335,7 @@ impl<'a> MirLowerer<'a> {
         }));
 
         let mut yield_fn = yb.finish();
-        yield_fn.for_body = Some(crate::ForBody { item_mode_from_body: !counted_aggregate });
+        yield_fn.item_mode_from_body = !counted_aggregate;
         self.synthesized_functions.push(yield_fn);
 
         // Build the closure and hand it to the sequence.
