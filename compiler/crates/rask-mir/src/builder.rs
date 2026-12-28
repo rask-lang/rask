@@ -338,6 +338,14 @@ impl BlockBuilder {
         self.function.loop_items.push(item);
     }
 
+    /// `id` is an element still in its collection: a `for` loop's item, or
+    /// the binding of a hold (`for mutate s in v`, `with v[0] as s`).
+    pub fn in_collection(&self, id: LocalId) -> bool {
+        let f = &self.function;
+        f.loop_items.iter().any(|h| h.local == id)
+            || f.holds.iter().any(|h| h.binding.as_ref().is_some_and(|(l, _)| *l == id))
+    }
+
     /// `addr` is the address of the part of `root` that `path` indexes down to.
     pub fn note_part_addr(&mut self, addr: LocalId, root: LocalId, path: Vec<u32>) {
         self.function.part_addrs.insert(addr, (root, path));

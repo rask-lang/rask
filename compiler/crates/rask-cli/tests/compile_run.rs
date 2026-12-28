@@ -11723,3 +11723,15 @@ func main() {
         took,
     );
 }
+
+// #2411: `take` on an element still in its collection is refused (E0994), so
+// the E0956 fix offers it only for a field of a value the function owns or
+// mutates in place.
+#[test]
+fn take_hint_skips_collection_elements() {
+    let (failed, out) = compile_error_output("take_hint_skips_collection_elements.rk");
+    assert!(failed, "giving away a box its field still holds fails: {}", out);
+    assert_eq!(out.matches("`take ").count(), 1, "only the in-place field is offered `take`: {}", out);
+    assert!(out.contains("`take s.next`"), "the in-place field gets the hint: {}", out);
+    assert!(!out.contains("take v[0].next") && !out.contains("take v[…].next"), "an indexed element doesn't: {}", out);
+}

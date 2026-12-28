@@ -2668,14 +2668,22 @@ impl<'a> MirLowerer<'a> {
     /// The variable `place` starts from is one `take` may write through: a
     /// `mut` binding, or a `mutate` or `take` parameter. A `let`, a pattern's
     /// binding or a borrowing parameter refuses it (E0366).
+    ///
+    /// A path through a collection element (`v[0].next`, or `s.next` in
+    /// `for mutate s in v`) is not offered either: the ownership check
+    /// refuses giving away a part still in its collection (E0994), so the
+    /// hint would trade one error for another (#2411).
     fn root_is_writable(&self, place: &Expr) -> bool {
         use rask_resolve::SymbolKind as K;
         match &place.kind {
-            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => self.root_is_writable(object),
-            ExprKind::Ident(_) => matches!(
-                self.ctx.symbol_at(place.id).map(|s| &s.kind),
-                Some(K::Variable { mutable: true } | K::Parameter { is_take: true, .. } | K::Parameter { is_mutate: true, .. })
-            ),
+            ExprKind::Field { object, .. } => self.root_is_writable(object),
+            ExprKind::Ident(n) => {
+                !self.locals.get(n).is_some_and(|(l, _)| self.builder.in_collection(*l))
+                    && matches!(
+                        self.ctx.symbol_at(place.id).map(|s| &s.kind),
+                        Some(K::Variable { mutable: true } | K::Parameter { is_take: true, .. } | K::Parameter { is_mutate: true, .. })
+                    )
+            }
             _ => false,
         }
     }
@@ -2686,9 +2694,9 @@ impl<'a> MirLowerer<'a> {
         let Some((path, root)) = self.holder_place(holder) else { return };
         // `take` empties an optional slot. A binding that reads its box out of
         // another value (`Link(_, next)`) is a view, not a slot: `take next`
-        // is refused (E0366), so only a field or element is offered it, and
-        // only in a value this function may write.
-        let takeable = matches!(holder.kind, ExprKind::Field { .. } | ExprKind::Index { .. })
+        // is refused (E0366), so only a field is offered it, and only in a
+        // value this function may write.
+        let takeable = matches!(holder.kind, ExprKind::Field { .. })
             && self.ctx.lookup_raw_type(holder.id).is_some_and(|t| t.as_option().is_some())
             && self.root_is_writable(holder);
         let ty = ty.map(|t| self.ctx.type_defs.display_type_names(t).to_string()).unwrap_or_default();

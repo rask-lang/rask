@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Giving away a box an optional field still holds suggests `take` on the
+// field only where `take` works: not on an element still in its collection,
+// which would only trade E0956 for E0994 (#2411).
+import memory.Heap
+
+struct Step {
+    label: string
+    next: Heap<Step>?
+}
+
+func in_loop(mutate v: Vec<Step>) {
+    for mutate s in v {
+        if s.next? as n {
+            // ERROR: `s.next` still holds it [E0956]
+            drop(n)
+        }
+    }
+}
+
+func by_index(mutate v: Vec<Step>) {
+    if v[0].next? as n {
+        // ERROR: `v[0].next` still holds it [E0956]
+        drop(n)
+    }
+}
+
+func in_place(mutate s: Step) {
+    if s.next? as n {
+        // ERROR: `s.next` still holds it; `take s.next` empties it [E0956]
+        drop(n)
+    }
+}
