@@ -1934,7 +1934,7 @@ impl<'a> MirLowerer<'a> {
         let carried = self
             .viewing_local(scrutinee)
             .and_then(|t| self.builder.view(t))
-            .filter(|v| !matches!(v.kind, crate::ViewKind::Box))
+            .filter(|v| !matches!(v.kind, crate::ViewKind::Box { .. }))
             .cloned();
         // A payload is judged here out of a view or a `mutate` parameter;
         // out of a borrowed one the move check reports it (E0899).

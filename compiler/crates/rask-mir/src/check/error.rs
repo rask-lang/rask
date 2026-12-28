@@ -503,6 +503,8 @@ pub enum OwnershipErrorKind {
         /// The `? as` or pattern that bound it.
         bound_at: Span,
         sink: Option<String>,
+        /// `from` is an optional slot that `take` can empty.
+        takeable: bool,
     },
 
     /// The place a held part reads was given away, moved, replaced or

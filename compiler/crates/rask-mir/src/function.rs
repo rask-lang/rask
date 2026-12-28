@@ -239,8 +239,10 @@ pub enum ViewKind {
     Element { holder: String, lender: String },
     /// A box read back out of the aggregate that holds it (`s.next? as n`,
     /// `Cons(_, rest)`, mem.heap/HP3). The aggregate's release frees it, so
-    /// the name borrows it until its block ends.
-    Box,
+    /// the name borrows it until its block ends. `takeable` when the box
+    /// sits in an optional that `take` can empty (`s.next`); a payload of
+    /// an enum (`Cons(_, rest)`) has no empty state to leave behind.
+    Box { takeable: bool },
 }
 
 /// `let found = with rows[0] as r { r.tags.get(0) }`: the local the block's

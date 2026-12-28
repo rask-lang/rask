@@ -2570,7 +2570,7 @@ impl<'a> MirLowerer<'a> {
         };
         // `let m = n` with `n` a box view hands the box to `m`: a second
         // owner, which the check reports, not a second name for the view.
-        let view = self.builder.view(t).filter(|v| !matches!(v.kind, crate::ViewKind::Box)).cloned();
+        let view = self.builder.view(t).filter(|v| !matches!(v.kind, crate::ViewKind::Box { .. })).cloned();
         if let (Some(l), Some(mut view)) = (bound, view) {
             view.bound = Some((name.to_string(), at));
             view.mutable = mutable;
@@ -2590,7 +2590,7 @@ impl<'a> MirLowerer<'a> {
         let carried = self
             .viewing_local(init)
             .and_then(|t| self.builder.view(t))
-            .filter(|v| !matches!(v.kind, crate::ViewKind::Box))
+            .filter(|v| !matches!(v.kind, crate::ViewKind::Box { .. }))
             .cloned();
         if let Some(mut view) = carried {
             view.path = format!("{}.{}", view.path, seg);
@@ -2669,6 +2669,11 @@ impl<'a> MirLowerer<'a> {
     /// the holder's release frees it (mem.heap/HP3).
     pub(super) fn note_box_binding(&mut self, local: crate::LocalId, name: &str, holder: &Expr, ty: Option<&rask_types::Type>) {
         let Some((path, root)) = self.holder_place(holder) else { return };
+        // `take` empties an optional slot. A binding that reads its box out of
+        // another value (`Link(_, next)`) is a view, not a slot: `take next`
+        // is refused (E0366), so only a field or element is offered it.
+        let takeable = matches!(holder.kind, ExprKind::Field { .. } | ExprKind::Index { .. })
+            && self.ctx.lookup_raw_type(holder.id).is_some_and(|t| t.as_option().is_some());
         let ty = ty.map(|t| self.ctx.type_defs.display_type_names(t).to_string()).unwrap_or_default();
         self.builder.note_box_view(
             local,
@@ -2679,7 +2684,7 @@ impl<'a> MirLowerer<'a> {
                 at: holder.span,
                 bound: Some((name.to_string(), holder.span)),
                 mutable: false,
-                kind: crate::ViewKind::Box,
+                kind: crate::ViewKind::Box { takeable },
             },
         );
     }

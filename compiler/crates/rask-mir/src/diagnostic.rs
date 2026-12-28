@@ -1645,7 +1645,7 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 }
             }
 
-            GiveAwayHeldPart { name, from, bound_at, sink } => {
+            GiveAwayHeldPart { name, from, bound_at, sink, takeable } => {
                 let label = match sink {
                     Some(s) => format!("`{}` takes ownership, and `{}` is still in `{}`", s, name, from),
                     None => format!("this takes ownership, and `{}` is still in `{}`", name, from),
@@ -1657,11 +1657,20 @@ impl ToDiagnostic for crate::check::error::OwnershipError {
                 .with_code("E0956")
                 .with_primary(self.span, label)
                 .with_secondary(*bound_at, format!("`{}` reads the box where `{}` keeps it", name, from))
-                .with_fix(format!(
-                    "use `{}` where it is and let its owner free it; to move it out, \
-                     empty the slot first: `take {}`",
-                    name, from
-                ))
+                .with_fix(if *takeable {
+                    format!(
+                        "use `{}` where it is and let its owner free it; to move it out, \
+                         empty the slot first: `take {}`",
+                        name, from
+                    )
+                } else {
+                    format!(
+                        "use `{}` where it is and let its owner free it: a parameter that \
+                         borrows accepts it. Nothing moves a box out of the value that \
+                         holds it [mem.heap]",
+                        name
+                    )
+                })
                 .with_why(
                     "a box stored in a field belongs to what holds the field, and its \
                      release frees the box. Reading it back out with `? as` or a \

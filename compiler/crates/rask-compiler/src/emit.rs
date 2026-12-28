@@ -863,7 +863,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                 .iter()
                 .filter_map(|x| match x {
                     Finding::ViewStored { view, into: Owner::Variable(name), .. }
-                        if matches!(view.kind, rask_mir::ViewKind::Box) =>
+                        if matches!(view.kind, rask_mir::ViewKind::Box { .. }) =>
                     {
                         Some(name.clone())
                     }
@@ -1092,7 +1092,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         element: matches!(view.kind, ViewKind::Element { .. }),
                         path: match view.kind {
                             ViewKind::Element { holder, .. } => holder,
-                            ViewKind::Field | ViewKind::Box => view.path,
+                            ViewKind::Field | ViewKind::Box { .. } => view.path,
                         },
                     },
                     at,
@@ -1176,7 +1176,8 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         at,
                     )
                 }
-                Finding::ViewStored { view, into, at, .. } if matches!(view.kind, ViewKind::Box) => {
+                Finding::ViewStored { view, into, at, .. } if matches!(view.kind, ViewKind::Box { .. }) => {
+                    let takeable = matches!(view.kind, ViewKind::Box { takeable: true });
                     use rask_mir::check::views::Owner;
                     let (name, bound_at) = view.bound.unwrap_or((view.path.clone(), view.at));
                     let sink = match into {
@@ -1184,7 +1185,7 @@ pub fn check_ownership(input: &BackEnd) -> Result<Vec<Diagnostic>, Vec<String>> 
                         Owner::Variable(binding) => Some(binding),
                         _ => None,
                     };
-                    (K::GiveAwayHeldPart { name, from: view.path, bound_at, sink }, at)
+                    (K::GiveAwayHeldPart { name, from: view.path, bound_at, sink, takeable }, at)
                 }
                 Finding::EnsureNeedsMoved { name, needs, ensure_at, at } => {
                     use rask_mir::check::EnsureNeeds;
