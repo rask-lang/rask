@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+//
+// An optional read through a pointer is the optional that lies there. `p.n`
+// on an `n: i64?` came back present with the slot's address as its payload,
+// `*q` on a `*i64?` the same, and `take p.s` handed back an empty string
+// while emptying the slot (#2432).
+
+struct Step {
+    label: string
+    s: string?
+    n: i64?
+    v: Vec<string>?
+}
+
+test "a field read through a pointer" {
+    mut st = Step(label: "a", s: "s".to_uppercase(), n: 7, v: none)
+    let p = &st
+    assert unsafe (p.n ?? -1) == 7
+    assert unsafe (p.s ?? "-") == "S"
+    assert unsafe p.v is none
+}
+
+test "a deref of a pointer to an optional" {
+    mut o: i64? = 7
+    mut e: i64? = none
+    let q = &o
+    let r = &e
+    assert unsafe (*q ?? -1) == 7
+    assert unsafe (*r ?? -1) == -1
+}
+
+test "take through a pointer hands back what was there" {
+    mut iv: Vec<string> = Vec.new()
+    iv.push("x".to_uppercase())
+    mut st = Step(label: "a", s: "s".to_uppercase(), n: 7, v: iv)
+    mut p = &st
+    unsafe {
+        let t = take p.v
+        if t? as vs {
+            assert vs.len() == 1
+            assert vs[0] == "X"
+        } else {
+            assert false
+        }
+        let u = take p.s
+        assert (u ?? "-") == "S"
+        let m = take p.n
+        assert (m ?? -1) == 7
+    }
+    assert st.v is none
+    assert st.s is none
+    assert st.n is none
+    assert st.label == "a"
+}

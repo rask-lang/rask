@@ -3089,7 +3089,10 @@ impl<'a> MirLowerer<'a> {
                             other => self.ctx.type_to_mir(&other),
                         });
                     match pointee_mir_ty {
-                        Some(ty) if ty.passed_by_address() => (ty, MirRValue::Use(operand_op)),
+                        Some(ty) if ty.passed_by_address() => {
+                            let rvalue = self.aggregate_at(operand_op, &ty);
+                            (ty, rvalue)
+                        }
                         _ => (operand_ty.clone(), MirRValue::Deref(operand_op)),
                     }
                 }
@@ -8774,13 +8777,31 @@ impl<'a> MirLowerer<'a> {
         if ty.passed_by_address() {
             self.emit_pointer_check(&addr, false, rask_layout::size_of(&ty, self.ctx.target()) as i64);
             let dst = self.builder.alloc_temp(ty.clone());
-            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign {
-                dst,
-                rvalue: MirRValue::Use(addr),
-            }));
+            let rvalue = self.aggregate_at(addr, &ty);
+            self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Assign { dst, rvalue }));
             return Ok((MirOperand::Local(dst), ty));
         }
         Ok(self.emit_pointee_load(addr, ty))
+    }
+
+    /// The aggregate of type `ty` lying at `addr`, for an assignment to copy.
+    ///
+    /// `dst = addr` says that for a struct, but into an optional it says
+    /// "wrap this word": a plain value assigned to a `T?` is a present one,
+    /// and `assign_shapes` writes it as `Some(addr)`. Reading `p.n` on an
+    /// `n: i64?` came back present with the address as its payload, and
+    /// `take p.s` handed back an empty string (#2432). A field read at offset
+    /// zero is the copy-from-here form an optional destination keeps.
+    pub(crate) fn aggregate_at(&self, addr: MirOperand, ty: &MirType) -> MirRValue {
+        match ty {
+            MirType::Option(_) => MirRValue::Field {
+                base: addr,
+                field_index: 0,
+                byte_offset: Some(0),
+                access: FieldAccess::InPlace(rask_layout::size_of(ty, self.ctx.target())),
+            },
+            _ => MirRValue::Use(addr),
+        }
     }
 
     /// The pointee's own type, for a pointer to a number, a bool or a char.
