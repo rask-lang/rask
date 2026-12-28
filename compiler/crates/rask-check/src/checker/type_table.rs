@@ -2640,6 +2640,21 @@ impl TypeTable {
         self.uncloneable_handle_in(ty, true, &mut Vec::new(), 0)
     }
 
+    /// A `clone` the type wrote itself, shaped the way a holder's clone calls
+    /// it: `func clone(self) -> Self`. One that takes or mutates `self`,
+    /// wants more arguments or returns something else isn't the copy a
+    /// holder makes, so the type's fields still decide.
+    fn is_own_clone(&self, m: &rask_types::MethodSig, id: TypeId) -> bool {
+        let returns_self = match &m.ret {
+            Type::Named(r) | Type::Generic { base: r, .. } => *r == id,
+            _ => false,
+        };
+        m.origin == rask_types::MethodOrigin::Declared
+            && m.self_param == rask_types::SelfParam::Value
+            && m.params.is_empty()
+            && returns_self
+    }
+
     /// `depth` counts the generic instances between `ty` and the one the walk
     /// started at. A struct that holds itself at a bigger type behind a `Vec`
     /// (`n: Vec<Grow<(T, T)>>`) has a new instance at every step, which `seen`
@@ -2694,10 +2709,7 @@ impl TypeTable {
                 GenericArg::Type(t) => self.uncloneable_handle_in(t, false, seen, depth + 1),
             });
         }
-        if written
-            && crate::reflect::instance_method(self, ty, "clone")
-                .is_some_and(|m| m.origin == rask_types::MethodOrigin::Declared)
-        {
+        if written && crate::reflect::instance_method(self, ty, "clone").is_some_and(|m| self.is_own_clone(m, id)) {
             return None;
         }
         if seen.iter().any(|(i, a)| *i == id && a.as_slice() == args) {
