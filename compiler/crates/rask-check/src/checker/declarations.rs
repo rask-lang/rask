@@ -3398,7 +3398,14 @@ impl TypeChecker {
                         rask_types::GenericArg::Type(t) => self.type_has_method_in(t, method, params),
                     })
             }
-            Type::UnresolvedGeneric { name, args } if method == "clone" => {
+            // Any other method of a generic type: what its declaration has for
+            // this instance. `Set<T>`'s `eq` lives in `extend Set<T> where T:
+            // Equal`, so a `Set<i64>` has one. Answering `false` for every
+            // generic but `Vec` left a tuple or optional holding a `Set` or
+            // `Map` comparing their handles' bytes, and a struct holding one
+            // with no `eq` at all (#2453).
+            Type::Generic { base, args } => self.generic_has_method(*base, args, method, params),
+            Type::UnresolvedGeneric { name, args } => {
                 match self.types.get_type_id(name) {
                     Some(base) => self.type_has_method_in(
                         &Type::Generic { base, args: args.clone() },
@@ -3415,6 +3422,53 @@ impl TypeChecker {
             Type::Fn { .. } => method == "clone",
             _ => false,
         }
+    }
+
+    /// Whether `base<args>` has `method`. A written one is there when the
+    /// instance meets its block's `where` clause; a checker-supplied one
+    /// (derived or structural) works through the fields, so each argument
+    /// has to have it too.
+    fn generic_has_method(
+        &self,
+        base: rask_types::TypeId,
+        args: &[rask_types::GenericArg],
+        method: &str,
+        params: &[String],
+    ) -> bool {
+        let Some(def @ (TypeDef::Struct { methods, type_params, .. } | TypeDef::Enum { methods, type_params, .. })) =
+            self.types.get(base)
+        else {
+            return false;
+        };
+        let args_have = || {
+            args.iter().all(|a| match a {
+                rask_types::GenericArg::Type(t) => self.type_has_method_in(t, method, params),
+            })
+        };
+        let family = if Self::is_ordering_method(method) { "compare" } else { method };
+        let written: Vec<&rask_types::MethodSig> = methods
+            .iter()
+            .filter(|m| m.name == method && m.origin == rask_types::MethodOrigin::Declared)
+            .collect();
+        if written.is_empty() {
+            // A runtime handle (`Map`, `Rack`) has no fields to derive from:
+            // only what it writes, it has.
+            if def.runtime_handle().is_some() {
+                return false;
+            }
+            let supplied = methods.iter().any(|m| m.name == method) || self.derive_assumed.contains(&(base, family));
+            return supplied && args_have();
+        }
+        let subst = Self::build_type_param_subst(type_params, args);
+        written.iter().any(|sig| {
+            sig.owner_bounds.iter().all(|(param, bounds)| {
+                subst.get(param.as_str()).is_none_or(|t| {
+                    bounds.iter().all(|b| {
+                        crate::InterfaceChecker::new(&self.types).check_satisfies(t, b, rask_ast::Span::new(0, 0)).is_ok()
+                    })
+                })
+            })
+        })
     }
 
     // ------------------------------------------------------------------------
