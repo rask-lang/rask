@@ -45,6 +45,61 @@ impl<'a> MirLowerer<'a> {
         self.wrap_fn_value(&native, sig, modes)
     }
 
+    /// `Shape.Circle` named without a call: a function that builds the
+    /// variant from its arguments, handed back as a closure the way a named
+    /// function is. `None` unless the checker typed the path as a function
+    /// returning an enum with that variant.
+    pub(super) fn lower_variant_fn_value(&mut self, expr: &Expr, variant: &str) -> Option<TypedOperand> {
+        let rask_types::Type::Fn { params, ret } = self.ctx.lookup_raw_type(expr.id)?.into_owned() else {
+            return None;
+        };
+        let (idx, layout) = self.ctx.enum_of(&ret)?;
+        let enum_ty = MirType::Enum(crate::types::EnumLayoutId::new(idx, layout.size, layout.align));
+        let v = layout.variants.iter().find(|v| v.name == variant)?;
+        let (tag, tag_offset, tag_bytes) = (v.tag as i64, layout.tag_offset, layout.tag_bytes());
+        let (payload_offset, fields) = (v.payload_offset, v.fields.clone());
+
+        let wrapper_name = format!("{}__variant_{}", self.parent_name, self.closure_counter);
+        self.closure_counter += 1;
+        let mut wb = BlockBuilder::new(wrapper_name.clone(), enum_ty.clone());
+        wb.add_param("__env".to_string(), MirType::Ptr, rask_ast::ty::ParamMode::Borrow);
+        let args: Vec<(MirOperand, MirType)> = params
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let ty = self.ctx.type_to_mir(&p.ty);
+                (MirOperand::Local(wb.add_param(format!("__a{}", i), ty.clone(), p.mode)), ty)
+            })
+            .collect();
+        let saved = std::mem::replace(&mut self.builder, wb);
+        let result = self.fresh_aggregate(enum_ty.clone());
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::Store {
+            addr: result,
+            offset: tag_offset,
+            value: MirOperand::Constant(crate::MirConst::Int(tag)),
+            store_size: tag_bytes,
+            field: None,
+        }));
+        for (i, (val, ty)) in args.into_iter().enumerate() {
+            self.store_variant_operand(result, payload_offset, &fields, i, val, &ty);
+        }
+        self.builder.terminate(MirTerminator::dummy(MirTerminatorKind::Return {
+            value: Some(MirOperand::Local(result)),
+        }));
+        let wb = std::mem::replace(&mut self.builder, saved);
+        self.synthesized_functions.push(wb.finish());
+
+        let closure = self.builder.alloc_temp(MirType::FuncPtr(crate::types::SignatureId(0)));
+        self.builder.push_stmt(MirStmt::dummy(MirStmtKind::ClosureCreate {
+            dst: closure,
+            func_name: wrapper_name,
+            captures: Vec::new(),
+            heap: false,
+            task_bound: false,
+        }));
+        Some((MirOperand::Local(closure), MirType::Ptr))
+    }
+
     pub(super) fn lower_fn_as_value(
         &mut self,
         name: &str,

@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Compile Error: a method's `mutate` parameter checked at the call site
+//
+// A free function's `mutate` parameter needs `mutate x` at the call and a
+// binding the caller may write. A method, or a static or module function
+// called through a dot, got neither check: `Foo.bump(k)` with a `let k`
+// compiled and the callee wrote to `k` anyway (#2338).
+
+struct Counter {}
+
+extend Counter {
+    func bump(mutate n: i64) {
+        n += 1
+    }
+
+    func up(self, mutate n: i64) {
+        n += 1
+    }
+
+    func read(self, n: i64) -> i64 {
+        return n
+    }
+}
+
+func unmarked() {
+    mut k = 1
+    Counter.bump(k)                      // ERROR: E0373
+    let c = Counter()
+    c.up(k)                              // ERROR: E0373
+}
+
+func not_writable() {
+    let k = 1
+    Counter.bump(mutate k)               // ERROR: E0302
+}
+
+func marked_a_borrow() {
+    mut k = 1
+    let c = Counter()
+    c.read(mutate k)                     // ERROR: E0306
+}
+
+// Fine: marked, and a binding the caller may write.
+func fine() {
+    mut k = 1
+    Counter.bump(mutate k)
+    let c = Counter()
+    c.up(mutate k)
+    println(c.read(k))
+}
+
+func main() {}

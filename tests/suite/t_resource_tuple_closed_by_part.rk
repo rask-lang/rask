@@ -19,8 +19,8 @@ extend Conn {
 func run() -> Vec<i64> {
     mut log: Vec<i64> = Vec.new()
     let t = (Conn(id: 1), Conn(id: 2))
-    t.0.close(log)
-    t.1.close(log)
+    t.0.close(mutate log)
+    t.1.close(mutate log)
     return log
 }
 

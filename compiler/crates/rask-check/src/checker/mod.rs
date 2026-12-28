@@ -582,6 +582,12 @@ pub struct TypeChecker {
     /// through a `Handle`/`Link` bound by optional narrowing is recognised for
     /// what it is instead of being reported as mutating a `let`.
     pub(super) pending_mutations: Vec<PendingMutation>,
+    /// A method call's arguments, kept until the method resolves: its
+    /// parameters' modes say which need a `mutate` marker and a writable
+    /// place (#2338). Judged in `validate_method_arg_markers`.
+    pub(super) pending_method_args: Vec<check_expr::PendingMethodArgs>,
+    /// A resolved method call's parameters, in declaration order.
+    pub(super) method_call_params: HashMap<NodeId, Vec<check_expr::CallParam>>,
     /// `x.method()` where `method` looked like `mutate self` but the receiver
     /// was still a type variable. Judged in `validate_pending_mutations`, where
     /// the receiver has a real type to answer from instead of the union of
@@ -958,6 +964,8 @@ impl TypeChecker {
             struct_shorthand_patterns: std::collections::HashSet::new(),
             misshapen_patterns: std::collections::HashSet::new(),
             arg_places: HashMap::new(),
+            pending_method_args: Vec::new(),
+            method_call_params: HashMap::new(),
             call_modes: HashMap::new(),
             arg_hoists: HashMap::new(),
             pending_result_validations: Vec::new(),
@@ -1097,6 +1105,7 @@ impl TypeChecker {
         // K for Map) BEFORE literal defaults land, so a
         // literal index can adapt to an integer Map key instead of forcing i32.
         self.validate_pending_index();
+        self.validate_method_arg_markers();
         self.validate_pending_mutations();
 
         // ER3a: verify no `T or E` in a callee's signature collapsed to `E or E`
