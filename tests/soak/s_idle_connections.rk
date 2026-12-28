@@ -20,16 +20,20 @@ func main() {
             println("listen failed")
             return
         }
+        ensure listener.close()
         let addr = listener.local_addr()
         let n = 100
 
         let server = spawn {
+            ensure listener.close()
             mut handlers = Handles<i64>.new()
             ensure handlers.detach()
             mut i = 0
             while i < n {
                 mut conn = listener.accept() catch e => { return -1 }
+                ensure conn.close()
                 handlers.add(spawn {
+                    ensure conn.close()
                     let text = conn.read_text() catch e => { return -1 }
                     return text.len().wrap<i64>()
                 })
@@ -51,6 +55,7 @@ func main() {
         while k < n {
             clients.add(spawn {
                 mut conn = net.tcp_connect(addr) catch e => { return -1 }
+                ensure conn.close()
                 let _ = time.sleep(Duration.millis(50))
                 conn.write_text("hello") catch e => { return -1 }
                 let _ = conn.close()

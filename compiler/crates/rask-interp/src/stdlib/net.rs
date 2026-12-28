@@ -545,7 +545,13 @@ impl Interpreter {
                     Err(e) => Ok(make_result_err(&e.to_string())),
                 }
             }
-            "clone" => Ok(Value::TcpListener(Arc::clone(listener))),
+            // Each clone is its own handle on the socket (net/N9), so closing
+            // one leaves the other open. A failed duplicate (out of
+            // descriptors) is a closed handle, as on native.
+            "clone" => {
+                let dup = listener.lock().unwrap().as_ref().and_then(|s| s.try_clone().ok());
+                Ok(Value::TcpListener(Arc::new(Mutex::new(dup.map_or(Socket::Closed, Socket::Open)))))
+            }
             _ => Err(RuntimeError::NoSuchMethod {
                 ty: "TcpListener".to_string(),
                 method: method.to_string(),
@@ -639,7 +645,13 @@ impl Interpreter {
                 let _ = stream.lock().unwrap().take();
                 Ok(make_result_ok(Value::Unit))
             }
-            "clone" => Ok(Value::TcpConnection(Arc::clone(stream))),
+            // Each clone is its own handle on the socket (net/N9), so closing
+            // one leaves the other open. A failed duplicate (out of
+            // descriptors) is a closed handle, as on native.
+            "clone" => {
+                let dup = stream.lock().unwrap().as_ref().and_then(|s| s.try_clone().ok());
+                Ok(Value::TcpConnection(Arc::new(Mutex::new(dup.map_or(Socket::Closed, Socket::Open)))))
+            }
             _ => Err(RuntimeError::NoSuchMethod {
                 ty: "TcpConnection".to_string(),
                 method: method.to_string(),

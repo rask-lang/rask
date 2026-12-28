@@ -153,6 +153,7 @@ func process(input: string) -> Result or Error {        // ghost: [pure]
 func run_server() -> void or Error {                      // ghost: [blocks, async]
     using Multitasking {
         let listener = try TcpListener.bind("0.0.0.0:8080")
+        ensure listener.close()
         loop {
             let conn = try listener.accept()          // ← blocks
             spawn { handle(conn) }.detach()         // ← Async
