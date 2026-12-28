@@ -979,7 +979,7 @@ impl<'a> MirLowerer<'a> {
             }
 
             StmtKind::Assign { target, value, .. } => {
-                let reuses_old = self.ctx.field_reuses.contains(&stmt.id);
+                let reuses_old = self.ctx.field_reuses.contains(&stmt.id) || self.take_writes.contains(&stmt.id);
                 // mem.owned/OW3: `*p = v` writes through a borrow of a
                 // transparent `Owned`, so it names the same place as `p = v`.
                 // Left as a Deref target it matched no arm below and the store
@@ -2629,7 +2629,7 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// A place this frame can see, rendered for a message, with the variable
-    /// it starts from: `s.next`, `(*first).next`, `xs[…]`, `*l`. `None` for
+    /// it starts from: `s.next`, `(*first).next`, `xs[0]`, `*l`. `None` for
     /// anything else, such as a call's result, which nothing goes on holding.
     pub(super) fn holder_place(&self, expr: &Expr) -> Option<(String, String)> {
         match &expr.kind {
@@ -2641,9 +2641,16 @@ impl<'a> MirLowerer<'a> {
                     _ => (format!("{place}.{field}"), root),
                 })
             }
-            ExprKind::Index { object, .. } => {
+            ExprKind::Index { object, index } => {
                 let (place, root) = self.holder_place(object)?;
-                Some((format!("{place}[…]"), root))
+                // A literal or a name reads back as written; anything longer
+                // would be a hint the user can't paste.
+                let at = match &index.kind {
+                    ExprKind::Int(n, _) => n.to_string(),
+                    ExprKind::Ident(i) => i.clone(),
+                    _ => "…".to_string(),
+                };
+                Some((format!("{place}[{at}]"), root))
             }
             ExprKind::Unary { op: UnaryOp::Deref, operand } => {
                 let (place, root) = self.holder_place(operand)?;
@@ -2666,24 +2673,20 @@ impl<'a> MirLowerer<'a> {
     }
 
     /// The variable `place` starts from is one `take` may write through: a
-    /// `mut` binding, or a `mutate` or `take` parameter. A `let`, a pattern's
-    /// binding or a borrowing parameter refuses it (E0366).
-    ///
-    /// A path through a collection element (`v[0].next`, or `s.next` where
-    /// `s` names storage a collection or box owns: `for mutate s in v`,
-    /// `with a[0] as s`) is not offered either: giving away a part still in
-    /// its collection is refused (E0994), and where it isn't, writing `none`
-    /// back frees what the taker now owns (#2411).
+    /// `mut` binding, a `mutate` or `take` parameter, or a name for storage
+    /// a collection holds that the frame may write (`for mutate s in v`,
+    /// `with a[0] as s`). A `let`, a pattern's binding or a borrowing
+    /// parameter refuses it (E0366). Through an element (`v[0].next`), the
+    /// collection's variable decides.
     fn root_is_writable(&self, place: &Expr) -> bool {
         use rask_resolve::SymbolKind as K;
         match &place.kind {
-            ExprKind::Field { object, .. } => self.root_is_writable(object),
+            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => self.root_is_writable(object),
             ExprKind::Ident(n) => {
-                !self.locals.get(n).is_some_and(|(l, _)| self.placed_locals.contains_key(l))
-                    && matches!(
-                        self.ctx.symbol_at(place.id).map(|s| &s.kind),
-                        Some(K::Variable { mutable: true } | K::Parameter { is_take: true, .. } | K::Parameter { is_mutate: true, .. })
-                    )
+                matches!(
+                    self.ctx.symbol_at(place.id).map(|s| &s.kind),
+                    Some(K::Variable { mutable: true } | K::Parameter { is_take: true, .. } | K::Parameter { is_mutate: true, .. })
+                )
             }
             _ => false,
         }

@@ -170,8 +170,9 @@ pub(crate) fn lender(func: &MirFunction, l: LocalId, handing_on: bool) -> Option
 pub enum Holder {
     /// Inside `root`, which `lender` only lent this frame.
     Lent { root: String, lender: Lender },
-    /// An element of `container`, which still holds it.
-    Element { container: String, kind: crate::check::error::Holds },
+    /// An element of `container`, which still holds it. `slot`: the part
+    /// is an optional, which `take` can empty where it sits.
+    Element { container: String, kind: crate::check::error::Holds, slot: bool },
     /// A node of a rack, reached through link `link`.
     Node { link: String },
 }
@@ -2063,6 +2064,11 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
     // isn't the part.
     let payload_of = |dst: LocalId, rvalue: &MirRValue| -> Option<LocalId> {
         let MirRValue::Field { base: MirOperand::Local(b), .. } = rvalue else { return None };
+        // `take v[0].next` leaves `none` in the slot, so the payload it read
+        // belongs to this frame, whoever holds the slot (OPT32).
+        if func.taking_temps.contains(b) {
+            return None;
+        }
         match func.local_ty(*b) {
             Some(MirType::Option(_)) => Some(*b),
             Some(MirType::Result { ok, .. }) if func.local_ty(dst) == Some(&**ok) => Some(*b),
@@ -2156,7 +2162,8 @@ fn lent_parts(func: &MirFunction, modes: &Modes) -> Vec<Finding> {
                     let root = held.map(|c| frame.root.get(&c).copied().unwrap_or(c));
                     let container = root.map(|c| frame.name_of(c)).unwrap_or_default();
                     let kind = crate::check::error::Holds::of(root.and_then(|c| func.local_ty(c)));
-                    return Some((path, Holder::Element { container, kind }, cur, None));
+                    let slot = unwrapped && matches!(func.local_ty(part), Some(MirType::Option(_)));
+                    return Some((path, Holder::Element { container, kind, slot }, cur, None));
                 }
                 _ => match copied_from(cur) {
                     Some(b) => cur = b,

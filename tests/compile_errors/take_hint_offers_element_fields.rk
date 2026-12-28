@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: (MIT OR Apache-2.0)
 // Giving away a box an optional field still holds suggests `take` on the
-// field only where `take` works: not on an element still in its collection
-// or array (#2411).
+// field, wherever the frame may write it: a `mutate` parameter, or an
+// element of a collection it may change (#2411).
 import memory.Heap
 
 struct Step {
@@ -12,7 +12,7 @@ struct Step {
 func in_loop(mutate v: Vec<Step>) {
     for mutate s in v {
         if s.next? as n {
-            // ERROR: `s.next` still holds it [E0956]
+            // ERROR: `s.next` still holds it; `take s.next` empties it [E0956]
             drop(n)
         }
     }
@@ -20,7 +20,7 @@ func in_loop(mutate v: Vec<Step>) {
 
 func by_index(mutate v: Vec<Step>) {
     if v[0].next? as n {
-        // ERROR: `v[0].next` still holds it [E0956]
+        // ERROR: `v[0].next` still holds it; `take v[0].next` empties it [E0956]
         drop(n)
     }
 }
@@ -28,7 +28,7 @@ func by_index(mutate v: Vec<Step>) {
 func in_map(mutate m: Map<string, Step>) {
     for mutate (k, s) in m {
         if s.next? as n {
-            // ERROR: `s.next` still holds it [E0956]
+            // ERROR: `s.next` still holds it; `take s.next` empties it [E0956]
             drop(n)
         }
     }
@@ -37,7 +37,7 @@ func in_map(mutate m: Map<string, Step>) {
 func in_array(mutate a: [Step; 2]) {
     with a[0] as s {
         if s.next? as n {
-            // ERROR: `s.next` still holds it [E0956]
+            // ERROR: `s.next` still holds it; `take s.next` empties it [E0956]
             drop(n)
         }
     }
@@ -46,6 +46,13 @@ func in_array(mutate a: [Step; 2]) {
 func in_place(mutate s: Step) {
     if s.next? as n {
         // ERROR: `s.next` still holds it; `take s.next` empties it [E0956]
+        drop(n)
+    }
+}
+
+func borrowed(v: Vec<Step>) {
+    if v[0].next? as n {
+        // ERROR: `v[0].next` still holds it, and `v` is only borrowed [E0956]
         drop(n)
     }
 }

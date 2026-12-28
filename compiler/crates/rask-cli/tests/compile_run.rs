@@ -11777,14 +11777,19 @@ func main() {
     );
 }
 
-// #2411: `take` on an element still in its collection is refused (E0994), so
-// the E0956 fix offers it only for a field of a value the function owns or
-// mutates in place.
+// #2411: `take v[0].next` empties the slot and hands the box over, so the
+// E0956 fix offers it for an element's field too, but not through a
+// borrowed collection.
 #[test]
-fn take_hint_skips_collection_elements() {
-    let (failed, out) = compile_error_output("take_hint_skips_collection_elements.rk");
+fn take_hint_offers_element_fields() {
+    let (failed, out) = compile_error_output("take_hint_offers_element_fields.rk");
     assert!(failed, "giving away a box its field still holds fails: {}", out);
-    assert_eq!(out.matches("`take ").count(), 1, "only the in-place field is offered `take`: {}", out);
-    assert!(out.contains("`take s.next`"), "the in-place field gets the hint: {}", out);
-    assert!(!out.contains("take v[0].next") && !out.contains("take v[…].next"), "an indexed element doesn't: {}", out);
+    assert!(out.contains("the slot first: `take v[0].next`"), "an element of a `mutate` Vec gets the hint: {}", out);
+    assert!(out.contains("the slot first: `take s.next`"), "a loop or `with` binding gets the hint: {}", out);
+    assert_eq!(
+        out.matches("the slot first: `take ").count(),
+        5,
+        "every writable place is offered `take`, the borrowed `v` isn't: {}",
+        out
+    );
 }

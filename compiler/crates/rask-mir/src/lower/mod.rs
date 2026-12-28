@@ -2634,6 +2634,10 @@ pub struct MirLowerer<'a> {
     synthesized_functions: Vec<MirFunction>,
     /// Counter for generating unique closure function names
     closure_counter: u32,
+    /// The `none` writes that end a `take` (`take v[0].next`), by the take's
+    /// node id. The payload already went to the taken value, so the write
+    /// releases nothing: releasing the old value freed what the taker holds.
+    take_writes: std::collections::HashSet<NodeId>,
     /// The structs and enums whose json encoder is being written inline right
     /// now, and those written as a function of their own because they hold
     /// themselves (`Tree { kids: Vec<Tree> }`), with that function's name.
@@ -5386,6 +5390,7 @@ impl<'a> MirLowerer<'a> {
             ctx,
             synthesized_functions: Vec::new(),
             closure_counter: 0,
+            take_writes: Default::default(),
             json_encoding: Vec::new(),
             json_shapes_building: Vec::new(),
             json_encoders: Vec::new(),

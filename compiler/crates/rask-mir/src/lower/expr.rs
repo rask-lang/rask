@@ -5355,7 +5355,20 @@ impl<'a> MirLowerer<'a> {
     }
 
     fn lower_take(&mut self, expr: &Expr, place: &Expr) -> Result<TypedOperand, LoweringError> {
-            let (val, ty) = self.lower_expr(place)?;
+            // A field's bytes are moved out and its slot zeroed, as `let old =
+            // self.f` ahead of a refill does: what comes back is this frame's
+            // wherever the field sits. Read as a plain field, a field of an
+            // element (`take v[0].next`) was a view of the element, and the
+            // taken value was released by nobody (#2411).
+            let (val, ty) = if matches!(place.kind, ExprKind::Field { .. }) && !self.through_pointer(place) {
+                let (val, ty) = self.lower_field_move_out(place, true)?;
+                match (ty, self.ctx.lookup_raw_type(place.id)) {
+                    (MirType::Ptr, Some(t)) => (val, self.ctx.type_to_mir(&t)),
+                    (ty, _) => (val, ty),
+                }
+            } else {
+                self.lower_expr(place)?
+            };
             if let (ExprKind::Field { .. }, MirOperand::Local(l)) = (&place.kind, &val) {
                 self.builder.note_taking_temp(*l);
             }
@@ -5406,6 +5419,10 @@ impl<'a> MirLowerer<'a> {
             self.builder.switch_to_block(merge_block);
             // The `none` carries the place's own node id so it picks up the
             // slot's option layout (niche or tagged) instead of guessing.
+            // The write releases nothing: the payload is `taken`'s now.
+            // Released, `take v[0].next` freed the box the taker then freed
+            // again (#2411).
+            self.take_writes.insert(expr.id);
             let absent = Expr {
                 id: place.id,
                 kind: ExprKind::None,
