@@ -379,6 +379,7 @@ fn unwind_glue(func: &MirFunction, ctx: &mut crate::transform::pass::PassContext
         views: Default::default(),
         with_values: Default::default(),
         holds: Default::default(),
+        lent_entries: Default::default(),
         loop_items: Default::default(),
         part_addrs: Default::default(),
         parts: Default::default(),

@@ -529,7 +529,8 @@ int64_t rask_map_holds_struct_links(RaskMap *m) {
     if (!m->links) {
         m->links = 1;
         for (int64_t i = 0; m->val_strs.offsets && i < m->val_strs.count; i++) {
-            if (((uint32_t)m->val_strs.offsets[i] >> RASK_OWNED_KIND_SHIFT) == RASK_OWNED_LINK) {
+            uint32_t kind = (uint32_t)m->val_strs.offsets[i] >> RASK_OWNED_KIND_SHIFT;
+            if (kind == RASK_OWNED_LINK || kind == RASK_OWNED_REQUIRED_LINK) {
                 m->links = 2;
             }
         }
@@ -832,19 +833,21 @@ RaskMap *rask_map_clone(const RaskMap *m) {
 // The index-maintenance move a database makes when a row goes away — the entry
 // leaves, it does not become a `none` under a live key. The key goes with it,
 // so what it owns is released.
-int64_t rask_map_drop_link_values(RaskMap *m, int (*drop)(void *value, void *ctx), void *ctx) {
-    map_check_no_borrows(m, "drop_link_values");
-    if (!m || m->val_size != (int64_t)sizeof(void *)) return 0;
+int64_t rask_map_drop_where(RaskMap *m, int (*drop)(char *value, void *ctx), void *ctx) {
+    map_check_no_borrows(m, "drop_where");
+    if (!m || !m->states) return 0;
     int64_t dropped = 0;
     for (int64_t i = 0; i < m->cap; i++) {
         if (m->states[i] != MAP_OCCUPIED) continue;
-        void *v;
-        memcpy(&v, m->vals + i * m->val_size, sizeof(v));
-        if (!drop(v, ctx)) continue;
-        rask_owned_release_all(m->keys + i * m->key_size, m->key_strs.offsets, m->key_strs.count);
+        char *value = m->vals + i * m->val_size;
+        if (!drop(value, ctx)) continue;
+        // Out of the map before its links are counted back, as in `clear`.
         m->states[i] = MAP_TOMBSTONE;
         m->len--;
         m->tombstones++;
+        if (m->link_edges) rask_link_entry_gone(m, value);
+        rask_owned_release_all(m->keys + i * m->key_size, m->key_strs.offsets, m->key_strs.count);
+        rask_owned_release_all(value, m->val_strs.offsets, m->val_strs.count);
         dropped++;
     }
     return dropped;

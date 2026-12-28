@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// `links[0].n = 8` with `links` a vector of links writes the node's field.
+// The store treated the link as if the node sat inline in the element, so it
+// wrote 8 over the link's own bytes and the node kept its old value (#2293).
+
+import memory.Rack
+import memory.Link
+
+struct Slot {
+    n: i64
+    inner: Inner
+}
+
+struct Inner {
+    k: i64
+}
+
+func main() {}
+
+test "a field of a node reached through a vector of links" {
+    mut r: Rack<Slot> = Rack.new()
+    let a = r.insert(Slot(n: 1, inner: Inner(k: 0)))
+    let b = r.insert(Slot(n: 2, inner: Inner(k: 0)))
+    mut links: Vec<Link<Slot>> = Vec.new()
+    links.push(a)
+    links.push(b)
+    links[1].n = 8
+    links[0].inner.k = 5
+    assert a.n == 1
+    assert b.n == 8
+    assert a.inner.k == 5
+    assert links[0] == a
+}
+
+test "through a map of links" {
+    mut r: Rack<Slot> = Rack.new()
+    let a = r.insert(Slot(n: 1, inner: Inner(k: 0)))
+    mut m: Map<i64, Link<Slot>> = Map.new()
+    m.insert(7, a)
+    m[7].n = 9
+    assert a.n == 9
+}
+
+test "through a link field of an element" {
+    mut r: Rack<Slot> = Rack.new()
+    let a = r.insert(Slot(n: 1, inner: Inner(k: 0)))
+    mut v: Vec<(i64, Link<Slot>)> = Vec.new()
+    v.push((3, a))
+    v[0].1.n = 4
+    assert a.n == 4
+    assert v[0].0 == 3
+}
