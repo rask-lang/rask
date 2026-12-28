@@ -699,12 +699,8 @@ int64_t rask_handle_join(void *h, int64_t *value_out, RaskStr *msg_out) {
     return outcome;
 }
 
-// CN1: raise the flag, then wait. What the body returned is the answer, even
-// if it stopped early because it was asked to: it may be holding a value only
-// the caller can consume (CN4).
-int64_t rask_handle_cancel(void *h, int64_t *value_out, RaskStr *msg_out) {
-    RaskTask *t = handle_task(h, "cancel");
-    RASK_SIM_POINT();
+// Raise the cancel flag and wake the task if it's parked (CN3).
+static void request_cancel(RaskTask *t) {
     atomic_store_explicit(&t->cancel_flag, 1, memory_order_seq_cst);
     // Wake it if it's parked. The body registers its wake before it last
     // reads the flag, and this reads the wake after raising the flag, so one
@@ -720,12 +716,24 @@ int64_t rask_handle_cancel(void *h, int64_t *value_out, RaskStr *msg_out) {
         rask_task_cond_broadcast(&t->wait_idle);
         pthread_mutex_unlock(&t->wait_lock);
     }
+}
+
+// CN1: raise the flag, then wait. What the body returned is the answer, even
+// if it stopped early because it was asked to: it may be holding a value only
+// the caller can consume (CN4).
+int64_t rask_handle_cancel(void *h, int64_t *value_out, RaskStr *msg_out) {
+    RaskTask *t = handle_task(h, "cancel");
+    RASK_SIM_POINT();
+    request_cancel(t);
     return rask_handle_join(h, value_out, msg_out);
 }
 
-// The panic path's join of a borrowing task: wait, and let the result go.
+// The panic path's join of a borrowing task (B5): cancel it, wait, and let the
+// result go. Without the cancel, a task parked on a receive whose send the
+// dying frame never reaches waits forever, and so does the unwind.
 static void join_and_discard(int64_t h) {
     RaskTask *t = (RaskTask *)(intptr_t)h;
+    request_cancel(t);
     wait_done(t);
     rask_task_release(t);
 }

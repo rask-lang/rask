@@ -5360,6 +5360,30 @@ fn a_deadlock_is_reported() {
     assert!(stderr.contains("waiting on join"), "the scope's thread too; stderr: {}", stderr);
 }
 
+// A panic between a borrowing task's spawn and its join cancels the task before
+// waiting for it (conc.async/B5, CN3). The task is parked on a receive the dying
+// frame never sends to; the unwind used to wait on it forever, which the
+// scheduler then reported as a deadlock (#2410).
+#[test]
+fn a_panic_cancels_the_borrowing_task_it_waits_for() {
+    for mode in ["--interp", "--native"] {
+        let out = Command::new("timeout")
+            .arg("60")
+            .arg(rask_binary())
+            .args(["run", mode])
+            .arg(fixture("panic_cancels_borrowing_task.rk"))
+            .env("RASK_RUNTIME_DIR", runtime_dir())
+            .output()
+            .expect("failed to run rask");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(101), "{mode}: the panic's exit, not a hang; stderr: {stderr}");
+        assert!(!stderr.contains("deadlock"), "{mode}: stderr: {stderr}");
+        assert!(stderr.contains("before the send"), "{mode}: stderr: {stderr}");
+        assert_eq!(stdout, "unwound\n", "{mode}: the unwind reaches the ensure");
+    }
+}
+
 // ctrl.panic/U3, U4, LK1–LK3: the locks a dying task holds get released.
 //
 // Codegen emits the acquire and the release around a `with` block, but only the
