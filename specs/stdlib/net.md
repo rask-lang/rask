@@ -40,6 +40,7 @@ struct TcpListener { }
 extend TcpListener {
     func accept(self) -> TcpConnection or IoError
     func local_addr(self) -> string
+    func dup(self) -> TcpListener or IoError
     func close(take self) -> void or IoError
 }
 ```
@@ -87,6 +88,7 @@ TcpConnection implements Writer {
 
 extend TcpConnection {
     func remote_addr(self) -> string
+    func dup(self) -> TcpConnection or IoError
     func close(take self) -> void or IoError
 }
 ```
@@ -173,6 +175,7 @@ let addrs = try net.resolve("example.com")
 |------|-------------|
 | **N7: Must consume** | Both `TcpListener` and `TcpConnection` must be closed before scope exit. Compiler rejects unconsumed handles |
 | **N8: Double close** | `close()` on already-closed handle is a no-op (supports ensure + explicit close) |
+| **N9: Dup duplicates** | `dup()` on a `TcpListener` or `TcpConnection` duplicates the socket's descriptor. The copy is a handle of its own that must be closed too (N7). Closing one copy leaves the others working; the peer sees end of stream once every copy is closed. Out of descriptors, `dup` returns the `IoError`. `clone()` stays refused (mem.linear/L8) |
 
 <!-- test: skip -->
 ```rask
@@ -215,6 +218,9 @@ WHY: Another process is already listening on this address.
 | Remote closes during read | `IoError.ConnectionReset` or empty result | N2 |
 | `read_text` on non-UTF-8 data | `IoError.Other("invalid UTF-8")` — use `read_bytes` for raw bytes | N6 |
 | `close()` fails (rare) | `IoError` returned; `ensure conn.close()` discards it | N8 |
+| Write through a dup after closing the original | Works; the peer reads it | N9 |
+| Dup never closed | Compile error, like the original | N7, N9 |
+| `dup` with no descriptors left | `IoError` (EMFILE) | N9 |
 | Accept on closed listener | `IoError.Other("listener closed")` | N1 |
 | UDP datagram over 65507 bytes | `IoError` from `send_to`, nothing sent | U3 |
 | UDP datagram to a port nobody bound | Sent; it's gone, and the sender isn't told | U4 |
@@ -230,6 +236,8 @@ WHY: Another process is already listening on this address.
 **N6 (byte transport):** `string` is UTF-8 by construction — binary protocols (TLS records, file transfer) would fail validation or corrupt. Byte signatures match the `Reader`/`Writer` interfaces; `read_text`/`write_text` (`std.io/R3`, `W4`) cover text-protocol call sites.
 
 **N3 (string addresses):** No `SocketAddr` or `IpAddr` types. Simpler API, and parsing can be added later without breaking changes.
+
+**N9 (dup duplicates):** Two names for one socket would let one close it under the other, the use-after-close linearity exists to prevent. A duplicated descriptor gives each handle its own lifetime, so each owes its own `close`, which is what `@resource` already checks. It's `dup`, not `clone`: a clone can't fail and copies, and this one makes a new OS handle that can run out, so it returns `T or IoError`, and `clone` on a resource keeps meaning a compile error everywhere. The cost is that `close` doesn't mean "the connection is over" while a copy lives: a reader on another task holding a dup keeps the peer from seeing end of stream. That's the POSIX model, and the one a program splitting reads and writes across tasks wants.
 
 **U1 (UDP as linear resource):** Same reasoning as TCP — sockets are OS resources that must be explicitly closed. UDP's connectionless nature doesn't change the resource obligation.
 
