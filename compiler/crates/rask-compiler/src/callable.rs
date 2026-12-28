@@ -54,7 +54,7 @@ impl Callable {
         crate::write_back_inferred_params(&mut decls, &result.typed);
         let modules = crate::builtin_modules(&result.decls);
         let mono = rask_mono::monomorphize(&result.typed, &decls, modules.clone(), rask_mono::Roots::Comptime)
-            .map_err(|e| crate::mono_error_diagnostic(&e).message)?;
+            .map_err(|e| crate::mono_error_diagnostic(&e, &result.typed).message)?;
         let folded = rask_mir::Folded::default();
         let sources = crate::source_map(&result.source_files);
         let input = BackEnd { mono: &mono, typed: &result.typed, decls: &decls, folded: &folded, package_modules: &modules, sources: &sources };

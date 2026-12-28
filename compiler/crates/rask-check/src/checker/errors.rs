@@ -2036,6 +2036,11 @@ pub enum TypeError {
     #[error("`{ty}` has {lanes} lanes, which no vector can have")]
     LaneCountInvalid { ty: Type, lanes: usize, span: Span },
 
+    /// A generic instance gives `Lanes<T, N>` a lane type outside
+    /// type.simd/T2: `splat<i128, 4>`, or a program's own `Numeric` struct.
+    #[error("`{elem}` can't be a SIMD lane")]
+    LaneTypeInvalid { ty: Type, elem: Type, span: Span },
+
     /// type.simd/LA1: `v[4]` on a four-lane vector.
     #[error("lane {index} of `{ty}`, which has {lanes} lanes")]
     LaneIndexOutOfRange { ty: Type, index: i128, lanes: usize, span: Span },
@@ -2473,6 +2478,11 @@ impl TypeError {
             RackNodeNotStruct { node, .. } => *node = f(node),
             OwnedLoopOverLinear { container, .. } => *container = f(container),
             TransmuteNeedsTarget { from, .. } => *from = f(from),
+            LaneCountMismatch { ty, .. } | LaneCountInvalid { ty, .. } | LaneIndexOutOfRange { ty, .. } => *ty = f(ty),
+            LaneTypeInvalid { ty, elem, .. } => {
+                *ty = f(ty);
+                *elem = f(elem);
+            }
             TransmuteSizeMismatch { from, to, .. } => {
                 *from = f(from);
                 *to = f(to);
@@ -2721,9 +2731,6 @@ impl TypeError {
             | EmbedFileNeedsType { found: None, .. }
             | EmbedFileNotUtf8 { .. }
             | ArrayRepeatCount { .. }
-            | LaneCountMismatch { .. }
-            | LaneCountInvalid { .. }
-            | LaneIndexOutOfRange { .. }
             | AtomicOrderDoesNotFit { .. }
             | FieldGivenTwice { .. }
             | LiteralConversionNotComptime { .. }

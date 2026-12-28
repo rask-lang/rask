@@ -369,6 +369,15 @@ impl Type {
         })
     }
 
+    /// type.simd/T2: a type a `Lanes<T, N>` lane can hold. The spellings are
+    /// `rask_ast::primitives::SIMD_ELEMS`.
+    pub fn is_simd_lane(&self) -> bool {
+        matches!(
+            self,
+            Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::F32 | Type::F64 | Type::Bool
+        )
+    }
+
     /// The fixed-width integer `usize` or `isize` is with `bits`-wide pointers.
     /// Anything else is itself. For layout and the backends; the checker never
     /// asks, so a program type-checks the same for every target.
@@ -637,7 +646,7 @@ impl fmt::Display for Type {
             // `*(u8?)`: written bare, the `?` would be the pointer's.
             Type::RawPtr(inner) if matches!(**inner, Type::Result { .. }) => write!(f, "*({})", inner),
             Type::RawPtr(inner) => write!(f, "*{}", inner),
-            Type::SimdVector { elem, lanes: ArrayLen::Known(n) } => write!(f, "{}x{}", elem, n),
+            Type::SimdVector { elem, lanes: ArrayLen::Known(n) } if elem.is_simd_lane() => write!(f, "{}x{}", elem, n),
             Type::SimdVector { elem, lanes } => write!(f, "Lanes<{}, {}>", elem, lanes),
             Type::InterfaceObject { interface_name, args, .. } => {
                 write!(f, "any {}", interface_name)?;

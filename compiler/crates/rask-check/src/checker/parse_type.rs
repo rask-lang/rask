@@ -366,8 +366,7 @@ fn lanes(args: Vec<GenericArg>, types: &TypeTable) -> Result<Type, TypeError> {
         ));
     };
     let param = |t: &Type| matches!(t, Type::UnresolvedNamed(n) if types.is_type_param_in_scope(n));
-    let spelling = super::type_table::primitive_spelling(elem);
-    if !param(elem) && !spelling.is_some_and(|s| rask_ast::primitives::SIMD_ELEMS.contains(&s)) {
+    if !param(elem) && !elem.is_simd_lane() {
         return refuse(format!(
             "`{elem}` can't be a SIMD lane: a lane is one of {}",
             rask_ast::primitives::SIMD_ELEMS.join(", "),

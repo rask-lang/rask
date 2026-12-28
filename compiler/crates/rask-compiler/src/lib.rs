@@ -840,8 +840,10 @@ fn name_template_instances(diags: &mut [Diagnostic], instances: &[(Span, String)
     }
 }
 
-/// What a failed monomorphization tells the programmer.
-pub(crate) fn mono_error_diagnostic(e: &rask_mono::MonomorphizeError) -> Diagnostic {
+/// What a failed monomorphization tells the programmer. `typed` names the
+/// program's own types in the message.
+pub(crate) fn mono_error_diagnostic(e: &rask_mono::MonomorphizeError, typed: &TypedProgram) -> Diagnostic {
+    let checker_error = |err: rask_check::TypeError| typed.types.resolve_error_types(err).to_diagnostic();
     match e {
         rask_mono::MonomorphizeError::InstantiationTooDeep { .. } => Diagnostic::error(e.to_string())
             .with_code("E0927")
@@ -856,11 +858,13 @@ pub(crate) fn mono_error_diagnostic(e: &rask_mono::MonomorphizeError) -> Diagnos
                  there is no finite set of copies [ctrl.comptime/CT68]",
             ),
         rask_mono::MonomorphizeError::ValueTooLarge { ty, bytes, span } => {
-            rask_check::TypeError::ValueTooLarge { ty: ty.clone(), bytes: Some(*bytes), span: *span }
-                .to_diagnostic()
+            checker_error(rask_check::TypeError::ValueTooLarge { ty: ty.clone(), bytes: Some(*bytes), span: *span })
         }
         rask_mono::MonomorphizeError::LaneCountInvalid { ty, lanes, span } => {
-            rask_check::TypeError::LaneCountInvalid { ty: ty.clone(), lanes: *lanes, span: *span }.to_diagnostic()
+            checker_error(rask_check::TypeError::LaneCountInvalid { ty: ty.clone(), lanes: *lanes, span: *span })
+        }
+        rask_mono::MonomorphizeError::LaneTypeInvalid { ty, elem, span } => {
+            checker_error(rask_check::TypeError::LaneTypeInvalid { ty: ty.clone(), elem: elem.clone(), span: *span })
         }
         _ => Diagnostic::error(e.to_string()),
     }
@@ -954,14 +958,15 @@ fn comptime_diagnostics_for(
     layout_decls.extend(stdlib);
     let mono = match rask_mono::monomorphize(typed, &layout_decls, Default::default(), rask_mono::Roots::Analysis) {
         Ok(mono) => mono,
-        // A value too large, or a vector lane count wrong at an
-        // instance, is a compile error the checker can't see, so check and
+        // A value too large, or a vector lane count or lane type wrong at
+        // an instance, is a compile error the checker can't see, so check and
         // the interpreter report it here.
         Err(
             e @ (rask_mono::MonomorphizeError::ValueTooLarge { .. }
-            | rask_mono::MonomorphizeError::LaneCountInvalid { .. }),
+            | rask_mono::MonomorphizeError::LaneCountInvalid { .. }
+            | rask_mono::MonomorphizeError::LaneTypeInvalid { .. }),
         ) => {
-            diags.push(mono_error_diagnostic(&e));
+            diags.push(mono_error_diagnostic(&e, typed));
             return diags;
         }
         // The rest have their own diagnostics on the compile path; check
@@ -996,7 +1001,7 @@ pub fn ownership_diagnostics(
     // verdict, and saying nothing would pass it.
     let mono = match rask_mono::monomorphize(typed, &decls, package_modules.clone(), rask_mono::Roots::Every) {
         Ok(mono) => mono,
-        Err(e) => return vec![mono_error_diagnostic(&e)],
+        Err(e) => return vec![mono_error_diagnostic(&e, typed)],
     };
     let sources = source_map(source_files);
     let (folded, _) = fold_comptime(&decls, typed, &mono, &package_modules, &sources, false);
@@ -1619,7 +1624,7 @@ fn finalize_compile_inner(
     let mono = match mono {
         Ok(m) => m,
         Err(e) => {
-            diags.push(mono_error_diagnostic(&e));
+            diags.push(mono_error_diagnostic(&e, &check.typed));
             return PipelineOutput::fail_with_sources(diags, pkg_source_files);
         }
     };

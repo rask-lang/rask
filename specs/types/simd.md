@@ -14,8 +14,8 @@ Every operation gives the same bits on every machine (`determinism/D12`). A wide
 | Rule | Description |
 |------|-------------|
 | **T1: Type form** | `Lanes<T, N>`. T is a primitive numeric type or `bool`, N a power of two from 2 to 64 |
-| **T2: Element types** | `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64`, and `bool` for masks |
-| **T3: Lane count** | A power of two, known at compile time. Anything else is a compile error. A `comptime N` count is checked where a call fills it in: `splat<f32, 3>` is refused there. A generic lane type needs a number bound (`T: Numeric`), so no call can make a vector of strings |
+| **T2: Element types** | `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64`, and `bool` for masks. A generic lane type is checked where a call fills it in, like a `comptime N` count: `Numeric` admits `i128` and a program's own types, and `splat<i128, 4>` is refused there |
+| **T3: Lane count** | A power of two, known at compile time. Anything else is a compile error. A `comptime N` count is checked where a call fills it in: `splat<f32, 3>` is refused there. A generic lane type needs a number bound (`T: Numeric`), so the body can do arithmetic on lanes; T2 still decides which numbers |
 | **T4** | Deleted. It was `native`, a lane count the compiler picked per target (4 `f32` lanes on SSE and NEON, 8 on AVX2, 16 on AVX-512). A loop that steps by the native width adds its floats in a different order on each machine, so the same program summed the same data to different bits. See DT2 |
 | **T5: Any width runs everywhere** | A lane count wider than the hardware's registers is legal on every target. The compiler splits it into register-sized pieces (an `f32x16` is four `f32x4`s on NEON) and joins them back in lane order. Only speed differs |
 | **T6: Copy follows size** | A `Lanes<T, N>` is Copy when it is 16 bytes or smaller (`f32x4`, `i64x2`) and moves otherwise (`f32x8`): the 16-byte cap of `mem.value/VS6`, applied to a builtin whose width is in its name. Reusing a wider one after a use needs `.clone()`. Inside a generic body whose lane type or count is a parameter (`Lanes<T, 4>`, `Lanes<f32, N>`), the size isn't known, so the vector moves |
@@ -181,6 +181,7 @@ The rules above already pin each operation. This section says what holds for the
 | Lane count mismatch in operation | A2 | Compile error |
 | Element type mismatch | A2 | Compile error |
 | Lane count not a power of two, or above 64 | T3 | Compile error |
+| Lane type outside T2, a generic call's included (`splat<i128, 4>`) | T2 | Compile error |
 | `native` as a lane count | T4 | Compile error: there is no per-target width |
 | `f32x16` on a four-lane target | T5 | Runs as four `f32x4`s, same bits |
 | Integer lane overflow | A4 | Panic |

@@ -4239,6 +4239,14 @@ impl ToDiagnostic for crate::TypeError {
                     "call it with a lane count of 2, 4, 8, 16, 32 or 64; for {} values, use the next power of two up and ignore the extra lanes",
                     lanes
                 )),
+            LaneTypeInvalid { ty, elem, span } => Diagnostic::error(format!("`{}` can't be a SIMD lane", elem))
+                .with_code("E1007")
+                .with_why(format!(
+                    "a lane is a machine number or `bool`, one of {} [type.simd/T2]; `T: Numeric` lets more types into the generic body than a vector holds",
+                    rask_ast::primitives::SIMD_ELEMS.join(", ")
+                ))
+                .with_primary(*span, format!("this makes `{}`", ty))
+                .with_help("call it with one of those lane types; for other values, use an array or a `Vec`"),
             LaneIndexOutOfRange { ty, index, lanes, span } => Diagnostic::error(format!("`{}` has no lane {}", ty, index))
                 .with_code("E1006")
                 .with_why("an index known at compile time is checked against the lane count, which is part of the vector's type [type.simd/LA1]")

@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: (MIT OR Apache-2.0)
+// Rejects: a generic call that makes a vector of a program's own `Numeric`
+// type.
+//
+// A lane is a machine number or `bool`. `T: Numeric` admits more: `i128`
+// and any type that implements `Numeric`. So the instance that fills `T` in
+// is checked (E1007). `four(Big(...))` typechecked and segfaulted natively.
+
+import math.splat
+
+@copies
+struct Big {
+    raw: i32
+}
+
+Big implements Numeric {
+    func add(self, other: Big) -> Big { return Big(raw: self.raw + other.raw) }
+    func sub(self, other: Big) -> Big { return Big(raw: self.raw - other.raw) }
+    func mul(self, other: Big) -> Big { return Big(raw: self.raw * other.raw) }
+    func div(self, other: Big) -> Big { return Big(raw: self.raw / other.raw) }
+    func neg(self) -> Big { return Big(raw: 0 - self.raw) }
+    func zero() -> Big { return Big(raw: 0) }
+    func one() -> Big { return Big(raw: 1) }
+    func from_int(n: i64) -> Big { return Big(raw: 0) }
+}
+
+func four<T: Numeric>(x: T) -> T {
+    // ERROR: `Big` can't be a SIMD lane [E1007]
+    let v = splat<T, 4>(x)
+    return v[0]
+}
+
+func main() {
+    let b = four(Big(raw: 2))
+    println("{b.raw}")
+}

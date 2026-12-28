@@ -78,7 +78,7 @@ pub(crate) fn fold(
     let ct_mono = match rask_mono::monomorphize(typed, &ct_decls, package_modules.clone(), rask_mono::Roots::Comptime) {
         Ok(m) => m,
         Err(e) => {
-            diags.push(crate::mono_error_diagnostic(&e));
+            diags.push(crate::mono_error_diagnostic(&e, typed));
             return (Folded::default(), diags);
         }
     };
